@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Environment variables
+.env
+
+# Dev data (SQLite checkpoints and FAISS indexes)
+data/*.db
+data/*.db-*
+data/faiss_*/
