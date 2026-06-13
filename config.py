@@ -8,6 +8,7 @@ load_dotenv()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
@@ -30,7 +31,7 @@ def get_llm():
     return ChatOpenAI(
         model=OPENROUTER_MODEL,
         openai_api_key=OPENROUTER_API_KEY,
-        base_url="https://openrouter.ai/api/v1",
+        base_url=OPENROUTER_BASE_URL,
         default_headers={
             "HTTP-Referer": "DeepAgent",
             "X-Title": "DeepAgent",
