@@ -7,3 +7,6 @@ from typing_extensions import TypedDict
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
+    guardrail_blocked: bool
+    guardrail_reason: str
+    guardrail_category: str

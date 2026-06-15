@@ -1,0 +1,38 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "DeepAgent: Run (prompt args)",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${workspaceFolder}/main.py",
+            "console": "integratedTerminal",
+            "args": [
+                "--user", "${input:userId}",
+                "--thread", "${input:threadId}"
+            ]
+        },
+        {
+            "name": "Python Debugger: Current File with Arguments",
+            "type": "debugpy",
+            "request": "launch",
+            "program": "${file}",
+            "console": "integratedTerminal",
+            "args": "${command:pickArgs}"
+        }
+    ],
+    "inputs": [
+        {
+            "id": "userId",
+            "type": "promptString",
+            "description": "User ID (scopes long-term memory)",
+            "default": "test-user"
+        },
+        {
+            "id": "threadId",
+            "type": "promptString",
+            "description": "Thread ID to resume (leave blank for new session)",
+            "default": "test-4"
+        }
+    ]
+}

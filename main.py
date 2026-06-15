@@ -39,6 +39,7 @@ def chat(user_id: str, thread_id: str | None = None) -> None:
         print(f"Resume:  python main.py --user {user_id} --thread {thread_id}")
         print("Type 'exit' to quit.\n")
 
+
         while True:
             try:
                 user_input = console.input("[bold green]You:[/bold green] ").strip()
