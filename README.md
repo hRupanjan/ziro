@@ -63,6 +63,15 @@ mypy .                                                # type check
 docker compose up -d                                  # start PostgreSQL + pgvector (prod)
 ```
 
+### Visualize the graph
+
+```bash
+python show_graph.py                        # ASCII to stdout (requires grandalf: uv sync --group dev)
+python show_graph.py --format mermaid       # Mermaid markdown to stdout
+python show_graph.py --format mermaid -o g.md  # Mermaid to file
+python show_graph.py --format png -o g.png  # PNG (requires graphviz system package)
+```
+
 ## Architecture
 
 ```

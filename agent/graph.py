@@ -52,7 +52,12 @@ def build_graph(llm, store: BaseStore, checkpointer):
     else:
         graph.add_edge(START, "agent")
 
-    graph.add_conditional_edges("agent", _make_agent_router(policies.enable_output_guard))
+    agent_paths: dict = {"tools": "tools"}
+    if policies.enable_output_guard:
+        agent_paths["output_guard"] = "output_guard"
+    else:
+        agent_paths[END] = END
+    graph.add_conditional_edges("agent", _make_agent_router(policies.enable_output_guard), agent_paths)
     graph.add_edge("tools", "agent")
 
     if policies.enable_output_guard:
