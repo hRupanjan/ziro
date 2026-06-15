@@ -3,15 +3,6 @@ from langchain_core.runnables import Runnable
 from guardrails.models import GuardrailDecision, PolicyConfig, PolicyRule
 
 
-def _build_prompt(rule: PolicyRule, text: str) -> str:
-    return (
-        f"Policy rule: {rule.description}\n\n"
-        f"Evaluate the following text and decide if it violates the policy.\n\n"
-        f"Text:\n{text}\n\n"
-        f"Return allowed=true if it does NOT violate the policy, allowed=false if it does."
-    )
-
-
 class GuardrailEvaluator:
     def __init__(self, backend: Runnable, policies: PolicyConfig) -> None:
         self._backend = backend
@@ -28,16 +19,7 @@ class GuardrailEvaluator:
         if not enabled:
             return False, "", ""
 
-        # Each backend can override how inputs are prepared.
-        # LocalClassifierRunnable.prepare_input() passes raw text.
-        # Fallback _build_prompt() wraps text in rule-evaluation context for LLMs.
-        inputs = [
-            self._backend.prepare_input(r, text)  # type: ignore[attr-defined]
-            if hasattr(self._backend, "prepare_input")
-            else _build_prompt(r, text)
-            for r in enabled
-        ]
-
+        inputs = [self._backend.prepare_input(r, text) for r in enabled]  # type: ignore[attr-defined]
         decisions: list[GuardrailDecision] = self._backend.batch(inputs)
 
         for rule, decision in zip(enabled, decisions):

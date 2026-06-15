@@ -1,7 +1,7 @@
 import os
 from typing import Any
 
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableConfig
 from pydantic import SecretStr
 
 from guardrails.models import (
@@ -11,6 +11,15 @@ from guardrails.models import (
     LocalClassifierConfig,
     PolicyRule,
 )
+
+
+def _build_prompt(rule: PolicyRule, text: str) -> str:
+    return (
+        f"Policy rule: {rule.description}\n\n"
+        f"Evaluate the following text and decide if it violates the policy.\n\n"
+        f"Text:\n{text}\n\n"
+        f"Return allowed=true if it does NOT violate the policy, allowed=false if it does."
+    )
 
 try:
     from transformers import pipeline as hf_pipeline
@@ -72,6 +81,26 @@ class LocalClassifierRunnable(Runnable):
         )
 
 
+class LLMGuardrailRunnable(Runnable):
+    """Wraps a structured-output LLM and runs batch calls in parallel via RunnableConfig."""
+
+    def __init__(self, inner: Runnable, max_concurrency: int) -> None:
+        self._inner = inner
+        self._max_concurrency = max_concurrency
+
+    def prepare_input(self, rule: PolicyRule, text: str) -> str:
+        return _build_prompt(rule, text)
+
+    def invoke(self, input: str, config=None) -> GuardrailDecision:  # type: ignore[override]
+        return self._inner.invoke(input, config=config)
+
+    def batch(self, inputs: list[str], config=None, **kwargs) -> list[GuardrailDecision]:  # type: ignore[override]
+        if not inputs:
+            return []
+        merged: RunnableConfig = {**(config or {}), "max_concurrency": self._max_concurrency}
+        return self._inner.batch(inputs, config=merged, **kwargs)
+
+
 def make_backend(cfg: AnyBackendConfig) -> Runnable:
     """Factory — returns Runnable[str, GuardrailDecision] for any backend type."""
     if isinstance(cfg, LocalClassifierConfig):
@@ -89,4 +118,7 @@ def make_backend(cfg: AnyBackendConfig) -> Runnable:
         temperature=cfg.temperature,
         max_completion_tokens=cfg.max_tokens,
     )
-    return llm.with_structured_output(GuardrailDecision)
+    return LLMGuardrailRunnable(
+        llm.with_structured_output(GuardrailDecision),
+        cfg.max_concurrency,
+    )

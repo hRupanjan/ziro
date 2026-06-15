@@ -1,11 +1,11 @@
 version: "1"
 enable_input_guard: true
 enable_output_guard: true
-backend:
-  type: openai
-  base_url: https://openrouter.ai/api/v1
-  api_key_env: OPENROUTER_API_KEY
-  model: google/gemini-2.5-flash-lite
+# backend:
+#   type: openai
+#   base_url: https://openrouter.ai/api/v1
+#   api_key_env: OPENROUTER_API_KEY
+#   model: google/gemini-2.5-flash-lite
 
 input_rules:
   - name: harmful_content
@@ -46,13 +46,13 @@ output_rules:
 # --- CPU-local prompt injection backend (no API key required) ---
 # To switch to the local DeBERTa classifier, replace the backend block above with:
 #
-# backend:
-#   type: local_classifier
-#   model_name: protectai/deberta-v3-base-prompt-injection
-#   device: cpu          # or "cuda:0" if GPU is available
-#   batch_size: 8
-#   injection_label: INJECTION
-#   threshold: 0.5
+backend:
+  type: local_classifier
+  model_name: protectai/deberta-v3-base-prompt-injection
+  device: cpu          # or "cuda:0" if GPU is available
+  batch_size: 8
+  injection_label: INJECTION
+  threshold: 0.5
 #
 # The model downloads automatically from HuggingFace Hub on first run (~250 MB).
 # Only the prompt_injection input_rule is meaningful with this backend;

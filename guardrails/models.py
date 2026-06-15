@@ -18,6 +18,7 @@ class BackendConfig(BaseModel):
     model: str = "google/gemini-2.5-flash-lite"
     temperature: float = 0.0
     max_tokens: int = 128
+    max_concurrency: int = 4
 
 
 class LocalClassifierConfig(BaseModel):
