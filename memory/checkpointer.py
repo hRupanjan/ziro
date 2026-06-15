@@ -1,20 +1,20 @@
 import os
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 
 from config import USE_PRODUCTION, DATABASE_URL
 
 
-@contextmanager
-def get_checkpointer():
+@asynccontextmanager
+async def get_checkpointer():
     os.makedirs("./data", exist_ok=True)
     if USE_PRODUCTION:
-        from langgraph.checkpoint.postgres import PostgresSaver
+        from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-        with PostgresSaver.from_conn_string(DATABASE_URL) as cp:
-            cp.setup()
+        async with AsyncPostgresSaver.from_conn_string(DATABASE_URL) as cp:
+            await cp.setup()
             yield cp
     else:
-        from langgraph.checkpoint.sqlite import SqliteSaver
+        from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
-        with SqliteSaver.from_conn_string("./data/checkpoints.db") as cp:
+        async with AsyncSqliteSaver.from_conn_string("./data/checkpoints.db") as cp:
             yield cp

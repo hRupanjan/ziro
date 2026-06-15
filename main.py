@@ -35,39 +35,40 @@ async def chat(user_id: str, thread_id: str | None = None) -> None:
 
     llm = get_llm()
 
-    with get_store() as store, get_checkpointer() as checkpointer:
-        # Build unified registry: local tools + MCP tools (graceful on server failure).
-        registry = build_local_registry(store)
-        mcp_tools = await build_mcp_tools()
-        ingest_mcp_tools(registry, mcp_tools)
+    async with get_checkpointer() as checkpointer:
+        with get_store() as store:
+            # Build unified registry: local tools + MCP tools (graceful on server failure).
+            registry = build_local_registry(store)
+            mcp_tools = await build_mcp_tools()
+            ingest_mcp_tools(registry, mcp_tools)
 
-        graph = build_graph(llm, store, checkpointer, registry=registry)
+            graph = build_graph(llm, store, checkpointer, registry=registry)
 
-        print(f"DeepAgent | user={user_id} | session={thread_id}")
-        print(f"Resume:  python main.py --user {user_id} --thread {thread_id}")
-        print("Type 'exit' to quit.\n")
+            print(f"DeepAgent | user={user_id} | session={thread_id}")
+            print(f"Resume:  python main.py --user {user_id} --thread {thread_id}")
+            print("Type 'exit' to quit.\n")
 
-        while True:
-            try:
-                user_input = console.input("[bold green]You:[/bold green] ").strip()
-            except (EOFError, KeyboardInterrupt):
-                print("\nGoodbye.")
-                break
+            while True:
+                try:
+                    user_input = console.input("[bold green]You:[/bold green] ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print("\nGoodbye.")
+                    break
 
-            if not user_input:
-                continue
-            if user_input.lower() in ("exit", "quit"):
-                print("Goodbye.")
-                break
+                if not user_input:
+                    continue
+                if user_input.lower() in ("exit", "quit"):
+                    print("Goodbye.")
+                    break
 
-            result = await graph.ainvoke(
-                {"messages": [HumanMessage(content=user_input)]},
-                config=config,
-            )
-            last_message = result["messages"][-1]
-            console.print("\n[bold cyan]Agent:[/bold cyan]")
-            console.print(Markdown(last_message.content))
-            console.print()
+                result = await graph.ainvoke(
+                    {"messages": [HumanMessage(content=user_input)]},
+                    config=config,
+                )
+                last_message = result["messages"][-1]
+                console.print("\n[bold cyan]Agent:[/bold cyan]")
+                console.print(Markdown(last_message.content))
+                console.print()
 
 
 def main() -> None:
