@@ -76,7 +76,10 @@ def main() -> None:
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
     args = parser.parse_args()
-    asyncio.run(chat(user_id=args.user, thread_id=args.thread))
+    try:
+        asyncio.run(chat(user_id=args.user, thread_id=args.thread))
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
