@@ -1,21 +1,20 @@
+from __future__ import annotations
+
 from langchain_core.runnables import Runnable
 
 from guardrails.models import GuardrailDecision, PolicyConfig, PolicyRule
 
 
-def _build_prompt(rule: PolicyRule, text: str) -> str:
-    return (
-        f"Policy rule: {rule.description}\n\n"
-        f"Evaluate the following text and decide if it violates the policy.\n\n"
-        f"Text:\n{text}\n\n"
-        f"Return allowed=true if it does NOT violate the policy, allowed=false if it does."
-    )
-
-
 class GuardrailEvaluator:
-    def __init__(self, backend: Runnable, policies: PolicyConfig) -> None:
-        self._backend = backend
+    def __init__(self, policies: PolicyConfig, backends: dict[str, Runnable]) -> None:
         self._policies = policies
+        self._backends = backends
+
+    @classmethod
+    def from_policies(cls, policies: PolicyConfig) -> GuardrailEvaluator:
+        from guardrails.backends import make_backend
+        built = {name: make_backend(cfg) for name, cfg in policies.backends.items()}
+        return cls(policies, built)
 
     def evaluate_input(self, text: str) -> tuple[bool, str, str]:
         return self._run_rules(text, self._policies.input_rules)
@@ -28,23 +27,25 @@ class GuardrailEvaluator:
         if not enabled:
             return False, "", ""
 
-        # Each backend can override how inputs are prepared.
-        # LocalClassifierRunnable.prepare_input() passes raw text.
-        # Fallback _build_prompt() wraps text in rule-evaluation context for LLMs.
-        inputs = [
-            self._backend.prepare_input(r, text)  # type: ignore[attr-defined]
-            if hasattr(self._backend, "prepare_input")
-            else _build_prompt(r, text)
-            for r in enabled
-        ]
+        # Group rules that share a backend — same-backend rules run in one batch call.
+        # Preserve declaration order: backend groups processed in first-appearance order.
+        backend_groups: dict[str, tuple[Runnable, list[PolicyRule]]] = {}
+        for rule in enabled:
+            if rule.backend not in backend_groups:
+                backend = self._backends.get(rule.backend)
+                if backend is None:
+                    return True, f"Unknown backend '{rule.backend}' for rule '{rule.name}'", "config_error"
+                backend_groups[rule.backend] = (backend, [])
+            backend_groups[rule.backend][1].append(rule)
 
         try:
-            decisions: list[GuardrailDecision] = self._backend.batch(inputs)
+            for backend, group in backend_groups.values():
+                inputs = [backend.prepare_input(r, text) for r in group]  # type: ignore[attr-defined]
+                decisions: list[GuardrailDecision] = backend.batch(inputs)
+                for rule, decision in zip(group, decisions):
+                    if rule.severity == "block" and not decision.allowed:
+                        return True, decision.reason, rule.name
         except Exception as exc:
-            # Fail-closed: backend error blocks the request rather than passing it through.
             return True, f"Guardrail backend error: {exc}", "backend_error"
 
-        for rule, decision in zip(enabled, decisions):
-            if rule.severity == "block" and not decision.allowed:
-                return True, decision.reason, rule.name
         return False, "", ""

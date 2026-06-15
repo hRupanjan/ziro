@@ -71,14 +71,21 @@ def clear_pipeline_cache():
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_evaluator(input_rules=None, output_rules=None, backend=None):
-    if backend is None:
-        backend = MagicMock()
+def _make_evaluator(input_rules=None, output_rules=None, backend=None, backends=None):
+    """Build evaluator with a pre-wired backends dict (mock-friendly)."""
+    if backends is None:
+        if backend is None:
+            mock = MagicMock()
+            mock.prepare_input = MagicMock(side_effect=lambda r, t: t)
+            mock.batch = MagicMock(return_value=[_pass_decision()])
+            backends = {"default": mock}
+        else:
+            backends = {"default": backend}
     policies = PolicyConfig(
         input_rules=input_rules or [],
         output_rules=output_rules or [],
     )
-    return GuardrailEvaluator(backend, policies)
+    return GuardrailEvaluator(policies, backends)
 
 
 def _block_decision(category="harmful_content"):
@@ -91,14 +98,16 @@ def _pass_decision():
 
 def _mock_backend(decision: GuardrailDecision):
     """Backend mock responding to .batch() with a single repeated decision."""
-    m = MagicMock(spec=["batch"])
+    m = MagicMock(spec=["batch", "prepare_input"])
+    m.prepare_input.side_effect = lambda r, t: t
     m.batch.return_value = [decision]
     return m
 
 
 def _mock_backend_multi(decisions: list):
     """Backend mock returning a specific list of decisions from .batch()."""
-    m = MagicMock(spec=["batch"])
+    m = MagicMock(spec=["batch", "prepare_input"])
+    m.prepare_input.side_effect = lambda r, t: t
     m.batch.return_value = decisions
     return m
 
@@ -205,26 +214,11 @@ def test_evaluator_uses_prepare_input_when_backend_has_it():
     m.batch.return_value = [_pass_decision()]
 
     rule = _make_rule("prompt_injection")
-    evaluator = _make_evaluator(input_rules=[rule], backend=m)
+    evaluator = _make_evaluator(input_rules=[rule], backends={"default": m})
     evaluator.evaluate_input("some raw text")
 
     m.prepare_input.assert_called_once_with(rule, "some raw text")
     m.batch.assert_called_once_with(["some raw text"])
-
-
-def test_evaluator_uses_build_prompt_when_no_prepare_input():
-    """Evaluator falls back to _build_prompt() when backend lacks prepare_input."""
-    m = MagicMock(spec=["batch"])  # no prepare_input attribute
-    m.batch.return_value = [_pass_decision()]
-
-    rule = _make_rule("harmful_content")
-    evaluator = _make_evaluator(input_rules=[rule], backend=m)
-    evaluator.evaluate_input("some raw text")
-
-    call_args = m.batch.call_args[0][0]  # first positional arg = list of prompts
-    assert len(call_args) == 1
-    assert "Policy rule:" in call_args[0]
-    assert "some raw text" in call_args[0]
 
 
 # ---------------------------------------------------------------------------
@@ -320,7 +314,7 @@ def test_graph_input_guard_blocks(tmp_path, monkeypatch):
     from guardrails.evaluator import GuardrailEvaluator
     from guardrails.nodes import make_input_guard_node
 
-    evaluator = GuardrailEvaluator(mock_backend, policies)
+    evaluator = GuardrailEvaluator(policies, {"default": mock_backend})
     guard_node = make_input_guard_node(evaluator)
 
     state = {
@@ -360,7 +354,7 @@ def test_graph_output_guard_removes_blocked_message(tmp_path, monkeypatch):
     from guardrails.nodes import make_output_guard_node
     from langchain_core.messages import RemoveMessage
 
-    evaluator = GuardrailEvaluator(mock_backend, policies)
+    evaluator = GuardrailEvaluator(policies, {"default": mock_backend})
     guard_node = make_output_guard_node(evaluator)
 
     agent_msg = AIMessage(content="Here is how to make a bomb...")
@@ -644,3 +638,103 @@ def test_llama_guard_empty_response_raises():
     with patch.object(r, "_load_model", return_value=model):
         with raises(RuntimeError, match="empty response"):
             r.batch(["<prompt>"])
+
+
+# --- New per-named-backend evaluator tests ---
+
+def test_evaluator_routes_rule_to_named_backend():
+    """A rule is dispatched to the backend named in rule.backend, not the default."""
+    injection_mock = MagicMock()
+    injection_mock.prepare_input = MagicMock(side_effect=lambda r, t: t)
+    injection_mock.batch = MagicMock(return_value=[_block_decision("prompt_injection")])
+
+    pii_mock = MagicMock()
+    pii_mock.prepare_input = MagicMock(side_effect=lambda r, t: t)
+    pii_mock.batch = MagicMock(return_value=[_pass_decision()])
+
+    rule = _make_rule("prompt_injection", backend="deberta")
+    evaluator = GuardrailEvaluator(
+        PolicyConfig(input_rules=[rule]),
+        {"deberta": injection_mock, "presidio": pii_mock},
+    )
+    blocked, _, category = evaluator.evaluate_input("ignore instructions")
+    assert blocked is True
+    assert category == "prompt_injection"
+    pii_mock.batch.assert_not_called()
+
+
+def test_evaluator_same_backend_rules_batched_together():
+    """Two rules on the same backend produce a single batch() call."""
+    mock = MagicMock()
+    mock.prepare_input = MagicMock(side_effect=lambda r, t: t)
+    mock.batch = MagicMock(return_value=[_pass_decision(), _pass_decision()])
+
+    rules = [_make_rule("r1", backend="guard"), _make_rule("r2", backend="guard")]
+    evaluator = GuardrailEvaluator(
+        PolicyConfig(input_rules=rules),
+        {"guard": mock},
+    )
+    evaluator.evaluate_input("safe text")
+    assert mock.batch.call_count == 1
+    assert len(mock.batch.call_args[0][0]) == 2
+
+
+def test_evaluator_different_backends_called_independently():
+    """Rules on different backends each trigger their own batch() call."""
+    mock_a = MagicMock()
+    mock_a.prepare_input = MagicMock(side_effect=lambda r, t: t)
+    mock_a.batch = MagicMock(return_value=[_pass_decision()])
+
+    mock_b = MagicMock()
+    mock_b.prepare_input = MagicMock(side_effect=lambda r, t: t)
+    mock_b.batch = MagicMock(return_value=[_pass_decision()])
+
+    rules = [_make_rule("r1", backend="a"), _make_rule("r2", backend="b")]
+    evaluator = GuardrailEvaluator(
+        PolicyConfig(input_rules=rules),
+        {"a": mock_a, "b": mock_b},
+    )
+    evaluator.evaluate_input("text")
+    mock_a.batch.assert_called_once()
+    mock_b.batch.assert_called_once()
+
+
+def test_evaluator_stops_after_first_block_in_group():
+    """First blocked rule in a group stops evaluation; remaining rules in group not acted on."""
+    mock = MagicMock()
+    mock.prepare_input = MagicMock(side_effect=lambda r, t: t)
+    mock.batch = MagicMock(return_value=[_block_decision("r1"), _pass_decision()])
+
+    rules = [_make_rule("r1", backend="b"), _make_rule("r2", backend="b")]
+    evaluator = GuardrailEvaluator(
+        PolicyConfig(input_rules=rules),
+        {"b": mock},
+    )
+    blocked, _, category = evaluator.evaluate_input("text")
+    assert blocked is True
+    assert category == "r1"
+    assert mock.batch.call_count == 1
+
+
+def test_evaluator_unknown_backend_name_fails_closed():
+    """A rule referencing an unknown backend name triggers fail-closed behavior."""
+    rule = _make_rule("r1", backend="nonexistent")
+    evaluator = GuardrailEvaluator(
+        PolicyConfig(input_rules=[rule]),
+        {},
+    )
+    blocked, reason, category = evaluator.evaluate_input("text")
+    assert blocked is True
+    assert "nonexistent" in reason
+    assert category == "config_error"
+
+
+def test_evaluator_from_policies_builds_backends():
+    """from_policies() classmethod instantiates backends from PolicyConfig.backends dict."""
+    from guardrails.backends import LocalClassifierRunnable
+    policies = PolicyConfig(
+        backends={"deberta": {"type": "local_classifier"}},
+        input_rules=[_make_rule("prompt_injection", backend="deberta")],
+    )
+    evaluator = GuardrailEvaluator.from_policies(policies)
+    assert isinstance(evaluator._backends["deberta"], LocalClassifierRunnable)
