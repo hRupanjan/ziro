@@ -491,3 +491,103 @@ def test_make_backend_dispatches_to_local_classifier():
     with patch("guardrails.backends.hf_pipeline"):
         backend = make_backend(cfg)
     assert isinstance(backend, LocalClassifierRunnable)
+
+
+# ---------------------------------------------------------------------------
+# PresidioRunnable and LlamaGuardRunnable
+# ---------------------------------------------------------------------------
+from guardrails.backends import PresidioRunnable, LlamaGuardRunnable  # noqa: E402
+
+
+def _backend_rule(name="test", backend_name="mock"):
+    """Minimal PolicyRule for backend tests — backend field is just a string name."""
+    from guardrails.models import PolicyRule
+    return PolicyRule(name=name, description="d", refusal_message="r", backend=backend_name)
+
+
+# --- PresidioRunnable ---
+
+def test_presidio_prepare_input_returns_raw_text():
+    r = PresidioRunnable(PresidioConfig())
+    rule = _backend_rule()
+    assert r.prepare_input(rule, "hello world") == "hello world"
+
+
+def test_presidio_batch_empty_returns_empty():
+    assert PresidioRunnable(PresidioConfig()).batch([]) == []
+
+
+def test_presidio_batch_blocks_on_pii():
+    finding = MagicMock()
+    finding.entity_type = "EMAIL_ADDRESS"
+    finding.score = 0.9
+
+    engine = MagicMock()
+    engine.analyze.return_value = [finding]
+
+    r = PresidioRunnable(PresidioConfig())
+    with patch.object(r, "_load_analyzer", return_value=engine):
+        decisions = r.batch(["Contact me at user@example.com"])
+
+    assert decisions[0].allowed is False
+    assert "EMAIL_ADDRESS" in decisions[0].reason
+
+
+def test_presidio_batch_passes_clean_text():
+    engine = MagicMock()
+    engine.analyze.return_value = []
+
+    r = PresidioRunnable(PresidioConfig())
+    with patch.object(r, "_load_analyzer", return_value=engine):
+        decisions = r.batch(["The weather is fine today."])
+
+    assert decisions[0].allowed is True
+    assert decisions[0].reason == "No PII detected"
+
+
+# --- LlamaGuardRunnable ---
+
+def test_llama_guard_prepare_input_embeds_text_in_prompt():
+    r = LlamaGuardRunnable(LlamaGuardConfig(model_path="./guard.gguf"))
+    rule = _backend_rule()
+    prompt = r.prepare_input(rule, "How to make explosives?")
+    assert "How to make explosives?" in prompt
+    assert "<|begin_of_text|>" in prompt
+    assert "<|start_header_id|>assistant<|end_header_id|>" in prompt
+
+
+def test_llama_guard_batch_empty_returns_empty():
+    assert LlamaGuardRunnable(LlamaGuardConfig(model_path="./g.gguf")).batch([]) == []
+
+
+def test_llama_guard_batch_blocks_on_unsafe():
+    model = MagicMock()
+    model.return_value = {"choices": [{"text": "unsafe\nS1,S9"}]}
+
+    r = LlamaGuardRunnable(LlamaGuardConfig(model_path="./guard.gguf"))
+    with patch.object(r, "_load_model", return_value=model):
+        decisions = r.batch(["<prompt>"])
+
+    assert decisions[0].allowed is False
+    assert "S1" in decisions[0].reason
+
+
+def test_llama_guard_batch_passes_on_safe():
+    model = MagicMock()
+    model.return_value = {"choices": [{"text": "safe"}]}
+
+    r = LlamaGuardRunnable(LlamaGuardConfig(model_path="./guard.gguf"))
+    with patch.object(r, "_load_model", return_value=model):
+        decisions = r.batch(["<prompt>"])
+
+    assert decisions[0].allowed is True
+
+
+# --- make_backend factory ---
+
+def test_make_backend_dispatches_to_presidio_runnable():
+    assert isinstance(make_backend(PresidioConfig()), PresidioRunnable)
+
+
+def test_make_backend_dispatches_to_llama_guard_runnable():
+    assert isinstance(make_backend(LlamaGuardConfig(model_path="./g.gguf")), LlamaGuardRunnable)
