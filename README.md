@@ -20,9 +20,7 @@ uv sync
 
 # 2. (Optional) local guardrail backends — Presidio PII + Llama Guard content safety
 uv sync --group guardrails-local
-python -m spacy download en_core_web_lg
-huggingface-cli download meta-llama/Llama-Guard-3-1B-GGUF \
-  --include "Llama-Guard-3-1B.Q4_K_M.gguf" --local-dir ./models
+python startup.py   # checks and downloads spaCy en_core_web_lg + Llama Guard GGUF if absent
 
 # 3. Configure environment
 cp .env.example .env
@@ -56,6 +54,7 @@ python main.py --user alice --thread alice_abc12345
 ```bash
 uv sync                                               # install dependencies
 uv sync --group guardrails-local                      # + Presidio PII + Llama Guard backends
+python startup.py                                     # download spaCy + Llama Guard models if absent
 python main.py --user <USER_ID>                       # start chat session
 python main.py --user <USER_ID> --thread <THREAD_ID> # resume session
 python -m rag.indexer <path>                          # index docs (dir, .txt, or .pdf)
