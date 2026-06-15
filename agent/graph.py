@@ -37,6 +37,13 @@ def build_graph(llm, store: BaseStore, checkpointer):
     for t in make_memory_tools(store):
         registry.register(t, "memory")
 
+    # Index tool descriptions for semantic search (cheap; re-runs on every startup).
+    # Non-fatal: falls back to keyword search if embedding unavailable.
+    try:
+        registry.index_descriptions()
+    except Exception as e:
+        print(f"Warning: tool description indexing failed (keyword search active): {e}")
+
     # Resolve core tools from policy (always bound to LLM)
     core_tools = registry.get(policy["core_tools"])
 

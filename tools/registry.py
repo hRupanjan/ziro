@@ -7,6 +7,8 @@ from typing import Literal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
+_TOOLS_COLLECTION = "tools"
+
 
 class ToolDescriptor(BaseModel):
     qualified_name: str   # "namespace:tool_name"
@@ -52,6 +54,33 @@ class ToolRegistry:
             args_summary=_build_args_summary(tool),
         )
 
+    def index_descriptions(self, collection: str = _TOOLS_COLLECTION) -> int:
+        """Embed all registered tool descriptors into the tools vector-store collection.
+
+        Re-indexes on every call — cheap for small registries, ensures freshness.
+        Invalidates the retriever cache so the next search() picks up the new index.
+        """
+        from langchain_core.documents import Document
+        from rag.indexer import index_raw_documents
+        from rag.retriever import _CACHE
+
+        docs = [
+            Document(
+                page_content=f"{d.name}: {d.description}",
+                metadata={
+                    "qualified_name": d.qualified_name,
+                    "name": d.name,
+                    "namespace": d.namespace,
+                    "args_summary": d.args_summary,
+                },
+            )
+            for d in self._descriptors.values()
+        ]
+        count = index_raw_documents(docs, collection=collection)
+        # Invalidate stale cache entry so search() re-loads the fresh index.
+        _CACHE.pop(collection, None)
+        return count
+
     def resolve_qualified_name(self, name: str) -> str | None:
         """Qualified name for a raw or qualified input; None if ambiguous or missing."""
         if name in self._tools:
@@ -60,7 +89,21 @@ class ToolRegistry:
         return matches[0] if len(matches) == 1 else None
 
     def search(self, query: str, k: int = 5) -> list[ToolDescriptor]:
-        """Keyword search over tool names and descriptions (Phase-1 impl)."""
+        """Semantic search over embedded tool descriptions; keyword fallback if index unavailable."""
+        from rag.retriever import _load_vectorstore
+
+        vs = _load_vectorstore(_TOOLS_COLLECTION)
+        if vs is not None:
+            results = vs.similarity_search(query, k=k)
+            descriptors = [
+                self._descriptors[doc.metadata["qualified_name"]]
+                for doc in results
+                if doc.metadata.get("qualified_name") in self._descriptors
+            ]
+            if descriptors:
+                return descriptors
+
+        # Fallback: keyword match on name (+2) and description words (+0.5 each).
         q = query.lower()
         scored: list[tuple[float, ToolDescriptor]] = []
         for desc in self._descriptors.values():

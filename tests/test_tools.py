@@ -1,6 +1,9 @@
 """Tests for ToolRegistry, meta-tools, DynamicToolNode, and state reducer."""
 
+from unittest.mock import MagicMock, patch
+
 import pytest
+from langchain_core.documents import Document
 from langchain_core.tools import StructuredTool
 from langgraph.store.memory import InMemoryStore
 
@@ -222,3 +225,122 @@ def test_dynamic_tool_node_rejects_unactivated_tool():
     assert isinstance(msgs[0], ToolMessage)
     assert msgs[0].status == "error"
     assert "not active" in msgs[0].content
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 — index_descriptions + semantic search
+# ---------------------------------------------------------------------------
+
+def test_index_descriptions_builds_correct_documents():
+    """index_descriptions() passes Documents with correct content/metadata to indexer."""
+    reg = ToolRegistry()
+    reg.register(_make_tool("fetch_data", "Fetch data from remote API."), "api")
+    reg.register(_make_tool("send_alert", "Send an alert notification."), "notify")
+
+    captured: list[Document] = []
+
+    def fake_index(docs, collection="docs"):
+        captured.extend(docs)
+        return len(docs)
+
+    with patch("tools.registry.index_raw_documents" if False else "rag.indexer.index_raw_documents"):
+        # patch where it's imported inside the method
+        with patch("rag.retriever._CACHE", {}):
+            with patch("rag.indexer.index_raw_documents", side_effect=fake_index) as mock_idx:
+                with patch("rag.retriever._CACHE", {}):
+                    reg.index_descriptions(collection="tools")
+
+    assert mock_idx.called
+    call_docs = mock_idx.call_args[0][0]
+    qnames = {doc.metadata["qualified_name"] for doc in call_docs}
+    assert "api:fetch_data" in qnames
+    assert "notify:send_alert" in qnames
+
+    for doc in call_docs:
+        assert doc.metadata["qualified_name"] in ("api:fetch_data", "notify:send_alert")
+        assert "name" in doc.metadata
+        assert "namespace" in doc.metadata
+        assert "args_summary" in doc.metadata
+        # page_content is "<name>: <description>"
+        assert ":" in doc.page_content
+
+
+def test_index_descriptions_invalidates_retriever_cache():
+    """index_descriptions() removes stale 'tools' entry from retriever cache."""
+    reg = ToolRegistry()
+    reg.register(_make_tool("alpha", "Alpha tool."), "ns")
+
+    fake_cache: dict = {"tools": None}  # stale None entry
+
+    with patch("rag.indexer.index_raw_documents", return_value=1):
+        with patch("rag.retriever._CACHE", fake_cache):
+            reg.index_descriptions(collection="tools")
+
+    assert "tools" not in fake_cache
+
+
+def test_search_uses_semantic_when_vectorstore_available():
+    """search() returns results from the vectorstore when it's loaded."""
+    reg = ToolRegistry()
+    reg.register(_make_tool("weather_api", "Get current weather for a location."), "web")
+    reg.register(_make_tool("send_email", "Send an email message."), "mail")
+
+    # Mock vectorstore returning a weather_api hit
+    mock_doc = Document(
+        page_content="weather_api: Get current weather for a location.",
+        metadata={"qualified_name": "web:weather_api", "name": "weather_api",
+                  "namespace": "web", "args_summary": "query: string"},
+    )
+    mock_vs = MagicMock()
+    mock_vs.similarity_search.return_value = [mock_doc]
+
+    with patch("rag.retriever._load_vectorstore", return_value=mock_vs):
+        hits = reg.search("weather forecast", k=3)
+
+    assert len(hits) == 1
+    assert hits[0].qualified_name == "web:weather_api"
+    mock_vs.similarity_search.assert_called_once_with("weather forecast", k=3)
+
+
+def test_search_falls_back_to_keyword_when_vectorstore_unavailable():
+    """search() falls back to keyword scoring when vectorstore is None."""
+    reg = ToolRegistry()
+    reg.register(_make_tool("invoice_tool", "Fetch invoice data from ERP."), "erp")
+
+    with patch("rag.retriever._load_vectorstore", return_value=None):
+        hits = reg.search("invoice", k=5)
+
+    assert any(d.name == "invoice_tool" for d in hits)
+
+
+def test_search_falls_back_to_keyword_when_vectorstore_returns_unknown_names():
+    """search() falls back to keyword if vectorstore metadata has no known qualified_name."""
+    reg = ToolRegistry()
+    reg.register(_make_tool("known_tool", "Does known things."), "ns")
+
+    stale_doc = Document(
+        page_content="old_tool: Old description.",
+        metadata={"qualified_name": "ns:old_tool"},  # not in registry
+    )
+    mock_vs = MagicMock()
+    mock_vs.similarity_search.return_value = [stale_doc]
+
+    with patch("rag.retriever._load_vectorstore", return_value=mock_vs):
+        hits = reg.search("known", k=5)
+
+    # Fell back to keyword; finds known_tool by name match
+    assert any(d.name == "known_tool" for d in hits)
+
+
+def test_search_respects_k_with_vectorstore():
+    """search() passes k to vectorstore similarity_search."""
+    reg = ToolRegistry()
+    reg.register(_make_tool("t1", "Tool one."), "ns")
+
+    mock_vs = MagicMock()
+    mock_vs.similarity_search.return_value = []
+
+    with patch("rag.retriever._load_vectorstore", return_value=mock_vs):
+        reg.search("anything", k=7)
+
+    mock_vs.similarity_search.assert_called_once_with("anything", k=7)
