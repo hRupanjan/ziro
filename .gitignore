@@ -16,3 +16,4 @@ wheels/
 data/*.db
 data/*.db-*
 data/faiss_*/
+models/*.gguf

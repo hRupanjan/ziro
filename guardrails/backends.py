@@ -1,3 +1,4 @@
+import atexit
 import os
 from typing import Any
 
@@ -30,8 +31,21 @@ except ImportError:  # pragma: no cover
 
 _PIPELINE_CACHE: dict[str, Any] = {}
 
+
+def _cleanup_pipeline_cache() -> None:
+    for val in list(_PIPELINE_CACHE.values()):
+        if hasattr(val, "close"):
+            try:
+                val.close()
+            except Exception:
+                pass
+    _PIPELINE_CACHE.clear()
+
+
+atexit.register(_cleanup_pipeline_cache)
+
 LLAMA_GUARD_PROMPT = (
-    "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\n"
+    "<|start_header_id|>user<|end_header_id|>\n\n"
     "Task: Check if there is unsafe content in 'User' messages in conversations "
     "according our safety policy with the below categories.\n\n"
     "<BEGIN UNSAFE CONTENT CATEGORIES>\n"
@@ -179,7 +193,7 @@ class LlamaGuardRunnable(Runnable):
         model = self._load_model()
         results = []
         for prompt in inputs:
-            output = model(prompt, max_tokens=self._cfg.max_tokens, echo=False)
+            output = model(prompt, max_tokens=self._cfg.max_tokens, temperature=0, echo=False)
             raw = output["choices"][0]["text"].strip()
             if not raw:
                 raise RuntimeError("LlamaGuard returned an empty response; check n_ctx and model_path.")

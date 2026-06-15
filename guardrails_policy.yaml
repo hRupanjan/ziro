@@ -30,9 +30,9 @@ backends:
     type: llama_guard
     # Download GGUF:
     #   huggingface-cli download meta-llama/Llama-Guard-3-1B-GGUF \
-    #     --include "Llama-Guard-3-1B-Q4_K_M.gguf" --local-dir ./models
-    model_path: ./models/Llama-Guard-3-1B-Q4_K_M.gguf
-    n_ctx: 512
+    #     --include "Llama-Guard-3-1B.Q4_K_M.gguf" --local-dir ./models
+    model_path: ./models/Llama-Guard-3-1B.Q4_K_M.gguf
+    n_ctx: 2048
     n_threads: 4
     max_tokens: 32
 
