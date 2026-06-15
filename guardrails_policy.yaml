@@ -1,6 +1,6 @@
 version: "1"
-enable_input_guard: false
-enable_output_guard: false
+enable_input_guard: true
+enable_output_guard: true
 backend:
   type: openai
   base_url: https://openrouter.ai/api/v1
