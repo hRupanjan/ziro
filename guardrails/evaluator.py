@@ -24,10 +24,23 @@ class GuardrailEvaluator:
         return self._run_rules(text, self._policies.output_rules)
 
     def _run_rules(self, text: str, rules: list[PolicyRule]) -> tuple[bool, str, str]:
-        for rule in rules:
-            if not rule.enabled:
-                continue
-            decision: GuardrailDecision = self._backend.invoke(_build_prompt(rule, text))
-            if not decision.allowed and rule.severity == "block":
+        enabled = [r for r in rules if r.enabled]
+        if not enabled:
+            return False, "", ""
+
+        # Each backend can override how inputs are prepared.
+        # LocalClassifierRunnable.prepare_input() passes raw text.
+        # Fallback _build_prompt() wraps text in rule-evaluation context for LLMs.
+        inputs = [
+            self._backend.prepare_input(r, text)  # type: ignore[attr-defined]
+            if hasattr(self._backend, "prepare_input")
+            else _build_prompt(r, text)
+            for r in enabled
+        ]
+
+        decisions: list[GuardrailDecision] = self._backend.batch(inputs)
+
+        for rule, decision in zip(enabled, decisions):
+            if rule.severity == "block" and not decision.allowed:
                 return True, decision.reason, rule.name
         return False, "", ""

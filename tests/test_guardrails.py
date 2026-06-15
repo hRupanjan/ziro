@@ -47,16 +47,17 @@ def _pass_decision():
     return GuardrailDecision(allowed=True, reason="OK", category="")
 
 
-def _mock_backend(decision):
-    """Backend mock that responds to .invoke()."""
-    m = MagicMock()
-    m.invoke.return_value = decision
+def _mock_backend(decision: GuardrailDecision):
+    """Backend mock responding to .batch() with a single repeated decision."""
+    m = MagicMock(spec=["batch"])
+    m.batch.return_value = [decision]
     return m
 
 
-def _mock_backend_side_effect(decisions):
-    m = MagicMock()
-    m.invoke.side_effect = decisions
+def _mock_backend_multi(decisions: list):
+    """Backend mock returning a specific list of decisions from .batch()."""
+    m = MagicMock(spec=["batch"])
+    m.batch.return_value = decisions
     return m
 
 
@@ -115,11 +116,11 @@ def test_evaluate_output_passes_when_backend_allows():
 # ---------------------------------------------------------------------------
 
 def test_disabled_rule_skips_backend():
-    backend = MagicMock()
+    backend = MagicMock(spec=["batch"])
     rule = _make_rule(enabled=False)
     evaluator = _make_evaluator(input_rules=[rule], backend=backend)
     blocked, _, _ = evaluator.evaluate_input("any text")
-    backend.invoke.assert_not_called()
+    backend.batch.assert_not_called()
     assert blocked is False
 
 
@@ -140,13 +141,47 @@ def test_flag_severity_does_not_block():
 # ---------------------------------------------------------------------------
 
 def test_stops_on_first_blocking_rule():
-    backend = _mock_backend_side_effect([_block_decision("rule_one"), _pass_decision()])
+    decisions = [_block_decision("rule_one"), _pass_decision()]
+    backend = _mock_backend_multi(decisions)
     rules = [_make_rule("rule_one"), _make_rule("rule_two")]
     evaluator = _make_evaluator(input_rules=rules, backend=backend)
     blocked, _, category = evaluator.evaluate_input("text")
     assert blocked is True
     assert category == "rule_one"
-    assert backend.invoke.call_count == 1
+    assert backend.batch.call_count == 1  # one batch call, not one-per-rule
+
+
+# ---------------------------------------------------------------------------
+# GuardrailEvaluator — prepare_input dispatch
+# ---------------------------------------------------------------------------
+
+def test_evaluator_uses_prepare_input_when_backend_has_it():
+    """Evaluator calls backend.prepare_input() instead of _build_prompt() when available."""
+    m = MagicMock(spec=["batch", "prepare_input"])
+    m.prepare_input.side_effect = lambda rule, text: text
+    m.batch.return_value = [_pass_decision()]
+
+    rule = _make_rule("prompt_injection")
+    evaluator = _make_evaluator(input_rules=[rule], backend=m)
+    evaluator.evaluate_input("some raw text")
+
+    m.prepare_input.assert_called_once_with(rule, "some raw text")
+    m.batch.assert_called_once_with(["some raw text"])
+
+
+def test_evaluator_uses_build_prompt_when_no_prepare_input():
+    """Evaluator falls back to _build_prompt() when backend lacks prepare_input."""
+    m = MagicMock(spec=["batch"])  # no prepare_input attribute
+    m.batch.return_value = [_pass_decision()]
+
+    rule = _make_rule("harmful_content")
+    evaluator = _make_evaluator(input_rules=[rule], backend=m)
+    evaluator.evaluate_input("some raw text")
+
+    call_args = m.batch.call_args[0][0]  # first positional arg = list of prompts
+    assert len(call_args) == 1
+    assert "Policy rule:" in call_args[0]
+    assert "some raw text" in call_args[0]
 
 
 # ---------------------------------------------------------------------------
