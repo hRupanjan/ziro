@@ -47,6 +47,20 @@ backends:
     n_threads: 4
     max_tokens: 32
 
+  llm_policy:
+    type: openai
+    # Works with OpenRouter, Ollama, LM Studio, vLLM, or any OpenAI-compatible API.
+    # Set api_key_env to the env var holding your key; set base_url for non-OpenRouter endpoints.
+    # Examples:
+    #   Ollama local:  base_url: http://localhost:11434/v1  api_key_env: OLLAMA_API_KEY  model: llama3.2
+    #   OpenAI direct: base_url: https://api.openai.com/v1  api_key_env: OPENAI_API_KEY  model: gpt-4o-mini
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    model: google/gemini-2.5-flash-lite
+    temperature: 0.0
+    max_tokens: 128
+    max_concurrency: 4
+
 # ─── Input rules ───────────────────────────────────────────────────────────────
 input_rules:
   - name: prompt_injection
