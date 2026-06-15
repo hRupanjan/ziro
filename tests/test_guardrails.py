@@ -10,6 +10,44 @@ from guardrails.evaluator import GuardrailEvaluator
 from guardrails.policy_loader import load_policies
 from guardrails.backends import make_backend
 from guardrails import route_after_input_guard
+from guardrails.models import (
+    PresidioConfig, LlamaGuardConfig, LocalClassifierConfig,
+    PolicyConfig, PolicyRule,
+)
+
+
+def test_presidio_config_defaults():
+    cfg = PresidioConfig()
+    assert cfg.type == "presidio"
+    assert cfg.languages == ["en"]
+    assert cfg.score_threshold == 0.5
+    assert cfg.entities == []
+
+
+def test_llama_guard_config_fields():
+    cfg = LlamaGuardConfig(model_path="./guard.gguf")
+    assert cfg.type == "llama_guard"
+    assert cfg.n_ctx == 512
+    assert cfg.n_threads == 4
+    assert cfg.max_tokens == 32
+
+
+def test_policy_config_accepts_named_backends():
+    cfg = PolicyConfig(
+        backends={
+            "deberta": {"type": "local_classifier", "model_name": "protectai/deberta-v3-base-prompt-injection"},
+            "presidio": {"type": "presidio"},
+            "guard": {"type": "llama_guard", "model_path": "./guard.gguf"},
+        }
+    )
+    assert isinstance(cfg.backends["deberta"], LocalClassifierConfig)
+    assert isinstance(cfg.backends["presidio"], PresidioConfig)
+    assert isinstance(cfg.backends["guard"], LlamaGuardConfig)
+
+
+def test_policy_rule_backend_is_str_name():
+    rule = PolicyRule(name="pii", description="PII", refusal_message="No.", backend="presidio")
+    assert rule.backend == "presidio"
 
 
 # ---------------------------------------------------------------------------
@@ -61,13 +99,14 @@ def _mock_backend_multi(decisions: list):
     return m
 
 
-def _make_rule(name="test_rule", severity="block", enabled=True):
+def _make_rule(name="test_rule", severity="block", enabled=True, backend="default"):
     return PolicyRule(
         name=name,
         enabled=enabled,
         severity=severity,
         description="Test rule",
         refusal_message="Refused.",
+        backend=backend,
     )
 
 
@@ -204,14 +243,16 @@ def test_load_policies_reads_yaml(tmp_path, monkeypatch):
         "version": "1",
         "enable_input_guard": False,
         "enable_output_guard": True,
-        "backend": {"model": "llama3.2:3b", "base_url": "http://localhost:11434/v1", "api_key_env": "OLLAMA_KEY"},
+        "backends": {
+            "default": {"type": "openai", "model": "llama3.2:3b", "base_url": "http://localhost:11434/v1", "api_key_env": "OLLAMA_KEY"},
+        },
         "input_rules": [],
         "output_rules": [],
     }
     (tmp_path / "guardrails_policy.yaml").write_text(yaml.dump(data))
     policies = load_policies()
     assert policies.enable_input_guard is False
-    assert policies.backend.model == "llama3.2:3b"
+    assert policies.backends["default"].model == "llama3.2:3b"
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +260,7 @@ def test_load_policies_reads_yaml(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_make_backend_returns_runnable(monkeypatch):
+    from guardrails.backends import LLMGuardrailRunnable
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     cfg = BackendConfig()
     with patch("langchain_openai.ChatOpenAI") as MockLLM:
@@ -228,7 +270,7 @@ def test_make_backend_returns_runnable(monkeypatch):
         backend = make_backend(cfg)
         MockLLM.assert_called_once()
         mock_llm.with_structured_output.assert_called_once_with(GuardrailDecision)
-        assert backend is mock_llm.with_structured_output.return_value
+        assert isinstance(backend, LLMGuardrailRunnable)
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +304,7 @@ def test_graph_input_guard_blocks(tmp_path, monkeypatch):
         severity="block",
         description="Block harmful content.",
         refusal_message="I'm not able to help with that.",
+        backend="default",
     )
     policies = PolicyConfig(
         enable_input_guard=True,
@@ -300,6 +343,7 @@ def test_graph_output_guard_removes_blocked_message(tmp_path, monkeypatch):
         severity="block",
         description="Block harmful output.",
         refusal_message="I wasn't able to provide a safe response.",
+        backend="default",
     )
     policies = PolicyConfig(
         enable_input_guard=False,
@@ -354,11 +398,11 @@ def test_local_classifier_config_defaults():
 
 def test_policy_config_accepts_local_classifier_backend():
     policies = PolicyConfig(
-        backend=LocalClassifierConfig(),
+        backends={"classifier": LocalClassifierConfig()},
         input_rules=[],
         output_rules=[],
     )
-    assert policies.backend.type == "local_classifier"
+    assert policies.backends["classifier"].type == "local_classifier"
 
 
 # ---------------------------------------------------------------------------

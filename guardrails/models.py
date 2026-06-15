@@ -1,16 +1,9 @@
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, Field
 
 
-class PolicyRule(BaseModel):
-    name: str
-    enabled: bool = True
-    severity: Literal["block", "flag"] = "block"
-    description: str
-    refusal_message: str
-    refusal_templates: list[str] = []
-
+# --- Backend config classes (declared before PolicyRule so PolicyRule can reference AnyBackendConfig) ---
 
 class BackendConfig(BaseModel):
     type: Literal["openai"] = "openai"
@@ -31,17 +24,44 @@ class LocalClassifierConfig(BaseModel):
     threshold: float = 0.5
 
 
+class PresidioConfig(BaseModel):
+    type: Literal["presidio"] = "presidio"
+    languages: list[str] = ["en"]
+    entities: list[str] = []   # empty = all supported entity types
+    score_threshold: float = 0.5
+
+
+class LlamaGuardConfig(BaseModel):
+    type: Literal["llama_guard"] = "llama_guard"
+    model_path: str
+    n_ctx: int = 512
+    n_threads: int = 4
+    max_tokens: int = 32
+
+
 AnyBackendConfig = Annotated[
-    Union[BackendConfig, LocalClassifierConfig],
+    Union[BackendConfig, LocalClassifierConfig, PresidioConfig, LlamaGuardConfig],
     Field(discriminator="type"),
 ]
+
+
+# --- Rule and policy models ---
+
+class PolicyRule(BaseModel):
+    name: str
+    enabled: bool = True
+    severity: Literal["block", "flag"] = "block"
+    description: str
+    refusal_message: str
+    refusal_templates: list[str] = []
+    backend: str  # name of a key in PolicyConfig.backends
 
 
 class PolicyConfig(BaseModel):
     version: str = "1"
     enable_input_guard: bool = True
     enable_output_guard: bool = True
-    backend: AnyBackendConfig = Field(default_factory=BackendConfig)
+    backends: dict[str, AnyBackendConfig] = {}
     input_rules: list[PolicyRule] = []
     output_rules: list[PolicyRule] = []
     default_refusal_templates: list[str] = [
