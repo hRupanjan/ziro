@@ -1,11 +1,11 @@
 """Build and compile the LangGraph agent graph."""
 
 from langgraph.graph import END, START, StateGraph
-from langgraph.prebuilt import ToolNode
 from langgraph.store.base import BaseStore
 
-from agent.nodes import make_agent_node, make_memory_tools
+from agent.nodes import make_agent_node, make_dynamic_tool_node, make_memory_tools
 from agent.state import AgentState
+from config import load_tool_policy
 from guardrails import (
     GuardrailEvaluator,
     load_policies,
@@ -14,10 +14,11 @@ from guardrails import (
     route_after_input_guard,
 )
 from rag.retriever import make_rag_tools
+from tools.meta_tools import make_meta_tools
+from tools.registry import ToolRegistry
 
 
 def _make_agent_router(enable_output_guard: bool):
-    """Replaces tools_condition. Routes agent output to tools, output_guard, or END."""
     def route(state: AgentState) -> str:
         last = state["messages"][-1]
         if hasattr(last, "tool_calls") and last.tool_calls:
@@ -27,19 +28,30 @@ def _make_agent_router(enable_output_guard: bool):
 
 
 def build_graph(llm, store: BaseStore, checkpointer):
-    rag_tools = make_rag_tools()
-    memory_tools = make_memory_tools(store)
-    all_tools = rag_tools + memory_tools
+    policy = load_tool_policy()
 
-    llm_with_tools = llm.bind_tools(all_tools)
-    agent_node = make_agent_node(llm_with_tools, store)
+    # Build registry — register all local tools by namespace
+    registry = ToolRegistry()
+    for t in make_rag_tools():
+        registry.register(t, "rag")
+    for t in make_memory_tools(store):
+        registry.register(t, "memory")
+
+    # Resolve core tools from policy (always bound to LLM)
+    core_tools = registry.get(policy["core_tools"])
+
+    # Meta-tools (discovery surface, always bound)
+    meta_tools = make_meta_tools(registry, search_k=policy["search_k"])
+
+    agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store)
+    tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry)
 
     policies = load_policies()
     evaluator = GuardrailEvaluator.from_policies(policies)
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
-    graph.add_node("tools", ToolNode(all_tools))
+    graph.add_node("tools", tool_node)
 
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))

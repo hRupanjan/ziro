@@ -25,6 +25,19 @@ def load_agent_config() -> dict:
         return yaml.safe_load(f) or {}
 
 
+def load_tool_policy() -> dict:
+    path = Path("tool_policy.yaml")
+    if not path.exists():
+        return {"core_tools": [], "search_k": 5, "max_active": 20, "denylist": []}
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    data.setdefault("core_tools", [])
+    data.setdefault("search_k", 5)
+    data.setdefault("max_active", 20)
+    data.setdefault("denylist", [])
+    return data
+
+
 def get_llm():
     from langchain_openai import ChatOpenAI
 

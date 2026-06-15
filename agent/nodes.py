@@ -1,4 +1,4 @@
-"""Agent node and memory tools."""
+"""Agent node, DynamicToolNode, and memory tools."""
 
 from typing import Annotated
 
@@ -11,41 +11,117 @@ from agent.state import AgentState
 from config import load_agent_config
 from memory.store import load_memories
 from memory.store import save_memory as _save_memory
+from tools.registry import ToolRegistry
 
 BASE_SYSTEM = """\
 You are a helpful, knowledgeable assistant with persistent memory and access to a knowledge base.
 
-Available tools:
+Core tools (always available):
 - search_rag: Search indexed documents for relevant information
 - search_skills: Find specialized task instructions in the skills library
-- load_skill_ref: Load a specific reference or script file from a skill (progressive — only load what the current step needs)
+- load_skill_ref: Load a specific reference or script file from a skill (progressive)
 - save_memory: Persist important facts about the user for future sessions
 
-Guidelines:
-- Use search_rag when the user asks about topics that may be in the knowledge base.
-- Use search_skills when the user needs step-by-step guidance on a complex task.
-- Use load_skill_ref when search_skills lists available references and you need one for the current task step.
-- Use save_memory when the user shares important facts (name, goals, preferences) worth remembering.
+Tool discovery (use when a task needs capabilities beyond the core set):
+- search_tools: Find available tools by capability keyword
+- load_tools: Activate tools by name so they become callable this turn
+
+Discovery loop: search_tools("<keyword>") → pick names → load_tools([...]) → call the tool.
+Activated tools persist for the rest of this thread.
+
+Available tool namespaces: {namespaces}
 
 Long-term memories about this user:
 {memories}
 """
 
 
-def make_agent_node(llm_with_tools, store: BaseStore):
+def make_agent_node(
+    llm,
+    registry: ToolRegistry,
+    core_tools: list,
+    meta_tools: list,
+    store: BaseStore,
+):
     def agent_node(state: AgentState, config: RunnableConfig) -> dict:
+        active = registry.get(state.get("active_tools", []))
+        tools = core_tools + meta_tools + active
+        llm_with_tools = llm.bind_tools(tools)
+
         user_id = config["configurable"].get("user_id", "default")
         memories = load_memories(store, user_id)
         memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
-        prompt = BASE_SYSTEM.format(memories=memory_str)
+
+        namespaces = sorted({d.namespace for d in registry.all_descriptors()})
+        namespace_str = ", ".join(namespaces) if namespaces else "none registered"
+
+        prompt = BASE_SYSTEM.format(memories=memory_str, namespaces=namespace_str)
         custom = load_agent_config().get("system_prompt", "")
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
+
         system = SystemMessage(content=prompt)
         response = llm_with_tools.invoke([system] + state["messages"], config)
         return {"messages": [response]}
 
     return agent_node
+
+
+def make_dynamic_tool_node(
+    core_tools: list,
+    meta_tools: list,
+    registry: ToolRegistry,
+):
+    """Dispatch tool calls against the turn's active tool set.
+
+    Implements the same contract as ToolNode but without needing the LangGraph
+    runtime context, making it testable standalone and usable as a graph node.
+    Passes tool_call_id + state to every tool so that tools using InjectedToolCallId
+    or InjectedState receive them; tools that don't declare those params ignore extras.
+    Tools that return Command (e.g. load_tools) are returned immediately so that
+    LangGraph can apply the state update.
+    """
+    from langchain_core.messages import ToolMessage
+    from langgraph.types import Command
+
+    def dynamic_tool_node(state: AgentState, config: RunnableConfig):
+        active = registry.get(state.get("active_tools", []))
+        tool_map = {t.name: t for t in core_tools + meta_tools + active}
+
+        last = state["messages"][-1]
+        if not (hasattr(last, "tool_calls") and last.tool_calls):
+            return {"messages": []}
+
+        out: list = []
+        for tc in last.tool_calls:
+            name = tc["name"]
+            args = dict(tc.get("args", {}))
+            call_id = tc.get("id", "")
+
+            if name not in tool_map:
+                out.append(ToolMessage(
+                    f"Tool '{name}' is not active. "
+                    "Use search_tools() to find it, then load_tools() to activate.",
+                    tool_call_id=call_id,
+                    status="error",
+                ))
+                continue
+
+            tool_input = {**args, "tool_call_id": call_id, "state": state}
+            try:
+                result = tool_map[name].invoke(tool_input, config)
+            except Exception as exc:
+                out.append(ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error"))
+                continue
+
+            if isinstance(result, Command):
+                return result  # state-updating tool — let LangGraph process it
+
+            out.append(ToolMessage(str(result), tool_call_id=call_id))
+
+        return {"messages": out}
+
+    return dynamic_tool_node
 
 
 def make_memory_tools(store: BaseStore) -> list:
