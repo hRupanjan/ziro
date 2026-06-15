@@ -17,20 +17,22 @@ dependencies = [
     "sentence-transformers",
     # Local CPU classifiers (ProtectAI guardrail models)
     "transformers>=4.44",
-    "torch>=2.4",            # CPU-only install: pip install torch --index-url https://download.pytorch.org/whl/cpu
+    "torch>=2.4", # CPU-only install: pip install torch --index-url https://download.pytorch.org/whl/cpu
     # Vector stores
-    "langchain-community",  # FAISS dev store — pin minor series in production
-    "langchain-postgres",   # PGVector prod store
+    "langchain-community", # FAISS dev store — pin minor series in production
+    "langchain-postgres", # PGVector prod store
     "faiss-cpu",
     # Text processing
     "langchain-text-splitters",
     # Document loaders (optional formats)
-    "pypdf",  # PDF support
+    "pypdf", # PDF support
     # Persistence backends
-    "aiosqlite",                      # SQLite async driver (dev)
-    "langgraph-checkpoint-sqlite",    # SqliteSaver implementation (dev)
-    "psycopg[binary]",                # PostgreSQL driver (prod)
-    "langgraph-checkpoint-postgres",  # PostgresSaver implementation (prod)
+    "aiosqlite", # SQLite async driver (dev)
+    "langgraph-checkpoint-sqlite", # SqliteSaver implementation (dev)
+    "psycopg[binary]", # PostgreSQL driver (prod)
+    "langgraph-checkpoint-postgres", # PostgresSaver implementation (prod)
+    # MCP integration — progressive tool loading (Phase 3)
+    "langchain-mcp-adapters>=0.3.0",
     # Monitoring
     "langfuse",
     # Utilities

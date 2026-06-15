@@ -1,9 +1,11 @@
 """Build and compile the LangGraph agent graph."""
 
+from __future__ import annotations
+
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
 
-from agent.nodes import make_agent_node, make_dynamic_tool_node, make_memory_tools
+from agent.nodes import make_agent_node, make_dynamic_tool_node
 from agent.state import AgentState
 from config import load_tool_policy
 from guardrails import (
@@ -13,7 +15,6 @@ from guardrails import (
     make_output_guard_node,
     route_after_input_guard,
 )
-from rag.retriever import make_rag_tools
 from tools.meta_tools import make_meta_tools
 from tools.registry import ToolRegistry
 
@@ -27,27 +28,35 @@ def _make_agent_router(enable_output_guard: bool):
     return route
 
 
-def build_graph(llm, store: BaseStore, checkpointer):
+def build_graph(llm, store: BaseStore, checkpointer, registry: ToolRegistry | None = None):
+    """Compile the agent graph.
+
+    Args:
+        llm: Bound LLM instance.
+        store: Long-term memory store.
+        checkpointer: Thread-level checkpoint backend.
+        registry: Pre-built ToolRegistry (local + MCP tools already ingested).
+                  If None, a local-only registry is built automatically — useful
+                  for tests and offline runs where MCP is not needed.
+    """
     policy = load_tool_policy()
 
-    # Build registry — register all local tools by namespace
-    registry = ToolRegistry()
-    for t in make_rag_tools():
-        registry.register(t, "rag")
-    for t in make_memory_tools(store):
-        registry.register(t, "memory")
+    if registry is None:
+        # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.
+        from tools.bootstrap import build_local_registry
+        registry = build_local_registry(store)
 
-    # Index tool descriptions for semantic search (cheap; re-runs on every startup).
-    # Non-fatal: falls back to keyword search if embedding unavailable.
+    # Embed tool descriptions for semantic search (cheap; re-runs on every startup).
+    # Falls back to keyword search silently if embedding fails.
     try:
         registry.index_descriptions()
     except Exception as e:
         print(f"Warning: tool description indexing failed (keyword search active): {e}")
 
-    # Resolve core tools from policy (always bound to LLM)
+    # Resolve core tools from policy (always bound to LLM every turn).
     core_tools = registry.get(policy["core_tools"])
 
-    # Meta-tools (discovery surface, always bound)
+    # Meta-tools: the discovery surface — always bound.
     meta_tools = make_meta_tools(registry, search_k=policy["search_k"])
 
     agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store)

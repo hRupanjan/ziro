@@ -1,0 +1,38 @@
+# MCP server declarations — Phase 3 progressive tool loading.
+#
+# Add entries here to expose MCP servers to the agent.
+# Tools become discoverable via search_tools / load_tools; they are NOT
+# bound to the LLM until the model explicitly activates them.
+#
+# Top-level fields per server:
+#   transport:  "stdio" | "streamable_http" | "sse"
+#   command:    executable for stdio transport
+#   args:       CLI args list for stdio transport
+#   url:        endpoint for streamable_http / sse transports
+#   allowlist:  optional list of raw tool names to admit into the registry
+#               (omit or leave empty = all tools from that server)
+#   enabled:    set to false to disable without removing the entry (default: true)
+#
+# Example — filesystem server (requires Node.js + npx):
+#   filesystem:
+#     transport: stdio
+#     command: npx
+#     args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+#
+# Example — GitHub (requires GITHUB_TOKEN env var):
+#   github:
+#     transport: stdio
+#     command: npx
+#     args: ["-y", "@modelcontextprotocol/server-github"]
+#     allowlist:
+#       - search_repositories
+#       - get_file_contents
+#       - create_issue
+#       - list_issues
+#
+# Example — custom HTTP MCP server:
+#   custom:
+#     transport: streamable_http
+#     url: "http://localhost:8080/mcp"
+
+servers: {}
