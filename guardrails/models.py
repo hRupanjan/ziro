@@ -9,6 +9,7 @@ class PolicyRule(BaseModel):
     severity: Literal["block", "flag"] = "block"
     description: str
     refusal_message: str
+    refusal_templates: list[str] = []
 
 
 class BackendConfig(BaseModel):
@@ -43,6 +44,11 @@ class PolicyConfig(BaseModel):
     backend: AnyBackendConfig = Field(default_factory=BackendConfig)
     input_rules: list[PolicyRule] = []
     output_rules: list[PolicyRule] = []
+    default_refusal_templates: list[str] = [
+        "I'm unable to process that request.",
+        "That request can't be handled right now.",
+        "I can't help with that.",
+    ]
 
 
 class GuardrailDecision(BaseModel):

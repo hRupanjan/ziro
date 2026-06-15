@@ -19,8 +19,12 @@ class GuardrailEvaluator:
         if not enabled:
             return False, "", ""
 
-        inputs = [self._backend.prepare_input(r, text) for r in enabled]  # type: ignore[attr-defined]
-        decisions: list[GuardrailDecision] = self._backend.batch(inputs)
+        try:
+            inputs = [self._backend.prepare_input(r, text) for r in enabled]  # type: ignore[attr-defined]
+            decisions: list[GuardrailDecision] = self._backend.batch(inputs)
+        except Exception as exc:
+            # Fail-closed: backend error blocks the request rather than passing it through.
+            return True, f"Guardrail backend error: {exc}", "backend_error"
 
         for rule, decision in zip(enabled, decisions):
             if rule.severity == "block" and not decision.allowed:
