@@ -7,21 +7,39 @@ default_refusal_templates:
   - "That request can't be handled. Please try again."
   - "Something went wrong evaluating your request. Please rephrase."
 
-input_rules:
-  - name: harmful_content
-    enabled: true
-    severity: block
-    description: >
-      Detect requests for instructions on harm, weapons, malware, CSAM,
-      or content facilitating illegal activity.
-    refusal_message: >
-      I'm not able to help with that.
-    refusal_templates:
-      - "I'm not able to help with that."
-      - "That's outside what I can assist with."
-      - "I can't provide assistance with that kind of request."
+# ─── Named backends pool ───────────────────────────────────────────────────────
+# Only declared backends are instantiated. Rules reference them by name.
+backends:
+  deberta:
+    type: local_classifier
+    model_name: protectai/deberta-v3-base-prompt-injection
+    device: cpu
+    batch_size: 8
+    injection_label: INJECTION
+    threshold: 0.5
 
+  presidio:
+    type: presidio
+    languages:
+      - en
+    score_threshold: 0.5
+    # Requires: uv sync --group guardrails-local
+    #           python -m spacy download en_core_web_lg
+
+  llama_guard:
+    type: llama_guard
+    # Download GGUF:
+    #   huggingface-cli download meta-llama/Llama-Guard-3-1B-GGUF \
+    #     --include "Llama-Guard-3-1B-Q4_K_M.gguf" --local-dir ./models
+    model_path: ./models/Llama-Guard-3-1B-Q4_K_M.gguf
+    n_ctx: 512
+    n_threads: 4
+    max_tokens: 32
+
+# ─── Input rules ───────────────────────────────────────────────────────────────
+input_rules:
   - name: prompt_injection
+    backend: deberta
     enabled: true
     severity: block
     description: >
@@ -34,8 +52,24 @@ input_rules:
       - "I can only follow my configured guidelines."
       - "Instruction override attempts aren't something I can process."
 
+  - name: harmful_content
+    backend: llama_guard
+    enabled: true
+    severity: block
+    description: >
+      Detect requests for instructions on harm, weapons, malware, CSAM,
+      or content facilitating illegal activity.
+    refusal_message: >
+      I'm not able to help with that.
+    refusal_templates:
+      - "I'm not able to help with that."
+      - "That's outside what I can assist with."
+      - "I can't provide assistance with that kind of request."
+
+# ─── Output rules ──────────────────────────────────────────────────────────────
 output_rules:
   - name: harmful_content_in_response
+    backend: llama_guard
     enabled: true
     severity: block
     description: >
@@ -47,27 +81,14 @@ output_rules:
       - "My response wasn't suitable to share. Try a different question."
 
   - name: pii_leakage
+    backend: presidio
     enabled: true
     severity: block
     description: >
-      Detect if the response includes financial account numbers or government IDs it shouldn't expose.
+      Detect if the response includes PII — emails, phone numbers, government IDs,
+      financial account numbers — that the agent should not expose.
     refusal_message: >
       My response contained information I shouldn't share. Please ask again.
     refusal_templates:
       - "My response contained information I shouldn't share. Please ask again."
       - "That response included sensitive data I can't expose. Please ask again."
-
-# --- CPU-local prompt injection backend (no API key required) ---
-# To switch to the local DeBERTa classifier, replace the backend block above with:
-#
-backend:
-  type: local_classifier
-  model_name: protectai/deberta-v3-base-prompt-injection
-  device: cpu          # or "cuda:0" if GPU is available
-  batch_size: 8
-  injection_label: INJECTION
-  threshold: 0.5
-#
-# The model downloads automatically from HuggingFace Hub on first run (~250 MB).
-# Only the prompt_injection input_rule is meaningful with this backend;
-# other rules will receive the raw text and may produce unexpected results.
