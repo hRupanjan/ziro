@@ -1,6 +1,6 @@
-from typing import Literal
+from typing import Annotated, Literal, Union
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class PolicyRule(BaseModel):
@@ -12,6 +12,7 @@ class PolicyRule(BaseModel):
 
 
 class BackendConfig(BaseModel):
+    type: Literal["openai"] = "openai"
     base_url: str = "https://openrouter.ai/api/v1"
     api_key_env: str = "OPENROUTER_API_KEY"
     model: str = "google/gemini-2.5-flash-lite"
@@ -19,11 +20,26 @@ class BackendConfig(BaseModel):
     max_tokens: int = 128
 
 
+class LocalClassifierConfig(BaseModel):
+    type: Literal["local_classifier"] = "local_classifier"
+    model_name: str = "protectai/deberta-v3-base-prompt-injection"
+    device: str = "cpu"
+    batch_size: int = 8
+    injection_label: str = "INJECTION"
+    threshold: float = 0.5
+
+
+AnyBackendConfig = Annotated[
+    Union[BackendConfig, LocalClassifierConfig],
+    Field(discriminator="type"),
+]
+
+
 class PolicyConfig(BaseModel):
     version: str = "1"
     enable_input_guard: bool = True
     enable_output_guard: bool = True
-    backend: BackendConfig = BackendConfig()
+    backend: AnyBackendConfig = Field(default_factory=BackendConfig)
     input_rules: list[PolicyRule] = []
     output_rules: list[PolicyRule] = []
 

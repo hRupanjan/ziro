@@ -281,3 +281,33 @@ def test_graph_output_guard_removes_blocked_message(tmp_path, monkeypatch):
     assert any(isinstance(m, AIMessage) for m in msgs)
     refusal = next(m for m in msgs if isinstance(m, AIMessage))
     assert "safe response" in refusal.content
+
+
+# ---------------------------------------------------------------------------
+# models — LocalClassifierConfig and discriminated union
+# ---------------------------------------------------------------------------
+from guardrails.models import LocalClassifierConfig, AnyBackendConfig  # noqa: E402
+
+
+def test_backend_config_defaults_to_openai():
+    cfg = BackendConfig()
+    assert cfg.type == "openai"
+    assert cfg.model == "google/gemini-2.5-flash-lite"
+
+
+def test_local_classifier_config_defaults():
+    cfg = LocalClassifierConfig()
+    assert cfg.type == "local_classifier"
+    assert cfg.model_name == "protectai/deberta-v3-base-prompt-injection"
+    assert cfg.device == "cpu"
+    assert cfg.injection_label == "INJECTION"
+    assert cfg.threshold == 0.5
+
+
+def test_policy_config_accepts_local_classifier_backend():
+    policies = PolicyConfig(
+        backend=LocalClassifierConfig(),
+        input_rules=[],
+        output_rules=[],
+    )
+    assert policies.backend.type == "local_classifier"

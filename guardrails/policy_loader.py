@@ -13,4 +13,7 @@ def load_policies() -> PolicyConfig:
         return PolicyConfig()
     with path.open() as f:
         data = yaml.safe_load(f) or {}
+    # Backward compat: YAML written before the type discriminator was added
+    if "backend" in data and isinstance(data["backend"], dict):
+        data["backend"].setdefault("type", "openai")
     return PolicyConfig(**data)
