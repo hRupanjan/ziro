@@ -1,4 +1,3 @@
-from guardrails.backends import make_backend
 from guardrails.evaluator import GuardrailEvaluator
 from guardrails.models import (
     AnyBackendConfig,
@@ -19,7 +18,6 @@ def route_after_input_guard(state) -> str:
 
 
 __all__ = [
-    "make_backend",
     "GuardrailEvaluator",
     "AnyBackendConfig",
     "BackendConfig",
