@@ -15,6 +15,9 @@ dependencies = [
     # Embeddings — local, no extra API key required
     "langchain-huggingface",
     "sentence-transformers",
+    # Local CPU classifiers (ProtectAI guardrail models)
+    "transformers>=4.44",
+    "torch>=2.4",            # CPU-only install: pip install torch --index-url https://download.pytorch.org/whl/cpu
     # Vector stores
     "langchain-community",  # FAISS dev store — pin minor series in production
     "langchain-postgres",   # PGVector prod store
