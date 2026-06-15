@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+
 from langchain_core.runnables import Runnable
 
 from guardrails.models import GuardrailDecision, PolicyConfig, PolicyRule
@@ -22,6 +24,14 @@ class GuardrailEvaluator:
     def evaluate_output(self, text: str) -> tuple[bool, str, str]:
         return self._run_rules(text, self._policies.output_rules)
 
+    def _run_one_group(self, text: str, backend: Runnable, group: list[PolicyRule]) -> tuple[bool, str, str]:
+        inputs = [backend.prepare_input(r, text) for r in group]  # type: ignore[attr-defined]
+        decisions: list[GuardrailDecision] = backend.batch(inputs)
+        for rule, decision in zip(group, decisions):
+            if rule.severity == "block" and not decision.allowed:
+                return True, decision.reason, rule.name
+        return False, "", ""
+
     def _run_rules(self, text: str, rules: list[PolicyRule]) -> tuple[bool, str, str]:
         enabled = [r for r in rules if r.enabled]
         if not enabled:
@@ -38,14 +48,28 @@ class GuardrailEvaluator:
                 backend_groups[rule.backend] = (backend, [])
             backend_groups[rule.backend][1].append(rule)
 
-        try:
-            for backend, group in backend_groups.values():
-                inputs = [backend.prepare_input(r, text) for r in group]  # type: ignore[attr-defined]
-                decisions: list[GuardrailDecision] = backend.batch(inputs)
-                for rule, decision in zip(group, decisions):
-                    if rule.severity == "block" and not decision.allowed:
-                        return True, decision.reason, rule.name
-        except Exception as exc:
-            return True, f"Guardrail backend error: {exc}", "backend_error"
+        groups = list(backend_groups.values())
+
+        if len(groups) == 1:
+            backend, group = groups[0]
+            try:
+                return self._run_one_group(text, backend, group)
+            except Exception as exc:
+                return True, f"Guardrail backend error: {exc}", "backend_error"
+
+        # Multiple backends: run concurrently, report first block in declaration order.
+        with ThreadPoolExecutor(max_workers=len(groups)) as executor:
+            futures = [
+                executor.submit(self._run_one_group, text, backend, group)
+                for backend, group in groups
+            ]
+
+        for future in futures:
+            try:
+                blocked, reason, rule_name = future.result()
+                if blocked:
+                    return True, reason, rule_name
+            except Exception as exc:
+                return True, f"Guardrail backend error: {exc}", "backend_error"
 
         return False, "", ""

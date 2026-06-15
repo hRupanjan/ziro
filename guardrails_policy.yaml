@@ -23,6 +23,17 @@ backends:
     languages:
       - en
     score_threshold: 0.5
+    entities:
+      - CREDIT_CARD
+      - EMAIL_ADDRESS
+      - IBAN_CODE
+      - IP_ADDRESS
+      - PHONE_NUMBER
+      - US_BANK_NUMBER
+      - US_DRIVER_LICENSE
+      - US_ITIN
+      - US_PASSPORT
+      - US_SSN
     # Requires: uv sync --group guardrails-local
     #           python -m spacy download en_core_web_lg
 
