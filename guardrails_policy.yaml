@@ -1,7 +1,8 @@
 version: "1"
-enable_input_guard: true
-enable_output_guard: true
+enable_input_guard: false
+enable_output_guard: false
 backend:
+  type: openai
   base_url: https://openrouter.ai/api/v1
   api_key_env: OPENROUTER_API_KEY
   model: google/gemini-2.5-flash-lite
@@ -41,3 +42,18 @@ output_rules:
       Detect if the response includes financial account numbers or government IDs it shouldn't expose.
     refusal_message: >
       My response contained information I shouldn't share. Please ask again.
+
+# --- CPU-local prompt injection backend (no API key required) ---
+# To switch to the local DeBERTa classifier, replace the backend block above with:
+#
+# backend:
+#   type: local_classifier
+#   model_name: protectai/deberta-v3-base-prompt-injection
+#   device: cpu          # or "cuda:0" if GPU is available
+#   batch_size: 8
+#   injection_label: INJECTION
+#   threshold: 0.5
+#
+# The model downloads automatically from HuggingFace Hub on first run (~250 MB).
+# Only the prompt_injection input_rule is meaningful with this backend;
+# other rules will receive the raw text and may produce unexpected results.
