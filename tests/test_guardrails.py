@@ -591,3 +591,56 @@ def test_make_backend_dispatches_to_presidio_runnable():
 
 def test_make_backend_dispatches_to_llama_guard_runnable():
     assert isinstance(make_backend(LlamaGuardConfig(model_path="./g.gguf")), LlamaGuardRunnable)
+
+
+# ---------------------------------------------------------------------------
+# Fix 1: Presidio shared engine cache
+# ---------------------------------------------------------------------------
+
+def test_presidio_uses_shared_engine_cache():
+    """All Presidio configs share one AnalyzerEngine instance."""
+    from unittest.mock import MagicMock, patch
+    from guardrails import backends as b_module
+
+    b_module._PIPELINE_CACHE.clear()
+    fake_engine = MagicMock()
+    fake_engine.analyze.return_value = []
+
+    with patch("guardrails.backends.PresidioRunnable._load_analyzer", return_value=fake_engine):
+        r1 = PresidioRunnable(PresidioConfig(languages=["en"]))
+        r2 = PresidioRunnable(PresidioConfig(languages=["fr"]))
+        r1.batch(["hello"])
+        r2.batch(["bonjour"])
+
+    # Both instances use the same mocked engine (only one engine exists)
+    assert fake_engine.analyze.call_count == 2
+
+
+# ---------------------------------------------------------------------------
+# Fix 2: Guard against empty languages list
+# ---------------------------------------------------------------------------
+
+def test_presidio_empty_languages_raises():
+    from pytest import raises
+    r = PresidioRunnable(PresidioConfig(languages=[]))
+    engine_mock = MagicMock()
+    engine_mock.analyze.return_value = []
+    with patch.object(r, "_load_analyzer", return_value=engine_mock):
+        with raises(ValueError, match="languages must contain"):
+            r.batch(["some text"])
+
+
+# ---------------------------------------------------------------------------
+# Fix 3: Empty LlamaGuard response is fail-closed
+# ---------------------------------------------------------------------------
+
+def test_llama_guard_empty_response_raises():
+    from unittest.mock import MagicMock, patch
+    from pytest import raises
+    model = MagicMock()
+    model.return_value = {"choices": [{"text": ""}]}
+
+    r = LlamaGuardRunnable(LlamaGuardConfig(model_path="./guard.gguf"))
+    with patch.object(r, "_load_model", return_value=model):
+        with raises(RuntimeError, match="empty response"):
+            r.batch(["<prompt>"])

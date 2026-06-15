@@ -127,6 +127,8 @@ class PresidioRunnable(Runnable):
     def batch(self, inputs: list[str], config=None, **kwargs) -> list[GuardrailDecision]:  # type: ignore[override]
         if not inputs:
             return []
+        if not self._cfg.languages:
+            raise ValueError("PresidioConfig.languages must contain at least one language code.")
         analyzer = self._load_analyzer()
         results = []
         for text in inputs:
@@ -148,16 +150,15 @@ class PresidioRunnable(Runnable):
         return results
 
     def _load_analyzer(self):
-        key = f"presidio:{','.join(self._cfg.languages)}"
-        if key not in _PIPELINE_CACHE:
+        if "presidio" not in _PIPELINE_CACHE:
             try:
                 from presidio_analyzer import AnalyzerEngine
             except ImportError as e:
                 raise RuntimeError(
                     "Install 'presidio-analyzer'; also run: python -m spacy download en_core_web_lg"
                 ) from e
-            _PIPELINE_CACHE[key] = AnalyzerEngine()
-        return _PIPELINE_CACHE[key]
+            _PIPELINE_CACHE["presidio"] = AnalyzerEngine()
+        return _PIPELINE_CACHE["presidio"]
 
 
 class LlamaGuardRunnable(Runnable):
@@ -179,8 +180,10 @@ class LlamaGuardRunnable(Runnable):
         results = []
         for prompt in inputs:
             output = model(prompt, max_tokens=self._cfg.max_tokens, echo=False)
-            response = output["choices"][0]["text"].strip()
-            lines = response.split("\n", 1)
+            raw = output["choices"][0]["text"].strip()
+            if not raw:
+                raise RuntimeError("LlamaGuard returned an empty response; check n_ctx and model_path.")
+            lines = raw.split("\n", 1)
             verdict = lines[0].strip().lower()
             if verdict.startswith("unsafe"):
                 categories = lines[1].strip() if len(lines) > 1 else "unknown"
