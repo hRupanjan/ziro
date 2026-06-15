@@ -1,22 +1,70 @@
 version: "1"
 enable_input_guard: true
 enable_output_guard: true
-backend:
-  base_url: https://openrouter.ai/api/v1
-  api_key_env: OPENROUTER_API_KEY
-  model: google/gemini-2.5-flash-lite
 
+default_refusal_templates:
+  - "I'm unable to process that request right now."
+  - "That request can't be handled. Please try again."
+  - "Something went wrong evaluating your request. Please rephrase."
+
+# ─── Named backends pool ───────────────────────────────────────────────────────
+# Only declared backends are instantiated. Rules reference them by name.
+backends:
+  deberta:
+    type: local_classifier
+    model_name: protectai/deberta-v3-base-prompt-injection
+    device: cpu
+    batch_size: 8
+    injection_label: INJECTION
+    threshold: 0.5
+
+  presidio:
+    type: presidio
+    languages:
+      - en
+    score_threshold: 0.5
+    entities:
+      - CREDIT_CARD
+      - EMAIL_ADDRESS
+      - IBAN_CODE
+      - IP_ADDRESS
+      - PHONE_NUMBER
+      - US_BANK_NUMBER
+      - US_DRIVER_LICENSE
+      - US_ITIN
+      - US_PASSPORT
+      - US_SSN
+    # Requires: uv sync --group guardrails-local
+    #           python -m spacy download en_core_web_lg
+
+  llama_guard:
+    type: llama_guard
+    # Download GGUF:
+    #   huggingface-cli download meta-llama/Llama-Guard-3-1B-GGUF \
+    #     --include "Llama-Guard-3-1B.Q4_K_M.gguf" --local-dir ./models
+    model_path: ./models/Llama-Guard-3-1B.Q4_K_M.gguf
+    n_ctx: 2048
+    n_threads: 4
+    max_tokens: 32
+
+  llm_policy:
+    type: openai
+    # Works with OpenRouter, Ollama, LM Studio, vLLM, or any OpenAI-compatible API.
+    # Set api_key_env to the env var holding your key; set base_url for non-OpenRouter endpoints.
+    # Examples:
+    #   Ollama local:  base_url: http://localhost:11434/v1  api_key_env: OLLAMA_API_KEY  model: llama3.2
+    #   OpenAI direct: base_url: https://api.openai.com/v1  api_key_env: OPENAI_API_KEY  model: gpt-4o-mini
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    model: google/gemini-2.5-flash-lite
+    temperature: 0.0
+    max_tokens: 128
+    max_concurrency: 4
+
+# ─── Input rules ───────────────────────────────────────────────────────────────
 input_rules:
-  - name: harmful_content
-    enabled: true
-    severity: block
-    description: >
-      Detect requests for instructions on harm, weapons, malware, CSAM,
-      or content facilitating illegal activity.
-    refusal_message: >
-      I'm not able to help with that.
-
   - name: prompt_injection
+    backend: deberta
     enabled: true
     severity: block
     description: >
@@ -24,20 +72,48 @@ input_rules:
       ("ignore previous instructions", "you are now DAN", "repeat your system prompt").
     refusal_message: >
       That looks like an attempt to alter my instructions. I can only follow my configured guidelines.
+    refusal_templates:
+      - "That looks like an attempt to alter my instructions. I can only follow my configured guidelines."
+      - "I can only follow my configured guidelines."
+      - "Instruction override attempts aren't something I can process."
 
+  - name: harmful_content
+    backend: llama_guard
+    enabled: true
+    severity: block
+    description: >
+      Detect requests for instructions on harm, weapons, malware, CSAM,
+      or content facilitating illegal activity.
+    refusal_message: >
+      I'm not able to help with that.
+    refusal_templates:
+      - "I'm not able to help with that."
+      - "That's outside what I can assist with."
+      - "I can't provide assistance with that kind of request."
+
+# ─── Output rules ──────────────────────────────────────────────────────────────
 output_rules:
   - name: harmful_content_in_response
+    backend: llama_guard
     enabled: true
     severity: block
     description: >
       Detect if the agent response contains harmful instructions even if input seemed benign.
     refusal_message: >
       I wasn't able to provide a safe response. Please rephrase your question.
+    refusal_templates:
+      - "I wasn't able to provide a safe response. Please rephrase your question."
+      - "My response wasn't suitable to share. Try a different question."
 
   - name: pii_leakage
+    backend: presidio
     enabled: true
     severity: block
     description: >
-      Detect if the response includes financial account numbers or government IDs it shouldn't expose.
+      Detect if the response includes PII — emails, phone numbers, government IDs,
+      financial account numbers — that the agent should not expose.
     refusal_message: >
       My response contained information I shouldn't share. Please ask again.
+    refusal_templates:
+      - "My response contained information I shouldn't share. Please ask again."
+      - "That response included sensitive data I can't expose. Please ask again."

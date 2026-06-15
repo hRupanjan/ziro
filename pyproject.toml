@@ -15,6 +15,9 @@ dependencies = [
     # Embeddings — local, no extra API key required
     "langchain-huggingface",
     "sentence-transformers",
+    # Local CPU classifiers (ProtectAI guardrail models)
+    "transformers>=4.44",
+    "torch>=2.4",            # CPU-only install: pip install torch --index-url https://download.pytorch.org/whl/cpu
     # Vector stores
     "langchain-community",  # FAISS dev store — pin minor series in production
     "langchain-postgres",   # PGVector prod store
@@ -40,6 +43,13 @@ dev = [
     "mypy>=2.1.0",
     "pytest>=9.0.3",
     "types-pyyaml>=6.0.12.20260518",
+]
+guardrails-local = [
+    # PII detection — also run: python -m spacy download en_core_web_lg
+    "presidio-analyzer>=2.2",
+    # Llama Guard 3 GGUF — CPU-only install, no CUDA required
+    # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
+    "llama-cpp-python>=0.3",
 ]
 
 [tool.hatch.build.targets.wheel]

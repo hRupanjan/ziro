@@ -13,4 +13,8 @@ def load_policies() -> PolicyConfig:
         return PolicyConfig()
     with path.open() as f:
         data = yaml.safe_load(f) or {}
+    # Add default type discriminator to each named backend entry if missing.
+    for cfg in (data.get("backends") or {}).values():
+        if isinstance(cfg, dict):
+            cfg.setdefault("type", "openai")
     return PolicyConfig(**data)

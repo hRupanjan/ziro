@@ -9,7 +9,6 @@ from agent.state import AgentState
 from guardrails import (
     GuardrailEvaluator,
     load_policies,
-    make_backend,
     make_input_guard_node,
     make_output_guard_node,
     route_after_input_guard,
@@ -36,8 +35,7 @@ def build_graph(llm, store: BaseStore, checkpointer):
     agent_node = make_agent_node(llm_with_tools, store)
 
     policies = load_policies()
-    backend = make_backend(policies.backend)
-    evaluator = GuardrailEvaluator(backend, policies)
+    evaluator = GuardrailEvaluator.from_policies(policies)
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
