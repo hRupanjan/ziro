@@ -344,3 +344,247 @@ def test_search_respects_k_with_vectorstore():
         reg.search("anything", k=7)
 
     mock_vs.similarity_search.assert_called_once_with("anything", k=7)
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 — ReplaceActiveTools reducer support
+# ---------------------------------------------------------------------------
+
+def test_merge_unique_handles_replace():
+    from agent.state import ReplaceActiveTools
+    old = ["a:x", "a:y"]
+    new = ReplaceActiveTools(["a:z"])
+    result = _merge_unique(old, new)
+    assert result == ["a:z"]
+
+
+def test_merge_unique_replace_filters_non_strings():
+    from agent.state import ReplaceActiveTools
+    result = _merge_unique(["a:x"], ReplaceActiveTools(["a:y", 99, "a:z"]))  # type: ignore[list-item]
+    assert 99 not in result
+    assert "a:y" in result and "a:z" in result
+
+
+def test_merge_unique_replace_empty_clears_list():
+    from agent.state import ReplaceActiveTools
+    result = _merge_unique(["a:x", "a:y"], ReplaceActiveTools([]))
+    assert result == []
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 — list_tools
+# ---------------------------------------------------------------------------
+
+def test_list_tools_returns_all_namespaces():
+    from tools.meta_tools import make_meta_tools
+    reg = ToolRegistry()
+    reg.register(_make_tool("alpha", "Alpha desc."), "ns1")
+    reg.register(_make_tool("beta", "Beta desc."), "ns2")
+    meta = make_meta_tools(reg)
+    list_t = next(t for t in meta if t.name == "list_tools")
+    result = list_t.invoke({"namespace": ""})
+    assert "ns1" in result
+    assert "ns2" in result
+    assert "ns1:alpha" in result
+    assert "ns2:beta" in result
+
+
+def test_list_tools_filters_by_namespace():
+    from tools.meta_tools import make_meta_tools
+    reg = ToolRegistry()
+    reg.register(_make_tool("alpha", "Alpha desc."), "ns1")
+    reg.register(_make_tool("beta", "Beta desc."), "ns2")
+    meta = make_meta_tools(reg)
+    list_t = next(t for t in meta if t.name == "list_tools")
+    result = list_t.invoke({"namespace": "ns1"})
+    assert "ns1:alpha" in result
+    assert "ns2:beta" not in result
+
+
+def test_list_tools_unknown_namespace_returns_hint():
+    from tools.meta_tools import make_meta_tools
+    reg = ToolRegistry()
+    reg.register(_make_tool("alpha", "Alpha."), "ns1")
+    meta = make_meta_tools(reg)
+    list_t = next(t for t in meta if t.name == "list_tools")
+    result = list_t.invoke({"namespace": "nonexistent"})
+    assert "nonexistent" in result
+
+
+def test_list_tools_empty_registry_returns_hint():
+    from tools.meta_tools import make_meta_tools
+    reg = ToolRegistry()
+    meta = make_meta_tools(reg)
+    list_t = next(t for t in meta if t.name == "list_tools")
+    result = list_t.invoke({"namespace": ""})
+    assert "No tools" in result
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 — unload_tools
+# ---------------------------------------------------------------------------
+
+def _tc(tool, args: dict, tc_id: str, state: dict):
+    """Invoke a tool that uses InjectedToolCallId/InjectedState via ToolCall format."""
+    return tool.invoke({
+        "type": "tool_call",
+        "name": tool.name,
+        "id": tc_id,
+        "args": {**args, "state": state},
+    })
+
+
+def test_unload_tools_removes_from_active():
+    from langgraph.types import Command
+    from tools.meta_tools import make_meta_tools
+    from agent.state import ReplaceActiveTools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("alpha", "Alpha."), "ns")
+    reg.register(_make_tool("beta", "Beta."), "ns")
+    meta = make_meta_tools(reg)
+    unload_t = next(t for t in meta if t.name == "unload_tools")
+
+    state = {"active_tools": ["ns:alpha", "ns:beta"], "messages": []}
+    cmd = _tc(unload_t, {"names": ["ns:alpha"]}, "tc1", state)
+
+    assert isinstance(cmd, Command)
+    replace = cmd.update["active_tools"]
+    assert isinstance(replace, ReplaceActiveTools)
+    assert "ns:alpha" not in replace.tools
+    assert "ns:beta" in replace.tools
+
+
+def test_unload_tools_not_active_is_skipped():
+    from langgraph.types import Command
+    from tools.meta_tools import make_meta_tools
+    from agent.state import ReplaceActiveTools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("alpha", "Alpha."), "ns")
+    meta = make_meta_tools(reg)
+    unload_t = next(t for t in meta if t.name == "unload_tools")
+
+    state = {"active_tools": ["ns:alpha"], "messages": []}
+    cmd = _tc(unload_t, {"names": ["ns:gamma"]}, "tc2", state)
+
+    assert isinstance(cmd, Command)
+    replace = cmd.update["active_tools"]
+    assert isinstance(replace, ReplaceActiveTools)
+    assert replace.tools == ["ns:alpha"]  # unchanged
+    assert "skipped" in cmd.update["messages"][0].content
+
+
+def test_unload_tools_reducer_applies():
+    from agent.state import ReplaceActiveTools
+    old = ["ns:alpha", "ns:beta"]
+    replace = ReplaceActiveTools(["ns:beta"])
+    result = _merge_unique(old, replace)
+    assert result == ["ns:beta"]
+    assert "ns:alpha" not in result
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 — denylist enforcement
+# ---------------------------------------------------------------------------
+
+def test_load_tools_denylist_blocks_activation():
+    from langgraph.types import Command
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("dangerous", "Dangerous tool."), "ns")
+    meta = make_meta_tools(reg, denylist=["ns:dangerous"])
+    load_t = next(t for t in meta if t.name == "load_tools")
+
+    state = {"active_tools": [], "messages": []}
+    cmd = _tc(load_t, {"names": ["ns:dangerous"]}, "tc3", state)
+
+    assert isinstance(cmd, Command)
+    assert cmd.update["active_tools"] == []
+    assert "Blocked" in cmd.update["messages"][0].content
+
+
+def test_load_tools_denylist_allows_non_denied():
+    from langgraph.types import Command
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("safe", "Safe tool."), "ns")
+    reg.register(_make_tool("dangerous", "Dangerous tool."), "ns")
+    meta = make_meta_tools(reg, denylist=["ns:dangerous"])
+    load_t = next(t for t in meta if t.name == "load_tools")
+
+    state = {"active_tools": [], "messages": []}
+    cmd = _tc(load_t, {"names": ["ns:safe", "ns:dangerous"]}, "tc4", state)
+
+    assert isinstance(cmd, Command)
+    assert "ns:safe" in cmd.update["active_tools"]
+    assert "ns:dangerous" not in cmd.update["active_tools"]
+
+
+# ---------------------------------------------------------------------------
+# Phase 4 — max_active LRU eviction
+# ---------------------------------------------------------------------------
+
+def test_load_tools_evicts_oldest_when_max_active_exceeded():
+    from langgraph.types import Command
+    from tools.meta_tools import make_meta_tools
+    from agent.state import ReplaceActiveTools
+
+    reg = ToolRegistry()
+    for i in range(5):
+        reg.register(_make_tool(f"tool{i}", f"Tool {i}."), "ns")
+
+    meta = make_meta_tools(reg, max_active=3)
+    load_t = next(t for t in meta if t.name == "load_tools")
+
+    # Pre-load 2 tools; load 2 more → combined=4 > max_active=3 → evict 1 oldest
+    state = {"active_tools": ["ns:tool0", "ns:tool1"], "messages": []}
+    cmd = _tc(load_t, {"names": ["ns:tool2", "ns:tool3"]}, "tc5", state)
+
+    assert isinstance(cmd, Command)
+    replace = cmd.update["active_tools"]
+    assert isinstance(replace, ReplaceActiveTools)
+    assert len(replace.tools) == 3
+    assert "ns:tool0" not in replace.tools  # oldest evicted
+    assert "Evicted" in cmd.update["messages"][0].content
+
+
+def test_load_tools_no_eviction_within_max_active():
+    from langgraph.types import Command
+    from tools.meta_tools import make_meta_tools
+    from agent.state import ReplaceActiveTools
+
+    reg = ToolRegistry()
+    for i in range(3):
+        reg.register(_make_tool(f"tool{i}", f"Tool {i}."), "ns")
+
+    meta = make_meta_tools(reg, max_active=5)
+    load_t = next(t for t in meta if t.name == "load_tools")
+
+    state = {"active_tools": ["ns:tool0"], "messages": []}
+    cmd = _tc(load_t, {"names": ["ns:tool1", "ns:tool2"]}, "tc6", state)
+
+    assert isinstance(cmd, Command)
+    # Normal union path — active_tools is a plain list, not ReplaceActiveTools
+    assert not isinstance(cmd.update["active_tools"], ReplaceActiveTools)
+    assert "ns:tool1" in cmd.update["active_tools"]
+    assert "ns:tool2" in cmd.update["active_tools"]
+
+
+def test_load_tools_idempotent_already_active():
+    from langgraph.types import Command
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("alpha", "Alpha."), "ns")
+    meta = make_meta_tools(reg)
+    load_t = next(t for t in meta if t.name == "load_tools")
+
+    state = {"active_tools": ["ns:alpha"], "messages": []}
+    cmd = _tc(load_t, {"names": ["ns:alpha"]}, "tc7", state)
+
+    assert isinstance(cmd, Command)
+    # Already active — valid list is empty, no eviction needed
+    assert cmd.update["active_tools"] == []

@@ -1,5 +1,7 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
+import json
+import logging
 from typing import Annotated
 
 from langchain_core.messages import SystemMessage
@@ -12,6 +14,19 @@ from config import load_agent_config
 from memory.store import load_memories
 from memory.store import save_memory as _save_memory
 from tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+
+def _schema_bytes(tools: list) -> int:
+    """Approximate JSON-schema size in bytes for the given tools (proxy for token cost)."""
+    total = 0
+    for t in tools:
+        try:
+            total += len(json.dumps(t.get_input_schema().model_json_schema()))
+        except Exception:
+            pass
+    return total
 
 BASE_SYSTEM = """\
 You are a helpful, knowledgeable assistant with persistent memory and access to a knowledge base.
@@ -46,6 +61,26 @@ def make_agent_node(
     def agent_node(state: AgentState, config: RunnableConfig) -> dict:
         active = registry.get(state.get("active_tools", []))
         tools = core_tools + meta_tools + active
+
+        # Observability: log per-turn tool binding metrics
+        try:
+            all_deferred = registry.get([d.qualified_name for d in registry.all_descriptors()])
+            bound_bytes = _schema_bytes(tools)
+            all_bytes = _schema_bytes(core_tools + meta_tools + all_deferred)
+            savings_bytes = max(0, all_bytes - bound_bytes)
+            logger.info(
+                "agent_turn bound_tools=%d active_deferred=%d schema_bytes=%d "
+                "savings_bytes=%d savings_pct=%.0f active=%s",
+                len(tools),
+                len(active),
+                bound_bytes,
+                savings_bytes,
+                (savings_bytes / all_bytes * 100) if all_bytes else 0,
+                json.dumps(state.get("active_tools", [])),
+            )
+        except Exception:
+            pass
+
         llm_with_tools = llm.bind_tools(tools)
 
         user_id = config["configurable"].get("user_id", "default")

@@ -57,7 +57,12 @@ def build_graph(llm, store: BaseStore, checkpointer, registry: ToolRegistry | No
     core_tools = registry.get(policy["core_tools"])
 
     # Meta-tools: the discovery surface — always bound.
-    meta_tools = make_meta_tools(registry, search_k=policy["search_k"])
+    meta_tools = make_meta_tools(
+        registry,
+        search_k=policy["search_k"],
+        max_active=policy["max_active"],
+        denylist=policy.get("denylist", []),
+    )
 
     agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store)
     tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry)
