@@ -5,15 +5,19 @@ import pytest
 from unittest.mock import MagicMock, patch
 from langchain_core.messages import AIMessage, HumanMessage
 
-from guardrails.models import BackendConfig, GuardrailDecision, PolicyConfig, PolicyRule
+from guardrails.models import (
+    BackendConfig,
+    GuardrailDecision,
+    LlamaGuardConfig,
+    LocalClassifierConfig,
+    PolicyConfig,
+    PolicyRule,
+    PresidioConfig,
+)
 from guardrails.evaluator import GuardrailEvaluator
 from guardrails.policy_loader import load_policies
 from guardrails.backends import make_backend
 from guardrails import route_after_input_guard
-from guardrails.models import (
-    PresidioConfig, LlamaGuardConfig, LocalClassifierConfig,
-    PolicyConfig, PolicyRule,
-)
 
 
 def test_presidio_config_defaults():
