@@ -58,16 +58,21 @@ def make_agent_node(
     meta_tools: list,
     store: BaseStore,
 ):
+    # Compute once at build; registry is stable after graph construction.
+    try:
+        _all_deferred = registry.get([d.qualified_name for d in registry.all_descriptors()])
+        _all_bytes = _schema_bytes(core_tools + meta_tools + _all_deferred)
+    except Exception:
+        _all_bytes = 0
+
     def agent_node(state: AgentState, config: RunnableConfig) -> dict:
         active = registry.get(state.get("active_tools", []))
         tools = core_tools + meta_tools + active
 
         # Observability: log per-turn tool binding metrics
         try:
-            all_deferred = registry.get([d.qualified_name for d in registry.all_descriptors()])
             bound_bytes = _schema_bytes(tools)
-            all_bytes = _schema_bytes(core_tools + meta_tools + all_deferred)
-            savings_bytes = max(0, all_bytes - bound_bytes)
+            savings_bytes = max(0, _all_bytes - bound_bytes)
             logger.info(
                 "agent_turn bound_tools=%d active_deferred=%d schema_bytes=%d "
                 "savings_bytes=%d savings_pct=%.0f active=%s",
@@ -75,7 +80,7 @@ def make_agent_node(
                 len(active),
                 bound_bytes,
                 savings_bytes,
-                (savings_bytes / all_bytes * 100) if all_bytes else 0,
+                (savings_bytes / _all_bytes * 100) if _all_bytes else 0,
                 json.dumps(state.get("active_tools", [])),
             )
         except Exception:
@@ -109,12 +114,12 @@ def make_dynamic_tool_node(
 ):
     """Dispatch tool calls against the turn's active tool set.
 
-    Implements the same contract as ToolNode but without needing the LangGraph
-    runtime context, making it testable standalone and usable as a graph node.
-    Passes tool_call_id + state to every tool so that tools using InjectedToolCallId
-    or InjectedState receive them; tools that don't declare those params ignore extras.
-    Tools that return Command (e.g. load_tools) are returned immediately so that
-    LangGraph can apply the state update.
+    Uses the full ToolCall invocation format so that InjectedToolCallId receives
+    its value from the 'id' field (fixes the silent ValueError the flat-dict approach
+    produced). InjectedState is passed explicitly in args; plain tools ignore the
+    extra field (pydantic v2 extra="ignore" default). Command returns from state-
+    mutating tools (load_tools / unload_tools) are collected and merged so that
+    multi-call turns answer every tool_call_id and apply every state update.
     """
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
@@ -127,14 +132,16 @@ def make_dynamic_tool_node(
         if not (hasattr(last, "tool_calls") and last.tool_calls):
             return {"messages": []}
 
-        out: list = []
+        out_messages: list = []
+        state_update: dict = {}
+
         for tc in last.tool_calls:
             name = tc["name"]
             args = dict(tc.get("args", {}))
             call_id = tc.get("id", "")
 
             if name not in tool_map:
-                out.append(ToolMessage(
+                out_messages.append(ToolMessage(
                     f"Tool '{name}' is not active. "
                     "Use search_tools() to find it, then load_tools() to activate.",
                     tool_call_id=call_id,
@@ -142,19 +149,32 @@ def make_dynamic_tool_node(
                 ))
                 continue
 
-            tool_input = {**args, "tool_call_id": call_id, "state": state}
+            # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
+            # reads 'state' from args. Extra fields are ignored by pydantic for plain tools.
             try:
-                result = tool_map[name].invoke(tool_input, config)
+                result = tool_map[name].invoke({
+                    "type": "tool_call",
+                    "name": name,
+                    "id": call_id,
+                    "args": {**args, "state": state},
+                }, config)
             except Exception as exc:
-                out.append(ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error"))
+                out_messages.append(ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error"))
                 continue
 
             if isinstance(result, Command):
-                return result  # state-updating tool — let LangGraph process it
+                # Collect ack ToolMessage(s) from Command; accumulate state updates.
+                cmd_update = result.update or {}
+                out_messages.extend(cmd_update.get("messages", []))
+                for k, v in cmd_update.items():
+                    if k != "messages":
+                        state_update[k] = v
+            else:
+                out_messages.append(ToolMessage(str(result), tool_call_id=call_id))
 
-            out.append(ToolMessage(str(result), tool_call_id=call_id))
-
-        return {"messages": out}
+        if state_update:
+            return Command(update={**state_update, "messages": out_messages})
+        return {"messages": out_messages}
 
     return dynamic_tool_node
 

@@ -14,10 +14,10 @@
 #   enabled:    set to false to disable without removing the entry (default: true)
 #
 # Example — filesystem server (requires Node.js + npx):
-#   filesystem:
-#     transport: stdio
-#     command: npx
-#     args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+  filesystem:
+    transport: stdio
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
 #
 # Example — GitHub (requires GITHUB_TOKEN env var):
 #   github:
@@ -35,4 +35,4 @@
 #     transport: streamable_http
 #     url: "http://localhost:8080/mcp"
 
-servers: {}
+# servers: {}

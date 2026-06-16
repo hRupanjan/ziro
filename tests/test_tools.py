@@ -588,3 +588,137 @@ def test_load_tools_idempotent_already_active():
     assert isinstance(cmd, Command)
     # Already active — valid list is empty, no eviction needed
     assert cmd.update["active_tools"] == []
+
+
+# ---------------------------------------------------------------------------
+# Defect 1 regression — load_tools dispatched through dynamic_tool_node
+# ---------------------------------------------------------------------------
+
+def test_dynamic_tool_node_load_tools_activates():
+    """load_tools must activate via dynamic_tool_node (was broken: ValueError on InjectedState)."""
+    from langchain_core.messages import AIMessage
+    from langchain_core.messages.tool import tool_call
+    from langgraph.types import Command
+    from agent.nodes import make_dynamic_tool_node
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("my_tool", "A test tool."), "test_ns")
+
+    meta = make_meta_tools(reg)
+    node = make_dynamic_tool_node([], meta, reg)
+
+    tc = tool_call(name="load_tools", args={"names": ["test_ns:my_tool"]}, id="tc_load1")
+    ai_msg = AIMessage(content="", tool_calls=[tc])
+    state = {"messages": [ai_msg], "active_tools": []}
+    config = {"configurable": {"user_id": "test"}}
+
+    result = node(state, config)
+
+    assert isinstance(result, Command), f"Expected Command, got {type(result)}"
+    assert "test_ns:my_tool" in result.update.get("active_tools", [])
+
+
+def test_dynamic_tool_node_unknown_plus_known_answers_both():
+    """Mixed unknown+known calls: error for unknown, normal dispatch for known."""
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.messages.tool import tool_call
+    from langgraph.types import Command
+    from agent.nodes import make_dynamic_tool_node
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("my_tool", "A test tool."), "test_ns")
+
+    meta = make_meta_tools(reg)
+    node = make_dynamic_tool_node([], meta, reg)
+
+    tc_unknown = tool_call(name="ghost_tool", args={}, id="tc_unknown")
+    tc_known = tool_call(name="load_tools", args={"names": ["test_ns:my_tool"]}, id="tc_known")
+    ai_msg = AIMessage(content="", tool_calls=[tc_unknown, tc_known])
+    state = {"messages": [ai_msg], "active_tools": []}
+    config = {"configurable": {"user_id": "test"}}
+
+    result = node(state, config)
+
+    # load_tools returns Command; error and ack must both appear in messages
+    assert isinstance(result, Command)
+    msgs = result.update.get("messages", [])
+    tool_msg_ids = {m.tool_call_id for m in msgs if isinstance(m, ToolMessage)}
+    assert "tc_unknown" in tool_msg_ids, "unknown call must get a ToolMessage"
+    assert "tc_known" in tool_msg_ids, "known call (load_tools ack) must get a ToolMessage"
+    assert "test_ns:my_tool" in result.update.get("active_tools", [])
+
+
+# ---------------------------------------------------------------------------
+# Defect 2 + integration — active_tools through compiled graph + checkpointer
+# ---------------------------------------------------------------------------
+
+async def _run_active_tools_integration(db_path):
+    from langchain_core.messages import AIMessage
+    from langchain_core.messages.tool import tool_call
+    from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+    from langgraph.graph import END, StateGraph
+    from agent.nodes import make_dynamic_tool_node
+    from agent.state import AgentState
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    reg.register(_make_tool("my_tool", "My test tool."), "test_ns")
+    for i in range(3):
+        reg.register(_make_tool(f"extra_{i}", f"Extra tool {i}."), "extra")
+
+    meta = make_meta_tools(reg, max_active=2)
+    dtn = make_dynamic_tool_node([], meta, reg)
+
+    builder = StateGraph(AgentState)
+    builder.add_node("tools", dtn)
+    builder.set_entry_point("tools")
+    builder.add_edge("tools", END)
+
+    async with AsyncSqliteSaver.from_conn_string(str(db_path)) as cp:
+        graph = builder.compile(checkpointer=cp)
+        thread = {"configurable": {"thread_id": "integ-thread", "user_id": "tester"}}
+
+        # Turn 1: activate test_ns:my_tool — was crashing with TypeError (ReplaceActiveTools not serializable)
+        tc1 = tool_call(name="load_tools", args={"names": ["test_ns:my_tool"]}, id="t1")
+        out1 = await graph.ainvoke(
+            {"messages": [AIMessage(content="", tool_calls=[tc1])],
+             "active_tools": [], "guardrail_blocked": False,
+             "guardrail_reason": "", "guardrail_category": ""},
+            thread,
+        )
+        assert "test_ns:my_tool" in out1["active_tools"], out1["active_tools"]
+
+        # Turn 2: add extra_0 + extra_1 — combined=3 > max_active=2 → LRU eviction
+        tc2 = tool_call(name="load_tools", args={"names": ["extra:extra_0", "extra:extra_1"]}, id="t2")
+        out2 = await graph.ainvoke(
+            {"messages": [AIMessage(content="", tool_calls=[tc2])]},
+            thread,
+        )
+        assert "extra:extra_0" in out2["active_tools"], out2["active_tools"]
+        assert "extra:extra_1" in out2["active_tools"], out2["active_tools"]
+        assert "test_ns:my_tool" not in out2["active_tools"], "oldest must be evicted"
+
+        # Turn 3: unload extra_0 — was crashing with TypeError before @dataclass fix
+        tc3 = tool_call(name="unload_tools", args={"names": ["extra:extra_0"]}, id="t3")
+        out3 = await graph.ainvoke(
+            {"messages": [AIMessage(content="", tool_calls=[tc3])]},
+            thread,
+        )
+        assert "extra:extra_0" not in out3["active_tools"], out3["active_tools"]
+        assert "extra:extra_1" in out3["active_tools"], out3["active_tools"]
+
+        # Turn 4: resume same thread — active_tools must be restored from checkpoint
+        tc4 = tool_call(name="unload_tools", args={"names": ["extra:extra_1"]}, id="t4")
+        out4 = await graph.ainvoke(
+            {"messages": [AIMessage(content="", tool_calls=[tc4])]},
+            thread,
+        )
+        assert out4["active_tools"] == [], out4["active_tools"]
+
+
+def test_active_tools_integration_with_checkpointer(tmp_path):
+    """End-to-end: activation, LRU eviction, unload, and thread resume through AsyncSqliteSaver."""
+    import asyncio
+    asyncio.run(_run_active_tools_integration(tmp_path / "integ.db"))
