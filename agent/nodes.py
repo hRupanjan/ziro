@@ -1,7 +1,6 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
 import json
-import logging
 from typing import Annotated
 
 from langchain_core.messages import SystemMessage
@@ -14,8 +13,7 @@ from config import load_agent_config
 from memory.store import load_memories
 from memory.store import save_memory as _save_memory
 from tools.registry import ToolRegistry
-
-logger = logging.getLogger(__name__)
+from loguru import logger
 
 
 def _schema_bytes(tools: list) -> int:
@@ -74,8 +72,8 @@ def make_agent_node(
             bound_bytes = _schema_bytes(tools)
             savings_bytes = max(0, _all_bytes - bound_bytes)
             logger.info(
-                "agent_turn bound_tools=%d active_deferred=%d schema_bytes=%d "
-                "savings_bytes=%d savings_pct=%.0f active=%s",
+                "agent_turn bound_tools={} active_deferred={} schema_bytes={} "
+                "savings_bytes={} savings_pct={} active={}",
                 len(tools),
                 len(active),
                 bound_bytes,

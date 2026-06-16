@@ -44,7 +44,7 @@ def ingest_mcp_tools(
         for tool in tools:
             registry.register(tool, namespace=server_name, source="mcp")
         if tools:
-            import logging
-            logging.getLogger(__name__).info(
-                "Registered %d MCP tool(s) from server '%s'", len(tools), server_name
+            from loguru import logger
+            logger.info(
+                "Registered {} MCP tool(s) from server '{}'", len(tools), server_name
             )

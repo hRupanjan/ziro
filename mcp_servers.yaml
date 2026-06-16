@@ -17,7 +17,7 @@ servers:
   filesystem:
     transport: stdio
     command: npx
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "./tmp"]
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
     enabled: true
 
   # GitHub — requires GITHUB_TOKEN env var

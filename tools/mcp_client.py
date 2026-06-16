@@ -16,7 +16,7 @@ Design decisions:
 from __future__ import annotations
 
 import asyncio
-import logging
+from loguru import logger
 from typing import Any, Union
 
 from langchain_core.tools import BaseTool
@@ -26,8 +26,6 @@ from langchain_mcp_adapters.sessions import (
     StreamableHttpConnection,
     WebsocketConnection,
 )
-
-logger = logging.getLogger(__name__)
 
 _MCPConnection = Union[StdioConnection, SSEConnection, StreamableHttpConnection, WebsocketConnection]
 
@@ -62,10 +60,10 @@ async def _fetch_one(client: Any, server_name: str) -> list[BaseTool]:
     """Fetch tools from one server. Returns [] on any error so failures are non-fatal."""
     try:
         tools: list[BaseTool] = await client.get_tools(server_name=server_name)
-        logger.info("MCP '%s': fetched %d tool(s)", server_name, len(tools))
+        logger.info("MCP '{}': fetched {} tool(s)", server_name, len(tools))
         return tools
     except Exception as exc:
-        logger.warning("MCP '%s' unavailable — skipping. Reason: %s", server_name, exc)
+        logger.warning("MCP '{}' unavailable — skipping. Reason: {}", server_name, exc)
         return []
 
 
@@ -76,7 +74,7 @@ def _apply_allowlist(tools: list[BaseTool], allowlist: list[str] | None) -> list
     filtered = [t for t in tools if t.name in allowed]
     missing = allowed - {t.name for t in filtered}
     if missing:
-        logger.warning("Allowlist names not found in server response: %s", missing)
+        logger.warning("Allowlist names not found in server response: {}", missing)
     return filtered
 
 

@@ -43,6 +43,7 @@ dependencies = [
     # Llama Guard 3 GGUF — CPU-only install, no CUDA required
     # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
     "llama-cpp-python>=0.3",
+    "loguru>=0.7.3",
 ]
 
 [dependency-groups]
