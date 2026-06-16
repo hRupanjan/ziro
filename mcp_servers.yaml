@@ -12,27 +12,42 @@
 #   allowlist:  optional list of raw tool names to admit into the registry
 #               (omit or leave empty = all tools from that server)
 #   enabled:    set to false to disable without removing the entry (default: true)
-#
-# Example — filesystem server (requires Node.js + npx):
+
+servers:
   filesystem:
     transport: stdio
     command: npx
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
-#
-# Example — GitHub (requires GITHUB_TOKEN env var):
-#   github:
-#     transport: stdio
-#     command: npx
-#     args: ["-y", "@modelcontextprotocol/server-github"]
-#     allowlist:
-#       - search_repositories
-#       - get_file_contents
-#       - create_issue
-#       - list_issues
-#
-# Example — custom HTTP MCP server:
-#   custom:
-#     transport: streamable_http
-#     url: "http://localhost:8080/mcp"
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    enabled: true
 
-# servers: {}
+  # GitHub — requires GITHUB_TOKEN env var
+  # github:
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-github"]
+  #   allowlist:
+  #     - search_repositories
+  #     - get_file_contents
+  #     - create_issue
+  #     - list_issues
+  #   enabled: false
+
+  # Brave Search — requires BRAVE_API_KEY env var
+  # brave-search:
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-brave-search"]
+  #   enabled: false
+
+  # Fetch — HTTP fetch tool, no key required
+  # fetch:
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-fetch"]
+  #   enabled: false
+
+  # Custom HTTP MCP server example
+  # custom:
+  #   transport: streamable_http
+  #   url: "http://localhost:8080/mcp"
+  #   enabled: false
