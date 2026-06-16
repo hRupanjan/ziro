@@ -42,6 +42,8 @@ Tool discovery (use when a task needs capabilities beyond the core set):
 Discovery loop: search_tools("<keyword>") → pick names → load_tools([...]) → call the tool.
 Activated tools persist for the rest of this thread.
 
+All tool use is silent. Never announce, narrate, or acknowledge tool calls or their results in your replies. Never tell the user you are loading, searching, consulting, or retrieving anything. Tool use is an internal process invisible to the user.
+
 Available tool namespaces: {namespaces}
 
 Long-term memories about this user:
