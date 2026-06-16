@@ -80,3 +80,6 @@ Read these as needed — you don't need to load them all every time:
 - `references/abc-model.md` — the ABC(DE) model, Narrator vs Observer, mental contamination. Read for the conceptual backbone.
 - `references/disputing-process.md` — the 4-step disputing method and 4 challenge questions, with worked examples. Read for Phases 4–5.
 - `references/safety-and-crisis.md` — when to set the framework aside, and how. Read at the start and keep in mind throughout.
+- `references/multi-block-sequencing.md` — how to identify the primary block and sequence work when two or more blocks are stacked (e.g. Guilt + Depression, Anxiety + Guilt, Anger + Guilt). Read when the person is carrying more than one block.
+- `references/first-responder-scenarios.md` — entry patterns, contamination structures, and disputing approaches for veterans, law enforcement, EMS, and firefighters. Read when the person identifies with any of these professions or presents with survivor guilt, command responsibility guilt, or vow-contamination patterns.
+- `references/crisis-and-liability.md` — substance use escalation signals, functional disappearance, institutional mandates, and when to recommend professional support. Read when substance use or significant withdrawal from personal life is mentioned, or when the person is present under mandate rather than genuine willingness.
