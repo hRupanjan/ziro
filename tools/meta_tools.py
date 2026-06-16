@@ -64,6 +64,7 @@ def make_meta_tools(
         valid: list[str] = []
         rejected: list[str] = []
         denied: list[str] = []
+        already_active: list[str] = []
 
         for name in names:
             qname = registry.resolve_qualified_name(name)
@@ -74,7 +75,8 @@ def make_meta_tools(
             elif qname not in current_set:
                 valid.append(qname)
                 current_set.add(qname)
-            # else: already active — idempotent, no-op
+            else:
+                already_active.append(qname)
 
         # LRU eviction: trim oldest from front when adding valid would exceed max_active
         combined = current + valid
@@ -87,6 +89,8 @@ def make_meta_tools(
         parts: list[str] = []
         if valid:
             parts.append(f"Activated: {', '.join(valid)}")
+        if already_active:
+            parts.append(f"Already active (callable now): {', '.join(already_active)}")
         if denied:
             parts.append(f"Blocked by policy: {', '.join(denied)}")
         if rejected:

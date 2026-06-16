@@ -588,6 +588,10 @@ def test_load_tools_idempotent_already_active():
     assert isinstance(cmd, Command)
     # Already active — valid list is empty, no eviction needed
     assert cmd.update["active_tools"] == []
+    # Must NOT return "No names provided." — tells LLM the tool is callable
+    ack = cmd.update["messages"][0].content
+    assert "Already active" in ack, f"Expected 'Already active' in ack, got: {ack!r}"
+    assert "No names provided" not in ack
 
 
 # ---------------------------------------------------------------------------
@@ -822,6 +826,31 @@ def test_mcp_tool_dispatched_by_dynamic_tool_node():
     result = node(state, {"configurable": {}})
     msgs = result["messages"] if isinstance(result, dict) else result.update.get("messages", [])
     assert any(isinstance(m, ToolMessage) and m.tool_call_id == "tc_mcp2" for m in msgs)
+
+
+def test_mcp_tool_dispatched_by_dynamic_tool_node_with_qualified_name():
+    """DynamicToolNode accepts qualified active tool names shown by search_tools/load_tools."""
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.messages.tool import tool_call
+    from tools.bootstrap import ingest_mcp_tools
+    from tools.meta_tools import make_meta_tools
+    from agent.nodes import make_dynamic_tool_node
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"filesystem": [_make_tool("list_allowed_directories", "List allowed dirs.")]})
+    meta = make_meta_tools(reg)
+    node = make_dynamic_tool_node([], meta, reg)
+
+    tc = tool_call(name="filesystem:list_allowed_directories", args={"query": ""}, id="tc_mcp_qn")
+    ai_msg = AIMessage(content="", tool_calls=[tc])
+    state = {
+        "messages": [ai_msg],
+        "active_tools": ["filesystem:list_allowed_directories"],
+    }
+    result = node(state, {"configurable": {}})
+    msgs = result["messages"] if isinstance(result, dict) else result.update.get("messages", [])
+    assert any(isinstance(m, ToolMessage) and m.tool_call_id == "tc_mcp_qn" for m in msgs)
+    assert not any(isinstance(m, ToolMessage) and m.status == "error" for m in msgs)
 
 
 def test_mcp_tool_not_bound_before_activation():

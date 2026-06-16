@@ -99,7 +99,27 @@ def make_agent_node(
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
         system = SystemMessage(content=prompt)
-        response = llm_with_tools.invoke([system] + state["messages"], config)
+
+        # Strip malformed empty AI messages (persisted from prior API errors) so they
+        # don't corrupt the conversation history sent to the provider.
+        clean_messages = [
+            m for m in state["messages"]
+            if not (
+                getattr(m, "type", None) == "ai"
+                and not getattr(m, "content", None)
+                and not getattr(m, "tool_calls", None)
+            )
+        ]
+
+        response = llm_with_tools.invoke([system] + clean_messages, config)
+
+        # Don't persist empty error responses — they corrupt subsequent turns.
+        finish_reason = getattr(response, "response_metadata", {}).get("finish_reason", "")
+        if finish_reason == "error" or (not response.content and not getattr(response, "tool_calls", None)):
+            logger.warning("agent_turn LLM returned empty/error response finish_reason={}", finish_reason)
+            from langchain_core.messages import AIMessage
+            return {"messages": [AIMessage(content="I encountered an error processing your request. Please try again.")]}
+
         return {"messages": [response]}
 
     return agent_node
@@ -122,9 +142,30 @@ def make_dynamic_tool_node(
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
 
-    def dynamic_tool_node(state: AgentState, config: RunnableConfig):
-        active = registry.get(state.get("active_tools", []))
+    async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
+        active_names = state.get("active_tools", [])
+        active = registry.get(active_names)
         tool_map = {t.name: t for t in core_tools + meta_tools + active}
+        invoke_name_map = {t.name: t.name for t in core_tools + meta_tools + active}
+
+        # The discovery surface exposes deferred tools as qualified names
+        # ("namespace:tool") to avoid collisions. Some models call that exact
+        # name after load_tools(), while the underlying LangChain tool keeps
+        # its raw MCP name. Accept qualified (colon), underscore-normalized, and
+        # raw names — all invoke the same underlying tool.
+        for qname in active_names:
+            tools_for_name = registry.get([qname])
+            if not tools_for_name:
+                continue
+            tool_obj = tools_for_name[0]
+            tool_map[qname] = tool_obj
+            invoke_name_map[qname] = tool_obj.name
+            # Models sometimes normalize "namespace:tool" → "namespace_tool" when
+            # colons aren't valid in the provider's tool-name regex. Register both.
+            underscore_alias = qname.replace(":", "_")
+            if underscore_alias not in tool_map:
+                tool_map[underscore_alias] = tool_obj
+                invoke_name_map[underscore_alias] = tool_obj.name
 
         last = state["messages"][-1]
         if not (hasattr(last, "tool_calls") and last.tool_calls):
@@ -149,10 +190,12 @@ def make_dynamic_tool_node(
 
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
             # reads 'state' from args. Extra fields are ignored by pydantic for plain tools.
+            # Use ainvoke so async-only MCP tools (coroutine-only StructuredTools) work.
             try:
-                result = tool_map[name].invoke({
+                invoke_name = invoke_name_map.get(name, name)
+                result = await tool_map[name].ainvoke({
                     "type": "tool_call",
-                    "name": name,
+                    "name": invoke_name,
                     "id": call_id,
                     "args": {**args, "state": state},
                 }, config)
