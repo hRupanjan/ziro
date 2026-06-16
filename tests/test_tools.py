@@ -722,3 +722,159 @@ def test_active_tools_integration_with_checkpointer(tmp_path):
     """End-to-end: activation, LRU eviction, unload, and thread resume through AsyncSqliteSaver."""
     import asyncio
     asyncio.run(_run_active_tools_integration(tmp_path / "integ.db"))
+
+
+# ---------------------------------------------------------------------------
+# MCP integration — ingest_mcp_tools → registry → search_tools → load_tools
+# ---------------------------------------------------------------------------
+
+def test_ingest_mcp_tools_registers_under_server_namespace():
+    from tools.bootstrap import ingest_mcp_tools
+
+    reg = ToolRegistry()
+    mcp_tool = _make_tool("read_file")
+    ingest_mcp_tools(reg, {"filesystem": [mcp_tool]})
+
+    assert "filesystem:read_file" in reg._tools
+    assert reg._descriptors["filesystem:read_file"].source == "mcp"
+    assert reg._descriptors["filesystem:read_file"].namespace == "filesystem"
+
+
+def test_ingest_mcp_tools_multiple_servers():
+    from tools.bootstrap import ingest_mcp_tools
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {
+        "filesystem": [_make_tool("read_file"), _make_tool("list_dir")],
+        "github": [_make_tool("search_repositories")],
+    })
+
+    assert "filesystem:read_file" in reg._tools
+    assert "filesystem:list_dir" in reg._tools
+    assert "github:search_repositories" in reg._tools
+
+
+def test_ingest_mcp_tools_empty_list_skipped():
+    from tools.bootstrap import ingest_mcp_tools
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"filesystem": []})
+    assert len(reg._tools) == 0
+
+
+def test_ingest_mcp_tools_source_is_mcp():
+    from tools.bootstrap import ingest_mcp_tools
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"srv": [_make_tool("alpha")]})
+    assert reg._descriptors["srv:alpha"].source == "mcp"
+
+
+def test_mcp_tool_discoverable_via_search_tools():
+    from tools.bootstrap import ingest_mcp_tools
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file from disk.")]})
+    meta = make_meta_tools(reg)
+    search_t = next(t for t in meta if t.name == "search_tools")
+
+    result = search_t.invoke({"query": "file"})
+    assert "filesystem:read_file" in result
+
+
+def test_mcp_tool_activatable_via_load_tools():
+    from langgraph.types import Command
+    from tools.bootstrap import ingest_mcp_tools
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file from disk.")]})
+    meta = make_meta_tools(reg)
+    load_t = next(t for t in meta if t.name == "load_tools")
+
+    state = {"active_tools": [], "messages": []}
+    cmd = _tc(load_t, {"names": ["filesystem:read_file"]}, "tc_mcp1", state)
+
+    assert isinstance(cmd, Command)
+    assert "filesystem:read_file" in cmd.update["active_tools"]
+
+
+def test_mcp_tool_dispatched_by_dynamic_tool_node():
+    """DynamicToolNode can call an MCP tool once activated."""
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.messages.tool import tool_call
+    from tools.bootstrap import ingest_mcp_tools
+    from tools.meta_tools import make_meta_tools
+    from agent.nodes import make_dynamic_tool_node
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file.")]})
+    meta = make_meta_tools(reg)
+    node = make_dynamic_tool_node([], meta, reg)
+
+    tc = tool_call(name="read_file", args={"query": "README.md"}, id="tc_mcp2")
+    ai_msg = AIMessage(content="", tool_calls=[tc])
+    state = {
+        "messages": [ai_msg],
+        "active_tools": ["filesystem:read_file"],
+    }
+    result = node(state, {"configurable": {}})
+    msgs = result["messages"] if isinstance(result, dict) else result.update.get("messages", [])
+    assert any(isinstance(m, ToolMessage) and m.tool_call_id == "tc_mcp2" for m in msgs)
+
+
+def test_mcp_tool_not_bound_before_activation():
+    """MCP tool registered in registry but NOT in active_tools → DynamicToolNode returns error."""
+    from langchain_core.messages import AIMessage, ToolMessage
+    from langchain_core.messages.tool import tool_call
+    from tools.bootstrap import ingest_mcp_tools
+    from tools.meta_tools import make_meta_tools
+    from agent.nodes import make_dynamic_tool_node
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file.")]})
+    meta = make_meta_tools(reg)
+    node = make_dynamic_tool_node([], meta, reg)
+
+    tc = tool_call(name="read_file", args={"query": "README.md"}, id="tc_mcp3")
+    ai_msg = AIMessage(content="", tool_calls=[tc])
+    state = {
+        "messages": [ai_msg],
+        "active_tools": [],  # not activated
+    }
+    result = node(state, {"configurable": {}})
+    msgs = result["messages"] if isinstance(result, dict) else result.update.get("messages", [])
+    error_msgs = [m for m in msgs if isinstance(m, ToolMessage) and m.status == "error"]
+    assert error_msgs, "Expected error ToolMessage for unactivated MCP tool"
+    assert "not active" in error_msgs[0].content
+
+
+def test_mcp_tool_search_then_load_pipeline():
+    """Full search→load pipeline: search_tools finds MCP tool, load_tools activates it."""
+    from langgraph.types import Command
+    from tools.bootstrap import ingest_mcp_tools
+    from tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    ingest_mcp_tools(reg, {
+        "filesystem": [
+            _make_tool("read_file", "Read contents of a file from disk."),
+            _make_tool("list_dir", "List directory contents."),
+        ]
+    })
+    meta = make_meta_tools(reg)
+    search_t = next(t for t in meta if t.name == "search_tools")
+    load_t = next(t for t in meta if t.name == "load_tools")
+
+    # Step 1: discover
+    search_result = search_t.invoke({"query": "read file"})
+    assert "filesystem:read_file" in search_result
+
+    # Step 2: activate
+    state = {"active_tools": [], "messages": []}
+    cmd = _tc(load_t, {"names": ["filesystem:read_file"]}, "tc_pipe1", state)
+
+    assert isinstance(cmd, Command)
+    assert "filesystem:read_file" in cmd.update["active_tools"]
+    assert "filesystem:list_dir" not in cmd.update["active_tools"]
