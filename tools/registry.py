@@ -23,6 +23,27 @@ def _build_args_summary(tool: BaseTool) -> str:
     try:
         schema = tool.get_input_schema().model_json_schema()
         props = schema.get("properties", {})
+        # MCP tools expose their schema via tool.args_schema.schema() instead;
+        # fall back to it when the pydantic input schema is empty.
+        if not props:
+            raw = getattr(tool, "args_schema", None)
+            if raw is not None:
+                try:
+                    raw_schema = raw.schema() if callable(raw.schema) else {}
+                    props = raw_schema.get("properties", {})
+                    schema = raw_schema
+                except Exception:
+                    pass
+        if not props:
+            # Last resort: try tool.tool_call_schema if present (langchain_mcp_adapters)
+            tcs = getattr(tool, "tool_call_schema", None)
+            if tcs is not None:
+                try:
+                    tcs_schema = tcs.model_json_schema() if hasattr(tcs, "model_json_schema") else {}
+                    props = tcs_schema.get("properties", {})
+                    schema = tcs_schema
+                except Exception:
+                    pass
         if not props:
             return "(no args)"
         required = set(schema.get("required", []))

@@ -17,7 +17,12 @@ servers:
   filesystem:
     transport: stdio
     command: npx
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+    # Allow the project root only. List explicit subdirs instead of "." to avoid
+    # crawling .venv (hundreds of MB) and tmp/ (pytest junctions → EPERM on Windows).
+    args:
+      - "-y"
+      - "@modelcontextprotocol/server-filesystem"
+      - "D:/Lab/PythonPractice/deepagent_test"
     enabled: true
 
   # GitHub — requires GITHUB_TOKEN env var
