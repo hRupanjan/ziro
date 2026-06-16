@@ -1,0 +1,22 @@
+# Tool policy — controls which tools are core (always bound) vs deferred.
+#
+# core_tools: qualified names always bound to the LLM regardless of active_tools.
+#   Keep this set minimal; every core tool is paid for on every turn.
+#
+# search_k: max results returned by search_tools.
+#
+# max_active: ceiling on concurrent deferred activations per thread.
+#   Prevents runaway load_tools loops from bloating context.
+#
+# denylist: qualified names that can never be activated via load_tools.
+
+core_tools:
+  - "rag:search_rag"
+  - "rag:search_skills"
+  - "rag:load_skill_ref"
+  - "memory:save_memory"
+
+search_k: 5
+max_active: 20
+
+denylist: []

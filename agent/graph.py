@@ -1,11 +1,13 @@
 """Build and compile the LangGraph agent graph."""
 
+from __future__ import annotations
+
 from langgraph.graph import END, START, StateGraph
-from langgraph.prebuilt import ToolNode
 from langgraph.store.base import BaseStore
 
-from agent.nodes import make_agent_node, make_memory_tools
+from agent.nodes import make_agent_node, make_dynamic_tool_node
 from agent.state import AgentState
+from config import load_tool_policy
 from guardrails import (
     GuardrailEvaluator,
     load_policies,
@@ -13,11 +15,11 @@ from guardrails import (
     make_output_guard_node,
     route_after_input_guard,
 )
-from rag.retriever import make_rag_tools
+from tools.meta_tools import make_meta_tools
+from tools.registry import ToolRegistry
 
 
 def _make_agent_router(enable_output_guard: bool):
-    """Replaces tools_condition. Routes agent output to tools, output_guard, or END."""
     def route(state: AgentState) -> str:
         last = state["messages"][-1]
         if hasattr(last, "tool_calls") and last.tool_calls:
@@ -26,20 +28,51 @@ def _make_agent_router(enable_output_guard: bool):
     return route
 
 
-def build_graph(llm, store: BaseStore, checkpointer):
-    rag_tools = make_rag_tools()
-    memory_tools = make_memory_tools(store)
-    all_tools = rag_tools + memory_tools
+def build_graph(llm, store: BaseStore, checkpointer, registry: ToolRegistry | None = None):
+    """Compile the agent graph.
 
-    llm_with_tools = llm.bind_tools(all_tools)
-    agent_node = make_agent_node(llm_with_tools, store)
+    Args:
+        llm: Bound LLM instance.
+        store: Long-term memory store.
+        checkpointer: Thread-level checkpoint backend.
+        registry: Pre-built ToolRegistry (local + MCP tools already ingested).
+                  If None, a local-only registry is built automatically — useful
+                  for tests and offline runs where MCP is not needed.
+    """
+    policy = load_tool_policy()
+
+    if registry is None:
+        # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.
+        from tools.bootstrap import build_local_registry
+        registry = build_local_registry(store)
+
+    # Embed tool descriptions for semantic search (cheap; re-runs on every startup).
+    # Falls back to keyword search silently if embedding fails.
+    try:
+        registry.index_descriptions()
+    except Exception as e:
+        print(f"Warning: tool description indexing failed (keyword search active): {e}")
+
+    # Resolve core tools from policy (always bound to LLM every turn).
+    core_tools = registry.get(policy["core_tools"])
+
+    # Meta-tools: the discovery surface — always bound.
+    meta_tools = make_meta_tools(
+        registry,
+        search_k=policy["search_k"],
+        max_active=policy["max_active"],
+        denylist=policy.get("denylist", []),
+    )
+
+    agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store)
+    tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry)
 
     policies = load_policies()
     evaluator = GuardrailEvaluator.from_policies(policies)
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
-    graph.add_node("tools", ToolNode(all_tools))
+    graph.add_node("tools", tool_node)
 
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))
