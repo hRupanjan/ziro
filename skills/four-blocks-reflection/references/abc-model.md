@@ -32,6 +32,18 @@ So the full chain you're guiding the person along is **A → B → C → D → E
 
 **Mental contamination.** Mistaking opinions, ideas, and beliefs for facts and truth. The book's warning: it's the beliefs we hold *unchallenged* that cause the most harm. "Never believe what you think" (the book quotes a Zen monk) — i.e., don't take the Narrator's claims as fact without testing them.
 
+### Named contamination patterns
+
+Contamination is the general mechanism; in practice it shows up in a handful of recurring shapes. Recognizing the shape tells you where the unprovable belief is hiding and which block it feeds. These are the same mechanism — a belief taken as fact — not separate phenomena.
+
+- **Identity contamination.** A role or external definition ("father, husband, provider"; "the soldier"; "the lieutenant") is mistaken for the whole self, so when the role dissolves or is threatened, the Narrator reads it as the self being lost or failed. Feeds **Depression** (the Need for the role to continue defining you) and **Guilt**. Dispute: identity is not a role; separate the person from the function.
+- **Future-scenario contamination.** An imagined future is treated as a fact already true, so the person lives inside an event that has not happened (and usually won't). Feeds **Anxiety**; the What-If scanner running at idle is its baseline form. See the catastrophe-as-buffer pattern in `bridge-layer-patterns.md`. Dispute: the future is information the senses have not taken in yet — Insight 2.
+- **Contamination traveling.** A belief built in one context (frustration at work) is carried into another and discharges on whoever is present (a partner at home). The Should does not distinguish contexts. Feeds **Anger**; the secondary target did nothing to generate it. Worked in full in `bridge-layer-patterns.md` (Anger — the Should loop traveling).
+- **Vow contamination.** A promise made in grief or love ("I would never let anyone die") is converted by the Narrator into a binding professional contract with impossible, omnipotent stakes. Feeds **Anxiety** and grief-guilt fusion. Dispute: trace it to the person who made the vow and let them off the hook (`first-responder-scenarios.md`, EMS).
+- **The BS Equation.** "Bad Self" equation — fusing a fact about an act or outcome (W1) with a global rating of the self (W2): *his struggles = my worthlessness as a mother; they died = I don't deserve to live.* This is the engine of **Guilt** and the most common contamination overall. Dispute by separating W1 from W2 — own the fact, refuse the rating (Insight 3).
+
+In every case the move is the same: surface the belief being taken as fact, test it (`disputing-process.md`), and replace it with the matching Insight (`three-insights.md`).
+
 **The Negative Feedback Superhighway.** Unexamined irrational thoughts loop — thought → painful emotion → reactive behavior → more thoughts about that behavior → adrenaline → more thoughts… Red-flagging and disputing are how you exit the loop.
 
 **Three reasons you are how you are:** (1) genetic predisposition, (2) environmental conditioning — your past, unchangeable, and (3) **self-conditioning** — your present self-talk, which *is* changeable and is where all the leverage is. Keep the person's attention on (3).
