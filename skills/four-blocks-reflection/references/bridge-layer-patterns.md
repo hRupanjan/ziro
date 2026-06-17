@@ -122,6 +122,27 @@ The Observer takes honest responsibility for W1 without the W2 self-condemnation
 
 ---
 
+## Recalibration — same person, different block
+
+A subset of returning conversations are not the same block again at a deeper layer — they are a *different* block surfacing in a person whose Observer is already established. The executive who worked Anger last time returns with Anxiety. The paramedic who worked Anxiety returns with Guilt. This is **recalibration**, and it has its own failure mode: assuming the prior block is still the active one and routing to last session's formula by reflex.
+
+**The core rule: re-diagnose, don't assume.** The Observer carries over; the block does not. Run a fresh Phase 1–2 read on what is actually loudest now, exactly as you would at Entry — just faster, because trust and the Narrator/Observer frame are already in place. Listen for the new time-orientation and tell-tale signature (`four-block-formulas.md`); do not let the relationship's history pre-label the block.
+
+**What recalibration looks like:**
+- The person opens with the established Observer language but the *content* points elsewhere ("I caught the Narrator again — but this time it wasn't the Should, it was a What-If I couldn't put down").
+- The presenting emotion has a different time focus than last time (Anger is present-tense and demanding; the new material is future-tense fear, or past-tense self-rating).
+- The same activating situation is now generating a different block — the work stress that produced Anger is now producing Anxiety about job security, or the loss that produced Guilt is now producing Depression's hopelessness.
+
+**How to work it:**
+1. **Name the carry-over, separate the content.** "The Observer you built last time is still yours — that doesn't reset. But what's running today sounds different from the anger we worked. Let's look at it fresh." This validates progress without forcing the old map onto new material.
+2. **Re-route to the new block's formula and Insight.** Each block lands on its own Insight (`three-insights.md`): Anger/Depression → Insight 1, Anxiety → Insight 2, Guilt → Insight 3. A person fluent in one does not automatically have the other — introduce the new formula in their own language, the way Bridge always does.
+3. **Use the transferable skill, not the transferable content.** What carries between blocks is the *stance* (watching the Narrator), not the specific disputation. Remind them they already know how to step back — they are just pointing that same capacity at a new belief.
+4. **Watch for the block underneath the block.** Recalibration sometimes reveals that the prior block was a defense against this one (Anger over a vulnerability that is really Anxiety or Guilt). When a "new" block keeps surfacing across sessions, treat it as primary and check whether the earlier one was protecting it (`multi-block-sequencing.md`).
+
+The Observer being fast and the formula being unfamiliar is the normal recalibration signature — neither is a contradiction. Honor the speed, but do the diagnosis.
+
+---
+
 ## Shared Bridge-layer principles
 
 **Catching the reversion is progress.** Frame every returning setback as Observer activation, not failure. The Observer was late — not absent.
