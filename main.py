@@ -8,6 +8,7 @@ from rich.console import Console
 from rich.markdown import Markdown
 
 from agent.graph import build_graph
+from agent.state import extract_text
 from config import get_langfuse_handler, get_llm
 from memory.checkpointer import get_checkpointer
 from memory.store import get_store
@@ -67,7 +68,7 @@ async def chat(user_id: str, thread_id: str | None = None) -> None:
                 )
                 last_message = result["messages"][-1]
                 console.print("\n[bold cyan]Agent:[/bold cyan]")
-                console.print(Markdown(last_message.content))
+                console.print(Markdown(extract_text(last_message.content)))
                 console.print()
 
 

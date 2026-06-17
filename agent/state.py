@@ -33,6 +33,15 @@ def _merge_unique(old: list[str], new: Union[list[str], ReplaceActiveTools]) -> 
     return result
 
 
+def extract_text(content) -> str:
+    """Extract plain text from message content that may be a string or a list of blocks (e.g. with reasoning blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(block["text"] for block in content if block.get("type") == "text")
+    return str(content)
+
+
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
     guardrail_blocked: bool
