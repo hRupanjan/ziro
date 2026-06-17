@@ -81,6 +81,29 @@ Underneath both is often pure grief that has been converted into something more 
 
 ---
 
+### Guilt + Anger tango (enabling dynamic)
+
+**Seen in:** Parents of struggling adult children, spouses or partners of passive or dependent individuals, anyone whose guilt-driven compensating behavior has inadvertently enabled another person's avoidance.
+
+**How it works:** Guilt says "their situation is my fault" (W1/W2). To manage the W2 worthlessness, the person compensates — softening expectations, absorbing consequences, making things easier. Over time this becomes the pattern the other person relies on. As the Observer starts coming online, the person begins separating their wrongness from the other person's choices, which generates anger: "They're taking advantage of me." But anger feels wrong in the caretaker role — guilt at least kept the person responsible and devoted, while anger feels like blaming the person they love. The person may say: "I was okay being guilty. I feel bad for being angry."
+
+The loop: guilt → compensating softness → enabling → Observer perceiving the enabling → anger → guilt about the anger → back to softness.
+
+**Tell-tale signs:**
+- "I felt guilty about [the gap/what happened] so I made it easier on them"
+- "I was okay being guilty — it was more comfortable than being angry"
+- "Now I find myself shifting from guilt to anger and I don't like being angry"
+- The shift from guilt to anger as the Observer comes online — anger is closer to truth but still reactive
+
+**Sequencing:**
+1. **Name the shift from guilt to anger as Observer activation.** The person seeing "his/her choices are his/her choices" is the Observer separating their wrongness from the other person's agency. Validate this before anything else.
+2. **Validate that the anger is pointing at something real** — the other person's choices are genuinely their responsibility. But anger still keeps the person reactive and the other person in control of how they feel. Neither guilt nor anger actually moves anything.
+3. **Introduce the third option: Observer-led accountability.** Not guilty (my wrongness) and not angry (their wrongness) — steady, clear, no emotional charge of either. The Observer holds the line without compensating and without reacting. This is the only position that does not give the other person a story to navigate around.
+4. **Name the systemic function of the guilt explicitly.** As long as guilt was running, the other person had a reason not to change — the enabling dynamic was working for both of them. "The Narrator's guilt wasn't just about you. It was working for them too. The Observer removes the story from both sides." This reframe usually lands with impact.
+5. **W1/W2 separation for the enabling pattern.** W1 (honest): "I did compensate. I can own that." W2 (contamination): "That makes me a bad person." The Observer takes honest responsibility for the enabling behavior (W1) without the global self-condemnation (W2). Honest accountability, not self-punishment.
+
+---
+
 ### Depression + secondary Anxiety ("what if it never gets better")
 
 **Seen in:** People with longstanding depression whose H1 Hopelessness generates a future-facing anxiety loop — they are depressed about the present and anxious about a future that looks equally bleak.

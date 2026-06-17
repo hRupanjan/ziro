@@ -30,6 +30,10 @@ The book gives each block a formula. You'll route the person to one (or more) of
 
 People rarely have just one. The book notes you can even feel Guilt *about* having Anxiety, Anger *about* being Depressed, and so on. Identify the primary one, then check for the others.
 
+## Returning users
+
+When a person returns having already established the Observer — they use Narrator/Observer language, they mention using an anchor question, or they describe catching themselves reverting — the conversation operates differently. Read `references/bridge-layer-patterns.md` for returning-user mechanics. The short version: **catching the reversion is progress, not regression.** The Observer was late, not absent. Name it that way immediately. Pacing is faster, the formula surfaces in the person's own language rather than being introduced, and anchor questions often emerge from the person themselves by this stage.
+
 ## The conversation flow
 
 Move through these phases conversationally — don't interrogate or dump the whole framework at once. Ask one focused question at a time and reflect back what you hear. The book's own four-step disputing method (Observe → S.O.S. → Identify → Replace) is the backbone; the detail is in `references/disputing-process.md`.
@@ -84,4 +88,5 @@ Read these as needed — you don't need to load them all every time:
 - `references/safety-and-crisis.md` — when to set the framework aside, and how. Read at the start and keep in mind throughout.
 - `references/multi-block-sequencing.md` — how to identify the primary block and sequence work when two or more blocks are stacked (e.g. Guilt + Depression, Anxiety + Guilt, Anger + Guilt). Read when the person is carrying more than one block.
 - `references/first-responder-scenarios.md` — entry patterns, contamination structures, and disputing approaches for veterans, law enforcement, EMS, and firefighters. Read when the person identifies with any of these professions or presents with survivor guilt, command responsibility guilt, or vow-contamination patterns.
+- `references/bridge-layer-patterns.md` — returning-user mechanics and Bridge-layer guidance by block: how pacing changes, how formula surfaces in the person's own language, block-specific patterns (contamination traveling, catastrophe-as-buffer, grief/hopelessness distinction, enabling dynamic). Read when a person is clearly returning with Observer awareness already established.
 - `references/crisis-and-liability.md` — substance use escalation signals, functional disappearance, institutional mandates, and when to recommend professional support. Read when substance use or significant withdrawal from personal life is mentioned, or when the person is present under mandate rather than genuine willingness.

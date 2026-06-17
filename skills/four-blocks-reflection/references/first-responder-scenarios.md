@@ -98,6 +98,10 @@ When those demands are frustrated — by a suspect who keeps slipping through, b
 
 5. **Demand → preference, in tactical language.** The demand that justice *must* be served is understandable, but when the system frustrates it, the demand produces rage that damages the case. Replace with: "Justice as a value I pursue, not a law I'm owed." The Observer closes cases. The Narrator hands them to the defense.
 
+6. **Name the distinction as commitment versus demand.** The same moral code can be held as a commitment — "justice is what I pursue" — or as a demand — "justice must happen on my timeline." The commitment is sustainable and keeps the detective precise. The demand eventually breaks something: the case, the standing with command, or the detective. "Your code doesn't require the demand. The code survives when the demand is released."
+
+7. **Reframe authority pushback as case protection.** When a supervisor or captain pushes back on intensity, the Narrator reads it as obstruction ("get out of my way and let me do my job"). The Observer reads it as protection ("he doesn't want me to hand this to the defense"). Name the distinction explicitly: "He hasn't pulled you from the case. He's making sure you don't force his hand to. That's not interference — that's the one person above you who wants this closed as much as you do."
+
 ### Signs the Observer is arriving
 
 - "I'm glad I didn't [act on the rage], because this would be a different scenario."
@@ -142,6 +146,12 @@ When a call is lost — especially a pediatric call, which activates grief about
 6. **Apply Insight 2.** I can stand what I don't like. "You've been on shift for eight years. You've stood hard things. This one is the hardest so far. You can stand it. Not because it's okay — it isn't — but because you are the person who shows up even when it isn't."
 
 7. **Invite the Observer to lead instead of the Narrator.** "The part of you that knows there was nothing different you could have done — she's been there the whole time, underneath the guilt and the replay. What would it feel like to let her lead instead?"
+
+8. **Trace the anxiety to its origin person.** The vow was made by a specific younger version of the person — often in their early twenties, in a moment of grief and helplessness. Follow the anxiety backward: "The fear isn't really about the next call, is it? It goes back further than that." Help them arrive at the founding moment — the personal loss or near-loss that generated the vow. Then name that younger person concretely: "A twenty-two-year-old who watched someone she loved almost die, and made a promise so she would never be helpless in that moment again. That was love trying to find control over something completely out of her hands."
+
+9. **Let the founding person off the hook.** Once the origin is traced, ask: "What would you say to her now — that girl who made the vow?" Or, more directly: "Can you let her off the hook?" This is more effective than abstract disputing because it directs the Observer's compassion toward the source of the contamination. The vow was made from love, not from omnipotence. Naming that distinction lets the founding person — and the present person — step down from an impossible standard.
+
+**Anchor question for return sessions:** "Is this the Observer preparing for the job — or is it the twenty-two-year-old running the vow?" The two feel identical from the inside: both are anxiety before a shift. But one is professional readiness grounded in skill and evidence; the other is a decade-old promise built on grief. When the person can distinguish them, the What-If loop loses its hold.
 
 ### Signs the Observer is arriving
 
@@ -206,3 +216,4 @@ Because the guilt is fused with depression, it produces a specific signature: no
 - **Living fully as the tribute:** For veterans and firefighters especially, the reframe that honoring the loss means *living fully* — not shrinking — is often the most powerful move.
 - **Observer through respected authority:** When self-access to the Observer is blocked, accessing it through the eyes of someone the person genuinely respects (brothers, a chief, a trusted partner) often works when direct questioning doesn't.
 - **The 10,000 sorrows.** Some losses are not problems to be solved — they are one of the ten thousand sorrows. The Narrator converts them into failures. The Observer holds them as losses.
+- **Observer gets faster with each session.** Repetition is the training mechanism — the Observer activates earlier in the sequence each time the person practices catching the belief. When a returning person catches themselves before the emotion fully builds, name it explicitly: "The Observer is faster now. That's not luck — that's the repetition working." This naming reinforces the mechanism and gives the person a concrete sense of their own progress.
