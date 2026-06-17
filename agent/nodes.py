@@ -1,6 +1,7 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
 import json
+import random
 from typing import Annotated
 
 from langchain_core.messages import SystemMessage
@@ -138,10 +139,14 @@ def make_agent_node(
             # Safety-filtered responses (empty content, finish_reason=stop) need a
             # compassionate fallback rather than a generic error, since this coaching
             # context often triggers model safety filters on mental health language.
-            fallback = load_agent_config().get(
+            fallback_messages = load_agent_config().get(
                 "fallback_messages",
-                ("I encountered an error processing your request. Please try again."),
+                ["I encountered an error processing your request. Please try again."],
             )
+            if isinstance(fallback_messages, list):
+                fallback = random.choice(fallback_messages)
+            else:
+                fallback = fallback_messages
             return {"messages": [AIMessage(content=fallback)]}
 
         return {"messages": [response]}
