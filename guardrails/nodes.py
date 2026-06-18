@@ -2,7 +2,7 @@ import random
 
 from langchain_core.messages import AIMessage, RemoveMessage
 
-from agent.state import AgentState
+from agent.state import AgentState, extract_text
 from guardrails.evaluator import GuardrailEvaluator
 from guardrails.models import PolicyConfig
 
@@ -29,7 +29,7 @@ def _refusal_for_rule(policies: PolicyConfig, category: str, reason: str = "") -
 def make_input_guard_node(evaluator: GuardrailEvaluator):
     def input_guard(state: AgentState) -> dict:
         last = state["messages"][-1]
-        text = last.content if isinstance(last.content, str) else str(last.content)
+        text = extract_text(last.content)
         blocked, reason, category = evaluator.evaluate_input(text)
         if blocked:
             refusal = _refusal_for_rule(evaluator._policies, category, reason)
@@ -51,7 +51,7 @@ def make_input_guard_node(evaluator: GuardrailEvaluator):
 def make_output_guard_node(evaluator: GuardrailEvaluator):
     def output_guard(state: AgentState) -> dict:
         last = state["messages"][-1]
-        text = last.content if isinstance(last.content, str) else str(last.content)
+        text = extract_text(last.content)
         blocked, reason, category = evaluator.evaluate_output(text)
         if blocked:
             refusal = _refusal_for_rule(evaluator._policies, category, reason)

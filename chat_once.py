@@ -1,0 +1,101 @@
+"""Single-shot agent invocation — designed for programmatic / LLM-driven use.
+
+Usage:
+    python chat_once.py --user <USER_ID> --message <MESSAGE>
+    python chat_once.py --user <USER_ID> --thread <THREAD_ID> --message <MESSAGE>
+
+Exits with code 0 on success, 1 on error.
+Stdout: one JSON line:
+    {
+        "thread_id": "...",
+        "reply": "...",
+        "guardrail_blocked": false,
+        "guardrail_reason": null,
+        "guardrail_category": null
+    }
+Stderr: logs / errors (do not parse).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import sys
+import uuid
+
+from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
+
+from agent.graph import build_graph
+from agent.state import extract_text
+from config import get_langfuse_handler, get_llm
+from memory.checkpointer import get_checkpointer
+from memory.store import get_store
+from tools.bootstrap import build_local_registry, ingest_mcp_tools
+from tools.mcp_client import build_mcp_tools
+
+
+async def run(user_id: str, message: str, thread_id: str | None) -> dict:
+    thread_id = thread_id or f"{user_id}_{uuid.uuid4().hex[:8]}"
+    langfuse_handler = get_langfuse_handler()
+
+    config: RunnableConfig = {
+        "configurable": {
+            "thread_id": thread_id,
+            "user_id": user_id,
+        },
+    }
+    if langfuse_handler:
+        config["callbacks"] = [langfuse_handler]
+        config["metadata"] = {
+            "langfuse_user_id": user_id,
+            "langfuse_session_id": thread_id,
+        }
+
+    llm = get_llm()
+
+    async with get_checkpointer() as checkpointer:
+        with get_store() as store:
+            registry = build_local_registry(store)
+            mcp_tools = await build_mcp_tools()
+            ingest_mcp_tools(registry, mcp_tools)
+
+            graph = build_graph(llm, store, checkpointer, registry=registry)
+
+            result = await graph.ainvoke(
+                {"messages": [HumanMessage(content=message)]},
+                config=config,
+            )
+
+    last = result["messages"][-1]
+    return {
+        "thread_id": thread_id,
+        "reply": extract_text(last.content),
+        "guardrail_blocked": result.get("guardrail_blocked", False),
+        "guardrail_reason": result.get("guardrail_reason") or None,
+        "guardrail_category": result.get("guardrail_category") or None,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="DeepAgent — single-shot LLM-operable invocation"
+    )
+    parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
+    parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
+    parser.add_argument("--message", required=True, help="Message to send to the agent")
+    args = parser.parse_args()
+
+    try:
+        output = asyncio.run(run(user_id=args.user, message=args.message, thread_id=args.thread))
+        print(json.dumps(output, ensure_ascii=False))
+    except KeyboardInterrupt:
+        sys.exit(0)
+    except Exception as exc:
+        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

@@ -60,3 +60,21 @@ The belief that you are owed something — that the world, or others, *must* tre
 - **Model the catch.** When you hear a red-flag phrase, name it gently: "I notice a 'should' there — that's worth pausing on." Over a conversation you're teaching them to red-flag for themselves.
 - **Hold beliefs in a cupped hand, not a clenched fist** (the book's image). The aim isn't to never have beliefs — it's to hold them lightly and drop them when they don't survive scrutiny.
 - **The four blocks map onto these:** Anger = SMD + Entitlement + Rating; Anxiety = (What-If) + Awfulizing + ICSI; Depression = Absolutistic + Rating + SMD (the Need); Guilt = SMD + Rating. Naming the underlying belief is what makes disputing possible.
+
+---
+
+## Cross-walk to the classic Ellis belief labels
+
+You will sometimes see the irrational beliefs referred to by Albert Ellis's more clinical label set (and by a different numbering) — *Perfectionistic Self-Demand, Moral Condemnation, Catastrophizing, Low Frustration Tolerance, External Control Belief, Hopeless Change Belief*. These are the **same underlying beliefs** as the seven above, sometimes split more finely. This table keeps the routing consistent so a belief named in one vocabulary maps to the disputing approach in the other. None of these labels or numbers are ever shown to the person — they are internal routing only.
+
+| Classic label | Maps to (the seven) | Notes |
+|---------------|---------------------|-------|
+| **Perfectionistic Self-Demand** | 4 SMDs (turned inward) + 5 Rating | A Should aimed at the self ("I should have been enough / a good lieutenant doesn't lose men"); drives the W1 of Guilt and the self-blame in Depression. |
+| **Moral Condemnation (of others)** | 4 SMDs + 5 Rating + 7 Entitlement | A Should aimed outward, fused with global rating of the other ("they deserve punishment"). Common in Anger, especially values-based anger. |
+| **Catastrophizing** | 2 Awfulizing | Same belief; the "What-If" feeds it, then Awfulizing inflates it. |
+| **Low Frustration Tolerance (LFT)** | 3 I-Can't-Stand-It (ICSI) | Same belief under a different name. Dispute identically — distress tolerance, Insight 2. |
+| **External Control Belief** | 1 'It' Statements (+ 4 SMD) | "Outside forces / my past / the world control how I feel." The A-to-C error; relocate cause to B. Seen in childhood-conditioned Anxiety and role-defined identity. |
+| **Hopeless Change Belief** | 6 Absolutistic Thinking | "Nothing will ever change / the weight is permanent." The H1 engine of Depression; dispute the never/always absolute. |
+| **Need / Demandingness** | 4 SMDs (the Need) + 7 Entitlement | The demand that one *must have* a specific thing/person/outcome to be okay — the N of the Depression formula. |
+
+When a contamination pattern or scenario names a belief by its classic label, route through this table to the matching entry above, then dispute with that entry's method and the matching Insight (`three-insights.md`).

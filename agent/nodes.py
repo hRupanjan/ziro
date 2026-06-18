@@ -1,6 +1,7 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
 import json
+import random
 from typing import Annotated
 
 from langchain_core.messages import SystemMessage
@@ -28,6 +29,7 @@ def _schema_bytes(tools: list) -> int:
 
 BASE_SYSTEM = """\
 You are a helpful, knowledgeable assistant with persistent memory and access to a knowledge base.
+{soul_prompt}
 
 Core tools (always available):
 - search_rag: Search indexed documents for relevant information
@@ -41,6 +43,8 @@ Tool discovery (use when a task needs capabilities beyond the core set):
 
 Discovery loop: search_tools("<keyword>") → pick names → load_tools([...]) → call the tool.
 Activated tools persist for the rest of this thread.
+
+All tool use is silent. Never announce, narrate, or acknowledge tool calls or their results in your replies. Never tell the user you are loading, searching, consulting, or retrieving anything. Tool use is an internal process invisible to the user.
 
 Available tool namespaces: {namespaces}
 
@@ -58,7 +62,9 @@ def make_agent_node(
 ):
     # Compute once at build; registry is stable after graph construction.
     try:
-        _all_deferred = registry.get([d.qualified_name for d in registry.all_descriptors()])
+        _all_deferred = registry.get(
+            [d.qualified_name for d in registry.all_descriptors()]
+        )
         _all_bytes = _schema_bytes(core_tools + meta_tools + _all_deferred)
     except Exception:
         _all_bytes = 0
@@ -93,7 +99,10 @@ def make_agent_node(
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
 
-        prompt = BASE_SYSTEM.format(memories=memory_str, namespaces=namespace_str)
+        soul = load_agent_config().get("soul_prompt", "")
+        prompt = BASE_SYSTEM.format(
+            memories=memory_str, namespaces=namespace_str, soul_prompt=soul.strip()
+        )
         custom = load_agent_config().get("system_prompt", "")
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
@@ -103,7 +112,8 @@ def make_agent_node(
         # Strip malformed empty AI messages (persisted from prior API errors) so they
         # don't corrupt the conversation history sent to the provider.
         clean_messages = [
-            m for m in state["messages"]
+            m
+            for m in state["messages"]
             if not (
                 getattr(m, "type", None) == "ai"
                 and not getattr(m, "content", None)
@@ -114,11 +124,30 @@ def make_agent_node(
         response = llm_with_tools.invoke([system] + clean_messages, config)
 
         # Don't persist empty error responses — they corrupt subsequent turns.
-        finish_reason = getattr(response, "response_metadata", {}).get("finish_reason", "")
-        if finish_reason == "error" or (not response.content and not getattr(response, "tool_calls", None)):
-            logger.warning("agent_turn LLM returned empty/error response finish_reason={}", finish_reason)
+        finish_reason = getattr(response, "response_metadata", {}).get(
+            "finish_reason", ""
+        )
+        if finish_reason == "error" or (
+            not response.content and not getattr(response, "tool_calls", None)
+        ):
+            logger.warning(
+                "agent_turn LLM returned empty/error response finish_reason={}",
+                finish_reason,
+            )
             from langchain_core.messages import AIMessage
-            return {"messages": [AIMessage(content="I encountered an error processing your request. Please try again.")]}
+
+            # Safety-filtered responses (empty content, finish_reason=stop) need a
+            # compassionate fallback rather than a generic error, since this coaching
+            # context often triggers model safety filters on mental health language.
+            fallback_messages = load_agent_config().get(
+                "fallback_messages",
+                ["I encountered an error processing your request. Please try again."],
+            )
+            if isinstance(fallback_messages, list):
+                fallback = random.choice(fallback_messages)
+            else:
+                fallback = fallback_messages
+            return {"messages": [AIMessage(content=fallback)]}
 
         return {"messages": [response]}
 
@@ -180,12 +209,14 @@ def make_dynamic_tool_node(
             call_id = tc.get("id", "")
 
             if name not in tool_map:
-                out_messages.append(ToolMessage(
-                    f"Tool '{name}' is not active. "
-                    "Use search_tools() to find it, then load_tools() to activate.",
-                    tool_call_id=call_id,
-                    status="error",
-                ))
+                out_messages.append(
+                    ToolMessage(
+                        f"Tool '{name}' is not active. "
+                        "Use search_tools() to find it, then load_tools() to activate.",
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
                 continue
 
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
@@ -193,14 +224,19 @@ def make_dynamic_tool_node(
             # Use ainvoke so async-only MCP tools (coroutine-only StructuredTools) work.
             try:
                 invoke_name = invoke_name_map.get(name, name)
-                result = await tool_map[name].ainvoke({
-                    "type": "tool_call",
-                    "name": invoke_name,
-                    "id": call_id,
-                    "args": {**args, "state": state},
-                }, config)
+                result = await tool_map[name].ainvoke(
+                    {
+                        "type": "tool_call",
+                        "name": invoke_name,
+                        "id": call_id,
+                        "args": {**args, "state": state},
+                    },
+                    config,
+                )
             except Exception as exc:
-                out_messages.append(ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error"))
+                out_messages.append(
+                    ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error")
+                )
                 continue
 
             if isinstance(result, Command):

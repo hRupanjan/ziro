@@ -9,6 +9,7 @@ load_dotenv()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
@@ -52,6 +53,10 @@ def load_tool_policy() -> dict:
 def get_llm():
     from langchain_openai import ChatOpenAI
 
+    model_kwargs: dict = {}
+    if OPENROUTER_REASONING_EFFORT:
+        model_kwargs["reasoning"] = {"effort": OPENROUTER_REASONING_EFFORT}
+
     return ChatOpenAI(
         model=OPENROUTER_MODEL,
         openai_api_key=OPENROUTER_API_KEY,
@@ -60,6 +65,12 @@ def get_llm():
             "HTTP-Referer": "DeepAgent",
             "X-Title": "DeepAgent",
         },
+        reasoning=(
+            {"effort": OPENROUTER_REASONING_EFFORT}
+            if OPENROUTER_REASONING_EFFORT
+            else None
+        ),
+        # model_kwargs=model_kwargs,
     )
 
 
