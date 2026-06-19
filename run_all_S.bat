@@ -1,0 +1,11 @@
+@echo off
+REM Launcher: re-index skills, then replay all S* scenarios as sessions bot-test-1..N.
+cd /d "%~dp0"
+echo === Re-indexing skills ===
+".venv\Scripts\python.exe" -m skills.loader
+echo.
+echo === Running all S* scenarios ===
+".venv\Scripts\python.exe" run_scenarios.py --pattern "tmp/S*.json" --prefix bot-test --start 30
+echo.
+echo ==== FINISHED (exit code %errorlevel%) ====
+pause
