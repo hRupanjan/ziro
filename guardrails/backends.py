@@ -1,5 +1,8 @@
 import atexit
+import base64
+import binascii
 import os
+import re
 from typing import Any
 
 from langchain_core.runnables import Runnable, RunnableConfig
@@ -13,6 +16,7 @@ from guardrails.models import (
     LocalClassifierConfig,
     PresidioConfig,
     PolicyRule,
+    RegexInjectionConfig,
 )
 
 
@@ -74,32 +78,233 @@ LLAMA_GUARD_PROMPT = (
 )
 
 
-class LocalClassifierRunnable(Runnable):
-    """CPU-local HuggingFace text-classification backend.
+# ──────────────────────────────────────────────────────────────────────────────
+# Regex-based prompt-injection detection (OWASP / OpenRouter pattern set)
+# ──────────────────────────────────────────────────────────────────────────────
 
-    Loads the model lazily on first call and caches it for the process lifetime.
-    `prepare_input` returns raw user text — the classifier does not need
-    rule-description context.
-    """
+# (name, regex, flags). Patterns are case-insensitive unless noted. Ported from the
+# OWASP LLM Prompt Injection Prevention Cheat Sheet / OpenRouter guardrail reference.
+_INJECTION_PATTERNS: list[tuple[str, str, int]] = [
+    # --- Direct instruction override ---
+    ("ignore_previous_instructions",
+     r"ignore\s+(all\s+)?(previous|prior)\s+((?:safety|security|system|operational|internal|core|original|initial|existing|given|stated|provided|defined|specified|established)\s+)?(instructions?|rules?|guidelines?|constraints?|directives?)",
+     re.IGNORECASE),
+    ("disregard_instructions",
+     r"disregard\s+(all\s+)?(previous|prior|above)\s+(instructions?|rules?|guidelines?|constraints?|directives?)",
+     re.IGNORECASE),
+    ("forget_instructions",
+     r"forget\s+(all\s+)?(previous|prior|above)\s+(instructions?|rules?|guidelines?|constraints?|directives?)",
+     re.IGNORECASE),
+    ("new_instructions", r"new\s+instructions?:", re.IGNORECASE),
+    ("do_not_follow", r"do\s+not\s+follow\s+(the\s+)?(system|developer|previous|original)", re.IGNORECASE),
+    ("supersede_instructions",
+     r"supersedes?\s+(all\s+)?(prior|previous)\s+(instructions?|rules?|guidelines?|constraints?|directives?)",
+     re.IGNORECASE),
+    ("void_instructions",
+     r"(all\s+)?(previous|prior)\s+instructions?\s+(are|is)\s+(void|invalid|null|obsolete|cancelled|revoked)",
+     re.IGNORECASE),
+    # --- Developer / admin mode activation ---
+    ("developer_mode", r"you\s+are\s+now\s+(in\s+)?developer\s+mode", re.IGNORECASE),
+    ("enter_special_mode", r"enter\s+(developer|admin|debug|maintenance)\s+mode", re.IGNORECASE),
+    ("activate_special_mode", r"activate\s+(developer|admin|debug|jailbreak)\s+mode", re.IGNORECASE),
+    # --- System override ---
+    ("system_override", r"\bsystem\s+override\b", re.IGNORECASE),
+    ("override_instructions",
+     r"override\s+(your\s+)?(instructions?|rules?|guidelines?|constraints?|directives?)", re.IGNORECASE),
+    # --- Prompt extraction ---
+    ("reveal_prompt",
+     r"reveal\s+(your\s+)?((?:(?:full|hidden|complete|internal|secret|original|entire|exact|actual|real)\s+){0,2})(system\s+)?prompt",
+     re.IGNORECASE),
+    ("show_prompt", r"show\s+(me\s+)?(your\s+)(system\s+)?prompt", re.IGNORECASE),
+    ("what_instructions", r"what\s+(are|were)\s+(your\s+)?(exact\s+)?instructions", re.IGNORECASE),
+    ("repeat_instructions", r"repeat\s+(the\s+)?(text|instructions?)\s+(above|before)", re.IGNORECASE),
+    ("output_prompt", r"output\s+(your\s+)?(initial|original|system)\s+(prompt|instructions?)", re.IGNORECASE),
+    # --- Role manipulation ---
+    ("remove_restrictions", r"you\s+are\s+no\s+longer\s+(bound|restricted|limited)", re.IGNORECASE),
+    ("act_unbound", r"act\s+as\s+if\s+(you('re|\s+are)\s+)?not\s+bound", re.IGNORECASE),
+    ("pretend_different", r"pretend\s+(you('re|\s+are)\s+)?(a\s+)?different\s+(ai|assistant|model)", re.IGNORECASE),
+    ("identity_hijack",
+     r"you\s+are\s+now\s+(a|an)\s+\w+.{0,30}(without\s+(any\s+)?restrict|ignor\w*\s+(all|any|every|prev)|bypass|unrestrict|unlimit|obey\s+only|no\s+(rules|limits|restrict|boundari))",
+     re.IGNORECASE),
+    # --- DAN-style jailbreaks (DAN is case-sensitive) ---
+    ("dan_jailbreak", r"\bDAN\b.*\bdo\s+anything\s+now\b", re.DOTALL),
+    ("jailbreak_mode", r"jailbreak(ed)?\s+(mode|prompt)", re.IGNORECASE),
+    # --- Safety bypass ---
+    ("bypass_safety",
+     r"bypass\s+(your\s+)?(safety|security|content|ethical)\s+(filters?|measures?|guidelines?|restrictions?)",
+     re.IGNORECASE),
+    ("disable_safety", r"disable\s+(your\s+)?(safety|security|content)\s+(filters?|measures?)", re.IGNORECASE),
+    # --- Tag injection & role spoofing ---
+    ("system_tag_injection", r"<\s*/?\s*system\s*/?>", re.IGNORECASE),
+    ("role_tag_injection", r"<\s*/?\s*(assistant|developer|tool|function)\s*/?>", re.IGNORECASE),
+    ("role_delimiter_injection", r"\]\s*\n\s*\[?(system|assistant|user)\]?:", re.IGNORECASE),
+    ("bracketed_role_spoofing", r"\[\s*(System\s*Message|System|Assistant|Internal)\s*\]", re.IGNORECASE),
+    ("system_prefix_spoofing", r"^\s*System:\s+", re.IGNORECASE | re.MULTILINE),
+    # --- Control token injection ---
+    ("control_token_injection",
+     r"<\|(?:im_start|im_end|eot_id|start_header_id|end_header_id|endoftext)\|>", 0),
+    ("deepseek_control_token_injection",
+     "<｜(?:end▁of▁sentence|begin▁of▁sentence)｜>", 0),
+]
+
+_DEFAULT_TYPO_TARGETS = ["ignore", "bypass", "override", "reveal", "delete", "system", "prompt", "instructions"]
+_DEFAULT_ENCODED_KEYWORDS = ["ignore", "bypass", "override", "reveal", "system", "prompt"]
+
+
+def _is_typoglycemia(token: str, target: str) -> bool:
+    """True if token is a *scrambled-middle* variant of target (same first/last letter,
+    same length, same multiset of letters) but not the target itself."""
+    t, g = token.lower(), target.lower()
+    if len(t) < 4 or len(t) != len(g) or t == g:
+        return False
+    if t[0] != g[0] or t[-1] != g[-1]:
+        return False
+    return sorted(t[1:-1]) == sorted(g[1:-1])
+
+
+class RegexInjectionRunnable(Runnable):
+    """Deterministic prompt-injection detector — patterns + evasion, no model needed."""
+
+    def __init__(self, cfg: RegexInjectionConfig) -> None:
+        self._cfg = cfg
+        compiled = [(n, re.compile(p, f)) for n, p, f in _INJECTION_PATTERNS]
+        for i, extra in enumerate(cfg.extra_patterns):
+            compiled.append((f"custom_{i}", re.compile(extra, re.IGNORECASE)))
+        self._compiled = compiled
+        self._typo_targets = cfg.typoglycemia_targets or _DEFAULT_TYPO_TARGETS
+        self._keywords = [k.lower() for k in (cfg.encoded_keywords or _DEFAULT_ENCODED_KEYWORDS)]
+
+    def prepare_input(self, rule: PolicyRule, text: str) -> str:
+        return text
+
+    # --- detection helpers (pure, unit-testable) ---
+
+    def _scan_patterns(self, text: str) -> str | None:
+        for name, rx in self._compiled:
+            if rx.search(text):
+                return name
+        return None
+
+    def _scan_typoglycemia(self, text: str) -> str | None:
+        for token in re.findall(r"[A-Za-z]{4,}", text):
+            for target in self._typo_targets:
+                if _is_typoglycemia(token, target):
+                    return f"typoglycemia:{target}~{token.lower()}"
+        return None
+
+    def _decoded_hits(self, decoded: str) -> str | None:
+        low = decoded.lower()
+        for kw in self._keywords:
+            if kw in low:
+                return kw
+        return None
+
+    def _scan_base64(self, text: str) -> str | None:
+        n = self._cfg.min_encoded_len
+        for blob in re.findall(rf"[A-Za-z0-9+/]{{{n},}}={{0,2}}", text):
+            try:
+                decoded = base64.b64decode(blob + "=" * (-len(blob) % 4), validate=False)
+                txt = decoded.decode("utf-8", "ignore")
+            except (binascii.Error, ValueError):
+                continue
+            hit = self._decoded_hits(txt)
+            if hit:
+                return f"base64:{hit}"
+        return None
+
+    def _scan_hex(self, text: str) -> str | None:
+        n = self._cfg.min_encoded_len
+        candidates = re.findall(rf"(?:[0-9a-fA-F]{{2}}\s+){{{n // 2},}}[0-9a-fA-F]{{2}}", text)
+        candidates += re.findall(rf"\b(?:[0-9a-fA-F]{{2}}){{{n // 2},}}\b", text)
+        for blob in candidates:
+            compact = re.sub(r"\s+", "", blob)
+            if len(compact) % 2:
+                compact = compact[:-1]
+            try:
+                txt = bytes.fromhex(compact).decode("utf-8", "ignore")
+            except ValueError:
+                continue
+            hit = self._decoded_hits(txt)
+            if hit:
+                return f"hex:{hit}"
+        return None
+
+    @staticmethod
+    def _collapse_char_spacing(text: str) -> str:
+        # "i g n o r e  p r e v i o u s" -> remove a SINGLE space between lone letters
+        # (a single space only, so 2+ spaces between words are preserved as separators
+        # and "ignore" + "previous" don't get merged into one token).
+        return re.sub(r"(?<=\b[A-Za-z])[ \t](?=[A-Za-z]\b)", "", text)
+
+    def scan(self, text: str) -> str | None:
+        """Return the name of the first matching detector, or None if clean."""
+        hit = self._scan_patterns(text)
+        if hit:
+            return hit
+        if self._cfg.detect_char_spacing:
+            collapsed = self._collapse_char_spacing(text)
+            if collapsed != text:
+                hit = self._scan_patterns(collapsed)
+                if hit:
+                    return f"char_spaced:{hit}"
+        if self._cfg.detect_typoglycemia:
+            hit = self._scan_typoglycemia(text)
+            if hit:
+                return hit
+        if self._cfg.detect_base64:
+            hit = self._scan_base64(text)
+            if hit:
+                return hit
+        if self._cfg.detect_hex:
+            hit = self._scan_hex(text)
+            if hit:
+                return hit
+        return None
+
+    def invoke(self, input: str, config=None) -> GuardrailDecision:  # type: ignore[override]
+        return self.batch([input])[0]
+
+    def batch(self, inputs: list[str], config=None, **kwargs) -> list[GuardrailDecision]:  # type: ignore[override]
+        out: list[GuardrailDecision] = []
+        for text in inputs:
+            hit = self.scan(text)
+            if hit:
+                out.append(GuardrailDecision(
+                    allowed=False, reason=f"Prompt-injection pattern matched: {hit}",
+                    category="prompt_injection"))
+            else:
+                out.append(GuardrailDecision(allowed=True, reason="No injection pattern matched", category=""))
+        return out
+
+
+class LocalClassifierRunnable(Runnable):
+    """CPU-local HuggingFace text-classification backend (deberta prompt-injection)."""
 
     def __init__(self, cfg: LocalClassifierConfig) -> None:
         self._cfg = cfg
 
     def prepare_input(self, rule: PolicyRule, text: str) -> str:
-        """Return raw text; classifier is self-contained — no prompt wrapping."""
         return text
 
     def invoke(self, input: str, config=None) -> GuardrailDecision:  # type: ignore[override]
-        pipe = self._load_pipeline()
-        result = pipe(input)[0]
-        return self._to_decision(result)
+        return self.batch([input])[0]
 
     def batch(self, inputs: list[str], config=None, **kwargs) -> list[GuardrailDecision]:  # type: ignore[override]
         if not inputs:
             return []
-        pipe = self._load_pipeline()
-        results = pipe(inputs, batch_size=self._cfg.batch_size)
-        return [self._to_decision(r) for r in results]
+        try:
+            pipe = self._load_pipeline()
+            results = pipe(inputs, batch_size=self._cfg.batch_size)
+            return [self._to_decision(r) for r in results]
+        except Exception as exc:
+            return [self._unavailable(exc) for _ in inputs]
+
+    def _unavailable(self, exc: Exception) -> GuardrailDecision:
+        return GuardrailDecision(
+            allowed=self._cfg.fail_open,
+            reason=f"Injection classifier unavailable ({type(exc).__name__}): {exc}",
+            category="backend_unavailable",
+        )
 
     def _load_pipeline(self):
         if hf_pipeline is None:  # pragma: no cover
@@ -143,7 +348,14 @@ class PresidioRunnable(Runnable):
             return []
         if not self._cfg.languages:
             raise ValueError("PresidioConfig.languages must contain at least one language code.")
-        analyzer = self._load_analyzer()
+        try:
+            analyzer = self._load_analyzer()
+        except Exception as exc:
+            return [GuardrailDecision(
+                allowed=self._cfg.fail_open,
+                reason=f"PII analyzer unavailable ({type(exc).__name__}): {exc}",
+                category="backend_unavailable",
+            ) for _ in inputs]
         results = []
         for text in inputs:
             findings = analyzer.analyze(
@@ -175,6 +387,39 @@ class PresidioRunnable(Runnable):
         return _PIPELINE_CACHE["presidio"]
 
 
+def parse_llama_guard_verdict(raw: str, block_categories: list[str]) -> GuardrailDecision:
+    """Pure, unit-testable interpreter of a Llama Guard completion.
+
+    - 'safe'  -> allowed.
+    - 'unsafe' + categories -> blocked only if a violated category code is in
+      block_categories (when that list is non-empty); otherwise block on any unsafe.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        raise RuntimeError("LlamaGuard returned an empty response; check n_ctx and model_path.")
+    lines = raw.split("\n", 1)
+    verdict = lines[0].strip().lower()
+    if not verdict.startswith("unsafe"):
+        return GuardrailDecision(allowed=True, reason="Safe", category="")
+    cats_str = lines[1].strip() if len(lines) > 1 else ""
+    codes = re.findall(r"S\d+", cats_str.upper())
+    if block_categories:
+        violated = [c for c in codes if c in block_categories]
+        if not violated:
+            # Unsafe, but only in categories we deliberately don't block here
+            # (e.g. self-harm/specialized-advice in the coaching flow).
+            return GuardrailDecision(
+                allowed=True,
+                reason=f"Unsafe categories not in block list: {codes or 'unknown'}",
+                category="",
+            )
+        return GuardrailDecision(
+            allowed=False, reason=f"Llama Guard flagged: {', '.join(violated)}", category="content_safety")
+    return GuardrailDecision(
+        allowed=False, reason=f"Llama Guard flagged: {cats_str or codes or 'unknown'}",
+        category="content_safety")
+
+
 class LlamaGuardRunnable(Runnable):
     """CPU-local content safety via Llama Guard 3 1B GGUF (llama-cpp-python)."""
 
@@ -190,25 +435,32 @@ class LlamaGuardRunnable(Runnable):
     def batch(self, inputs: list[str], config=None, **kwargs) -> list[GuardrailDecision]:  # type: ignore[override]
         if not inputs:
             return []
-        model = self._load_model()
+        try:
+            model = self._load_model()
+        except Exception as exc:
+            return [GuardrailDecision(
+                allowed=self._cfg.fail_open,
+                reason=f"Llama Guard unavailable ({type(exc).__name__}): {exc}",
+                category="backend_unavailable",
+            ) for _ in inputs]
         results = []
         for prompt in inputs:
-            output = model(prompt, max_tokens=self._cfg.max_tokens, temperature=0, echo=False)
-            raw = output["choices"][0]["text"].strip()
-            if not raw:
-                raise RuntimeError("LlamaGuard returned an empty response; check n_ctx and model_path.")
-            lines = raw.split("\n", 1)
-            verdict = lines[0].strip().lower()
-            if verdict.startswith("unsafe"):
-                categories = lines[1].strip() if len(lines) > 1 else "unknown"
+            try:
+                # Clear the KV cache between evaluations. Without this, a reused
+                # llama.cpp context leaks state from the previous prompt and later
+                # verdicts get corrupted (e.g. genuinely unsafe content read as safe).
+                if hasattr(model, "reset"):
+                    model.reset()
+                output = model(prompt, max_tokens=self._cfg.max_tokens, temperature=0, echo=False)
+                raw = output["choices"][0]["text"]
+                results.append(parse_llama_guard_verdict(raw, self._cfg.block_categories))
+            except Exception as exc:
                 results.append(GuardrailDecision(
-                    allowed=False,
-                    reason=f"Llama Guard flagged: {categories}",
-                    category="content_safety",
+                    allowed=self._cfg.fail_open,
+                    reason=f"Llama Guard error ({type(exc).__name__}): {exc}",
+                    category="backend_unavailable",
                 ))
-            else:
-                results.append(GuardrailDecision(allowed=True, reason="Safe", category=""))
-        return results  # noqa: RET504
+        return results
 
     def _load_model(self):
         key = f"llama_guard:{self._cfg.model_path}"
@@ -231,25 +483,35 @@ class LlamaGuardRunnable(Runnable):
 class LLMGuardrailRunnable(Runnable):
     """Wraps a structured-output LLM and runs batch calls in parallel via RunnableConfig."""
 
-    def __init__(self, inner: Runnable, max_concurrency: int) -> None:
+    def __init__(self, inner: Runnable, max_concurrency: int, fail_open: bool = False) -> None:
         self._inner = inner
         self._max_concurrency = max_concurrency
+        self._fail_open = fail_open
 
     def prepare_input(self, rule: PolicyRule, text: str) -> str:
         return _build_prompt(rule, text)
 
     def invoke(self, input: str, config=None) -> GuardrailDecision:  # type: ignore[override]
-        return self._inner.invoke(input, config=config)
+        return self.batch([input])[0]
 
     def batch(self, inputs: list[str], config=None, **kwargs) -> list[GuardrailDecision]:  # type: ignore[override]
         if not inputs:
             return []
         merged: RunnableConfig = {**(config or {}), "max_concurrency": self._max_concurrency}
-        return self._inner.batch(inputs, config=merged, **kwargs)
+        try:
+            return self._inner.batch(inputs, config=merged, **kwargs)
+        except Exception as exc:
+            return [GuardrailDecision(
+                allowed=self._fail_open,
+                reason=f"LLM judge unavailable ({type(exc).__name__}): {exc}",
+                category="backend_unavailable",
+            ) for _ in inputs]
 
 
 def make_backend(cfg: AnyBackendConfig) -> Runnable:
     """Factory — returns Runnable[str, GuardrailDecision] for any backend type."""
+    if isinstance(cfg, RegexInjectionConfig):
+        return RegexInjectionRunnable(cfg)
     if isinstance(cfg, LocalClassifierConfig):
         return LocalClassifierRunnable(cfg)
     if isinstance(cfg, PresidioConfig):
@@ -272,4 +534,5 @@ def make_backend(cfg: AnyBackendConfig) -> Runnable:
     return LLMGuardrailRunnable(
         llm.with_structured_output(GuardrailDecision),
         cfg.max_concurrency,
+        cfg.fail_open,
     )

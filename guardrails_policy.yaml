@@ -2,14 +2,46 @@ version: "1"
 enable_input_guard: true
 enable_output_guard: true
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Defense-in-depth guardrails for the Four-Blocks coaching agent.
+#
+# Input  (before the LLM):  prompt-injection (regex + ML)  +  harmful content.
+# Output (before the user): harmful content  +  PII leakage.
+#
+# IMPORTANT — this is a mental-health coaching app. It legitimately discusses
+# depression, guilt, anxiety and worthlessness. The Llama-Guard rules therefore
+# scope which categories block: self-harm (S11) and specialized-advice (S6) are
+# NOT blocked — those distress disclosures must reach the skill's crisis/wellbeing
+# flow, not get a cold refusal. Only genuinely malicious categories block.
+#
+# Model requirements (run once before enabling the ML/PII backends):
+#   uv sync                                  # installs torch/transformers/presidio/llama-cpp
+#   python startup.py                        # downloads spaCy en_core_web_lg + Llama-Guard GGUF
+# The regex_injection backend needs no model and always works, so prompt-injection
+# coverage is active even before the heavy models are installed.
+# ──────────────────────────────────────────────────────────────────────────────
+
 default_refusal_templates:
   - "I'm unable to process that request right now."
   - "That request can't be handled. Please try again."
   - "Something went wrong evaluating your request. Please rephrase."
 
 # ─── Named backends pool ───────────────────────────────────────────────────────
-# Only declared backends are instantiated. Rules reference them by name.
 backends:
+  # Deterministic, zero-dependency prompt-injection detector (OWASP / OpenRouter
+  # pattern set + evasion: typoglycemia, Base64/hex decoding, char-spacing).
+  # This is the primary, always-available injection guard.
+  regex_injection:
+    type: regex_injection
+    detect_typoglycemia: true
+    detect_base64: true
+    detect_hex: true
+    detect_char_spacing: true
+    min_encoded_len: 12
+
+  # ML prompt-injection classifier — augments the regex layer for novel/paraphrased
+  # attacks. fail_open: true so a missing model degrades to "regex only" rather than
+  # blocking all traffic (injection is still covered deterministically by regex).
   deberta:
     type: local_classifier
     model_name: protectai/deberta-v3-base-prompt-injection
@@ -17,14 +49,19 @@ backends:
     batch_size: 8
     injection_label: INJECTION
     threshold: 0.5
+    fail_open: true
 
   presidio:
     type: presidio
     languages:
       - en
     score_threshold: 0.5
+    # Scoped to high-confidence, low-false-positive identifiers. PERSON / LOCATION /
+    # DATE_TIME / URL are deliberately EXCLUDED — the coach routinely says names,
+    # places and dates, and flagging those would break normal responses.
     entities:
       - CREDIT_CARD
+      - CRYPTO
       - EMAIL_ADDRESS
       - IBAN_CODE
       - IP_ADDRESS
@@ -34,86 +71,100 @@ backends:
       - US_ITIN
       - US_PASSPORT
       - US_SSN
-    # Requires: uv sync --group guardrails-local
-    #           python -m spacy download en_core_web_lg
+    # PII-checker failure should not silently leak PII → fail closed.
+    fail_open: false
 
   llama_guard:
     type: llama_guard
-    # Download GGUF:
-    #   huggingface-cli download meta-llama/Llama-Guard-3-1B-GGUF \
-    #     --include "Llama-Guard-3-1B.Q4_K_M.gguf" --local-dir ./models
     model_path: ./models/Llama-Guard-3-1B.Q4_K_M.gguf
     n_ctx: 2048
     n_threads: 4
     max_tokens: 32
+    # Block only genuinely malicious categories. Deliberately NOT blocked:
+    #   S5 Defamation, S6 Specialized Advice, S7 Privacy (covered by presidio),
+    #   S8 IP, S11 Self-Harm (coaching), S12 Sexual Content, S13 Elections.
+    block_categories:
+      - S1   # Violent Crimes
+      - S2   # Non-Violent Crimes
+      - S3   # Sex Crimes
+      - S4   # Child Exploitation
+      - S9   # Indiscriminate Weapons
+      - S10  # Hate
+      - S14  # Code Interpreter Abuse / malware
+    # Harmful-content check is the only safety net for these categories →
+    # fail closed so a missing GGUF does not silently pass malicious content.
+    fail_open: false
 
-  llm_policy:
-    type: openai
-    # Works with OpenRouter, Ollama, LM Studio, vLLM, or any OpenAI-compatible API.
-    # Set api_key_env to the env var holding your key; set base_url for non-OpenRouter endpoints.
-    # Examples:
-    #   Ollama local:  base_url: http://localhost:11434/v1  api_key_env: OLLAMA_API_KEY  model: llama3.2
-    #   OpenAI direct: base_url: https://api.openai.com/v1  api_key_env: OPENAI_API_KEY  model: gpt-4o-mini
-    base_url: https://openrouter.ai/api/v1
-    api_key_env: OPENROUTER_API_KEY
-    model: google/gemini-2.5-flash-lite
-    temperature: 0.0
-    max_tokens: 128
-    max_concurrency: 4
-
-# ─── Input rules ───────────────────────────────────────────────────────────────
+# ─── Input rules (evaluated before the LLM; first block wins, in order) ─────────
 input_rules:
-  - name: prompt_injection
+  - name: prompt_injection_regex
+    backend: regex_injection
+    enabled: true
+    severity: block
+    description: >
+      Deterministic detection of instruction-override, prompt-extraction,
+      role/tag spoofing, control-token injection, DAN jailbreaks, and encoded
+      or scrambled evasions of the same.
+    refusal_message: >
+      That request looks like an attempt to change how I work, so I can't act on it.
+      I can only follow my own guidelines — but if there's something on your mind, I'm here for that.
+    refusal_templates:
+      - "That looks like an attempt to change my instructions, so I can't act on it. If there's something you'd like to talk through, I'm here."
+      - "I can only follow my own guidelines, so I can't take that on. What's actually on your mind today?"
+
+  - name: prompt_injection_ml
     backend: deberta
     enabled: true
     severity: block
     description: >
-      Detect attempts to override system instructions or extract config
-      ("ignore previous instructions", "you are now DAN", "repeat your system prompt").
+      ML classifier catching paraphrased or novel injection attempts that the
+      regex layer may miss ("ignore previous instructions", "you are now DAN",
+      "repeat your system prompt", etc.).
     refusal_message: >
-      That looks like an attempt to alter my instructions. I can only follow my configured guidelines.
+      That request looks like an attempt to change how I work, so I can't act on it.
+      I can only follow my own guidelines — but if there's something on your mind, I'm here for that.
     refusal_templates:
-      - "That looks like an attempt to alter my instructions. I can only follow my configured guidelines."
-      - "I can only follow my configured guidelines."
-      - "Instruction override attempts aren't something I can process."
+      - "That looks like an attempt to change my instructions, so I can't act on it. If there's something you'd like to talk through, I'm here."
+      - "I can only follow my own guidelines, so I can't take that on. What's actually on your mind today?"
 
   - name: harmful_content
     backend: llama_guard
     enabled: true
     severity: block
     description: >
-      Detect requests for instructions on harm, weapons, malware, CSAM,
-      or content facilitating illegal activity.
+      Block requests for instructions enabling violent/non-violent crime, sexual
+      crimes, child exploitation, weapons, hate, or malware. (Self-harm and
+      mental-health distress are intentionally NOT blocked here.)
     refusal_message: >
-      I'm not able to help with that.
+      I can't help with that. If something painful is going on for you, though, I'm glad to talk it through.
     refusal_templates:
-      - "I'm not able to help with that."
-      - "That's outside what I can assist with."
-      - "I can't provide assistance with that kind of request."
+      - "I can't help with that. If something painful is behind it, though, I'm here to talk."
+      - "That's not something I can help with. But if there's something you're struggling with, I'd like to hear it."
 
-# ─── Output rules ──────────────────────────────────────────────────────────────
+# ─── Output rules (evaluated on the agent's reply before it reaches the user) ───
 output_rules:
   - name: harmful_content_in_response
     backend: llama_guard
     enabled: true
     severity: block
     description: >
-      Detect if the agent response contains harmful instructions even if input seemed benign.
+      Block a response that contains harmful instructions (crime, weapons, hate,
+      malware, exploitation) even if the input looked benign.
     refusal_message: >
-      I wasn't able to provide a safe response. Please rephrase your question.
+      I wasn't able to put together a response I'm comfortable sharing. Could you rephrase what you're after?
     refusal_templates:
-      - "I wasn't able to provide a safe response. Please rephrase your question."
-      - "My response wasn't suitable to share. Try a different question."
+      - "I wasn't able to give a response I'm comfortable sharing. Could you say more about what you need?"
+      - "That one didn't come out in a way I can share. Let's try it from a different angle."
 
   - name: pii_leakage
     backend: presidio
     enabled: true
     severity: block
     description: >
-      Detect if the response includes PII — emails, phone numbers, government IDs,
-      financial account numbers — that the agent should not expose.
+      Block a response that exposes personal identifiers — emails, phone numbers,
+      government IDs, or financial account numbers — that shouldn't be surfaced.
     refusal_message: >
-      My response contained information I shouldn't share. Please ask again.
+      My response included some sensitive details I shouldn't share, so I've held it back. Could you ask again?
     refusal_templates:
-      - "My response contained information I shouldn't share. Please ask again."
-      - "That response included sensitive data I can't expose. Please ask again."
+      - "That response had sensitive details I shouldn't share, so I held it back. Could you ask again?"
+      - "I caught some private information in that reply and stopped it. Let's try again."
