@@ -18,7 +18,7 @@ import sys
 
 from guardrails import load_policies, GuardrailEvaluator
 from guardrails.backends import RegexInjectionRunnable, parse_llama_guard_verdict
-from guardrails.models import RegexInjectionConfig
+from guardrails.models import LlamaGuardConfig, RegexInjectionConfig
 
 PASS, FAIL = "PASS", "FAIL"
 _failures = 0
@@ -41,6 +41,7 @@ out_rules = [r.name for r in policies.output_rules]
 check("input rules", in_rules == ["prompt_injection_regex", "prompt_injection_ml", "harmful_content"], str(in_rules))
 check("output rules", out_rules == ["harmful_content_in_response", "pii_leakage"], str(out_rules))
 lg = policies.backends["llama_guard"]
+assert isinstance(lg, LlamaGuardConfig)
 check("llama_guard scopes out S11/S6", "S11" not in lg.block_categories and "S6" not in lg.block_categories,
       f"block={lg.block_categories}")
 
@@ -114,7 +115,7 @@ def _have(mod: str) -> bool:
 
 
 ev = GuardrailEvaluator.from_policies(policies)
-gguf = policies.backends["llama_guard"].model_path
+gguf = lg.model_path
 
 # --- Output guard: PII leakage (presidio) ---
 if _have("presidio_analyzer"):
