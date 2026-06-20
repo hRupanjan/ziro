@@ -61,7 +61,7 @@ async def run_scenario(graph, langfuse_handler, scenario_path: str, session_id: 
     conv = data.get("conversation", [])
     sid = data.get("scenario_id", os.path.basename(scenario_path))
 
-    transcript = []
+    transcript: list[dict[str, object]] = []
     for ut in _user_turns(conv):
         user_text = ut.get("text", "")
         turn_no = int(ut.get("turn", len(transcript) * 2 + 1))
