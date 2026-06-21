@@ -86,7 +86,7 @@ External MCP servers declared in `mcp_servers.yaml` are loaded at startup. Their
 
 ### Key Modules
 
-> After the `app/` restructure (see `docs/planning/folder-architecture.md`), these live under
+> After the `app/` restructure (see `docs/folder-architecture.md`), these live under
 > `app/` — `config.py`/`agent_profiles.py` in `app/core/`, the CLI scripts in `app/cli/`, and
 > `graph`/`guardrails`/`memory`/`rag`/`tools` as `app/<pkg>`. Paths below use the pre-move names.
 

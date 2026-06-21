@@ -38,7 +38,7 @@ deepagent/                      # repo root
 ├── data/                       # runtime state — gitignored (sqlite dbs, FAISS)
 ├── models/                     # downloaded weights — gitignored
 ├── tests/                      # mirrors app/ package layout
-├── docs/planning/
+├── docs/                        # design notes / planning
 ├── .vscode/
 ├── pyproject.toml  uv.lock  .python-version
 ├── .env  .env.example  docker-compose.yml
