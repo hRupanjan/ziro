@@ -18,17 +18,17 @@ LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
 
 
-def load_agent_config() -> dict:
-    path = Path("agent_config.yaml")
+def load_agent_config(path: str | Path | None = None) -> dict:
+    path = Path(path) if path is not None else Path("agent_config.yaml")
     if not path.exists():
         return {}
     with path.open() as f:
         return yaml.safe_load(f) or {}
 
 
-def load_mcp_config() -> dict:
+def load_mcp_config(path: str | Path | None = None) -> dict:
     """Load mcp_servers.yaml; returns {'servers': {}} if missing."""
-    path = Path("mcp_servers.yaml")
+    path = Path(path) if path is not None else Path("mcp_servers.yaml")
     if not path.exists():
         return {"servers": {}}
     with path.open() as f:
@@ -37,8 +37,8 @@ def load_mcp_config() -> dict:
     return data
 
 
-def load_tool_policy() -> dict:
-    path = Path("tool_policy.yaml")
+def load_tool_policy(path: str | Path | None = None) -> dict:
+    path = Path(path) if path is not None else Path("tool_policy.yaml")
     if not path.exists():
         return {"core_tools": [], "search_k": 5, "max_active": 20, "denylist": []}
     with path.open() as f:
@@ -53,10 +53,6 @@ def load_tool_policy() -> dict:
 def get_llm():
     from langchain_openai import ChatOpenAI
 
-    model_kwargs: dict = {}
-    if OPENROUTER_REASONING_EFFORT:
-        model_kwargs["reasoning"] = {"effort": OPENROUTER_REASONING_EFFORT}
-
     return ChatOpenAI(
         model=OPENROUTER_MODEL,
         openai_api_key=OPENROUTER_API_KEY,
@@ -69,8 +65,7 @@ def get_llm():
             {"effort": OPENROUTER_REASONING_EFFORT}
             if OPENROUTER_REASONING_EFFORT
             else None
-        ),
-        # model_kwargs=model_kwargs,
+        )
     )
 
 

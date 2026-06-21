@@ -10,7 +10,6 @@ from langchain_core.tools import InjectedToolArg, tool
 from langgraph.store.base import BaseStore
 
 from agent.state import AgentState
-from config import load_agent_config
 from memory.store import load_memories
 from memory.store import save_memory as _save_memory
 from tools.registry import ToolRegistry
@@ -59,7 +58,13 @@ def make_agent_node(
     core_tools: list,
     meta_tools: list,
     store: BaseStore,
+    profile=None,
 ):
+    # Lazy default to avoid a circular import (agent_profiles imports config only).
+    if profile is None:
+        from agent_profiles import get_agent_profile
+
+        profile = get_agent_profile("default")
     # Compute once at build; registry is stable after graph construction.
     try:
         _all_deferred = registry.get(
@@ -93,17 +98,19 @@ def make_agent_node(
         llm_with_tools = llm.bind_tools(tools)
 
         user_id = config["configurable"].get("user_id", "default")
-        memories = load_memories(store, user_id)
+        agent_id = config["configurable"].get("agent_id", profile.agent_id)
+        memories = load_memories(store, user_id, agent_id)
         memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
 
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
 
-        soul = load_agent_config().get("soul_prompt", "")
+        agent_cfg = profile.load_agent_config()
+        soul = agent_cfg.get("soul_prompt", "")
         prompt = BASE_SYSTEM.format(
             memories=memory_str, namespaces=namespace_str, soul_prompt=soul.strip()
         )
-        custom = load_agent_config().get("system_prompt", "")
+        custom = agent_cfg.get("system_prompt", "")
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
@@ -139,7 +146,7 @@ def make_agent_node(
             # Safety-filtered responses (empty content, finish_reason=stop) need a
             # compassionate fallback rather than a generic error, since this coaching
             # context often triggers model safety filters on mental health language.
-            fallback_messages = load_agent_config().get(
+            fallback_messages = agent_cfg.get(
                 "fallback_messages",
                 ["I encountered an error processing your request. Please try again."],
             )
@@ -264,7 +271,8 @@ def make_memory_tools(store: BaseStore) -> list:
     ) -> str:
         """Save an important fact about the user to long-term memory for future sessions."""
         user_id = config["configurable"].get("user_id", "default")
-        _save_memory(store, user_id, content)
+        agent_id = config["configurable"].get("agent_id", "default")
+        _save_memory(store, user_id, content, agent_id)
         return f"Saved to memory: {content[:100]}"
 
     return [save_memory]

@@ -16,7 +16,8 @@ import base64
 import os
 import sys
 
-from guardrails import load_policies, GuardrailEvaluator
+from agent_profiles import get_agent_profile
+from guardrails import GuardrailEvaluator
 from guardrails.backends import RegexInjectionRunnable, parse_llama_guard_verdict
 from guardrails.models import LlamaGuardConfig, RegexInjectionConfig
 
@@ -33,7 +34,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
 
 # ── 1. Policy loads & is well-formed ───────────────────────────────────────────
 print("\n[1] Policy schema")
-policies = load_policies()
+policies = get_agent_profile("default").load_policies()
 bnames = set(policies.backends)
 check("backends present", {"regex_injection", "deberta", "presidio", "llama_guard"} <= bnames, str(bnames))
 in_rules = [r.name for r in policies.input_rules]

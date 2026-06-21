@@ -1,0 +1,10 @@
+# Researcher tool policy. Skills are less relevant here, so only RAG search and
+# memory are core; the model can still discover/load deferred tools as needed.
+core_tools:
+  - "rag:search_rag"
+  - "memory:save_memory"
+
+search_k: 8
+max_active: 25
+
+denylist: []

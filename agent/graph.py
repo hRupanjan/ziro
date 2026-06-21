@@ -7,10 +7,8 @@ from langgraph.store.base import BaseStore
 
 from agent.nodes import make_agent_node, make_dynamic_tool_node
 from agent.state import AgentState
-from config import load_tool_policy
 from guardrails import (
     GuardrailEvaluator,
-    load_policies,
     make_input_guard_node,
     make_output_guard_node,
     route_after_input_guard,
@@ -28,7 +26,13 @@ def _make_agent_router(enable_output_guard: bool):
     return route
 
 
-def build_graph(llm, store: BaseStore, checkpointer, registry: ToolRegistry | None = None):
+def build_graph(
+    llm,
+    store: BaseStore,
+    checkpointer,
+    registry: ToolRegistry | None = None,
+    profile=None,
+):
     """Compile the agent graph.
 
     Args:
@@ -38,8 +42,16 @@ def build_graph(llm, store: BaseStore, checkpointer, registry: ToolRegistry | No
         registry: Pre-built ToolRegistry (local + MCP tools already ingested).
                   If None, a local-only registry is built automatically — useful
                   for tests and offline runs where MCP is not needed.
+        profile: AgentProfile selecting per-agent config (persona, tool policy,
+                 guardrails). If None, the default agent (project-root config
+                 files) is used — identical to single-agent behavior.
     """
-    policy = load_tool_policy()
+    if profile is None:
+        from agent_profiles import get_agent_profile
+
+        profile = get_agent_profile("default")
+
+    policy = profile.load_tool_policy()
 
     if registry is None:
         # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.
@@ -64,10 +76,10 @@ def build_graph(llm, store: BaseStore, checkpointer, registry: ToolRegistry | No
         denylist=policy.get("denylist", []),
     )
 
-    agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store)
+    agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store, profile)
     tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry)
 
-    policies = load_policies()
+    policies = profile.load_policies()
     evaluator = GuardrailEvaluator.from_policies(policies)
 
     graph = StateGraph(AgentState)

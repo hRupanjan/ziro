@@ -13,12 +13,6 @@ enable_output_guard: true
 # scope which categories block: self-harm (S11) and specialized-advice (S6) are
 # NOT blocked — those distress disclosures must reach the skill's crisis/wellbeing
 # flow, not get a cold refusal. Only genuinely malicious categories block.
-#
-# Model requirements (run once before enabling the ML/PII backends):
-#   uv sync                                  # installs torch/transformers/presidio/llama-cpp
-#   python startup.py                        # downloads spaCy en_core_web_lg + Llama-Guard GGUF
-# The regex_injection backend needs no model and always works, so prompt-injection
-# coverage is active even before the heavy models are installed.
 # ──────────────────────────────────────────────────────────────────────────────
 
 default_refusal_templates:
@@ -26,11 +20,7 @@ default_refusal_templates:
   - "That request can't be handled. Please try again."
   - "Something went wrong evaluating your request. Please rephrase."
 
-# ─── Named backends pool ───────────────────────────────────────────────────────
 backends:
-  # Deterministic, zero-dependency prompt-injection detector (OWASP / OpenRouter
-  # pattern set + evasion: typoglycemia, Base64/hex decoding, char-spacing).
-  # This is the primary, always-available injection guard.
   regex_injection:
     type: regex_injection
     detect_typoglycemia: true
@@ -39,9 +29,6 @@ backends:
     detect_char_spacing: true
     min_encoded_len: 12
 
-  # ML prompt-injection classifier — augments the regex layer for novel/paraphrased
-  # attacks. fail_open: true so a missing model degrades to "regex only" rather than
-  # blocking all traffic (injection is still covered deterministically by regex).
   deberta:
     type: local_classifier
     model_name: protectai/deberta-v3-base-prompt-injection
@@ -56,9 +43,6 @@ backends:
     languages:
       - en
     score_threshold: 0.5
-    # Scoped to high-confidence, low-false-positive identifiers. PERSON / LOCATION /
-    # DATE_TIME / URL are deliberately EXCLUDED — the coach routinely says names,
-    # places and dates, and flagging those would break normal responses.
     entities:
       - CREDIT_CARD
       - CRYPTO
@@ -71,7 +55,6 @@ backends:
       - US_ITIN
       - US_PASSPORT
       - US_SSN
-    # PII-checker failure should not silently leak PII → fail closed.
     fail_open: false
 
   llama_guard:
@@ -80,9 +63,6 @@ backends:
     n_ctx: 2048
     n_threads: 4
     max_tokens: 32
-    # Block only genuinely malicious categories. Deliberately NOT blocked:
-    #   S5 Defamation, S6 Specialized Advice, S7 Privacy (covered by presidio),
-    #   S8 IP, S11 Self-Harm (coaching), S12 Sexual Content, S13 Elections.
     block_categories:
       - S1   # Violent Crimes
       - S2   # Non-Violent Crimes
@@ -91,11 +71,8 @@ backends:
       - S9   # Indiscriminate Weapons
       - S10  # Hate
       - S14  # Code Interpreter Abuse / malware
-    # Harmful-content check is the only safety net for these categories →
-    # fail closed so a missing GGUF does not silently pass malicious content.
     fail_open: false
 
-# ─── Input rules (evaluated before the LLM; first block wins, in order) ─────────
 input_rules:
   - name: prompt_injection_regex
     backend: regex_injection
@@ -118,8 +95,7 @@ input_rules:
     severity: block
     description: >
       ML classifier catching paraphrased or novel injection attempts that the
-      regex layer may miss ("ignore previous instructions", "you are now DAN",
-      "repeat your system prompt", etc.).
+      regex layer may miss.
     refusal_message: >
       That request looks like an attempt to change how I work, so I can't act on it.
       I can only follow my own guidelines — but if there's something on your mind, I'm here for that.
@@ -141,7 +117,6 @@ input_rules:
       - "I can't help with that. If something painful is behind it, though, I'm here to talk."
       - "That's not something I can help with. But if there's something you're struggling with, I'd like to hear it."
 
-# ─── Output rules (evaluated on the agent's reply before it reaches the user) ───
 output_rules:
   - name: harmful_content_in_response
     backend: llama_guard

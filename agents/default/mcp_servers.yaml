@@ -22,7 +22,7 @@ servers:
     args:
       - "-y"
       - "@modelcontextprotocol/server-filesystem"
-      - "D:/Lab/PythonPractice/deepagent_test"
+      - "D:/Projects/Personal/deepagent_test"
     enabled: true
 
   # GitHub — requires GITHUB_TOKEN env var

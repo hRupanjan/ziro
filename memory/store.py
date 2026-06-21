@@ -22,10 +22,10 @@ def get_store():
             yield store
 
 
-def save_memory(store, user_id: str, content: str) -> None:
-    store.put(("memory", user_id), str(uuid.uuid4()), {"content": content})
+def save_memory(store, user_id: str, content: str, agent_id: str = "default") -> None:
+    store.put(("memory", user_id, agent_id), str(uuid.uuid4()), {"content": content})
 
 
-def load_memories(store, user_id: str) -> list[str]:
-    items = store.search(("memory", user_id))
+def load_memories(store, user_id: str, agent_id: str = "default") -> list[str]:
+    items = store.search(("memory", user_id, agent_id))
     return [item.value["content"] for item in items]

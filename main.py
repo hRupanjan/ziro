@@ -9,6 +9,7 @@ from rich.markdown import Markdown
 
 from agent.graph import build_graph
 from agent.state import extract_text
+from agent_profiles import select_profile
 from config import get_langfuse_handler, get_llm
 from memory.checkpointer import get_checkpointer
 from memory.store import get_store
@@ -16,8 +17,9 @@ from tools.bootstrap import build_local_registry, ingest_mcp_tools
 from tools.mcp_client import build_mcp_tools
 
 
-async def chat(user_id: str, thread_id: str | None = None) -> None:
-    thread_id = thread_id or f"{user_id}_{uuid.uuid4().hex[:8]}"
+async def chat(user_id: str, thread_id: str | None = None, agent: str | None = None) -> None:
+    profile = select_profile(agent, interactive=True)
+    thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
     console = Console()
 
@@ -25,6 +27,7 @@ async def chat(user_id: str, thread_id: str | None = None) -> None:
         "configurable": {
             "thread_id": thread_id,
             "user_id": user_id,
+            "agent_id": profile.agent_id,
         },
     }
     if langfuse_handler:
@@ -40,13 +43,16 @@ async def chat(user_id: str, thread_id: str | None = None) -> None:
         with get_store() as store:
             # Build unified registry: local tools + MCP tools (graceful on server failure).
             registry = build_local_registry(store)
-            mcp_tools = await build_mcp_tools()
+            mcp_tools = await build_mcp_tools(profile.load_mcp_config())
             ingest_mcp_tools(registry, mcp_tools)
 
-            graph = build_graph(llm, store, checkpointer, registry=registry)
+            graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
 
-            print(f"DeepAgent | user={user_id} | session={thread_id}")
-            print(f"Resume:  python main.py --user {user_id} --thread {thread_id}")
+            print(f"DeepAgent | agent={profile.agent_id} | user={user_id} | session={thread_id}")
+            print(
+                f"Resume:  python main.py --user {user_id} "
+                f"--agent {profile.agent_id} --thread {thread_id}"
+            )
             print("Type 'exit' to quit.\n")
 
             while True:
@@ -76,9 +82,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="DeepAgent — LangGraph conversational agent")
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
+    parser.add_argument(
+        "--agent",
+        default=None,
+        help="Agent ID to run. Omit to pick interactively (multi-agent mode).",
+    )
     args = parser.parse_args()
     try:
-        asyncio.run(chat(user_id=args.user, thread_id=args.thread))
+        asyncio.run(chat(user_id=args.user, thread_id=args.thread, agent=args.agent))
     except KeyboardInterrupt:
         pass
 

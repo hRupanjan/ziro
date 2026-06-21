@@ -7,9 +7,17 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 uv sync                                    # install dependencies
 uv sync --group guardrails-local           # + Presidio PII + Llama Guard backends
-python main.py --user <USER_ID>            # start chat session
+python main.py --user <USER_ID>            # start chat session (interactive agent picker)
+python main.py --user <USER_ID> --agent <AGENT_ID>    # start with a specific agent
 python main.py --user <USER_ID> --thread <THREAD_ID>  # resume session
 python chat_once.py --user <USER_ID> --message <MSG>  # single-shot JSON output
+python chat_once.py --user <USER_ID> --agent <AGENT_ID> --message <MSG>  # single-shot, specific agent
+python manage_agents.py list               # list agents + per-agent on/off state
+python manage_agents.py add <AGENT_ID> --name NAME  # scaffold a new agent (seeded from the default agent)
+python manage_agents.py remove <AGENT_ID>  # delete an agent
+python manage_agents.py enable <AGENT_ID>  # turn a single agent ON
+python manage_agents.py disable <AGENT_ID> # turn a single agent OFF
+python manage_agents.py set-default <AGENT_ID>  # set the default agent
 python run_scenarios.py                    # replay scenario files in tmp/
 python -m rag.indexer <path>              # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files
@@ -34,6 +42,18 @@ User input → input_guard → agent node → LLM with tools → DynamicToolNode
 `input_guard` and `output_guard` nodes are conditional: enabled/disabled via `guardrails_policy.yaml`. If a guardrail blocks, the graph routes to `END` with a refusal message and no LLM call.
 
 The agent node injects long-term user memories and the configured persona (`agent_config.yaml`) into the system prompt before each LLM call.
+
+### Multi-Agent System
+
+The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails. Plug-and-play is **per agent**: every agent has its own on/off flag, so individual agents can be turned on or off independently — there is no global single-vs-multi toggle.
+
+- **Per-agent folders** — each agent lives in `agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the life-coach persona) and `researcher` (a factual research aide with lighter guardrails and no active MCP servers).
+- **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. A disabled agent is hidden from the picker and rejected if requested by `--agent`. Toggle with `python manage_agents.py enable|disable <id>`.
+- **Manifest** — `agents/registry.yaml` holds only `default` (the agent used when none is named). If the default agent is disabled, the first enabled agent is used.
+- **`AgentProfile`** (`agent_profiles.py`) — resolves the four config files for a chosen agent (with per-file root fallback) and exposes `load_agent_config()` / `load_tool_policy()` / `load_mcp_config()` / `load_policies()`. `select_profile()` decides which agent runs (CLI `--agent`, interactive picker, or manifest default) and enforces the enabled flag; `list_agent_profiles()` (enabled only) / `all_agent_profiles()` (incl. disabled) / `get_agent_profile()` enumerate and look up agents.
+- **Wiring** — `build_graph(..., profile=...)` reads tool policy and guardrails from the profile and passes it to `make_agent_node`, which loads that agent's persona. `main.py` and `chat_once.py` resolve a profile, thread its `agent_id` through `RunnableConfig["configurable"]`, and load MCP servers from the profile.
+- **Memory isolation** — long-term memory is keyed `("memory", user_id, agent_id)`, so each agent keeps its own facts per user. `agent_id` flows through the runnable config to both `load_memories` and the `save_memory` tool.
+- **Management** — `manage_agents.py` lists agents with their on/off state, scaffolds new ones (`add` seeds config files from the default agent, or `--template <id>`; `--no-copy` for meta-only), removes them, toggles individual agents (`enable`/`disable <id>`), and sets the default.
 
 ### Progressive Tool Loading
 
@@ -79,16 +99,20 @@ External MCP servers declared in `mcp_servers.yaml` are loaded at startup. Their
 | `tools/bootstrap.py` | `build_local_registry()` / `ingest_mcp_tools()` — startup wiring of local + MCP tools |
 | `tools/mcp_client.py` | Connects to MCP servers from `mcp_servers.yaml`; fetches + allowlist-filters tools eagerly |
 | `tools/indexer.py` | CLI (`python -m tools.indexer`) to re-index tool descriptions into the `tools` vector-store collection |
-| `config.py` | Reads `.env`; factory functions for LLM (OpenRouter), embeddings, Langfuse handler; `load_agent_config()`, `load_mcp_config()`, `load_tool_policy()` |
-| `agent_config.yaml` | Agent persona: `system_prompt`, `soul_prompt`, `fallback_messages` |
-| `tool_policy.yaml` | `core_tools` list, `search_k`, `max_active`, `denylist` |
-| `mcp_servers.yaml` | MCP server declarations (transport, command/url, allowlist, enabled flag) |
+| `config.py` | Reads `.env`; factory functions for LLM (OpenRouter), embeddings, Langfuse handler; `load_agent_config(path)`, `load_mcp_config(path)`, `load_tool_policy(path)` (all accept an optional per-agent path) |
+| `agent_profiles.py` | `AgentProfile` + agent discovery/selection; resolves each agent's config files and enforces per-agent `enabled` |
+| `manage_agents.py` | CLI to list/add/remove agents, toggle individual agents on/off, and set the default |
+| `agents/<id>/agent_config.yaml` | Per-agent persona: `system_prompt`, `soul_prompt`, `fallback_messages` |
+| `agents/<id>/tool_policy.yaml` | Per-agent `core_tools` list, `search_k`, `max_active`, `denylist` |
+| `agents/<id>/mcp_servers.yaml` | Per-agent MCP server declarations (transport, command/url, allowlist, enabled flag) |
+| `agents/<id>/meta.yaml` | Per-agent `name`, `description`, `enabled` flag |
+| `agents/registry.yaml` | Manifest: the `default` agent id |
 | `guardrails/models.py` | Pydantic models: `PolicyConfig`, `PolicyRule`, `GuardrailDecision`, backend config classes (including `RegexInjectionConfig`) |
 | `guardrails/backends.py` | Backend runnables: `RegexInjectionRunnable`, `LocalClassifierRunnable`, `PresidioRunnable`, `LlamaGuardRunnable`, `LLMGuardrailRunnable`; `make_backend()` factory |
 | `guardrails/evaluator.py` | `GuardrailEvaluator` — groups rules by backend, runs backends concurrently |
 | `guardrails/nodes.py` | `make_input_guard_node()` / `make_output_guard_node()` — LangGraph node factories |
-| `guardrails/policy_loader.py` | `load_policies()` — reads `guardrails_policy.yaml` into `PolicyConfig` |
-| `guardrails_policy.yaml` | Named backends pool + input/output rules; edit to add/disable guardrail checks |
+| `guardrails/policy_loader.py` | `load_policies(path)` — reads a `guardrails_policy.yaml` into `PolicyConfig` (per-agent path) |
+| `agents/<id>/guardrails_policy.yaml` | Per-agent named backends pool + input/output rules; edit to add/disable guardrail checks |
 | `chat_once.py` | Single-shot invocation; prints one JSON line `{thread_id, reply, guardrail_blocked, ...}` |
 | `run_scenarios.py` | Replay `tmp/<SCENARIO>.json` User turns through the agent; writes transcripts to `tmp/bot_runs/` |
 
@@ -119,6 +143,8 @@ Rules reference backends by name (keys in the `backends:` pool). Multiple backen
 - **Add documents**: drop files in a dir, run `python -m rag.indexer <dir>`
 - **Add a skill**: create `skills/<name>/SKILL.md` (optionally add `skills/<name>/references/` files), run `python -m skills.loader`
 - **Add an MCP server**: add an entry to `mcp_servers.yaml`, restart the agent
+- **Add an agent**: `python manage_agents.py add <id>` (seeds `agents/<id>/` from the default agent's config files; use `--template <other_id>` to copy a different agent, or `--no-copy` for meta only), then edit the files in `agents/<id>/`
+- **Turn an agent on/off**: `python manage_agents.py enable|disable <id>` (sets `enabled` in that agent's `meta.yaml`); disabled agents are hidden from selection
 - **Change model**: set `OPENROUTER_MODEL` in `.env` (default: `google/gemini-2.5-flash-lite`)
 - **Enable reasoning**: set `OPENROUTER_REASONING_EFFORT=low|medium|high` in `.env`
 - **Add a guardrail rule**: add a backend entry + rule to `guardrails_policy.yaml`; no code changes needed
