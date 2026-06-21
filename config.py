@@ -50,11 +50,18 @@ def load_tool_policy(path: str | Path | None = None) -> dict:
     return data
 
 
-def get_llm():
+def get_llm(model: str | None = None):
+    """Build the chat LLM.
+
+    Args:
+        model: OpenRouter model id to use. When None, falls back to the
+            ``OPENROUTER_MODEL`` env var. Per-agent overrides come from each
+            agent's ``meta.yaml`` ``model`` field (see ``AgentProfile.model``).
+    """
     from langchain_openai import ChatOpenAI
 
     return ChatOpenAI(
-        model=OPENROUTER_MODEL,
+        model=model or OPENROUTER_MODEL,
         openai_api_key=OPENROUTER_API_KEY,
         base_url=OPENROUTER_BASE_URL,
         default_headers={

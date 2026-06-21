@@ -37,7 +37,7 @@ async def chat(user_id: str, thread_id: str | None = None, agent: str | None = N
             "langfuse_session_id": thread_id,
         }
 
-    llm = get_llm()
+    llm = get_llm(profile.model)
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:
@@ -48,7 +48,10 @@ async def chat(user_id: str, thread_id: str | None = None, agent: str | None = N
 
             graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
 
-            print(f"DeepAgent | agent={profile.agent_id} | user={user_id} | session={thread_id}")
+            print(
+                f"DeepAgent | agent={profile.agent_id} | model={profile.model or 'env default'} "
+                f"| user={user_id} | session={thread_id}"
+            )
             print(
                 f"Resume:  python main.py --user {user_id} "
                 f"--agent {profile.agent_id} --thread {thread_id}"

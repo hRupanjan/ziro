@@ -1,3 +1,6 @@
 name: Life Coach
 description: Warm, non-judgmental life coach using an invisible reflection framework.
 enabled: true
+# OpenRouter model for this agent. Omit (or set to null) to use the
+# OPENROUTER_MODEL env default instead.
+model: google/gemini-2.5-flash-lite

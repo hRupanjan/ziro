@@ -86,9 +86,10 @@ def cmd_list(_args: argparse.Namespace) -> int:
         state = "ON " if profile.enabled else "OFF"
         marker = " (default)" if profile.agent_id == default_id else ""
         src = "root config" if profile.config_dir is None else str(profile.config_dir)
-        desc = f" — {profile.description}" if profile.description else ""
+        desc = f" - {profile.description}" if profile.description else ""
+        model = profile.model or "env default"
         print(f"  [{state}] {profile.agent_id}: {profile.name}{marker}{desc}")
-        print(f"          source: {src}")
+        print(f"          model: {model}  |  source: {src}")
     return 0
 
 
@@ -104,6 +105,8 @@ def cmd_add(args: argparse.Namespace) -> int:
         "description": args.description or "",
         "enabled": True,
     }
+    if args.model:
+        meta["model"] = args.model
     _write_meta(agent_dir, meta)
 
     # Seed config files from a template agent (default: the manifest's default
@@ -154,6 +157,25 @@ def cmd_disable(args: argparse.Namespace) -> int:
     return _set_enabled(args.agent_id, False)
 
 
+def cmd_set_model(args: argparse.Namespace) -> int:
+    agent_dir = AGENTS_DIR / args.agent_id
+    if not agent_dir.exists():
+        print(f"Agent '{args.agent_id}' not found.", file=sys.stderr)
+        return 1
+    meta = _read_meta(agent_dir)
+    meta.setdefault("name", args.agent_id)
+    # An empty/"none" value clears the override so the agent uses the env default.
+    if not args.model or args.model.lower() in ("none", "null", "default"):
+        meta.pop("model", None)
+        _write_meta(agent_dir, meta)
+        print(f"Agent '{args.agent_id}' now uses the OPENROUTER_MODEL env default.")
+    else:
+        meta["model"] = args.model
+        _write_meta(agent_dir, meta)
+        print(f"Agent '{args.agent_id}' model set to '{args.model}'.")
+    return 0
+
+
 def cmd_set_default(args: argparse.Namespace) -> int:
     ids = {p.agent_id for p in all_agent_profiles()}
     if args.agent_id not in ids:
@@ -179,6 +201,11 @@ def main() -> None:
     p_add.add_argument("agent_id")
     p_add.add_argument("--name", default=None)
     p_add.add_argument("--description", default=None)
+    p_add.add_argument(
+        "--model",
+        default=None,
+        help="OpenRouter model id for this agent (omit to use the env default).",
+    )
     p_add.add_argument(
         "--template",
         default=None,
@@ -206,6 +233,11 @@ def main() -> None:
     p_def = sub.add_parser("set-default", help="Set the default agent id")
     p_def.add_argument("agent_id")
     p_def.set_defaults(func=cmd_set_default)
+
+    p_model = sub.add_parser("set-model", help="Set (or clear) an agent's model")
+    p_model.add_argument("agent_id")
+    p_model.add_argument("model", help="OpenRouter model id, or 'none' to clear the override")
+    p_model.set_defaults(func=cmd_set_model)
 
     args = parser.parse_args()
     sys.exit(args.func(args))

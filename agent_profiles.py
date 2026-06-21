@@ -51,6 +51,7 @@ class AgentProfile:
     description: str
     config_dir: Path | None
     enabled: bool = True
+    model: str | None = None  # OpenRouter model id; None → OPENROUTER_MODEL env default
 
     def _resolve(self, filename: str) -> Path:
         """Return the per-agent file if present, else the project-root file."""
@@ -113,6 +114,7 @@ def _load_profile_dir(agent_dir: Path) -> AgentProfile:
         description=meta.get("description", ""),
         config_dir=agent_dir,
         enabled=bool(meta.get("enabled", True)),
+        model=(meta.get("model") or None),
     )
 
 
@@ -200,7 +202,8 @@ def _prompt_picker(enabled: list[AgentProfile]) -> AgentProfile:
     for idx, profile in enumerate(enabled, 1):
         marker = "  (default)" if profile.agent_id == default_id else ""
         desc = f" - {profile.description}" if profile.description else ""
-        print(f"  {idx}. {profile.name} [{profile.agent_id}]{marker}{desc}")
+        model = f" (model: {profile.model})" if profile.model else ""
+        print(f"  {idx}. {profile.name} [{profile.agent_id}]{marker}{desc}{model}")
     while True:
         try:
             raw = input(f"Select agent [1-{len(enabled)}, Enter={default_id}]: ").strip()

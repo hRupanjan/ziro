@@ -56,7 +56,7 @@ async def run(user_id: str, message: str, thread_id: str | None, agent: str | No
             "langfuse_session_id": thread_id,
         }
 
-    llm = get_llm()
+    llm = get_llm(profile.model)
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:

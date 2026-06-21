@@ -18,6 +18,7 @@ python manage_agents.py remove <AGENT_ID>  # delete an agent
 python manage_agents.py enable <AGENT_ID>  # turn a single agent ON
 python manage_agents.py disable <AGENT_ID> # turn a single agent OFF
 python manage_agents.py set-default <AGENT_ID>  # set the default agent
+python manage_agents.py set-model <AGENT_ID> <MODEL>  # set an agent's model (or 'none' to clear)
 python run_scenarios.py                    # replay scenario files in tmp/
 python -m rag.indexer <path>              # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files
@@ -47,7 +48,8 @@ The agent node injects long-term user memories and the configured persona (`agen
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails. Plug-and-play is **per agent**: every agent has its own on/off flag, so individual agents can be turned on or off independently — there is no global single-vs-multi toggle.
 
-- **Per-agent folders** — each agent lives in `agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the life-coach persona) and `researcher` (a factual research aide with lighter guardrails and no active MCP servers).
+- **Per-agent folders** — each agent lives in `agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the life-coach persona) and `researcher` (a factual research aide with lighter guardrails and no active MCP servers).
+- **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model id for that agent; it flows through `AgentProfile.model` into `get_llm(model)` at startup. Omit it (or set `model: null`) to use the `OPENROUTER_MODEL` env default. Change it with `python manage_agents.py set-model <id> <model>` (or `set-model <id> none` to clear).
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. A disabled agent is hidden from the picker and rejected if requested by `--agent`. Toggle with `python manage_agents.py enable|disable <id>`.
 - **Manifest** — `agents/registry.yaml` holds only `default` (the agent used when none is named). If the default agent is disabled, the first enabled agent is used.
 - **`AgentProfile`** (`agent_profiles.py`) — resolves the four config files for a chosen agent (with per-file root fallback) and exposes `load_agent_config()` / `load_tool_policy()` / `load_mcp_config()` / `load_policies()`. `select_profile()` decides which agent runs (CLI `--agent`, interactive picker, or manifest default) and enforces the enabled flag; `list_agent_profiles()` (enabled only) / `all_agent_profiles()` (incl. disabled) / `get_agent_profile()` enumerate and look up agents.
@@ -105,7 +107,7 @@ External MCP servers declared in `mcp_servers.yaml` are loaded at startup. Their
 | `agents/<id>/agent_config.yaml` | Per-agent persona: `system_prompt`, `soul_prompt`, `fallback_messages` |
 | `agents/<id>/tool_policy.yaml` | Per-agent `core_tools` list, `search_k`, `max_active`, `denylist` |
 | `agents/<id>/mcp_servers.yaml` | Per-agent MCP server declarations (transport, command/url, allowlist, enabled flag) |
-| `agents/<id>/meta.yaml` | Per-agent `name`, `description`, `enabled` flag |
+| `agents/<id>/meta.yaml` | Per-agent `name`, `description`, `enabled` flag, `model` (OpenRouter id) |
 | `agents/registry.yaml` | Manifest: the `default` agent id |
 | `guardrails/models.py` | Pydantic models: `PolicyConfig`, `PolicyRule`, `GuardrailDecision`, backend config classes (including `RegexInjectionConfig`) |
 | `guardrails/backends.py` | Backend runnables: `RegexInjectionRunnable`, `LocalClassifierRunnable`, `PresidioRunnable`, `LlamaGuardRunnable`, `LLMGuardrailRunnable`; `make_backend()` factory |

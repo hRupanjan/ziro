@@ -1,3 +1,6 @@
 name: Researcher
 description: General research assistant - factual, source-driven, concise.
 enabled: true
+# A more capable model for research-grade reasoning. Change to any OpenRouter
+# model id your key can access; omit to use the OPENROUTER_MODEL env default.
+model: google/gemini-2.5-flash
