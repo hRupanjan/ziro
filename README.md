@@ -34,19 +34,19 @@ cp .env.example .env
 docker compose up -d
 
 # 5. Run
-python main.py --user alice
+python -m app.main --user alice
 ```
 
 Resume a previous session:
 
 ```bash
-python main.py --user alice --thread alice_abc12345
+python -m app.main --user alice --thread alice_abc12345
 ```
 
 Single-shot (JSON output, for programmatic / LLM-driven use):
 
 ```bash
-python chat_once.py --user alice --message "Hello"
+python -m app.cli.chat_once --user alice --message "Hello"
 ```
 
 ## Environment Variables
@@ -67,9 +67,9 @@ python chat_once.py --user alice --message "Hello"
 uv sync                                               # install dependencies
 uv sync --group guardrails-local                      # + Presidio PII + Llama Guard backends
 python startup.py                                     # download spaCy + Llama Guard models if absent
-python main.py --user <USER_ID>                       # start chat session
-python main.py --user <USER_ID> --thread <THREAD_ID> # resume session
-python chat_once.py --user <USER_ID> --message <MSG> # single-shot JSON output
+python -m app.main --user <USER_ID>                       # start chat session
+python -m app.main --user <USER_ID> --thread <THREAD_ID> # resume session
+python -m app.cli.chat_once --user <USER_ID> --message <MSG> # single-shot JSON output
 python run_scenarios.py                               # replay scenario files in tmp/
 python run_scenarios.py --only S001                   # run one scenario
 python -m rag.indexer <path>                          # index docs (dir, .txt, or .pdf)
