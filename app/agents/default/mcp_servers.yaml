@@ -17,12 +17,12 @@ servers:
   filesystem:
     transport: stdio
     command: npx
-    # Allow the project root only. List explicit subdirs instead of "." to avoid
-    # crawling .venv (hundreds of MB) and tmp/ (pytest junctions → EPERM on Windows).
+    # Use ${PROJECT_ROOT} token — resolved at runtime to the actual repo root.
+    # This works on any machine and in Docker/CI environments.
     args:
       - "-y"
       - "@modelcontextprotocol/server-filesystem"
-      - "D:/Projects/Personal/deepagent_test"
+      - "${PROJECT_ROOT}"
     enabled: true
 
   # GitHub — requires GITHUB_TOKEN env var

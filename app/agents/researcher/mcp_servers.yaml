@@ -10,7 +10,7 @@ servers:
     args:
       - "-y"
       - "@modelcontextprotocol/server-filesystem"
-      - "D:/Projects/Personal/deepagent_test"
+      - "${PROJECT_ROOT}"
     enabled: false
 
   # Example: enable a no-key HTTP fetch server for live source lookups.

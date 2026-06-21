@@ -38,8 +38,10 @@ dependencies = [
     # Utilities
     "python-dotenv",
     "rich>=13.0",
-    # PII detection — also run: python -m spacy download en_core_web_lg
+    # PII detection — Presidio needs the spaCy en_core_web_lg model, declared as a
+    # direct-URL dependency so `uv sync` installs and keeps it (instead of pruning it).
     "presidio-analyzer>=2.2",
+    "en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
     # Llama Guard 3 GGUF — CPU-only install, no CUDA required
     # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
     "llama-cpp-python>=0.3",
@@ -53,6 +55,10 @@ dev = [
     "types-pyyaml>=6.0.12.20260518",
     "grandalf>=0.8.0",
 ]
+
+# Required because en_core_web_lg above is a direct URL (PEP 508) dependency.
+[tool.hatch.metadata]
+allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
 packages = ["app", "skills"]

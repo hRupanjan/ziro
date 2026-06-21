@@ -27,13 +27,35 @@ def load_agent_config(path: str | Path | None = None) -> dict:
 
 
 def load_mcp_config(path: str | Path | None = None) -> dict:
-    """Load mcp_servers.yaml; returns {'servers': {}} if missing."""
+    """Load mcp_servers.yaml; returns {'servers': {}} if missing.
+    
+    Interpolates path tokens like ${PROJECT_ROOT}, ${AGENT_DIR}, ${SKILLS_DIR}
+    into absolute paths at runtime.
+    """
     path = Path(path) if path is not None else Path("mcp_servers.yaml")
     if not path.exists():
         return {"servers": {}}
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     data.setdefault("servers", {})
+    
+    # Interpolate path tokens in args
+    from app.core.paths import PROJECT_ROOT, AGENTS_DIR, SKILLS_DIR, DATA_DIR
+    tokens = {
+        "${PROJECT_ROOT}": str(PROJECT_ROOT),
+        "${AGENTS_DIR}": str(AGENTS_DIR),
+        "${SKILLS_DIR}": str(SKILLS_DIR),
+        "${DATA_DIR}": str(DATA_DIR),
+    }
+    
+    for server_cfg in data.get("servers", {}).values():
+        if "args" in server_cfg:
+            for i, arg in enumerate(server_cfg["args"]):
+                if isinstance(arg, str):
+                    for token, value in tokens.items():
+                        arg = arg.replace(token, value)
+                    server_cfg["args"][i] = arg
+    
     return data
 
 

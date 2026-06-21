@@ -24,7 +24,7 @@ uv sync
 
 # 2. (Optional) local guardrail backends — Presidio PII + Llama Guard content safety
 uv sync --group guardrails-local
-python startup.py   # checks and downloads spaCy en_core_web_lg + Llama Guard GGUF if absent
+python -m app.cli.startup   # verify and download spaCy en_core_web_lg and Llama Guard GGUF if absent
 
 # 3. Configure environment
 cp .env.example .env
@@ -66,7 +66,7 @@ python -m app.cli.chat_once --user alice --message "Hello"
 ```bash
 uv sync                                               # install dependencies
 uv sync --group guardrails-local                      # + Presidio PII + Llama Guard backends
-python startup.py                                     # download spaCy + Llama Guard models if absent
+python -m app.cli.startup                                     # download spaCy + Llama Guard models if absent
 python -m app.main --user <USER_ID>                       # start chat session
 python -m app.main --user <USER_ID> --thread <THREAD_ID> # resume session
 python -m app.cli.chat_once --user <USER_ID> --message <MSG> # single-shot JSON output
