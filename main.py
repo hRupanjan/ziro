@@ -7,8 +7,8 @@ from langchain_core.runnables import RunnableConfig
 from rich.console import Console
 from rich.markdown import Markdown
 
-from agent.graph import build_graph
-from agent.state import extract_text
+from graph.graph import build_graph
+from graph.state import extract_text
 from agent_profiles import select_profile
 from config import get_langfuse_handler, get_llm
 from memory.checkpointer import get_checkpointer

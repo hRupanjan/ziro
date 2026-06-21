@@ -2,7 +2,7 @@ import random
 
 from langchain_core.messages import AIMessage, RemoveMessage
 
-from agent.state import AgentState, extract_text
+from graph.state import AgentState, extract_text
 from guardrails.evaluator import GuardrailEvaluator
 from guardrails.models import PolicyConfig
 

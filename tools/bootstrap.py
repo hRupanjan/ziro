@@ -21,7 +21,7 @@ from tools.registry import ToolRegistry
 
 def build_local_registry(store: BaseStore) -> ToolRegistry:
     """Create a ToolRegistry populated with all local (non-MCP) tools."""
-    from agent.nodes import make_memory_tools
+    from graph.nodes import make_memory_tools
     from rag.retriever import make_rag_tools
 
     registry = ToolRegistry()

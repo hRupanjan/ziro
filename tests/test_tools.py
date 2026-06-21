@@ -7,7 +7,7 @@ from langchain_core.documents import Document
 from langchain_core.tools import StructuredTool
 from langgraph.store.memory import InMemoryStore
 
-from agent.state import _merge_unique
+from graph.state import _merge_unique
 from tools.registry import ToolDescriptor, ToolRegistry
 
 
@@ -180,7 +180,7 @@ def test_merge_unique_rejects_non_string():
 def test_dynamic_tool_node_calls_activated_tool():
     from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
-    from agent.nodes import make_dynamic_tool_node
+    from graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     activated_tool = _make_tool("greet", "Greet someone.")
@@ -205,7 +205,7 @@ def test_dynamic_tool_node_calls_activated_tool():
 def test_dynamic_tool_node_rejects_unactivated_tool():
     from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
-    from agent.nodes import make_dynamic_tool_node
+    from graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     reg.register(_make_tool("secret", "Secret tool."), "demo")
@@ -351,7 +351,7 @@ def test_search_respects_k_with_vectorstore():
 # ---------------------------------------------------------------------------
 
 def test_merge_unique_handles_replace():
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
     old = ["a:x", "a:y"]
     new = ReplaceActiveTools(["a:z"])
     result = _merge_unique(old, new)
@@ -359,14 +359,14 @@ def test_merge_unique_handles_replace():
 
 
 def test_merge_unique_replace_filters_non_strings():
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
     result = _merge_unique(["a:x"], ReplaceActiveTools(["a:y", 99, "a:z"]))  # type: ignore[list-item]
     assert 99 not in result
     assert "a:y" in result and "a:z" in result
 
 
 def test_merge_unique_replace_empty_clears_list():
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
     result = _merge_unique(["a:x", "a:y"], ReplaceActiveTools([]))
     assert result == []
 
@@ -437,7 +437,7 @@ def _tc(tool, args: dict, tc_id: str, state: dict):
 def test_unload_tools_removes_from_active():
     from langgraph.types import Command
     from tools.meta_tools import make_meta_tools
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha."), "ns")
@@ -458,7 +458,7 @@ def test_unload_tools_removes_from_active():
 def test_unload_tools_not_active_is_skipped():
     from langgraph.types import Command
     from tools.meta_tools import make_meta_tools
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha."), "ns")
@@ -476,7 +476,7 @@ def test_unload_tools_not_active_is_skipped():
 
 
 def test_unload_tools_reducer_applies():
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
     old = ["ns:alpha", "ns:beta"]
     replace = ReplaceActiveTools(["ns:beta"])
     result = _merge_unique(old, replace)
@@ -530,7 +530,7 @@ def test_load_tools_denylist_allows_non_denied():
 def test_load_tools_evicts_oldest_when_max_active_exceeded():
     from langgraph.types import Command
     from tools.meta_tools import make_meta_tools
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     for i in range(5):
@@ -554,7 +554,7 @@ def test_load_tools_evicts_oldest_when_max_active_exceeded():
 def test_load_tools_no_eviction_within_max_active():
     from langgraph.types import Command
     from tools.meta_tools import make_meta_tools
-    from agent.state import ReplaceActiveTools
+    from graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     for i in range(3):
@@ -603,7 +603,7 @@ def test_dynamic_tool_node_load_tools_activates():
     from langchain_core.messages import AIMessage
     from langchain_core.messages.tool import tool_call
     from langgraph.types import Command
-    from agent.nodes import make_dynamic_tool_node
+    from graph.nodes import make_dynamic_tool_node
     from tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
@@ -628,7 +628,7 @@ def test_dynamic_tool_node_unknown_plus_known_answers_both():
     from langchain_core.messages import AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
     from langgraph.types import Command
-    from agent.nodes import make_dynamic_tool_node
+    from graph.nodes import make_dynamic_tool_node
     from tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
@@ -663,8 +663,8 @@ async def _run_active_tools_integration(db_path):
     from langchain_core.messages.tool import tool_call
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
     from langgraph.graph import END, StateGraph
-    from agent.nodes import make_dynamic_tool_node
-    from agent.state import AgentState
+    from graph.nodes import make_dynamic_tool_node
+    from graph.state import AgentState
     from tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
@@ -810,7 +810,7 @@ def test_mcp_tool_dispatched_by_dynamic_tool_node():
     from langchain_core.messages.tool import tool_call
     from tools.bootstrap import ingest_mcp_tools
     from tools.meta_tools import make_meta_tools
-    from agent.nodes import make_dynamic_tool_node
+    from graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file.")]})
@@ -834,7 +834,7 @@ def test_mcp_tool_dispatched_by_dynamic_tool_node_with_qualified_name():
     from langchain_core.messages.tool import tool_call
     from tools.bootstrap import ingest_mcp_tools
     from tools.meta_tools import make_meta_tools
-    from agent.nodes import make_dynamic_tool_node
+    from graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("list_allowed_directories", "List allowed dirs.")]})
@@ -859,7 +859,7 @@ def test_mcp_tool_not_bound_before_activation():
     from langchain_core.messages.tool import tool_call
     from tools.bootstrap import ingest_mcp_tools
     from tools.meta_tools import make_meta_tools
-    from agent.nodes import make_dynamic_tool_node
+    from graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file.")]})

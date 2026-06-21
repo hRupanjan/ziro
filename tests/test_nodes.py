@@ -30,7 +30,7 @@ def test_agent_node_includes_custom_system_prompt(monkeypatch, tmp_path):
     import config
     importlib.reload(config)
 
-    import agent.nodes as nodes_mod
+    import graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, fake_llm = _make_node(nodes_mod, tmp_path)
@@ -48,7 +48,7 @@ def test_agent_node_no_custom_prompt_uses_base_system(monkeypatch, tmp_path):
     import config
     importlib.reload(config)
 
-    import agent.nodes as nodes_mod
+    import graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, fake_llm = _make_node(nodes_mod, tmp_path)
@@ -66,7 +66,7 @@ def test_agent_node_binds_active_tools(monkeypatch, tmp_path):
     import config
     importlib.reload(config)
 
-    import agent.nodes as nodes_mod
+    import graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     from langchain_core.tools import tool

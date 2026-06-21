@@ -9,7 +9,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from langgraph.store.base import BaseStore
 
-from agent.state import AgentState
+from graph.state import AgentState
 from memory.store import load_memories
 from memory.store import save_memory as _save_memory
 from tools.registry import ToolRegistry

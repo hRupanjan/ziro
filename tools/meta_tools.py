@@ -9,7 +9,7 @@ from langchain_core.tools import InjectedToolCallId, tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 
-from agent.state import ReplaceActiveTools
+from graph.state import ReplaceActiveTools
 from tools.registry import ToolDescriptor, ToolRegistry
 
 

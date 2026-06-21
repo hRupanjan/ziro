@@ -14,7 +14,7 @@ from pathlib import Path
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 
-from agent.graph import build_graph
+from graph.graph import build_graph
 from config import get_llm
 
 

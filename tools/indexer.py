@@ -23,7 +23,7 @@ def index_tool_descriptions(registry: ToolRegistry, collection: str = "tools") -
 if __name__ == "__main__":
     from langgraph.store.memory import InMemoryStore
 
-    from agent.nodes import make_memory_tools
+    from graph.nodes import make_memory_tools
     from rag.retriever import make_rag_tools
 
     _store = InMemoryStore()
