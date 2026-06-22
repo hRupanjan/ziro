@@ -111,7 +111,13 @@ def make_agent_node(
 
         user_id = config["configurable"].get("user_id", "default")
         agent_id = config["configurable"].get("agent_id", profile.agent_id)
-        memories = load_memories(store, user_id, agent_id)
+        # Self-Improving Memory: rank + bound the injected block (top-N by
+        # salience x recency). Additive — load_memories degrades to library
+        # defaults if memory_policy.yaml is absent.
+        mem_cfg = profile.load_memory_config()
+        memories = load_memories(
+            store, user_id, agent_id, top_n=mem_cfg.top_n, cfg=mem_cfg
+        )
         memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
 
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
@@ -318,7 +324,13 @@ def make_dynamic_tool_node(
     return dynamic_tool_node
 
 
-def make_memory_tools(store: BaseStore) -> list:
+def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
+    # Self-Improving Memory: thread the dedup config so writes dedup-on-save.
+    # ``None`` → library defaults (still dedups via MemoryStore.upsert).
+    from app.memory.models import MemoryConfig
+
+    cfg = mem_cfg or MemoryConfig()
+
     @tool
     def save_memory(
         content: str,
@@ -327,7 +339,7 @@ def make_memory_tools(store: BaseStore) -> list:
         """Save an important fact about the user to long-term memory for future sessions."""
         user_id = config["configurable"].get("user_id", "default")
         agent_id = config["configurable"].get("agent_id", "default")
-        _save_memory(store, user_id, content, agent_id)
+        _save_memory(store, user_id, content, agent_id, cfg=cfg)  # → MemoryStore.upsert (dedup)
         return f"Saved to memory: {content[:100]}"
 
     return [save_memory]

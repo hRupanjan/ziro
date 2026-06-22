@@ -36,6 +36,7 @@ _CONFIG_FILES = (
     "tool_policy.yaml",
     "mcp_servers.yaml",
     "guardrails_policy.yaml",
+    "memory_policy.yaml",
 )
 
 

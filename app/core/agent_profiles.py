@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from app.compaction.models import CompactionConfig
     from app.core.retry import RetryConfig
     from app.guardrails.models import PolicyConfig
+    from app.memory.models import MemoryConfig
 
 from app.core.paths import AGENTS_DIR
 MANIFEST = AGENTS_DIR / "registry.yaml"
@@ -84,6 +85,11 @@ class AgentProfile:
 
     def load_compaction_config(self) -> "CompactionConfig":
         return load_compaction_config(self._resolve("compaction_policy.yaml"))
+
+    def load_memory_config(self) -> "MemoryConfig":
+        from app.core.config import load_memory_config
+
+        return load_memory_config(self._resolve("memory_policy.yaml"))
 
     def load_retry_config(self) -> "RetryConfig":
         from app.core.config import load_retry_config

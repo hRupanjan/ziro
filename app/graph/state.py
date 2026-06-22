@@ -52,3 +52,7 @@ class AgentState(TypedDict):
     # inline in `messages`), so it survives trimming and the checkpoint round-trip.
     running_summary: str          # last-write-wins scalar; restored on --thread resume
     last_compaction_index: int    # bookkeeping/telemetry: how many msgs collapsed so far
+    # Self-Improving Memory: gates the post-turn reflection pass cadence. Plain int
+    # → last-write-wins on a scalar (no reducer needed) → JSON-serializable, so it
+    # survives the checkpoint round-trip and is restored on --thread resume.
+    reflect_turn_count: int
