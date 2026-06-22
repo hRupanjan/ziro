@@ -72,6 +72,48 @@ def load_tool_policy(path: str | Path | None = None) -> dict:
     return data
 
 
+def load_compaction_config(path: str | Path | None = None):
+    """Load ``compaction_policy.yaml`` → ``CompactionConfig``.
+
+    Mirrors ``load_policies()`` / ``load_tool_policy()``: a missing file yields
+    library defaults (feature on, 0.75/0.50 band). The band validator on
+    ``CompactionConfig`` rejects a misconfigured hysteresis gap.
+    """
+    from app.compaction.models import CompactionConfig
+
+    path = Path(path) if path is not None else Path("compaction_policy.yaml")
+    if not path.exists():
+        return CompactionConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return CompactionConfig(**data)
+
+
+def get_summary_llm(cfg, model: str | None = None):
+    """Build a clean, tool-free chat model for running-summary generation.
+
+    Must NOT be the agent's ``llm.bind_tools(...)`` instance — a bound LLM can
+    emit tool calls instead of prose, and the reasoning-configured ``get_llm()``
+    adds latency the summary doesn't need. So: no tools bound, reasoning off,
+    ``max_tokens=cfg.summary_max_tokens``. Model precedence:
+    ``cfg.summary_model`` → ``model`` (the agent's ``meta.yaml`` model) →
+    ``OPENROUTER_MODEL``.
+    """
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=cfg.summary_model or model or OPENROUTER_MODEL,
+        openai_api_key=OPENROUTER_API_KEY,
+        base_url=OPENROUTER_BASE_URL,
+        max_tokens=cfg.summary_max_tokens,
+        temperature=0.0,
+        default_headers={
+            "HTTP-Referer": "DeepAgent",
+            "X-Title": "DeepAgent",
+        },
+    )
+
+
 def get_llm(model: str | None = None):
     """Build the chat LLM.
 

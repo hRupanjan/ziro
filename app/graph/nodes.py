@@ -116,6 +116,13 @@ def make_agent_node(
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
+        # Compaction: the running summary of dropped older turns rides in the
+        # system prompt — identical mechanism to memory injection — so it stays
+        # outside the trimmable `messages` window.
+        summary = state.get("running_summary", "")
+        if summary:
+            prompt = prompt + "\n\n## Summary of earlier conversation\n" + summary
+
         system = SystemMessage(content=prompt)
 
         # Strip malformed empty AI messages (persisted from prior API errors) so they

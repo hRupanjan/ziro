@@ -1,0 +1,294 @@
+"""Tests for conversation compaction (app/compaction)."""
+
+import pytest
+from langchain_core.messages import (
+    AIMessage,
+    HumanMessage,
+    RemoveMessage,
+    ToolMessage,
+)
+
+from app.compaction import node as node_mod
+from app.compaction.models import CompactionConfig
+from app.compaction.node import make_compaction_node, pick_split
+from app.compaction.window import (
+    resolve_context_window,
+    target_tokens,
+    trigger_tokens,
+    usable_input_budget,
+)
+
+
+# --------------------------------------------------------------------------- #
+# Deterministic token counter: 1 token per character of text content. Patched
+# into the node module so split/threshold behaviour is reproducible offline.
+# --------------------------------------------------------------------------- #
+def _char_count(messages, model):
+    if isinstance(messages, str):
+        return len(messages)
+    total = 0
+    for m in messages:
+        c = m.content
+        total += len(c if isinstance(c, str) else str(c))
+    return total
+
+
+def _char_request(system, schema_bytes, messages, model):
+    return len(system) + (schema_bytes // 4) + _char_count(messages, model)
+
+
+@pytest.fixture(autouse=True)
+def _patch_counter(monkeypatch):
+    monkeypatch.setattr(node_mod, "count_tokens", _char_count)
+    monkeypatch.setattr(node_mod, "count_request_tokens", _char_request)
+
+
+def _msgs(spec):
+    """Build messages from compact specs. Each id is its index."""
+    out = []
+    for i, (kind, text) in enumerate(spec):
+        if kind == "h":
+            out.append(HumanMessage(content=text, id=str(i)))
+        elif kind == "a":
+            out.append(AIMessage(content=text, id=str(i)))
+        elif kind == "atc":  # AIMessage with a tool call
+            out.append(
+                AIMessage(
+                    content=text,
+                    id=str(i),
+                    tool_calls=[{"name": "t", "args": {}, "id": f"call{i}"}],
+                )
+            )
+        elif kind == "t":
+            out.append(ToolMessage(content=text, id=str(i), tool_call_id=f"call{i-1}"))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# CompactionConfig band validation
+# --------------------------------------------------------------------------- #
+def test_band_validator_rejects_inverted_band():
+    with pytest.raises(ValueError):
+        CompactionConfig(trigger_pct=0.5, target_pct=0.75)
+
+
+def test_band_validator_rejects_equal_band():
+    with pytest.raises(ValueError):
+        CompactionConfig(trigger_pct=0.6, target_pct=0.6)
+
+
+def test_band_validator_accepts_valid_band():
+    cfg = CompactionConfig(trigger_pct=0.8, target_pct=0.4)
+    assert cfg.trigger_pct == 0.8
+
+
+# --------------------------------------------------------------------------- #
+# Window + budget math
+# --------------------------------------------------------------------------- #
+def test_resolve_window_uses_override():
+    cfg = CompactionConfig(model_context_window=12345)
+    assert resolve_context_window("any/model", cfg) == 12345
+
+
+def test_resolve_window_falls_back_to_default(monkeypatch):
+    # Force the OpenRouter lookup to return nothing → default.
+    monkeypatch.setattr(
+        "app.compaction.window._lookup_openrouter_window", lambda model: None
+    )
+    cfg = CompactionConfig(default_context_window=9000)
+    assert resolve_context_window("any/model", cfg) == 9000
+
+
+def test_usable_input_budget_subtracts_output_and_headroom():
+    cfg = CompactionConfig(reserved_output_tokens=1000, schema_headroom_pct=0.10)
+    # 10000 - 1000 - ceil(10000*0.10)=1000 → 8000
+    assert usable_input_budget(10000, cfg) == 8000
+
+
+def test_trigger_and_target_tokens():
+    cfg = CompactionConfig(
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        trigger_pct=0.75,
+        target_pct=0.50,
+    )
+    assert trigger_tokens(1000, cfg) == 750
+    assert target_tokens(1000, cfg) == 500
+
+
+def test_absolute_trigger_cap_clamps():
+    cfg = CompactionConfig(
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        trigger_pct=0.75,
+        absolute_trigger_cap=300,
+    )
+    # pct budget = 750, capped to 300
+    assert trigger_tokens(1000, cfg) == 300
+
+
+# --------------------------------------------------------------------------- #
+# pick_split
+# --------------------------------------------------------------------------- #
+def test_pick_split_keeps_recent_min():
+    msgs = _msgs([("h", "x" * 10)] * 10)
+    cfg = CompactionConfig(keep_recent_min=4)
+    # target tiny → wants to drop everything, but must keep >= 4
+    split = pick_split(msgs, cfg, target=1, model="m")
+    assert len(msgs) - split == 4
+
+
+def test_pick_split_drops_minimum_to_reach_target():
+    # 10 human messages, 10 chars each = 100 total. target=50 → keep last 5.
+    msgs = _msgs([("h", "x" * 10)] * 10)
+    cfg = CompactionConfig(keep_recent_min=1)
+    split = pick_split(msgs, cfg, target=50, model="m")
+    assert split == 5  # drop 5, keep 5 (=50 tokens)
+
+
+def test_pick_split_returns_zero_when_nothing_droppable():
+    msgs = _msgs([("h", "x" * 10)] * 3)
+    cfg = CompactionConfig(keep_recent_min=6)  # more than available
+    assert pick_split(msgs, cfg, target=1, model="m") == 0
+
+
+def test_pick_split_never_orphans_tool_message():
+    # h, atc, t, h, h, h, h  → a naive split at index 2 would keep ToolMessage
+    # (index 2) without its parent AIMessage (index 1). Snap must move earlier.
+    spec = [("h", "a"), ("atc", "b"), ("t", "c")] + [("h", "d")] * 6
+    msgs = _msgs(spec)
+    cfg = CompactionConfig(keep_recent_min=1)
+    split = pick_split(msgs, cfg, target=2, model="m")
+    # First kept message must never be a ToolMessage.
+    if split < len(msgs):
+        assert msgs[split].type != "tool"
+    # Last dropped message must never be an AIMessage with pending tool_calls.
+    if split > 0:
+        assert not getattr(msgs[split - 1], "tool_calls", None)
+
+
+# --------------------------------------------------------------------------- #
+# Compaction node mechanics
+# --------------------------------------------------------------------------- #
+def _stub_summarizer(existing, dropped):
+    return (existing + " | " if existing else "") + f"summary-of-{len(dropped)}"
+
+
+def _node(cfg, summarizer=_stub_summarizer, window=1000):
+    return make_compaction_node(
+        summarizer, cfg, model="m", window=window, schema_bytes_fn=lambda a: 0
+    )
+
+
+def test_node_disabled_is_noop():
+    cfg = CompactionConfig(enabled=False, model_context_window=1000)
+    out = _node(cfg)({"messages": _msgs([("h", "x" * 999)] * 5)}, {})
+    assert out == {}
+
+
+def test_node_defers_mid_tool_cycle():
+    cfg = CompactionConfig(model_context_window=1000)
+    spec = [("h", "x" * 400)] * 5 + [("atc", "pending")]
+    out = _node(cfg)({"messages": _msgs(spec)}, {})
+    assert out == {}
+
+
+def test_node_under_threshold_is_noop():
+    cfg = CompactionConfig(
+        model_context_window=10000, reserved_output_tokens=0, schema_headroom_pct=0.0
+    )
+    out = _node(cfg, window=10000)({"messages": _msgs([("h", "tiny")] * 3)}, {})
+    assert out == {}
+
+
+def test_node_over_threshold_drops_and_summarizes():
+    cfg = CompactionConfig(
+        model_context_window=1000,
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        trigger_pct=0.75,
+        target_pct=0.50,
+        keep_recent_min=2,
+    )
+    # 10 messages * 100 chars = 1000 tokens > trigger 750.
+    msgs = _msgs([("h", "x" * 100)] * 10)
+    out = _node(cfg)({"messages": msgs, "running_summary": ""}, {})
+    removals = [m for m in out["messages"] if isinstance(m, RemoveMessage)]
+    assert len(removals) > 0
+    assert out["running_summary"].startswith("summary-of-")
+    assert out["last_compaction_index"] == len(removals)
+
+
+def test_node_summarizer_failure_falls_back_to_trim():
+    def boom(existing, dropped):
+        raise RuntimeError("summary model down")
+
+    cfg = CompactionConfig(
+        model_context_window=1000,
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        keep_recent_min=2,
+    )
+    msgs = _msgs([("h", "x" * 100)] * 10)
+    out = _node(cfg, summarizer=boom)({"messages": msgs, "running_summary": "prev"}, {})
+    # Turn still succeeds: removals emitted, summary unchanged (trim fallback).
+    assert any(isinstance(m, RemoveMessage) for m in out["messages"])
+    assert out["running_summary"] == "prev"
+
+
+def test_node_running_summary_folds():
+    cfg = CompactionConfig(
+        model_context_window=1000,
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        keep_recent_min=2,
+    )
+    msgs = _msgs([("h", "x" * 100)] * 10)
+    out = _node(cfg)({"messages": msgs, "running_summary": "EARLIER"}, {})
+    assert out["running_summary"].startswith("EARLIER | summary-of-")
+
+
+def test_node_trim_strategy_drops_without_summary():
+    cfg = CompactionConfig(
+        model_context_window=1000,
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        keep_recent_min=2,
+        strategy="trim",
+    )
+    msgs = _msgs([("h", "x" * 100)] * 10)
+    # strategy=trim → summarizer ignored; build node with no summarizer.
+    node = make_compaction_node(
+        None, cfg, model="m", window=1000, schema_bytes_fn=lambda a: 0
+    )
+    out = node({"messages": msgs, "running_summary": ""}, {})
+    assert any(isinstance(m, RemoveMessage) for m in out["messages"])
+    assert out["running_summary"] == ""
+
+
+def test_node_no_orphan_with_interleaved_tools():
+    cfg = CompactionConfig(
+        model_context_window=1000,
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        keep_recent_min=2,
+    )
+    # Interleaved tool cycles straddling the likely split point. 15 msgs *
+    # 100 chars = 1500 tokens > trigger 750, so compaction definitely fires.
+    spec = []
+    for _ in range(5):
+        spec += [("h", "x" * 100), ("atc", "y" * 100), ("t", "z" * 100)]
+    msgs = _msgs(spec)
+    out = _node(cfg)({"messages": msgs, "running_summary": ""}, {})
+    assert "messages" in out  # node fired
+    dropped_ids = {m.id for m in out["messages"] if isinstance(m, RemoveMessage)}
+    kept = [m for m in msgs if m.id not in dropped_ids]
+    # No kept ToolMessage may precede its parent: first kept is not a tool msg.
+    if kept:
+        assert kept[0].type != "tool"
+    # Every kept ToolMessage has its parent AIMessage (immediately before) kept.
+    kept_ids = {m.id for m in kept}
+    for m in kept:
+        if m.type == "tool":
+            parent_idx = int(m.id) - 1
+            assert str(parent_idx) in kept_ids

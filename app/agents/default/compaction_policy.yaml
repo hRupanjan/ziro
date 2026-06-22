@@ -1,0 +1,22 @@
+enabled: true               # master flag — false fully bypasses compaction
+
+# Percentage-of-window triggering
+trigger_pct: 0.75           # compact when request exceeds 75% of usable input budget
+target_pct: 0.50            # compact down toward 50% (hysteresis band)
+reserved_output_tokens: 4096   # room reserved for the model's reply
+schema_headroom_pct: 0.05      # cushion for system prompt + bound tool schemas
+
+# Window resolution
+model_context_window: null     # null → resolve from OpenRouter /models; int → override
+default_context_window: 32000  # fallback when resolution fails
+absolute_trigger_cap: null     # optional cost cap: effective trigger = min(pct-budget, cap)
+
+# Retention / strategy
+keep_recent_min: 6
+max_tool_message_tokens: 4000  # cap a single ToolMessage at ingestion
+strategy: hybrid               # hybrid | trim
+
+# Summarizer
+summary_model: null            # null → reuse the agent's meta.yaml model
+summary_max_tokens: 512
+extract_facts: false           # Phase 4

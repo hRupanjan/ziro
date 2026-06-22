@@ -48,3 +48,7 @@ class AgentState(TypedDict):
     guardrail_reason: str
     guardrail_category: str
     active_tools: Annotated[list[str], _merge_unique]  # qualified names activated this thread
+    # Compaction: condensed older history, injected into the system prompt (never
+    # inline in `messages`), so it survives trimming and the checkpoint round-trip.
+    running_summary: str          # last-write-wins scalar; restored on --thread resume
+    last_compaction_index: int    # bookkeeping/telemetry: how many msgs collapsed so far
