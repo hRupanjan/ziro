@@ -4,10 +4,12 @@ import uuid
 
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
 from rich.console import Console
 from rich.markdown import Markdown
 
 from app.graph.graph import build_graph
+from app.graph.interrupts import InterruptRequest, render_interactive
 from app.graph.state import extract_text
 from app.core.agent_profiles import select_profile
 from app.core.config import get_agent_llm, get_langfuse_handler
@@ -71,10 +73,25 @@ async def chat(user_id: str, thread_id: str | None = None, agent: str | None = N
                     print("Goodbye.")
                     break
 
-                result = await graph.ainvoke(
-                    {"messages": [HumanMessage(content=user_input)]},
-                    config=config,
-                )
+                # Interrupt-aware resume loop: a node may call interrupt() and pause
+                # the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE rendering
+                # the tail so a pause is never mistaken for a blank agent turn, render
+                # each request, and resume the SAME thread with Command(resume=...).
+                invoke_input: "dict | Command" = {
+                    "messages": [HumanMessage(content=user_input)]
+                }
+                while True:
+                    result = await graph.ainvoke(invoke_input, config=config)
+                    interrupts = result.get("__interrupt__")
+                    if not interrupts:
+                        break
+                    resume_map = {}
+                    for intr in interrupts:
+                        req = InterruptRequest(**intr.value)
+                        resp = render_interactive(req, console)
+                        resume_map[intr.id] = resp.model_dump()
+                    invoke_input = Command(resume=resume_map)
+
                 last_message = result["messages"][-1]
                 console.print("\n[bold cyan]Agent:[/bold cyan]")
                 console.print(Markdown(extract_text(last_message.content)))

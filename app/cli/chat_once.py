@@ -26,8 +26,14 @@ import uuid
 
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
 
 from app.graph.graph import build_graph
+from app.graph.interrupts import (
+    MAX_INTERRUPT_ROUNDS,
+    InterruptRequest,
+    render_non_interactive,
+)
 from app.graph.state import extract_text
 from app.core.agent_profiles import select_profile
 from app.core.config import get_agent_llm, get_langfuse_handler
@@ -66,10 +72,36 @@ async def run(user_id: str, message: str, thread_id: str | None, agent: str | No
 
             graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
 
-            result = await graph.ainvoke(
-                {"messages": [HumanMessage(content=message)]},
-                config=config,
-            )
+            # Non-interactive resume loop: no human is present, so each interrupt
+            # (HITL — plan 06/07) is resolved by the fail-closed default (permission
+            # → deny, handoff → __queue__) via render_non_interactive. The loop is
+            # bounded by MAX_INTERRUPT_ROUNDS so a node that re-interrupts on a
+            # denied action can never hang automation; the JSON surfaces every
+            # auto-resolved interrupt so the caller knows a human follow-up is owed.
+            invoke_input: "dict | Command" = {
+                "messages": [HumanMessage(content=message)]
+            }
+            interrupt_log: list[dict] = []
+            result: dict = {}
+            for _ in range(MAX_INTERRUPT_ROUNDS):
+                result = await graph.ainvoke(invoke_input, config=config)
+                interrupts = result.get("__interrupt__")
+                if not interrupts:
+                    break
+                resume_map = {}
+                for intr in interrupts:
+                    req = InterruptRequest(**intr.value)
+                    resp = render_non_interactive(req)
+                    interrupt_log.append(
+                        {
+                            "kind": req.kind.value,
+                            "reason": req.reason,
+                            "action": resp.action,
+                            "source": resp.source,
+                        }
+                    )
+                    resume_map[intr.id] = resp.model_dump()
+                invoke_input = Command(resume=resume_map)
 
     last = result["messages"][-1]
     return {
@@ -79,6 +111,9 @@ async def run(user_id: str, message: str, thread_id: str | None, agent: str | No
         "guardrail_blocked": result.get("guardrail_blocked", False),
         "guardrail_reason": result.get("guardrail_reason") or None,
         "guardrail_category": result.get("guardrail_category") or None,
+        # HITL (F02): additive keys — existing parsers ignore them.
+        "interrupted": bool(interrupt_log),  # were any interrupts auto-resolved?
+        "interrupts": interrupt_log,         # [{kind, reason, action, source}, ...]
     }
 
 
