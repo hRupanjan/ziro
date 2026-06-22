@@ -96,6 +96,26 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
     )
 
 
+def _build_reflect_node(profile, store):
+    """Construct the post-turn reflect_memory node, or return None when disabled.
+
+    Mirrors ``_build_compaction_node``: resolves the per-agent memory policy and
+    wires a clean, tool-free reflection LLM (the agent's model → OPENROUTER_MODEL,
+    or ``cfg.reflect_model``). Returns ``None`` when ``memory_policy.yaml``
+    ``enabled`` is false — the graph then keeps terminating real replies at END.
+    """
+    cfg = profile.load_memory_config()
+    if not cfg.enabled:
+        return None
+    from app.core.config import OPENROUTER_MODEL, get_reflection_llm
+    from app.memory.node import make_reflect_memory_node
+    from app.memory.reflection import make_reflector
+
+    model = profile.model or OPENROUTER_MODEL
+    reflector = make_reflector(get_reflection_llm(cfg, model), cfg)
+    return make_reflect_memory_node(reflector, cfg, store)
+
+
 def _is_empty_reply(msg) -> bool:
     """An AIMessage that delivers nothing: no tool calls and no visible text.
 
@@ -131,8 +151,14 @@ def _empty_reply_streak(msgs) -> int:
     return streak
 
 
-def _make_agent_router(enable_output_guard: bool, max_reprompts: int = MAX_EMPTY_REPROMPTS):
-    final = "output_guard" if enable_output_guard else END
+def _make_agent_router(
+    enable_output_guard: bool,
+    max_reprompts: int = MAX_EMPTY_REPROMPTS,
+    reply_end: str = END,
+):
+    # When no output guard, a genuine reply terminates at ``reply_end`` —
+    # ``reflect_memory`` if reflection is enabled, otherwise END (Self-Improving Memory).
+    final = "output_guard" if enable_output_guard else reply_end
 
     def route(state: AgentState) -> str:
         msgs = state["messages"]
@@ -252,6 +278,13 @@ def build_graph(
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
     compaction_node = _build_compaction_node(profile, registry, core_tools, meta_tools, store)
 
+    # --- Reflect-memory node (optional, gated by memory_policy.yaml `enabled`) ---
+    # Self-Improving Memory: one node on the terminal reply edge before END. A
+    # genuine assistant reply routes through it; blocked input and empty-reply
+    # fallback keep terminating at END (nothing worth reflecting on).
+    reflect_node = _build_reflect_node(profile, store)
+    reply_end = "reflect_memory" if reflect_node is not None else END
+
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
@@ -259,6 +292,11 @@ def build_graph(
     graph.add_node("reprompt", make_reprompt_node())
     graph.add_node("reply_fallback", make_reply_fallback_node())
     graph.add_edge("reprompt", "agent")
+
+    # Self-Improving Memory: register the post-turn reflection node + its edge to END.
+    if reflect_node is not None:
+        graph.add_node("reflect_memory", reflect_node)
+        graph.add_edge("reflect_memory", END)
 
     # The allowed entry branch routes through `compaction` (when enabled) before
     # reaching `agent`; otherwise straight to `agent`. Both START→ and
@@ -284,16 +322,21 @@ def build_graph(
         agent_paths["output_guard"] = "output_guard"
         agent_paths["reply_fallback"] = "reply_fallback"
     else:
-        agent_paths[END] = END
+        # Genuine reply terminus: reflect_memory (if enabled) → END, else END.
+        agent_paths[reply_end] = reply_end
         agent_paths["reply_fallback"] = "reply_fallback"
-    graph.add_conditional_edges("agent", _make_agent_router(policies.enable_output_guard), agent_paths)
+    graph.add_conditional_edges(
+        "agent",
+        _make_agent_router(policies.enable_output_guard, reply_end=reply_end),
+        agent_paths,
+    )
     graph.add_edge("tools", "agent")
 
     if policies.enable_output_guard:
         graph.add_node("output_guard", make_output_guard_node(evaluator))
-        graph.add_edge("output_guard", END)
+        graph.add_edge("output_guard", reply_end)  # → reflect_memory (Self-Improving Memory) or END
         graph.add_edge("reply_fallback", "output_guard")
     else:
-        graph.add_edge("reply_fallback", END)
+        graph.add_edge("reply_fallback", END)  # fallback (no real reply) stays → END
 
     return graph.compile(checkpointer=checkpointer, store=store)

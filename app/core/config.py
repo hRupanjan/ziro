@@ -122,6 +122,44 @@ def load_hooks_config(path: str | Path | None = None):
     return HooksConfig(**data)
 
 
+def load_memory_config(path: str | Path | None = None):
+    """Load ``memory_policy.yaml`` → ``MemoryConfig``.
+
+    Mirrors ``load_compaction_config()``: a missing file yields library defaults
+    (feature on). The validators on ``MemoryConfig`` reject out-of-range tuning.
+    """
+    from app.memory.models import MemoryConfig
+
+    path = Path(path) if path is not None else Path("memory_policy.yaml")
+    if not path.exists():
+        return MemoryConfig()
+    with path.open() as f:
+        return MemoryConfig(**(yaml.safe_load(f) or {}))
+
+
+def get_reflection_llm(cfg, model: str | None = None):
+    """Clean, tool-free LLM for the memory reflection pass — mirrors ``get_summary_llm``.
+
+    Must NOT be the agent's tool-bound LLM: a bound model can emit tool calls
+    instead of JSON, and the reasoning-configured ``get_llm()`` adds latency the
+    pass doesn't need. Model precedence: ``cfg.reflect_model`` → ``model`` (the
+    agent's ``meta.yaml`` model) → ``OPENROUTER_MODEL``.
+    """
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=cfg.reflect_model or model or OPENROUTER_MODEL,
+        api_key=SecretStr(OPENROUTER_API_KEY),
+        base_url=OPENROUTER_BASE_URL,
+        max_completion_tokens=cfg.reflect_max_tokens,
+        temperature=0.0,
+        default_headers={
+            "HTTP-Referer": "DeepAgent",
+            "X-Title": "DeepAgent",
+        },
+    )
+
+
 def load_retry_config(path: str | Path | None = None):
     """Load a ``retry:`` block from a meta-style file → ``RetryConfig``.
 

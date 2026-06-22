@@ -1,0 +1,17 @@
+enabled: true                  # master flag — false fully bypasses (blind-append today)
+
+# Read-side ranking — research threads carry more facts; inject a wider block.
+top_n: 20                      # max records in the Long-term memories block
+recency_half_life_days: 30.0   # recency weight half-life
+salience_weight: 0.6           # score = 0.6*salience + 0.4*recency
+
+# Dedup-on-write
+dedup_threshold: 0.88          # cosine sim >= this → merge, don't append
+dedup_search_k: 5              # nearest neighbours inspected per upsert
+
+# Reflection cadence — research piles up facts fast; consolidate more often.
+reflect_every_k: 4             # run reflection at most every 4 turns
+reflect_record_threshold: 20   # ...or when active records exceed 20
+reflect_model: null            # null → reuse agent model
+reflect_max_tokens: 1024
+hard_prune: false              # Phase 4: actually delete tombstones (default OFF)

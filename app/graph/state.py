@@ -60,3 +60,7 @@ class AgentState(TypedDict):
     # F08 (Task Execution): explicit task plan; replace-by-id reducer, persisted by
     # the checkpointer (survives --thread resume + compaction, like running_summary).
     todos: Annotated[list[Todo], _merge_todos]
+    # Self-Improving Memory: gates the post-turn reflection pass cadence. Plain int
+    # → last-write-wins on a scalar (no reducer needed) → JSON-serializable, so it
+    # survives the checkpoint round-trip and is restored on --thread resume.
+    reflect_turn_count: int

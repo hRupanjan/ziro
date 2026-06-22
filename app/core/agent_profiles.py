@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from app.guardrails.models import PolicyConfig
     from app.hooks.models import HooksConfig
     from app.io.attachments import AttachmentConfig
+    from app.memory.models import MemoryConfig
 
 from app.core.paths import AGENTS_DIR
 MANIFEST = AGENTS_DIR / "registry.yaml"
@@ -95,6 +96,11 @@ class AgentProfile:
 
     def load_hooks_config(self) -> "HooksConfig":
         return load_hooks_config(self._resolve("hooks.yaml"))
+
+    def load_memory_config(self) -> "MemoryConfig":
+        from app.core.config import load_memory_config
+
+        return load_memory_config(self._resolve("memory_policy.yaml"))
 
     def load_retry_config(self) -> "RetryConfig":
         from app.core.config import load_retry_config
