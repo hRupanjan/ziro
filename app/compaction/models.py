@@ -20,7 +20,13 @@ class CompactionConfig(BaseModel):
     # --- Percentage-of-window triggering ---
     trigger_pct: float = 0.75            # compact when request > this fraction of usable budget
     target_pct: float = 0.50             # compact down toward this fraction (hysteresis)
-    reserved_output_tokens: int = 4096   # carve-out for the model's reply
+    # Carve-out for the model's reply. ``null`` → auto-derive from the model's
+    # OpenRouter ``max_completion_tokens`` (clamped to ``auto_output_ceiling``);
+    # an explicit int overrides but is still clamped to the model's hard ceiling.
+    # This single value also becomes the ``max_tokens`` we send the LLM, so the
+    # budget we reserve and the budget the model may actually use never diverge.
+    reserved_output_tokens: int | None = None
+    auto_output_ceiling: int = 8192      # ceiling applied when auto-deriving the output budget
     schema_headroom_pct: float = 0.05    # cushion for system prompt + bound tool schemas
 
     # --- Window resolution ---
@@ -31,6 +37,11 @@ class CompactionConfig(BaseModel):
     # --- Retention / strategy ---
     keep_recent_min: int = 6             # always retain >= this many recent messages
     max_tool_message_tokens: int | None = 4000  # Phase 1 guard: cap a single ToolMessage at ingestion
+    # Optional model-relative ceiling on a single ToolMessage, as a fraction of
+    # the usable input budget. When set, the effective cap is the *min* of this
+    # and ``max_tool_message_tokens`` — so a big tool dump scales with the model's
+    # window instead of a fixed token count (the read-all-files overflow case).
+    max_tool_message_pct: float | None = None
     strategy: Literal["hybrid", "trim"] = "hybrid"
 
     # --- Summarizer ---
@@ -46,6 +57,12 @@ class CompactionConfig(BaseModel):
             raise ValueError("require 0 <= schema_headroom_pct < 1.0")
         if self.keep_recent_min < 0:
             raise ValueError("keep_recent_min must be >= 0")
+        if self.reserved_output_tokens is not None and self.reserved_output_tokens < 0:
+            raise ValueError("reserved_output_tokens must be >= 0 or null (auto)")
+        if self.auto_output_ceiling <= 0:
+            raise ValueError("auto_output_ceiling must be > 0")
+        if self.max_tool_message_pct is not None and not 0 < self.max_tool_message_pct <= 1.0:
+            raise ValueError("max_tool_message_pct must be in (0, 1] or null")
         return self
 
 

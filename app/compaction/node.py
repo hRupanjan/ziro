@@ -111,8 +111,8 @@ def make_compaction_node(
     the trigger sees the *whole* request — not just the running summary. Without
     it the largest fixed component is invisible and the trigger fires late.
     """
-    trig = trigger_tokens(window, cfg)
-    targ = target_tokens(window, cfg)
+    trig = trigger_tokens(window, cfg, model)
+    targ = target_tokens(window, cfg, model)
 
     def compaction_node(state: AgentState, config: RunnableConfig) -> dict:
         if not cfg.enabled:

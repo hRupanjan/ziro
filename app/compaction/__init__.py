@@ -18,6 +18,7 @@ from app.compaction.summarizer import make_summarizer
 from app.compaction.tokenizer import count_request_tokens, count_tokens
 from app.compaction.window import (
     resolve_context_window,
+    resolve_output_budget,
     target_tokens,
     trigger_tokens,
     usable_input_budget,
@@ -32,6 +33,7 @@ __all__ = [
     "count_tokens",
     "count_request_tokens",
     "resolve_context_window",
+    "resolve_output_budget",
     "usable_input_budget",
     "trigger_tokens",
     "target_tokens",

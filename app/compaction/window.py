@@ -20,34 +20,22 @@ from loguru import logger
 
 from app.compaction.models import CompactionConfig
 
-# Cache of model id → context_length from the OpenRouter /models endpoint.
-_WINDOW_CACHE: dict[str, int] = {}
+# Fallback output reservation when neither an explicit value nor the model's
+# OpenRouter ``max_completion_tokens`` is available.
+DEFAULT_RESERVED_OUTPUT = 4096
 
 
 def _lookup_openrouter_window(model: str) -> int | None:
     """Best-effort fetch of a model's context_length from OpenRouter.
 
-    Network-guarded: any failure (no key, offline, unknown alias, malformed
-    payload) returns ``None`` so the caller falls through to the default. Result
-    is cached per process so a thread never re-pays the round-trip.
+    Thin wrapper over the shared, cached model catalog
+    (``app.core.model_specs``). Network-guarded there: any failure (no key,
+    offline, unknown alias) yields ``None`` so the caller falls through to the
+    configured default.
     """
-    if model in _WINDOW_CACHE:
-        return _WINDOW_CACHE[model]
-    try:
-        import httpx
+    from app.core.model_specs import get_context_length
 
-        from app.core.config import OPENROUTER_BASE_URL
-
-        resp = httpx.get(f"{OPENROUTER_BASE_URL}/models", timeout=5.0)
-        resp.raise_for_status()
-        for entry in resp.json().get("data", []):
-            ctx = entry.get("context_length")
-            if entry.get("id") == model and isinstance(ctx, int) and ctx > 0:
-                _WINDOW_CACHE[model] = ctx
-                return ctx
-    except Exception as exc:  # noqa: BLE001 — never let resolution break a build
-        logger.debug("OpenRouter window lookup failed for {}: {}", model, exc)
-    return None
+    return get_context_length(model)
 
 
 def resolve_context_window(model: str, cfg: CompactionConfig) -> int:
@@ -65,20 +53,71 @@ def resolve_context_window(model: str, cfg: CompactionConfig) -> int:
     return cfg.default_context_window
 
 
-def usable_input_budget(window: int, cfg: CompactionConfig) -> int:
+def resolve_output_budget(model: str | None, cfg: CompactionConfig) -> int:
+    """Tokens to reserve for the model's reply — and the ``max_tokens`` to send it.
+
+    One number drives both sides so what we carve out of the input budget equals
+    what the model is actually allowed to emit. Resolution:
+
+    - **Explicit** (``reserved_output_tokens`` set): honored, but never above the
+      model's hard ``max_completion_tokens`` ceiling (an over-large request is
+      the dangerous case — it gets rejected or silently truncated).
+    - **Auto** (``reserved_output_tokens`` is null): derive from the model's
+      ``max_completion_tokens``, clamped down to ``auto_output_ceiling`` so a
+      model with a huge cap (e.g. 65k) doesn't starve the input budget on small
+      windows or over-provision every turn.
+    - **Unknown model** (catalog miss / offline): explicit value as-is, else the
+      conservative ``DEFAULT_RESERVED_OUTPUT``.
+    """
+    from app.core.model_specs import get_max_completion_tokens
+
+    model_max = get_max_completion_tokens(model) if model else None
+
+    if cfg.reserved_output_tokens is not None:
+        if model_max:
+            return min(cfg.reserved_output_tokens, model_max)
+        return cfg.reserved_output_tokens
+
+    if model_max:
+        return min(model_max, cfg.auto_output_ceiling)
+    return DEFAULT_RESERVED_OUTPUT
+
+
+def resolve_tool_message_cap(
+    window: int, cfg: CompactionConfig, model: str | None = None
+) -> int | None:
+    """Effective per-ToolMessage ingestion cap, tightened for the model's window.
+
+    The minimum of the fixed ``max_tool_message_tokens`` and (when configured) a
+    fraction of the usable input budget. Returns ``None`` (cap off) only when
+    neither bound is set — preserving today's "uncapped" behaviour.
+    """
+    caps: list[int] = []
+    if cfg.max_tool_message_tokens:
+        caps.append(cfg.max_tool_message_tokens)
+    if cfg.max_tool_message_pct:
+        caps.append(int(usable_input_budget(window, cfg, model) * cfg.max_tool_message_pct))
+    caps = [c for c in caps if c > 0]
+    return min(caps) if caps else None
+
+
+def usable_input_budget(
+    window: int, cfg: CompactionConfig, model: str | None = None
+) -> int:
     """Window minus the room the reply and non-``messages`` request parts need."""
+    reserved = resolve_output_budget(model, cfg)
     headroom = math.ceil(window * cfg.schema_headroom_pct)
-    return max(0, window - cfg.reserved_output_tokens - headroom)
+    return max(0, window - reserved - headroom)
 
 
-def trigger_tokens(window: int, cfg: CompactionConfig) -> int:
+def trigger_tokens(window: int, cfg: CompactionConfig, model: str | None = None) -> int:
     """High-water mark: compact when the whole request exceeds this."""
-    pct_budget = int(usable_input_budget(window, cfg) * cfg.trigger_pct)
+    pct_budget = int(usable_input_budget(window, cfg, model) * cfg.trigger_pct)
     if cfg.absolute_trigger_cap:
         return min(pct_budget, cfg.absolute_trigger_cap)
     return pct_budget
 
 
-def target_tokens(window: int, cfg: CompactionConfig) -> int:
+def target_tokens(window: int, cfg: CompactionConfig, model: str | None = None) -> int:
     """Low-water mark: drop oldest messages until the retained request is under this."""
-    return int(usable_input_budget(window, cfg) * cfg.target_pct)
+    return int(usable_input_budget(window, cfg, model) * cfg.target_pct)

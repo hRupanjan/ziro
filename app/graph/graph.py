@@ -137,9 +137,18 @@ def build_graph(
 
     # The tool-output ingestion cap is a compaction concern but applies even when
     # compaction's master flag is off (it bounds a single oversized ToolMessage
-    # regardless). Read it directly from the agent's compaction policy.
+    # regardless). When enabled, tighten it to the model's window via
+    # ``resolve_tool_message_cap`` so a big tool dump scales per-model.
     _compaction_cfg = profile.load_compaction_config()
-    _tool_cap = _compaction_cfg.max_tool_message_tokens if _compaction_cfg.enabled else None
+    if _compaction_cfg.enabled:
+        from app.compaction.window import resolve_context_window, resolve_tool_message_cap
+        from app.core.config import OPENROUTER_MODEL
+
+        _model = profile.model or OPENROUTER_MODEL
+        _window = resolve_context_window(_model, _compaction_cfg)
+        _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model)
+    else:
+        _tool_cap = None
 
     agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store, profile)
     tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry, _tool_cap)

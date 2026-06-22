@@ -109,7 +109,23 @@ The codebase currently has **no source of truth for the context window** — the
 2. **OpenRouter `/models` lookup** — fetch once at startup, cache `context_length` for the active model. Auto-tracks model swaps. Network-dependent, so it must fall through on error.
 3. **Conservative default** (e.g. 32000) — when neither above resolves, so the feature never crashes and never assumes a window it doesn't have.
 
-`reserved_output_tokens` should match (or exceed) the model's max completion budget so the reply always fits.
+The lookup is centralized in `app/core/model_specs.py`, which fetches the whole `/models` catalog **once per process** in a single round-trip and exposes, per model id: `context_length`, `max_completion_tokens`, and `supported_parameters`. Every path is network-guarded — a miss leaves callers on their own defaults.
+
+### Resolving the output budget (`max_completion_tokens`-driven)
+
+`reserved_output_tokens` is **auto-derived** from the model's OpenRouter `max_completion_tokens` rather than guessed:
+
+- **`reserved_output_tokens: null`** (default) → reserve `min(max_completion_tokens, auto_output_ceiling)`. The ceiling (default 8192) stops a model with a huge cap (e.g. Gemini's 65535) from starving the input budget or over-provisioning every turn.
+- **`reserved_output_tokens: <int>`** → honored, but still clamped down to the model's hard ceiling (an over-large request is the dangerous case — it gets rejected or silently truncated).
+- **Unknown model** (catalog miss / offline) → explicit value as-is, else a conservative `DEFAULT_RESERVED_OUTPUT` (4096).
+
+Crucially, this single resolved number (`compaction.window.resolve_output_budget`) is **both** subtracted from the usable input budget **and** sent to the LLM as `max_tokens` (via `get_agent_llm`). What we reserve and what the model may actually emit never diverge — so a turn always has room to answer, and a reasoning-heavy model can't silently spend its whole (previously unbounded) output allowance on thinking and return an empty message.
+
+`get_llm` also gates `max_tokens` and `reasoning` on the model's `supported_parameters`, staying permissive when the catalog is unavailable.
+
+### Per-model tool-message cap
+
+`max_tool_message_tokens` (fixed) is optionally tightened by `max_tool_message_pct` — a fraction of the usable input budget — via `resolve_tool_message_cap`. The effective cap is the **min** of the two, so a large tool dump (e.g. "read all files in a directory") scales with the model's window instead of a single fixed count.
 
 ## Architecture (graph)
 
@@ -186,7 +202,8 @@ class CompactionConfig(BaseModel):
     # Percentage-of-window triggering
     trigger_pct: float = 0.75            # compact when request > this fraction of usable budget
     target_pct: float = 0.50             # compact down toward this fraction (hysteresis)
-    reserved_output_tokens: int = 4096   # carve-out for the model's reply
+    reserved_output_tokens: int | None = None  # null → auto from model max_completion_tokens; int overrides (clamped to model cap)
+    auto_output_ceiling: int = 8192      # ceiling applied when auto-deriving the output budget
     schema_headroom_pct: float = 0.05    # cushion for system prompt + bound tool schemas
 
     # Window resolution
@@ -197,6 +214,7 @@ class CompactionConfig(BaseModel):
     # Retention / strategy
     keep_recent_min: int = 6             # always retain >= this many recent messages
     max_tool_message_tokens: int | None = 4000  # Phase 1 guard: cap a single ToolMessage at ingestion
+    max_tool_message_pct: float | None = None   # also cap a ToolMessage at this fraction of usable budget (per-model)
     strategy: Literal["hybrid", "trim"] = "hybrid"
 
     # Summarizer

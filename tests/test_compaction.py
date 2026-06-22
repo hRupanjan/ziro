@@ -12,11 +12,16 @@ from app.compaction import node as node_mod
 from app.compaction.models import CompactionConfig
 from app.compaction.node import make_compaction_node, pick_split
 from app.compaction.window import (
+    DEFAULT_RESERVED_OUTPUT,
     resolve_context_window,
+    resolve_output_budget,
+    resolve_tool_message_cap,
     target_tokens,
     trigger_tokens,
     usable_input_budget,
 )
+from app.core import model_specs as model_specs_mod
+from app.core.model_specs import ModelSpec
 
 
 # --------------------------------------------------------------------------- #
@@ -41,6 +46,29 @@ def _char_request(system, schema_bytes, messages, model):
 def _patch_counter(monkeypatch):
     monkeypatch.setattr(node_mod, "count_tokens", _char_count)
     monkeypatch.setattr(node_mod, "count_request_tokens", _char_request)
+
+
+@pytest.fixture(autouse=True)
+def _no_network_catalog(monkeypatch):
+    """Pin the model catalog to empty so budget math never hits OpenRouter.
+
+    Per-test stubbing (``_seed_catalog``) overrides this when a spec is needed.
+    """
+    monkeypatch.setattr(model_specs_mod, "_CATALOG", {})
+
+
+def _seed_catalog(monkeypatch, **specs):
+    """Install fake ModelSpecs keyed by model id for the duration of a test."""
+    catalog = {
+        mid: ModelSpec(
+            id=mid,
+            context_length=s.get("context_length"),
+            max_completion_tokens=s.get("max_completion_tokens"),
+            supported_parameters=frozenset(s.get("supported_parameters", [])),
+        )
+        for mid, s in specs.items()
+    }
+    monkeypatch.setattr(model_specs_mod, "_CATALOG", catalog)
 
 
 def _msgs(spec):
@@ -125,6 +153,72 @@ def test_absolute_trigger_cap_clamps():
     )
     # pct budget = 750, capped to 300
     assert trigger_tokens(1000, cfg) == 300
+
+
+# --------------------------------------------------------------------------- #
+# Output-budget resolution (max_completion_tokens driven)
+# --------------------------------------------------------------------------- #
+def test_output_budget_explicit_unknown_model():
+    cfg = CompactionConfig(reserved_output_tokens=3000)
+    assert resolve_output_budget(None, cfg) == 3000
+
+
+def test_output_budget_explicit_clamped_to_model_cap(monkeypatch):
+    _seed_catalog(monkeypatch, m={"max_completion_tokens": 2000})
+    cfg = CompactionConfig(reserved_output_tokens=9000)
+    # explicit asks 9000 but the model only allows 2000 → clamp down.
+    assert resolve_output_budget("m", cfg) == 2000
+
+
+def test_output_budget_auto_from_model_capped_by_ceiling(monkeypatch):
+    _seed_catalog(monkeypatch, big={"max_completion_tokens": 65535})
+    cfg = CompactionConfig(reserved_output_tokens=None, auto_output_ceiling=8192)
+    # auto: min(model 65535, ceiling 8192) = 8192
+    assert resolve_output_budget("big", cfg) == 8192
+
+
+def test_output_budget_auto_small_model_below_ceiling(monkeypatch):
+    _seed_catalog(monkeypatch, small={"max_completion_tokens": 4096})
+    cfg = CompactionConfig(reserved_output_tokens=None, auto_output_ceiling=8192)
+    assert resolve_output_budget("small", cfg) == 4096
+
+
+def test_output_budget_auto_unknown_model_falls_back():
+    cfg = CompactionConfig(reserved_output_tokens=None)
+    assert resolve_output_budget("ghost", cfg) == DEFAULT_RESERVED_OUTPUT
+
+
+def test_usable_budget_uses_model_when_auto(monkeypatch):
+    _seed_catalog(monkeypatch, m={"max_completion_tokens": 4096})
+    cfg = CompactionConfig(reserved_output_tokens=None, schema_headroom_pct=0.0,
+                           auto_output_ceiling=8192)
+    # window 10000 - reserved 4096 (auto from model) - 0 headroom = 5904
+    assert usable_input_budget(10000, cfg, "m") == 5904
+
+
+# --------------------------------------------------------------------------- #
+# Per-model tool-message cap
+# --------------------------------------------------------------------------- #
+def test_tool_cap_min_of_fixed_and_pct():
+    # usable budget = 10000 - 0 - 0 = 10000; pct 0.15 → 1500 < fixed 4000.
+    cfg = CompactionConfig(reserved_output_tokens=0, schema_headroom_pct=0.0,
+                           max_tool_message_tokens=4000, max_tool_message_pct=0.15)
+    assert resolve_tool_message_cap(10000, cfg) == 1500
+
+
+def test_tool_cap_fixed_only_when_pct_unset():
+    cfg = CompactionConfig(max_tool_message_tokens=4000, max_tool_message_pct=None)
+    assert resolve_tool_message_cap(1_000_000, cfg) == 4000
+
+
+def test_tool_cap_none_when_both_off():
+    cfg = CompactionConfig(max_tool_message_tokens=None, max_tool_message_pct=None)
+    assert resolve_tool_message_cap(10000, cfg) is None
+
+
+def test_tool_cap_pct_invalid_rejected():
+    with pytest.raises(ValueError):
+        CompactionConfig(max_tool_message_pct=1.5)
 
 
 # --------------------------------------------------------------------------- #
