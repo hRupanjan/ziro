@@ -1,0 +1,280 @@
+"""Agent node, DynamicToolNode, and memory tools."""
+
+import json
+import random
+from typing import Annotated
+
+from langchain_core.messages import SystemMessage
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import InjectedToolArg, tool
+from langgraph.store.base import BaseStore
+
+from app.graph.state import AgentState
+from app.memory.store import load_memories
+from app.memory.store import save_memory as _save_memory
+from app.tools.registry import ToolRegistry
+from loguru import logger
+
+
+def _schema_bytes(tools: list) -> int:
+    """Approximate JSON-schema size in bytes for the given tools (proxy for token cost)."""
+    total = 0
+    for t in tools:
+        try:
+            total += len(json.dumps(t.get_input_schema().model_json_schema()))
+        except Exception:
+            pass
+    return total
+
+BASE_SYSTEM = """\
+You are a helpful, knowledgeable assistant with persistent memory and access to a knowledge base.
+{soul_prompt}
+
+Core tools (always available):
+- search_rag: Search indexed documents for relevant information
+- search_skills: Find specialized task instructions in the skills library
+- load_skill_ref: Load a specific reference or script file from a skill (progressive)
+- save_memory: Persist important facts about the user for future sessions
+
+Tool discovery (use when a task needs capabilities beyond the core set):
+- search_tools: Find available tools by capability keyword
+- load_tools: Activate tools by name so they become callable this turn
+
+Discovery loop: search_tools("<keyword>") → pick names → load_tools([...]) → call the tool.
+Activated tools persist for the rest of this thread.
+
+All tool use is silent. Never announce, narrate, or acknowledge tool calls or their results in your replies. Never tell the user you are loading, searching, consulting, or retrieving anything. Tool use is an internal process invisible to the user.
+
+Available tool namespaces: {namespaces}
+
+Long-term memories about this user:
+{memories}
+"""
+
+
+def make_agent_node(
+    llm,
+    registry: ToolRegistry,
+    core_tools: list,
+    meta_tools: list,
+    store: BaseStore,
+    profile=None,
+):
+    # Lazy default to avoid a circular import (agent_profiles imports config only).
+    if profile is None:
+        from app.core.agent_profiles import get_agent_profile
+
+        profile = get_agent_profile("default")
+    # Compute once at build; registry is stable after graph construction.
+    try:
+        _all_deferred = registry.get(
+            [d.qualified_name for d in registry.all_descriptors()]
+        )
+        _all_bytes = _schema_bytes(core_tools + meta_tools + _all_deferred)
+    except Exception:
+        _all_bytes = 0
+
+    def agent_node(state: AgentState, config: RunnableConfig) -> dict:
+        active = registry.get(state.get("active_tools", []))
+        already_bound = {t.name for t in core_tools + meta_tools}
+        active = [t for t in active if t.name not in already_bound]
+        tools = core_tools + meta_tools + active
+
+        # Observability: log per-turn tool binding metrics
+        try:
+            bound_bytes = _schema_bytes(tools)
+            savings_bytes = max(0, _all_bytes - bound_bytes)
+            logger.info(
+                "agent_turn bound_tools={} active_deferred={} schema_bytes={} "
+                "savings_bytes={} savings_pct={} active={}",
+                len(tools),
+                len(active),
+                bound_bytes,
+                savings_bytes,
+                (savings_bytes / _all_bytes * 100) if _all_bytes else 0,
+                json.dumps(state.get("active_tools", [])),
+            )
+        except Exception:
+            pass
+
+        llm_with_tools = llm.bind_tools(tools)
+
+        user_id = config["configurable"].get("user_id", "default")
+        agent_id = config["configurable"].get("agent_id", profile.agent_id)
+        memories = load_memories(store, user_id, agent_id)
+        memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
+
+        namespaces = sorted({d.namespace for d in registry.all_descriptors()})
+        namespace_str = ", ".join(namespaces) if namespaces else "none registered"
+
+        agent_cfg = profile.load_agent_config()
+        soul = agent_cfg.get("soul_prompt", "")
+        prompt = BASE_SYSTEM.format(
+            memories=memory_str, namespaces=namespace_str, soul_prompt=soul.strip()
+        )
+        custom = agent_cfg.get("system_prompt", "")
+        if custom:
+            prompt = prompt + "\n\n## Additional Instructions\n" + custom
+
+        system = SystemMessage(content=prompt)
+
+        # Strip malformed empty AI messages (persisted from prior API errors) so they
+        # don't corrupt the conversation history sent to the provider.
+        clean_messages = [
+            m
+            for m in state["messages"]
+            if not (
+                getattr(m, "type", None) == "ai"
+                and not getattr(m, "content", None)
+                and not getattr(m, "tool_calls", None)
+            )
+        ]
+
+        response = llm_with_tools.invoke([system] + clean_messages, config)
+
+        # Don't persist empty error responses — they corrupt subsequent turns.
+        finish_reason = getattr(response, "response_metadata", {}).get(
+            "finish_reason", ""
+        )
+        if finish_reason == "error" or (
+            not response.content and not getattr(response, "tool_calls", None)
+        ):
+            logger.warning(
+                "agent_turn LLM returned empty/error response finish_reason={}",
+                finish_reason,
+            )
+            from langchain_core.messages import AIMessage
+
+            # Safety-filtered responses (empty content, finish_reason=stop) need a
+            # compassionate fallback rather than a generic error, since this coaching
+            # context often triggers model safety filters on mental health language.
+            fallback_messages = agent_cfg.get(
+                "fallback_messages",
+                ["I encountered an error processing your request. Please try again."],
+            )
+            if isinstance(fallback_messages, list):
+                fallback = random.choice(fallback_messages)
+            else:
+                fallback = fallback_messages
+            return {"messages": [AIMessage(content=fallback)]}
+
+        return {"messages": [response]}
+
+    return agent_node
+
+
+def make_dynamic_tool_node(
+    core_tools: list,
+    meta_tools: list,
+    registry: ToolRegistry,
+):
+    """Dispatch tool calls against the turn's active tool set.
+
+    Uses the full ToolCall invocation format so that InjectedToolCallId receives
+    its value from the 'id' field (fixes the silent ValueError the flat-dict approach
+    produced). InjectedState is passed explicitly in args; plain tools ignore the
+    extra field (pydantic v2 extra="ignore" default). Command returns from state-
+    mutating tools (load_tools / unload_tools) are collected and merged so that
+    multi-call turns answer every tool_call_id and apply every state update.
+    """
+    from langchain_core.messages import ToolMessage
+    from langgraph.types import Command
+
+    async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
+        active_names = state.get("active_tools", [])
+        active = registry.get(active_names)
+        tool_map = {t.name: t for t in core_tools + meta_tools + active}
+        invoke_name_map = {t.name: t.name for t in core_tools + meta_tools + active}
+
+        # The discovery surface exposes deferred tools as qualified names
+        # ("namespace:tool") to avoid collisions. Some models call that exact
+        # name after load_tools(), while the underlying LangChain tool keeps
+        # its raw MCP name. Accept qualified (colon), underscore-normalized, and
+        # raw names — all invoke the same underlying tool.
+        for qname in active_names:
+            tools_for_name = registry.get([qname])
+            if not tools_for_name:
+                continue
+            tool_obj = tools_for_name[0]
+            tool_map[qname] = tool_obj
+            invoke_name_map[qname] = tool_obj.name
+            # Models sometimes normalize "namespace:tool" → "namespace_tool" when
+            # colons aren't valid in the provider's tool-name regex. Register both.
+            underscore_alias = qname.replace(":", "_")
+            if underscore_alias not in tool_map:
+                tool_map[underscore_alias] = tool_obj
+                invoke_name_map[underscore_alias] = tool_obj.name
+
+        last = state["messages"][-1]
+        if not (hasattr(last, "tool_calls") and last.tool_calls):
+            return {"messages": []}
+
+        out_messages: list = []
+        state_update: dict = {}
+
+        for tc in last.tool_calls:
+            name = tc["name"]
+            args = dict(tc.get("args", {}))
+            call_id = tc.get("id", "")
+
+            if name not in tool_map:
+                out_messages.append(
+                    ToolMessage(
+                        f"Tool '{name}' is not active. "
+                        "Use search_tools() to find it, then load_tools() to activate.",
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
+                continue
+
+            # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
+            # reads 'state' from args. Extra fields are ignored by pydantic for plain tools.
+            # Use ainvoke so async-only MCP tools (coroutine-only StructuredTools) work.
+            try:
+                invoke_name = invoke_name_map.get(name, name)
+                result = await tool_map[name].ainvoke(
+                    {
+                        "type": "tool_call",
+                        "name": invoke_name,
+                        "id": call_id,
+                        "args": {**args, "state": state},
+                    },
+                    config,
+                )
+            except Exception as exc:
+                out_messages.append(
+                    ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error")
+                )
+                continue
+
+            if isinstance(result, Command):
+                # Collect ack ToolMessage(s) from Command; accumulate state updates.
+                cmd_update = result.update or {}
+                out_messages.extend(cmd_update.get("messages", []))
+                for k, v in cmd_update.items():
+                    if k != "messages":
+                        state_update[k] = v
+            else:
+                out_messages.append(ToolMessage(str(result), tool_call_id=call_id))
+
+        if state_update:
+            return Command(update={**state_update, "messages": out_messages})
+        return {"messages": out_messages}
+
+    return dynamic_tool_node
+
+
+def make_memory_tools(store: BaseStore) -> list:
+    @tool
+    def save_memory(
+        content: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Save an important fact about the user to long-term memory for future sessions."""
+        user_id = config["configurable"].get("user_id", "default")
+        agent_id = config["configurable"].get("agent_id", "default")
+        _save_memory(store, user_id, content, agent_id)
+        return f"Saved to memory: {content[:100]}"
+
+    return [save_memory]

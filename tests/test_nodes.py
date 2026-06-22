@@ -5,7 +5,7 @@ from unittest.mock import MagicMock
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.store.memory import InMemoryStore
 
-from tools.registry import ToolRegistry
+from app.tools.registry import ToolRegistry
 
 
 def _make_config(user_id="test_user"):
@@ -27,10 +27,10 @@ def test_agent_node_includes_custom_system_prompt(monkeypatch, tmp_path):
     custom = "Always respond with exactly one sentence."
     (tmp_path / "agent_config.yaml").write_text(yaml.dump({"system_prompt": custom}))
 
-    import config
+    import app.core.config as config
     importlib.reload(config)
 
-    import agent.nodes as nodes_mod
+    import graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, fake_llm = _make_node(nodes_mod, tmp_path)
@@ -45,10 +45,10 @@ def test_agent_node_includes_custom_system_prompt(monkeypatch, tmp_path):
 def test_agent_node_no_custom_prompt_uses_base_system(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
-    import config
+    import app.core.config as config
     importlib.reload(config)
 
-    import agent.nodes as nodes_mod
+    import graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, fake_llm = _make_node(nodes_mod, tmp_path)
@@ -63,10 +63,10 @@ def test_agent_node_no_custom_prompt_uses_base_system(monkeypatch, tmp_path):
 def test_agent_node_binds_active_tools(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
-    import config
+    import app.core.config as config
     importlib.reload(config)
 
-    import agent.nodes as nodes_mod
+    import graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     from langchain_core.tools import tool

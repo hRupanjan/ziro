@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.tools import StructuredTool
 
-from tools.mcp_client import _apply_allowlist, _build_connection, build_mcp_tools
+from app.tools.mcp_client import _apply_allowlist, _build_connection, build_mcp_tools
 
 
 # ---------------------------------------------------------------------------

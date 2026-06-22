@@ -68,7 +68,7 @@ def load_all_skills(skills_dir: str = "./skills") -> int:
         print("No SKILL.md files found.")
         return 0
 
-    from rag.indexer import index_raw_documents
+    from app.rag.indexer import index_raw_documents
 
     count = index_raw_documents(skill_docs, collection="skills")
     print(f"Indexed {count} skill chunks from {len(skill_docs)} SKILL.md files")
