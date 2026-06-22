@@ -59,12 +59,21 @@ def make_agent_node(
     meta_tools: list,
     store: BaseStore,
     profile=None,
+    runner=None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
         from app.core.agent_profiles import get_agent_profile
 
         profile = get_agent_profile("default")
+
+    # Hooks: an empty runner means every event is a no-op (zero hot-path cost).
+    from app.hooks import HookContext, HookEvent
+
+    if runner is None:
+        from app.hooks import HookRegistry, HookRunner
+
+        runner = HookRunner(HookRegistry({}))
 
     # Transport retry policy, resolved once at build. Applied as the outermost
     # layer on the tool-bound model below (RunnableRetry has no bind_tools).
@@ -82,6 +91,24 @@ def make_agent_node(
         _all_bytes = 0
 
     def agent_node(state: AgentState, config: RunnableConfig) -> dict:
+        cfg = config["configurable"]
+
+        def _hook_ctx(ev, **kw):
+            return HookContext(
+                event=ev,
+                state=dict(state),
+                config={k: cfg.get(k) for k in ("user_id", "agent_id", "thread_id")},
+                **kw,
+            )
+
+        msgs = state["messages"]
+        # session_start: no prior AI message in the thread → first model turn.
+        if not any(getattr(m, "type", None) == "ai" for m in msgs):
+            runner.run(HookEvent.session_start, _hook_ctx(HookEvent.session_start))
+        # pre_turn: this agent entry directly follows a human message (not a tool re-entry).
+        if msgs and getattr(msgs[-1], "type", None) == "human":
+            runner.run(HookEvent.pre_turn, _hook_ctx(HookEvent.pre_turn))
+
         active = registry.get(state.get("active_tools", []))
         already_bound = {t.name for t in core_tools + meta_tools}
         active = [t for t in active if t.name not in already_bound]
@@ -151,7 +178,11 @@ def make_agent_node(
         # retried beneath this call. Do NOT add an inner retry loop here. The
         # finish_reason/empty net below remains the last-resort handler for
         # *returned* errors (retry only re-runs on a raise, never on a returned-empty).
+        runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
         response = llm_with_tools.invoke([system] + clean_messages, config)
+        runner.run(
+            HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
+        )
 
         # Don't persist empty error responses — they corrupt subsequent turns.
         finish_reason = getattr(response, "response_metadata", {}).get(
@@ -178,6 +209,12 @@ def make_agent_node(
             else:
                 fallback = fallback_messages
             return {"messages": [AIMessage(content=fallback)]}
+
+        # post_turn: a final reply (no tool calls) ends the turn.
+        if not getattr(response, "tool_calls", None):
+            runner.run(
+                HookEvent.post_turn, _hook_ctx(HookEvent.post_turn, tool_result=response)
+            )
 
         return {"messages": [response]}
 
@@ -212,6 +249,7 @@ def make_dynamic_tool_node(
     meta_tools: list,
     registry: ToolRegistry,
     max_tool_message_tokens: int | None = None,
+    runner=None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -227,6 +265,14 @@ def make_dynamic_tool_node(
     """
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
+
+    from app.hooks import HookContext, HookEvent
+
+    _runner = runner
+    if _runner is None:
+        from app.hooks import HookRegistry, HookRunner
+
+        _runner = HookRunner(HookRegistry({}))
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
@@ -276,6 +322,45 @@ def make_dynamic_tool_node(
                 )
                 continue
 
+            # ── pre_tool hook (deny / modify / interrupt) ──
+            hook_cfg = {
+                k: config["configurable"].get(k)
+                for k in ("user_id", "agent_id", "thread_id")
+            }
+            pre_ctx = HookContext(
+                event=HookEvent.pre_tool,
+                state=dict(state),
+                config=hook_cfg,
+                tool_name=name,
+                tool_args=args,
+            )
+            outcome = _runner.run(HookEvent.pre_tool, pre_ctx)
+            if outcome.verb == "deny":
+                out_messages.append(
+                    ToolMessage(
+                        (outcome.payload or {}).get(
+                            "message",
+                            outcome.reason or f"Tool '{name}' was blocked by policy.",
+                        ),
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
+                continue
+            if outcome.verb == "interrupt":
+                # Wave 0: degrade interrupt → deny with a notice. Plan 02 replaces
+                # this branch with a real LangGraph interrupt() resume cycle.
+                out_messages.append(
+                    ToolMessage(
+                        outcome.reason or f"Tool '{name}' requires confirmation.",
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
+                continue
+            if outcome.verb in ("allow", "modify") and outcome.context is not None:
+                args = outcome.context.tool_args or args  # apply arg modifications
+
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
             # reads 'state' from args. Extra fields are ignored by pydantic for plain tools.
             # Use ainvoke so async-only MCP tools (coroutine-only StructuredTools) work.
@@ -295,6 +380,21 @@ def make_dynamic_tool_node(
                     ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error")
                 )
                 continue
+
+            # ── post_tool hook (may modify the result before it becomes a ToolMessage) ──
+            post_ctx = HookContext(
+                event=HookEvent.post_tool,
+                state=dict(state),
+                config=hook_cfg,
+                tool_name=name,
+                tool_args=args,
+                tool_result=result,
+            )
+            post = _runner.run(HookEvent.post_tool, post_ctx)
+            # A `modify` decision is folded into the outcome context and surfaced
+            # as `allow` by the runner; pick up any rewritten result from there.
+            if post.verb in ("allow", "modify") and post.context is not None:
+                result = post.context.tool_result
 
             if isinstance(result, Command):
                 # Collect ack ToolMessage(s) from Command; accumulate state updates.

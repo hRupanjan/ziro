@@ -90,6 +90,22 @@ def load_compaction_config(path: str | Path | None = None):
     return CompactionConfig(**data)
 
 
+def load_hooks_config(path: str | Path | None = None):
+    """Load ``hooks.yaml`` → ``HooksConfig``.
+
+    Mirrors ``load_compaction_config()`` / ``load_tool_policy()``: a missing file
+    yields library defaults (feature on, empty hook list → no-op runner).
+    """
+    from app.hooks.models import HooksConfig
+
+    path = Path(path) if path is not None else Path("hooks.yaml")
+    if not path.exists():
+        return HooksConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return HooksConfig(**data)
+
+
 def load_retry_config(path: str | Path | None = None):
     """Load a ``retry:`` block from a meta-style file → ``RetryConfig``.
 

@@ -196,6 +196,11 @@ def build_graph(
 
     policy = profile.load_tool_policy()
 
+    # ── Hooks: build once at graph build; empty registry → no-op on the hot path ──
+    from app.hooks import HookRegistry, HookRunner
+
+    runner = HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
+
     if registry is None:
         # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.
         from app.tools.bootstrap import build_local_registry
@@ -234,8 +239,12 @@ def build_graph(
     else:
         _tool_cap = None
 
-    agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store, profile)
-    tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry, _tool_cap)
+    agent_node = make_agent_node(
+        llm, registry, core_tools, meta_tools, store, profile, runner=runner
+    )
+    tool_node = make_dynamic_tool_node(
+        core_tools, meta_tools, registry, _tool_cap, runner=runner
+    )
 
     policies = profile.load_policies()
     evaluator = GuardrailEvaluator.from_policies(policies)
