@@ -1,0 +1,30 @@
+"""Hooks framework: declarative lifecycle interceptors around the agent loop.
+
+A hook names an *event*, an optional *matcher*, and a *callable* returning an
+``allow | deny | modify | interrupt`` decision. The ``HookRunner`` runs the
+registered hooks for an event in order and short-circuits on ``deny``/
+``interrupt``. When no hooks are registered for an event, the runner is a no-op
+on the hot path.
+"""
+
+from app.hooks.models import (
+    HookContext,
+    HookDecision,
+    HookEvent,
+    HookOutcome,
+    HooksConfig,
+    HookSpec,
+)
+from app.hooks.registry import HookRegistry
+from app.hooks.runner import HookRunner
+
+__all__ = [
+    "HookContext",
+    "HookDecision",
+    "HookEvent",
+    "HookOutcome",
+    "HookSpec",
+    "HooksConfig",
+    "HookRegistry",
+    "HookRunner",
+]

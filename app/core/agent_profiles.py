@@ -31,6 +31,7 @@ import yaml
 from app.core.config import (
     load_agent_config,
     load_compaction_config,
+    load_hooks_config,
     load_mcp_config,
     load_tool_policy,
 )
@@ -39,6 +40,7 @@ if TYPE_CHECKING:
     from app.compaction.models import CompactionConfig
     from app.core.retry import RetryConfig
     from app.guardrails.models import PolicyConfig
+    from app.hooks.models import HooksConfig
     from app.io.attachments import AttachmentConfig
 
 from app.core.paths import AGENTS_DIR
@@ -90,6 +92,9 @@ class AgentProfile:
         from app.core.config import load_attachment_config
 
         return load_attachment_config(self._resolve("attachment_policy.yaml"))
+
+    def load_hooks_config(self) -> "HooksConfig":
+        return load_hooks_config(self._resolve("hooks.yaml"))
 
     def load_retry_config(self) -> "RetryConfig":
         from app.core.config import load_retry_config
