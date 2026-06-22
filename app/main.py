@@ -10,7 +10,7 @@ from rich.markdown import Markdown
 from app.graph.graph import build_graph
 from app.graph.state import extract_text
 from app.core.agent_profiles import select_profile
-from app.core.config import get_langfuse_handler, get_llm
+from app.core.config import get_agent_llm, get_langfuse_handler
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
@@ -37,7 +37,7 @@ async def chat(user_id: str, thread_id: str | None = None, agent: str | None = N
             "langfuse_session_id": thread_id,
         }
 
-    llm = get_llm(profile.model)
+    llm = get_agent_llm(profile)
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:

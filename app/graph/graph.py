@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
+from loguru import logger
 
-from app.graph.nodes import make_agent_node, make_dynamic_tool_node
-from app.graph.state import AgentState
+from app.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
+from app.graph.state import AgentState, extract_text
+
+# How many times to nudge the model after an empty reply before giving up and
+# serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
+# (emits thinking, no text, no tool_calls) from ever delivering a blank message.
+MAX_EMPTY_REPROMPTS = 1
+
+# Marks the synthetic nudge so the streak counter can skip it (and it's never
+# mistaken for genuine user input).
+_REPROMPT_NUDGE = {"reprompt_nudge": True}
+
+_REPROMPT_TEXT = (
+    "Your previous reply was empty — it contained only internal reasoning, with "
+    "no answer and no tool call. Using the information already gathered, write your "
+    "final answer to the user now as plain text."
+)
+_FALLBACK_TEXT = (
+    "I wasn't able to produce a response this time. Could you rephrase or try again?"
+)
 from app.guardrails import (
     GuardrailEvaluator,
     make_input_guard_node,
@@ -17,13 +37,136 @@ from app.tools.meta_tools import make_meta_tools
 from app.tools.registry import ToolRegistry
 
 
-def _make_agent_router(enable_output_guard: bool):
+def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
+    """Construct the compaction node, or return None when disabled.
+
+    Window resolution and trigger/target math happen once here (graph build), so
+    the per-turn path is count-only. The summarizer uses a clean, tool-free LLM
+    on the agent's model (``meta.yaml`` ``model`` → ``OPENROUTER_MODEL``).
+    """
+    cfg = profile.load_compaction_config()
+    if not cfg.enabled:
+        return None
+
+    from app.compaction.node import make_compaction_node
+    from app.compaction.summarizer import make_summarizer
+    from app.compaction.tokenizer import count_tokens
+    from app.compaction.window import resolve_context_window
+    from app.core.config import OPENROUTER_MODEL, get_summary_llm
+    from app.graph.nodes import BASE_SYSTEM
+
+    model = profile.model or OPENROUTER_MODEL
+    window = resolve_context_window(model, cfg)
+
+    summarizer = None
+    if cfg.strategy == "hybrid":
+        summarizer = make_summarizer(get_summary_llm(cfg, model), cfg)
+
+    already_bound = {t.name for t in core_tools + meta_tools}
+
+    def schema_bytes_fn(active_names: list[str]) -> int:
+        active = [t for t in registry.get(active_names) if t.name not in already_bound]
+        return _schema_bytes(core_tools + meta_tools + active)
+
+    # Token cost of the rendered persona/system prompt — the largest *fixed*
+    # request component. The agent node builds it from BASE_SYSTEM + soul +
+    # custom instructions every turn; the running summary and per-user memories
+    # ride on top (summary is counted per-turn in the node, memories are absorbed
+    # by ``schema_headroom_pct``). Counting it once here keeps the trigger honest
+    # without re-rendering the prompt on the hot path.
+    base_system_tokens = 0
+    try:
+        agent_cfg = profile.load_agent_config()
+        namespaces = sorted({d.namespace for d in registry.all_descriptors()})
+        namespace_str = ", ".join(namespaces) if namespaces else "none registered"
+        base_prompt = BASE_SYSTEM.format(
+            memories="None yet.",
+            namespaces=namespace_str,
+            soul_prompt=agent_cfg.get("soul_prompt", "").strip(),
+        )
+        custom = agent_cfg.get("system_prompt", "")
+        if custom:
+            base_prompt = base_prompt + "\n\n## Additional Instructions\n" + custom
+        base_system_tokens = count_tokens(base_prompt, model)
+    except Exception:
+        base_system_tokens = 0
+
+    return make_compaction_node(
+        summarizer, cfg, model, window, schema_bytes_fn, store, base_system_tokens
+    )
+
+
+def _is_empty_reply(msg) -> bool:
+    """An AIMessage that delivers nothing: no tool calls and no visible text.
+
+    The exact ``test-42`` failure — a reasoning-only turn whose entire content is
+    thinking blocks, so ``extract_text`` yields ``""``. Such a message would route
+    to END and surface to the user as a blank reply.
+    """
+    if getattr(msg, "type", None) != "ai":
+        return False
+    if getattr(msg, "tool_calls", None):
+        return False
+    return not extract_text(getattr(msg, "content", "")).strip()
+
+
+def _empty_reply_streak(msgs) -> int:
+    """Count consecutive empty AI replies at the tail (skipping our nudges).
+
+    Self-resetting per user turn: a genuine HumanMessage or any non-empty reply
+    breaks the streak, so no persisted counter is needed — and compaction's
+    ``keep_recent_min`` guarantees the recent tail is intact while a turn is stuck.
+    """
+    streak = 0
+    for m in reversed(msgs):
+        if getattr(m, "type", None) == "ai":
+            if _is_empty_reply(m):
+                streak += 1
+                continue
+            break
+        # Skip the synthetic nudges we injected between empty replies.
+        if (getattr(m, "additional_kwargs", None) or {}).get("reprompt_nudge"):
+            continue
+        break
+    return streak
+
+
+def _make_agent_router(enable_output_guard: bool, max_reprompts: int = MAX_EMPTY_REPROMPTS):
+    final = "output_guard" if enable_output_guard else END
+
     def route(state: AgentState) -> str:
-        last = state["messages"][-1]
-        if hasattr(last, "tool_calls") and last.tool_calls:
+        msgs = state["messages"]
+        last = msgs[-1]
+        if getattr(last, "tool_calls", None):
             return "tools"
-        return "output_guard" if enable_output_guard else END
+        if _is_empty_reply(last):
+            # streak includes this empty reply: ==1 on first, grows each retry.
+            if _empty_reply_streak(msgs) <= max_reprompts:
+                return "reprompt"
+            return "reply_fallback"
+        return final
+
     return route
+
+
+def make_reprompt_node():
+    """Append a nudge after an empty reply, then loop back to the agent."""
+
+    def reprompt_node(state: AgentState) -> dict:
+        logger.info("empty reply detected; re-prompting the model for a final answer")
+        return {"messages": [HumanMessage(content=_REPROMPT_TEXT, additional_kwargs=dict(_REPROMPT_NUDGE))]}
+
+    return reprompt_node
+
+
+def make_reply_fallback_node():
+    """Replace a persistently-empty turn with a non-blank fallback message."""
+
+    def reply_fallback_node(state: AgentState) -> dict:
+        logger.warning("empty reply persisted after re-prompt; serving fallback message")
+        return {"messages": [AIMessage(content=_FALLBACK_TEXT)]}
+
+    return reply_fallback_node
 
 
 def build_graph(
@@ -76,15 +219,45 @@ def build_graph(
         denylist=policy.get("denylist", []),
     )
 
+    # The tool-output ingestion cap is a compaction concern but applies even when
+    # compaction's master flag is off (it bounds a single oversized ToolMessage
+    # regardless). When enabled, tighten it to the model's window via
+    # ``resolve_tool_message_cap`` so a big tool dump scales per-model.
+    _compaction_cfg = profile.load_compaction_config()
+    if _compaction_cfg.enabled:
+        from app.compaction.window import resolve_context_window, resolve_tool_message_cap
+        from app.core.config import OPENROUTER_MODEL
+
+        _model = profile.model or OPENROUTER_MODEL
+        _window = resolve_context_window(_model, _compaction_cfg)
+        _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model)
+    else:
+        _tool_cap = None
+
     agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store, profile)
-    tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry)
+    tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry, _tool_cap)
 
     policies = profile.load_policies()
     evaluator = GuardrailEvaluator.from_policies(policies)
 
+    # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
+    compaction_node = _build_compaction_node(profile, registry, core_tools, meta_tools, store)
+
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
+    # Empty-reply guard: nudge once, then serve a non-blank fallback.
+    graph.add_node("reprompt", make_reprompt_node())
+    graph.add_node("reply_fallback", make_reply_fallback_node())
+    graph.add_edge("reprompt", "agent")
+
+    # The allowed entry branch routes through `compaction` (when enabled) before
+    # reaching `agent`; otherwise straight to `agent`. Both START→ and
+    # input_guard→ branches must be wired identically.
+    entry_target = "compaction" if compaction_node is not None else "agent"
+    if compaction_node is not None:
+        graph.add_node("compaction", compaction_node)
+        graph.add_edge("compaction", "agent")
 
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))
@@ -92,21 +265,26 @@ def build_graph(
         graph.add_conditional_edges(
             "input_guard",
             route_after_input_guard,
-            {"agent": "agent", "__guardrail_blocked__": END},
+            {"agent": entry_target, "__guardrail_blocked__": END},
         )
     else:
-        graph.add_edge(START, "agent")
+        graph.add_edge(START, entry_target)
 
-    agent_paths: dict = {"tools": "tools"}
+    agent_paths: dict = {"tools": "tools", "reprompt": "reprompt"}
     if policies.enable_output_guard:
         agent_paths["output_guard"] = "output_guard"
+        agent_paths["reply_fallback"] = "reply_fallback"
     else:
         agent_paths[END] = END
+        agent_paths["reply_fallback"] = "reply_fallback"
     graph.add_conditional_edges("agent", _make_agent_router(policies.enable_output_guard), agent_paths)
     graph.add_edge("tools", "agent")
 
     if policies.enable_output_guard:
         graph.add_node("output_guard", make_output_guard_node(evaluator))
         graph.add_edge("output_guard", END)
+        graph.add_edge("reply_fallback", "output_guard")
+    else:
+        graph.add_edge("reply_fallback", END)
 
     return graph.compile(checkpointer=checkpointer, store=store)

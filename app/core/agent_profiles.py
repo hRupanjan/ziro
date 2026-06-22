@@ -28,9 +28,15 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from app.core.config import load_agent_config, load_mcp_config, load_tool_policy
+from app.core.config import (
+    load_agent_config,
+    load_compaction_config,
+    load_mcp_config,
+    load_tool_policy,
+)
 
 if TYPE_CHECKING:
+    from app.compaction.models import CompactionConfig
     from app.guardrails.models import PolicyConfig
 
 from app.core.paths import AGENTS_DIR
@@ -74,6 +80,9 @@ class AgentProfile:
         from app.guardrails.policy_loader import load_policies
 
         return load_policies(self._resolve("guardrails_policy.yaml"))
+
+    def load_compaction_config(self) -> "CompactionConfig":
+        return load_compaction_config(self._resolve("compaction_policy.yaml"))
 
 
 def _read_manifest() -> dict:

@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
+from pydantic import SecretStr
 
 load_dotenv()
 
@@ -72,30 +73,111 @@ def load_tool_policy(path: str | Path | None = None) -> dict:
     return data
 
 
-def get_llm(model: str | None = None):
+def load_compaction_config(path: str | Path | None = None):
+    """Load ``compaction_policy.yaml`` → ``CompactionConfig``.
+
+    Mirrors ``load_policies()`` / ``load_tool_policy()``: a missing file yields
+    library defaults (feature on, 0.75/0.50 band). The band validator on
+    ``CompactionConfig`` rejects a misconfigured hysteresis gap.
+    """
+    from app.compaction.models import CompactionConfig
+
+    path = Path(path) if path is not None else Path("compaction_policy.yaml")
+    if not path.exists():
+        return CompactionConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return CompactionConfig(**data)
+
+
+def get_summary_llm(cfg, model: str | None = None):
+    """Build a clean, tool-free chat model for running-summary generation.
+
+    Must NOT be the agent's ``llm.bind_tools(...)`` instance — a bound LLM can
+    emit tool calls instead of prose, and the reasoning-configured ``get_llm()``
+    adds latency the summary doesn't need. So: no tools bound, reasoning off,
+    ``max_tokens=cfg.summary_max_tokens``. Model precedence:
+    ``cfg.summary_model`` → ``model`` (the agent's ``meta.yaml`` model) →
+    ``OPENROUTER_MODEL``.
+    """
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=cfg.summary_model or model or OPENROUTER_MODEL,
+        api_key=SecretStr(OPENROUTER_API_KEY),
+        base_url=OPENROUTER_BASE_URL,
+        max_completion_tokens=cfg.summary_max_tokens,
+        temperature=0.0,
+        default_headers={
+            "HTTP-Referer": "DeepAgent",
+            "X-Title": "DeepAgent",
+        },
+    )
+
+
+def get_llm(model: str | None = None, max_tokens: int | None = None):
     """Build the chat LLM.
 
     Args:
         model: OpenRouter model id to use. When None, falls back to the
             ``OPENROUTER_MODEL`` env var. Per-agent overrides come from each
             agent's ``meta.yaml`` ``model`` field (see ``AgentProfile.model``).
+        max_tokens: hard cap on the reply, bounding output the same way the
+            compaction budget reserves it. Resolved from the model's OpenRouter
+            ``max_completion_tokens`` (see ``compaction.window.resolve_output_budget``)
+            so a reasoning-heavy model can't silently consume its whole output
+            allowance on thinking and return an empty message. ``None`` leaves
+            the reply unbounded (provider default).
+
+    Request params (``max_tokens``, ``reasoning``) are gated by the model's
+    advertised ``supported_parameters``: we only send a param the model accepts,
+    and stay permissive when the catalog is unavailable.
     """
     from langchain_openai import ChatOpenAI
 
+    from app.core.model_specs import supports_parameter
+
+    resolved_model = model or OPENROUTER_MODEL
+
+    kwargs: dict = {}
+    # ``supports_parameter`` returns None when the model is unknown (offline /
+    # catalog miss) — treat that as "permissive" so behaviour degrades to today's.
+    if max_tokens and supports_parameter(resolved_model, "max_tokens") is not False:
+        kwargs["max_completion_tokens"] = max_tokens
+
+    reasoning = None
+    if (
+        OPENROUTER_REASONING_EFFORT
+        and supports_parameter(resolved_model, "reasoning") is not False
+    ):
+        reasoning = {"effort": OPENROUTER_REASONING_EFFORT}
+
     return ChatOpenAI(
-        model=model or OPENROUTER_MODEL,
-        openai_api_key=OPENROUTER_API_KEY,
+        model=resolved_model,
+        api_key=SecretStr(OPENROUTER_API_KEY),
         base_url=OPENROUTER_BASE_URL,
         default_headers={
             "HTTP-Referer": "DeepAgent",
             "X-Title": "DeepAgent",
         },
-        reasoning=(
-            {"effort": OPENROUTER_REASONING_EFFORT}
-            if OPENROUTER_REASONING_EFFORT
-            else None
-        )
+        reasoning=reasoning,
+        **kwargs,
     )
+
+
+def get_agent_llm(profile):
+    """Build the chat LLM for an ``AgentProfile`` with a model-aware output cap.
+
+    Resolves the reply budget from the agent's compaction policy + the model's
+    OpenRouter ``max_completion_tokens`` (the same number compaction reserves out
+    of the input budget) and binds it as ``max_tokens`` — keeping reserved and
+    usable output in lock-step so a turn always has room to answer.
+    """
+    from app.compaction.window import resolve_output_budget
+
+    cfg = profile.load_compaction_config()
+    max_out = resolve_output_budget(profile.model or OPENROUTER_MODEL, cfg)
+    return get_llm(profile.model, max_tokens=max_out)
 
 
 def get_embeddings():

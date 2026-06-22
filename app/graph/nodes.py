@@ -116,6 +116,13 @@ def make_agent_node(
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
+        # Compaction: the running summary of dropped older turns rides in the
+        # system prompt — identical mechanism to memory injection — so it stays
+        # outside the trimmable `messages` window.
+        summary = state.get("running_summary", "")
+        if summary:
+            prompt = prompt + "\n\n## Summary of earlier conversation\n" + summary
+
         system = SystemMessage(content=prompt)
 
         # Strip malformed empty AI messages (persisted from prior API errors) so they
@@ -163,10 +170,34 @@ def make_agent_node(
     return agent_node
 
 
+def _cap_tool_text(text: str, max_tokens: int | None) -> str:
+    """Bound a single tool result's size (compaction Phase 1 ingestion guard).
+
+    A runaway tool output (huge file read, verbose API dump) can alone exceed the
+    compaction target, leaving ``pick_split`` nothing safe to drop and risking a
+    mid-conversation overflow. Capping it here — where the ``ToolMessage`` is
+    first created — keeps the oversized payload out of persisted history entirely.
+    Uses the same chars/4 token proxy as the tokenizer; appends a visible marker
+    so the model knows the result was truncated.
+    """
+    if not max_tokens or max_tokens <= 0:
+        return text
+    max_chars = max_tokens * 4
+    if len(text) <= max_chars:
+        return text
+    dropped = len(text) - max_chars
+    return (
+        text[:max_chars]
+        + f"\n\n[...truncated {dropped} chars: tool output exceeded "
+        f"max_tool_message_tokens={max_tokens}...]"
+    )
+
+
 def make_dynamic_tool_node(
     core_tools: list,
     meta_tools: list,
     registry: ToolRegistry,
+    max_tool_message_tokens: int | None = None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -176,6 +207,9 @@ def make_dynamic_tool_node(
     extra field (pydantic v2 extra="ignore" default). Command returns from state-
     mutating tools (load_tools / unload_tools) are collected and merged so that
     multi-call turns answer every tool_call_id and apply every state update.
+
+    ``max_tool_message_tokens`` (from the agent's compaction policy) caps each raw
+    tool result at ingestion; ``None`` disables the cap (today's behavior).
     """
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
@@ -256,7 +290,12 @@ def make_dynamic_tool_node(
                     if k != "messages":
                         state_update[k] = v
             else:
-                out_messages.append(ToolMessage(str(result), tool_call_id=call_id))
+                out_messages.append(
+                    ToolMessage(
+                        _cap_tool_text(str(result), max_tool_message_tokens),
+                        tool_call_id=call_id,
+                    )
+                )
 
         if state_update:
             return Command(update={**state_update, "messages": out_messages})
