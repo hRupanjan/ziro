@@ -1,0 +1,105 @@
+"""write_todos / update_todo — Command-returning state-mutating tools.
+
+Mirrors the load_tools / unload_tools pattern in app/tools/meta_tools.py:
+each returns ``Command(update={...})`` with a ``messages`` ack keyed to the
+injected ``tool_call_id``, so the existing tool-node Command merge
+(app/graph/nodes.py) answers every call and applies the ``todos`` update through
+``_merge_todos`` with no special handling.
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Annotated
+
+from langchain_core.messages import ToolMessage
+from langchain_core.tools import InjectedToolCallId, tool
+from langgraph.prebuilt import InjectedState
+from langgraph.types import Command
+
+from app.tasks.models import Todo
+from app.tasks.reducer import ReplaceTodos
+
+_VALID_STATUS = {"pending", "in_progress", "done", "cancelled"}
+
+
+def make_todo_tools() -> list:
+    @tool
+    def write_todos(
+        todos: list[dict],
+        tool_call_id: Annotated[str, InjectedToolCallId],
+    ) -> Command:
+        """Create or fully rewrite the task plan as a checklist.
+
+        Pass the WHOLE plan as a list of items, each {"content": str,
+        "status": "pending|in_progress|done|cancelled"}. Omit "id" to have one
+        assigned. Use this to lay out a multi-step task before starting, and to
+        re-plan. Keep at most one item "in_progress". Use update_todo to flip a
+        single item's status without resending the whole list."""
+        normalized: list[Todo] = []
+        for raw in todos:
+            status = raw.get("status", "pending")
+            if status not in _VALID_STATUS:
+                status = "pending"
+            item: Todo = {
+                "id": str(raw.get("id") or f"t{len(normalized) + 1}-{uuid.uuid4().hex[:4]}"),
+                "content": str(raw.get("content", "")).strip(),
+                "status": status,  # type: ignore[typeddict-item]
+            }
+            if raw.get("result"):
+                item["result"] = str(raw["result"])
+            if raw.get("agent_id"):
+                item["agent_id"] = str(raw["agent_id"])
+            normalized.append(item)
+        ack = f"Wrote plan with {len(normalized)} task(s)."
+        return Command(
+            update={
+                "todos": ReplaceTodos(normalized),  # full replacement -> _merge_todos
+                "messages": [ToolMessage(ack, tool_call_id=tool_call_id)],
+            }
+        )
+
+    @tool
+    def update_todo(
+        id: str,
+        tool_call_id: Annotated[str, InjectedToolCallId],
+        state: Annotated[dict, InjectedState],
+        status: str = "",
+        content: str = "",
+        result: str = "",
+    ) -> Command:
+        """Update ONE task by id without resending the whole plan.
+
+        Typical use: mark a step started (status="in_progress") or finished
+        (status="done"), optionally with a short result note. Only the fields you
+        pass are changed; the rest of the item and the rest of the list are
+        untouched."""
+        existing_ids = {t.get("id") for t in state.get("todos", [])}
+        if id not in existing_ids:
+            return Command(
+                update={
+                    "messages": [
+                        ToolMessage(
+                            f"No task with id '{id}'. Use write_todos to (re)create the plan.",
+                            tool_call_id=tool_call_id,
+                            status="error",
+                        )
+                    ]
+                }
+            )
+        patch: Todo = {"id": id}
+        if status:
+            patch["status"] = status if status in _VALID_STATUS else "pending"  # type: ignore[typeddict-item]
+        if content:
+            patch["content"] = content.strip()
+        if result:
+            patch["result"] = result.strip()
+        ack = f"Updated task {id}" + (f" -> {patch.get('status')}" if status else "") + "."
+        return Command(
+            update={
+                "todos": [patch],  # single-item list -> per-id merge
+                "messages": [ToolMessage(ack, tool_call_id=tool_call_id)],
+            }
+        )
+
+    return [write_todos, update_todo]

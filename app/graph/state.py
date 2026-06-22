@@ -5,6 +5,11 @@ from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 from typing_extensions import TypedDict
 
+# F08 (Task Execution): reducer + schema live in their owning package; state.py
+# stays a thin wiring point (mirrors the active_tools / _merge_unique precedent).
+from app.tasks.models import Todo
+from app.tasks.reducer import _merge_todos
+
 
 @dataclass
 class ReplaceActiveTools:
@@ -52,3 +57,6 @@ class AgentState(TypedDict):
     # inline in `messages`), so it survives trimming and the checkpoint round-trip.
     running_summary: str          # last-write-wins scalar; restored on --thread resume
     last_compaction_index: int    # bookkeeping/telemetry: how many msgs collapsed so far
+    # F08 (Task Execution): explicit task plan; replace-by-id reducer, persisted by
+    # the checkpointer (survives --thread resume + compaction, like running_summary).
+    todos: Annotated[list[Todo], _merge_todos]

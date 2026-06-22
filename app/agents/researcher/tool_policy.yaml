@@ -5,6 +5,8 @@ core_tools:
   - "rag:search_skills"
   - "rag:load_skill_ref"
   - "memory:save_memory"
+  - "tasks:write_todos"
+  - "tasks:update_todo"
 
 search_k: 8
 max_active: 25

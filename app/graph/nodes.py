@@ -160,6 +160,20 @@ def make_agent_node(
         if summary:
             prompt = prompt + "\n\n## Summary of earlier conversation\n" + summary
 
+        # F08 (Task Execution): inject the rendered todo list next to memory +
+        # summary — same out-of-band, size-capped mechanism, so the plan stays out
+        # of the trimmable `messages` window and survives compaction / resume.
+        from app.tasks.render import render_todos
+
+        todos_block = render_todos(state.get("todos", []))
+        if todos_block:
+            prompt = prompt + (
+                "\n\n## Current task plan\n"
+                "Your working checklist. Update it with write_todos/update_todo as "
+                "you make progress; keep at most one task in_progress.\n"
+                + todos_block
+            )
+
         system = SystemMessage(content=prompt)
 
         # Strip malformed empty AI messages (persisted from prior API errors) so they
