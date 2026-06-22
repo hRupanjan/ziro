@@ -5,7 +5,7 @@ import pytest
 from unittest.mock import MagicMock, patch
 from langchain_core.messages import AIMessage, HumanMessage
 
-from guardrails.models import (
+from app.guardrails.models import (
     BackendConfig,
     GuardrailDecision,
     LlamaGuardConfig,
@@ -14,10 +14,10 @@ from guardrails.models import (
     PolicyRule,
     PresidioConfig,
 )
-from guardrails.evaluator import GuardrailEvaluator
-from guardrails.policy_loader import load_policies
-from guardrails.backends import make_backend
-from guardrails import route_after_input_guard
+from app.guardrails.evaluator import GuardrailEvaluator
+from app.guardrails.policy_loader import load_policies
+from app.guardrails.backends import make_backend
+from app.guardrails import route_after_input_guard
 
 
 def test_presidio_config_defaults():
@@ -61,7 +61,7 @@ def test_policy_rule_backend_is_str_name():
 @pytest.fixture(autouse=True)
 def clear_pipeline_cache():
     """Reset the module-level HF pipeline cache between tests."""
-    from guardrails import backends
+    from app.guardrails import backends
     backends._PIPELINE_CACHE.clear()
     yield
     backends._PIPELINE_CACHE.clear()
@@ -258,7 +258,7 @@ def test_load_policies_reads_yaml(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_make_backend_returns_runnable(monkeypatch):
-    from guardrails.backends import LLMGuardrailRunnable
+    from app.guardrails.backends import LLMGuardrailRunnable
     monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     cfg = BackendConfig()
     with patch("langchain_openai.ChatOpenAI") as MockLLM:
@@ -311,8 +311,8 @@ def test_graph_input_guard_blocks(tmp_path, monkeypatch):
         output_rules=[],
     )
 
-    from guardrails.evaluator import GuardrailEvaluator
-    from guardrails.nodes import make_input_guard_node
+    from app.guardrails.evaluator import GuardrailEvaluator
+    from app.guardrails.nodes import make_input_guard_node
 
     evaluator = GuardrailEvaluator(policies, {"default": mock_backend})
     guard_node = make_input_guard_node(evaluator)
@@ -350,8 +350,8 @@ def test_graph_output_guard_removes_blocked_message(tmp_path, monkeypatch):
         output_rules=[rule],
     )
 
-    from guardrails.evaluator import GuardrailEvaluator
-    from guardrails.nodes import make_output_guard_node
+    from app.guardrails.evaluator import GuardrailEvaluator
+    from app.guardrails.nodes import make_output_guard_node
     from langchain_core.messages import RemoveMessage
 
     evaluator = GuardrailEvaluator(policies, {"default": mock_backend})
@@ -376,7 +376,7 @@ def test_graph_output_guard_removes_blocked_message(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # models — LocalClassifierConfig and discriminated union
 # ---------------------------------------------------------------------------
-from guardrails.models import LocalClassifierConfig, AnyBackendConfig  # noqa: E402
+from app.guardrails.models import LocalClassifierConfig, AnyBackendConfig  # noqa: E402
 
 
 def test_backend_config_defaults_to_openai():
@@ -406,7 +406,7 @@ def test_policy_config_accepts_local_classifier_backend():
 # ---------------------------------------------------------------------------
 # backends — LocalClassifierRunnable
 # ---------------------------------------------------------------------------
-from guardrails.backends import LocalClassifierRunnable  # noqa: E402
+from app.guardrails.backends import LocalClassifierRunnable  # noqa: E402
 
 
 def test_local_classifier_invoke_detects_injection():
@@ -490,12 +490,12 @@ def test_make_backend_dispatches_to_local_classifier():
 # ---------------------------------------------------------------------------
 # PresidioRunnable and LlamaGuardRunnable
 # ---------------------------------------------------------------------------
-from guardrails.backends import PresidioRunnable, LlamaGuardRunnable  # noqa: E402
+from app.guardrails.backends import PresidioRunnable, LlamaGuardRunnable  # noqa: E402
 
 
 def _backend_rule(name="test", backend_name="mock"):
     """Minimal PolicyRule for backend tests — backend field is just a string name."""
-    from guardrails.models import PolicyRule
+    from app.guardrails.models import PolicyRule
     return PolicyRule(name=name, description="d", refusal_message="r", backend=backend_name)
 
 
@@ -594,7 +594,7 @@ def test_make_backend_dispatches_to_llama_guard_runnable():
 def test_presidio_uses_shared_engine_cache():
     """All Presidio configs share one AnalyzerEngine instance."""
     from unittest.mock import MagicMock, patch
-    from guardrails import backends as b_module
+    from app.guardrails import backends as b_module
 
     b_module._PIPELINE_CACHE.clear()
     fake_engine = MagicMock()
@@ -731,7 +731,7 @@ def test_evaluator_unknown_backend_name_fails_closed():
 
 def test_evaluator_from_policies_builds_backends():
     """from_policies() classmethod instantiates backends from PolicyConfig.backends dict."""
-    from guardrails.backends import LocalClassifierRunnable
+    from app.guardrails.backends import LocalClassifierRunnable
     policies = PolicyConfig(
         backends={"deberta": {"type": "local_classifier"}},
         input_rules=[_make_rule("prompt_injection", backend="deberta")],

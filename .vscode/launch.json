@@ -1,112 +1,122 @@
 {
-    "version": "0.2.0",
-    "configurations": [
-        {
-            "name": "DeepAgent: Run (pick agent)",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/main.py",
-            "console": "integratedTerminal",
-            "args": [
-                "--user", "${input:userId}",
-                "--agent", "${input:agentId}",
-                "--thread", "${input:threadId}"
-            ]
-        },
-        {
-            "name": "DeepAgent: Run (interactive agent picker)",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/main.py",
-            "console": "integratedTerminal",
-            "args": [
-                "--user", "${input:userId}",
-                "--thread", "${input:threadId}"
-            ]
-        },
-        {
-            "name": "DeepAgent: Run Life Coach (default)",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/main.py",
-            "console": "integratedTerminal",
-            "args": [
-                "--user", "${input:userId}",
-                "--agent", "default",
-                "--thread", "${input:threadId}"
-            ]
-        },
-        {
-            "name": "DeepAgent: Run Researcher",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/main.py",
-            "console": "integratedTerminal",
-            "args": [
-                "--user", "${input:userId}",
-                "--agent", "researcher",
-                "--thread", "${input:threadId}"
-            ]
-        },
-        {
-            "name": "DeepAgent: chat_once (single-shot)",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/chat_once.py",
-            "console": "integratedTerminal",
-            "args": [
-                "--user", "${input:userId}",
-                "--agent", "${input:agentId}",
-                "--message", "${input:message}"
-            ]
-        },
-        {
-            "name": "DeepAgent: manage agents (list)",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${workspaceFolder}/manage_agents.py",
-            "console": "integratedTerminal",
-            "args": [
-                "list"
-            ]
-        },
-        {
-            "name": "Python Debugger: Current File with Arguments",
-            "type": "debugpy",
-            "request": "launch",
-            "program": "${file}",
-            "console": "integratedTerminal",
-            "args": "${command:pickArgs}"
-        }
-    ],
-    "inputs": [
-        {
-            "id": "userId",
-            "type": "promptString",
-            "description": "User ID (scopes long-term memory)",
-            "default": "test-user"
-        },
-        {
-            "id": "agentId",
-            "type": "pickString",
-            "description": "Agent to run",
-            "options": [
-                "default",
-                "researcher"
-            ],
-            "default": "default"
-        },
-        {
-            "id": "threadId",
-            "type": "promptString",
-            "description": "Thread ID to resume (leave blank for new session)",
-            "default": "test-4"
-        },
-        {
-            "id": "message",
-            "type": "promptString",
-            "description": "Message to send (chat_once single-shot)",
-            "default": "Hello"
-        }
-    ]
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "DeepAgent: Run (pick agent)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.main",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--user",
+        "${input:userId}",
+        "--agent",
+        "${input:agentId}",
+        "--thread",
+        "${input:threadId}"
+      ]
+    },
+    {
+      "name": "DeepAgent: Run (interactive picker)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.main",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": ["--user", "${input:userId}", "--thread", "${input:threadId}"]
+    },
+    {
+      "name": "DeepAgent: Run Life Coach (default)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.main",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--user",
+        "${input:userId}",
+        "--agent",
+        "default",
+        "--thread",
+        "${input:threadId}"
+      ]
+    },
+    {
+      "name": "DeepAgent: Run Researcher",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.main",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--user",
+        "${input:userId}",
+        "--agent",
+        "researcher",
+        "--thread",
+        "${input:threadId}"
+      ]
+    },
+    {
+      "name": "DeepAgent: chat_once (single-shot)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.cli.chat_once",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": [
+        "--user",
+        "${input:userId}",
+        "--agent",
+        "${input:agentId}",
+        "--message",
+        "${input:message}"
+      ]
+    },
+    {
+      "name": "DeepAgent: manage agents (list)",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "app.cli.manage_agents",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "args": ["list"]
+    },
+    {
+      "name": "Python Debugger: Current File with Arguments",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${file}",
+      "console": "integratedTerminal",
+      "args": "${command:pickArgs}"
+    }
+  ],
+  "inputs": [
+    {
+      "id": "userId",
+      "type": "promptString",
+      "description": "User ID (scopes long-term memory)",
+      "default": "test-user"
+    },
+    {
+      "id": "agentId",
+      "type": "pickString",
+      "description": "Agent to run",
+      "options": ["default", "researcher"],
+      "default": "default"
+    },
+    {
+      "id": "threadId",
+      "type": "promptString",
+      "description": "Thread ID to resume (blank for new session)",
+      "default": ""
+    },
+    {
+      "id": "message",
+      "type": "promptString",
+      "description": "Message (chat_once single-shot)",
+      "default": "Hello"
+    }
+  ]
 }

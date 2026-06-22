@@ -1,0 +1,223 @@
+"""Multi-agent profiles: per-agent config discovery and selection.
+
+Each agent lives in its own folder under ``agents/<agent_id>/`` and carries its
+own config set:
+
+    agents/<id>/meta.yaml              # name, description, enabled (per-agent on/off)
+    agents/<id>/agent_config.yaml      # persona (system_prompt, soul_prompt, ...)
+    agents/<id>/tool_policy.yaml       # core_tools, search_k, max_active, denylist
+    agents/<id>/mcp_servers.yaml       # MCP server declarations
+    agents/<id>/guardrails_policy.yaml # guardrail backends + rules
+
+Each agent folder is self-contained. If an agent omits a config file, the loader
+falls back to a project-root file of the same name when one exists, and otherwise
+to built-in defaults (empty persona / default tool policy / no MCP servers /
+permissive guardrails). The shipped agents each carry their own full config set.
+
+Per-agent plug-and-play: every agent has its own ``enabled`` flag in ``meta.yaml``.
+A disabled agent is hidden from the picker and cannot be selected — turning an
+individual agent on or off requires no code changes. ``agents/registry.yaml`` holds
+only ``default`` (the agent used when none is named).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import yaml
+
+from app.core.config import load_agent_config, load_mcp_config, load_tool_policy
+
+if TYPE_CHECKING:
+    from app.guardrails.models import PolicyConfig
+
+from app.core.paths import AGENTS_DIR
+MANIFEST = AGENTS_DIR / "registry.yaml"
+
+
+@dataclass
+class AgentProfile:
+    """Resolved configuration source for a single agent.
+
+    ``config_dir is None`` means "use the project-root config files" — a safety
+    fallback used only when no agent folders exist. Otherwise config is read from
+    ``config_dir`` with per-file fallback to the project root.
+    """
+
+    agent_id: str
+    name: str
+    description: str
+    config_dir: Path | None
+    enabled: bool = True
+    model: str | None = None  # OpenRouter model id; None → OPENROUTER_MODEL env default
+
+    def _resolve(self, filename: str) -> Path:
+        """Return the per-agent file if present, else the project-root file."""
+        if self.config_dir is not None:
+            candidate = self.config_dir / filename
+            if candidate.exists():
+                return candidate
+        return Path(filename)
+
+    def load_agent_config(self) -> dict:
+        return load_agent_config(self._resolve("agent_config.yaml"))
+
+    def load_tool_policy(self) -> dict:
+        return load_tool_policy(self._resolve("tool_policy.yaml"))
+
+    def load_mcp_config(self) -> dict:
+        return load_mcp_config(self._resolve("mcp_servers.yaml"))
+
+    def load_policies(self) -> "PolicyConfig":
+        from app.guardrails.policy_loader import load_policies
+
+        return load_policies(self._resolve("guardrails_policy.yaml"))
+
+
+def _read_manifest() -> dict:
+    if not MANIFEST.exists():
+        return {}
+    with MANIFEST.open() as f:
+        return yaml.safe_load(f) or {}
+
+
+def default_agent_id() -> str:
+    return _read_manifest().get("default", "default")
+
+
+def _root_fallback_profile() -> AgentProfile:
+    """Single profile reading project-root config files.
+
+    Used only when no agent folders exist, so the system still runs.
+    """
+    return AgentProfile(
+        agent_id="default",
+        name="Default",
+        description="Default agent (project-root config files).",
+        config_dir=None,
+        enabled=True,
+    )
+
+
+def _load_profile_dir(agent_dir: Path) -> AgentProfile:
+    meta: dict = {}
+    meta_path = agent_dir / "meta.yaml"
+    if meta_path.exists():
+        with meta_path.open() as f:
+            meta = yaml.safe_load(f) or {}
+    agent_id = agent_dir.name
+    return AgentProfile(
+        agent_id=agent_id,
+        name=meta.get("name", agent_id),
+        description=meta.get("description", ""),
+        config_dir=agent_dir,
+        enabled=bool(meta.get("enabled", True)),
+        model=(meta.get("model") or None),
+    )
+
+
+def all_agent_profiles() -> list[AgentProfile]:
+    """Every agent folder, regardless of its enabled flag (for management/lookup)."""
+    profiles: list[AgentProfile] = []
+    if AGENTS_DIR.exists():
+        for child in sorted(AGENTS_DIR.iterdir()):
+            if child.is_dir() and not child.name.startswith((".", "_")):
+                profiles.append(_load_profile_dir(child))
+    if not profiles:
+        # No agent folders defined → fall back to a single root-config agent.
+        profiles.append(_root_fallback_profile())
+    return profiles
+
+
+def list_agent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
+    """Selectable agents. Disabled agents are excluded unless ``include_disabled``."""
+    profiles = all_agent_profiles()
+    if include_disabled:
+        return profiles
+    return [p for p in profiles if p.enabled]
+
+
+def get_agent_profile(agent_id: str | None) -> AgentProfile:
+    """Resolve a profile by id, ignoring the enabled flag.
+
+    ``None`` resolves to the manifest default. Raises if the id is unknown. The
+    enabled flag is enforced by ``select_profile``, not here, so internal callers
+    (graph build fallback) can always resolve the default.
+    """
+    if agent_id is None:
+        agent_id = default_agent_id()
+    profiles = all_agent_profiles()
+    for profile in profiles:
+        if profile.agent_id == agent_id:
+            return profile
+    available = ", ".join(p.agent_id for p in profiles)
+    raise ValueError(f"Unknown agent '{agent_id}'. Available: {available}")
+
+
+def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
+    """Decide which agent to run for a session, enforcing per-agent enable flags.
+
+    - ``agent_arg`` set -> that agent (error if it is disabled).
+    - interactive + no arg -> prompt the picker (enabled agents only).
+    - non-interactive + no arg -> manifest default (or first enabled if default off).
+    """
+    enabled = list_agent_profiles()
+    if not enabled:
+        raise RuntimeError(
+            "No agents are enabled. Enable one with: python manage_agents.py enable <id>"
+        )
+
+    if agent_arg:
+        profile = get_agent_profile(agent_arg)
+        if not profile.enabled:
+            raise ValueError(
+                f"Agent '{agent_arg}' is disabled. "
+                f"Enable it with: python manage_agents.py enable {agent_arg}"
+            )
+        return profile
+
+    if interactive:
+        return _prompt_picker(enabled)
+
+    # Non-interactive: prefer the manifest default if it is enabled.
+    default_id = default_agent_id()
+    for profile in enabled:
+        if profile.agent_id == default_id:
+            return profile
+    fallback = enabled[0]
+    print(
+        f"[agents] Default agent '{default_id}' is unavailable/disabled; "
+        f"using '{fallback.agent_id}'."
+    )
+    return fallback
+
+
+def _prompt_picker(enabled: list[AgentProfile]) -> AgentProfile:
+    if len(enabled) == 1:
+        return enabled[0]
+    default_id = default_agent_id()
+    print("Available agents:")
+    for idx, profile in enumerate(enabled, 1):
+        marker = "  (default)" if profile.agent_id == default_id else ""
+        desc = f" - {profile.description}" if profile.description else ""
+        model = f" (model: {profile.model})" if profile.model else ""
+        print(f"  {idx}. {profile.name} [{profile.agent_id}]{marker}{desc}{model}")
+    while True:
+        try:
+            raw = input(f"Select agent [1-{len(enabled)}, Enter={default_id}]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return get_agent_profile(default_id)
+        if not raw:
+            for profile in enabled:
+                if profile.agent_id == default_id:
+                    return profile
+            return enabled[0]
+        if raw.isdigit() and 1 <= int(raw) <= len(enabled):
+            return enabled[int(raw) - 1]
+        for profile in enabled:
+            if profile.agent_id == raw:
+                return profile
+        print("Invalid selection, try again.")
