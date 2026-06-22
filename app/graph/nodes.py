@@ -65,6 +65,13 @@ def make_agent_node(
         from app.core.agent_profiles import get_agent_profile
 
         profile = get_agent_profile("default")
+
+    # Transport retry policy, resolved once at build. Applied as the outermost
+    # layer on the tool-bound model below (RunnableRetry has no bind_tools).
+    from app.core.retry import apply_retry
+
+    _retry_cfg = profile.load_retry_config()
+
     # Compute once at build; registry is stable after graph construction.
     try:
         _all_deferred = registry.get(
@@ -97,7 +104,10 @@ def make_agent_node(
         except Exception:
             pass
 
-        llm_with_tools = llm.bind_tools(tools)
+        # Bind tools, then wrap in bounded exponential-backoff retry so a transient
+        # timeout/429/5xx on the invoke below is retried transparently. Retry is the
+        # outermost layer (no-op when disabled/max_attempts<=1).
+        llm_with_tools = apply_retry(llm.bind_tools(tools), _retry_cfg)
 
         user_id = config["configurable"].get("user_id", "default")
         agent_id = config["configurable"].get("agent_id", profile.agent_id)
@@ -137,6 +147,10 @@ def make_agent_node(
             )
         ]
 
+        # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
+        # retried beneath this call. Do NOT add an inner retry loop here. The
+        # finish_reason/empty net below remains the last-resort handler for
+        # *returned* errors (retry only re-runs on a raise, never on a returned-empty).
         response = llm_with_tools.invoke([system] + clean_messages, config)
 
         # Don't persist empty error responses — they corrupt subsequent turns.
