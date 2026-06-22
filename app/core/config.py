@@ -90,6 +90,29 @@ def load_compaction_config(path: str | Path | None = None):
     return CompactionConfig(**data)
 
 
+def load_retry_config(path: str | Path | None = None):
+    """Load a ``retry:`` block from a meta-style file → ``RetryConfig``.
+
+    Precedence per field: explicit ``meta.yaml`` ``retry.*`` > ``OPENROUTER_*`` env
+    > library default. A missing file/section yields env-or-default values. Mirrors
+    ``load_compaction_config()`` so retry follows the established per-agent loader
+    pattern (resolved against the agent's ``meta.yaml`` by ``AgentProfile``).
+    """
+    from app.core.retry import RetryConfig
+
+    path = Path(path) if path is not None else None
+    data: dict = {}
+    if path is not None and path.exists():
+        with path.open() as f:
+            doc = yaml.safe_load(f) or {}
+        data = doc.get("retry", {}) or {}
+
+    # Env fallback fills any field the YAML omits (operator-global override).
+    data.setdefault("max_attempts", int(os.getenv("OPENROUTER_MAX_RETRIES", "3")))
+    data.setdefault("base_delay", float(os.getenv("OPENROUTER_RETRY_BASE_DELAY", "1.0")))
+    return RetryConfig(**data)
+
+
 def get_summary_llm(cfg, model: str | None = None):
     """Build a clean, tool-free chat model for running-summary generation.
 
@@ -152,6 +175,9 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
     ):
         reasoning = {"effort": OPENROUTER_REASONING_EFFORT}
 
+    # NOTE: retry is applied as the OUTERMOST layer on the *tool-bound* model in
+    # ``make_agent_node`` (RunnableRetry has no ``bind_tools``, so it cannot wrap
+    # here without breaking the bind at the call site). See app/core/retry.py.
     return ChatOpenAI(
         model=resolved_model,
         api_key=SecretStr(OPENROUTER_API_KEY),
