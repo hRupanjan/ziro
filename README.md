@@ -11,7 +11,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Progressive tool loading** — tools are deferred by default; the LLM discovers and activates only what it needs via `search_tools` / `load_tools`
 - **MCP support** — connect external MCP servers (stdio, SSE, streamable HTTP); their tools enter the same discovery surface
 - **Guardrails** — configurable input/output guards (regex injection, ML classifier, PII, Llama Guard content safety); YAML-driven, no code changes to add rules
-- **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via `agent_config.yaml`
+- **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via the agent's `agent_config.yaml`
 - **Thinking / reasoning** — optional extended reasoning via `OPENROUTER_REASONING_EFFORT`
 - **Dual backends** — dev (SQLite + FAISS, zero infra) / prod (PostgreSQL + pgvector)
 - **Observability** — Langfuse and LangSmith tracing, both optional
@@ -64,28 +64,36 @@ python -m app.cli.chat_once --user alice --message "Hello"
 ## Commands
 
 ```bash
-uv sync                                               # install dependencies
-uv sync --group guardrails-local                      # + Presidio PII + Llama Guard backends
-python -m app.cli.startup                                     # download spaCy + Llama Guard models if absent
-python -m app.main --user <USER_ID>                       # start chat session
-python -m app.main --user <USER_ID> --thread <THREAD_ID> # resume session
-python -m app.cli.chat_once --user <USER_ID> --message <MSG> # single-shot JSON output
-python run_scenarios.py                               # replay scenario files in tmp/
-python run_scenarios.py --only S001                   # run one scenario
-python -m rag.indexer <path>                          # index docs (dir, .txt, or .pdf)
-python -m skills.loader                               # index all SKILL.md files
-python -m tools.indexer                               # re-index tool descriptions
-mypy .                                                # type check
-docker compose up -d                                  # start PostgreSQL + pgvector (prod)
+uv sync                                                              # install dependencies
+uv sync --group guardrails-local                                     # + Presidio PII + Llama Guard backends
+python -m app.cli.startup                                            # download spaCy + Llama Guard models if absent
+python -m app.main --user <USER_ID>                                  # start chat session (interactive agent picker)
+python -m app.main --user <USER_ID> --agent <AGENT_ID>              # start with a specific agent
+python -m app.main --user <USER_ID> --thread <THREAD_ID>            # resume session
+python -m app.cli.chat_once --user <USER_ID> --message <MSG>        # single-shot JSON output
+python -m app.cli.chat_once --user <USER_ID> --agent <AGENT_ID> --message <MSG>  # single-shot, specific agent
+python -m app.cli.manage_agents list                                 # list agents + per-agent on/off state
+python -m app.cli.manage_agents add <AGENT_ID> --name NAME          # scaffold a new agent
+python -m app.cli.manage_agents remove <AGENT_ID>                   # delete an agent
+python -m app.cli.manage_agents enable <AGENT_ID>                   # turn a single agent ON
+python -m app.cli.manage_agents disable <AGENT_ID>                  # turn a single agent OFF
+python -m app.cli.manage_agents set-default <AGENT_ID>              # set the default agent
+python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>        # set an agent's model (or 'none' to clear)
+python -m app.cli.run_scenarios                                      # replay scenario files in tmp/
+python -m app.rag.indexer <path>                                     # index docs (dir, .txt, or .pdf)
+python -m skills.loader                                              # index all SKILL.md files
+python -m app.tools.indexer                                          # re-index tool descriptions
+mypy .                                                               # type check
+docker compose up -d                                                 # start PostgreSQL + pgvector (prod)
 ```
 
 ### Visualize the graph
 
 ```bash
-python show_graph.py                        # ASCII to stdout (requires grandalf: uv sync --group dev)
-python show_graph.py --format mermaid       # Mermaid markdown to stdout
-python show_graph.py --format mermaid -o g.md  # Mermaid to file
-python show_graph.py --format png -o g.png  # PNG (requires graphviz system package)
+python -m app.cli.show_graph                          # ASCII to stdout (requires grandalf: uv sync --group dev)
+python -m app.cli.show_graph --format mermaid         # Mermaid markdown to stdout
+python -m app.cli.show_graph --format mermaid -o g.md # Mermaid to file
+python -m app.cli.show_graph --format png -o g.png    # PNG (requires graphviz system package)
 ```
 
 ## Architecture
@@ -94,7 +102,17 @@ python show_graph.py --format png -o g.png  # PNG (requires graphviz system pack
 User input → input_guard → agent node → LLM with tools → DynamicToolNode → back to agent → ... → output_guard → final response
 ```
 
-`input_guard` and `output_guard` are conditional nodes toggled by `guardrails_policy.yaml`. A blocked request returns a refusal message without reaching the LLM. The agent injects long-term user memories and the configured persona into the system prompt before each LLM call.
+`input_guard` and `output_guard` are conditional nodes toggled by the agent's `guardrails_policy.yaml`. A blocked request returns a refusal message without reaching the LLM. The agent injects long-term user memories and the configured persona into the system prompt before each LLM call.
+
+### Multi-Agent System
+
+The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails.
+
+- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, with its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, and `meta.yaml`. The shipped agents are `default` (life-coach persona) and `researcher` (factual research aide with lighter guardrails).
+- **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model for that agent. Omit it (or `model: null`) to use the `OPENROUTER_MODEL` env default.
+- **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. Toggle with `manage_agents enable|disable <id>`.
+- **Manifest** — `app/agents/registry.yaml` records the default agent. If the default is disabled, the first enabled agent is used.
+- **Memory isolation** — long-term memory is keyed per `(user_id, agent_id)`, so each agent keeps its own facts per user.
 
 ### Progressive Tool Loading
 
@@ -110,7 +128,7 @@ Discovery loop: `search_tools("<keyword>")` → pick names → `load_tools([...]
 
 ### MCP Integration
 
-External MCP servers are declared in `mcp_servers.yaml`. On startup, tool metadata is fetched from all enabled servers and registered into the `ToolRegistry` under their server name as namespace. MCP tools enter the same deferred-discovery surface as local tools — they are NOT bound to the LLM until activated via `load_tools`.
+External MCP servers are declared in the agent's `mcp_servers.yaml`. On startup, tool metadata is fetched from all enabled servers and registered into the `ToolRegistry` under their server name as namespace. MCP tools enter the same deferred-discovery surface as local tools — they are NOT bound to the LLM until activated via `load_tools`.
 
 Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non-fatal; the rest of the registry is unaffected.
 
@@ -139,35 +157,40 @@ Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non
 
 | Module | Role |
 |---|---|
-| `agent/graph.py` | Builds LangGraph state machine; wires nodes + routing (including guardrail nodes) |
-| `agent/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()` |
-| `agent/state.py` | `AgentState` TypedDict — `messages`, `guardrail_blocked`, `guardrail_reason`, `guardrail_category`, `active_tools`; `ReplaceActiveTools` for LRU eviction |
-| `memory/store.py` | `save_memory` / `load_memories` — user-scoped facts |
-| `memory/checkpointer.py` | Thread-level checkpoints (enables `--thread` resumption) |
-| `rag/retriever.py` | `search_rag`, `search_skills`, `load_skill_ref` tools; lazy vector store loading |
-| `rag/indexer.py` | Chunking (1000 tokens, 200 overlap), embedding, indexing |
-| `skills/loader.py` | Walks `./skills/` for `SKILL.md` files; indexes as "skills" collection |
-| `tools/registry.py` | `ToolRegistry` — unified registry; semantic + keyword tool search |
-| `tools/meta_tools.py` | `search_tools`, `load_tools`, `list_tools`, `unload_tools` — discovery surface |
-| `tools/bootstrap.py` | `build_local_registry()` / `ingest_mcp_tools()` — startup wiring |
-| `tools/mcp_client.py` | Connects to MCP servers from `mcp_servers.yaml`; fetches + allowlist-filters tools |
-| `tools/indexer.py` | CLI to re-index tool descriptions into the `tools` vector-store collection |
-| `config.py` | Reads `.env`; factory functions for LLM, embeddings, Langfuse; loads YAML configs |
-| `agent_config.yaml` | `system_prompt`, `soul_prompt`, `fallback_messages` — persona config |
-| `tool_policy.yaml` | `core_tools`, `search_k`, `max_active`, `denylist` |
-| `mcp_servers.yaml` | MCP server declarations (transport, command/url, allowlist, enabled flag) |
-| `guardrails/models.py` | Pydantic models: `PolicyConfig`, `PolicyRule`, `GuardrailDecision`, backend configs |
-| `guardrails/backends.py` | `RegexInjectionRunnable`, `LocalClassifierRunnable`, `PresidioRunnable`, `LlamaGuardRunnable`, `LLMGuardrailRunnable`; `make_backend()` factory |
-| `guardrails/evaluator.py` | `GuardrailEvaluator` — groups rules by backend, runs backends concurrently |
-| `guardrails/nodes.py` | `make_input_guard_node()` / `make_output_guard_node()` LangGraph node factories |
-| `guardrails/policy_loader.py` | `load_policies()` — reads `guardrails_policy.yaml` |
-| `guardrails_policy.yaml` | Named backends pool + input/output rules |
-| `chat_once.py` | Single-shot invocation; outputs one JSON line (for programmatic / LLM-driven use) |
-| `run_scenarios.py` | Replay scenario JSON files through the agent; writes side-by-side transcripts |
+| `app/graph/graph.py` | Builds LangGraph state machine; wires nodes + routing (including guardrail nodes) |
+| `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()` |
+| `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_blocked`, `guardrail_reason`, `guardrail_category`, `active_tools`; `ReplaceActiveTools` for LRU eviction; `extract_text()` for reasoning-block content |
+| `app/core/config.py` | Reads `.env`; factory functions for LLM (OpenRouter), embeddings, Langfuse handler; loads YAML configs |
+| `app/core/agent_profiles.py` | `AgentProfile` — resolves per-agent config files; `select_profile()`, `list_agent_profiles()`, `all_agent_profiles()`, `get_agent_profile()` |
+| `app/memory/store.py` | `save_memory` / `load_memories` — user-scoped long-term facts |
+| `app/memory/checkpointer.py` | Thread-level checkpoints (enables `--thread` resumption) |
+| `app/rag/retriever.py` | `search_rag`, `search_skills`, `load_skill_ref` tools; lazy FAISS/PGVector loading with module-level cache |
+| `app/rag/indexer.py` | Chunking (1000 tokens, 200 overlap), embedding (HuggingFace `all-MiniLM-L6-v2`), indexing |
+| `app/tools/registry.py` | `ToolRegistry` — unified source of truth for all tools; semantic + keyword search; `ToolDescriptor` |
+| `app/tools/meta_tools.py` | `search_tools`, `load_tools`, `list_tools`, `unload_tools` — the progressive-loading discovery surface |
+| `app/tools/bootstrap.py` | `build_local_registry()` / `ingest_mcp_tools()` — startup wiring of local + MCP tools |
+| `app/tools/mcp_client.py` | Connects to MCP servers from agent `mcp_servers.yaml`; fetches + allowlist-filters tools |
+| `app/tools/indexer.py` | CLI to re-index tool descriptions into the `tools` vector-store collection |
+| `app/guardrails/models.py` | Pydantic models: `PolicyConfig`, `PolicyRule`, `GuardrailDecision`, backend configs |
+| `app/guardrails/backends.py` | `RegexInjectionRunnable`, `LocalClassifierRunnable`, `PresidioRunnable`, `LlamaGuardRunnable`, `LLMGuardrailRunnable`; `make_backend()` factory |
+| `app/guardrails/evaluator.py` | `GuardrailEvaluator` — groups rules by backend, runs backends concurrently |
+| `app/guardrails/nodes.py` | `make_input_guard_node()` / `make_output_guard_node()` LangGraph node factories |
+| `app/guardrails/policy_loader.py` | `load_policies()` — reads an agent's `guardrails_policy.yaml` |
+| `app/cli/chat_once.py` | Single-shot invocation; outputs one JSON line (for programmatic / LLM-driven use) |
+| `app/cli/run_scenarios.py` | Replay scenario JSON files through the agent; writes side-by-side transcripts |
+| `app/cli/manage_agents.py` | Scaffold, list, enable/disable, and configure agents |
+| `app/cli/show_graph.py` | Visualize the LangGraph state machine (ASCII, Mermaid, PNG) |
+| `skills/loader.py` | Walks `./skills/` for `SKILL.md` files; indexes them as the "skills" collection |
+| `app/agents/<id>/agent_config.yaml` | Per-agent `system_prompt`, `soul_prompt`, `fallback_messages` |
+| `app/agents/<id>/tool_policy.yaml` | Per-agent `core_tools`, `search_k`, `max_active`, `denylist` |
+| `app/agents/<id>/mcp_servers.yaml` | Per-agent MCP server declarations (transport, command/url, allowlist, enabled flag) |
+| `app/agents/<id>/guardrails_policy.yaml` | Per-agent named backends pool + input/output rules |
+| `app/agents/<id>/meta.yaml` | Agent `name`, `description`, `enabled`, `model` |
+| `app/agents/registry.yaml` | Records the default agent id |
 
 ### Guardrails
 
-Policies are declared in `guardrails_policy.yaml`. Each rule references a named backend from the `backends:` pool. Multiple backends run concurrently; first block in declaration order wins. Rules support `refusal_templates` lists for randomised refusals.
+Policies are declared in the agent's `guardrails_policy.yaml`. Each rule references a named backend from the `backends:` pool. Multiple backends run concurrently; first block in declaration order wins. Rules support `refusal_templates` lists for randomized refusals.
 
 | Backend type | Description |
 |---|---|
@@ -181,7 +204,7 @@ Policies are declared in `guardrails_policy.yaml`. Each rule references a named 
 
 **Add documents:**
 ```bash
-python -m rag.indexer ./my-docs/
+python -m app.rag.indexer ./my-docs/
 ```
 
 **Add a skill:**
@@ -192,13 +215,24 @@ mkdir -p skills/my-skill/references
 python -m skills.loader
 ```
 
-**Add an MCP server:** add an entry to `mcp_servers.yaml`, restart the agent.
+**Add an agent:**
+```bash
+python -m app.cli.manage_agents add my-agent --name "My Agent"
+# Edit app/agents/my-agent/agent_config.yaml, tool_policy.yaml, etc.
+```
 
-**Add a guardrail rule:** edit `guardrails_policy.yaml` — add a backend entry and a rule referencing it. No code changes needed.
+**Add an MCP server:** add an entry to the agent's `app/agents/<id>/mcp_servers.yaml`, restart the agent.
 
-**Change model:**
+**Add a guardrail rule:** edit the agent's `app/agents/<id>/guardrails_policy.yaml` — add a backend entry and a rule referencing it. No code changes needed.
+
+**Change default model:**
 ```env
 OPENROUTER_MODEL=anthropic/claude-sonnet-4-5
+```
+
+**Change model for a specific agent:**
+```bash
+python -m app.cli.manage_agents set-model <AGENT_ID> anthropic/claude-sonnet-4-5
 ```
 
 **Enable reasoning:**
@@ -206,4 +240,4 @@ OPENROUTER_MODEL=anthropic/claude-sonnet-4-5
 OPENROUTER_REASONING_EFFORT=medium
 ```
 
-**Configure agent persona:** edit `agent_config.yaml` (`system_prompt`, `soul_prompt`, `fallback_messages`).
+**Configure agent persona:** edit `app/agents/<id>/agent_config.yaml` (`system_prompt`, `soul_prompt`, `fallback_messages`).
