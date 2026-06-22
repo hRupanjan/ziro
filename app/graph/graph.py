@@ -2,11 +2,31 @@
 
 from __future__ import annotations
 
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
+from loguru import logger
 
 from app.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
-from app.graph.state import AgentState
+from app.graph.state import AgentState, extract_text
+
+# How many times to nudge the model after an empty reply before giving up and
+# serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
+# (emits thinking, no text, no tool_calls) from ever delivering a blank message.
+MAX_EMPTY_REPROMPTS = 1
+
+# Marks the synthetic nudge so the streak counter can skip it (and it's never
+# mistaken for genuine user input).
+_REPROMPT_NUDGE = {"reprompt_nudge": True}
+
+_REPROMPT_TEXT = (
+    "Your previous reply was empty — it contained only internal reasoning, with "
+    "no answer and no tool call. Using the information already gathered, write your "
+    "final answer to the user now as plain text."
+)
+_FALLBACK_TEXT = (
+    "I wasn't able to produce a response this time. Could you rephrase or try again?"
+)
 from app.guardrails import (
     GuardrailEvaluator,
     make_input_guard_node,
@@ -76,13 +96,77 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
     )
 
 
-def _make_agent_router(enable_output_guard: bool):
+def _is_empty_reply(msg) -> bool:
+    """An AIMessage that delivers nothing: no tool calls and no visible text.
+
+    The exact ``test-42`` failure — a reasoning-only turn whose entire content is
+    thinking blocks, so ``extract_text`` yields ``""``. Such a message would route
+    to END and surface to the user as a blank reply.
+    """
+    if getattr(msg, "type", None) != "ai":
+        return False
+    if getattr(msg, "tool_calls", None):
+        return False
+    return not extract_text(getattr(msg, "content", "")).strip()
+
+
+def _empty_reply_streak(msgs) -> int:
+    """Count consecutive empty AI replies at the tail (skipping our nudges).
+
+    Self-resetting per user turn: a genuine HumanMessage or any non-empty reply
+    breaks the streak, so no persisted counter is needed — and compaction's
+    ``keep_recent_min`` guarantees the recent tail is intact while a turn is stuck.
+    """
+    streak = 0
+    for m in reversed(msgs):
+        if getattr(m, "type", None) == "ai":
+            if _is_empty_reply(m):
+                streak += 1
+                continue
+            break
+        # Skip the synthetic nudges we injected between empty replies.
+        if (getattr(m, "additional_kwargs", None) or {}).get("reprompt_nudge"):
+            continue
+        break
+    return streak
+
+
+def _make_agent_router(enable_output_guard: bool, max_reprompts: int = MAX_EMPTY_REPROMPTS):
+    final = "output_guard" if enable_output_guard else END
+
     def route(state: AgentState) -> str:
-        last = state["messages"][-1]
-        if hasattr(last, "tool_calls") and last.tool_calls:
+        msgs = state["messages"]
+        last = msgs[-1]
+        if getattr(last, "tool_calls", None):
             return "tools"
-        return "output_guard" if enable_output_guard else END
+        if _is_empty_reply(last):
+            # streak includes this empty reply: ==1 on first, grows each retry.
+            if _empty_reply_streak(msgs) <= max_reprompts:
+                return "reprompt"
+            return "reply_fallback"
+        return final
+
     return route
+
+
+def make_reprompt_node():
+    """Append a nudge after an empty reply, then loop back to the agent."""
+
+    def reprompt_node(state: AgentState) -> dict:
+        logger.info("empty reply detected; re-prompting the model for a final answer")
+        return {"messages": [HumanMessage(content=_REPROMPT_TEXT, additional_kwargs=dict(_REPROMPT_NUDGE))]}
+
+    return reprompt_node
+
+
+def make_reply_fallback_node():
+    """Replace a persistently-empty turn with a non-blank fallback message."""
+
+    def reply_fallback_node(state: AgentState) -> dict:
+        logger.warning("empty reply persisted after re-prompt; serving fallback message")
+        return {"messages": [AIMessage(content=_FALLBACK_TEXT)]}
+
+    return reply_fallback_node
 
 
 def build_graph(
@@ -162,6 +246,10 @@ def build_graph(
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
     graph.add_node("tools", tool_node)
+    # Empty-reply guard: nudge once, then serve a non-blank fallback.
+    graph.add_node("reprompt", make_reprompt_node())
+    graph.add_node("reply_fallback", make_reply_fallback_node())
+    graph.add_edge("reprompt", "agent")
 
     # The allowed entry branch routes through `compaction` (when enabled) before
     # reaching `agent`; otherwise straight to `agent`. Both START→ and
@@ -182,16 +270,21 @@ def build_graph(
     else:
         graph.add_edge(START, entry_target)
 
-    agent_paths: dict = {"tools": "tools"}
+    agent_paths: dict = {"tools": "tools", "reprompt": "reprompt"}
     if policies.enable_output_guard:
         agent_paths["output_guard"] = "output_guard"
+        agent_paths["reply_fallback"] = "reply_fallback"
     else:
         agent_paths[END] = END
+        agent_paths["reply_fallback"] = "reply_fallback"
     graph.add_conditional_edges("agent", _make_agent_router(policies.enable_output_guard), agent_paths)
     graph.add_edge("tools", "agent")
 
     if policies.enable_output_guard:
         graph.add_node("output_guard", make_output_guard_node(evaluator))
         graph.add_edge("output_guard", END)
+        graph.add_edge("reply_fallback", "output_guard")
+    else:
+        graph.add_edge("reply_fallback", END)
 
     return graph.compile(checkpointer=checkpointer, store=store)

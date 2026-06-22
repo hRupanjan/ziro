@@ -3,6 +3,7 @@ from pathlib import Path
 
 import yaml
 from dotenv import load_dotenv
+from pydantic import SecretStr
 
 load_dotenv()
 
@@ -103,9 +104,9 @@ def get_summary_llm(cfg, model: str | None = None):
 
     return ChatOpenAI(
         model=cfg.summary_model or model or OPENROUTER_MODEL,
-        openai_api_key=OPENROUTER_API_KEY,
+        api_key=SecretStr(OPENROUTER_API_KEY),
         base_url=OPENROUTER_BASE_URL,
-        max_tokens=cfg.summary_max_tokens,
+        max_completion_tokens=cfg.summary_max_tokens,
         temperature=0.0,
         default_headers={
             "HTTP-Referer": "DeepAgent",
@@ -142,7 +143,7 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
     # ``supports_parameter`` returns None when the model is unknown (offline /
     # catalog miss) — treat that as "permissive" so behaviour degrades to today's.
     if max_tokens and supports_parameter(resolved_model, "max_tokens") is not False:
-        kwargs["max_tokens"] = max_tokens
+        kwargs["max_completion_tokens"] = max_tokens
 
     reasoning = None
     if (
@@ -153,7 +154,7 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
 
     return ChatOpenAI(
         model=resolved_model,
-        openai_api_key=OPENROUTER_API_KEY,
+        api_key=SecretStr(OPENROUTER_API_KEY),
         base_url=OPENROUTER_BASE_URL,
         default_headers={
             "HTTP-Referer": "DeepAgent",
