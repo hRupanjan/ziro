@@ -1,17 +1,20 @@
 # DeepAgent
 
-LangGraph conversational agent with persistent memory, RAG, progressive tool loading, MCP support, skills library, and configurable guardrails. Backed by OpenRouter (any LLM) and Langfuse (observability). Two runtime modes: SQLite/FAISS for local dev, PostgreSQL/pgvector for production.
+LangGraph conversational agent with persistent memory, RAG, progressive tool loading, MCP support, skills library, configurable guardrails, and automatic context compaction. Backed by OpenRouter (any LLM) and Langfuse (observability). Two runtime modes: SQLite/FAISS for local dev, PostgreSQL/pgvector for production.
 
 ## Features
 
-- **Long-term memory** — user-scoped facts persisted across sessions
+- **Multi-agent** — run as one of several named agents, each with its own persona, model, tools, MCP servers, guardrails, and compaction policy; per-agent on/off flags
+- **Long-term memory** — user- and agent-scoped facts persisted across sessions
 - **Thread resumption** — pick up any prior conversation by thread ID
+- **Context compaction** — older turns are auto-folded into a running summary when a request nears the model's context window; recent turns kept verbatim; YAML-driven, model-aware budgeting
 - **RAG** — semantic search over indexed documents (`.txt`, `.pdf`, directories)
 - **Skills library** — index `SKILL.md` files; agent retrieves relevant skills and loads reference files on demand
 - **Progressive tool loading** — tools are deferred by default; the LLM discovers and activates only what it needs via `search_tools` / `load_tools`
 - **MCP support** — connect external MCP servers (stdio, SSE, streamable HTTP); their tools enter the same discovery surface
 - **Guardrails** — configurable input/output guards (regex injection, ML classifier, PII, Llama Guard content safety); YAML-driven, no code changes to add rules
 - **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via the agent's `agent_config.yaml`
+- **Resilient replies** — empty reasoning-only turns are re-prompted once, then served a non-blank fallback rather than a blank message
 - **Thinking / reasoning** — optional extended reasoning via `OPENROUTER_REASONING_EFFORT`
 - **Dual backends** — dev (SQLite + FAISS, zero infra) / prod (PostgreSQL + pgvector)
 - **Observability** — Langfuse and LangSmith tracing, both optional
@@ -99,16 +102,16 @@ python -m app.cli.show_graph --format png -o g.png    # PNG (requires graphviz s
 ## Architecture
 
 ```
-User input → input_guard → agent node → LLM with tools → DynamicToolNode → back to agent → ... → output_guard → final response
+User input → [input_guard] → [compaction] → agent node → LLM with tools → DynamicToolNode → back to agent → ... → [output_guard] → final response
 ```
 
-`input_guard` and `output_guard` are conditional nodes toggled by the agent's `guardrails_policy.yaml`. A blocked request returns a refusal message without reaching the LLM. The agent injects long-term user memories and the configured persona into the system prompt before each LLM call.
+`input_guard`, `output_guard` (toggled by the agent's `guardrails_policy.yaml`), and `compaction` (toggled by `compaction_policy.yaml`) are conditional nodes. A blocked request returns a refusal message without reaching the LLM. The agent injects long-term user memories, the configured persona, and the running compaction summary into the system prompt before each LLM call. An empty reasoning-only reply is re-prompted once (`reprompt`), then replaced by a non-blank fallback (`reply_fallback`).
 
 ### Multi-Agent System
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails.
 
-- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, with its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, and `meta.yaml`. The shipped agents are `default` (life-coach persona) and `researcher` (factual research aide with lighter guardrails).
+- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, with its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, and `meta.yaml`. The shipped agents are `default` (life-coach persona) and `researcher` (factual research aide with lighter guardrails).
 - **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model for that agent. Omit it (or `model: null`) to use the `OPENROUTER_MODEL` env default.
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. Toggle with `manage_agents enable|disable <id>`.
 - **Manifest** — `app/agents/registry.yaml` records the default agent. If the default is disabled, the first enabled agent is used.
@@ -132,6 +135,12 @@ External MCP servers are declared in the agent's `mcp_servers.yaml`. On startup,
 
 Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non-fatal; the rest of the registry is unaffected.
 
+### Context Compaction
+
+Each agent has a `compaction_policy.yaml`. When a turn's request exceeds `trigger_pct` of the model's *usable input budget* (window minus reserved output and schema headroom), the `compaction` node folds older messages into a **running summary** (injected into the system prompt) and drops them from live history via `RemoveMessage` — shrinking both the in-flight request and the persisted checkpoint. The `keep_recent_min` most-recent messages are always kept verbatim, and the split is chosen to never orphan a `ToolMessage` from its parent call.
+
+Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/models` catalog once per process for each model's `context_length`, `max_completion_tokens`, and `supported_parameters`, so the trigger, the reserved-output carve-out, and the `max_tokens` sent to the LLM stay consistent. Strategy is `hybrid` (summarize the dropped span via a clean tool-free LLM) or `trim` (drop only). Setting `enabled: false` restores un-compacted behavior exactly. A separate `max_tool_message_tokens` / `max_tool_message_pct` cap bounds a single oversized `ToolMessage` at ingestion. See [`docs/chat-compression.md`](docs/chat-compression.md).
+
 ### Tools available to the LLM
 
 | Tool | Tier | Purpose |
@@ -150,8 +159,8 @@ Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non
 
 | Mode | Trigger | Store | Checkpointer | Vector |
 |---|---|---|---|---|
-| Dev | No `DATABASE_URL` | `InMemoryStore` | `SqliteSaver` (`./data/checkpoints.db`) | FAISS |
-| Prod | `DATABASE_URL` set | `PostgresStore` | `PostgresSaver` | pgvector |
+| Dev | No `DATABASE_URL` | `SqliteStore` (`./data/memories.db`) | `AsyncSqliteSaver` (`./data/checkpoints.db`) | FAISS |
+| Prod | `DATABASE_URL` set | `PostgresStore` | `AsyncPostgresSaver` | pgvector |
 
 ### Key Modules
 
@@ -159,9 +168,12 @@ Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non
 |---|---|
 | `app/graph/graph.py` | Builds LangGraph state machine; wires nodes + routing (including guardrail nodes) |
 | `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()` |
-| `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_blocked`, `guardrail_reason`, `guardrail_category`, `active_tools`; `ReplaceActiveTools` for LRU eviction; `extract_text()` for reasoning-block content |
-| `app/core/config.py` | Reads `.env`; factory functions for LLM (OpenRouter), embeddings, Langfuse handler; loads YAML configs |
-| `app/core/agent_profiles.py` | `AgentProfile` — resolves per-agent config files; `select_profile()`, `list_agent_profiles()`, `all_agent_profiles()`, `get_agent_profile()` |
+| `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_*`, `active_tools` (+`ReplaceActiveTools` for LRU), `running_summary`, `last_compaction_index`; `extract_text()` for reasoning-block content |
+| `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` (OpenRouter, model-aware `max_tokens`), embeddings, Langfuse handler; `load_*` for agent/tool/mcp/compaction configs |
+| `app/core/agent_profiles.py` | `AgentProfile` — resolves per-agent config files + model; `select_profile()`, `list_agent_profiles()`, `all_agent_profiles()`, `get_agent_profile()` |
+| `app/core/model_specs.py` | OpenRouter `/models` catalog cache: `context_length`, `max_completion_tokens`, `supported_parameters`; `supports_parameter()` gating |
+| `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
+| `app/compaction/` | `node.py` (`make_compaction_node`, `pick_split`), `window.py` (budget/trigger math), `summarizer.py`, `tokenizer.py`, `models.py` (`CompactionConfig` / `CompactionResult`) |
 | `app/memory/store.py` | `save_memory` / `load_memories` — user-scoped long-term facts |
 | `app/memory/checkpointer.py` | Thread-level checkpoints (enables `--thread` resumption) |
 | `app/rag/retriever.py` | `search_rag`, `search_skills`, `load_skill_ref` tools; lazy FAISS/PGVector loading with module-level cache |
@@ -185,6 +197,7 @@ Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non
 | `app/agents/<id>/tool_policy.yaml` | Per-agent `core_tools`, `search_k`, `max_active`, `denylist` |
 | `app/agents/<id>/mcp_servers.yaml` | Per-agent MCP server declarations (transport, command/url, allowlist, enabled flag) |
 | `app/agents/<id>/guardrails_policy.yaml` | Per-agent named backends pool + input/output rules |
+| `app/agents/<id>/compaction_policy.yaml` | Per-agent compaction policy (`enabled`, trigger/target band, retention, summarizer) |
 | `app/agents/<id>/meta.yaml` | Agent `name`, `description`, `enabled`, `model` |
 | `app/agents/registry.yaml` | Records the default agent id |
 
