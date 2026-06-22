@@ -76,6 +76,8 @@ def make_agent_node(
 
     def agent_node(state: AgentState, config: RunnableConfig) -> dict:
         active = registry.get(state.get("active_tools", []))
+        already_bound = {t.name for t in core_tools + meta_tools}
+        active = [t for t in active if t.name not in already_bound]
         tools = core_tools + meta_tools + active
 
         # Observability: log per-turn tool binding metrics

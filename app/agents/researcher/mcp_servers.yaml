@@ -11,7 +11,7 @@ servers:
       - "-y"
       - "@modelcontextprotocol/server-filesystem"
       - "${PROJECT_ROOT}"
-    enabled: false
+    enabled: true
 
   # Example: enable a no-key HTTP fetch server for live source lookups.
   # fetch:
