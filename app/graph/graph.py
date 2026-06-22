@@ -30,8 +30,10 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
 
     from app.compaction.node import make_compaction_node
     from app.compaction.summarizer import make_summarizer
+    from app.compaction.tokenizer import count_tokens
     from app.compaction.window import resolve_context_window
     from app.core.config import OPENROUTER_MODEL, get_summary_llm
+    from app.graph.nodes import BASE_SYSTEM
 
     model = profile.model or OPENROUTER_MODEL
     window = resolve_context_window(model, cfg)
@@ -46,7 +48,32 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
         active = [t for t in registry.get(active_names) if t.name not in already_bound]
         return _schema_bytes(core_tools + meta_tools + active)
 
-    return make_compaction_node(summarizer, cfg, model, window, schema_bytes_fn, store)
+    # Token cost of the rendered persona/system prompt — the largest *fixed*
+    # request component. The agent node builds it from BASE_SYSTEM + soul +
+    # custom instructions every turn; the running summary and per-user memories
+    # ride on top (summary is counted per-turn in the node, memories are absorbed
+    # by ``schema_headroom_pct``). Counting it once here keeps the trigger honest
+    # without re-rendering the prompt on the hot path.
+    base_system_tokens = 0
+    try:
+        agent_cfg = profile.load_agent_config()
+        namespaces = sorted({d.namespace for d in registry.all_descriptors()})
+        namespace_str = ", ".join(namespaces) if namespaces else "none registered"
+        base_prompt = BASE_SYSTEM.format(
+            memories="None yet.",
+            namespaces=namespace_str,
+            soul_prompt=agent_cfg.get("soul_prompt", "").strip(),
+        )
+        custom = agent_cfg.get("system_prompt", "")
+        if custom:
+            base_prompt = base_prompt + "\n\n## Additional Instructions\n" + custom
+        base_system_tokens = count_tokens(base_prompt, model)
+    except Exception:
+        base_system_tokens = 0
+
+    return make_compaction_node(
+        summarizer, cfg, model, window, schema_bytes_fn, store, base_system_tokens
+    )
 
 
 def _make_agent_router(enable_output_guard: bool):
@@ -108,8 +135,14 @@ def build_graph(
         denylist=policy.get("denylist", []),
     )
 
+    # The tool-output ingestion cap is a compaction concern but applies even when
+    # compaction's master flag is off (it bounds a single oversized ToolMessage
+    # regardless). Read it directly from the agent's compaction policy.
+    _compaction_cfg = profile.load_compaction_config()
+    _tool_cap = _compaction_cfg.max_tool_message_tokens if _compaction_cfg.enabled else None
+
     agent_node = make_agent_node(llm, registry, core_tools, meta_tools, store, profile)
-    tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry)
+    tool_node = make_dynamic_tool_node(core_tools, meta_tools, registry, _tool_cap)
 
     policies = profile.load_policies()
     evaluator = GuardrailEvaluator.from_policies(policies)

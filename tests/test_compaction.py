@@ -266,6 +266,58 @@ def test_node_trim_strategy_drops_without_summary():
     assert out["running_summary"] == ""
 
 
+def test_cap_tool_text_truncates_oversized_output():
+    from app.graph.nodes import _cap_tool_text
+
+    text = "y" * 100
+    capped = _cap_tool_text(text, max_tokens=5)  # 5 tokens → 20 char cap
+    assert capped.startswith("y" * 20)
+    assert "truncated" in capped
+    assert "max_tool_message_tokens=5" in capped
+
+
+def test_cap_tool_text_passes_small_output_and_disabled():
+    from app.graph.nodes import _cap_tool_text
+
+    assert _cap_tool_text("small", max_tokens=100) == "small"  # under cap → verbatim
+    assert _cap_tool_text("x" * 1000, max_tokens=None) == "x" * 1000  # disabled → verbatim
+    assert _cap_tool_text("x" * 1000, max_tokens=0) == "x" * 1000  # 0/None both disable
+
+
+def test_node_base_system_tokens_counted_in_trigger():
+    """The fixed persona/system-prompt cost must count toward the trigger.
+
+    Two identical message sets: with a large ``base_system_tokens`` the request
+    crosses the trigger and compacts; with zero it stays a no-op. Guards the
+    'count the whole request' contract — the system prompt is the largest fixed
+    component and omitting it makes the trigger fire late (overflow risk).
+    """
+    cfg = CompactionConfig(
+        model_context_window=1000,
+        reserved_output_tokens=0,
+        schema_headroom_pct=0.0,
+        trigger_pct=0.75,
+        target_pct=0.50,
+        keep_recent_min=2,
+    )
+    # 5 msgs * 100 chars = 500 tokens — well under trigger 750 on its own.
+    msgs = _msgs([("h", "x" * 100)] * 5)
+
+    no_base = make_compaction_node(
+        _stub_summarizer, cfg, model="m", window=1000,
+        schema_bytes_fn=lambda a: 0, base_system_tokens=0,
+    )
+    assert no_base({"messages": msgs, "running_summary": ""}, {}) == {}
+
+    with_base = make_compaction_node(
+        _stub_summarizer, cfg, model="m", window=1000,
+        schema_bytes_fn=lambda a: 0, base_system_tokens=400,
+    )
+    out = with_base({"messages": msgs, "running_summary": ""}, {})
+    # 400 + 500 = 900 > trigger 750 → must fire.
+    assert any(isinstance(m, RemoveMessage) for m in out["messages"])
+
+
 def test_node_no_orphan_with_interleaved_tools():
     cfg = CompactionConfig(
         model_context_window=1000,

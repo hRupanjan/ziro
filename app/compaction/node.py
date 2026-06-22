@@ -98,6 +98,7 @@ def make_compaction_node(
     window: int,
     schema_bytes_fn: Callable[[list[str]], int],
     store=None,
+    base_system_tokens: int = 0,
 ) -> Callable[[AgentState, RunnableConfig], dict]:
     """Factory for the compaction node.
 
@@ -105,6 +106,10 @@ def make_compaction_node(
     ``compaction/window.py``; the per-turn path stays count-only when under
     threshold. ``schema_bytes_fn`` wraps the registry + ``_schema_bytes()`` so
     the trigger sees the same schema cost the agent will actually bind.
+    ``base_system_tokens`` is the token cost of the rendered persona/system
+    prompt (BASE_SYSTEM + soul + custom instructions), counted once at build so
+    the trigger sees the *whole* request — not just the running summary. Without
+    it the largest fixed component is invisible and the trigger fires late.
     """
     trig = trigger_tokens(window, cfg)
     targ = target_tokens(window, cfg)
@@ -126,7 +131,9 @@ def make_compaction_node(
         except Exception:
             schema_bytes = 0
 
-        total = count_request_tokens(summary, schema_bytes, msgs, model)
+        total = base_system_tokens + count_request_tokens(
+            summary, schema_bytes, msgs, model
+        )
         if total <= trig:
             return {}  # cheap no-op (count only)
 
