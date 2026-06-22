@@ -3,10 +3,12 @@ import asyncio
 import uuid
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
 from rich.console import Console
 from rich.markdown import Markdown
 
 from app.graph.graph import build_graph
+from app.graph.interrupts import InterruptRequest, render_interactive
 from app.graph.state import extract_text
 from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
@@ -76,6 +78,7 @@ async def chat(
                     print("Goodbye.")
                     break
 
+                # F04: build the (possibly multimodal) human turn from text + attachments.
                 clean_text, inline_paths = parse_attachments(user_input)
                 paths = (attach or []) + inline_paths
                 attach = None  # one-shot --attach applies to the first turn only
@@ -84,10 +87,24 @@ async def chat(
                     continue
 
                 human = build_human_message(clean_text, paths, active_model, attach_cfg)
-                result = await graph.ainvoke(
-                    {"messages": [human]},
-                    config=config,
-                )
+                # F02: interrupt-aware resume loop — a node may call interrupt() and
+                # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
+                # rendering the tail so a pause is never mistaken for a blank agent
+                # turn, render each request, and resume the SAME thread with
+                # Command(resume=...).
+                invoke_input: "dict | Command" = {"messages": [human]}
+                while True:
+                    result = await graph.ainvoke(invoke_input, config=config)
+                    interrupts = result.get("__interrupt__")
+                    if not interrupts:
+                        break
+                    resume_map = {}
+                    for intr in interrupts:
+                        req = InterruptRequest(**intr.value)
+                        resp = render_interactive(req, console)
+                        resume_map[intr.id] = resp.model_dump()
+                    invoke_input = Command(resume=resume_map)
+
                 last_message = result["messages"][-1]
                 console.print("\n[bold cyan]Agent:[/bold cyan]")
                 console.print(Markdown(extract_text(last_message.content)))

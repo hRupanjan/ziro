@@ -64,3 +64,9 @@ class AgentState(TypedDict):
     # → last-write-wins on a scalar (no reducer needed) → JSON-serializable, so it
     # survives the checkpoint round-trip and is restored on --thread resume.
     reflect_turn_count: int
+    # HITL (F02): optional, additive telemetry. The interrupt itself lives in the
+    # checkpoint (surfaced via the runtime's `__interrupt__` key), NOT here — this
+    # is purely for inspection (e.g. a `--thread` resume or a Langfuse span seeing
+    # *why* a thread is parked). Last-write-wins, no reducer; `{}` when none pending.
+    # Set when raising, cleared (`{}`) on resume by the raising node.
+    pending_interrupt: dict

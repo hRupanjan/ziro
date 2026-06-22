@@ -25,8 +25,14 @@ import sys
 import uuid
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
 
 from app.graph.graph import build_graph
+from app.graph.interrupts import (
+    MAX_INTERRUPT_ROUNDS,
+    InterruptRequest,
+    render_non_interactive,
+)
 from app.graph.state import extract_text
 from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
@@ -72,16 +78,41 @@ async def run(
 
             graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
 
+            # F04: build the (possibly multimodal) human turn from text + attachments.
             clean_text, inline_paths = parse_attachments(message)
             paths = (attach or []) + inline_paths
             active_model = profile.model or OPENROUTER_MODEL
             human = build_human_message(
                 clean_text, paths, active_model, profile.load_attachment_config()
             )
-            result = await graph.ainvoke(
-                {"messages": [human]},
-                config=config,
-            )
+            # F02: non-interactive resume loop — no human is present, so each interrupt
+            # (HITL — plan 06/07) is resolved by the fail-closed default (permission
+            # → deny, handoff → __queue__) via render_non_interactive. The loop is
+            # bounded by MAX_INTERRUPT_ROUNDS so a node that re-interrupts on a
+            # denied action can never hang automation; the JSON surfaces every
+            # auto-resolved interrupt so the caller knows a human follow-up is owed.
+            invoke_input: "dict | Command" = {"messages": [human]}
+            interrupt_log: list[dict] = []
+            result: dict = {}
+            for _ in range(MAX_INTERRUPT_ROUNDS):
+                result = await graph.ainvoke(invoke_input, config=config)
+                interrupts = result.get("__interrupt__")
+                if not interrupts:
+                    break
+                resume_map = {}
+                for intr in interrupts:
+                    req = InterruptRequest(**intr.value)
+                    resp = render_non_interactive(req)
+                    interrupt_log.append(
+                        {
+                            "kind": req.kind.value,
+                            "reason": req.reason,
+                            "action": resp.action,
+                            "source": resp.source,
+                        }
+                    )
+                    resume_map[intr.id] = resp.model_dump()
+                invoke_input = Command(resume=resume_map)
 
     last = result["messages"][-1]
     return {
@@ -91,6 +122,9 @@ async def run(
         "guardrail_blocked": result.get("guardrail_blocked", False),
         "guardrail_reason": result.get("guardrail_reason") or None,
         "guardrail_category": result.get("guardrail_category") or None,
+        # HITL (F02): additive keys — existing parsers ignore them.
+        "interrupted": bool(interrupt_log),  # were any interrupts auto-resolved?
+        "interrupts": interrupt_log,         # [{kind, reason, action, source}, ...]
     }
 
 
