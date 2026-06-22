@@ -30,6 +30,7 @@ class ModelSpec:
     context_length: int | None
     max_completion_tokens: int | None
     supported_parameters: frozenset[str]
+    input_modalities: frozenset[str] = frozenset()
 
 
 # Process-wide catalog cache. ``None`` = not yet fetched; ``{}`` = fetch ran but
@@ -63,11 +64,22 @@ def _parse_entry(entry: dict) -> ModelSpec | None:
     params = entry.get("supported_parameters")
     supported = frozenset(p for p in params if isinstance(p, str)) if isinstance(params, list) else frozenset()
 
+    # ``architecture.input_modalities`` lists accepted input kinds (e.g.
+    # ["text", "image"]); used to gate multimodal input definitively.
+    architecture = entry.get("architecture") or {}
+    modalities = architecture.get("input_modalities")
+    input_modalities = (
+        frozenset(m for m in modalities if isinstance(m, str))
+        if isinstance(modalities, list)
+        else frozenset()
+    )
+
     return ModelSpec(
         id=model_id,
         context_length=context_length,
         max_completion_tokens=max_completion,
         supported_parameters=supported,
+        input_modalities=input_modalities,
     )
 
 
@@ -127,6 +139,31 @@ def supports_parameter(model: str | None, parameter: str) -> bool | None:
     if spec is None or not spec.supported_parameters:
         return None
     return parameter in spec.supported_parameters
+
+
+def supports_multimodal(model: str | None) -> bool | None:
+    """Whether ``model`` accepts image input.
+
+    Returns ``None`` when the model is unknown (catalog miss / offline) so callers
+    stay permissive — same convention as ``supports_parameter``: we'd rather attempt
+    a multimodal request the provider may accept than silently strip the image.
+
+    OpenRouter advertises multimodality two ways depending on the catalog entry: an
+    ``"image_url"`` request param in ``supported_parameters``, and ``"image"`` in
+    ``architecture.input_modalities``. We treat either as a definitive ``True``, a
+    populated modality list without ``"image"`` as a definitive ``False`` (text-only),
+    and anything we can't verify as ``None``.
+    """
+    spec = get_model_spec(model)
+    if spec is None:
+        return None
+    if "image_url" in spec.supported_parameters or "image" in spec.input_modalities:
+        return True
+    if spec.input_modalities:
+        # Catalog described the modalities and image is not among them → text-only.
+        return False
+    # Sparsely-described entry (no modality info, no image param) → stay permissive.
+    return None
 
 
 def reset_cache() -> None:

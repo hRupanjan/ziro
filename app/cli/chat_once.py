@@ -24,20 +24,26 @@ import json
 import sys
 import uuid
 
-from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
 from app.graph.graph import build_graph
 from app.graph.state import extract_text
+from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
-from app.core.config import get_agent_llm, get_langfuse_handler
+from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
 from app.tools.mcp_client import build_mcp_tools
 
 
-async def run(user_id: str, message: str, thread_id: str | None, agent: str | None = None) -> dict:
+async def run(
+    user_id: str,
+    message: str,
+    thread_id: str | None,
+    agent: str | None = None,
+    attach: list[str] | None = None,
+) -> dict:
     profile = select_profile(agent, interactive=False)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
@@ -66,8 +72,14 @@ async def run(user_id: str, message: str, thread_id: str | None, agent: str | No
 
             graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
 
+            clean_text, inline_paths = parse_attachments(message)
+            paths = (attach or []) + inline_paths
+            active_model = profile.model or OPENROUTER_MODEL
+            human = build_human_message(
+                clean_text, paths, active_model, profile.load_attachment_config()
+            )
             result = await graph.ainvoke(
-                {"messages": [HumanMessage(content=message)]},
+                {"messages": [human]},
                 config=config,
             )
 
@@ -94,6 +106,12 @@ def main() -> None:
         default=None,
         help="Agent ID to run (multi-agent mode). Defaults to the manifest default.",
     )
+    parser.add_argument(
+        "--attach",
+        action="append",
+        default=None,
+        help="Path to an image to attach to the message (repeatable).",
+    )
     args = parser.parse_args()
 
     try:
@@ -103,6 +121,7 @@ def main() -> None:
                 message=args.message,
                 thread_id=args.thread,
                 agent=args.agent,
+                attach=args.attach,
             )
         )
         print(json.dumps(output, ensure_ascii=False))

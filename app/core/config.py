@@ -90,6 +90,22 @@ def load_compaction_config(path: str | Path | None = None):
     return CompactionConfig(**data)
 
 
+def load_attachment_config(path: str | Path | None = None):
+    """Load ``attachment_policy.yaml`` → ``AttachmentConfig``.
+
+    Mirrors ``load_tool_policy`` / ``load_compaction_config``: a missing file yields
+    library defaults (feature on, 4MB raw-image cap).
+    """
+    from app.io.attachments import AttachmentConfig
+
+    path = Path(path) if path is not None else Path("attachment_policy.yaml")
+    if not path.exists():
+        return AttachmentConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return AttachmentConfig(**data)
+
+
 def load_retry_config(path: str | Path | None = None):
     """Load a ``retry:`` block from a meta-style file → ``RetryConfig``.
 

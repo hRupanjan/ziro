@@ -2,22 +2,27 @@ import argparse
 import asyncio
 import uuid
 
-from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 from rich.console import Console
 from rich.markdown import Markdown
 
 from app.graph.graph import build_graph
 from app.graph.state import extract_text
+from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
-from app.core.config import get_agent_llm, get_langfuse_handler
+from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
 from app.tools.mcp_client import build_mcp_tools
 
 
-async def chat(user_id: str, thread_id: str | None = None, agent: str | None = None) -> None:
+async def chat(
+    user_id: str,
+    thread_id: str | None = None,
+    agent: str | None = None,
+    attach: list[str] | None = None,
+) -> None:
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
@@ -38,6 +43,8 @@ async def chat(user_id: str, thread_id: str | None = None, agent: str | None = N
         }
 
     llm = get_agent_llm(profile)
+    attach_cfg = profile.load_attachment_config()
+    active_model = profile.model or OPENROUTER_MODEL  # same precedence as get_agent_llm
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:
@@ -65,14 +72,20 @@ async def chat(user_id: str, thread_id: str | None = None, agent: str | None = N
                     print("\nGoodbye.")
                     break
 
-                if not user_input:
-                    continue
                 if user_input.lower() in ("exit", "quit"):
                     print("Goodbye.")
                     break
 
+                clean_text, inline_paths = parse_attachments(user_input)
+                paths = (attach or []) + inline_paths
+                attach = None  # one-shot --attach applies to the first turn only
+                # Allow a line that is only attachments (text empty, paths present).
+                if not clean_text and not paths:
+                    continue
+
+                human = build_human_message(clean_text, paths, active_model, attach_cfg)
                 result = await graph.ainvoke(
-                    {"messages": [HumanMessage(content=user_input)]},
+                    {"messages": [human]},
                     config=config,
                 )
                 last_message = result["messages"][-1]
@@ -90,9 +103,22 @@ def main() -> None:
         default=None,
         help="Agent ID to run. Omit to pick interactively (multi-agent mode).",
     )
+    parser.add_argument(
+        "--attach",
+        action="append",
+        default=None,
+        help="Path to an image to attach to the FIRST message (repeatable).",
+    )
     args = parser.parse_args()
     try:
-        asyncio.run(chat(user_id=args.user, thread_id=args.thread, agent=args.agent))
+        asyncio.run(
+            chat(
+                user_id=args.user,
+                thread_id=args.thread,
+                agent=args.agent,
+                attach=args.attach,
+            )
+        )
     except KeyboardInterrupt:
         pass
 
