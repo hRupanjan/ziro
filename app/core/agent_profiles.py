@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from app.memory.models import MemoryConfig
     from app.permissions.models import PermissionPolicy
     from app.subagents.models import SpawnPolicy
+    from app.tools.shell_models import ShellConfig
     from app.webfetch.models import WebFetchConfig
 
 from app.core.paths import AGENTS_DIR
@@ -175,6 +176,11 @@ class AgentProfile:
         from app.core.config import load_webfetch_config
 
         return load_webfetch_config(self._resolve("webfetch_policy.yaml"))
+
+    def load_shell_config(self) -> "ShellConfig":
+        from app.core.config import load_shell_config
+
+        return load_shell_config(self._resolve("shell_policy.yaml"))
 
 
 def _read_manifest() -> dict:

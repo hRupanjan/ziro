@@ -1,0 +1,29 @@
+# Shell execution policy (F10) — researcher is the reference opt-in.
+#
+# enabled:true registers shell:run_shell. It is STILL default-deny at the F06
+# permission layer until permissions.yaml allow-lists it (see that file).
+enabled: true
+
+mode: host
+
+workdir: null
+confine: false
+
+# Empty allowlist = allow-all subject to the F06 permission gate + the shipped
+# denylist backstop. Tighten with regex here to restrict to specific commands.
+allow: []
+
+# Per-agent denylist EXTENSIONS (added to the shipped hardened defaults).
+deny: []
+
+timeout_s: 30
+max_output_bytes: 16000
+use_shell: true
+# null → OS default shell (cmd.exe on Windows, /bin/sh on POSIX). Pin a known
+# interpreter (e.g. bash) when you want the denylist to target one metachar dialect.
+shell_executable: null
+
+env_passthrough: [PATH, LANG, LC_ALL, HOME, USERPROFILE, TEMP, TMP, SYSTEMROOT]
+
+sandbox_launcher: null
+sandbox_image: ""

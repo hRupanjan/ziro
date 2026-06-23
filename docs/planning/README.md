@@ -15,9 +15,11 @@ acceptance criteria, testing, and a phased task checklist.
 - **Deployment:** **both, dev-first** — build/validate in Dev
   (`SqliteSaver` + `SqliteStore` + FAISS), design state/interrupts/permissions/
   memory to carry unchanged to Prod (`PostgresSaver`/`PostgresStore`/PGVector).
-- **Shell Execution:** **deferred / not scheduled** — plan retained for reference
-  ([`10-shell-execution.md`](10-shell-execution.md)), revisit only after the Tool
-  Permission system is proven, preferably with a full container sandbox.
+- **Shell Execution:** **SCHEDULED (Wave 4)** — deferral preconditions (F06
+  Permission, F01 Hooks, F02 HITL) have shipped. Re-scoped to a **Claude-Code-like**
+  capability: host execution by default, gated by the permission system + HITL,
+  with a config flip to a secure sandboxed shell
+  ([`10-shell-execution.md`](10-shell-execution.md)).
 
 ## Plans
 
@@ -32,7 +34,7 @@ acceptance criteria, testing, and a phased task checklist.
 | 07 | [Human Handoff](07-human-handoff.md) | B | 2 | 02 | M |
 | 08 | [Task Execution / Todo List](08-task-execution-todo.md) | D | 2 | — (state batch) | M |
 | 09 | [Subagents](09-subagents.md) | D | 3 | 08, 06 | XL |
-| — | [Shell Execution](10-shell-execution.md) | B | deferred | 06, 01 | not scheduled |
+| 10 | [Shell Execution](10-shell-execution.md) | B | 4 | 06, 01, 02 (shipped) | M/L |
 
 ## Build order
 
@@ -41,7 +43,7 @@ Wave 0:  01 Hooks · 02 HITL plumbing
 Wave 1:  03 Retry · 04 Multimodal · 05 Self-Improving Memory   (parallel, no deps)
 Wave 2:  06 Tool Permission · 07 Human Handoff · 08 Task/Todo
 Wave 3:  09 Subagents
-         (10 Shell — deferred)
+Wave 4:  10 Shell Execution   (deps 06/01/02 shipped)
 ```
 
 Day-one parallel starts: 01, 02 (Track B) · 03, 04 (Track A) · 05 (Track C) ·

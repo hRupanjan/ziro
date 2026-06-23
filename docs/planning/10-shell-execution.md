@@ -1,175 +1,159 @@
 # Shell Execution Plan
 
-> ## 🛑 STATUS: DEFERRED / NOT SCHEDULED — reference only
+> ## ✅ STATUS: SCHEDULED — preconditions met
 >
-> **This feature is explicitly dropped for now** (locked decision; see
-> [`README.md`](README.md) and [`../../ROADMAP.md`](../../ROADMAP.md) F10).
-> **Do not start implementation.** This document is written in full so the design
-> is ready the day it is revisited — it is *not* a green light.
+> The deferral preconditions (Tool Permission **F06**, Hooks **F01**, HITL **F02**)
+> have **all shipped** and are present on this branch
+> (`app/permissions/`, `app/hooks/`, F02 interrupts wired into
+> [`app/graph/nodes.py`](../../app/graph/nodes.py)). F10 is therefore moved from
+> *deferred* to *scheduled*.
 >
-> **Do not begin until ALL of the following hold:**
-> 1. The **Tool Permission system (plan [06](06-tool-permission-system.md))** has
->    shipped and been **proven in production** — `ask`/`deny`/`allow-always` paths
->    exercised on real traffic, not just unit-tested.
-> 2. The **Hooks framework (plan [01](01-hooks-framework.md))** is in place so every
->    invocation is audited via `pre_tool`/`post_tool`.
-> 3. A decision has been taken on the **sandbox tier**. The light in-process gate
->    described here (cwd confinement + matcher + timeout + output cap) is the
->    *minimum* and is **explicitly not considered sufficient on its own** for a
->    network-reachable deployment. The strong option — a **container/jail sandbox**
->    (§ Security model) — should precede actual scheduling. Shipping shell behind
->    only the light gate is a conscious, signed-off risk acceptance, never a default.
->
-> Until then: `run_shell` is **not registered**, **not in any agent's tool policy**,
-> and **default-deny** in every `permissions.yaml`. The crux of this entire feature
-> is the security gate; the tool itself is ~80 lines. Treat the § *Security model &
-> risks* section as the real deliverable.
+> **Design intent (locked with the user):** a **Claude-Code-like** capability — the
+> model can run real shell commands **on the host by default**, gated by the
+> already-shipped permission system (ask/allow/deny + HITL), with a **config flip**
+> that routes execution into a **secure sandboxed shell environment** instead of the
+> host. This is a deliberate, signed-off increase in blast radius relative to the
+> original deferred design; the trust model is the same as Claude Code's — **a human
+> approves what runs.**
 
 ---
 
 ## Context
 
-DeepAgent today has **no ability to execute shell commands**, by design. Every
-tool is a Python callable or an MCP tool dispatched through the single choke point
-`make_dynamic_tool_node` ([`app/graph/nodes.py:217-302`](../../app/graph/nodes.py)).
-The closest thing to "running something" is an MCP `stdio` server the operator
-configured deliberately — never an arbitrary command the *model* chose.
+DeepAgent today has **no ability to execute shell commands**. Every tool is a
+Python callable or an MCP tool dispatched through the single choke point
+`make_dynamic_tool_node` ([`app/graph/nodes.py:279-`](../../app/graph/nodes.py)).
+A `run_shell` tool lets the LLM author a command string that runs on the host —
+the highest-blast-radius capability in the roadmap, which is why it was sequenced
+last, behind the permission system.
 
-A `run_shell` tool changes that risk class entirely: it lets the LLM author a
-command string that runs on the host. This is the highest-blast-radius capability
-in the roadmap, which is exactly why it is sequenced **last, behind the permission
-system**, and why it is currently deferred. The implementation is small; the
-*safety envelope* around it is the whole job.
+The good news: the gate it depends on already exists. **F06 shipped with
+`dangerous_default_deny=["shell:*"]` baked into `PermissionPolicy`'s defaults**
+([`app/permissions/models.py:39`](../../app/permissions/models.py)) — the codebase
+was pre-wired in anticipation of this feature. Registering the tool under the
+`shell` namespace (qualified name `shell:run_shell`) makes it **default-deny
+unless an agent explicitly allow-lists it**, for free.
 
-The roadmap card (F10) is intentionally terse:
+### Design decisions (locked)
 
-> A tool that runs shell commands, strictly gated by the permission system and
-> hooks… It registers like any local tool but defaults to `ask`/deny in
-> permissions… async subprocess with timeout, output-size cap (reuse the
-> `_cap_tool_text` philosophy), working-directory confinement, and an allow/deny
-> command matcher… default-deny; require explicit per-agent enablement plus
-> approval; hooks log every invocation.
-
-This plan expands that into concrete files, wiring, and — most importantly — a
-defense-in-depth security model.
+| # | Decision | Choice |
+|---|---|---|
+| 1 | Default execution target | **Host** (project root cwd), like Claude Code. Config flips to a secure sandbox. |
+| 2 | Gating model | **Permission-system primary** (F06 ask/allow/deny + HITL). Optional per-agent regex allowlist; always-on hardcoded denylist backstop. |
+| 3 | Sandbox backend | **Pluggable launcher prefix** (config template string). Backend-agnostic — Docker/Podman/WSL/nsjail — no hard dependency. |
+| 4 | Shell interpretation | **Real shell, pipelines on** (`use_shell=true`) in host mode. Pipelines/redirects/`&&`/globs work via the configured shell. |
+| 5 | Working directory | **Project root by default**, `cwd` overridable per call, optional confinement root (`confine`, off by default in host mode). |
+| 6 | Tool tier | **Deferred** — discovered via `search_tools("shell")` → `load_tools(["shell:run_shell"])`. Permission gate is the real control. |
 
 ### How it relates to existing work
 
-- **Progressive tool loading** ([`progressive-tool-loading.md`](../progressive-tool-loading.md)):
-  `run_shell` is a *deferred* tool. It is never in `core_tools`; the model must
-  `search_tools("shell")` → `load_tools(["local:run_shell"])` before it is even
-  callable — and the meta-tool `denylist`
-  ([`app/tools/meta_tools.py:41,73-74`](../../app/tools/meta_tools.py)) can block
-  even *loading* it.
-- **Tool Permission (06)**: the actual gate. Loading ≠ running. Even an active
-  `run_shell` must pass a `pre_tool` permission check that is **default-deny** for
-  the `shell` capability.
-- **Hooks (01)**: `pre_tool` audits the *intent* (command, cwd, agent, user);
-  `post_tool` audits the *outcome* (exit code, bytes, duration, truncation).
-- **Compaction** ([`chat-compression.md`](../chat-compression.md)): a shell command
-  can emit a megabyte of stdout. The output-size cap here is the first line of the
-  same defense `_cap_tool_text` provides at `ToolMessage` ingestion
-  ([`app/graph/nodes.py:173-193`](../../app/graph/nodes.py)).
+- **Progressive tool loading** — `run_shell` is *deferred*: never in `core_tools`;
+  the model must `search_tools("shell")` → `load_tools(["shell:run_shell"])` before
+  it is callable. The meta-tool `denylist` can block even *loading* it.
+- **Tool Permission (F06, shipped)** — the runtime gate. Loading ≠ running. The
+  inline gate in `dynamic_tool_node`
+  ([`app/graph/nodes.py:411-461`](../../app/graph/nodes.py)) classifies every call
+  `allow | deny | ask` on its resolved qualified name; `ask` raises the shared F02
+  HITL interrupt. `shell:*` is default-deny-unless-allowlisted.
+- **Hooks (F01, shipped)** — `pre_tool` audits the *intent* (command, cwd, agent,
+  user); `post_tool` audits the *outcome* (exit code, bytes, duration, truncation).
+  Both fire today around every tool call
+  ([`app/graph/nodes.py:463-`](../../app/graph/nodes.py)).
+- **Compaction** — a command can emit a megabyte of stdout. The tool's own
+  `_cap_shell_output` is the first cap; `_cap_tool_text` at ingestion
+  ([`app/graph/nodes.py:256-276`](../../app/graph/nodes.py)) is the second.
 
-## Key Abstraction: `ShellGate`
+## Key Abstraction: `ShellGate` + pluggable executor
 
-The tool body itself is dumb — it spawns a subprocess and returns text. **Every
-safety decision lives in a separate, testable `ShellGate`** built once from
-config, so the gate logic is unit-testable without ever spawning a process, and
-the dispatch path can short-circuit before any side effect.
+The tool body is dumb: it asks the gate, then hands the approved command to an
+**executor**. **Every tool-local safety decision lives in a separate, testable
+`ShellGate`** built once from config; the **executor** is the swap point between
+host and sandbox.
 
 ```
 shell_policy.yaml
-    └─► ShellConfig (Pydantic)
-            └─► ShellGate.check(command, cwd) -> GateDecision(allow|deny, reason, resolved_cwd, argv)
-                    └─► run_shell tool  ── (only on allow) ──► asyncio.create_subprocess_exec(...)
-                                                                    └─► ShellResult (capped, timed)
+   └─► ShellConfig (Pydantic)
+         ├─► ShellGate.check(command, cwd) -> GateDecision(allow|deny, reason, resolved_cwd, argv)
+         └─► Executor (mode-selected):
+               host    : asyncio.create_subprocess_shell(command, cwd=…)        ← default
+               sandbox : asyncio.create_subprocess_exec(*launcher, *argv, …)    ← config flip
+                         launcher = sandbox_launcher.format(workdir=…, cwd=…, image=…)
 ```
 
-The gate answers, **before** any process is spawned:
-1. Is shell enabled for *this* agent at all? (default **no**)
-2. Does the command match the **allow** matcher and *not* the **deny** matcher?
-3. Does it parse to an `argv` we are willing to exec (no shell metacharacters
-   unless `shell=true` is explicitly, dangerously enabled)?
-4. Does the resolved working directory stay **inside** the confinement root?
-
-Only an `allow` `GateDecision` reaches the subprocess. This mirrors the
-`GuardrailEvaluator` shape ([`guardrails.md`](../guardrails.md) — a pure decision
-object the node consumes) and the permission `pre_tool` hook shape from plan 06.
-
-**Layering — the gate is the second of four checks, not the only one:**
+**Four layers of control, in order (the same defense-in-depth, re-ranked for the
+Claude-Code posture):**
 
 ```
-load_tools denylist  →  permission pre_tool (06)  →  ShellGate.check  →  sandbox (container/jail)
-  (can it be loaded?)     (allow|deny|ask + HITL)     (cwd/matcher/argv)    (blast-radius containment)
+load_tools denylist  →  F06 permission (ask+HITL)  →  ShellGate (denylist/allowlist/cwd)  →  Executor (host | sandbox)
+  (can it load?)          PRIMARY GATE — human            tool-local backstop                    blast-radius mode
+                          approves (Claude-Code model)
 ```
 
-The `ShellGate` is the *tool-local* check. It is **not** a substitute for the
-permission gate (06) or the sandbox — it is the innermost in-process belt, and the
-weakest of the four for a determined adversary. Never let the gate be the only
-thing standing between the model and the host.
+The **F06 permission gate is the primary control** in this design (it was the
+*secondary* belt in the deferred doc). `ShellGate` is a backstop for obvious
+footguns, not a security boundary. The sandbox executor is the strong containment
+tier and is selected by config, not assumed.
 
 ## Architecture
 
 No graph topology change. `run_shell` enters the **existing** deferred-discovery
-and dispatch path; the new logic is entirely inside the tool body plus the
-permission/hook checks that wrap *every* tool in plan 06.
+and dispatch path; the permission gate and pre/post_tool hooks that wrap *every*
+tool already do the gating and auditing.
 
 ```
-                 (deferred — NOT in core_tools, NOT auto-loaded)
-search_tools("shell") ─► load_tools(["local:run_shell"])         ← denylist may block here
-                              │  (added to active_tools state)
-                              ▼
-   agent decides ──► AIMessage(tool_calls=[run_shell(cmd, cwd?)])
-                              │
-                              ▼
-   make_dynamic_tool_node  (app/graph/nodes.py:217-302)
-        │
-        ├─ (06) pre_tool permission hook ──[deny]──► ToolMessage(error)   ← DEFAULT for shell
-        │                                  ──[ask ]──► HITL interrupt ──► human approves? ──┐
-        │                                  ──[allow]──────────────────────────────────────►│
-        │                                                                                   ▼
-        ├─ (01) pre_tool audit hook  ── logs {agent, user, command, cwd, ts} ──► audit sink
-        │
-        ▼
-   run_shell tool body
-        │
-        ├─ ShellGate.check(command, cwd) ──[deny]──► return "[blocked: <reason>]"
-        │                                  ──[allow]─┐
-        │                                            ▼
-        ├─ asyncio.create_subprocess_exec(*argv, cwd=resolved, env=scrubbed,
-        │                                  stdout=PIPE, stderr=PIPE)
-        │        └─ asyncio.wait_for(..., timeout) ──[expired]──► kill tree, "[timeout]"
-        │
-        ├─ _cap_shell_output(stdout, stderr, max_bytes)   ← _cap_tool_text philosophy
-        │
-        ▼
-   ShellResult → str  ── (01) post_tool audit hook logs {exit_code, bytes, dur, truncated} ──► sink
-        │
-        ▼
-   ToolMessage(result)  ──► _cap_tool_text again at ingestion (nodes.py:295) ──► agent
+            (deferred — NOT in core_tools, NOT auto-loaded)
+search_tools("shell") ─► load_tools(["shell:run_shell"])         ← denylist may block here
+                             │  (added to active_tools state)
+                             ▼
+  agent ──► AIMessage(tool_calls=[run_shell(command, cwd?)])
+                             │
+                             ▼
+  dynamic_tool_node  (app/graph/nodes.py:322-)
+       │
+       ├─ (F06) inline permission gate ──[deny]──► error ToolMessage   ← DEFAULT for shell:*
+       │   (nodes.py:411-461)            ──[ask ]──► request_permission() HITL ─► approved? ─┐
+       │                                 ──[allow]─────────────────────────────────────────►│
+       │                                                                                     ▼
+       ├─ (F01) pre_tool hook ── logs {agent, user, thread, command, cwd, ts} ──► audit sink
+       │   (nodes.py:463-475)
+       │
+       ▼
+  run_shell tool body  (app/tools/shell.py)
+       │
+       ├─ ShellGate.check(command, cwd) ──[deny]──► "[blocked: <reason>]"
+       │                                 ──[allow]─┐
+       │                                           ▼
+       ├─ Executor.run(decision):
+       │     host    → create_subprocess_shell(command, cwd=resolved, env=scrubbed)
+       │     sandbox → create_subprocess_exec(*launcher, *argv, cwd=…, env=scrubbed)
+       │        └─ asyncio.wait_for(..., timeout_s) ──[expired]──► _kill_tree, "[timeout]"
+       │
+       ├─ _cap_shell_output(stdout, stderr, max_output_bytes)
+       │
+       ▼
+  ShellResult → str ── (F01) post_tool hook logs {exit_code, bytes, dur, truncated} ──► sink
+       │
+       ▼
+  ToolMessage(result) ──► _cap_tool_text at ingestion (nodes.py:256) ──► agent
 ```
 
 Two independent size caps apply (defense in depth): the tool's own
-`_cap_shell_output` (bytes, before the result ever leaves the tool) and the
-existing `_cap_tool_text` at `ToolMessage` ingestion
-([`app/graph/nodes.py:295`](../../app/graph/nodes.py)). A runaway `find /` can't
-balloon the context window even if the inner cap were misconfigured.
+`_cap_shell_output` (bytes, before the result leaves the tool) and the existing
+`_cap_tool_text` at `ToolMessage` ingestion.
 
 ## New / changed files
 
 ```
-app/tools/shell.py            # NEW — ShellGate, run_shell tool, ShellResult, output cap
-app/tools/shell_models.py     # NEW — ShellConfig, GateDecision (pydantic)
-app/agents/<agent_id>/shell_policy.yaml   # NEW per-agent — enabled flag + matchers + limits (default: enabled:false)
-app/core/config.py            # CHANGED — load_shell_config() loader (mirrors load_tool_policy)
-app/core/agent_profiles.py    # CHANGED — AgentProfile.load_shell_config() (per-file root fallback)
-app/tools/bootstrap.py        # CHANGED — conditionally register run_shell when shell enabled for the agent
-permissions.yaml (06)         # CHANGED — default-deny `local:run_shell` / `shell` capability
-hooks.yaml (01)               # CHANGED — pre_tool + post_tool audit hooks matching run_shell
-app/agents/<agent_id>/tool_policy.yaml    # CHANGED only on explicit opt-in (NOT default)
-tests/test_shell.py           # NEW
-docs/audit-log.md             # NEW (or section) — audit sink location + format
+app/tools/shell_models.py      # NEW — ShellConfig, GateDecision, ExecMode (pydantic)
+app/tools/shell.py             # NEW — ShellGate, host+sandbox executors, run_shell, caps, kill-tree
+app/agents/<agent_id>/shell_policy.yaml   # NEW per-agent — enabled flag + mode + matchers + limits (default: enabled:false)
+app/core/config.py             # CHANGED — load_shell_config() loader (mirrors load_webfetch_config)
+app/core/agent_profiles.py     # CHANGED — AgentProfile.load_shell_config() (per-file root fallback)
+app/tools/bootstrap.py         # CHANGED — conditionally register run_shell under "shell" ns when enabled
+app/agents/<agent_id>/permissions.yaml    # DOC/CHANGE — allow+ask recipe to opt in (no code change to F06)
+app/agents/<agent_id>/hooks.yaml          # DOC/CHANGE — pre_tool+post_tool audit hooks matching shell:*
+tests/test_shell.py            # NEW
+docs/audit-log.md              # NEW — audit sink location + format
 ```
 
 ### `app/tools/shell_models.py`
@@ -182,54 +166,72 @@ from typing import Literal
 
 from pydantic import BaseModel, model_validator
 
+ExecMode = Literal["host", "sandbox"]
+
 
 class ShellConfig(BaseModel):
-    # Master switch. Default OFF — shell is never silently available.
+    # Master switch. Default OFF — shell is never silently available. The mere
+    # presence of shell_policy.yaml does not enable it.
     enabled: bool = False
 
-    # Confinement root. Commands run with cwd inside this dir; a requested cwd
-    # that resolves outside it is denied. Relative → resolved against project data dir.
-    workdir: str = "./data/shell"
+    # Execution target.
+    #   host    → run on the host machine (Claude-Code default).
+    #   sandbox → run inside the configured secure shell environment.
+    mode: ExecMode = "host"
 
-    # Command matchers (regex, matched against the raw command string).
-    # allow is an allowlist: a command must match at least one allow pattern.
-    # deny is a denylist: a command matching any deny pattern is rejected even if allowed.
-    # deny wins over allow.
-    allow: list[str] = []                      # empty allow = allow NOTHING (fail closed)
-    deny: list[str] = [                        # always-on dangerous defaults
+    # Working directory. None → the project root (PROJECT_ROOT). A per-call `cwd`
+    # is resolved against this. Confinement is OPT-IN (see `confine`).
+    workdir: str | None = None
+
+    # When True, a requested `cwd` that resolves outside `workdir` (or project root)
+    # is denied. Default False in host mode (Claude-Code runs anywhere in the repo);
+    # set True to lock commands inside a subtree, and it is implied/recommended for
+    # sandbox mode.
+    confine: bool = False
+
+    # OPTIONAL command allowlist (regex over the raw command string). Empty list ⇒
+    # allow everything that is not denied (subject to the permission gate). This is
+    # the "optional allowlist" decision — NOT fail-closed like the deferred doc.
+    allow: list[str] = []
+
+    # Always-on denylist backstop (regex). The library ships hardened defaults;
+    # per-agent `deny` entries are ADDED to these, never replace them.
+    deny: list[str] = [
         r"\brm\b\s+-[a-z]*r",                  # rm -r / -rf
         r"\bsudo\b", r"\bsu\b",
         r"\bshutdown\b", r"\breboot\b", r"\bmkfs\b", r"\bdd\b",
         r":\(\)\s*\{",                         # fork bomb
-        r"\bcurl\b", r"\bwget\b",              # network egress (default deny)
-        r"\bnc\b", r"\bncat\b", r"\bssh\b", r"\bscp\b",
         r">\s*/dev/sd", r"\bchmod\b\s+777",
-        r"\$\(", r"`",                         # command substitution
     ]
 
     # Execution limits.
-    timeout_s: float = 20.0
+    timeout_s: float = 30.0
     max_output_bytes: int = 16_000             # ~4k tokens; capped again at ingestion
-    use_shell: bool = False                    # False → exec argv (no shell metachars). True is DANGEROUS.
-    allow_pipelines: bool = False              # |, &&, ; etc. Requires use_shell — gated separately.
 
-    # Environment hygiene: only these env vars are passed through; everything else stripped.
-    env_passthrough: list[str] = ["PATH", "LANG", "LC_ALL"]
+    # Shell interpretation. Default TRUE in host mode (real shell: pipelines,
+    # redirects, &&, globbing). The permission gate + HITL is the primary control,
+    # so the metacharacter surface is acceptable here (unlike the deferred doc).
+    use_shell: bool = True
+    shell_executable: str | None = None        # pin the interpreter (see § Cross-platform)
 
-    # Which shell to invoke when use_shell=True (cross-platform — see § Cross-platform).
-    shell_executable: str | None = None        # null → OS default resolution
+    # Environment hygiene: only these env vars are passed through; everything else
+    # (OPENROUTER_API_KEY, DATABASE_URL, LANGFUSE_*, …) is stripped.
+    env_passthrough: list[str] = ["PATH", "LANG", "LC_ALL", "HOME", "USERPROFILE", "TEMP", "TMP"]
+
+    # Sandbox executor. A launcher template prepended to the command/argv when
+    # mode=="sandbox". `{workdir}`, `{cwd}`, `{image}` are interpolated.
+    # e.g. "docker run --rm --network none -v {workdir}:{workdir} -w {cwd} {image}"
+    #      "wsl -e bash -lc"
+    sandbox_launcher: str | None = None
+    sandbox_image: str = ""                    # filled into {image}
 
     @model_validator(mode="after")
-    def _fail_closed(self):
-        if self.enabled and not self.allow:
+    def _check(self):
+        if self.mode == "sandbox" and self.enabled and not self.sandbox_launcher:
             raise ValueError(
-                "shell enabled with an empty allow-list: that denies every command. "
-                "Set explicit allow patterns or disable shell."
+                "mode=sandbox requires a sandbox_launcher template "
+                "(e.g. 'docker run --rm --network none -v {workdir}:{workdir} -w {cwd} {image}')."
             )
-        if self.use_shell and not self.enabled:
-            return self
-        if self.allow_pipelines and not self.use_shell:
-            raise ValueError("allow_pipelines requires use_shell=true")
         return self
 
 
@@ -237,21 +239,24 @@ class GateDecision(BaseModel):
     allow: bool
     reason: str = ""
     resolved_cwd: str = ""
-    argv: list[str] = []           # parsed exec vector when use_shell=False
+    argv: list[str] = []           # parsed exec vector (sandbox mode / use_shell=False)
 ```
 
-`allow == []` means **deny everything** — fail closed. The validator refuses a
-config that enables shell without saying *what* is allowed, so a careless
-`enabled: true` can never mean "anything goes".
+Unlike the deferred doc, an empty `allow` means **allow-all subject to the
+permission gate + denylist** (the "optional allowlist" decision), not deny-all.
+The fail-closed safety now lives in F06 (`shell:*` default-deny) — the agent must
+opt in via `permissions.yaml`.
 
-### `app/tools/shell.py`
+### `app/tools/shell.py` (sketch)
 
 ```python
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import shlex
+import signal
 from pathlib import Path
 from typing import Annotated
 
@@ -259,21 +264,39 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from loguru import logger
 
-from app.core.paths import DATA_DIR
+from app.core.paths import PROJECT_ROOT
 from app.tools.shell_models import GateDecision, ShellConfig
 
 
 def _cap_shell_output(text: str, max_bytes: int) -> tuple[str, bool]:
-    """Bound a single stream's size — the _cap_tool_text philosophy (nodes.py:173-193),
-    applied at the *source* so the oversized payload never leaves the tool. Returns
-    (capped_text, was_truncated). Byte-based (shell output is bytes, not tokens)."""
+    """Bound a stream's size at the SOURCE (the _cap_tool_text philosophy,
+    nodes.py:256-276). Byte-based. Returns (capped_text, was_truncated)."""
     raw = text.encode("utf-8", "replace")
     if len(raw) <= max_bytes:
         return text, False
     head = raw[:max_bytes].decode("utf-8", "ignore")
     dropped = len(raw) - max_bytes
-    return head + f"\n\n[...truncated {dropped} bytes: shell output exceeded "
-    f"max_output_bytes={max_bytes}...]", True
+    return head + f"\n\n[...truncated {dropped} bytes: output exceeded {max_bytes}...]", True
+
+
+def _scrub_env(passthrough: list[str]) -> dict:
+    return {k: os.environ[k] for k in passthrough if k in os.environ}
+
+
+def _kill_tree(proc) -> None:
+    """Kill the process AND its children (a bare proc.kill orphans children)."""
+    try:
+        if os.name == "nt":
+            import subprocess
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                           capture_output=True)
+        else:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
 
 
 class ShellGate:
@@ -281,7 +304,8 @@ class ShellGate:
 
     def __init__(self, cfg: ShellConfig):
         self._cfg = cfg
-        self._root = (DATA_DIR / cfg.workdir).resolve() if not Path(cfg.workdir).is_absolute() else Path(cfg.workdir).resolve()
+        root = Path(cfg.workdir) if cfg.workdir else PROJECT_ROOT
+        self._root = root.resolve()
         self._allow = [re.compile(p) for p in cfg.allow]
         self._deny = [re.compile(p) for p in cfg.deny]
 
@@ -294,34 +318,31 @@ class ShellGate:
         if not cfg.enabled:
             return GateDecision(allow=False, reason="shell disabled for this agent")
 
-        # 1) deny wins over allow.
+        # 1) denylist backstop wins.
         for pat in self._deny:
             if pat.search(command):
                 return GateDecision(allow=False, reason=f"matched deny pattern: {pat.pattern}")
-        # 2) must match the allowlist (empty allow already rejected by validator).
-        if not any(pat.search(command) for pat in self._allow):
+        # 2) optional allowlist: empty ⇒ allow-all (gate handled by F06 + denylist).
+        if self._allow and not any(p.search(command) for p in self._allow):
             return GateDecision(allow=False, reason="no allow pattern matched")
 
-        # 3) parse to argv unless shell mode is explicitly enabled.
+        # 3) parse to argv when we will not use a shell (sandbox/exec path).
         argv: list[str] = []
-        if not cfg.use_shell:
+        if not cfg.use_shell or cfg.mode == "sandbox":
             try:
                 argv = shlex.split(command, posix=(os.name != "nt"))
             except ValueError as exc:
                 return GateDecision(allow=False, reason=f"unparseable command: {exc}")
             if not argv:
                 return GateDecision(allow=False, reason="empty command")
-            # Reject shell metacharacters that exec() would treat literally but a
-            # human would expect to be interpreted — they signal an injection attempt.
-            if any(re.search(r"[;&|<>$`]", a) for a in argv) and not cfg.allow_pipelines:
-                return GateDecision(allow=False, reason="shell metacharacters require use_shell+allow_pipelines")
 
-        # 4) confine cwd inside the root.
+        # 4) optional cwd confinement.
         target = (self._root / cwd).resolve() if cwd else self._root
-        try:
-            target.relative_to(self._root)
-        except ValueError:
-            return GateDecision(allow=False, reason=f"cwd escapes confinement root {self._root}")
+        if cfg.confine:
+            try:
+                target.relative_to(self._root)
+            except ValueError:
+                return GateDecision(allow=False, reason=f"cwd escapes confinement root {self._root}")
         if not target.exists():
             return GateDecision(allow=False, reason=f"cwd does not exist: {target}")
 
@@ -330,7 +351,27 @@ class ShellGate:
 
 def make_shell_tool(cfg: ShellConfig):
     gate = ShellGate(cfg)
-    gate.root.mkdir(parents=True, exist_ok=True)
+
+    async def _spawn(decision: GateDecision, env: dict):
+        kwargs = dict(cwd=decision.resolved_cwd, env=env,
+                      stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        if os.name != "nt":
+            kwargs["start_new_session"] = True           # own process group → killpg
+        else:
+            kwargs["creationflags"] = 0x00000200          # CREATE_NEW_PROCESS_GROUP
+
+        if cfg.mode == "sandbox":
+            launcher = shlex.split(
+                cfg.sandbox_launcher.format(
+                    workdir=gate.root, cwd=decision.resolved_cwd, image=cfg.sandbox_image
+                )
+            )
+            return await asyncio.create_subprocess_exec(*launcher, *decision.argv, **kwargs)
+        if cfg.use_shell:
+            return await asyncio.create_subprocess_shell(
+                decision_command, executable=cfg.shell_executable, **kwargs
+            )
+        return await asyncio.create_subprocess_exec(*decision.argv, **kwargs)
 
     @tool
     async def run_shell(
@@ -338,9 +379,9 @@ def make_shell_tool(cfg: ShellConfig):
         config: Annotated[RunnableConfig, InjectedToolArg],
         cwd: str | None = None,
     ) -> str:
-        """Run a shell command inside a confined working directory and return its
-        output. Strictly gated: most commands are denied. Network and destructive
-        commands are refused. Use only for local, read-mostly inspection tasks."""
+        """Run a shell command on the host (or in the configured sandbox) and
+        return its output. Gated by the permission system — most calls require
+        human approval. Use for local inspection, builds, tests, and scripted tasks."""
         decision = gate.check(command, cwd)
         if not decision.allow:
             logger.warning("run_shell blocked: {} | command={!r}", decision.reason, command)
@@ -348,28 +389,18 @@ def make_shell_tool(cfg: ShellConfig):
 
         env = _scrub_env(cfg.env_passthrough)
         try:
-            if cfg.use_shell:
-                proc = await asyncio.create_subprocess_shell(
-                    command, cwd=decision.resolved_cwd, env=env,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                    executable=cfg.shell_executable,
-                )
-            else:
-                proc = await asyncio.create_subprocess_exec(
-                    *decision.argv, cwd=decision.resolved_cwd, env=env,
-                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-                )
+            proc = await _spawn(decision, env)          # `decision_command` == command in host shell mode
             try:
                 out, err = await asyncio.wait_for(proc.communicate(), timeout=cfg.timeout_s)
             except asyncio.TimeoutError:
                 _kill_tree(proc)
                 return f"[timeout: command exceeded {cfg.timeout_s}s and was killed]"
-        except Exception as exc:                       # spawn failed (ENOENT, perms…)
+        except Exception as exc:
             logger.warning("run_shell spawn error: {}", exc)
             return f"[error: {exc}]"
 
-        out_s, out_trunc = _cap_shell_output(out.decode("utf-8", "replace"), cfg.max_output_bytes)
-        err_s, err_trunc = _cap_shell_output(err.decode("utf-8", "replace"), cfg.max_output_bytes)
+        out_s, _ = _cap_shell_output(out.decode("utf-8", "replace"), cfg.max_output_bytes)
+        err_s, _ = _cap_shell_output(err.decode("utf-8", "replace"), cfg.max_output_bytes)
         parts = [f"exit_code={proc.returncode}"]
         if out_s.strip():
             parts.append(f"stdout:\n{out_s}")
@@ -380,63 +411,56 @@ def make_shell_tool(cfg: ShellConfig):
     return run_shell
 ```
 
-> Note: the snippet uses `os.name` / `os` — `import os` is added at the top of the
-> real file. `_scrub_env` and `_kill_tree` are small helpers defined alongside
-> (`_scrub_env` returns `{k: os.environ[k] for k in passthrough if k in os.environ}`;
-> `_kill_tree` terminates the process and any children — see § Cross-platform for
-> the Windows/POSIX split). The `_cap_shell_output` `return`/implicit-concat in
-> the sketch is a single expression in the real file.
-
-`run_shell` is **async**, matching the dispatch path: `make_dynamic_tool_node`
-already calls `await tool_map[name].ainvoke(...)`
-([`app/graph/nodes.py:270`](../../app/graph/nodes.py)), so an async tool drops in
-with no node change. It takes `config: InjectedToolArg` exactly like `save_memory`
-([`app/graph/nodes.py:308-318`](../../app/graph/nodes.py)) so it can read
-`user_id`/`agent_id` from `config["configurable"]` for the audit hook context.
+> The sketch elides one detail: in host `use_shell` mode the first positional to
+> `create_subprocess_shell` is the raw `command`; in sandbox/exec mode it is
+> `*decision.argv`. The real `_spawn` branches on that cleanly. `run_shell` is
+> **async**, matching the dispatch path (`await tool.ainvoke`,
+> [`nodes.py:511`](../../app/graph/nodes.py)), and takes
+> `config: InjectedToolArg` like `save_memory` so it can read
+> `user_id`/`agent_id`/`thread_id` for the audit hooks.
 
 ### `app/agents/<agent_id>/shell_policy.yaml`
 
 ```yaml
-# DEFAULT for every agent: shell OFF. This file's mere presence does not enable it.
+# DEFAULT for every agent: shell OFF. Presence of this file does not enable it.
 enabled: false
 
-# Where commands run. Confinement root — a requested cwd outside this is denied.
-workdir: ./data/shell
+# host → run on the host (Claude-Code default). sandbox → secure shell env.
+mode: host
 
-# Allowlist (regex). Empty = nothing runs. Only meaningful when enabled:true.
-allow:
-  - '^ls\b'
-  - '^cat\b'
-  - '^head\b'
-  - '^tail\b'
-  - '^wc\b'
-  - '^grep\b'
-  - '^python -m pytest\b'      # example: an agent allowed to run the test suite
+# null → project root. A per-call cwd resolves against this.
+workdir: null
+confine: false           # host mode: commands may run anywhere in the repo
 
-# Denylist (regex). Wins over allow. The library ships a hardened default set
-# (rm -rf, sudo, curl/wget, ssh, dd, fork bombs, command substitution…); these
-# are *added* to those, never replacing them.
-deny:
-  - '\.\./'                    # path traversal in arguments
+# OPTIONAL allowlist (regex). Empty = allow-all subject to permission gate + denylist.
+allow: []
 
-timeout_s: 20
+# Denylist backstop (added to the shipped hardened defaults; cannot remove them).
+deny: []
+
+timeout_s: 30
 max_output_bytes: 16000
-use_shell: false               # exec argv only; no shell interpretation
-allow_pipelines: false
-env_passthrough: [PATH, LANG, LC_ALL]
+use_shell: true          # real shell: pipelines, redirects, &&, globbing
+shell_executable: null   # null → OS default; pin for predictable metachar semantics
+
+env_passthrough: [PATH, LANG, LC_ALL, HOME, USERPROFILE, TEMP, TMP]
+
+# --- secure sandbox (only used when mode: sandbox) ---
+sandbox_launcher: null   # e.g. "docker run --rm --network none -v {workdir}:{workdir} -w {cwd} {image}"
+sandbox_image: ""        # e.g. "python:3.12-slim"
 ```
 
 A missing `shell_policy.yaml` resolves to `ShellConfig()` — `enabled: false`.
 **No file ⇒ no shell.** Identical degrade-to-default pattern as
-`load_tool_policy` ([`app/core/config.py:63-73`](../../app/core/config.py)) and
-`load_compaction_config` ([`app/core/config.py:76-90`](../../app/core/config.py)).
+`load_webfetch_config` / `load_handoff_config`
+([`app/core/config.py:155-169`](../../app/core/config.py)).
 
 ### `app/core/config.py` — loader (mirror existing pattern)
 
 ```python
 def load_shell_config(path: str | Path | None = None):
     """Load shell_policy.yaml → ShellConfig. Missing file → ShellConfig()
-    (enabled=False). Mirrors load_tool_policy / load_compaction_config."""
+    (enabled=False). Mirrors load_webfetch_config / load_handoff_config."""
     from app.tools.shell_models import ShellConfig
 
     path = Path(path) if path is not None else Path("shell_policy.yaml")
@@ -449,339 +473,312 @@ def load_shell_config(path: str | Path | None = None):
 
 ### `app/core/agent_profiles.py` — `AgentProfile.load_shell_config()`
 
-Add a `load_shell_config()` method resolving the agent's `shell_policy.yaml` with
-the same per-file root fallback the other four loaders use (`load_agent_config`,
-`load_tool_policy`, `load_mcp_config`, `load_policies`, `load_compaction_config`).
-One-line addition; no new pattern.
-
-### `app/tools/bootstrap.py` — conditional registration
-
-`run_shell` is registered **only** when the resolved profile enables it. This is
-the registration-time gate; permission (06) is the runtime gate. `build_local_registry`
-gains an optional `profile` argument so it can read the shell policy:
+One-line addition beside the other loaders
+([`app/core/agent_profiles.py:174-177`](../../app/core/agent_profiles.py)):
 
 ```python
-def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
-    from app.graph.nodes import make_memory_tools
-    from app.rag.retriever import make_rag_tools
-
-    registry = ToolRegistry()
-    for t in make_rag_tools():
-        registry.register(t, "rag")
-    for t in make_memory_tools(store):
-        registry.register(t, "memory")
-
-    # Shell: registered ONLY when the agent's policy enables it. Off by default,
-    # so the tool is not even discoverable (search_tools won't surface it).
-    if profile is not None:
-        shell_cfg = profile.load_shell_config()
-        if shell_cfg.enabled:
-            from app.tools.shell import make_shell_tool
-            registry.register(make_shell_tool(shell_cfg), "local")
-            from loguru import logger
-            logger.warning(
-                "run_shell REGISTERED for agent '{}' (enabled in shell_policy.yaml). "
-                "Ensure permissions.yaml default-denies it.", profile.agent_id
-            )
-    return registry
+def load_shell_config(self) -> "ShellConfig":
+    from app.core.config import load_shell_config
+    return load_shell_config(self._resolve("shell_policy.yaml"))
 ```
 
-`build_graph` already constructs the fallback registry via
-`build_local_registry(store)` ([`app/graph/graph.py:201-202`](../../app/graph/graph.py))
-and has the `profile` in scope ([`app/graph/graph.py:192-195`](../../app/graph/graph.py)) —
-pass it through. The real wiring point in `main.py` / `chat_once.py` (which build
-the registry before `build_graph`) passes the selected profile the same way.
+### `app/tools/bootstrap.py` — conditional registration under `shell`
 
-Because it registers under the `local` namespace, its qualified name is
-`local:run_shell`, the natural permission key for plan 06.
+`run_shell` is registered **only** when the resolved profile enables it, under the
+`shell` namespace so its qualified name is `shell:run_shell` — the natural key for
+F06's shipped `dangerous_default_deny=["shell:*"]`. Mirrors the webfetch/handoff
+registration already in `build_local_registry`
+([`app/tools/bootstrap.py:43-54`](../../app/tools/bootstrap.py)):
+
+```python
+# F10 Shell: registered ONLY when the agent's policy enables it. Off by default,
+# so the tool is not even discoverable (search_tools won't surface it). Under the
+# "shell" namespace → qualified name "shell:run_shell" (F06 default-deny key).
+scfg = profile.load_shell_config() if profile is not None else load_shell_config()
+if scfg.enabled:
+    from app.tools.shell import make_shell_tool
+
+    registry.register(make_shell_tool(scfg), "shell")
+    logger.warning(
+        "run_shell REGISTERED for agent '%s' (mode=%s). Ensure permissions.yaml "
+        "allow+ask gates shell:run_shell.", getattr(profile, "agent_id", "?"), scfg.mode,
+    )
+```
+
+`build_graph` already threads `profile` into `build_local_registry`, and
+`main.py` / `chat_once.py` build the registry from the selected profile — the same
+wiring webfetch and handoff use. No new wiring pattern.
+
+## Opting in — the permission recipe (Claude-Code "ask")
+
+Because `shell:*` is dangerous-default-deny in F06
+([`policy.py:44-50`](../../app/permissions/policy.py)), an agent that wants shell
+edits its `permissions.yaml`. The 7-step precedence is `deny > ask > allow`, and
+the dangerous-default-deny is only lifted by an explicit `allow` entry. So:
+
+```yaml
+# app/agents/<id>/permissions.yaml
+enabled: true
+allow: ["shell:run_shell"]   # lifts the shell:* dangerous-default-deny (step 2)
+ask:   ["shell:run_shell"]   # ask > allow → prompts for approval every time (step 5)
+```
+
+- **Ask every time (recommended):** `allow` + `ask` as above. Each call raises the
+  F02 HITL interrupt ([`nodes.py:433-461`](../../app/graph/nodes.py)); the human
+  approves `once` / `thread` / `always`. An `allow_always` grant is remembered in
+  the durable store and skips future prompts.
+- **Allow freely (trusted/dev):** `allow: ["shell:run_shell"]` only (no `ask`).
+  Runs without prompting — still subject to `ShellGate`'s denylist backstop.
+- **Hard off (default):** no `allow` entry ⇒ `shell:*` stays default-deny ⇒ a clean
+  error `ToolMessage`, no process spawned.
+
+`chat_once` auto-denies at an `ask` interrupt (fail-closed) so single-shot runs
+never hang.
+
+## Audit (F01 hooks)
+
+Every invocation is audited via the already-firing `pre_tool` / `post_tool` hooks.
+Add audit hooks to the agent's `hooks.yaml` matching `shell:*`:
+
+```yaml
+# app/agents/<id>/hooks.yaml
+hooks:
+  - name: shell-audit-intent
+    event: pre_tool
+    matcher: "shell:*"
+    python: "app.tools.shell_audit:log_intent"
+  - name: shell-audit-outcome
+    event: post_tool
+    matcher: "shell:*"
+    python: "app.tools.shell_audit:log_outcome"
+```
+
+- **Dev (no `DATABASE_URL`):** structured JSON lines via loguru to
+  `./data/audit/shell-audit.jsonl`. `pre_tool` logs
+  `{ts, user_id, agent_id, thread_id, tool_call_id, command, cwd}`; `post_tool`
+  logs `{tool_call_id, exit_code, bytes_out, bytes_err, duration_ms, truncated}`.
+- **Prod (`DATABASE_URL` set):** the same hook also writes an append-only
+  `tool_audit` row so the trail survives restarts and is queryable.
+- A `deny` / `timeout` / `blocked` outcome is logged with the same fidelity as a
+  success — denied attempts are the most security-relevant records.
+
+`docs/audit-log.md` documents the sink + schema.
 
 ## Integration points (exact file:line refs)
 
 | Where | File:line (current) | Change |
 |---|---|---|
-| Tool dispatch (async `ainvoke`) | [`app/graph/nodes.py:270`](../../app/graph/nodes.py) | **No change.** `run_shell` is async; the path already `await`s. |
-| Output ingestion cap | [`app/graph/nodes.py:295`](../../app/graph/nodes.py) (`_cap_tool_text`) | **No change.** Second-layer cap on the `ToolMessage`. Reuse the philosophy at the tool source (`_cap_shell_output`). |
-| Cap helper to mirror | [`app/graph/nodes.py:173-193`](../../app/graph/nodes.py) | Source pattern for `_cap_shell_output` (truncate + visible marker). |
-| Permission check (06) | [`app/graph/nodes.py:254-263`](../../app/graph/nodes.py) (the "not active" / error `ToolMessage` shape) | 06 inserts a `pre_tool` permission check *before* `ainvoke`; shell is **default-deny** there. |
-| Local tool registration | [`app/tools/bootstrap.py:22-32`](../../app/tools/bootstrap.py) | Conditional `make_shell_tool` registration when `profile.load_shell_config().enabled`. |
-| Deferred-load denylist | [`app/tools/meta_tools.py:41,73-74`](../../app/tools/meta_tools.py) | Optionally add `local:run_shell` to a profile's `tool_policy.denylist` to block even *loading* it. |
-| Tool policy (opt-in) | [`app/agents/default/tool_policy.yaml:12`](../../app/agents/default/tool_policy.yaml) (`denylist: []`) | Never add `run_shell` to `core_tools`. It stays deferred. Opt-in is an explicit per-agent change. |
-| Registry namespace key | [`app/tools/registry.py:66-76`](../../app/tools/registry.py) | `register(tool, "local")` → `local:run_shell` qualified name = permission key. |
-| Config loader | [`app/core/config.py:63-90`](../../app/core/config.py) | Add `load_shell_config()` beside `load_tool_policy` / `load_compaction_config`. |
-| Profile loader | [`app/core/agent_profiles.py`](../../app/core/agent_profiles.py) | Add `load_shell_config()` with per-file root fallback (matches the existing four loaders). |
-| Compaction tool cap | [`app/graph/graph.py:226-238`](../../app/graph/graph.py) | `_tool_cap` already bounds `ToolMessage` size per-model — shell output rides the same cap. |
+| Tool dispatch (async `ainvoke`) | [`app/graph/nodes.py:511`](../../app/graph/nodes.py) | **No change.** `run_shell` is async; the path already `await`s. |
+| F06 permission gate (inline) | [`app/graph/nodes.py:411-461`](../../app/graph/nodes.py) | **No code change.** `shell:run_shell` classified `deny`/`ask`/`allow`; `shell:*` default-deny already shipped. |
+| Dangerous default-deny | [`app/permissions/models.py:39`](../../app/permissions/models.py) | **No change.** `dangerous_default_deny=["shell:*"]` already the default. |
+| pre/post_tool audit hooks | [`app/graph/nodes.py:463-`](../../app/graph/nodes.py) | **No code change.** Add `hooks.yaml` entries matching `shell:*`. |
+| Output ingestion cap | [`app/graph/nodes.py:256-276`](../../app/graph/nodes.py) (`_cap_tool_text`) | **No change.** Second-layer cap on the `ToolMessage`. |
+| Local tool registration | [`app/tools/bootstrap.py:43-54`](../../app/tools/bootstrap.py) | Conditional `make_shell_tool` registration under `shell` ns when `profile.load_shell_config().enabled`. |
+| Config loader | [`app/core/config.py:155-169`](../../app/core/config.py) | Add `load_shell_config()` beside `load_webfetch_config`. |
+| Profile loader | [`app/core/agent_profiles.py:174-177`](../../app/core/agent_profiles.py) | Add `load_shell_config()` with per-file root fallback. |
+| Deferred-load denylist | [`app/tools/meta_tools.py`](../../app/tools/meta_tools.py) | Optionally add `shell:run_shell` to a profile's `tool_policy.denylist` to block even *loading*. |
 
 ## Dependencies
 
 | Dep | Type | Why |
 |---|---|---|
-| **Plan 06 — Tool Permission** | **Hard. Never ship ungated.** | The *only* runtime gate that turns "loaded" into "may run". Shell must be **default-deny** in `permissions.yaml`; `ask` interrupts for human approval via plan 02 HITL. The `ShellGate` is the innermost belt, not the gate. |
-| **Plan 01 — Hooks Framework** | **Hard (audit).** | `pre_tool` logs the *intent*, `post_tool` logs the *outcome*. Without hooks there is no audit trail — unacceptable for command execution. |
-| **Plan 02 — HITL plumbing** | Transitive (via 06) | The `ask` permission decision raises the shared HITL interrupt for approval. |
-| Python stdlib `asyncio.subprocess`, `shlex`, `re` | Library | No new third-party dependency for the light gate. |
-| Container/jail runtime (Docker / nsjail / firejail / Windows sandbox) | **Hard for production scheduling** | The light gate is in-process and bypassable; a real deployment needs OS-level isolation (§ Security model). This dependency is why the feature is deferred. |
+| **F06 — Tool Permission** | **Hard. SHIPPED.** | The primary runtime gate. `shell:*` default-deny + ask/allow/deny + HITL. Present in `app/permissions/`. |
+| **F01 — Hooks Framework** | **Hard (audit). SHIPPED.** | `pre_tool` / `post_tool` audit. Present in `app/hooks/`, firing around every call. |
+| **F02 — HITL plumbing** | Transitive (via F06). **SHIPPED.** | The `ask` path raises `request_permission` ([`app/graph/interrupts.py`](../../app/graph/interrupts.py)). |
+| Python stdlib `asyncio.subprocess`, `shlex`, `re`, `signal` | Library | No new third-party dependency. |
+| Sandbox runtime (Docker / Podman / WSL / nsjail) | **Operator-provided, optional** | Only when `mode: sandbox`. Invoked via `sandbox_launcher` — no Python dependency; the operator installs the runtime. |
 
-No new entry in `pyproject.toml` for the light gate — it is stdlib only. The
-sandbox tier (Phase 4) introduces an external runtime dependency.
+No new entry in `pyproject.toml`. The sandbox runtime is an external,
+operator-supplied binary referenced by config string.
 
-## Security model & risks (the crux)
+## Security model & risks
 
-**Threat model.** The adversary is *the model's own output*, which may be steered
-by a prompt-injection embedded in RAG documents, tool results, or user text. The
-guardrail layer ([`guardrails.md`](../guardrails.md)) catches *some* of this, but
-**must not be relied on** as the shell gate — a guardrail miss must not equal host
-compromise. Assume the model will, at some point, attempt to author a hostile
-command. The job is to make that attempt **harmless**.
+**Threat model.** The adversary is the model's own output, possibly steered by a
+prompt-injection in RAG docs, tool results, or user text. In this Claude-Code-like
+posture the **human-in-the-loop approval is the primary boundary** — the same
+trust model Claude Code itself uses. Host mode therefore carries **real host blast
+radius by design**; this is the accepted trade for a genuinely useful shell.
 
-### Defense in depth — four independent layers
+### Layers, re-ranked for this posture
 
-| # | Layer | Bypasses if… | Strength |
+| # | Layer | Bypasses if… | Role |
 |---|---|---|---|
-| 1 | **Not loaded** — deferred tool + meta-tool `denylist` | model never `load_tools` it / denylist absent | weak (model-controllable) |
-| 2 | **Permission gate (06)** — default-deny, `ask`+HITL | misconfigured to `allow`; no human at `ask` | medium (config + human) |
-| 3 | **`ShellGate`** — allowlist/denylist/argv/cwd | regex bypass; `use_shell:true`; allowlist too broad | medium (in-process, regex) |
-| 4 | **Sandbox** — container/jail, no network, read-only FS, ulimits | sandbox escape (kernel bug) | **strong** (OS-enforced) |
+| 1 | **Not loaded** — deferred + meta denylist | model never loads it | weak (model-controllable) |
+| 2 | **F06 permission + HITL** | allow-listed without `ask`; human rubber-stamps | **PRIMARY — human approves** |
+| 3 | **`ShellGate` denylist/allowlist/cwd** | regex bypass; allow-all + no denylist hit | backstop (footgun guard) |
+| 4 | **Sandbox executor** | sandbox escape; `mode: host` | **strong, opt-in** (config flip) |
 
-**No single layer is trusted.** The light gate (this plan, Phases 1–3) ships
-layers 1–3. **Layer 4 is required before production scheduling** and is the reason
-for deferral. The matcher (layer 3) is a *regex over a string* — it is a
-convenience and a speed bump, **not** a security boundary. A regex allowlist is
-defeatable (encoding tricks, unusual whitespace, argument injection within an
-allowed binary, e.g. `find . -exec sh -c …`). **Treat layer 3 as best-effort and
-put the real boundary in layer 4.**
+### Mitigations that always apply (host or sandbox)
 
-### Concrete mitigations (light gate, layers 1–3)
+- **Default-deny to load.** `shell:*` is F06 dangerous-default-deny; an agent must
+  explicitly `allow`-list `shell:run_shell` to use it at all.
+- **HITL approval.** With the recommended `allow`+`ask` recipe, every command is
+  human-approved before it runs (`once`/`thread`/`always` scopes).
+- **Denylist backstop.** `rm -rf`, `sudo`/`su`, `dd`, `mkfs`, `shutdown`/`reboot`,
+  `chmod 777`, fork bombs — shipped, non-removable, added to per-agent `deny`.
+- **Timeout + process-tree kill.** `wait_for(timeout_s)`; on expiry the whole tree
+  is killed (POSIX `killpg`, Windows `taskkill /T /F`) — no orphans.
+- **Output cap, twice.** `_cap_shell_output` at the source + `_cap_tool_text` at
+  ingestion — no context-window DoS from a chatty command.
+- **Environment scrubbing.** Only `env_passthrough` vars reach the child; secrets
+  (`OPENROUTER_API_KEY`, `DATABASE_URL`, `LANGFUSE_*`) are **not** inherited — an
+  `env`/`printenv` cannot exfiltrate them.
+- **Audit, always.** `pre_tool` (intent) + `post_tool` (outcome) on every call,
+  including `deny`/`timeout`/`blocked`.
 
-- **Default-deny everywhere.** `ShellConfig.enabled=False` default; empty `allow`
-  ⇒ deny all (validator-enforced fail-closed); `permissions.yaml` default-deny;
-  not in any `core_tools`. Four "off" switches; **all** must be flipped to run.
-- **cwd confinement.** Every command runs with cwd resolved *inside*
-  `workdir`; a requested `cwd` is `.resolve()`d and checked with `relative_to`
-  against the root — symlink/`..` traversal is rejected because resolution happens
-  before the containment test.
-- **No shell by default.** `use_shell=False` ⇒ `create_subprocess_exec(*argv)`,
-  not `_shell(...)`. Shell metacharacters (`; & | < > $ \` `) are rejected in argv.
-  Pipelines/redirection require *both* `use_shell` and `allow_pipelines` — two
-  explicit, dangerous opt-ins, each logged loudly.
-- **Network egress denied by default.** `curl`, `wget`, `nc`, `ssh`, `scp` are in
-  the shipped deny defaults. (Real enforcement is layer 4 with no network
-  namespace — the regex only stops the *obvious* cases.)
-- **Destructive patterns denied by default.** `rm -rf`, `sudo`/`su`, `dd`, `mkfs`,
-  `shutdown`/`reboot`, `chmod 777`, fork bombs — shipped denylist, *added to* (not
-  replaceable by) per-agent config.
-- **Timeout.** `asyncio.wait_for(..., timeout_s)`; on expiry the process **tree**
-  is killed (a bare `proc.kill()` orphans children — see § Cross-platform).
-- **Output cap, twice.** `_cap_shell_output` at the source (bytes) +
-  `_cap_tool_text` at ingestion ([`nodes.py:295`](../../app/graph/nodes.py)).
-  Prevents context-window DoS from a chatty command.
-- **Environment scrubbing.** Only `env_passthrough` vars reach the child —
-  secrets in the parent process env (`OPENROUTER_API_KEY`, `DATABASE_URL`,
-  `LANGFUSE_*`) are **not** inherited. This is critical: an allowed `env` or
-  `printenv` must not exfiltrate credentials.
-- **Audit, always (plan 01).** `pre_tool` logs `{agent_id, user_id, thread_id,
-  command, cwd, ts}`; `post_tool` logs `{exit_code, stdout_bytes, stderr_bytes,
-  duration_ms, truncated}`. Both fire even on `deny`/`timeout`. The audit record is
-  written *before* approval is even sought, so a denied attempt is still recorded.
+### The secure sandbox tier (the config flip)
 
-### The strong option — container / jail sandbox (precede scheduling)
+`mode: sandbox` swaps the *executor* behind the unchanged `GateDecision`:
+`create_subprocess_shell(command)` becomes
+`create_subprocess_exec(*launcher, *argv)` where `launcher` is the operator's
+`sandbox_launcher` template. Recommended templates:
 
-The light gate cannot contain a kernel-level adversary or a clever
-argument-injection that escapes the regex. Before shell is actually scheduled,
-implement **layer 4**, one of:
+- **Container:** `docker run --rm --network none -v {workdir}:{workdir} -w {cwd}
+  --read-only --pids-limit 256 --memory 512m --cpus 1 --cap-drop ALL {image}` —
+  strongest portable option (needs Docker/Podman; on Windows, Docker Desktop).
+- **WSL2:** `wsl -e bash -lc` — POSIX isolation from the Windows host FS, lighter
+  than a container, weaker isolation.
+- **nsjail/bubblewrap (Linux):** namespace + seccomp jail.
 
-- **Container (Docker/Podman):** run each command in a throwaway container —
-  `--network none`, read-only root FS with a single writable bind-mount at the
-  confinement root, `--pids-limit`, `--memory`, `--cpus`, `--cap-drop ALL`, a
-  non-root user, `--read-only`, no `--privileged`. Strongest portable option.
-- **`nsjail` / `bubblewrap` / `firejail` (Linux):** namespace + seccomp jail
-  without full container overhead. Lower latency than Docker per call.
-- **Windows sandbox / Job Objects:** on Windows, a Job Object with memory/active-
-  process limits + a restricted token; or Windows Sandbox for heavyweight
-  isolation. (Cross-platform parity is itself a design question — § Cross-platform.)
+The gate, audit hooks, and tool body are unchanged across the swap — only the
+*executor* differs. Setting `confine: true` is recommended in sandbox mode.
 
-The `ShellGate`/tool body is designed so layer 4 slots in **behind** the same
-`GateDecision`: `create_subprocess_exec(*argv)` becomes
-`create_subprocess_exec("docker","run","--rm","--network","none", …, *argv)` with
-no change to the gate or the audit hooks. The decision boundary stays; only the
-*executor* is swapped.
+### Residual risks (documented, accepted with the Claude-Code posture)
 
-### Residual risks (documented, accepted only with sign-off)
-
-- **Regex allowlist defeat / argument injection** (e.g. `find -exec`, `git` with
-  `core.fsmonitor`, an allowed interpreter running attacker code): the in-process
-  gate cannot fully prevent this. **Layer 4 mitigates; light gate does not.**
-- **TOCTOU on cwd:** the dir is checked then used. A concurrent rename could move
-  it; confinement root should be agent-owned and not writable by other principals.
-- **Resource exhaustion** beyond CPU time (fork storms, disk fill): timeout +
-  byte-cap don't bound disk or process count. Layer 4 `--pids-limit`/quota does.
-- **Approval fatigue** (06): if every shell call is `ask`, operators rubber-stamp.
-  Mitigate with a *narrow* allow-always scoped to a specific command pattern, not
-  blanket `local:run_shell`.
-- **Cross-platform shell-injection asymmetry:** a deny regex tuned for POSIX may
-  miss a PowerShell equivalent (and vice-versa) — § Cross-platform.
+- **Host blast radius in `mode: host`.** By design. Mitigated by HITL approval, not
+  containment. Operators wanting containment set `mode: sandbox`.
+- **Approval fatigue.** Blanket `allow_always` on `shell:run_shell` removes the
+  human gate. Prefer `thread`-scoped grants; reserve `always` for trusted contexts.
+- **Regex denylist defeat / argument injection** (`find -exec`, interpreter abuse):
+  the backstop is best-effort. Real containment is `mode: sandbox`.
+- **Cross-platform metachar asymmetry:** a deny regex tuned for POSIX may miss a
+  PowerShell equivalent — pin `shell_executable` so the denylist targets a known
+  shell (§ Cross-platform).
+- **TOCTOU on cwd** (when `confine: true`): dir checked then used; keep the
+  confinement root agent-owned.
 
 ## Cross-platform shell invocation (Windows + Bash)
 
-This project runs on **Windows (PowerShell primary)** and also uses a **Bash
-tool** (Git Bash / POSIX `sh`). `run_shell` must behave predictably on both.
+This project runs on **Windows (PowerShell primary)** and a **Bash tool** (Git
+Bash / POSIX `sh`). `run_shell` must behave predictably on both.
 
-- **Default mode (`use_shell=False`) is OS-agnostic** for the common case: the
-  command is parsed with `shlex.split(command, posix=(os.name != "nt"))` and run
-  via `create_subprocess_exec(*argv)`. The binary is resolved on `PATH`. `ls`,
-  `python`, `git`, etc. work the same way on both OSes; this is the recommended,
-  safest mode and avoids the entire shell-quoting/injection surface.
-- **Shell mode (`use_shell=True`) needs an explicit interpreter.** Do **not** rely
-  on the OS default (`cmd.exe` on Windows, `/bin/sh` on POSIX) — they have
-  different metacharacter semantics, which means a denylist tuned for one shell is
-  blind to the other. `shell_executable` pins it: e.g.
-  `C:\Program Files\Git\bin\bash.exe` to force POSIX `sh` semantics on Windows, or
-  `pwsh` for PowerShell. The chosen shell determines which deny patterns are
-  meaningful — the config must document which shell its deny list targets.
-- **Process-tree kill differs by OS.** `_kill_tree`:
-  - **POSIX:** spawn with `start_new_session=True` (own process group), then
-    `os.killpg(os.getpgid(proc.pid), signal.SIGKILL)` on timeout — kills children
-    too.
-  - **Windows:** spawn with `creationflags=CREATE_NEW_PROCESS_GROUP`, then
-    `proc.kill()` plus a `taskkill /T /F /PID <pid>` fallback to reap the tree
-    (Windows has no process groups in the POSIX sense).
+- **Pin the interpreter when `use_shell=true`.** Do not rely on the OS default
+  (`cmd.exe` vs `/bin/sh`) — different metacharacter semantics mean a denylist
+  tuned for one shell is blind to the other. Set `shell_executable`, e.g.
+  `C:\Program Files\Git\bin\bash.exe` (POSIX `sh` on Windows) or `pwsh`. The config
+  documents which shell its denylist targets.
+- **Exec mode (`use_shell=false` / sandbox) is OS-agnostic** for the common case:
+  `shlex.split(command, posix=(os.name != "nt"))` → `create_subprocess_exec`.
+- **Process-tree kill differs by OS.** POSIX: `start_new_session=True` then
+  `os.killpg(os.getpgid(pid), SIGKILL)`. Windows: `CREATE_NEW_PROCESS_GROUP` then
+  `taskkill /T /F /PID`.
 - **Path confinement is case-insensitive on Windows.** `relative_to` after
-  `.resolve()` handles drive letters and `..`, but the deny patterns for traversal
-  (`\.\./`) should also account for backslashes (`\.\.\\`).
-- **Recommendation:** ship with `use_shell=False` only. Treat `use_shell=True` as
-  an advanced, per-agent, signed-off escape hatch, never a default — it reopens
-  the metacharacter-injection surface the exec path closes.
-
-## Audit log destination
-
-Deployment is **dev-first** ([`README.md`](README.md)); the audit sink must be
-defined regardless of backend:
-
-- **Dev (no `DATABASE_URL`):** structured JSON lines via **loguru** (already the
-  project logger — used throughout `nodes.py`, `graph.py`, `bootstrap.py`) to a
-  dedicated sink `./data/audit/shell-audit.jsonl`. Plan 01's `post_tool` hook
-  writes the record; one line per invocation (intent + outcome merged on
-  completion, or two correlated lines keyed by `tool_call_id`).
-- **Prod (`DATABASE_URL` set):** the same hook writes to a `tool_audit` table
-  (append-only) alongside the loguru line, so the audit survives container
-  restarts and is queryable. Schema: `(ts, user_id, agent_id, thread_id,
-  tool_call_id, command, cwd, decision, exit_code, bytes_out, duration_ms,
-  truncated)`.
-- **Observability:** also emit a Langfuse span (the handler is already wired in
-  `main.py`) per shell call for tracing, but Langfuse is **not** the system of
-  record — the JSONL/table is, because audit must not depend on a third-party
-  service being reachable.
-
-A `deny`/`timeout`/`blocked` outcome is logged with the same fidelity as a
-success — **denied attempts are the most security-relevant records.**
+  `.resolve()` handles drive letters and `..`; traversal deny patterns should cover
+  backslashes too.
 
 ## Acceptance criteria
 
-1. **Default-deny.** With no opt-in, `run_shell` is not registered, not
-   discoverable via `search_tools`, not loadable, and `permissions.yaml`
-   default-denies it. A fresh agent cannot run any command.
-2. **Approval-gated.** With shell enabled + permission set to `ask`, a command
-   call raises the HITL interrupt and runs **only** after human approval; on
-   denial it returns a clean error `ToolMessage` (same shape as the "not active"
-   path, [`nodes.py:254-263`](../../app/graph/nodes.py)).
-3. **Timeout-bounded.** A command exceeding `timeout_s` is killed (tree) and
-   returns `[timeout: …]`; no orphaned child survives.
-4. **Size-bounded.** Output over `max_output_bytes` is truncated with a visible
-   marker at the source and again capped at ingestion.
-5. **cwd-confined.** A command with `cwd` resolving outside `workdir` is denied;
-   `..`/symlink traversal is rejected.
-6. **Matcher works.** A command matching the deny list (or not matching allow) is
-   blocked *before* any process spawns; deny wins over allow.
-7. **Fully audited.** Every invocation — allow, deny, timeout, error — produces an
+1. **Default off.** With no `shell_policy.yaml` (or `enabled:false`), `run_shell`
+   is not registered, not discoverable, not loadable. A fresh agent cannot run any
+   command.
+2. **Permission-gated.** With shell enabled and the `allow`+`ask` recipe, a command
+   raises the HITL interrupt and runs **only** after approval; without an `allow`
+   entry, `shell:*` default-deny returns a clean error `ToolMessage`.
+3. **Host execution.** In `mode: host`, an approved command runs on the host with
+   cwd at the project root (or the per-call `cwd`), real shell semantics
+   (pipelines/redirects work).
+4. **Sandbox execution.** In `mode: sandbox`, the same approved command runs via
+   the `sandbox_launcher` (verified with a stub launcher in tests); the gate, audit,
+   and tool body are unchanged.
+5. **Timeout-bounded.** A command exceeding `timeout_s` is killed (tree) and returns
+   `[timeout: …]`; no orphaned child survives.
+6. **Size-bounded.** Output over `max_output_bytes` is truncated with a visible
+   marker at the source and capped again at ingestion.
+7. **Denylist backstop.** A command matching a shipped/agent deny pattern is blocked
+   before any process spawns, even when the permission gate would allow it.
+8. **Confinement (opt-in).** With `confine:true`, a `cwd` resolving outside the root
+   is denied; `..`/symlink traversal rejected.
+9. **Fully audited.** Every invocation — allow, deny, timeout, error — produces an
    audit record (intent + outcome) at the defined sink.
-8. **Secrets not leaked.** `env`/`printenv` (if allowed) shows only
-   `env_passthrough` vars; no `OPENROUTER_API_KEY`/`DATABASE_URL` in the child env.
-9. **Cross-platform.** The same `allow`ed `ls`/`python --version` command works on
-   Windows and POSIX in `use_shell=False` mode.
-10. **No regression.** `mypy .` clean; with shell disabled (default) the graph,
-    tool dispatch, and all existing tests behave identically — zero overhead.
+10. **Secrets not leaked.** `env`/`printenv` shows only `env_passthrough` vars; no
+    `OPENROUTER_API_KEY`/`DATABASE_URL` in the child env.
+11. **Cross-platform.** The same approved command works on Windows and POSIX; the
+    process-tree kill works on each.
+12. **No regression.** `mypy .` clean; with shell disabled (default) the graph, tool
+    dispatch, and all existing tests behave identically — zero overhead.
 
 ## Testing
 
 All gate tests run **without spawning a real process** (test `ShellGate.check`
 directly), so they are deterministic and CI-safe.
 
-- **Gate unit** (`ShellGate.check`): deny wins over allow; empty allow denies all;
-  unmatched command denied; argv parse failure denied; shell metacharacters in
-  argv denied (when `allow_pipelines=false`); cwd inside root allowed; cwd outside
-  root denied; `..` traversal denied; non-existent cwd denied; `enabled=false`
-  always denies.
-- **Config validator**: `enabled:true` + empty `allow` raises; `allow_pipelines`
-  without `use_shell` raises; missing file → `ShellConfig(enabled=False)`.
-- **Output cap**: `_cap_shell_output` truncates at byte boundary with marker;
-  under-limit returns unchanged + `was_truncated=False`.
-- **Tool body** (with a *fake* benign command on a temp dir, gated to allow): exit
-  code captured; stdout/stderr rendered; timeout path kills and returns `[timeout]`
-  (use a sleep command bounded to a sub-second `timeout_s`); spawn-error path
-  returns `[error: …]`.
-- **Env scrub**: child env excludes a sentinel secret set in the parent.
-- **Registration**: `build_local_registry(store, profile)` registers
-  `local:run_shell` iff `shell_policy.yaml.enabled`; absent/false ⇒ not in
+- **Gate unit:** denylist wins; empty allow ⇒ allow-all; non-empty allow with no
+  match ⇒ deny; argv parse failure denied; `confine:true` cwd-outside denied;
+  `..` traversal denied; non-existent cwd denied; `enabled:false` always denies.
+- **Config validator:** `mode:sandbox` + `enabled` without `sandbox_launcher`
+  raises; missing file → `ShellConfig(enabled=False)`.
+- **Output cap:** `_cap_shell_output` truncates at byte boundary with marker;
+  under-limit unchanged + `was_truncated=False`.
+- **Tool body (benign command, temp dir, gated to allow):** exit code captured;
+  stdout/stderr rendered; timeout path kills and returns `[timeout]` (sub-second
+  `timeout_s` + a sleep); spawn-error path returns `[error: …]`.
+- **Sandbox executor:** a stub `sandbox_launcher` (e.g. an echo wrapper) verifies
+  the launcher prefix is prepended to argv and the result flows back.
+- **Env scrub:** child env excludes a sentinel secret set in the parent.
+- **Registration:** `build_local_registry(store, profile)` registers
+  `shell:run_shell` iff `shell_policy.yaml.enabled`; absent/false ⇒ not in
   `registry.all_descriptors()`.
-- **Permission integration (with 06)**: default-deny blocks; `ask` interrupts;
-  approval runs; allow-always skips the second prompt.
-- **Audit integration (with 01)**: `pre_tool`/`post_tool` records written for
-  allow, deny, and timeout outcomes.
-- **Cross-platform**: parametrize the benign-command test for `os.name in {"nt",
+- **Permission integration (F06):** `shell:run_shell` default-denies with no
+  `allow`; `allow`+`ask` interrupts; approval runs; `allow_always` skips the next
+  prompt.
+- **Audit integration (F01):** `pre_tool`/`post_tool` records written for allow,
+  deny, and timeout outcomes.
+- **Cross-platform:** parametrize the benign-command test for `os.name in {"nt",
   "posix"}`; assert process-tree kill on each.
-- **Verification gate**: `mypy .` + the suite; a manual smoke test on **both**
-  Windows and a POSIX shell before any merge; a security review sign-off on the
-  shipped deny defaults and the decision on layer 4.
+- **Verification gate:** `mypy .` + the suite; a manual smoke on **both** Windows
+  and a POSIX shell; security review of the shipped deny defaults + env scrub.
 
 ## Phased task checklist
 
-> **Phase 0 is a precondition gate, not a build step. Do not enter Phase 1 until
-> Phase 0 is satisfied.**
-
-- [ ] **Phase 0 — Precondition gate (DEFERRAL HOLD).**
-  - [ ] Plan 06 (Tool Permission) shipped **and proven in production** (real
-        `ask`/`deny`/`allow-always` traffic).
-  - [ ] Plan 01 (Hooks) `pre_tool`/`post_tool` available and audited.
-  - [ ] Plan 02 (HITL) interrupt/resume validated (the `ask` path).
-  - [ ] Explicit sign-off on the **sandbox tier** to ship (light gate only =
-        documented risk acceptance; otherwise layer 4 required first).
-
-- [ ] **Phase 1 — Gate + tool (offline, no process needed for the gate).**
-  - [ ] `app/tools/shell_models.py` — `ShellConfig`, `GateDecision`, fail-closed
-        validator.
+- [ ] **Phase 1 — Gate + models + loaders (offline, no process needed).**
+  - [ ] `app/tools/shell_models.py` — `ShellConfig`, `GateDecision`, `ExecMode`,
+        validator (sandbox needs launcher).
   - [ ] `app/tools/shell.py` — `ShellGate`, `_cap_shell_output`, `_scrub_env`,
-        `_kill_tree`, `make_shell_tool` (async).
+        `_kill_tree` (host path only this phase).
   - [ ] `app/core/config.py` — `load_shell_config()`.
   - [ ] `app/core/agent_profiles.py` — `AgentProfile.load_shell_config()`.
   - [ ] `app/agents/<agent_id>/shell_policy.yaml` — `enabled:false` default for
         every agent.
-  - [ ] `tests/test_shell.py` — full gate + validator + cap + env-scrub unit
-        suite.
+  - [ ] `tests/test_shell.py` — gate + validator + cap + env-scrub unit suite.
 
-- [ ] **Phase 2 — Registration + permission wiring.**
-  - [ ] `app/tools/bootstrap.py` — conditional `make_shell_tool` registration via
-        `profile.load_shell_config().enabled`; thread `profile` into
-        `build_local_registry` (and from `main.py`/`chat_once.py`).
-  - [ ] `permissions.yaml` (06) — default-deny `local:run_shell`; `ask` template.
-  - [ ] Confirm deferred-only: never in `core_tools`; optional `denylist` entry.
-  - [ ] Permission integration tests (default-deny, `ask`→approve, allow-always).
+- [ ] **Phase 2 — Host executor + registration + permission wiring.**
+  - [ ] `app/tools/shell.py` — `make_shell_tool` async, host executor
+        (`create_subprocess_shell`).
+  - [ ] `app/tools/bootstrap.py` — conditional registration under `shell` ns via
+        `profile.load_shell_config().enabled`.
+  - [ ] Document the `allow`+`ask` recipe in a shipped agent's `permissions.yaml`
+        (e.g. `researcher`) as the reference opt-in.
+  - [ ] Permission integration tests (default-deny, `allow`+`ask`→approve,
+        allow-always).
+  - [ ] Tool-body tests (exit code, stdout/stderr, timeout, spawn error).
 
-- [ ] **Phase 3 — Audit + observability + cross-platform hardening.**
-  - [ ] `hooks.yaml` (01) — `pre_tool`/`post_tool` audit hooks matching
-        `local:run_shell`.
-  - [ ] Audit sink: `./data/audit/shell-audit.jsonl` (dev) + `tool_audit` table
-        (prod); `docs/audit-log.md`.
-  - [ ] Cross-platform `_kill_tree` (POSIX process group / Windows `taskkill /T`);
+- [ ] **Phase 3 — Audit + cross-platform hardening.**
+  - [ ] `app/tools/shell_audit.py` — `log_intent` (pre_tool) / `log_outcome`
+        (post_tool); sink `./data/audit/shell-audit.jsonl` (dev) + `tool_audit`
+        table (prod); `docs/audit-log.md`.
+  - [ ] `hooks.yaml` audit entries matching `shell:*`.
+  - [ ] Cross-platform `_kill_tree` (POSIX killpg / Windows `taskkill /T`);
         `os.name`-aware `shlex`; Windows path-traversal deny patterns.
-  - [ ] Manual smoke test on Windows **and** POSIX; Langfuse span per call.
+  - [ ] Manual smoke on Windows **and** POSIX; Langfuse span per call.
   - [ ] Security review of shipped deny defaults + env scrub.
 
-- [ ] **Phase 4 — Sandbox tier (REQUIRED before real scheduling).**
-  - [ ] Choose layer 4 (Docker/Podman vs nsjail/bubblewrap vs Windows Job Object).
-  - [ ] Swap the *executor* behind the unchanged `GateDecision`: wrap `argv` in the
-        sandbox launcher (`--network none`, read-only FS, writable confinement
-        mount, pids/memory/cpu limits, `--cap-drop ALL`, non-root).
-  - [ ] Add the sandbox runtime as a `pyproject.toml` / deployment dependency.
-  - [ ] Re-run the full acceptance suite *inside* the sandbox; pen-test the
-        argument-injection escapes (`find -exec`, interpreter abuse).
-  - [ ] Final security sign-off → only now is shell eligible for scheduling.
+- [ ] **Phase 4 — Secure sandbox executor (config flip).**
+  - [ ] `app/tools/shell.py` — sandbox path: prepend `sandbox_launcher` template
+        (`{workdir}`/`{cwd}`/`{image}` interpolation) to argv via
+        `create_subprocess_exec`.
+  - [ ] Sandbox executor tests with a stub launcher; one real Docker/WSL smoke
+        documented (operator-run, not CI-gated).
+  - [ ] Document recommended launcher templates (container hardening flags, WSL,
+        nsjail) in `docs/audit-log.md` / the policy file comments.
+  - [ ] Re-run the acceptance suite in `mode: sandbox` with the stub launcher.
 ```

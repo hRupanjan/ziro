@@ -16,7 +16,11 @@ from __future__ import annotations
 from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 
-from app.core.config import load_handoff_config, load_webfetch_config
+from app.core.config import (
+    load_handoff_config,
+    load_shell_config,
+    load_webfetch_config,
+)
 from app.tools.registry import ToolRegistry
 
 
@@ -52,6 +56,23 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
 
         for t in make_webfetch_tools(wcfg):
             registry.register(t, "webfetch")
+    # F10 Shell: registered ONLY when the agent's policy enables it. Off by default,
+    # so the tool is not even discoverable (search_tools won't surface it). Under the
+    # "shell" namespace → qualified name "shell:run_shell" (F06 default-deny key).
+    scfg = profile.load_shell_config() if profile is not None else load_shell_config()
+    if scfg.enabled:
+        from loguru import logger
+
+        from app.tools.shell import make_shell_tool
+
+        for t in make_shell_tool(scfg):
+            registry.register(t, "shell")
+        logger.warning(
+            "run_shell REGISTERED for agent '{}' (mode={}). Ensure permissions.yaml "
+            "allow+ask gates shell:run_shell.",
+            getattr(profile, "agent_id", "?"),
+            scfg.mode,
+        )
     return registry
 
 

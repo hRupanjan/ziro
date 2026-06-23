@@ -1,0 +1,25 @@
+enabled: true               # master flag — false fully bypasses compaction
+
+# Percentage-of-window triggering
+trigger_pct: 0.75           # compact when request exceeds 75% of usable input budget
+target_pct: 0.50            # compact down toward 50% (hysteresis band)
+reserved_output_tokens: null   # null → auto from model max_completion_tokens; int overrides (clamped to model cap)
+auto_output_ceiling: 8192      # ceiling applied when auto-deriving the output budget
+schema_headroom_pct: 0.05      # cushion for system prompt + bound tool schemas
+
+# Window resolution
+model_context_window: null     # null → resolve from OpenRouter /models; int → override
+default_context_window: 32000  # fallback when resolution fails
+# Research threads run long and tool-heavy; cap cost independent of window size.
+absolute_trigger_cap: 60000    # effective trigger = min(pct-budget, cap)
+
+# Retention / strategy
+keep_recent_min: 8
+max_tool_message_tokens: 6000  # research tool outputs are larger
+max_tool_message_pct: 0.15     # also cap at 15% of usable input budget (per-model); effective cap = min of the two
+strategy: hybrid               # hybrid | trim
+
+# Summarizer
+summary_model: null            # null → reuse the agent's meta.yaml model
+summary_max_tokens: 768
+extract_facts: false           # Phase 4
