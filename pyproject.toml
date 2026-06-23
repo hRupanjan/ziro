@@ -36,6 +36,7 @@ dependencies = [
     # Monitoring
     "langfuse",
     # Utilities
+    "httpx", # web_fetch tool HTTP client (F-webfetch); also a LangChain transitive dep
     "python-dotenv",
     "rich>=13.0",
     # PII detection — Presidio needs the spaCy en_core_web_lg model, declared as a

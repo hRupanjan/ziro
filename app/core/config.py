@@ -123,6 +123,23 @@ def load_handoff_config(path: str | Path | None = None):
     return HandoffConfig(**data)
 
 
+def load_webfetch_config(path: str | Path | None = None):
+    """Load ``webfetch_policy.yaml`` → ``WebFetchConfig`` (F-webfetch).
+
+    Mirrors ``load_handoff_config()``: a missing file yields library defaults
+    (feature on). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_webfetch_config``.
+    """
+    from app.webfetch.models import WebFetchConfig
+
+    path = Path(path) if path is not None else Path("webfetch_policy.yaml")
+    if not path.exists():
+        return WebFetchConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return WebFetchConfig(**data)
+
+
 def load_hooks_config(path: str | Path | None = None):
     """Load ``hooks.yaml`` → ``HooksConfig``.
 

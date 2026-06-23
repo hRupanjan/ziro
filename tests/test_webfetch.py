@@ -1,0 +1,153 @@
+"""Tests for F-webfetch — the ``web_fetch`` deferred tool, its policy model,
+per-file config fallback, SSRF/scheme guards, truncation, and the bootstrap
+registration gate (mirrors ``test_handoff.py``).
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+
+from app.webfetch.models import WebFetchConfig
+from app.webfetch.tool import _html_to_text, _validate, make_webfetch_tools
+
+
+# --------------------------------------------------------------------------- #
+# WebFetchConfig
+# --------------------------------------------------------------------------- #
+def test_webfetch_config_defaults():
+    cfg = WebFetchConfig()
+    assert cfg.enabled is True
+    assert cfg.block_private_hosts is True
+    assert cfg.allowed_schemes == ["http", "https"]
+    assert cfg.max_content_chars > 0
+
+
+def test_webfetch_config_override():
+    cfg = WebFetchConfig(enabled=False, max_content_chars=10)
+    assert cfg.enabled is False
+    assert cfg.max_content_chars == 10
+
+
+# --------------------------------------------------------------------------- #
+# load_webfetch_config — per-file fallback (mirrors load_handoff_config)
+# --------------------------------------------------------------------------- #
+def test_load_webfetch_config_missing_file_yields_defaults():
+    from app.core.config import load_webfetch_config
+
+    cfg = load_webfetch_config("definitely_missing_webfetch_policy.yaml")
+    assert isinstance(cfg, WebFetchConfig)
+    assert cfg.enabled is True
+
+
+def test_load_webfetch_config_reads_file():
+    from app.core.config import load_webfetch_config
+
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".yaml", delete=False, encoding="utf-8"
+    ) as f:
+        f.write("enabled: false\nmax_content_chars: 5\n")
+        path = f.name
+    try:
+        cfg = load_webfetch_config(path)
+        assert cfg.enabled is False
+        assert cfg.max_content_chars == 5
+    finally:
+        os.unlink(path)
+
+
+def test_profile_load_webfetch_config():
+    from app.core.agent_profiles import get_agent_profile
+
+    profile = get_agent_profile("researcher")
+    cfg = profile.load_webfetch_config()
+    assert isinstance(cfg, WebFetchConfig)
+    assert cfg.enabled is True
+
+
+# --------------------------------------------------------------------------- #
+# HTML → text
+# --------------------------------------------------------------------------- #
+def test_html_to_text_strips_markup_and_script():
+    html = "<html><head><style>x{}</style></head><body><h1>Hi</h1>" \
+           "<script>evil()</script><p>Body text.</p></body></html>"
+    text = _html_to_text(html)
+    assert "Hi" in text
+    assert "Body text." in text
+    assert "evil" not in text
+    assert "x{}" not in text
+
+
+# --------------------------------------------------------------------------- #
+# _validate — scheme + SSRF guards
+# --------------------------------------------------------------------------- #
+def test_validate_rejects_disallowed_scheme():
+    cfg = WebFetchConfig()
+    assert _validate("file:///etc/passwd", cfg) is not None
+    assert _validate("ftp://example.com/x", cfg) is not None
+
+
+def test_validate_rejects_loopback_when_blocking():
+    cfg = WebFetchConfig(block_private_hosts=True)
+    assert _validate("http://127.0.0.1/admin", cfg) is not None
+    assert _validate("http://localhost/admin", cfg) is not None
+
+
+def test_validate_allows_private_when_blocking_off():
+    cfg = WebFetchConfig(block_private_hosts=False)
+    assert _validate("http://127.0.0.1/x", cfg) is None
+
+
+def test_validate_denylist_host():
+    cfg = WebFetchConfig(block_private_hosts=False, denylist_hosts=["evil.test"])
+    assert _validate("http://evil.test/path", cfg) is not None
+    assert _validate("http://good.test/path", cfg) is None
+
+
+# --------------------------------------------------------------------------- #
+# web_fetch tool — refusal path is reachable without network
+# --------------------------------------------------------------------------- #
+def _get_tool(cfg=None):
+    tools = make_webfetch_tools(cfg or WebFetchConfig())
+    assert len(tools) == 1
+    tool = tools[0]
+    assert tool.name == "web_fetch"
+    return tool
+
+
+def test_web_fetch_refuses_loopback_without_network():
+    tool = _get_tool()
+    out = tool.invoke({"url": "http://127.0.0.1:8080/secret"})
+    assert "refused" in out.lower()
+
+
+def test_web_fetch_refuses_bad_scheme():
+    tool = _get_tool()
+    out = tool.invoke({"url": "file:///etc/passwd"})
+    assert "refused" in out.lower()
+
+
+# --------------------------------------------------------------------------- #
+# bootstrap registration — gated by enabled (mirrors handoff)
+# --------------------------------------------------------------------------- #
+def test_bootstrap_registers_webfetch_tool():
+    from langgraph.store.memory import InMemoryStore
+
+    from app.tools.bootstrap import build_local_registry
+
+    registry = build_local_registry(InMemoryStore())
+    names = [d.qualified_name for d in registry.all_descriptors()]
+    assert "webfetch:web_fetch" in names
+
+
+def test_bootstrap_skips_webfetch_tool_when_disabled(monkeypatch):
+    from langgraph.store.memory import InMemoryStore
+
+    from app.tools import bootstrap
+
+    monkeypatch.setattr(
+        bootstrap, "load_webfetch_config", lambda: WebFetchConfig(enabled=False)
+    )
+    registry = bootstrap.build_local_registry(InMemoryStore())
+    names = [d.qualified_name for d in registry.all_descriptors()]
+    assert "webfetch:web_fetch" not in names

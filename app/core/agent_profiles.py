@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from app.memory.models import MemoryConfig
     from app.permissions.models import PermissionPolicy
     from app.subagents.models import SpawnPolicy
+    from app.webfetch.models import WebFetchConfig
 
 from app.core.paths import AGENTS_DIR
 MANIFEST = AGENTS_DIR / "registry.yaml"
@@ -124,6 +125,11 @@ class AgentProfile:
         from app.core.config import load_subagent_policy
 
         return load_subagent_policy(self._resolve("subagent_policy.yaml"))
+
+    def load_webfetch_config(self) -> "WebFetchConfig":
+        from app.core.config import load_webfetch_config
+
+        return load_webfetch_config(self._resolve("webfetch_policy.yaml"))
 
 
 def _read_manifest() -> dict:

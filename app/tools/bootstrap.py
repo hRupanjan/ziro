@@ -16,7 +16,7 @@ from __future__ import annotations
 from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 
-from app.core.config import load_handoff_config
+from app.core.config import load_handoff_config, load_webfetch_config
 from app.tools.registry import ToolRegistry
 
 
@@ -44,6 +44,14 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     if hcfg.enabled:
         for t in make_handoff_tools(hcfg):
             registry.register(t, "handoff")
+    # F-webfetch: register web_fetch under "webfetch" (deferred tool), gated by the
+    # per-agent webfetch_policy.yaml `enabled` flag (off → tool unregistered).
+    wcfg = profile.load_webfetch_config() if profile is not None else load_webfetch_config()
+    if wcfg.enabled:
+        from app.webfetch.tool import make_webfetch_tools
+
+        for t in make_webfetch_tools(wcfg):
+            registry.register(t, "webfetch")
     return registry
 
 

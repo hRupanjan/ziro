@@ -103,6 +103,7 @@ Automatic conversation compaction keeps a turn's request under a configurable fr
 | `spawn_subagent(agent_id, task)` | Deferred (`subagent`) | Delegate a self-contained subtask to a child agent in ISOLATED context; returns one concise result |
 | `dispatch_subagents(tasks)` | Deferred (`subagent`) | Parallel fan-out (gated by `enable_parallel`); one result block per child |
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped) |
+| `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page, return cleaned text (HTML stripped, truncated); SSRF-guarded. Gated by `webfetch_policy.yaml` `enabled` |
 
 ### Subagents (F09)
 
@@ -135,6 +136,25 @@ keyed by `(agent_id, permission_fingerprint)`).
   tools in a second pass (after the registry exists) under namespace `subagent`; a
   late-bound `SpawnContext` carries `llm`/`store`/`checkpointer`/`registry`/`parent_core`.
 
+### Web Fetch (F-webfetch)
+
+A `web_fetch(url)` **deferred** tool (namespace `webfetch`) that fetches an
+http/https page and folds back cleaned, length-capped text. Composed exactly like
+F07 handoff: a per-agent `app/agents/<id>/webfetch_policy.yaml` (`WebFetchConfig`,
+per-file root fallback via `AgentProfile.load_webfetch_config`) with an `enabled`
+master flag — **off ⇒ the tool is never registered** in `build_local_registry`, so
+it is invisible to discovery (`search_tools`) and the F09 permission view. That
+absence is the disable switch (no separate runtime gate needed).
+
+- **Discovery** — deferred, so it is not in any `core_tools`; the model finds it via
+  `search_tools("fetch url")` then `load_tools(["webfetch:web_fetch"])`.
+- **Safety** — an SSRF guard (`block_private_hosts`, on by default) resolves the host
+  and refuses loopback / private / link-local / reserved targets, re-checking the
+  **final** URL after redirects; only `allowed_schemes` (http/https) pass, plus an
+  explicit `denylist_hosts` substring blocklist.
+- **Output** — HTML is reduced to text with the stdlib parser (no new dep beyond
+  `httpx`) and truncated to `max_content_chars`.
+
 ### Key Modules
 
 All Python source lives under the `app/` package (see `docs/folder-architecture.md`): cross-cutting foundation in `app/core/`, thin entry points in `app/cli/`, and `graph`/`guardrails`/`memory`/`rag`/`tools`/`compaction` as `app/<pkg>`. `skills/` stays at the repo root (content read by path, not imported).
@@ -166,6 +186,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tools/indexer.py` | CLI (`python -m app.tools.indexer`) to re-index tool descriptions into the `tools` vector-store collection |
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
 | `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, rights intersection, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`) |
+| `app/webfetch/` | F-webfetch: `models.py` (`WebFetchConfig`), `tool.py` (`make_webfetch_tools` — `web_fetch`, SSRF guard, HTML→text). Gated by `webfetch_policy.yaml` `enabled` |
 | `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check` |
 
 ### Planning docs
