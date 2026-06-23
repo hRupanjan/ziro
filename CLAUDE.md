@@ -29,6 +29,7 @@ python -m app.cli.startup                 # download spaCy + Llama Guard models 
 python -m app.cli.show_graph              # visualize the graph (ASCII; --format mermaid|png)
 mypy .                                    # type check
 docker compose up -d                      # start PostgreSQL + pgvector (prod mode)
+docker compose build pdf-sandbox          # build the F10 sandbox image (deepagent-pdf:latest) for researcher_docker
 ```
 
 ## Architecture
@@ -58,7 +59,7 @@ The agent node injects long-term user memories, the configured persona (`agent_c
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails. Plug-and-play is **per agent**: every agent has its own on/off flag, so individual agents can be turned on or off independently — there is no global single-vs-multi toggle.
 
-- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the life-coach persona) and `researcher` (a factual research aide with lighter guardrails and no active MCP servers).
+- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the life-coach persona), `researcher` (a factual research aide with lighter guardrails; shell enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode).
 - **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model id for that agent; it flows through `AgentProfile.model` into `get_llm(model)` at startup. Omit it (or set `model: null`) to use the `OPENROUTER_MODEL` env default. Change it with `python manage_agents.py set-model <id> <model>` (or `set-model <id> none` to clear).
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. A disabled agent is hidden from the picker and rejected if requested by `--agent`. Toggle with `python manage_agents.py enable|disable <id>`.
 - **Manifest** — `app/agents/registry.yaml` holds only `default` (the agent used when none is named). If the default agent is disabled, the first enabled agent is used.
@@ -106,6 +107,7 @@ Automatic conversation compaction keeps a turn's request under a configurable fr
 | `dispatch_subagents(tasks)` | Deferred (`subagent`) | Parallel fan-out (gated by `enable_parallel`); one result block per child |
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page, return cleaned text (HTML stripped, truncated); SSRF-guarded. Gated by `webfetch_policy.yaml` `enabled` |
+| `run_shell(command, cwd?)` | Deferred (`shell`) | Run a shell command on the host (or a sandbox container) and return its output. Gated by F06 (`shell:*` default-deny) + HITL; `ShellGate` denylist/cwd backstop; timeout + process-tree kill; output capped twice; env scrubbed. Gated by `shell_policy.yaml` `enabled` |
 
 ### Subagents (F09)
 
@@ -185,6 +187,54 @@ absence is the disable switch (no separate runtime gate needed).
 - **Output** — HTML is reduced to text with the stdlib parser (no new dep beyond
   `httpx`) and truncated to `max_content_chars`.
 
+### Shell Execution (F10)
+
+A `run_shell(command, cwd?)` **deferred** tool (namespace `shell`) that runs real
+shell commands — **on the host by default**, with a config flip to a **sandboxed
+container**. Claude-Code-like posture: the human-in-the-loop approval (F06) is the
+primary boundary, not containment. No graph change — it rides the existing
+deferred-discovery + F06 gate + pre/post_tool hook path.
+
+- **Gating, defense in depth** —
+  `load denylist → F06 permission (ask+HITL) → ShellGate → Executor`. F06 ships
+  `dangerous_default_deny=["shell:*"]`, so registering under the `shell` namespace
+  makes it default-deny unless an agent explicitly `allow`-lists `shell:run_shell`
+  in its `permissions.yaml`. Recommended recipe = `allow` + `ask` (HITL every
+  call); `chat_once` auto-denies an `ask` interrupt (fail-closed).
+- **Config** — per-agent `app/agents/<id>/shell_policy.yaml` (`ShellConfig`,
+  per-file root fallback via `AgentProfile.load_shell_config`; loader
+  `load_shell_config` mirrors `load_webfetch_config`). **Default OFF** — a missing
+  file → `ShellConfig(enabled=False)`, so the tool is never registered (invisible
+  to discovery). Registered only when `enabled` in `build_local_registry`.
+- **`ShellGate`** (`app/tools/shell.py`) — pure verdict object: shipped non-removable
+  hardened denylist (`DEFAULT_DENY` + per-agent `deny` via `effective_deny`),
+  optional regex allowlist (empty ⇒ allow-all subject to F06), optional `confine`
+  cwd containment. Backstop only, not a security boundary.
+- **Executors** — `host` → `create_subprocess_shell` (real shell, pipelines on);
+  `sandbox` → `create_subprocess_exec(*launcher, *argv)` where `launcher` is the
+  per-agent `sandbox_launcher` template (`{workdir}`/`{cwd}`/`{image}`). Sandbox
+  argv is parsed POSIX (Linux container) regardless of host; the launcher splits
+  with the host convention. Validator: `mode:sandbox`+`enabled` requires a launcher.
+- **Safety always-on** — `timeout_s` + process-tree kill (`taskkill /T` Windows /
+  `killpg` POSIX); output capped twice (`_cap_shell_output` at source +
+  `_cap_tool_text` at ingestion); env scrubbed to `env_passthrough` only (secrets
+  like `OPENROUTER_API_KEY` never reach the child).
+- **Audit (F01)** — `app/tools/shell_audit.py` `log_intent` (pre_tool) /
+  `log_outcome` (post_tool), wired in an agent's `hooks.yaml` with matcher
+  `*run_shell` (the model calls it unqualified). Sink: `data/audit/shell-audit.jsonl`
+  (dev) + optional `tool_audit` table (prod). Every outcome logged
+  (`ran`/`blocked`/`timeout`/`error`). See `docs/audit-log.md`.
+- **Shipped opt-ins** — `researcher` (host mode, allow recipe + audit hooks; its
+  persona bakes a map-reduce flow for summarizing large PDFs) and `researcher_docker`
+  (same persona, `mode:sandbox`, launcher
+  `docker run --rm --network none -v {workdir}:/work -w /work {image}`,
+  `confine:true`, image `deepagent-pdf:latest`). Build the image:
+  `docker compose build pdf-sandbox` (Dockerfile at `docker/pdf-sandbox/`).
+- Windows note: pinning a non-cmd `shell_executable` via `create_subprocess_shell`
+  is unreliable (Windows appends cmd-style `/c`); host flows use cmd.exe + single-
+  line `python -c`. The sandbox launcher mounts to a fixed POSIX `/work` (a Windows
+  drive-colon breaks `-v {workdir}:{cwd}`).
+
 ### Key Modules
 
 All Python source lives under the `app/` package (see `docs/folder-architecture.md`): cross-cutting foundation in `app/core/`, thin entry points in `app/cli/`, and `graph`/`guardrails`/`memory`/`rag`/`tools`/`compaction` as `app/<pkg>`. `skills/` stays at the repo root (content read by path, not imported).
@@ -218,8 +268,12 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
 | `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, child resolved via `get_subagent_profile`, rights intersection + namespace expansion, skill-scope threading, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`, children enumerated from `.subagents/`) |
 | `app/webfetch/` | F-webfetch: `models.py` (`WebFetchConfig`), `tool.py` (`make_webfetch_tools` — `web_fetch`, SSRF guard, HTML→text). Gated by `webfetch_policy.yaml` `enabled` |
+| `app/tools/shell_models.py` | F10: `ShellConfig` (off by default; `DEFAULT_DENY` + `effective_deny`; sandbox validator), `GateDecision`, `ExecMode` |
+| `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors) |
+| `app/tools/shell_audit.py` | F10: `log_intent`/`log_outcome` audit hooks → `data/audit/shell-audit.jsonl` (dev) + `tool_audit` table (prod) |
+| `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab) for `researcher_docker`; built via the `pdf-sandbox` compose service |
 | `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check` |
 
 ### Planning docs
 
-`docs/planning/` holds detailed implementation plans for upcoming features (multimodal input, self-improving memory, subagents, hooks, message retry, human handoff, task/todo execution, tool permissions; shell execution is deferred). See `ROADMAP.md` for sequencing and `docs/planning/README.md` for the index.
+`docs/planning/` holds detailed implementation plans for the features (multimodal input, self-improving memory, subagents, hooks, message retry, human handoff, task/todo execution, tool permissions, shell execution). Shell execution (F10) has **shipped** — host + sandbox `run_shell`. See `ROADMAP.md` for sequencing, `docs/planning/README.md` for the index, and `docs/audit-log.md` for the shell audit sink + sandbox launcher templates.

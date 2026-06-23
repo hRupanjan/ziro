@@ -13,6 +13,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Progressive tool loading** — tools are deferred by default; the LLM discovers and activates only what it needs via `search_tools` / `load_tools`
 - **Subagents** — delegate a self-contained subtask to a child subagent in isolated context; subagents are single-file `*.agent.md` definitions (persona + scoped tools/skills) with inherited, never-widened permissions
 - **Web fetch** — optional SSRF-guarded `web_fetch(url)` tool that returns cleaned, length-capped page text
+- **Shell execution** — optional `run_shell` tool that runs real commands on the host or in a Docker sandbox; default-deny + human approval (F06/HITL), denylist backstop, timeout + process-tree kill, output caps, env scrubbing, and full audit
 - **MCP support** — connect external MCP servers (stdio, SSE, streamable HTTP); their tools enter the same discovery surface
 - **Guardrails** — configurable input/output guards (regex injection, ML classifier, PII, Llama Guard content safety); YAML-driven, no code changes to add rules
 - **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via the agent's `agent_config.yaml`
@@ -92,6 +93,7 @@ python -m skills.loader                                              # index all
 python -m app.tools.indexer                                          # re-index tool descriptions
 mypy .                                                               # type check
 docker compose up -d                                                 # start PostgreSQL + pgvector (prod)
+docker compose build pdf-sandbox                                     # build F10 sandbox image (deepagent-pdf:latest) for researcher_docker
 ```
 
 ### Visualize the graph
@@ -115,7 +117,7 @@ User input → [input_guard] → [compaction] → agent node → LLM with tools 
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails.
 
-- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, with its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, and `meta.yaml`. The shipped agents are `default` (life-coach persona) and `researcher` (factual research aide with lighter guardrails).
+- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, with its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, and `meta.yaml`. The shipped agents are `default` (life-coach persona), `researcher` (factual research aide with lighter guardrails; `run_shell` enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode).
 - **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model for that agent. Omit it (or `model: null`) to use the `OPENROUTER_MODEL` env default.
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. Toggle with `manage_agents enable|disable <id>`.
 - **Manifest** — `app/agents/registry.yaml` records the default agent. If the default is disabled, the first enabled agent is used.
@@ -154,6 +156,18 @@ Scaffold one with `manage_agents add-subagent <id> --tools … --namespaces … 
 
 An optional `web_fetch(url)` deferred tool (namespace `webfetch`) fetches an http/https page and returns cleaned, length-capped text. Gated by the agent's `webfetch_policy.yaml` — when `enabled: false` the tool is never registered (invisible to discovery). An SSRF guard resolves the host and refuses loopback / private / link-local / reserved targets, re-checking the final URL after redirects.
 
+### Shell Execution
+
+An optional `run_shell(command, cwd?)` deferred tool (namespace `shell`) runs real shell commands — **on the host by default**, or inside a **Docker sandbox** via a config flip. The trust model is Claude-Code-like: a human approves what runs.
+
+- **Default off & default-deny** — gated by the agent's `shell_policy.yaml` (`enabled: false` → never registered). Even when enabled, `shell:*` is dangerous-default-deny in the permission system (F06); an agent must explicitly `allow`-list `shell:run_shell` in its `permissions.yaml`. Recommended recipe = `allow` + `ask` (human approval on every call via HITL). `chat_once` auto-denies an `ask` interrupt (fail-closed), so single-shot runs never hang.
+- **`ShellGate` backstop** — a non-removable hardened denylist (`rm -rf`, `sudo`, `dd`, `mkfs`, fork bombs, …) plus optional per-agent regex allow/deny and opt-in `confine` cwd containment.
+- **Two executors** — `host` (`create_subprocess_shell`, real shell with pipelines) and `sandbox` (`create_subprocess_exec` with a pluggable `sandbox_launcher` template — Docker/WSL/nsjail). Both behind the same gate, audit, and tool body.
+- **Always-on safety** — `timeout_s` with process-tree kill, output capped twice (at the source and at ingestion), and env scrubbing so secrets (`OPENROUTER_API_KEY`, `DATABASE_URL`, `LANGFUSE_*`) never reach the child.
+- **Audit** — `pre_tool` / `post_tool` hooks log every invocation (intent + outcome, including blocked/timeout) to `data/audit/shell-audit.jsonl` (dev) or a `tool_audit` table (prod). See [`docs/audit-log.md`](docs/audit-log.md).
+
+Two agents ship the opt-in: `researcher` (host mode; its persona bakes a map-reduce flow for summarizing large PDFs without overflowing context) and `researcher_docker` (`mode: sandbox`, launcher `docker run --rm --network none -v {workdir}:/work -w /work {image}`, image `deepagent-pdf:latest` — build with `docker compose build pdf-sandbox`).
+
 ### Context Compaction
 
 Each agent has a `compaction_policy.yaml`. When a turn's request exceeds `trigger_pct` of the model's *usable input budget* (window minus reserved output and schema headroom), the `compaction` node folds older messages into a **running summary** (injected into the system prompt) and drops them from live history via `RemoveMessage` — shrinking both the in-flight request and the persisted checkpoint. The `keep_recent_min` most-recent messages are always kept verbatim, and the split is chosen to never orphan a `ToolMessage` from its parent call.
@@ -176,6 +190,7 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `dispatch_subagents(tasks)` | Deferred | Parallel fan-out (gated by `enable_parallel`); one result block per child |
 | `get_subagent_transcript(run_id)` | Deferred | Pull a past child run's full transcript on demand (capped) |
 | `web_fetch(url)` | Deferred | Fetch an http/https page, return cleaned text; SSRF-guarded; gated by `webfetch_policy.yaml` |
+| `run_shell(command, cwd?)` | Deferred | Run a shell command on the host or a sandbox container; default-deny + HITL, denylist/timeout/output-cap/env-scrub; gated by `shell_policy.yaml` |
 | *deferred tools* | Deferred | Any tool registered in the registry (local or MCP) |
 
 ### Runtime Modes
@@ -218,6 +233,9 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/cli/show_graph.py` | Visualize the LangGraph state machine (ASCII, Mermaid, PNG) |
 | `app/subagents/` | `models.py` (`SpawnPolicy` etc.), `orchestrator.py` (`SpawnContext`, graph cache, rights intersection, skill-scope threading), `tool.py` (`make_subagent_tools`) |
 | `app/webfetch/` | `models.py` (`WebFetchConfig`), `tool.py` (`web_fetch`, SSRF guard, HTML→text); gated by `webfetch_policy.yaml` |
+| `app/tools/shell.py` + `shell_models.py` | F10 shell: `ShellGate`, host + sandbox executors, `make_shell_tool`, output caps, process-tree kill; `ShellConfig`/`GateDecision` |
+| `app/tools/shell_audit.py` | F10 audit hooks (`log_intent`/`log_outcome`) → `data/audit/shell-audit.jsonl` / `tool_audit` table |
+| `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab); built via the `pdf-sandbox` compose service |
 | `skills/loader.py` | Walks `./skills/` for `SKILL.md` files; indexes them as the "skills" collection |
 | `app/agents/<id>/agent_config.yaml` | Per-agent `system_prompt`, `soul_prompt`, `fallback_messages` |
 | `app/agents/<id>/tool_policy.yaml` | Per-agent `core_tools`, `search_k`, `max_active`, `denylist` |
@@ -226,6 +244,9 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/agents/<id>/compaction_policy.yaml` | Per-agent compaction policy (`enabled`, trigger/target band, retention, summarizer) |
 | `app/agents/<id>/subagent_policy.yaml` | Per-parent spawn policy (`enabled`, `allowed_children`/`denylist`, `max_depth`, spawn/parallel caps) |
 | `app/agents/<id>/webfetch_policy.yaml` | Per-agent web-fetch policy (`enabled` master flag, SSRF/scheme/host controls, content cap) |
+| `app/agents/<id>/shell_policy.yaml` | Per-agent shell policy (`enabled`, `mode` host/sandbox, denylist/allowlist, timeout, output cap, env passthrough, sandbox launcher/image) |
+| `app/agents/<id>/permissions.yaml` | Per-agent F06 tool-permission policy (allow/deny/ask globs; `shell:*` default-deny) |
+| `app/agents/<id>/hooks.yaml` | Per-agent lifecycle hooks (e.g. `*run_shell` audit pre/post_tool entries) |
 | `app/agents/<id>/meta.yaml` | Agent `name`, `description`, `enabled`, `model` |
 | `app/agents/.subagents/<id>.agent.md` | Single-file subagent definition (frontmatter persona/tools/skills + Markdown system prompt) |
 | `app/agents/registry.yaml` | Records the default agent id |
