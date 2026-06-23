@@ -29,18 +29,26 @@ def load_agent_config(path: str | Path | None = None) -> dict:
 
 def load_mcp_config(path: str | Path | None = None) -> dict:
     """Load mcp_servers.yaml; returns {'servers': {}} if missing.
-    
-    Interpolates path tokens like ${PROJECT_ROOT}, ${AGENT_DIR}, ${SKILLS_DIR}
-    into absolute paths at runtime.
+
+    Interpolates two classes of token into every string field of a server entry
+    (``args``, ``url``, and the values of ``env`` / ``headers``):
+
+    - **Path tokens** — ``${PROJECT_ROOT}``, ``${AGENTS_DIR}``, ``${SKILLS_DIR}``,
+      ``${DATA_DIR}`` → absolute paths.
+    - **Environment variables** — any other ``${VAR}`` is expanded from the process
+      environment (``.env`` is loaded at import). An unset var is left untouched and
+      a warning is logged, so a missing secret surfaces instead of silently passing
+      the literal ``${VAR}`` to the server.
     """
+    import re
+
     path = Path(path) if path is not None else Path("mcp_servers.yaml")
     if not path.exists():
         return {"servers": {}}
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     data.setdefault("servers", {})
-    
-    # Interpolate path tokens in args
+
     from app.core.paths import PROJECT_ROOT, AGENTS_DIR, SKILLS_DIR, DATA_DIR
     tokens = {
         "${PROJECT_ROOT}": str(PROJECT_ROOT),
@@ -48,15 +56,36 @@ def load_mcp_config(path: str | Path | None = None) -> dict:
         "${SKILLS_DIR}": str(SKILLS_DIR),
         "${DATA_DIR}": str(DATA_DIR),
     }
-    
+
+    def _interp(value: str) -> str:
+        for token, repl in tokens.items():
+            value = value.replace(token, repl)
+        # ${VAR} / $VAR from the environment; os.path.expandvars leaves unset vars as-is.
+        value = os.path.expandvars(value)
+        for unresolved in re.findall(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", value):
+            from loguru import logger
+
+            logger.warning(
+                "MCP config: environment variable {} is unset — left unexpanded", unresolved
+            )
+        return value
+
+    def _interp_field(field: object) -> object:
+        if isinstance(field, str):
+            return _interp(field)
+        if isinstance(field, list):
+            return [_interp(x) if isinstance(x, str) else x for x in field]
+        if isinstance(field, dict):
+            return {k: _interp(v) if isinstance(v, str) else v for k, v in field.items()}
+        return field
+
     for server_cfg in data.get("servers", {}).values():
-        if "args" in server_cfg:
-            for i, arg in enumerate(server_cfg["args"]):
-                if isinstance(arg, str):
-                    for token, value in tokens.items():
-                        arg = arg.replace(token, value)
-                    server_cfg["args"][i] = arg
-    
+        if not isinstance(server_cfg, dict):
+            continue
+        for key in ("args", "url", "env", "headers", "command"):
+            if key in server_cfg:
+                server_cfg[key] = _interp_field(server_cfg[key])
+
     return data
 
 
