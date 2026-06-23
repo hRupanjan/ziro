@@ -581,6 +581,76 @@ async def test_run_subagents_parallel_gather(monkeypatch):
     assert all(r.status == "completed" for r in results)
 
 
+async def test_run_subagents_executes_concurrently(monkeypatch):
+    """Children genuinely OVERLAP in time (not run one-after-another).
+
+    Tracks live concurrency: each stubbed child holds its slot briefly while
+    siblings start. Peak observed concurrency >= 2 proves real fan-out — this
+    assertion would fail (peak == 1) if run_subagents awaited children serially.
+    """
+    from app.subagents import orchestrator
+    from app.subagents.models import SubagentRunResult
+
+    active = 0
+    peak = 0
+
+    async def _tracked(agent_id, task, *, state, config, spawn_ctx, policy):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.05)  # hold the slot so siblings overlap
+        finally:
+            active -= 1
+        return SubagentRunResult(
+            run_id=f"r-{task}", agent_id=agent_id, status="completed", summary="ok"
+        )
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _tracked)
+
+    results = await orchestrator.run_subagents(
+        [{"agent_id": "researcher", "task": t} for t in ("a", "b", "c")],
+        state={"subagent_runs": []}, config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(enable_parallel=True, max_parallel=3),
+    )
+    assert len(results) == 3
+    assert peak >= 2
+
+
+async def test_run_subagents_respects_max_parallel_cap(monkeypatch):
+    """The semaphore bounds live concurrency at ``max_parallel``.
+
+    Four children, ``max_parallel=2`` → peak concurrency is exactly 2, never 4.
+    """
+    from app.subagents import orchestrator
+    from app.subagents.models import SubagentRunResult
+
+    active = 0
+    peak = 0
+
+    async def _tracked(agent_id, task, *, state, config, spawn_ctx, policy):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.02)
+        finally:
+            active -= 1
+        return SubagentRunResult(
+            run_id=f"r-{task}", agent_id=agent_id, status="completed", summary="ok"
+        )
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _tracked)
+
+    results = await orchestrator.run_subagents(
+        [{"agent_id": "researcher", "task": t} for t in ("a", "b", "c", "d")],
+        state={"subagent_runs": []}, config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(enable_parallel=True, max_parallel=2),
+    )
+    assert len(results) == 4
+    assert peak == 2
+
+
 # ---------------------------------------------------------------------------
 # Handoff extraction
 # ---------------------------------------------------------------------------

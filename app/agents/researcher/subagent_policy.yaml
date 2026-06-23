@@ -9,7 +9,10 @@ denylist: []
 max_depth: 1                # one level of delegation; grandchildren blocked
 max_spawns_per_thread: 6
 
-enable_parallel: false
+# Parallel fan-out ON: the researcher can dispatch several focused sub-researches
+# concurrently (dispatch_subagents), capped at max_parallel. Still bounded by
+# max_spawns_per_thread and max_depth, so concurrency can't widen the spawn budget.
+enable_parallel: true
 max_parallel: 3
 
 inherit_permissions: true
