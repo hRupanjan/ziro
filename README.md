@@ -11,6 +11,8 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **RAG** — semantic search over indexed documents (`.txt`, `.pdf`, directories)
 - **Skills library** — index `SKILL.md` files; agent retrieves relevant skills and loads reference files on demand
 - **Progressive tool loading** — tools are deferred by default; the LLM discovers and activates only what it needs via `search_tools` / `load_tools`
+- **Subagents** — delegate a self-contained subtask to a child subagent in isolated context; subagents are single-file `*.agent.md` definitions (persona + scoped tools/skills) with inherited, never-widened permissions
+- **Web fetch** — optional SSRF-guarded `web_fetch(url)` tool that returns cleaned, length-capped page text
 - **MCP support** — connect external MCP servers (stdio, SSE, streamable HTTP); their tools enter the same discovery surface
 - **Guardrails** — configurable input/output guards (regex injection, ML classifier, PII, Llama Guard content safety); YAML-driven, no code changes to add rules
 - **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via the agent's `agent_config.yaml`
@@ -82,6 +84,8 @@ python -m app.cli.manage_agents enable <AGENT_ID>                   # turn a sin
 python -m app.cli.manage_agents disable <AGENT_ID>                  # turn a single agent OFF
 python -m app.cli.manage_agents set-default <AGENT_ID>              # set the default agent
 python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>        # set an agent's model (or 'none' to clear)
+python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag --skills x  # scaffold a single-file subagent
+python -m app.cli.manage_agents remove-subagent <AGENT_ID>          # delete a subagent definition
 python -m app.cli.run_scenarios                                      # replay scenario files in tmp/
 python -m app.rag.indexer <path>                                     # index docs (dir, .txt, or .pdf)
 python -m skills.loader                                              # index all SKILL.md files
@@ -135,6 +139,21 @@ External MCP servers are declared in the agent's `mcp_servers.yaml`. On startup,
 
 Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non-fatal; the rest of the registry is unaffected.
 
+### Subagents
+
+The parent can delegate a subtask to a **child subagent** via `spawn_subagent` (or `dispatch_subagents` for parallel fan-out). Each child is a fresh graph on a namespaced thread with its own persona, empty history, and a **restricted** toolset; only a compact result is folded back into the parent.
+
+- **Single-file definitions** — subagents live in `app/agents/.subagents/<id>.agent.md`: YAML frontmatter (`name`, `description`, `enabled`, `model`, allowed `tools:`/`namespaces:`, scoped `skills:`, optional `soul`) plus a Markdown body that becomes the system prompt. The `.subagents/` dir is spawn-only — subagents never appear in the interactive picker. Shipped: `scout` (research) and `reflector` (reflection coach).
+- **Permission inheritance** — a child's tool rights are the **intersection** of its declared surface and the parent's current rights; never wider. Namespace tokens (`rag`, `rag:*`) expand to the concrete tools available in the (possibly restricted) registry view.
+- **Skill scoping** — a subagent's `skills:` allowlist restricts its `search_skills` / `load_skill_ref` to only those skills.
+- **Runaway guards** — per-parent `subagent_policy.yaml` sets `enabled`, `allowed_children`/`denylist`, `max_depth` (default 1), `max_spawns_per_thread`, and parallelism limits; each child runs under a `recursion_limit`.
+
+Scaffold one with `manage_agents add-subagent <id> --tools … --namespaces … --skills …`.
+
+### Web Fetch
+
+An optional `web_fetch(url)` deferred tool (namespace `webfetch`) fetches an http/https page and returns cleaned, length-capped text. Gated by the agent's `webfetch_policy.yaml` — when `enabled: false` the tool is never registered (invisible to discovery). An SSRF guard resolves the host and refuses loopback / private / link-local / reserved targets, re-checking the final URL after redirects.
+
 ### Context Compaction
 
 Each agent has a `compaction_policy.yaml`. When a turn's request exceeds `trigger_pct` of the model's *usable input budget* (window minus reserved output and schema headroom), the `compaction` node folds older messages into a **running summary** (injected into the system prompt) and drops them from live history via `RemoveMessage` — shrinking both the in-flight request and the persisted checkpoint. The `keep_recent_min` most-recent messages are always kept verbatim, and the split is chosen to never orphan a `ToolMessage` from its parent call.
@@ -153,6 +172,10 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `load_tools(names)` | Meta | Activate deferred tools for this thread |
 | `list_tools(namespace)` | Meta | Browse all tools by namespace |
 | `unload_tools(names)` | Meta | Deactivate tools to free context |
+| `spawn_subagent(agent_id, task)` | Deferred | Delegate a self-contained subtask to a child subagent in isolated context; returns one concise result |
+| `dispatch_subagents(tasks)` | Deferred | Parallel fan-out (gated by `enable_parallel`); one result block per child |
+| `get_subagent_transcript(run_id)` | Deferred | Pull a past child run's full transcript on demand (capped) |
+| `web_fetch(url)` | Deferred | Fetch an http/https page, return cleaned text; SSRF-guarded; gated by `webfetch_policy.yaml` |
 | *deferred tools* | Deferred | Any tool registered in the registry (local or MCP) |
 
 ### Runtime Modes
@@ -170,7 +193,8 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()` |
 | `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_*`, `active_tools` (+`ReplaceActiveTools` for LRU), `running_summary`, `last_compaction_index`; `extract_text()` for reasoning-block content |
 | `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` (OpenRouter, model-aware `max_tokens`), embeddings, Langfuse handler; `load_*` for agent/tool/mcp/compaction configs |
-| `app/core/agent_profiles.py` | `AgentProfile` — resolves per-agent config files + model; `select_profile()`, `list_agent_profiles()`, `all_agent_profiles()`, `get_agent_profile()` |
+| `app/core/agent_profiles.py` | `AgentProfile` — resolves per-agent config files + model; `select_profile()`, `list_agent_profiles()`, `all_agent_profiles()`, `get_agent_profile()`; subagent resolution (`SUBAGENTS_DIR`, `*_subagent_profile(s)`) |
+| `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (frontmatter + Markdown body) |
 | `app/core/model_specs.py` | OpenRouter `/models` catalog cache: `context_length`, `max_completion_tokens`, `supported_parameters`; `supports_parameter()` gating |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/` | `node.py` (`make_compaction_node`, `pick_split`), `window.py` (budget/trigger math), `summarizer.py`, `tokenizer.py`, `models.py` (`CompactionConfig` / `CompactionResult`) |
@@ -178,7 +202,7 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/memory/checkpointer.py` | Thread-level checkpoints (enables `--thread` resumption) |
 | `app/rag/retriever.py` | `search_rag`, `search_skills`, `load_skill_ref` tools; lazy FAISS/PGVector loading with module-level cache |
 | `app/rag/indexer.py` | Chunking (1000 tokens, 200 overlap), embedding (HuggingFace `all-MiniLM-L6-v2`), indexing |
-| `app/tools/registry.py` | `ToolRegistry` — unified source of truth for all tools; semantic + keyword search; `ToolDescriptor` |
+| `app/tools/registry.py` | `ToolRegistry` — unified source of truth for all tools; semantic + keyword search; `ToolDescriptor`; `expand()` (namespace tokens → tools); `view()` restricted facade |
 | `app/tools/meta_tools.py` | `search_tools`, `load_tools`, `list_tools`, `unload_tools` — the progressive-loading discovery surface |
 | `app/tools/bootstrap.py` | `build_local_registry()` / `ingest_mcp_tools()` — startup wiring of local + MCP tools |
 | `app/tools/mcp_client.py` | Connects to MCP servers from agent `mcp_servers.yaml`; fetches + allowlist-filters tools |
@@ -192,13 +216,18 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/cli/run_scenarios.py` | Replay scenario JSON files through the agent; writes side-by-side transcripts |
 | `app/cli/manage_agents.py` | Scaffold, list, enable/disable, and configure agents |
 | `app/cli/show_graph.py` | Visualize the LangGraph state machine (ASCII, Mermaid, PNG) |
+| `app/subagents/` | `models.py` (`SpawnPolicy` etc.), `orchestrator.py` (`SpawnContext`, graph cache, rights intersection, skill-scope threading), `tool.py` (`make_subagent_tools`) |
+| `app/webfetch/` | `models.py` (`WebFetchConfig`), `tool.py` (`web_fetch`, SSRF guard, HTML→text); gated by `webfetch_policy.yaml` |
 | `skills/loader.py` | Walks `./skills/` for `SKILL.md` files; indexes them as the "skills" collection |
 | `app/agents/<id>/agent_config.yaml` | Per-agent `system_prompt`, `soul_prompt`, `fallback_messages` |
 | `app/agents/<id>/tool_policy.yaml` | Per-agent `core_tools`, `search_k`, `max_active`, `denylist` |
 | `app/agents/<id>/mcp_servers.yaml` | Per-agent MCP server declarations (transport, command/url, allowlist, enabled flag) |
 | `app/agents/<id>/guardrails_policy.yaml` | Per-agent named backends pool + input/output rules |
 | `app/agents/<id>/compaction_policy.yaml` | Per-agent compaction policy (`enabled`, trigger/target band, retention, summarizer) |
+| `app/agents/<id>/subagent_policy.yaml` | Per-parent spawn policy (`enabled`, `allowed_children`/`denylist`, `max_depth`, spawn/parallel caps) |
+| `app/agents/<id>/webfetch_policy.yaml` | Per-agent web-fetch policy (`enabled` master flag, SSRF/scheme/host controls, content cap) |
 | `app/agents/<id>/meta.yaml` | Agent `name`, `description`, `enabled`, `model` |
+| `app/agents/.subagents/<id>.agent.md` | Single-file subagent definition (frontmatter persona/tools/skills + Markdown system prompt) |
 | `app/agents/registry.yaml` | Records the default agent id |
 
 ### Guardrails
@@ -232,6 +261,12 @@ python -m skills.loader
 ```bash
 python -m app.cli.manage_agents add my-agent --name "My Agent"
 # Edit app/agents/my-agent/agent_config.yaml, tool_policy.yaml, etc.
+```
+
+**Add a subagent:**
+```bash
+python -m app.cli.manage_agents add-subagent my-scout --tools rag:search_rag --namespaces rag --skills deep-research
+# Edit app/agents/.subagents/my-scout.agent.md (frontmatter tools/namespaces/skills + persona body)
 ```
 
 **Add an MCP server:** add an entry to the agent's `app/agents/<id>/mcp_servers.yaml`, restart the agent.

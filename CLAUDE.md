@@ -19,6 +19,8 @@ python -m app.cli.manage_agents enable <AGENT_ID>  # turn a single agent ON
 python -m app.cli.manage_agents disable <AGENT_ID> # turn a single agent OFF
 python -m app.cli.manage_agents set-default <AGENT_ID>  # set the default agent
 python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>  # set an agent's model (or 'none' to clear)
+python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag,memory --skills x,y  # scaffold a single-file subagent (.subagents/<id>.agent.md)
+python -m app.cli.manage_agents remove-subagent <AGENT_ID>  # delete a subagent definition
 python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m app.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files (skills/ stays at repo root)
@@ -63,7 +65,7 @@ The agent can run as one of several named agents, each with its own persona, too
 - **`AgentProfile`** (`app/core/agent_profiles.py`) — resolves the five config files for a chosen agent (with per-file root fallback) and exposes `load_agent_config()` / `load_tool_policy()` / `load_mcp_config()` / `load_policies()` / `load_compaction_config()`. It also carries the per-agent `model`. `select_profile()` decides which agent runs (CLI `--agent`, interactive picker, or manifest default) and enforces the enabled flag; `list_agent_profiles()` (enabled only) / `all_agent_profiles()` (incl. disabled) / `get_agent_profile()` enumerate and look up agents.
 - **Wiring** — `build_graph(..., profile=...)` reads tool policy and guardrails from the profile and passes it to `make_agent_node`, which loads that agent's persona. `main.py` and `chat_once.py` resolve a profile, thread its `agent_id` through `RunnableConfig["configurable"]`, and load MCP servers from the profile.
 - **Memory isolation** — long-term memory is keyed `("memory", user_id, agent_id)`, so each agent keeps its own facts per user. `agent_id` flows through the runnable config to both `load_memories` and the `save_memory` tool.
-- **Management** — `manage_agents.py` lists agents with their on/off state, scaffolds new ones (`add` seeds config files from the default agent, or `--template <id>`; `--no-copy` for meta-only), removes them, toggles individual agents (`enable`/`disable <id>`), and sets the default.
+- **Management** — `manage_agents.py` lists agents with their on/off state, scaffolds new ones (`add` seeds config files from the default agent, or `--template <id>`; `--no-copy` for meta-only), removes them, toggles individual agents (`enable`/`disable <id>`), and sets the default. It also scaffolds/removes single-file subagents (`add-subagent`/`remove-subagent`, writing `.subagents/<id>.agent.md`) and lists them in a separate spawn-only section.
 
 ### Progressive Tool Loading
 
@@ -107,14 +109,42 @@ Automatic conversation compaction keeps a turn's request under a configurable fr
 
 ### Subagents (F09)
 
-Context isolation by delegation: the parent spawns a **child agent profile** behind
-the `spawn_subagent` tool — a fresh `build_graph` invocation on a namespaced thread
+Context isolation by delegation: the parent spawns a **child subagent** behind the
+`spawn_subagent` tool — a fresh `build_graph` invocation on a namespaced thread
 (`{parent_thread}::sub::{agent_id}::{n}`) with its own persona, empty message
 history, and a **restricted** toolset, folding back only a compact `ToolMessage`. A
 subagent is composed, not invented: it reuses `AgentProfile` + `build_graph` verbatim
 (`app/subagents/orchestrator.py:get_child_graph` drives a process-lifetime graph cache
 keyed by `(agent_id, permission_fingerprint)`).
 
+- **Subagents are single-file `*.agent.md` definitions** — each lives in
+  `app/agents/.subagents/<id>.agent.md` (harness-standard persona format: one file =
+  one agent), parsed by `app/core/agent_md.py` (`parse_agent_md` → frontmatter dict +
+  Markdown body; stdlib + `yaml`, no hard failure on malformed content). The Markdown
+  body becomes the `system_prompt`; frontmatter carries `name`/`description`/`enabled`/
+  `model`/`soul`, the allowed tool surface (`tools:` qualified names and/or `ns:*`,
+  plus `namespaces:` bare names), and the scoped `skills:` allowlist. The
+  `.subagents/` dir is dot-prefixed so the top-level agent-folder enumeration skips it
+  — **subagents are spawn-only and never appear in the interactive picker**. The
+  shipped subagents are `scout` (research) and `reflector` (reflection coach).
+- **AgentProfile bridge** — an `AgentProfile` with `agent_md_path` set reads its
+  persona (`load_agent_config`) and tool policy (`load_tool_policy`) from the
+  `*.agent.md` instead of the split YAML files; every other policy file (guardrails,
+  compaction, mcp, …) falls back to library defaults (`config_dir=None`). New
+  enumerators `all_subagent_profiles()` / `list_subagent_profiles()` /
+  `get_subagent_profile()` resolve subagents from `.subagents/`; the orchestrator now
+  resolves children via `get_subagent_profile` (not `get_agent_profile`).
+- **Namespace expansion** — `ToolRegistry.expand()` turns namespace tokens (`rag`, a
+  bare namespace, or `rag:*`) into the concrete qualified tools registered in *that*
+  registry/view, preserving order and de-duping. Core-tool resolution (`graph.py`) and
+  child-rights resolution (`orchestrator.py:resolve_child_allowed`) both expand through
+  it, so a subagent can declare permissions as whole namespaces or individual tools.
+- **Skill scoping (subagent-only)** — a subagent's frontmatter `skills:` list is
+  threaded into the child config as `configurable.scoped_skills`. `search_skills` /
+  `load_skill_ref` (`retriever.py`, via an `InjectedToolArg` config) then over-fetch
+  and keep only the declared skills (empty list ⇒ unscoped); `make_agent_node` names
+  the scoped skills in the child's system prompt. The top-level loop never sets the
+  scope, so the parent's skill access is unchanged.
 - **Per-parent policy** — `app/agents/<id>/subagent_policy.yaml` (per-file fallback,
   like `compaction_policy.yaml`): `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1 → child→grandchild blocked), `max_spawns_per_thread`, `enable_parallel`/
@@ -166,7 +196,8 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()`; `_cap_tool_text()` tool-output cap |
 | `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_*`, `active_tools` (+`ReplaceActiveTools` LRU), `running_summary`, `last_compaction_index`; `extract_text()` for reasoning-block content |
 | `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` (OpenRouter, model-aware `max_tokens`), embeddings, Langfuse handler; `load_agent_config` / `load_mcp_config` / `load_tool_policy` / `load_compaction_config` |
-| `app/core/agent_profiles.py` | `AgentProfile` — per-agent config resolution + selection (`select_profile`, `list_agent_profiles`, `all_agent_profiles`, `get_agent_profile`) |
+| `app/core/agent_profiles.py` | `AgentProfile` — per-agent config resolution + selection (`select_profile`, `list_agent_profiles`, `all_agent_profiles`, `get_agent_profile`); single-file subagent resolution (`SUBAGENTS_DIR`, `all_subagent_profiles`, `list_subagent_profiles`, `get_subagent_profile`); `agent_md_path` / `skills` fields |
+| `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (`find_agent_mds`, `subagent_id_from_path`, `parse_agent_md` → frontmatter dict + Markdown body) |
 | `app/core/model_specs.py` | OpenRouter `/models` catalog cache: `context_length`, `max_completion_tokens`, `supported_parameters`; `supports_parameter()` gating |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/node.py` | `make_compaction_node()`, `pick_split()` — orphan-safe boundary split + `RemoveMessage` emission |
@@ -179,13 +210,13 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/rag/retriever.py` | `search_rag`, `search_skills`, `load_skill_ref` tools; lazy FAISS/PGVector loading with module-level cache |
 | `app/rag/indexer.py` | Chunking (1000 tokens, 200 overlap), embedding (HuggingFace `all-MiniLM-L6-v2`), indexing |
 | `skills/loader.py` | Walks `./skills/` for `SKILL.md` files; indexes them as the "skills" collection |
-| `app/tools/registry.py` | `ToolRegistry` — unified source of truth for all tools; semantic + keyword search; `ToolDescriptor` |
+| `app/tools/registry.py` | `ToolRegistry` — unified source of truth for all tools; semantic + keyword search; `ToolDescriptor`; `expand()` (namespace tokens → concrete qualified names); `view(allowed)` restricted facade |
 | `app/tools/meta_tools.py` | `search_tools`, `load_tools`, `list_tools`, `unload_tools` — the progressive-loading discovery surface |
 | `app/tools/bootstrap.py` | `build_local_registry()` / `ingest_mcp_tools()` — startup wiring of local + MCP tools |
 | `app/tools/mcp_client.py` | Connects to MCP servers from `mcp_servers.yaml`; fetches + allowlist-filters tools eagerly |
 | `app/tools/indexer.py` | CLI (`python -m app.tools.indexer`) to re-index tool descriptions into the `tools` vector-store collection |
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
-| `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, rights intersection, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`) |
+| `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, child resolved via `get_subagent_profile`, rights intersection + namespace expansion, skill-scope threading, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`, children enumerated from `.subagents/`) |
 | `app/webfetch/` | F-webfetch: `models.py` (`WebFetchConfig`), `tool.py` (`make_webfetch_tools` — `web_fetch`, SSRF guard, HTML→text). Gated by `webfetch_policy.yaml` `enabled` |
 | `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check` |
 
