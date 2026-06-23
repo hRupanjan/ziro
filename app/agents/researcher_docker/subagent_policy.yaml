@@ -1,0 +1,20 @@
+# Researcher subagent policy (F09). The researcher may delegate one level of
+# focused sub-research; max_depth=1 hard-stops grandchildren (no unbounded
+# researcher→researcher→… recursion). Permission inheritance keeps a child's tool
+# rights within the parent researcher's current rights.
+enabled: true
+
+allowed_children: []        # [] = any enabled profile except self + denylist
+denylist: []
+max_depth: 1                # one level of delegation; grandchildren blocked
+max_spawns_per_thread: 6
+
+# Parallel fan-out ON: the researcher can dispatch several focused sub-researches
+# concurrently (dispatch_subagents), capped at max_parallel. Still bounded by
+# max_spawns_per_thread and max_depth, so concurrency can't widen the spawn budget.
+enable_parallel: true
+max_parallel: 3
+
+inherit_permissions: true
+child_recursion_count_default: 25
+transcript_max_chars: 20000

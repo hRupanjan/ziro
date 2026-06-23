@@ -1,0 +1,27 @@
+# Shell execution policy (F10) — DOCKER SANDBOX variant.
+#
+# enabled:true registers shell:run_shell; permissions.yaml allow-lists it.
+# mode:sandbox routes every command through `sandbox_launcher` via
+# create_subprocess_exec (no host shell). The command is parsed to argv (POSIX,
+# because the container is Linux) and appended after the launcher tokens.
+enabled: true
+
+mode: sandbox
+
+# Project root is mounted into the container at /work (see launcher). cwd stays
+# the project root; confine rejects any cwd that escapes it (recommended in sandbox).
+workdir: null
+confine: true
+
+allow: []
+deny: []
+
+timeout_s: 120          # container start + work; higher than host
+max_output_bytes: 16000
+use_shell: true         # ignored in sandbox mode (exec path), kept for parity
+
+# Secure launcher: ephemeral container, NO network, project mounted read-write at
+# /work, working dir /work. {workdir}/{cwd}/{image} are interpolated; here only
+# {workdir} and {image} are used (container path is the fixed POSIX /work).
+sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"
+sandbox_image: "deepagent-pdf:latest"

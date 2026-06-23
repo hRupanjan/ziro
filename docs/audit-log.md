@@ -64,3 +64,25 @@ to the parsed argv and runs via `create_subprocess_exec`. Recommended templates:
 
 Set `confine: true` in sandbox mode. The gate, audit hooks, and tool body are
 unchanged across the host↔sandbox swap — only the executor differs.
+
+The command is parsed to argv with **POSIX** rules in sandbox mode (the container
+is Linux) regardless of the host OS, so quotes are stripped correctly; the
+launcher template is split with the host's convention.
+
+### Worked example — `researcher_docker` agent
+
+A ready sandbox agent ships in [`app/agents/researcher_docker/`](../app/agents/researcher_docker/):
+the same persona as `researcher` but `run_shell` runs inside a Docker container.
+
+1. Build the image (one-time): `docker build -t deepagent-pdf:latest docker/pdf-sandbox`
+   (bakes `pypdf` + `reportlab` so the container can run `--network none`).
+2. Its [`shell_policy.yaml`](../app/agents/researcher_docker/shell_policy.yaml) uses:
+   `sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"`,
+   `sandbox_image: deepagent-pdf:latest`, `confine: true`. The project root mounts
+   at `/work`, so relative paths like `tmp/doc.txt` resolve inside the container and
+   files written there land back on the host.
+3. Run it like any agent:
+   `python -m app.cli.chat_once --user u --agent researcher_docker --message "summarize tmp/<file>.pdf into a summary PDF"`.
+
+Verified: identical map-reduce summary output to the host agent, executed in a
+Debian container (proven via `cat /etc/os-release` / `hostname`).

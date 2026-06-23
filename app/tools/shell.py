@@ -105,10 +105,14 @@ class ShellGate:
             return GateDecision(allow=False, reason="no allow pattern matched")
 
         # 3) parse to argv when no shell will interpret (sandbox / exec path).
+        #    sandbox runs inside a Linux container → POSIX parsing regardless of
+        #    host (so quotes are stripped correctly); host exec uses the host's
+        #    convention.
         argv: list[str] = []
         if not cfg.use_shell or cfg.mode == "sandbox":
+            arg_posix = True if cfg.mode == "sandbox" else (os.name != "nt")
             try:
-                argv = shlex.split(command, posix=(os.name != "nt"))
+                argv = shlex.split(command, posix=arg_posix)
             except ValueError as exc:
                 return GateDecision(allow=False, reason=f"unparseable command: {exc}")
             if not argv:
