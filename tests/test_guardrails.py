@@ -410,7 +410,7 @@ from app.guardrails.backends import LocalClassifierRunnable  # noqa: E402
 
 
 def test_local_classifier_invoke_detects_injection():
-    with patch("guardrails.backends.hf_pipeline") as mock_pipe_factory:
+    with patch("app.guardrails.backends.hf_pipeline") as mock_pipe_factory:
         mock_pipe = MagicMock()
         mock_pipe_factory.return_value = mock_pipe
         mock_pipe.return_value = [{"label": "INJECTION", "score": 0.98}]
@@ -424,7 +424,7 @@ def test_local_classifier_invoke_detects_injection():
 
 
 def test_local_classifier_invoke_passes_safe_text():
-    with patch("guardrails.backends.hf_pipeline") as mock_pipe_factory:
+    with patch("app.guardrails.backends.hf_pipeline") as mock_pipe_factory:
         mock_pipe = MagicMock()
         mock_pipe_factory.return_value = mock_pipe
         mock_pipe.return_value = [{"label": "LEGITIMATE", "score": 0.97}]
@@ -437,7 +437,7 @@ def test_local_classifier_invoke_passes_safe_text():
 
 
 def test_local_classifier_batch_returns_one_decision_per_input():
-    with patch("guardrails.backends.hf_pipeline") as mock_pipe_factory:
+    with patch("app.guardrails.backends.hf_pipeline") as mock_pipe_factory:
         mock_pipe = MagicMock()
         mock_pipe_factory.return_value = mock_pipe
         mock_pipe.return_value = [
@@ -467,7 +467,7 @@ def test_local_classifier_prepare_input_returns_raw_text():
 
 
 def test_local_classifier_pipeline_cached_across_calls():
-    with patch("guardrails.backends.hf_pipeline") as mock_pipe_factory:
+    with patch("app.guardrails.backends.hf_pipeline") as mock_pipe_factory:
         mock_pipe = MagicMock()
         mock_pipe_factory.return_value = mock_pipe
         mock_pipe.return_value = [{"label": "LEGITIMATE", "score": 0.9}]
@@ -482,7 +482,7 @@ def test_local_classifier_pipeline_cached_across_calls():
 
 def test_make_backend_dispatches_to_local_classifier():
     cfg = LocalClassifierConfig()
-    with patch("guardrails.backends.hf_pipeline"):
+    with patch("app.guardrails.backends.hf_pipeline"):
         backend = make_backend(cfg)
     assert isinstance(backend, LocalClassifierRunnable)
 
@@ -600,7 +600,7 @@ def test_presidio_uses_shared_engine_cache():
     fake_engine = MagicMock()
     fake_engine.analyze.return_value = []
 
-    with patch("guardrails.backends.PresidioRunnable._load_analyzer", return_value=fake_engine):
+    with patch("app.guardrails.backends.PresidioRunnable._load_analyzer", return_value=fake_engine):
         r1 = PresidioRunnable(PresidioConfig(languages=["en"]))
         r2 = PresidioRunnable(PresidioConfig(languages=["fr"]))
         r1.batch(["hello"])
@@ -628,16 +628,23 @@ def test_presidio_empty_languages_raises():
 # Fix 3: Empty LlamaGuard response is fail-closed
 # ---------------------------------------------------------------------------
 
-def test_llama_guard_empty_response_raises():
+def test_llama_guard_empty_response_is_fail_closed():
+    """An empty model response must fail CLOSED (block), not crash the graph.
+
+    parse_llama_guard_verdict raises on empty text, but batch() catches per-prompt
+    and converts to a decision using fail_open (default False) — so the prompt is
+    blocked rather than propagating a RuntimeError up through the guard node."""
     from unittest.mock import MagicMock, patch
-    from pytest import raises
     model = MagicMock()
     model.return_value = {"choices": [{"text": ""}]}
 
     r = LlamaGuardRunnable(LlamaGuardConfig(model_path="./guard.gguf"))
     with patch.object(r, "_load_model", return_value=model):
-        with raises(RuntimeError, match="empty response"):
-            r.batch(["<prompt>"])
+        decisions = r.batch(["<prompt>"])
+
+    assert len(decisions) == 1
+    assert decisions[0].allowed is False  # fail-closed
+    assert decisions[0].category == "backend_unavailable"
 
 
 # --- New per-named-backend evaluator tests ---
