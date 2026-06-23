@@ -138,7 +138,9 @@ def build_human_message(
         block, note = to_image_block(path, cfg)
         if block is not None:
             blocks.append(block)
+            logger.info("multimodal: loaded image '{}'", path)
         if note:
+            logger.warning("multimodal: {}", note)
             notices.append(note)
 
     if not blocks:

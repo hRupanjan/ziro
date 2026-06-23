@@ -75,6 +75,12 @@ async def chat(
                 f"Resume:  python -m app.main --user {user_id} "
                 f"--agent {profile.agent_id} --thread {thread_id}"
             )
+            if attach_cfg.enabled:
+                print(
+                    "Images: type  /img <path>  anywhere in your message  "
+                    "(e.g. /img C:\\screenshot.png what's in this?)\n"
+                    "        or start with  --attach <path>  for the first turn only."
+                )
             print("Type 'exit' to quit.\n")
 
             while True:
@@ -97,6 +103,11 @@ async def chat(
                     continue
 
                 human = build_human_message(clean_text, paths, active_model, attach_cfg)
+                # Show which images were actually attached so the user has confirmation.
+                if paths and isinstance(human.content, list):
+                    img_count = sum(1 for b in human.content if isinstance(b, dict) and b.get("type") == "image_url")
+                    if img_count:
+                        console.print(f"[dim]  ↳ {img_count} image(s) attached[/dim]")
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
                 # rendering the tail so a pause is never mistaken for a blank agent
