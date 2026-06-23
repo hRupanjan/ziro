@@ -45,9 +45,8 @@ servers:
   #   enabled: false
 
   tavily-search:
-    transport: stdio
-    command: npx
-    args: ["-y", "mcp-remote", "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"]
+    transport: streamable_http
+    url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
     enabled: true
 
   # Fetch — HTTP fetch tool, no key required

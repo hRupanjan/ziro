@@ -16,6 +16,7 @@ Design decisions:
 from __future__ import annotations
 
 import asyncio
+import os
 from loguru import logger
 from typing import Any, Union
 
@@ -34,13 +35,19 @@ def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict."""
     transport = cfg.get("transport", "stdio")
     if transport == "stdio":
+        # Pass the full current environment so the subprocess (e.g. npx) has
+        # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
+        # get_default_environment() strips too many vars and can cause process
+        # startup failures on Windows. User-specified env overrides are merged on top.
+        env = dict(os.environ)
+        if "env" in cfg:
+            env.update(cfg["env"])
         stdio: StdioConnection = {
             "transport": "stdio",
             "command": cfg["command"],
             "args": cfg.get("args", []),
+            "env": env,
         }
-        if "env" in cfg:
-            stdio["env"] = cfg["env"]
         return stdio
     elif transport == "sse":
         sse: SSEConnection = {"transport": "sse", "url": cfg["url"]}
@@ -62,8 +69,20 @@ async def _fetch_one(client: Any, server_name: str) -> list[BaseTool]:
         tools: list[BaseTool] = await client.get_tools(server_name=server_name)
         logger.info("MCP '{}': fetched {} tool(s)", server_name, len(tools))
         return tools
-    except Exception as exc:
-        logger.warning("MCP '{}' unavailable — skipping. Reason: {}", server_name, exc)
+    except BaseException as exc:
+        # Unwrap ExceptionGroup / BaseExceptionGroup so the real cause is visible.
+        inner = exc
+        while hasattr(inner, "exceptions") and inner.exceptions:  # type: ignore[union-attr]
+            inner = inner.exceptions[0]  # type: ignore[union-attr]
+        if inner is exc:
+            logger.warning("MCP '{}' unavailable — skipping. Reason: {}", server_name, exc)
+        else:
+            logger.warning(
+                "MCP '{}' unavailable — skipping. Reason: {} (inner: {})",
+                server_name,
+                exc,
+                inner,
+            )
         return []
 
 

@@ -13,6 +13,11 @@ servers:
       - "${PROJECT_ROOT}"
     enabled: true
 
+  tavily-search:
+    transport: streamable_http
+    url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
+    enabled: true
+
   # Example: enable a no-key HTTP fetch server for live source lookups.
   # fetch:
   #   transport: stdio
