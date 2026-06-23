@@ -85,6 +85,11 @@ def _host_is_blocked(host: str, cfg: WebFetchConfig) -> str | None:
             ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
         except ValueError:
             continue
+        # Unwrap IPv4-mapped IPv6 (e.g. ::ffff:127.0.0.1) so the classification
+        # below sees the real v4 address — IPv6Address.is_loopback is False for it.
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None:
+            ip = mapped
         if (
             ip.is_private
             or ip.is_loopback
@@ -126,18 +131,28 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
         # (it is deferred — most threads never activate it).
         import httpx
 
+        # Walk redirects manually with follow_redirects=False so EVERY hop is
+        # validated *before* the request fires. Auto-follow would connect to an
+        # intermediate private host (the SSRF) before we could re-check the final
+        # URL — validating only the last hop is too late.
         try:
             with httpx.Client(
-                follow_redirects=True,
+                follow_redirects=False,
                 timeout=wcfg.timeout_seconds,
-                max_redirects=wcfg.max_redirects,
                 headers={"User-Agent": wcfg.user_agent},
             ) as client:
-                resp = client.get(url)
-            # Re-validate the FINAL host: a redirect could land on a private target.
-            final_reason = _validate(str(resp.url), wcfg)
-            if final_reason:
-                return f"web_fetch refused after redirect: {final_reason}."
+                current = url
+                for _ in range(wcfg.max_redirects + 1):
+                    reason = _validate(current, wcfg)
+                    if reason:
+                        return f"web_fetch refused: {reason}."
+                    resp = client.get(current)
+                    if resp.is_redirect and resp.next_request is not None:
+                        current = str(resp.next_request.url)  # resolves Location vs current
+                        continue
+                    break
+                else:
+                    return "web_fetch error: too many redirects."
             resp.raise_for_status()
         except httpx.HTTPStatusError as e:
             return f"web_fetch error: HTTP {e.response.status_code} for {url}."

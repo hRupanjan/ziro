@@ -128,6 +128,61 @@ def test_web_fetch_refuses_bad_scheme():
 
 
 # --------------------------------------------------------------------------- #
+# SSRF hardening — IPv4-mapped IPv6 + redirect-chain validation
+# --------------------------------------------------------------------------- #
+def test_host_block_unwraps_ipv4_mapped_ipv6(monkeypatch):
+    """`::ffff:127.0.0.1` must be classified as loopback (IPv6.is_loopback is False
+    for it, so we unwrap to the mapped v4 address first)."""
+    import socket as _socket
+
+    from app.webfetch import tool as webtool
+
+    def fake_getaddrinfo(host, *a, **k):
+        # AF_INET6 sockaddr is (addr, port, flowinfo, scopeid)
+        return [(_socket.AF_INET6, None, None, "", ("::ffff:127.0.0.1", 0, 0, 0))]
+
+    monkeypatch.setattr(webtool.socket, "getaddrinfo", fake_getaddrinfo)
+    assert _validate("http://mapped.test/x", WebFetchConfig()) is not None
+
+
+def test_redirect_to_private_host_is_refused(monkeypatch):
+    """A 30x to a private host must be refused — each hop is validated BEFORE the
+    request fires, so the private target is never actually fetched."""
+    from app.webfetch import tool as webtool
+
+    class _FakeResp:
+        is_redirect = True
+
+        class _Next:
+            url = "http://127.0.0.1/internal"
+
+        next_request = _Next()
+
+    class _FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url):
+            return _FakeResp()
+
+    # httpx is imported lazily inside the tool, so patch the real module globally;
+    # the tool's `import httpx` binds the same (patched) module object.
+    monkeypatch.setattr("httpx.Client", _FakeClient)
+    tool = _get_tool()
+    # Start from a literal PUBLIC ip so the first hop passes validation without DNS;
+    # the redirect target (127.0.0.1) is the one that must be refused.
+    out = tool.invoke({"url": "http://93.184.216.34/redirector"})
+    assert "refused" in out.lower()
+    assert "127.0.0.1" in out
+
+
+# --------------------------------------------------------------------------- #
 # bootstrap registration — gated by enabled (mirrors handoff)
 # --------------------------------------------------------------------------- #
 def test_bootstrap_registers_webfetch_tool():
