@@ -78,9 +78,9 @@ Key facts the roadmap builds on:
             │                       │ gates
             ▼                       ┆
    ┌─────────────────┐     ┌┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┐
-   │ HUMAN HANDOFF   │     ┊ SHELL EXECUTION  ┊  (DEFERRED — out of scope for
-   └─────────────────┘     └┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┘   now; revisit after Permission
-                                                   is battle-tested)
+   │ HUMAN HANDOFF   │     │ SHELL EXECUTION  │  (SCHEDULED — Wave 4; deps
+   └─────────────────┘     └──────────────────┘   shipped. Claude-Code-like:
+                                                   host default + sandbox flip)
 
    ┌─────────────────┐     ┌──────────────────┐     ┌────────────────────┐
    │ TASK EXECUTION  │────▶│ SUBAGENTS        │     │ SELF-IMPROVING     │
@@ -144,9 +144,11 @@ dependency on them.
 ### Wave 3 — Composed Capabilities (depend on Wave 2)
 - **Subagents** (Track D) — depends on Task Execution + Permission propagation.
 
-> **Shell Execution is DEFERRED** (decision: drop for now). Revisit only after
-> the Tool Permission system is proven in production. Its card (F10) is retained
-> below for reference but is **not** scheduled.
+> **Shell Execution is now SCHEDULED.** Its deferral preconditions (Tool
+> Permission F6, Hooks F4/F1, HITL F2) have all shipped, so F10 moves into Wave 4.
+> The design was re-scoped to a **Claude-Code-like** capability: host execution by
+> default, gated by the permission system + HITL, with a config flip to a secure
+> sandboxed shell. See [`docs/planning/10-shell-execution.md`](docs/planning/10-shell-execution.md).
 
 ```
 Time →
@@ -154,7 +156,7 @@ Wave 0:  [Hooks] [HITL plumbing] ──────────────┐
 Wave 1:  [Retry] [Multimodal] [Self-Improving Memory]   (parallel, no deps)
 Wave 2:                 [Tool Permission] [Human Handoff] [Task/Todo]
 Wave 3:                          [Subagents]
-         (Shell Execution — deferred, not scheduled)
+Wave 4:                                   [Shell Execution]   (deps shipped)
 ```
 
 ---
@@ -446,36 +448,41 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F10 — Shell Execution  *(DEFERRED — not scheduled)*
+### F10 — Shell Execution  *(SCHEDULED — Wave 4; deps shipped)*
 
-> **Status: dropped for now** (explicit decision). Kept for reference only.
-> Do not start until the Tool Permission system (F6) has been validated in
-> production; only then re-evaluate, preferably with a full container/jail
-> sandbox rather than the lighter gate described below.
+> **Status: scheduled.** Deferral preconditions met (F6 Permission, F4/F1 Hooks,
+> F2 HITL all shipped). Re-scoped to a **Claude-Code-like** capability per user
+> decision: host execution by default, config flip to a secure sandboxed shell.
+> Full plan: [`docs/planning/10-shell-execution.md`](docs/planning/10-shell-execution.md).
 
-- **Goal:** A tool that runs shell commands, strictly gated by the permission
-  system and hooks.
-- **Codebase impact:** Small as a tool; **its risk is entirely the security
-  gate**, which is why it ships last — behind F6. It registers like any local
-  tool but defaults to `ask`/deny in permissions.
-- **Files:** new `run_shell` tool in a new `app/tools/shell.py` registered via
-  [bootstrap.py](app/tools/bootstrap.py), default permission entry in
-  `permissions.yaml` (from F6), audit `pre_tool`/`post_tool` hooks (from F4),
-  per-agent tool policy opt-in.
-- **Approach:** Implement an async subprocess tool with timeout, output-size cap
-  (reuse the `_cap_tool_text` philosophy in [nodes.py:173-193](app/graph/nodes.py)),
-  working-directory confinement, and an allow/deny command matcher. Wire it
-  default-deny in permissions; require explicit per-agent enablement plus
-  approval. Hooks log every invocation.
-- **Depends on:** F6 Tool Permission (hard — never ship ungated), F4 Hooks
-  (audit).
-- **Parallel-safe:** Track B, **last**. Cannot land before F6.
-- **Risks:** RCE / sandbox escape — confine cwd, cap output, timeout, default
-  deny, audit log; refuse network/destructive patterns by default.
-- **Acceptance:** A shell command runs only after permission approval, is
-  timeout- and size-bounded, confined to a working dir, and fully audited; denied
-  by default without explicit opt-in.
-- **Size:** M (code) / L (hardening + review).
+- **Goal:** A `run_shell` tool that runs real shell commands **on the host by
+  default** (project root, pipelines on), gated by the permission system + HITL,
+  with a config flip (`mode: sandbox`) routing execution through a pluggable
+  sandbox launcher (Docker/WSL/nsjail).
+- **Gating:** Permission-system primary (F6 ask/allow/deny + HITL). F6 already
+  ships `dangerous_default_deny=["shell:*"]`, so registering under the `shell`
+  namespace (`shell:run_shell`) is default-deny-unless-allowlisted for free.
+  Optional per-agent regex allowlist; always-on hardcoded denylist backstop.
+- **Files:** `app/tools/shell.py` + `shell_models.py` (NEW), `shell_audit.py`
+  (NEW), `app/agents/<id>/shell_policy.yaml` (NEW, `enabled:false`),
+  `load_shell_config()` in [config.py](app/core/config.py) +
+  [agent_profiles.py](app/core/agent_profiles.py), conditional registration in
+  [bootstrap.py](app/tools/bootstrap.py) under `shell` ns, `permissions.yaml`
+  allow+ask recipe, `hooks.yaml` audit entries. **No graph/node change** — the
+  inline F6 gate + pre/post_tool hooks already wrap every call.
+- **Approach:** Async subprocess tool with timeout, process-tree kill, output cap
+  (twice), env scrubbing, optional cwd confinement, and a `ShellGate` backstop.
+  Pluggable executor: host (`create_subprocess_shell`) vs sandbox (launcher prefix
+  + `create_subprocess_exec`) behind the same `GateDecision`.
+- **Depends on:** F6 Tool Permission (SHIPPED), F4/F1 Hooks (SHIPPED), F2 HITL
+  (SHIPPED). All present on the current branch.
+- **Risks:** Host blast radius is by design (Claude-Code trust model = human
+  approves). Mitigated by HITL approval, denylist backstop, env scrub, timeout,
+  audit. Containment is the opt-in `mode: sandbox`.
+- **Acceptance:** Default off; permission-gated; host + sandbox execution both
+  work; timeout/size-bounded; denylist enforced; fully audited; secrets not
+  leaked; cross-platform; zero regression when disabled.
+- **Size:** M (code) / L (hardening + sandbox + review). Four phases.
 
 ---
 
@@ -530,7 +537,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 | 2 | Human Handoff | B | 2 | HITL | M |
 | 2 | Task Execution (Todo) | D | 2 | — (state batch) | M |
 | 3 | Subagents | D | 3 | Task, Permission | XL |
-| — | Shell Execution | B | deferred | Permission, Hooks | (not scheduled) |
+| 4 | Shell Execution | B | 4 | Permission, Hooks, HITL (all shipped) | M/L |
 
 **Parallel start (day one):** Hooks + HITL (B), Retry + Multimodal (A),
 Self-Improving Memory (C) — five workstreams with no cross-dependencies.
