@@ -28,7 +28,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphRecursionError
 from loguru import logger
 
-from app.core.agent_profiles import get_agent_profile
+from app.core.agent_profiles import get_subagent_profile
 from app.core.config import get_agent_llm
 from app.graph.graph import build_graph
 from app.graph.state import extract_text
@@ -108,9 +108,10 @@ def resolve_child_allowed(
 
     The child's declared core tools are its *requested* surface; the parent's rights
     are the ceiling. The result is what the child may bind / discover / load — never
-    wider than what the parent currently holds.
+    wider than what the parent currently holds. Namespace tokens (``rag`` / ``rag:*``)
+    in the child's policy are expanded against the full registry first.
     """
-    child_requested = set(child_policy.get("core_tools", []) or [])
+    child_requested = set(registry.expand(list(child_policy.get("core_tools", []) or [])))
     return {q for q in child_requested if q in parent_rights}
 
 
@@ -133,7 +134,7 @@ def get_child_graph(
     fp = _fingerprint(parent_rights)
     key = (agent_id, fp)
     if key not in _GRAPH_CACHE:
-        profile = get_agent_profile(agent_id)
+        profile = get_subagent_profile(agent_id)
         allowed = resolve_child_allowed(registry, profile.load_tool_policy(), parent_rights)
         child_registry = registry.view(allowed)
         child_llm = get_agent_llm(profile)
@@ -154,7 +155,7 @@ def _is_allowed_child(agent_id: str, policy: SpawnPolicy) -> bool:
         return False
     # Disabled child profiles (or unknown ids) are rejected.
     try:
-        profile = get_agent_profile(agent_id)
+        profile = get_subagent_profile(agent_id)
     except Exception:
         return False
     return bool(getattr(profile, "enabled", True))
@@ -260,12 +261,17 @@ async def run_subagent(
         checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
     )
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
+    # Skill scope (subagent-only): a child defined via ``*.agent.md`` may declare a
+    # ``skills:`` allowlist. Threaded into the child config so its search_skills /
+    # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
+    child_skills = list(getattr(get_subagent_profile(agent_id), "skills", []) or [])
     child_config: "RunnableConfig" = {
         "configurable": {
             "thread_id": run_id,
             "user_id": cfg.get("user_id", "default"),
             "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
             "subagent_depth": depth + 1,
+            "scoped_skills": child_skills,
         },
         "recursion_limit": policy.child_recursion_count_default,
         "callbacks": config.get("callbacks", []),

@@ -1,10 +1,11 @@
 """Vector store retrieval tools for the agent."""
 
 import os
-from typing import Optional
+from typing import Annotated, Optional
 
 from langchain_community.vectorstores import VectorStore
-from langchain_core.tools import tool
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import InjectedToolArg, tool
 
 from app.core.config import USE_PRODUCTION, DATABASE_URL, get_embeddings
 
@@ -64,6 +65,22 @@ def _list_skill_refs(skill_name: str) -> list[str]:
     return sorted(filenames)
 
 
+def _scoped_skills(config: Optional[RunnableConfig]) -> Optional[set[str]]:
+    """Skill-name allowlist for this run, or ``None`` when unscoped.
+
+    Set by the subagent orchestrator into the child config
+    (``configurable.scoped_skills``) from the child profile's ``*.agent.md``
+    ``skills:`` list. The top-level agent loop never sets it, so the parent's
+    skill access is unchanged — scoping is a subagent-only restriction.
+    """
+    if not config:
+        return None
+    scoped = (config.get("configurable", {}) or {}).get("scoped_skills")
+    if not scoped:
+        return None
+    return {str(s) for s in scoped}
+
+
 def make_rag_tools() -> list:
     @tool
     def search_rag(query: str) -> str:
@@ -80,7 +97,10 @@ def make_rag_tools() -> list:
         return "\n\n---\n\n".join(d.page_content for d in results)
 
     @tool
-    def search_skills(query: str) -> str:
+    def search_skills(
+        query: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
         """Search the skills library for task-specific instructions and capabilities."""
         vs = _load_vectorstore("skills")
         if vs is None:
@@ -88,7 +108,19 @@ def make_rag_tools() -> list:
                 "No skills indexed yet. "
                 "Index skills with: python -m skills.loader"
             )
-        results = vs.similarity_search(query, k=3)
+        scope = _scoped_skills(config)
+        if scope is not None:
+            # Subagent scope: over-fetch then keep only the agent's declared skills.
+            raw = vs.similarity_search(query, k=12)
+            results = [d for d in raw if d.metadata.get("skill_name") in scope][:3]
+            if not results:
+                return (
+                    "No relevant skills found within your scoped skills: "
+                    + ", ".join(sorted(scope))
+                    + "."
+                )
+        else:
+            results = vs.similarity_search(query, k=3)
         if not results:
             return "No relevant skills found for this query."
 
@@ -115,7 +147,11 @@ def make_rag_tools() -> list:
         return content
 
     @tool
-    def load_skill_ref(skill_name: str, filename: str) -> str:
+    def load_skill_ref(
+        skill_name: str,
+        filename: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
         """Load a specific reference or script file from a skill directory on demand.
 
         Use after search_skills() reveals available references for a skill.
@@ -123,6 +159,13 @@ def make_rag_tools() -> list:
         """
         if not _safe_name(skill_name) or not _safe_name(filename):
             return "Invalid skill_name or filename."
+
+        scope = _scoped_skills(config)
+        if scope is not None and skill_name not in scope:
+            return (
+                f"Skill '{skill_name}' is outside your scoped skills "
+                f"({', '.join(sorted(scope))})."
+            )
 
         base = os.path.realpath(_SKILLS_DIR)
         for subdir in ("references", "scripts"):

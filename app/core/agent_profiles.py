@@ -22,7 +22,7 @@ only ``default`` (the agent used when none is named).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -50,6 +50,11 @@ if TYPE_CHECKING:
 
 from app.core.paths import AGENTS_DIR
 MANIFEST = AGENTS_DIR / "registry.yaml"
+# Subagents are single-file ``*.agent.md`` definitions housed here, kept separate
+# from the top-level agent folders. A dot-prefixed dir, so the agent-folder
+# enumeration (``all_agent_profiles``) skips it and subagents never appear in the
+# top-level picker — they are spawn-only.
+SUBAGENTS_DIR = AGENTS_DIR / ".subagents"
 
 
 @dataclass
@@ -67,6 +72,15 @@ class AgentProfile:
     config_dir: Path | None
     enabled: bool = True
     model: str | None = None  # OpenRouter model id; None → OPENROUTER_MODEL env default
+    # Single-file subagent definition (``.subagents/<id>.agent.md``). When set, the
+    # persona + tool policy are read from this file's frontmatter/body instead of the
+    # split YAML files; all other policy files fall back to library defaults.
+    agent_md_path: Path | None = None
+    # Scoped skill names (subdirs under skills/) declared in the ``*.agent.md``
+    # frontmatter. Empty = unscoped. Enforced for *subagents* only: the orchestrator
+    # passes this into the child config so the child's search_skills / load_skill_ref
+    # see only these skills. The top-level agent loop never sets the scope.
+    skills: list[str] = field(default_factory=list)
 
     def _resolve(self, filename: str) -> Path:
         """Return the per-agent file if present, else the project-root file."""
@@ -77,9 +91,40 @@ class AgentProfile:
         return Path(filename)
 
     def load_agent_config(self) -> dict:
+        """Persona dict. A single-file ``*.agent.md`` (subagent format) takes
+        precedence: its Markdown body becomes ``system_prompt`` and its frontmatter
+        ``soul`` becomes ``soul_prompt``. Otherwise the split ``agent_config.yaml``."""
+        if self.agent_md_path is not None:
+            from app.core.agent_md import parse_agent_md
+
+            frontmatter, body = parse_agent_md(self.agent_md_path)
+            cfg: dict = {}
+            if body:
+                cfg["system_prompt"] = body
+            if frontmatter.get("soul"):
+                cfg["soul_prompt"] = str(frontmatter["soul"])
+            if frontmatter.get("fallback_messages"):
+                cfg["fallback_messages"] = frontmatter["fallback_messages"]
+            return cfg
         return load_agent_config(self._resolve("agent_config.yaml"))
 
     def load_tool_policy(self) -> dict:
+        """Tool policy. A subagent ``*.agent.md`` declares its allowed surface in
+        frontmatter via ``tools`` (qualified names and/or ``ns:*``) and/or
+        ``namespaces`` (bare namespace names); both feed ``core_tools`` and are
+        expanded against the registry at bind time. Otherwise ``tool_policy.yaml``."""
+        if self.agent_md_path is not None:
+            from app.core.agent_md import parse_agent_md
+
+            frontmatter, _ = parse_agent_md(self.agent_md_path)
+            core = list(frontmatter.get("tools", []) or [])
+            core += list(frontmatter.get("namespaces", []) or [])
+            return {
+                "core_tools": core,
+                "search_k": int(frontmatter.get("search_k", 5)),
+                "max_active": int(frontmatter.get("max_active", 20)),
+                "denylist": list(frontmatter.get("denylist", []) or []),
+            }
         return load_tool_policy(self._resolve("tool_policy.yaml"))
 
     def load_mcp_config(self) -> dict:
@@ -210,6 +255,57 @@ def get_agent_profile(agent_id: str | None) -> AgentProfile:
             return profile
     available = ", ".join(p.agent_id for p in profiles)
     raise ValueError(f"Unknown agent '{agent_id}'. Available: {available}")
+
+
+# ---------------------------------------------------------------------------
+# Subagent profiles — single-file ``*.agent.md`` in ``.subagents/`` (spawn-only)
+# ---------------------------------------------------------------------------
+
+def _load_subagent_md(md_path: Path) -> AgentProfile:
+    """Build an ``AgentProfile`` from a standalone ``.subagents/<id>.agent.md``.
+
+    ``config_dir`` is None, so every policy file (guardrails, compaction, mcp, …)
+    falls back to library defaults; only the persona, tool surface, and skill scope
+    come from the file. ``agent_id`` is the filename without the ``.agent.md`` suffix.
+    """
+    from app.core.agent_md import parse_agent_md, subagent_id_from_path
+
+    frontmatter, _ = parse_agent_md(md_path)
+    agent_id = subagent_id_from_path(md_path)
+    return AgentProfile(
+        agent_id=agent_id,
+        name=frontmatter.get("name", agent_id),
+        description=frontmatter.get("description", ""),
+        config_dir=None,
+        enabled=bool(frontmatter.get("enabled", True)),
+        model=(frontmatter.get("model") or None),
+        agent_md_path=md_path,
+        skills=list(frontmatter.get("skills", []) or []),
+    )
+
+
+def all_subagent_profiles() -> list[AgentProfile]:
+    """Every ``.subagents/*.agent.md`` definition, regardless of its enabled flag."""
+    from app.core.agent_md import find_agent_mds
+
+    return [_load_subagent_md(p) for p in find_agent_mds(SUBAGENTS_DIR)]
+
+
+def list_subagent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
+    """Spawnable subagents. Disabled ones excluded unless ``include_disabled``."""
+    profiles = all_subagent_profiles()
+    if include_disabled:
+        return profiles
+    return [p for p in profiles if p.enabled]
+
+
+def get_subagent_profile(agent_id: str) -> AgentProfile:
+    """Resolve a subagent profile by id (ignores the enabled flag). Raises if unknown."""
+    for profile in all_subagent_profiles():
+        if profile.agent_id == agent_id:
+            return profile
+    available = ", ".join(p.agent_id for p in all_subagent_profiles()) or "(none)"
+    raise ValueError(f"Unknown subagent '{agent_id}'. Available: {available}")
 
 
 def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:

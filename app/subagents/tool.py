@@ -28,10 +28,10 @@ from app.subagents.orchestrator import (
 
 def _enumerate_children(policy: SpawnPolicy) -> str:
     """A short menu of dispatchable children for the tool description."""
-    from app.core.agent_profiles import list_agent_profiles
+    from app.core.agent_profiles import list_subagent_profiles
 
     lines = []
-    for p in list_agent_profiles():
+    for p in list_subagent_profiles():
         if p.agent_id in policy.denylist:
             continue
         if policy.allowed_children and p.agent_id not in policy.allowed_children:

@@ -159,6 +159,18 @@ def make_agent_node(
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
+        # Skill scope (subagent-only): when the orchestrator set a `scoped_skills`
+        # allowlist for this child, name them so the model knows its surface. No-op
+        # for the top-level loop, which never sets the scope.
+        scoped_skills = cfg.get("scoped_skills") or []
+        if scoped_skills:
+            prompt = prompt + (
+                "\n\n## Skills available to you\n"
+                "Your skill access is scoped. search_skills returns only these, and "
+                "load_skill_ref works only for these:\n- "
+                + "\n- ".join(scoped_skills)
+            )
+
         # Compaction: the running summary of dropped older turns rides in the
         # system prompt — identical mechanism to memory injection — so it stays
         # outside the trimmable `messages` window.

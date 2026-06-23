@@ -175,6 +175,43 @@ class ToolRegistry:
         v._allow = lambda qname: qname in allowed
         return v
 
+    def expand(self, names: list[str]) -> list[str]:
+        """Expand namespace tokens into concrete qualified tool names.
+
+        Supports three token shapes, so a subagent ``*.agent.md`` can declare
+        permissions as whole namespaces or individual tools:
+
+        - ``"ns:tool"`` — a concrete qualified name → passed through as-is.
+        - ``"ns:*"`` or a bare ``"ns"`` (no colon) — a namespace → expanded to every
+          qualified name registered under that namespace (in *this* registry/view, so
+          a restricted view only yields the tools it actually exposes).
+
+        Order is preserved and duplicates are removed. Unknown concrete names pass
+        through unchanged (``get`` drops them harmlessly).
+        """
+        namespaces = {d.namespace for d in self._descriptors.values()}
+        out: list[str] = []
+        seen: set[str] = set()
+
+        def _add(qname: str) -> None:
+            if qname not in seen:
+                seen.add(qname)
+                out.append(qname)
+
+        for name in names:
+            ns: str | None = None
+            if ":" not in name and name in namespaces:
+                ns = name
+            elif name.endswith(":*"):
+                ns = name[:-2]
+            if ns is not None:
+                for q in sorted(self._descriptors):
+                    if self._descriptors[q].namespace == ns:
+                        _add(q)
+            else:
+                _add(name)
+        return out
+
     def select(self, names: list[str]) -> list[BaseTool]:
         """Resolve qualified or unambiguous raw names to BaseTool objects."""
         result: list[BaseTool] = []

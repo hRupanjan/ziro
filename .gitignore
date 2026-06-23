@@ -13,6 +13,7 @@ tmp/
 
 # Environment variables
 .env
+.mcp.json
 
 # Dev data (SQLite checkpoints and FAISS indexes)
 data/*.db

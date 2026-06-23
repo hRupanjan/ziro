@@ -239,8 +239,10 @@ def build_graph(
     except Exception as e:
         print(f"Warning: tool description indexing failed (keyword search active): {e}")
 
-    # Resolve core tools from policy (always bound to LLM every turn).
-    core_tools = registry.get(policy["core_tools"])
+    # Resolve core tools from policy (always bound to LLM every turn). Namespace
+    # tokens (``rag`` / ``rag:*``) declared in a subagent ``*.agent.md`` expand to
+    # the concrete tools present in this registry/view before binding.
+    core_tools = registry.get(registry.expand(policy["core_tools"]))
 
     # Meta-tools: the discovery surface — always bound.
     meta_tools = make_meta_tools(

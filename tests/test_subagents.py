@@ -78,6 +78,32 @@ def _config(thread_id="parent-1", depth=0, **extra):
     return {"configurable": cfg}
 
 
+def _fake_profile(agent_id: str):
+    """A minimal stand-in for a ``.subagents/<id>.agent.md`` profile: enabled, no
+    skill scope, empty tool policy. Children are resolved via ``get_subagent_profile``
+    now, so the orchestrator tests stub that lookup rather than touch the filesystem."""
+    return type(
+        "P", (),
+        {
+            "agent_id": agent_id, "name": agent_id, "description": "", "model": None,
+            "enabled": True, "skills": [],
+            "load_tool_policy": lambda self: {"core_tools": []},
+        },
+    )()
+
+
+@pytest.fixture(autouse=True)
+def _stub_subagent_profile(monkeypatch):
+    """Resolve any spawned child id to an enabled, unscoped fake profile.
+
+    Deny/allowlist gating runs *before* this lookup, so a permissive stub leaves
+    those paths intact; tests that need a different profile override it locally.
+    """
+    from app.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile, raising=False)
+
+
 # ---------------------------------------------------------------------------
 # State reducer: _append_runs / _ReplaceRuns
 # ---------------------------------------------------------------------------
@@ -436,10 +462,7 @@ def test_graph_cache_reuses_compiled_graph(monkeypatch):
         return _FakeChildGraph()
 
     monkeypatch.setattr(orchestrator, "build_graph", _fake_build)
-    monkeypatch.setattr(
-        orchestrator, "get_agent_profile",
-        lambda aid: type("P", (), {"agent_id": aid, "model": None, "load_tool_policy": lambda self: {"core_tools": []}})(),
-    )
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
     monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
 
     ctx = _spawn_ctx()
@@ -461,10 +484,7 @@ def test_graph_cache_distinct_for_different_rights(monkeypatch):
         orchestrator, "build_graph",
         lambda *a, **k: (build_calls.__setitem__("n", build_calls["n"] + 1), _FakeChildGraph())[1],
     )
-    monkeypatch.setattr(
-        orchestrator, "get_agent_profile",
-        lambda aid: type("P", (), {"agent_id": aid, "model": None, "load_tool_policy": lambda self: {"core_tools": []}})(),
-    )
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
     monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
 
     ctx = _spawn_ctx()
