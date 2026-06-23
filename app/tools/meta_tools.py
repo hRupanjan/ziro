@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, Callable
 
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import InjectedToolCallId, tool
@@ -37,8 +37,13 @@ def make_meta_tools(
     search_k: int = 5,
     max_active: int = 20,
     denylist: list[str] | None = None,
+    allow: Callable[[str], bool] | None = None,
 ) -> list:
     _denylist: set[str] = set(denylist or [])
+    # F09 Subagents: a child graph passes the restricted view's allow predicate so
+    # progressive discovery (search_tools/load_tools) cannot surface or activate a
+    # tool outside the child's intersected rights. None → allow everything (parent).
+    _allow: Callable[[str], bool] = allow if allow is not None else (lambda q: True)
 
     @tool
     def search_tools(query: str) -> str:
@@ -46,7 +51,7 @@ def make_meta_tools(
         Returns qualified names, descriptions, and arg signatures.
         Then call load_tools([...]) to activate them before calling.
         Use list_tools() to browse all tools by namespace instead."""
-        hits = registry.search(query, k=search_k)
+        hits = registry.search(query, k=search_k, allow=_allow)
         return _render_catalog(hits)
 
     @tool
@@ -70,7 +75,7 @@ def make_meta_tools(
             qname = registry.resolve_qualified_name(name)
             if qname is None:
                 rejected.append(name)
-            elif qname in _denylist:
+            elif qname in _denylist or not _allow(qname):
                 denied.append(name)
             elif qname not in current_set:
                 valid.append(qname)
@@ -114,7 +119,7 @@ def make_meta_tools(
         """List all available deferred tools, optionally filtered by namespace.
         Pass namespace='' (empty string) to list every namespace.
         Use search_tools() for keyword/semantic discovery; list_tools() for browsing."""
-        all_desc = registry.all_descriptors()
+        all_desc = [d for d in registry.all_descriptors() if _allow(d.qualified_name)]
         if namespace:
             all_desc = [d for d in all_desc if d.namespace == namespace]
         if not all_desc:

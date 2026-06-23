@@ -38,6 +38,32 @@ def _merge_unique(old: list[str], new: Union[list[str], ReplaceActiveTools]) -> 
     return result
 
 
+# F09 (Subagents): parent-side ledger of child runs. Lightweight refs only — the
+# full child transcript lives in the store ("subagent_runs", parent_thread), so
+# the checkpoint stays small. Mirrors the ReplaceActiveTools / _merge_unique
+# precedent: an append+dedupe reducer with a _ReplaceRuns escape hatch for a reset.
+@dataclass
+class _ReplaceRuns:
+    """Signals full replacement of subagent_runs (bypasses the append reducer)."""
+
+    runs: list
+
+
+def _append_runs(old: list, new: Union[list, "_ReplaceRuns"]) -> list:
+    """Append SubagentRunRefs, dedupe by run_id (last-write-wins per run_id).
+
+    Same custom-reducer shape as _merge_unique / _merge_todos: accepts a
+    _ReplaceRuns to support a full reset. JSON-serializable refs → survive the
+    checkpoint round-trip and --thread resume.
+    """
+    if isinstance(new, _ReplaceRuns):
+        return list(new.runs)
+    by_id = {r["run_id"]: r for r in old}
+    for r in new:
+        by_id[r["run_id"]] = r
+    return list(by_id.values())
+
+
 def extract_text(content) -> str:
     """Extract plain text from message content that may be a string or a list of blocks (e.g. with reasoning blocks)."""
     if isinstance(content, str):
@@ -81,3 +107,9 @@ class AgentState(TypedDict):
     # separate Prod operator pick the thread up). Mirrors running_summary above.
     handoff_active: bool          # a human has been looped into this thread
     handoff_reason: str           # why we escalated (tool reason or guardrail category)
+    # F09 (Subagents): parent-side ledger of delegated child runs (run_id, agent_id,
+    # status, summary). Append+dedupe via _append_runs (ReplaceActiveTools precedent).
+    # The parent reads len(subagent_runs) for the per-thread spawn cap; the child
+    # never populates it unless it spawns grandchildren (bounded by max_depth). Refs
+    # are tiny + JSON-serializable, so checkpoints stay small and survive resume.
+    subagent_runs: Annotated[list[dict], _append_runs]

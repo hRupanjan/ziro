@@ -76,6 +76,16 @@ async def run(
             mcp_tools = await build_mcp_tools(profile.load_mcp_config())
             ingest_mcp_tools(registry, mcp_tools)
 
+            # F09: register spawn_subagent (+ siblings) in a second pass, late-binding
+            # a SpawnContext that can reach the shared deps the orchestrator needs.
+            from app.subagents.orchestrator import SpawnContext
+            from app.tools.bootstrap import register_subagent_tools
+            spawn_ctx = SpawnContext(
+                llm=llm, store=store, checkpointer=checkpointer, registry=registry,
+                parent_core=list(profile.load_tool_policy().get("core_tools", [])),
+            )
+            register_subagent_tools(registry, spawn_ctx, profile)
+
             graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
 
             # F04: build the (possibly multimodal) human turn from text + attachments.

@@ -45,6 +45,7 @@ if TYPE_CHECKING:
     from app.io.attachments import AttachmentConfig
     from app.memory.models import MemoryConfig
     from app.permissions.models import PermissionPolicy
+    from app.subagents.models import SpawnPolicy
 
 from app.core.paths import AGENTS_DIR
 MANIFEST = AGENTS_DIR / "registry.yaml"
@@ -118,6 +119,11 @@ class AgentProfile:
         from app.core.config import load_retry_config
 
         return load_retry_config(self._resolve("meta.yaml"))
+
+    def load_subagent_policy(self) -> "SpawnPolicy":
+        from app.core.config import load_subagent_policy
+
+        return load_subagent_policy(self._resolve("subagent_policy.yaml"))
 
 
 def _read_manifest() -> dict:

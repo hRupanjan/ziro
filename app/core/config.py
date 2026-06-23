@@ -171,6 +171,23 @@ def load_memory_config(path: str | Path | None = None):
         return MemoryConfig(**(yaml.safe_load(f) or {}))
 
 
+def load_subagent_policy(path: str | Path | None = None):
+    """Load ``subagent_policy.yaml`` → ``SpawnPolicy`` (F09 Subagents).
+
+    Mirrors ``load_compaction_config()`` / ``load_permissions_policy()``: a missing
+    file yields library defaults (feature on, ``max_depth=1``, parallel off). Resolved
+    per-agent (with project-root fallback) by ``AgentProfile.load_subagent_policy``.
+    """
+    from app.subagents.models import SpawnPolicy
+
+    path = Path(path) if path is not None else Path("subagent_policy.yaml")
+    if not path.exists():
+        return SpawnPolicy()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return SpawnPolicy(**data)
+
+
 def get_reflection_llm(cfg, model: str | None = None):
     """Clean, tool-free LLM for the memory reflection pass — mirrors ``get_summary_llm``.
 

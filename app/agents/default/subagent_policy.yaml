@@ -1,0 +1,15 @@
+# Per-parent subagent policy (F09). Per-file fallback to project root, then
+# library defaults — identical convention to tool_policy.yaml / permissions.yaml.
+enabled: true
+
+allowed_children: []        # [] = any enabled profile except self + denylist
+denylist: []                # agent_ids that can never be spawned
+max_depth: 1                # 0 = no spawning; 1 = parent may spawn, child may not
+max_spawns_per_thread: 8    # total spawns allowed within one parent thread
+
+enable_parallel: false      # gate dispatch_subagents fan-out
+max_parallel: 3             # concurrency cap when parallel is on
+
+inherit_permissions: true   # child rights = intersection(child policy, parent rights)
+child_recursion_count_default: 25
+transcript_max_chars: 20000

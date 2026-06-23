@@ -47,6 +47,24 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     return registry
 
 
+def register_subagent_tools(registry: ToolRegistry, spawn_ctx, profile=None) -> None:
+    """Register the F09 subagent tools under the ``subagent`` namespace.
+
+    Called in a *second* pass after the registry + parent graph exist (the
+    bootstrap chicken-and-egg: ``spawn_subagent`` needs the registry it lives in).
+    A no-op when the parent's ``subagent_policy.yaml`` has ``enabled: false``, so
+    callers that don't want subagents (tests, indexer CLI) get them simply absent.
+    """
+    from app.core.config import load_subagent_policy
+    from app.subagents.tool import make_subagent_tools
+
+    policy = profile.load_subagent_policy() if profile is not None else load_subagent_policy()
+    if not policy.enabled:
+        return
+    for t in make_subagent_tools(spawn_ctx, policy):
+        registry.register(t, "subagent")
+
+
 def ingest_mcp_tools(
     registry: ToolRegistry,
     mcp_tools_by_server: dict[str, list[BaseTool]],

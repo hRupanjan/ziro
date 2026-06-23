@@ -100,6 +100,40 @@ Automatic conversation compaction keeps a turn's request under a configurable fr
 | `load_tools(names)` | Meta | Activate deferred tools for this thread |
 | `list_tools(namespace)` | Meta | Browse all tools by namespace |
 | `unload_tools(names)` | Meta | Deactivate tools to free context |
+| `spawn_subagent(agent_id, task)` | Deferred (`subagent`) | Delegate a self-contained subtask to a child agent in ISOLATED context; returns one concise result |
+| `dispatch_subagents(tasks)` | Deferred (`subagent`) | Parallel fan-out (gated by `enable_parallel`); one result block per child |
+| `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped) |
+
+### Subagents (F09)
+
+Context isolation by delegation: the parent spawns a **child agent profile** behind
+the `spawn_subagent` tool — a fresh `build_graph` invocation on a namespaced thread
+(`{parent_thread}::sub::{agent_id}::{n}`) with its own persona, empty message
+history, and a **restricted** toolset, folding back only a compact `ToolMessage`. A
+subagent is composed, not invented: it reuses `AgentProfile` + `build_graph` verbatim
+(`app/subagents/orchestrator.py:get_child_graph` drives a process-lifetime graph cache
+keyed by `(agent_id, permission_fingerprint)`).
+
+- **Per-parent policy** — `app/agents/<id>/subagent_policy.yaml` (per-file fallback,
+  like `compaction_policy.yaml`): `enabled`, `allowed_children`/`denylist`, `max_depth`
+  (default 1 → child→grandchild blocked), `max_spawns_per_thread`, `enable_parallel`/
+  `max_parallel`, `inherit_permissions`, `child_recursion_count_default`,
+  `transcript_max_chars`. Loaded via `AgentProfile.load_subagent_policy()`.
+- **Runaway guards** — depth limit checked from `config["subagent_depth"]` *before* any
+  compile/LLM; spawn cap from `len(state["subagent_runs"])`; each child runs under a
+  `recursion_limit` so a stuck child surfaces as `status="recursion"` (no hang).
+- **Permission inheritance (F06)** — child tool rights are the **intersection** of the
+  child profile's tool policy and the parent's current rights (`core_tools` +
+  `active_tools` + `tool_permissions`): inherit, never widen. Enforced by
+  `ToolRegistry.view(allowed)` (a filtered facade over the shared `_tools` dict) plus an
+  `allow=` predicate threaded into `make_meta_tools` so even progressive
+  `search_tools`/`load_tools` discovery cannot surface or activate an out-of-rights tool.
+- **State** — `AgentState.subagent_runs: Annotated[list[dict], _append_runs]` (a tiny
+  append+dedupe ledger; full transcripts live in the store under
+  `("subagent_runs", parent_thread)`, so checkpoints stay small).
+- **Wiring** — `register_subagent_tools(registry, spawn_ctx, profile)` registers the
+  tools in a second pass (after the registry exists) under namespace `subagent`; a
+  late-bound `SpawnContext` carries `llm`/`store`/`checkpointer`/`registry`/`parent_core`.
 
 ### Key Modules
 
@@ -131,6 +165,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tools/mcp_client.py` | Connects to MCP servers from `mcp_servers.yaml`; fetches + allowlist-filters tools eagerly |
 | `app/tools/indexer.py` | CLI (`python -m app.tools.indexer`) to re-index tool descriptions into the `tools` vector-store collection |
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
+| `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, rights intersection, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`) |
 | `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check` |
 
 ### Planning docs
