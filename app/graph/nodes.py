@@ -387,14 +387,18 @@ def make_dynamic_tool_node(
                 )
                 continue
 
+            # Resolve qualified name + source now; used by both the permission gate
+            # and the state-injection guard below (MCP tools must not receive state).
+            qname = (
+                qualified_name_map.get(name)
+                or registry.resolve_qualified_name(name)
+                or name
+            )
+            tool_source = registry.source_of(qname)
+
             # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
             if _perm_policy is not None:
-                qname = (
-                    qualified_name_map.get(name)
-                    or registry.resolve_qualified_name(name)
-                    or name
-                )
-                source = registry.source_of(qname)
+                source = tool_source
                 from app.permissions.gate import check_permission, redact_args
 
                 decision = check_permission(
@@ -484,8 +488,12 @@ def make_dynamic_tool_node(
                 args = outcome.context.tool_args or args  # apply arg modifications
 
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
-            # reads 'state' from args. Extra fields are ignored by pydantic for plain tools.
-            # Use ainvoke so async-only MCP tools (coroutine-only StructuredTools) work.
+            # reads 'state' from args for local tools that declare it. MCP tools receive
+            # only their declared args — injecting state into an MCP call sends the full
+            # AgentState as a tool argument to the remote server, which breaks the call.
+            invoke_args = {**args}
+            if tool_source == "local":
+                invoke_args["state"] = state
             try:
                 invoke_name = invoke_name_map.get(name, name)
                 result = await tool_map[name].ainvoke(
@@ -493,11 +501,12 @@ def make_dynamic_tool_node(
                         "type": "tool_call",
                         "name": invoke_name,
                         "id": call_id,
-                        "args": {**args, "state": state},
+                        "args": invoke_args,
                     },
                     config,
                 )
             except Exception as exc:
+                logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc)
                 out_messages.append(
                     ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error")
                 )
