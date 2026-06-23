@@ -1,6 +1,6 @@
 # DeepAgent Feature Roadmap
 
-This roadmap sequences nine planned capabilities against the current LangGraph
+This roadmap sequences fourteen planned capabilities against the current LangGraph
 architecture. It is grounded in the existing code (`app/graph/`, `app/tools/`,
 `app/core/`, `app/memory/`, `app/guardrails/`, `app/compaction/`) so that each
 feature names the exact modules it touches, the features it depends on, and
@@ -108,12 +108,17 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **B** | Graph Infra | Hooks Framework, HITL plumbing, Tool Permission, Human Handoff | `graph.py`, `app/hooks/`, tool node, new policy files | **High** (serialize within track) |
 | **C** | Memory | Self-Improving Memory | `app/memory/`, one new graph node | **Low** — isolated module |
 | **D** | Orchestration | Task Execution (todo), Subagents | `app/subagents/`, `app/tasks/`, `state.py` fields, new tools | **Medium** — coordinate `state.py` |
+| **E** | Interface & UX | Voice I/O, CLI Revamp, Chat Queue, Command System | `main.py`, `cli/chat_once.py`, new `app/voice/` `app/queue/` `app/commands/` | **High on `main.py`** (serialize within track) |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
 (Hooks → Permission/Handoff). Tracks A, C, D run concurrently with B but
 only add *additive* `AgentState` fields and new packages — they never rewire
 graph edges. All `state.py` field additions are batched through one coordination
-point to avoid reducer collisions.
+point to avoid reducer collisions. **Track E** (Interface & UX) is the
+driver-loop counterpart to Track B: it never touches graph topology but all four
+of its features converge on `main.py` / `cli/chat_once.py`, so it is internally
+serialized (Commands → Voice/Queue → CLI Revamp) with the Rich-TUI rewrite last
+so it can render every other surface (todos, interrupts, voice, queue) at once.
 
 ---
 
@@ -486,6 +491,178 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
+### F11 — Voice Input & Output  *(Track E · Wave 2)*
+
+- **Goal:** Speak to the agent and hear its replies — speech-to-text on input,
+  text-to-speech on output — behind a **pluggable provider interface** so each
+  backend (local or cloud) is swappable by config, with no provider hard-wired.
+- **Codebase impact:** Low on the graph — voice is an I/O shell around the
+  existing turn. STT produces the text that becomes the `HumanMessage`; TTS
+  consumes the final assistant text after `output_guard`. Mirrors the multimodal
+  content path (F2) for audio attachments and the **guardrails backend pattern**
+  (`app/guardrails/backends.py`) for the swap-by-config provider abstraction.
+- **Files:** new `app/voice/` package (`models.py` `VoiceConfig`, `backends.py`
+  with an `STTBackend` / `TTSBackend` protocol + local and cloud implementations,
+  `pipeline.py` capture/playback), [main.py](app/main.py) (mic capture →
+  STT → input; final reply → TTS → playback, gated by a `--voice` flag /
+  `/voice` command from F14), per-agent `app/agents/<id>/voice_policy.yaml`
+  (`enabled`, `stt_backend`, `tt_backend`, model ids) resolved via
+  [agent_profiles.py](app/core/agent_profiles.py) `load_voice_config` (mirror
+  `load_shell_config` / `load_webfetch_config`), optional reuse of F2's audio
+  content block for STT-of-attachment.
+- **Approach:** Define `STTBackend.transcribe(audio) -> str` and
+  `TTSBackend.synthesize(text) -> audio` protocols. Ship two implementations
+  each: **local** (Whisper / faster-whisper for STT, Piper or Coqui for TTS —
+  optional `voice-local` dependency group like `guardrails-local`) and **cloud**
+  (OpenAI / Deepgram STT, OpenAI / ElevenLabs TTS via API key). Selection is
+  per-agent config; a missing/disabled config → voice off (tool/flag invisible),
+  exactly like F10's default-off posture. Streaming TTS chunks alongside the
+  streamed reply where the backend supports it.
+- **Depends on:** Nothing hard. Soft: F2 Multimodal (audio content blocks),
+  F14 Command System (a `/voice` toggle), F12 CLI Revamp (TUI surfaces a
+  push-to-talk indicator).
+- **Parallel-safe:** Track E; owns `app/voice/`. Touches `main.py` — serialize
+  with the other Track E features.
+- **Risks:** Local model size/cold-start (lazy-load like the spaCy/Llama-Guard
+  startup); mic/audio-device portability across OS (Windows-first per the repo);
+  latency budget (gate streaming vs batch); secret handling for cloud keys (reuse
+  the env-scrub discipline).
+- **Acceptance:** A spoken turn is transcribed, answered, and read back; backend
+  swaps local↔cloud via config with no code change; disabled config is a no-op.
+- **Size:** L.
+
+---
+
+### F12 — CLI Revamp (TUI + `-p` Headless)  *(Track E · Wave 3)*
+
+- **Goal:** One entry point, `claude -p`-style: `python -m app.main` **dispatches
+  a full terminal UI by default**; a `-p`/`--print` flag flips the *same* program
+  to **headless print mode** — read input (arg/stdin), run one turn, print the
+  result (text or JSON), exit. The TUI gives a scrollable transcript, streaming
+  markdown, live tool/todo panes, an interrupt/approval modal, and a status
+  footer (agent, thread, model, token/cost); `-p` gives scriptable I/O.
+- **Codebase impact:** Concentrated in the driver loop, not the graph. Today
+  there are **two** entry points — interactive [main.py:74](app/main.py)
+  (`input()`/`print`) and headless [cli/chat_once.py](app/cli/chat_once.py).
+  This **unifies them**: `main.py` becomes the single front door that branches on
+  `-p` into a shared core (profile resolve → build graph → run turn) wrapped by
+  either the TUI front-end or the print front-end. `main.py` becomes the
+  most-edited file and the integration point that renders every other surface —
+  todos (F8), interrupts/approvals (F5/F6/F7), voice state (F11), queue depth
+  (F13), command palette (F14) — which is why it lands last.
+- **Files:** [main.py](app/main.py) (arg parse → dispatch TUI vs `-p`),
+  new `app/tui/` package (Textual app, transcript widget, status/footer widgets,
+  tool/todo panes, interrupt modal), new `app/cli/runner.py` (the shared headless
+  core extracted from `chat_once`), [cli/chat_once.py](app/cli/chat_once.py)
+  (kept as a thin alias over `main -p` for back-compat, or deprecated), small
+  render hooks where the graph already streams.
+- **Approach:** Refactor the run-one-turn logic out of `chat_once` into a shared
+  core both front-ends call. **TUI path** (default): a Textual app — scrollback
+  transcript rendering assistant markdown + reasoning blocks, a pane bound to
+  `AgentState.todos` (F8) + `active_tools`, a modal rendering the shared HITL
+  interrupt payload (F5) for approve/deny, a footer with profile/model/token/cost;
+  consumes existing LangGraph stream events for incremental render. **`-p` path:**
+  the core with a plain printer (text, or `--json` for machine output); a
+  non-interactive interrupt policy = auto-deny/queue (the existing `chat_once`
+  contract). Flag matrix mirrors Claude Code: bare → TUI, `-p "msg"` → headless,
+  `-p` + stdin → pipe. Reuse `--user`/`--agent`/`--thread` across both.
+- **Depends on:** Soft on everything it surfaces — F5 HITL (approval modal),
+  F8 Todos (status pane), F11 Voice (mic indicator), F13 Queue (depth display),
+  F14 Commands (palette). None are hard blockers (degrade gracefully), but it is
+  scheduled **last in Track E** so it renders mature surfaces.
+- **Parallel-safe:** No within Track E — owns `main.py` + the `chat_once`
+  refactor; serialize after the other three. Fully parallel with Tracks A–D
+  (no graph change).
+- **Risks:** Terminal portability (Windows console quirks); TUI vs the streaming
+  render path fighting; testability (keep logic in the shared core + widgets,
+  snapshot-test); scope creep — ship the transcript + footer + interrupt modal
+  first, panes second; back-compat — `-p` must reproduce the old `chat_once`
+  output contract exactly so scripts don't break.
+- **Acceptance:** Bare invocation runs the TUI with streamed markdown, live
+  todo/tool panes, an in-TUI approval modal, and a status footer; `-p "msg"`
+  (and `-p` + stdin) runs headless and prints the same result/JSON the old
+  `chat_once` produced; both paths share one core; `--user`/`--agent`/`--thread`
+  work in either mode.
+- **Size:** L.
+
+---
+
+### F13 — Chat Queue  *(Track E · Wave 2)*
+
+- **Goal:** Two-level queuing — **(a) inflight buffering**: messages typed while
+  the agent is mid-turn are queued and processed in order (no dropped or
+  interleaved input); **(b) a cross-thread worker queue**: submit a task/thread
+  to run in the background, with concurrency control and result polling.
+- **Codebase impact:** Driver-loop + a new background-runner package; no graph
+  topology change (each job is an ordinary `build_graph` invocation on its
+  thread, like Subagents F9 spawn children on namespaced threads).
+- **Files:** new `app/queue/` package (`inflight.py` per-thread async input
+  buffer; `worker.py` an `asyncio` worker pool with a bounded job queue +
+  status registry; `models.py` `QueuedJob` / `JobStatus`),
+  [main.py](app/main.py) (non-blocking input → enqueue while a turn runs; drain
+  in order), [cli/chat_once.py](app/cli/chat_once.py) (a `--submit` / `--status`
+  contract to enqueue and poll), optional persistence of the job registry in the
+  store ([store.py](app/memory/store.py)) so a background job survives restart.
+- **Approach:** **Inflight:** wrap the input read so keystrokes/messages during
+  an active turn append to a per-thread `asyncio.Queue`; the loop drains FIFO when
+  the turn completes (and cooperates with F5 interrupts — a queued message never
+  jumps an open approval). **Worker:** an `asyncio` task pool sized by config runs
+  enqueued `(profile, thread, message)` jobs, recording status (`queued` →
+  `running` → `done`/`error`) in an in-memory registry mirrored to the store;
+  expose submit/poll via the CLI (and later the Telegram/MCP surface).
+- **Depends on:** Soft: F5 HITL (ordering vs interrupts), F12 CLI Revamp (TUI
+  shows queue depth/job status). No hard deps.
+- **Parallel-safe:** Track E; owns `app/queue/`. Touches `main.py` /
+  `chat_once.py` — serialize within the track.
+- **Risks:** Ordering correctness under interrupts and compaction round-trips;
+  unbounded growth (cap queue depth, backpressure); checkpointer thread
+  proliferation for background jobs (namespace + reap like F9); race on the
+  status registry (single-writer / lock).
+- **Acceptance:** Typing during a turn queues and replays in order; a submitted
+  background job runs to completion and its result is pollable; depth cap +
+  backpressure enforced; ordering holds across an approval interrupt.
+- **Size:** L.
+
+---
+
+### F14 — Command System (User Slash-Commands)  *(Track E · Wave 1)*
+
+- **Goal:** A first-class **user slash-command** surface — `/help`, `/agent`,
+  `/thread`, `/clear`, `/img`, `/voice`, `/queue`, etc. — dispatched **before the
+  LLM** so control actions never cost a model call or pollute the transcript.
+- **Codebase impact:** Pure driver-loop layer; zero graph change. Today the CLI
+  has only ad-hoc handling (e.g. the planned `/img` attachment syntax from F2);
+  this generalizes it into one registry. It is the **foundation of Track E** —
+  the other three features expose themselves as commands (`/voice`, `/queue`,
+  and TUI palette entries), so it ships **first** in the track.
+- **Files:** new `app/commands/` package (`registry.py` a `Command` protocol +
+  dispatch table, `builtins.py` the shipped commands), [main.py](app/main.py)
+  (intercept a leading `/` token → dispatch → skip the LLM turn when handled),
+  [cli/chat_once.py](app/cli/chat_once.py) (recognize the same commands for
+  single-shot use where sensible), per-agent gating optional (some commands
+  hidden per profile). Reuses existing entry points — `/agent` calls
+  `select_profile`, `/thread` swaps the `RunnableConfig` thread, `/img` builds
+  the F2 multimodal block.
+- **Approach:** Define `Command(name, help, handler)` registered in a dispatch
+  table; the loop checks a leading `/`, parses name + args, runs the handler
+  (which may mutate session state, switch profile/thread, or print help) and
+  returns control **without invoking the graph**. Unknown `/x` → a helpful
+  "unknown command" + `/help`. Keep commands declarative so F11 (`/voice`),
+  F13 (`/queue`), and F12 (palette) register into the same table. Distinct from
+  agent-invokable skills/commands (out of scope here — this is the *user* surface).
+- **Depends on:** Nothing. Other Track E features register commands into it.
+- **Parallel-safe:** Track E foundation; owns `app/commands/`. Touches
+  `main.py` — but first in the track, so it lands before the contention peaks.
+- **Risks:** Collision between a command token and legitimate message text
+  starting with `/` (require exact registered name, else treat as text);
+  drift between `main.py` and `chat_once.py` handling (share the registry).
+- **Acceptance:** `/help` lists commands; `/agent <id>` and `/thread <id>` switch
+  without an LLM call; unknown command is handled gracefully; other features
+  register their own commands through the registry.
+- **Size:** M.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -538,9 +715,16 @@ Parallel-safe · Risks · Acceptance · Size.**
 | 2 | Task Execution (Todo) | D | 2 | — (state batch) | M |
 | 3 | Subagents | D | 3 | Task, Permission | XL |
 | 4 | Shell Execution | B | 4 | Permission, Hooks, HITL (all shipped) | M/L |
+| 1 | Command System (slash) | E | 1 | — | M |
+| 2 | Voice I/O | E | 2 | — (soft: Multimodal, Commands) | L |
+| 2 | Chat Queue | E | 2 | — (soft: HITL) | L |
+| 3 | CLI Revamp (TUI + `-p`) | E | 3 | — (soft: Todos, HITL, Voice, Queue, Commands) | L |
 
 **Parallel start (day one):** Hooks + HITL (B), Retry + Multimodal (A),
 Self-Improving Memory (C) — five workstreams with no cross-dependencies.
 Task Execution (D) can also start immediately since it only needs a coordinated
-`state.py` field. Permission, Handoff, Subagents, and Shell join as their
-dependencies land.
+`state.py` field. Command System (E) can start day one too — it has no deps and
+is the registry the rest of Track E plugs into. Permission, Handoff, Subagents,
+and Shell join as their dependencies land. Within Track E the order is
+**Commands → Voice/Queue → CLI Revamp** (the TUI rewrite lands last so it
+renders every other surface).

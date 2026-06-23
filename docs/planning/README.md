@@ -1,6 +1,6 @@
 # Feature Planning — Index
 
-Detailed, code-grounded implementation plans for the nine roadmap features
+Detailed, code-grounded implementation plans for the fourteen roadmap features
 (see [`../../ROADMAP.md`](../../ROADMAP.md) for the high-level sequencing,
 parallel tracks, and dependency graph). Each plan here matches the depth of the
 existing design notes ([`../guardrails.md`](../guardrails.md),
@@ -35,19 +35,30 @@ acceptance criteria, testing, and a phased task checklist.
 | 08 | [Task Execution / Todo List](08-task-execution-todo.md) | D | 2 | — (state batch) | M |
 | 09 | [Subagents](09-subagents.md) | D | 3 | 08, 06 | XL |
 | 10 | [Shell Execution](10-shell-execution.md) | B | 4 | 06, 01, 02 (shipped) | M/L |
+| 11 | [Voice Input & Output](11-voice-io.md) | E | 2 | — (soft: 04, 12, 14) | L |
+| 12 | [CLI Revamp (TUI + `-p`)](12-cli-revamp.md) | E | 3 | — (soft: 02, 08, 11, 13, 14) | L |
+| 13 | [Chat Queue](13-chat-queue.md) | E | 2 | — (soft: 02, 12) | L |
+| 14 | [Command System (slash)](14-command-system.md) | E | 1 | — | M |
 
 ## Build order
 
 ```
 Wave 0:  01 Hooks · 02 HITL plumbing
-Wave 1:  03 Retry · 04 Multimodal · 05 Self-Improving Memory   (parallel, no deps)
-Wave 2:  06 Tool Permission · 07 Human Handoff · 08 Task/Todo
-Wave 3:  09 Subagents
+Wave 1:  03 Retry · 04 Multimodal · 05 Self-Improving Memory · 14 Command System   (parallel, no deps)
+Wave 2:  06 Tool Permission · 07 Human Handoff · 08 Task/Todo · 11 Voice · 13 Chat Queue
+Wave 3:  09 Subagents · 12 CLI Revamp (TUI + -p)
 Wave 4:  10 Shell Execution   (deps 06/01/02 shipped)
 ```
 
 Day-one parallel starts: 01, 02 (Track B) · 03, 04 (Track A) · 05 (Track C) ·
-08 (Track D, needs only a coordinated `app/graph/state.py` field batch).
+08 (Track D, needs only a coordinated `app/graph/state.py` field batch) ·
+14 (Track E foundation — the slash-command registry the rest of Track E plugs into).
+
+**Track E (Interface & UX)** — plans 11–14 never touch graph topology but all
+converge on `app/main.py` / `app/cli/chat_once.py`, so the track is internally
+serialized: **14 Commands → 11 Voice / 13 Queue → 12 CLI Revamp** (the Textual
+TUI rewrite lands last so it renders every other surface — todos, interrupts,
+voice state, queue depth, the command palette).
 
 ## Coordination notes
 
@@ -55,6 +66,11 @@ Day-one parallel starts: 01, 02 (Track B) · 03, 04 (Track A) · 05 (Track C) ·
   all add `AgentState` fields. Batch additions through one owner; custom-merge
   fields follow the `active_tools` / `_merge_unique` precedent.
 - **Config loaders stay symmetric** — every new policy file (`hooks.yaml`,
-  `permissions.yaml`, retry block) follows the per-file-fallback pattern in
+  `permissions.yaml`, `voice_policy.yaml`, `queue_policy.yaml`, retry block)
+  follows the per-file-fallback pattern in
   [`app/core/agent_profiles.py`](../../app/core/agent_profiles.py) + a `load_*` in
   [`app/core/config.py`](../../app/core/config.py).
+- **`app/main.py` / `app/cli/chat_once.py` are the Track-E contention point** —
+  plans 11, 12, 13, 14 all edit the driver loop. Serialize within Track E
+  (14 → 11/13 → 12). Plan 12 extracts the shared turn core into
+  `app/cli/runner.py`; land it mindful that 11/13/14 also touch these files.
