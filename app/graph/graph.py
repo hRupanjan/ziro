@@ -230,7 +230,7 @@ def build_graph(
     if registry is None:
         # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.
         from app.tools.bootstrap import build_local_registry
-        registry = build_local_registry(store)
+        registry = build_local_registry(store, profile=profile)
 
     # Embed tool descriptions for semantic search (cheap; re-runs on every startup).
     # Falls back to keyword search silently if embedding fails.

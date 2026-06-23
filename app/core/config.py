@@ -106,6 +106,23 @@ def load_attachment_config(path: str | Path | None = None):
     return AttachmentConfig(**data)
 
 
+def load_handoff_config(path: str | Path | None = None):
+    """Load ``handoff_policy.yaml`` → ``HandoffConfig`` (F07 Human Handoff).
+
+    Mirrors ``load_compaction_config()`` / ``load_attachment_config()``: a missing
+    file yields library defaults (feature on). Resolved per-agent (with project-root
+    fallback) by ``AgentProfile.load_handoff_config``.
+    """
+    from app.handoff.models import HandoffConfig
+
+    path = Path(path) if path is not None else Path("handoff_policy.yaml")
+    if not path.exists():
+        return HandoffConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return HandoffConfig(**data)
+
+
 def load_hooks_config(path: str | Path | None = None):
     """Load ``hooks.yaml`` → ``HooksConfig``.
 

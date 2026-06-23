@@ -16,12 +16,18 @@ from __future__ import annotations
 from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 
+from app.core.config import load_handoff_config
 from app.tools.registry import ToolRegistry
 
 
-def build_local_registry(store: BaseStore) -> ToolRegistry:
-    """Create a ToolRegistry populated with all local (non-MCP) tools."""
+def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
+    """Create a ToolRegistry populated with all local (non-MCP) tools.
+
+    ``profile`` (optional ``AgentProfile``) selects per-agent config; without it
+    the project-root config files / library defaults are used.
+    """
     from app.graph.nodes import make_memory_tools
+    from app.handoff.tools import make_handoff_tools
     from app.rag.retriever import make_rag_tools
     from app.tasks.tools import make_todo_tools
 
@@ -32,6 +38,12 @@ def build_local_registry(store: BaseStore) -> ToolRegistry:
         registry.register(t, "memory")
     for t in make_todo_tools():
         registry.register(t, "tasks")
+    # F07 Human Handoff: register request_handoff under "handoff", gated by the
+    # per-agent handoff_policy.yaml `enabled` flag (off → tool unregistered).
+    hcfg = profile.load_handoff_config() if profile is not None else load_handoff_config()
+    if hcfg.enabled:
+        for t in make_handoff_tools(hcfg):
+            registry.register(t, "handoff")
     return registry
 
 

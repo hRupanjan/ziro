@@ -39,6 +39,7 @@ from app.core.config import (
 if TYPE_CHECKING:
     from app.compaction.models import CompactionConfig
     from app.core.retry import RetryConfig
+    from app.handoff.models import HandoffConfig
     from app.guardrails.models import PolicyConfig
     from app.hooks.models import HooksConfig
     from app.io.attachments import AttachmentConfig
@@ -96,6 +97,11 @@ class AgentProfile:
 
     def load_hooks_config(self) -> "HooksConfig":
         return load_hooks_config(self._resolve("hooks.yaml"))
+
+    def load_handoff_config(self) -> "HandoffConfig":
+        from app.core.config import load_handoff_config
+
+        return load_handoff_config(self._resolve("handoff_policy.yaml"))
 
     def load_memory_config(self) -> "MemoryConfig":
         from app.core.config import load_memory_config

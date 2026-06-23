@@ -70,3 +70,9 @@ class AgentState(TypedDict):
     # *why* a thread is parked). Last-write-wins, no reducer; `{}` when none pending.
     # Set when raising, cleared (`{}`) on resume by the raising node.
     pending_interrupt: dict
+    # F07 (Human Handoff): "a human is/was in the loop on this thread." Plain
+    # scalars → last-write-wins, no reducer → JSON-serializable, so they survive
+    # the checkpoint round-trip and are restored on --thread resume (and let a
+    # separate Prod operator pick the thread up). Mirrors running_summary above.
+    handoff_active: bool          # a human has been looped into this thread
+    handoff_reason: str           # why we escalated (tool reason or guardrail category)

@@ -51,7 +51,7 @@ async def chat(
     async with get_checkpointer() as checkpointer:
         with get_store() as store:
             # Build unified registry: local tools + MCP tools (graceful on server failure).
-            registry = build_local_registry(store)
+            registry = build_local_registry(store, profile=profile)
             mcp_tools = await build_mcp_tools(profile.load_mcp_config())
             ingest_mcp_tools(registry, mcp_tools)
 
