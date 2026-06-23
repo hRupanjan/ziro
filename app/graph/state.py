@@ -75,3 +75,9 @@ class AgentState(TypedDict):
     # thread-accumulated, deduped set of strings that unions across turns and
     # survives the checkpoint round-trip (honored on --thread resume).
     tool_permissions: Annotated[list[str], _merge_unique]
+    # F07 (Human Handoff): "a human is/was in the loop on this thread." Plain
+    # scalars → last-write-wins, no reducer → JSON-serializable, so they survive
+    # the checkpoint round-trip and are restored on --thread resume (and let a
+    # separate Prod operator pick the thread up). Mirrors running_summary above.
+    handoff_active: bool          # a human has been looped into this thread
+    handoff_reason: str           # why we escalated (tool reason or guardrail category)
