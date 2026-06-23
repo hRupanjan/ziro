@@ -270,6 +270,8 @@ def make_dynamic_tool_node(
     registry: ToolRegistry,
     max_tool_message_tokens: int | None = None,
     runner=None,
+    permission_policy=None,
+    store: BaseStore | None = None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -282,6 +284,12 @@ def make_dynamic_tool_node(
 
     ``max_tool_message_tokens`` (from the agent's compaction policy) caps each raw
     tool result at ingestion; ``None`` disables the cap (today's behavior).
+
+    F06 (Tool Permissions): when ``permission_policy`` is supplied, every call is
+    classified ``allow | deny | ask`` on its resolved qualified name *before*
+    dispatch. ``deny`` returns an error ``ToolMessage`` (same shape as the
+    "not active" path); ``ask`` raises the shared F02 HITL interrupt and only runs
+    on approval (grant remembered per scope). ``None`` → no gate (today's behavior).
     """
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
@@ -294,11 +302,20 @@ def make_dynamic_tool_node(
 
         _runner = HookRunner(HookRegistry({}))
 
+    # F06: resolve the permission gate dependencies once at build. When no policy
+    # is supplied (tests / offline) the gate is skipped entirely (zero overhead).
+    _perm_policy = permission_policy
+    _perm_store = store
+
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
         active = registry.get(active_names)
         tool_map = {t.name: t for t in core_tools + meta_tools + active}
         invoke_name_map = {t.name: t.name for t in core_tools + meta_tools + active}
+        # F06: every alias (raw / underscore / qualified) → the canonical
+        # "namespace:tool" the policy keys on. Filled in the same loop below so the
+        # gate enforces on the RESOLVED name (the anti-bypass requirement).
+        qualified_name_map: dict[str, str] = {}
 
         # The discovery surface exposes deferred tools as qualified names
         # ("namespace:tool") to avoid collisions. Some models call that exact
@@ -312,9 +329,12 @@ def make_dynamic_tool_node(
             tool_obj = tools_for_name[0]
             tool_map[qname] = tool_obj
             invoke_name_map[qname] = tool_obj.name
+            qualified_name_map[qname] = qname
+            qualified_name_map[tool_obj.name] = qname
             # Models sometimes normalize "namespace:tool" → "namespace_tool" when
             # colons aren't valid in the provider's tool-name regex. Register both.
             underscore_alias = qname.replace(":", "_")
+            qualified_name_map[underscore_alias] = qname
             if underscore_alias not in tool_map:
                 tool_map[underscore_alias] = tool_obj
                 invoke_name_map[underscore_alias] = tool_obj.name
@@ -326,10 +346,35 @@ def make_dynamic_tool_node(
         out_messages: list = []
         state_update: dict = {}
 
+        # F06: fetch durable allow-always grants once per turn (one store.search),
+        # not per call. Skipped entirely when the gate is off.
+        cfg = config["configurable"]
+        perm_user = cfg.get("user_id", "default")
+        perm_agent = cfg.get("agent_id", "default")
+        durable_grants: set[str] = set()
+        if _perm_policy is not None and _perm_store is not None:
+            from app.permissions.store import load_durable_grants
+
+            try:
+                durable_grants = load_durable_grants(_perm_store, perm_user, perm_agent)
+            except Exception:
+                durable_grants = set()
+
+        # F06: idempotent across resume — a tool_call already answered by a
+        # ToolMessage (from a pre-interrupt partial batch) must not re-dispatch.
+        answered = {
+            getattr(m, "tool_call_id", None)
+            for m in state["messages"]
+            if isinstance(m, ToolMessage)
+        }
+
         for tc in last.tool_calls:
             name = tc["name"]
             args = dict(tc.get("args", {}))
             call_id = tc.get("id", "")
+
+            if call_id and call_id in answered:
+                continue
 
             if name not in tool_map:
                 out_messages.append(
@@ -341,6 +386,63 @@ def make_dynamic_tool_node(
                     )
                 )
                 continue
+
+            # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
+            if _perm_policy is not None:
+                qname = (
+                    qualified_name_map.get(name)
+                    or registry.resolve_qualified_name(name)
+                    or name
+                )
+                source = registry.source_of(qname)
+                from app.permissions.gate import check_permission, redact_args
+
+                decision = check_permission(
+                    _perm_policy,
+                    qname,
+                    source,
+                    thread_grants=set(state.get("tool_permissions", [])),
+                    durable_grants=durable_grants,
+                )
+                if decision.action == "deny":
+                    out_messages.append(
+                        ToolMessage(
+                            f"Tool '{qname}' is not permitted by policy "
+                            f"({decision.reason}).",
+                            tool_call_id=call_id,
+                            status="error",  # SAME shape as the "not active" path
+                        )
+                    )
+                    continue
+                if decision.action == "ask":
+                    # Raise the shared F02 HITL interrupt. The driver loop renders
+                    # the request and resumes with the human's decision; chat_once
+                    # auto-denies (fail-closed) so a single-shot run never hangs.
+                    from app.graph.interrupts import request_permission
+
+                    resp = request_permission(qname, redact_args(args))
+                    approved = resp.action in ("allow", "allow_always")
+                    if not approved:
+                        out_messages.append(
+                            ToolMessage(
+                                f"Tool '{qname}' was not approved ({resp.action}).",
+                                tool_call_id=call_id,
+                                status="error",
+                            )
+                        )
+                        continue
+                    # Persist the grant per the chosen scope. "allow_always" →
+                    # durable store; otherwise honor the policy's default thread
+                    # scope so the rest of the thread skips the prompt.
+                    if resp.action == "allow_always" and _perm_store is not None:
+                        from app.permissions.store import save_durable_grant
+
+                        save_durable_grant(_perm_store, perm_user, perm_agent, qname)
+                        durable_grants.add(qname)
+                    elif decision.scope == "thread":
+                        state_update.setdefault("tool_permissions", [])
+                        if qname not in state_update["tool_permissions"]:
+                            state_update["tool_permissions"].append(qname)
 
             # ── pre_tool hook (deny / modify / interrupt) ──
             hook_cfg = {

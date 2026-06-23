@@ -70,3 +70,8 @@ class AgentState(TypedDict):
     # *why* a thread is parked). Last-write-wins, no reducer; `{}` when none pending.
     # Set when raising, cleared (`{}`) on resume by the raising node.
     pending_interrupt: dict
+    # F06 (Tool Permissions): qualified names granted "allow-this-thread" via a HITL
+    # approval. Reuses the active_tools `_merge_unique` reducer verbatim — a
+    # thread-accumulated, deduped set of strings that unions across turns and
+    # survives the checkpoint round-trip (honored on --thread resume).
+    tool_permissions: Annotated[list[str], _merge_unique]

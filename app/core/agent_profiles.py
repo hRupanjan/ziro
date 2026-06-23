@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from app.hooks.models import HooksConfig
     from app.io.attachments import AttachmentConfig
     from app.memory.models import MemoryConfig
+    from app.permissions.models import PermissionPolicy
 
 from app.core.paths import AGENTS_DIR
 MANIFEST = AGENTS_DIR / "registry.yaml"
@@ -96,6 +97,11 @@ class AgentProfile:
 
     def load_hooks_config(self) -> "HooksConfig":
         return load_hooks_config(self._resolve("hooks.yaml"))
+
+    def load_permissions(self) -> "PermissionPolicy":
+        from app.core.config import load_permissions_policy
+
+        return load_permissions_policy(self._resolve("permissions.yaml"))
 
     def load_memory_config(self) -> "MemoryConfig":
         from app.core.config import load_memory_config

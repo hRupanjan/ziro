@@ -102,6 +102,11 @@ class ToolRegistry:
         _CACHE.pop(collection, None)
         return count
 
+    def source_of(self, qualified_name: str) -> str:
+        """Tool origin ("local" | "mcp") for a qualified name; "local" if unknown."""
+        d = self._descriptors.get(qualified_name)
+        return d.source if d else "local"
+
     def resolve_qualified_name(self, name: str) -> str | None:
         """Qualified name for a raw or qualified input; None if ambiguous or missing."""
         if name in self._tools:

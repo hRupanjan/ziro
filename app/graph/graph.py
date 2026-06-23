@@ -268,8 +268,18 @@ def build_graph(
     agent_node = make_agent_node(
         llm, registry, core_tools, meta_tools, store, profile, runner=runner
     )
+    # F06: per-agent permission policy built from the profile (missing file → safe
+    # defaults: enabled, default allow, shell default-deny). Threaded into the
+    # dispatch node so each call is gated on its resolved qualified name.
+    permission_policy = profile.load_permissions()
     tool_node = make_dynamic_tool_node(
-        core_tools, meta_tools, registry, _tool_cap, runner=runner
+        core_tools,
+        meta_tools,
+        registry,
+        _tool_cap,
+        runner=runner,
+        permission_policy=permission_policy,
+        store=store,
     )
 
     policies = profile.load_policies()

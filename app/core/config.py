@@ -122,6 +122,23 @@ def load_hooks_config(path: str | Path | None = None):
     return HooksConfig(**data)
 
 
+def load_permissions_policy(path: str | Path | None = None):
+    """Load ``permissions.yaml`` → ``PermissionPolicy``.
+
+    Mirrors ``load_compaction_config()`` / ``load_hooks_config()``: a missing file
+    yields safe defaults (enabled, default ``allow``, ``shell:*`` default-deny) —
+    behavior identical to today until an operator writes rules.
+    """
+    from app.permissions.models import PermissionPolicy
+
+    path = Path(path) if path is not None else Path("permissions.yaml")
+    if not path.exists():
+        return PermissionPolicy()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return PermissionPolicy(**data)
+
+
 def load_memory_config(path: str | Path | None = None):
     """Load ``memory_policy.yaml`` → ``MemoryConfig``.
 
