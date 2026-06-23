@@ -1,12 +1,32 @@
 """Unit tests for tools/mcp_client.py — mocks MultiServerMCPClient entirely."""
 
 import asyncio
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.tools import StructuredTool
+from loguru import logger as _loguru_logger
 
 from app.tools.mcp_client import _apply_allowlist, _build_connection, build_mcp_tools
+
+
+@pytest.fixture
+def caplog(caplog):
+    """Bridge loguru → pytest's caplog. mcp_client logs via loguru, which does NOT
+    propagate to the stdlib logging that caplog hooks, so without this sink
+    caplog.text is always empty. The sink forwards each loguru record into the
+    stdlib logging tree under its real module name (``app.tools.mcp_client``)."""
+
+    class _PropagateHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logging.getLogger(record.name).handle(record)
+
+    sink_id = _loguru_logger.add(_PropagateHandler(), level=0, format="{message}")
+    try:
+        yield caplog
+    finally:
+        _loguru_logger.remove(sink_id)
 
 
 # ---------------------------------------------------------------------------
@@ -31,10 +51,15 @@ def test_build_connection_stdio_minimal():
     assert conn["args"] == ["-y", "some-server"]
 
 
-def test_build_connection_stdio_with_env():
+def test_build_connection_stdio_with_env(monkeypatch):
+    # The stdio subprocess inherits the full process environment (Windows needs
+    # PATH/APPDATA/etc.), with the server's configured env merged on top.
+    monkeypatch.setenv("PATH_SENTINEL", "from-os-environ")
+    monkeypatch.setenv("TOKEN", "from-os-environ")
     cfg = {"transport": "stdio", "command": "npx", "args": [], "env": {"TOKEN": "abc"}}
     conn = _build_connection(cfg)
-    assert conn["env"] == {"TOKEN": "abc"}
+    assert conn["env"]["TOKEN"] == "abc"             # cfg overrides os.environ
+    assert conn["env"]["PATH_SENTINEL"] == "from-os-environ"  # os.environ passed through
 
 
 def test_build_connection_sse():
@@ -92,7 +117,7 @@ def test_apply_allowlist_filters_to_matching():
 def test_apply_allowlist_missing_name_logs_warning(caplog):
     import logging
     tools = [_make_tool("read_file")]
-    with caplog.at_level(logging.WARNING, logger="tools.mcp_client"):
+    with caplog.at_level(logging.WARNING, logger="app.tools.mcp_client"):
         result = _apply_allowlist(tools, ["read_file", "no_such_tool"])
     assert [t.name for t in result] == ["read_file"]
     assert "no_such_tool" in caplog.text
@@ -241,7 +266,7 @@ def test_build_mcp_tools_server_failure_is_non_fatal(caplog):
     instance.get_tools = AsyncMock(side_effect=fake_get_tools)
 
     with patch(_MOCK_TARGET, return_value=instance):
-        with caplog.at_level(logging.WARNING, logger="tools.mcp_client"):
+        with caplog.at_level(logging.WARNING, logger="app.tools.mcp_client"):
             result = asyncio.run(build_mcp_tools(mcp_config=mcp_config))
 
     assert "good_srv" in result
@@ -264,7 +289,7 @@ def test_build_mcp_tools_all_servers_fail_returns_empty(caplog):
     instance.get_tools = AsyncMock(side_effect=Exception("down"))
 
     with patch(_MOCK_TARGET, return_value=instance):
-        with caplog.at_level(logging.WARNING, logger="tools.mcp_client"):
+        with caplog.at_level(logging.WARNING, logger="app.tools.mcp_client"):
             result = asyncio.run(build_mcp_tools(mcp_config=mcp_config))
 
     for tools in result.values():
@@ -284,7 +309,7 @@ def test_build_mcp_tools_invalid_config_skips_server(caplog):
 
     with patch(_MOCK_TARGET) as MockClient:
         MockClient.return_value = _make_mock_client({"good": [_make_tool("beta")]})
-        with caplog.at_level(logging.WARNING, logger="tools.mcp_client"):
+        with caplog.at_level(logging.WARNING, logger="app.tools.mcp_client"):
             result = asyncio.run(build_mcp_tools(mcp_config=mcp_config))
 
     assert "broken" not in result

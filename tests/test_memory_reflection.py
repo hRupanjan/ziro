@@ -1,0 +1,408 @@
+"""Tests for self-improving memory (app/memory: models, store, reflection, node).
+
+All LLM calls are stubbed — no live network in unit tests.
+"""
+
+from __future__ import annotations
+
+import uuid
+
+import pytest
+
+from app.memory.models import MemoryConfig, MemoryRecord
+from app.memory.store import MemoryStore, load_memories, save_memory
+
+
+# --------------------------------------------------------------------------- #
+# Fake store: mimics the LangGraph BaseStore surface MemoryStore relies on
+# (put / search / delete) over an in-memory dict, with an optional semantic
+# search whose ``.score`` is controllable per query.
+# --------------------------------------------------------------------------- #
+class FakeItem:
+    def __init__(self, key, value, score=None):
+        self.key = key
+        self.value = value
+        self.score = score
+
+
+class FakeStore:
+    """In-memory stand-in. ``semantic`` toggles whether query=... is honored.
+
+    When ``semantic`` is True, ``index_config`` is non-None so MemoryStore takes
+    the vector-search branch; ``score_fn(content, item)`` supplies the cosine.
+    """
+
+    def __init__(self, semantic=False, score_fn=None):
+        self._data: dict = {}
+        self.index_config = {"dims": 384} if semantic else None
+        self._score_fn = score_fn or (lambda content, item: 0.0)
+
+    def put(self, namespace, key, value):
+        self._data.setdefault(namespace, {})[key] = dict(value)
+
+    def delete(self, namespace, key):
+        self._data.get(namespace, {}).pop(key, None)
+
+    def search(self, namespace, query=None, limit=None):
+        items = [
+            FakeItem(k, v) for k, v in self._data.get(namespace, {}).items()
+        ]
+        if query is not None:
+            for it in items:
+                it.score = self._score_fn(query, it)
+            items.sort(key=lambda i: i.score, reverse=True)
+        if limit is not None:
+            items = items[:limit]
+        return items
+
+
+# --------------------------------------------------------------------------- #
+# MemoryRecord round-trip
+# --------------------------------------------------------------------------- #
+def test_record_to_value_from_item_roundtrip():
+    rec = MemoryRecord(id="abc", content="User likes Python", salience=0.7, hits=3)
+    value = rec.to_value()
+    # JSON-serializable flat dict
+    import json
+
+    json.dumps(value)
+    assert "content" in value and value["content"] == "User likes Python"
+
+    item = FakeItem("abc", value)
+    back = MemoryRecord.from_item(item)
+    assert back.id == "abc"
+    assert back.content == "User likes Python"
+    assert back.salience == 0.7
+    assert back.hits == 3
+    assert back.superseded_by is None
+    assert back.source == "tool"
+
+
+def test_record_from_item_legacy_plain_string_shape():
+    """Legacy memories were ``{"content": str}`` only — must still load."""
+    item = FakeItem(str(uuid.uuid4()), {"content": "Legacy fact"})
+    rec = MemoryRecord.from_item(item)
+    assert rec.content == "Legacy fact"
+    assert rec.salience == 0.5
+    assert rec.hits == 1
+    assert rec.superseded_by is None
+
+
+# --------------------------------------------------------------------------- #
+# MemoryConfig validators
+# --------------------------------------------------------------------------- #
+def test_config_defaults_and_validators():
+    cfg = MemoryConfig()
+    assert cfg.enabled is True
+    assert cfg.top_n >= 1
+
+    with pytest.raises(ValueError):
+        MemoryConfig(dedup_threshold=1.5)
+    with pytest.raises(ValueError):
+        MemoryConfig(salience_weight=-0.1)
+    with pytest.raises(ValueError):
+        MemoryConfig(top_n=0)
+    with pytest.raises(ValueError):
+        MemoryConfig(reflect_every_k=0)
+
+
+# --------------------------------------------------------------------------- #
+# Dedup-on-write (semantic)
+# --------------------------------------------------------------------------- #
+def test_upsert_appends_new_record():
+    store = FakeStore(semantic=True, score_fn=lambda q, it: 0.0)
+    cfg = MemoryConfig()
+    mem = MemoryStore(store, cfg, "u1", "default")
+    rid = mem.upsert("User is vegetarian")
+    assert rid
+    records = mem.all_records()
+    assert len(records) == 1
+    assert records[0].content == "User is vegetarian"
+    assert records[0].hits == 1
+
+
+def test_upsert_near_duplicate_merges_bumps_hits():
+    # score_fn returns >= dedup_threshold for any existing record → merge.
+    store = FakeStore(semantic=True, score_fn=lambda q, it: 0.95)
+    cfg = MemoryConfig(dedup_threshold=0.88)
+    mem = MemoryStore(store, cfg, "u1", "default")
+    rid1 = mem.upsert("User is vegetarian")
+    rid2 = mem.upsert("The user is a vegetarian")
+    rid3 = mem.upsert("User does not eat meat")
+    # All merged into the first record: one active record, hits == 3.
+    assert rid1 == rid2 == rid3
+    records = mem.all_records()
+    assert len(records) == 1
+    assert records[0].hits == 3
+    assert records[0].salience > 0.5  # reinforced
+
+
+def test_upsert_dissimilar_appends_second_record():
+    # Low score → no merge → append.
+    store = FakeStore(semantic=True, score_fn=lambda q, it: 0.10)
+    cfg = MemoryConfig(dedup_threshold=0.88)
+    mem = MemoryStore(store, cfg, "u1", "default")
+    mem.upsert("User is vegetarian")
+    mem.upsert("User lives in Berlin")
+    assert len(mem.all_records()) == 2
+
+
+def test_upsert_does_not_merge_into_tombstoned_record():
+    """A superseded record must never absorb a new near-duplicate."""
+    store = FakeStore(semantic=True, score_fn=lambda q, it: 0.95)
+    cfg = MemoryConfig(dedup_threshold=0.88)
+    mem = MemoryStore(store, cfg, "u1", "default")
+    rid = mem.upsert("User lives in Berlin")
+    # Tombstone it directly.
+    ns = ("memory", "u1", "default")
+    val = store._data[ns][rid]
+    val["superseded_by"] = "newer-id"
+    # New near-dup should append (tombstone is skipped), not merge.
+    mem.upsert("User resides in Berlin")
+    active = [r for r in mem.all_records() if r.superseded_by is None]
+    assert len(active) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Dedup fallback (no index → substring containment)
+# --------------------------------------------------------------------------- #
+def test_upsert_fallback_substring_merge():
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig()
+    mem = MemoryStore(store, cfg, "u1", "default")
+    rid1 = mem.upsert("User is vegetarian")
+    # Substring containment → merge.
+    rid2 = mem.upsert("vegetarian")
+    assert rid1 == rid2
+    assert len(mem.all_records()) == 1
+
+
+def test_upsert_fallback_unrelated_appends():
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig()
+    mem = MemoryStore(store, cfg, "u1", "default")
+    mem.upsert("User is vegetarian")
+    mem.upsert("User lives in Berlin")
+    assert len(mem.all_records()) == 2
+
+
+# --------------------------------------------------------------------------- #
+# Ranked read: top-N by salience x recency, excludes tombstones
+# --------------------------------------------------------------------------- #
+def test_load_excludes_tombstones_and_caps_top_n():
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig(top_n=2)
+    mem = MemoryStore(store, cfg, "u1", "default")
+    ns = ("memory", "u1", "default")
+    # Three active records of varying salience + one tombstone.
+    store.put(ns, "a", MemoryRecord(id="a", content="A", salience=0.9).to_value())
+    store.put(ns, "b", MemoryRecord(id="b", content="B", salience=0.5).to_value())
+    store.put(ns, "c", MemoryRecord(id="c", content="C", salience=0.1).to_value())
+    store.put(
+        ns,
+        "d",
+        MemoryRecord(id="d", content="D", salience=1.0, superseded_by="a").to_value(),
+    )
+    loaded = mem.load()
+    assert "D" not in loaded  # tombstone excluded
+    assert len(loaded) == 2  # capped at top_n
+    assert loaded[0] == "A"  # highest salience first
+
+
+def test_load_memories_back_compat_shim_returns_strings():
+    store = FakeStore(semantic=False)
+    save_memory(store, "u1", "User likes tea", "default")
+    out = load_memories(store, "u1", "default")
+    assert out == ["User likes tea"]
+
+
+def test_load_memories_legacy_records_still_load():
+    """Plain-string legacy records (no salience/timestamps) must load."""
+    store = FakeStore(semantic=False)
+    ns = ("memory", "u1", "default")
+    store.put(ns, str(uuid.uuid4()), {"content": "Legacy A"})
+    store.put(ns, str(uuid.uuid4()), {"content": "Legacy B"})
+    out = load_memories(store, "u1", "default")
+    assert set(out) == {"Legacy A", "Legacy B"}
+
+
+# --------------------------------------------------------------------------- #
+# Reflection (stubbed LLM)
+# --------------------------------------------------------------------------- #
+class StubLLM:
+    """Records invocations and returns a canned response. Has no bind_tools."""
+
+    def __init__(self, response_text):
+        self._response = response_text
+        self.calls: list = []
+
+    def invoke(self, prompt, *args, **kwargs):
+        self.calls.append(prompt)
+
+        class _Resp:
+            content = self._response
+
+        return _Resp()
+
+
+def test_reflector_supersede_contradiction():
+    from app.memory.reflection import make_reflector
+
+    recs = [
+        MemoryRecord(id="berlin", content="User lives in Berlin"),
+        MemoryRecord(id="lisbon", content="User moved to Lisbon"),
+    ]
+    response = (
+        '[{"id":"berlin","content":"User lives in Berlin","salience":0.4,'
+        '"superseded_by":"lisbon"},'
+        '{"id":"lisbon","content":"User lives in Lisbon","salience":0.9,'
+        '"superseded_by":null}]'
+    )
+    reflect = make_reflector(StubLLM(response), MemoryConfig())
+    out = reflect(recs)
+    by_id = {r.id: r for r in out}
+    assert by_id["berlin"].superseded_by == "lisbon"
+    assert by_id["lisbon"].superseded_by is None
+    assert by_id["lisbon"].salience == 0.9
+
+
+def test_reflector_malformed_json_returns_originals():
+    from app.memory.reflection import make_reflector
+
+    recs = [MemoryRecord(id="x", content="A fact")]
+    reflect = make_reflector(StubLLM("not json at all {{{"), MemoryConfig())
+    out = reflect(recs)
+    assert len(out) == 1
+    assert out[0].id == "x"
+    assert out[0].content == "A fact"
+    assert out[0].superseded_by is None
+
+
+def test_reflector_handles_code_fence():
+    from app.memory.reflection import make_reflector
+
+    recs = [MemoryRecord(id="x", content="A fact")]
+    fenced = '```json\n[{"id":"x","content":"A fact","salience":0.8,"superseded_by":null}]\n```'
+    reflect = make_reflector(StubLLM(fenced), MemoryConfig())
+    out = reflect(recs)
+    assert out[0].salience == 0.8
+
+
+def test_reflection_consolidates_merge_via_store():
+    """End-to-end: reflector consolidation written back to store."""
+    from app.memory.reflection import make_reflector
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig()
+    mem = MemoryStore(store, cfg, "u1", "default")
+    ns = ("memory", "u1", "default")
+    store.put(ns, "a", MemoryRecord(id="a", content="User likes Python").to_value())
+    store.put(ns, "b", MemoryRecord(id="b", content="User enjoys Python").to_value())
+    # Reflector marks b superseded by a.
+    response = (
+        '[{"id":"a","content":"User likes Python","salience":0.9,"superseded_by":null},'
+        '{"id":"b","content":"User enjoys Python","salience":0.3,"superseded_by":"a"}]'
+    )
+    reflect = make_reflector(StubLLM(response), cfg)
+    consolidated = reflect(mem.all_records())
+    mem.apply_reflection(consolidated)
+    active = [r.content for r in mem.all_records() if r.superseded_by is None]
+    assert active == ["User likes Python"]
+    # b survives in the store as audit trail (not hard-deleted).
+    assert "b" in store._data[ns]
+
+
+# --------------------------------------------------------------------------- #
+# Reflect-memory node gating
+# --------------------------------------------------------------------------- #
+def _config(user="u1", agent="default"):
+    return {"configurable": {"user_id": user, "agent_id": agent}}
+
+
+def test_node_disabled_returns_empty():
+    from app.memory.node import make_reflect_memory_node
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig(enabled=False)
+    node = make_reflect_memory_node(lambda recs: recs, cfg, store)
+    assert node({"reflect_turn_count": 0}, _config()) == {}
+
+
+def test_node_under_cadence_counts_only_no_llm():
+    from app.memory.node import make_reflect_memory_node
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig(reflect_every_k=6, reflect_record_threshold=100)
+    called = {"n": 0}
+
+    def reflector(recs):
+        called["n"] += 1
+        return recs
+
+    node = make_reflect_memory_node(reflector, cfg, store)
+    out = node({"reflect_turn_count": 0}, _config())
+    assert out == {"reflect_turn_count": 1}
+    assert called["n"] == 0  # not due → no LLM
+
+
+def test_node_due_turn_invokes_reflector_and_writes():
+    from app.memory.node import make_reflect_memory_node
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig(reflect_every_k=2, reflect_record_threshold=100)
+    ns = ("memory", "u1", "default")
+    store.put(ns, "a", MemoryRecord(id="a", content="Fact A").to_value())
+    called = {"n": 0}
+
+    def reflector(recs):
+        called["n"] += 1
+        for r in recs:
+            r.salience = 0.99
+        return recs
+
+    node = make_reflect_memory_node(reflector, cfg, store)
+    # count goes 0 -> 1 (under), then 1 -> 2 (due: 2 % 2 == 0).
+    out1 = node({"reflect_turn_count": 0}, _config())
+    assert called["n"] == 0
+    out2 = node(out1, _config())
+    assert out2 == {"reflect_turn_count": 2}
+    assert called["n"] == 1
+    assert store._data[ns]["a"]["salience"] == 0.99
+
+
+def test_node_reflector_raises_turn_still_succeeds():
+    from app.memory.node import make_reflect_memory_node
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig(reflect_every_k=1, reflect_record_threshold=100)
+    ns = ("memory", "u1", "default")
+    store.put(ns, "a", MemoryRecord(id="a", content="Fact A").to_value())
+
+    def reflector(recs):
+        raise RuntimeError("boom")
+
+    node = make_reflect_memory_node(reflector, cfg, store)
+    out = node({"reflect_turn_count": 0}, _config())
+    # Counter still advances; no exception propagated.
+    assert out == {"reflect_turn_count": 1}
+
+
+def test_node_due_by_record_threshold():
+    from app.memory.node import make_reflect_memory_node
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig(reflect_every_k=100, reflect_record_threshold=2)
+    ns = ("memory", "u1", "default")
+    store.put(ns, "a", MemoryRecord(id="a", content="A").to_value())
+    store.put(ns, "b", MemoryRecord(id="b", content="B").to_value())
+    store.put(ns, "c", MemoryRecord(id="c", content="C").to_value())
+    called = {"n": 0}
+
+    def reflector(recs):
+        called["n"] += 1
+        return recs
+
+    node = make_reflect_memory_node(reflector, cfg, store)
+    node({"reflect_turn_count": 0}, _config())
+    # 3 active records > threshold 2 → due despite reflect_every_k=100.
+    assert called["n"] == 1

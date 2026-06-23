@@ -1,5 +1,6 @@
 """Tests for ToolRegistry, meta-tools, DynamicToolNode, and state reducer."""
 
+import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -198,7 +199,7 @@ def test_dynamic_tool_node_calls_activated_tool():
         "messages": [HumanMessage(content="hi"), ai_msg],
         "active_tools": ["demo:greet"],
     }
-    result = node(state, {"configurable": {}})
+    result = asyncio.run(node(state, {"configurable": {}}))
     assert any(isinstance(m, ToolMessage) for m in result["messages"])
 
 
@@ -218,7 +219,7 @@ def test_dynamic_tool_node_rejects_unactivated_tool():
         "messages": [HumanMessage(content="hi"), ai_msg],
         "active_tools": [],  # not activated — tool is known but not loaded
     }
-    result = node(state, {"configurable": {}})
+    result = asyncio.run(node(state, {"configurable": {}}))
     # Should return an error ToolMessage rather than raising — lets conversation continue
     msgs = result["messages"]
     assert len(msgs) == 1
@@ -243,12 +244,10 @@ def test_index_descriptions_builds_correct_documents():
         captured.extend(docs)
         return len(docs)
 
-    with patch("tools.registry.index_raw_documents" if False else "rag.indexer.index_raw_documents"):
-        # patch where it's imported inside the method
-        with patch("rag.retriever._CACHE", {}):
-            with patch("rag.indexer.index_raw_documents", side_effect=fake_index) as mock_idx:
-                with patch("rag.retriever._CACHE", {}):
-                    reg.index_descriptions(collection="tools")
+    # patch index_raw_documents where it's imported inside the method
+    with patch("app.rag.retriever._CACHE", {}):
+        with patch("app.rag.indexer.index_raw_documents", side_effect=fake_index) as mock_idx:
+            reg.index_descriptions(collection="tools")
 
     assert mock_idx.called
     call_docs = mock_idx.call_args[0][0]
@@ -272,8 +271,8 @@ def test_index_descriptions_invalidates_retriever_cache():
 
     fake_cache: dict = {"tools": None}  # stale None entry
 
-    with patch("rag.indexer.index_raw_documents", return_value=1):
-        with patch("rag.retriever._CACHE", fake_cache):
+    with patch("app.rag.indexer.index_raw_documents", return_value=1):
+        with patch("app.rag.retriever._CACHE", fake_cache):
             reg.index_descriptions(collection="tools")
 
     assert "tools" not in fake_cache
@@ -294,12 +293,13 @@ def test_search_uses_semantic_when_vectorstore_available():
     mock_vs = MagicMock()
     mock_vs.similarity_search.return_value = [mock_doc]
 
-    with patch("rag.retriever._load_vectorstore", return_value=mock_vs):
+    with patch("app.rag.retriever._load_vectorstore", return_value=mock_vs):
         hits = reg.search("weather forecast", k=3)
 
     assert len(hits) == 1
     assert hits[0].qualified_name == "web:weather_api"
-    mock_vs.similarity_search.assert_called_once_with("weather forecast", k=3)
+    # search() over-fetches (k*3) then filters by the allow predicate before slicing to k.
+    mock_vs.similarity_search.assert_called_once_with("weather forecast", k=9)
 
 
 def test_search_falls_back_to_keyword_when_vectorstore_unavailable():
@@ -307,7 +307,7 @@ def test_search_falls_back_to_keyword_when_vectorstore_unavailable():
     reg = ToolRegistry()
     reg.register(_make_tool("invoice_tool", "Fetch invoice data from ERP."), "erp")
 
-    with patch("rag.retriever._load_vectorstore", return_value=None):
+    with patch("app.rag.retriever._load_vectorstore", return_value=None):
         hits = reg.search("invoice", k=5)
 
     assert any(d.name == "invoice_tool" for d in hits)
@@ -325,7 +325,7 @@ def test_search_falls_back_to_keyword_when_vectorstore_returns_unknown_names():
     mock_vs = MagicMock()
     mock_vs.similarity_search.return_value = [stale_doc]
 
-    with patch("rag.retriever._load_vectorstore", return_value=mock_vs):
+    with patch("app.rag.retriever._load_vectorstore", return_value=mock_vs):
         hits = reg.search("known", k=5)
 
     # Fell back to keyword; finds known_tool by name match
@@ -340,10 +340,11 @@ def test_search_respects_k_with_vectorstore():
     mock_vs = MagicMock()
     mock_vs.similarity_search.return_value = []
 
-    with patch("rag.retriever._load_vectorstore", return_value=mock_vs):
+    with patch("app.rag.retriever._load_vectorstore", return_value=mock_vs):
         reg.search("anything", k=7)
 
-    mock_vs.similarity_search.assert_called_once_with("anything", k=7)
+    # over-fetch factor of 3 (see ToolRegistry.search)
+    mock_vs.similarity_search.assert_called_once_with("anything", k=21)
 
 
 # ---------------------------------------------------------------------------
@@ -617,7 +618,7 @@ def test_dynamic_tool_node_load_tools_activates():
     state = {"messages": [ai_msg], "active_tools": []}
     config = {"configurable": {"user_id": "test"}}
 
-    result = node(state, config)
+    result = asyncio.run(node(state, config))
 
     assert isinstance(result, Command), f"Expected Command, got {type(result)}"
     assert "test_ns:my_tool" in result.update.get("active_tools", [])
@@ -643,7 +644,7 @@ def test_dynamic_tool_node_unknown_plus_known_answers_both():
     state = {"messages": [ai_msg], "active_tools": []}
     config = {"configurable": {"user_id": "test"}}
 
-    result = node(state, config)
+    result = asyncio.run(node(state, config))
 
     # load_tools returns Command; error and ack must both appear in messages
     assert isinstance(result, Command)
@@ -823,7 +824,7 @@ def test_mcp_tool_dispatched_by_dynamic_tool_node():
         "messages": [ai_msg],
         "active_tools": ["filesystem:read_file"],
     }
-    result = node(state, {"configurable": {}})
+    result = asyncio.run(node(state, {"configurable": {}}))
     msgs = result["messages"] if isinstance(result, dict) else result.update.get("messages", [])
     assert any(isinstance(m, ToolMessage) and m.tool_call_id == "tc_mcp2" for m in msgs)
 
@@ -847,7 +848,7 @@ def test_mcp_tool_dispatched_by_dynamic_tool_node_with_qualified_name():
         "messages": [ai_msg],
         "active_tools": ["filesystem:list_allowed_directories"],
     }
-    result = node(state, {"configurable": {}})
+    result = asyncio.run(node(state, {"configurable": {}}))
     msgs = result["messages"] if isinstance(result, dict) else result.update.get("messages", [])
     assert any(isinstance(m, ToolMessage) and m.tool_call_id == "tc_mcp_qn" for m in msgs)
     assert not any(isinstance(m, ToolMessage) and m.status == "error" for m in msgs)
@@ -872,7 +873,7 @@ def test_mcp_tool_not_bound_before_activation():
         "messages": [ai_msg],
         "active_tools": [],  # not activated
     }
-    result = node(state, {"configurable": {}})
+    result = asyncio.run(node(state, {"configurable": {}}))
     msgs = result["messages"] if isinstance(result, dict) else result.update.get("messages", [])
     error_msgs = [m for m in msgs if isinstance(m, ToolMessage) and m.status == "error"]
     assert error_msgs, "Expected error ToolMessage for unactivated MCP tool"

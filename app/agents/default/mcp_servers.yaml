@@ -44,6 +44,11 @@ servers:
   #   args: ["-y", "@modelcontextprotocol/server-brave-search"]
   #   enabled: false
 
+  tavily-search:
+    transport: streamable_http
+    url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
+    enabled: true
+
   # Fetch — HTTP fetch tool, no key required
   # fetch:
   #   transport: stdio

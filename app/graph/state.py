@@ -5,6 +5,11 @@ from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 from typing_extensions import TypedDict
 
+# F08 (Task Execution): reducer + schema live in their owning package; state.py
+# stays a thin wiring point (mirrors the active_tools / _merge_unique precedent).
+from app.tasks.models import Todo
+from app.tasks.reducer import _merge_todos
+
 
 @dataclass
 class ReplaceActiveTools:
@@ -33,6 +38,32 @@ def _merge_unique(old: list[str], new: Union[list[str], ReplaceActiveTools]) -> 
     return result
 
 
+# F09 (Subagents): parent-side ledger of child runs. Lightweight refs only — the
+# full child transcript lives in the store ("subagent_runs", parent_thread), so
+# the checkpoint stays small. Mirrors the ReplaceActiveTools / _merge_unique
+# precedent: an append+dedupe reducer with a _ReplaceRuns escape hatch for a reset.
+@dataclass
+class _ReplaceRuns:
+    """Signals full replacement of subagent_runs (bypasses the append reducer)."""
+
+    runs: list
+
+
+def _append_runs(old: list, new: Union[list, "_ReplaceRuns"]) -> list:
+    """Append SubagentRunRefs, dedupe by run_id (last-write-wins per run_id).
+
+    Same custom-reducer shape as _merge_unique / _merge_todos: accepts a
+    _ReplaceRuns to support a full reset. JSON-serializable refs → survive the
+    checkpoint round-trip and --thread resume.
+    """
+    if isinstance(new, _ReplaceRuns):
+        return list(new.runs)
+    by_id = {r["run_id"]: r for r in old}
+    for r in new:
+        by_id[r["run_id"]] = r
+    return list(by_id.values())
+
+
 def extract_text(content) -> str:
     """Extract plain text from message content that may be a string or a list of blocks (e.g. with reasoning blocks)."""
     if isinstance(content, str):
@@ -52,3 +83,33 @@ class AgentState(TypedDict):
     # inline in `messages`), so it survives trimming and the checkpoint round-trip.
     running_summary: str          # last-write-wins scalar; restored on --thread resume
     last_compaction_index: int    # bookkeeping/telemetry: how many msgs collapsed so far
+    # F08 (Task Execution): explicit task plan; replace-by-id reducer, persisted by
+    # the checkpointer (survives --thread resume + compaction, like running_summary).
+    todos: Annotated[list[Todo], _merge_todos]
+    # Self-Improving Memory: gates the post-turn reflection pass cadence. Plain int
+    # → last-write-wins on a scalar (no reducer needed) → JSON-serializable, so it
+    # survives the checkpoint round-trip and is restored on --thread resume.
+    reflect_turn_count: int
+    # HITL (F02): optional, additive telemetry. The interrupt itself lives in the
+    # checkpoint (surfaced via the runtime's `__interrupt__` key), NOT here — this
+    # is purely for inspection (e.g. a `--thread` resume or a Langfuse span seeing
+    # *why* a thread is parked). Last-write-wins, no reducer; `{}` when none pending.
+    # Set when raising, cleared (`{}`) on resume by the raising node.
+    pending_interrupt: dict
+    # F06 (Tool Permissions): qualified names granted "allow-this-thread" via a HITL
+    # approval. Reuses the active_tools `_merge_unique` reducer verbatim — a
+    # thread-accumulated, deduped set of strings that unions across turns and
+    # survives the checkpoint round-trip (honored on --thread resume).
+    tool_permissions: Annotated[list[str], _merge_unique]
+    # F07 (Human Handoff): "a human is/was in the loop on this thread." Plain
+    # scalars → last-write-wins, no reducer → JSON-serializable, so they survive
+    # the checkpoint round-trip and are restored on --thread resume (and let a
+    # separate Prod operator pick the thread up). Mirrors running_summary above.
+    handoff_active: bool          # a human has been looped into this thread
+    handoff_reason: str           # why we escalated (tool reason or guardrail category)
+    # F09 (Subagents): parent-side ledger of delegated child runs (run_id, agent_id,
+    # status, summary). Append+dedupe via _append_runs (ReplaceActiveTools precedent).
+    # The parent reads len(subagent_runs) for the per-thread spawn cap; the child
+    # never populates it unless it spawns grandchildren (bounded by max_depth). Refs
+    # are tiny + JSON-serializable, so checkpoints stay small and survive resume.
+    subagent_runs: Annotated[list[dict], _append_runs]

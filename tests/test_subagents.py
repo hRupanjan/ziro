@@ -1,0 +1,716 @@
+"""Tests for the F09 Subagents feature.
+
+Strict-TDD, fully offline. A subagent is a *child agent profile* run behind the
+``spawn_subagent`` tool: a fresh ``build_graph`` invocation on a namespaced
+thread, with tool rights INTERSECTED against the parent's current rights
+(inherit-never-widen), bounded by a hard depth limit and a per-thread spawn cap.
+
+The child graph + child LLM are stubbed (no live calls): ``run_subagent`` /
+``get_child_graph`` are exercised against a fake compiled graph whose ``ainvoke``
+returns a canned final message. This proves the orchestration contract
+deterministically (the plan's "fake registry + fake LLM" strategy).
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.tools import BaseTool
+from langgraph.errors import GraphRecursionError
+from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
+
+
+# ---------------------------------------------------------------------------
+# Helpers / fakes
+# ---------------------------------------------------------------------------
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+class _FakeChildGraph:
+    """Stand-in for a compiled child graph: records the config it was run with
+    and returns a canned final state."""
+
+    def __init__(self, reply: str = "Paris.", *, raise_recursion: bool = False):
+        self.reply = reply
+        self.raise_recursion = raise_recursion
+        self.calls: list = []
+
+    async def ainvoke(self, state, config):
+        self.calls.append((state, config))
+        if self.raise_recursion:
+            raise GraphRecursionError("step limit")
+        return {
+            "messages": [
+                HumanMessage(content=state["messages"][0].content),
+                AIMessage(content=self.reply),
+            ]
+        }
+
+
+def _spawn_ctx(store=None):
+    from app.subagents.orchestrator import SpawnContext
+    from app.tools.registry import ToolRegistry
+
+    return SpawnContext(
+        llm=object(),
+        store=store or InMemoryStore(),
+        checkpointer=None,
+        registry=ToolRegistry(),
+    )
+
+
+def _policy(**over):
+    from app.subagents.models import SpawnPolicy
+
+    base = dict(max_depth=1, max_spawns_per_thread=8, enabled=True)
+    base.update(over)
+    return SpawnPolicy(**base)
+
+
+def _config(thread_id="parent-1", depth=0, **extra):
+    cfg = {"thread_id": thread_id, "user_id": "u1", "agent_id": "default", "subagent_depth": depth}
+    cfg.update(extra)
+    return {"configurable": cfg}
+
+
+def _fake_profile(agent_id: str):
+    """A minimal stand-in for a ``.subagents/<id>.agent.md`` profile: enabled, no
+    skill scope, empty tool policy. Children are resolved via ``get_subagent_profile``
+    now, so the orchestrator tests stub that lookup rather than touch the filesystem."""
+    return type(
+        "P", (),
+        {
+            "agent_id": agent_id, "name": agent_id, "description": "", "model": None,
+            "enabled": True, "skills": [],
+            "load_tool_policy": lambda self: {"core_tools": []},
+        },
+    )()
+
+
+@pytest.fixture(autouse=True)
+def _stub_subagent_profile(monkeypatch):
+    """Resolve any spawned child id to an enabled, unscoped fake profile.
+
+    Deny/allowlist gating runs *before* this lookup, so a permissive stub leaves
+    those paths intact; tests that need a different profile override it locally.
+    """
+    from app.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile, raising=False)
+
+
+# ---------------------------------------------------------------------------
+# State reducer: _append_runs / _ReplaceRuns
+# ---------------------------------------------------------------------------
+
+def test_append_runs_appends_and_dedupes_by_run_id():
+    from app.graph.state import _append_runs
+
+    old = [{"run_id": "a", "agent_id": "x", "status": "completed", "summary": "1"}]
+    new = [{"run_id": "b", "agent_id": "y", "status": "completed", "summary": "2"}]
+    out = _append_runs(old, new)
+    assert [r["run_id"] for r in out] == ["a", "b"]
+
+
+def test_append_runs_last_write_wins_on_same_id():
+    from app.graph.state import _append_runs
+
+    old = [{"run_id": "a", "agent_id": "x", "status": "error", "summary": "old"}]
+    new = [{"run_id": "a", "agent_id": "x", "status": "completed", "summary": "new"}]
+    out = _append_runs(old, new)
+    assert len(out) == 1
+    assert out[0]["status"] == "completed"
+    assert out[0]["summary"] == "new"
+
+
+def test_replace_runs_resets():
+    from app.graph.state import _ReplaceRuns, _append_runs
+
+    old = [{"run_id": "a", "agent_id": "x", "status": "completed", "summary": "1"}]
+    out = _append_runs(old, _ReplaceRuns([{"run_id": "z", "agent_id": "q", "status": "completed", "summary": "z"}]))
+    assert [r["run_id"] for r in out] == ["z"]
+
+
+def test_agentstate_has_subagent_runs_channel():
+    from app.graph.state import AgentState
+
+    assert "subagent_runs" in AgentState.__annotations__
+
+
+# ---------------------------------------------------------------------------
+# Policy load / defaults
+# ---------------------------------------------------------------------------
+
+def test_spawn_policy_defaults():
+    from app.subagents.models import SpawnPolicy
+
+    p = SpawnPolicy()
+    assert p.enabled is True
+    assert p.max_depth == 1
+    assert p.max_spawns_per_thread == 8
+    assert p.enable_parallel is False
+    assert p.inherit_permissions is True
+
+
+def test_load_subagent_policy_missing_file_defaults(tmp_path):
+    from app.core.config import load_subagent_policy
+
+    p = load_subagent_policy(tmp_path / "nope.yaml")
+    assert p.enabled is True
+    assert p.max_depth == 1
+
+
+def test_load_subagent_policy_reads_yaml(tmp_path):
+    from app.core.config import load_subagent_policy
+
+    f = tmp_path / "subagent_policy.yaml"
+    f.write_text("enabled: false\nmax_depth: 3\nmax_spawns_per_thread: 2\n")
+    p = load_subagent_policy(f)
+    assert p.enabled is False
+    assert p.max_depth == 3
+    assert p.max_spawns_per_thread == 2
+
+
+def test_agent_profile_load_subagent_policy_falls_back_to_defaults():
+    from app.core.agent_profiles import get_agent_profile
+
+    prof = get_agent_profile("researcher")
+    pol = prof.load_subagent_policy()
+    # researcher ships no subagent_policy.yaml override beyond what we add; load must
+    # return a valid SpawnPolicy either way.
+    assert pol.max_depth >= 0
+
+
+# ---------------------------------------------------------------------------
+# Permission inheritance: registry.view + allow predicate
+# ---------------------------------------------------------------------------
+
+class _T(BaseTool):
+    name: str = "t"
+    description: str = "d"
+
+    def _run(self, *a, **k):  # pragma: no cover - never invoked
+        return "ok"
+
+
+def _registry_with(*qnames):
+    from app.tools.registry import ToolRegistry
+
+    reg = ToolRegistry()
+    for q in qnames:
+        ns, nm = q.split(":", 1)
+        reg.register(_T(name=nm, description=f"tool {nm}"), ns)
+    return reg
+
+
+def test_registry_view_intersects_parent_rights_and_child_policy():
+    from app.subagents.orchestrator import resolve_child_allowed
+
+    reg = _registry_with("rag:search_rag", "rag:search_skills", "playwright:browser")
+    # parent currently holds search_rag + browser; child policy wants search_rag + search_skills.
+    parent_rights = {"rag:search_rag", "playwright:browser"}
+    child_policy = {"core_tools": ["rag:search_rag", "rag:search_skills"]}
+    allowed = resolve_child_allowed(reg, child_policy, parent_rights)
+    # intersection: only search_rag is in BOTH parent rights and child policy.
+    assert allowed == {"rag:search_rag"}
+
+
+def test_registry_view_child_cannot_widen_beyond_parent():
+    """A tool in the child profile but NOT in the parent's rights is excluded."""
+    from app.subagents.orchestrator import resolve_child_allowed
+
+    reg = _registry_with("rag:search_rag", "playwright:browser")
+    parent_rights = {"rag:search_rag"}  # parent does NOT hold playwright:browser
+    child_policy = {"core_tools": ["rag:search_rag", "playwright:browser"]}
+    allowed = resolve_child_allowed(reg, child_policy, parent_rights)
+    assert "playwright:browser" not in allowed
+    assert allowed == {"rag:search_rag"}
+
+
+def test_view_facade_only_exposes_allowed_descriptors():
+    reg = _registry_with("rag:search_rag", "playwright:browser")
+    view = reg.view({"rag:search_rag"})
+    qnames = {d.qualified_name for d in view.all_descriptors()}
+    assert qnames == {"rag:search_rag"}
+    assert view._allow("rag:search_rag") is True
+    assert view._allow("playwright:browser") is False
+
+
+def test_view_search_respects_allow_predicate():
+    reg = _registry_with("rag:search_rag", "playwright:browser")
+    view = reg.view({"rag:search_rag"})
+    hits = view.search("browser", k=5)
+    assert all(d.qualified_name != "playwright:browser" for d in hits)
+
+
+def test_meta_tools_load_blocked_outside_allow():
+    """A child's load_tools cannot activate a tool outside its intersected rights."""
+    from app.tools.meta_tools import make_meta_tools
+
+    reg = _registry_with("rag:search_rag", "playwright:browser")
+    allow = lambda q: q == "rag:search_rag"
+    tools = make_meta_tools(reg, allow=allow)
+    load = next(t for t in tools if t.name == "load_tools")
+    cmd = load.invoke({
+        "name": "load_tools",
+        "type": "tool_call",
+        "id": "c1",
+        "args": {"names": ["playwright:browser"], "state": {"active_tools": []}},
+    })
+    assert isinstance(cmd, Command)
+    # browser must NOT end up in active_tools
+    update = cmd.update
+    activated = update.get("active_tools", [])
+    activated = activated.tools if hasattr(activated, "tools") else activated
+    assert "playwright:browser" not in activated
+    msg = update["messages"][0].content.lower()
+    assert "block" in msg or "not found" in msg or "not allowed" in msg
+
+
+# ---------------------------------------------------------------------------
+# resolve_parent_rights: the ceiling
+# ---------------------------------------------------------------------------
+
+def test_resolve_parent_rights_is_bound_plus_active():
+    from app.subagents.orchestrator import resolve_parent_rights
+
+    reg = _registry_with("rag:search_rag", "memory:save_memory", "playwright:browser")
+    state = {"active_tools": ["playwright:browser"], "tool_permissions": []}
+    config = _config()
+    # parent profile core_tools come from its tool policy; we pass them explicitly.
+    rights = resolve_parent_rights(
+        state, config, parent_core=["rag:search_rag", "memory:save_memory"], registry=reg
+    )
+    assert "rag:search_rag" in rights
+    assert "memory:save_memory" in rights
+    assert "playwright:browser" in rights  # active gets included
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator: run_subagent — depth, cap, denylist, namespacing, round-trip
+# ---------------------------------------------------------------------------
+
+async def test_run_subagent_returns_child_summary(monkeypatch):
+    from app.subagents import orchestrator
+
+    fake = _FakeChildGraph(reply="The capital of France is Paris.")
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+
+    result = await orchestrator.run_subagent(
+        "researcher", "What is the capital of France?",
+        state={"subagent_runs": []}, config=_config(), spawn_ctx=_spawn_ctx(), policy=_policy(),
+    )
+    assert result.status == "completed"
+    assert "Paris" in result.summary
+    assert result.agent_id == "researcher"
+
+
+async def test_run_subagent_thread_is_namespaced(monkeypatch):
+    from app.subagents import orchestrator
+
+    fake = _FakeChildGraph()
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []},
+        config=_config(thread_id="parent-XYZ"), spawn_ctx=_spawn_ctx(), policy=_policy(),
+    )
+    assert result.run_id == "parent-XYZ::sub::researcher::1"
+    # the child was invoked on the namespaced thread, depth+1, child agent_id
+    _, child_cfg = fake.calls[0]
+    assert child_cfg["configurable"]["thread_id"] == "parent-XYZ::sub::researcher::1"
+    assert child_cfg["configurable"]["subagent_depth"] == 1
+    assert child_cfg["configurable"]["agent_id"] == "researcher"
+
+
+async def test_run_subagent_child_state_is_empty(monkeypatch):
+    """The child starts with ONLY the task as a HumanMessage — no parent history."""
+    from app.subagents import orchestrator
+
+    fake = _FakeChildGraph()
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+
+    await orchestrator.run_subagent(
+        "researcher", "isolated task",
+        state={"subagent_runs": [], "messages": [HumanMessage(content="parent secret")]},
+        config=_config(), spawn_ctx=_spawn_ctx(), policy=_policy(),
+    )
+    child_state, _ = fake.calls[0]
+    assert len(child_state["messages"]) == 1
+    assert child_state["messages"][0].content == "isolated task"
+
+
+async def test_depth_limit_blocks_too_deep_spawn(monkeypatch):
+    """At depth == max_depth, no child graph is compiled and status is depth_blocked."""
+    from app.subagents import orchestrator
+
+    called = {"n": 0}
+
+    def _boom(*a, **k):
+        called["n"] += 1
+        return _FakeChildGraph()
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", _boom)
+
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []},
+        config=_config(depth=1), spawn_ctx=_spawn_ctx(), policy=_policy(max_depth=1),
+    )
+    assert result.status == "depth_blocked"
+    assert called["n"] == 0  # no compile/invoke happened
+
+
+async def test_spawn_cap_rejects_when_budget_exhausted(monkeypatch):
+    from app.subagents import orchestrator
+
+    called = {"n": 0}
+    monkeypatch.setattr(
+        orchestrator, "get_child_graph",
+        lambda *a, **k: (called.__setitem__("n", called["n"] + 1), _FakeChildGraph())[1],
+    )
+
+    runs = [{"run_id": f"r{i}", "agent_id": "researcher", "status": "completed", "summary": "x"}
+            for i in range(2)]
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": runs},
+        config=_config(), spawn_ctx=_spawn_ctx(), policy=_policy(max_spawns_per_thread=2),
+    )
+    assert result.status == "cap"
+    assert called["n"] == 0
+
+
+async def test_disabled_policy_refuses(monkeypatch):
+    from app.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _FakeChildGraph())
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []},
+        config=_config(), spawn_ctx=_spawn_ctx(), policy=_policy(enabled=False),
+    )
+    assert result.status == "depth_blocked"
+
+
+async def test_denylisted_child_denied(monkeypatch):
+    from app.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _FakeChildGraph())
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []},
+        config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(denylist=["researcher"]),
+    )
+    assert result.status == "denied"
+
+
+async def test_allowed_children_allowlist_enforced(monkeypatch):
+    from app.subagents import orchestrator
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _FakeChildGraph())
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []},
+        config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(allowed_children=["someone_else"]),
+    )
+    assert result.status == "denied"
+
+
+async def test_recursion_error_surfaces_as_status(monkeypatch):
+    from app.subagents import orchestrator
+
+    fake = _FakeChildGraph(raise_recursion=True)
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []},
+        config=_config(), spawn_ctx=_spawn_ctx(), policy=_policy(),
+    )
+    assert result.status == "recursion"
+
+
+async def test_child_exception_surfaces_as_error(monkeypatch):
+    from app.subagents import orchestrator
+
+    class _Boom(_FakeChildGraph):
+        async def ainvoke(self, state, config):
+            raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _Boom())
+    result = await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []},
+        config=_config(), spawn_ctx=_spawn_ctx(), policy=_policy(),
+    )
+    assert result.status == "error"
+    assert "kaboom" in (result.error or "")
+
+
+# ---------------------------------------------------------------------------
+# Graph cache
+# ---------------------------------------------------------------------------
+
+def test_graph_cache_reuses_compiled_graph(monkeypatch):
+    from app.subagents import orchestrator
+
+    orchestrator.reset_subagent_cache()
+    build_calls = {"n": 0}
+
+    def _fake_build(*a, **k):
+        build_calls["n"] += 1
+        return _FakeChildGraph()
+
+    monkeypatch.setattr(orchestrator, "build_graph", _fake_build)
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
+    monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
+
+    ctx = _spawn_ctx()
+    rights = {"rag:search_rag"}
+    g1 = orchestrator.get_child_graph("researcher", rights, llm=ctx.llm, store=ctx.store,
+                                      checkpointer=ctx.checkpointer, registry=ctx.registry)
+    g2 = orchestrator.get_child_graph("researcher", rights, llm=ctx.llm, store=ctx.store,
+                                      checkpointer=ctx.checkpointer, registry=ctx.registry)
+    assert g1 is g2
+    assert build_calls["n"] == 1
+
+
+def test_graph_cache_distinct_for_different_rights(monkeypatch):
+    from app.subagents import orchestrator
+
+    orchestrator.reset_subagent_cache()
+    build_calls = {"n": 0}
+    monkeypatch.setattr(
+        orchestrator, "build_graph",
+        lambda *a, **k: (build_calls.__setitem__("n", build_calls["n"] + 1), _FakeChildGraph())[1],
+    )
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
+    monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
+
+    ctx = _spawn_ctx()
+    orchestrator.get_child_graph("researcher", {"rag:search_rag"}, llm=ctx.llm, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry)
+    orchestrator.get_child_graph("researcher", {"rag:search_rag", "memory:save_memory"}, llm=ctx.llm,
+                                 store=ctx.store, checkpointer=ctx.checkpointer, registry=ctx.registry)
+    assert build_calls["n"] == 2
+
+
+# ---------------------------------------------------------------------------
+# Transcript persistence + on-demand read
+# ---------------------------------------------------------------------------
+
+async def test_transcript_persisted_and_not_auto_injected(monkeypatch):
+    from app.subagents import orchestrator
+
+    store = InMemoryStore()
+    fake = _FakeChildGraph(reply="the answer")
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+
+    result = await orchestrator.run_subagent(
+        "researcher", "q", state={"subagent_runs": []},
+        config=_config(thread_id="P"), spawn_ctx=_spawn_ctx(store=store), policy=_policy(),
+    )
+    # transcript lives in the store, keyed by run_id
+    item = store.get(("subagent_runs", "P"), result.run_id)
+    assert item is not None
+    assert "the answer" in str(item.value)
+
+
+def test_load_transcript_respects_cap():
+    from app.subagents.orchestrator import load_transcript
+
+    store = InMemoryStore()
+    long_text = "x" * 5000
+    store.put(("subagent_runs", "P"), "P::sub::researcher::1", {"transcript": long_text})
+    out = load_transcript(store, _config(thread_id="P"), "P::sub::researcher::1", max_chars=100)
+    assert len(out) <= 200  # cap applied (+ small overhead allowed)
+
+
+# ---------------------------------------------------------------------------
+# spawn_subagent tool: returns child result as a ToolMessage via Command
+# ---------------------------------------------------------------------------
+
+async def test_spawn_subagent_tool_returns_toolmessage(monkeypatch):
+    from app.subagents import orchestrator, tool as subtool
+    from app.subagents.models import SubagentRunResult
+
+    async def _fake_run(agent_id, task, **k):
+        return SubagentRunResult(run_id="P::sub::researcher::1", agent_id=agent_id,
+                                 status="completed", summary="Paris.")
+
+    monkeypatch.setattr(subtool, "run_subagent", _fake_run)
+
+    tools = subtool.make_subagent_tools(_spawn_ctx(), _policy())
+    spawn = next(t for t in tools if t.name == "spawn_subagent")
+    cmd = await spawn.ainvoke({
+        "name": "spawn_subagent",
+        "type": "tool_call",
+        "id": "call-1",
+        "args": {
+            "agent_id": "researcher",
+            "task": "what is the capital of France?",
+            "state": {"subagent_runs": []},
+            "config": _config(),
+        },
+    })
+    assert isinstance(cmd, Command)
+    msgs = cmd.update["messages"]
+    assert len(msgs) == 1
+    assert isinstance(msgs[0], ToolMessage)
+    assert "Paris" in msgs[0].content
+    # subagent_runs ref recorded for the cap/dedup channel
+    refs = cmd.update["subagent_runs"]
+    assert refs[0]["run_id"] == "P::sub::researcher::1"
+
+
+# ---------------------------------------------------------------------------
+# Parallel fan-out (flagged)
+# ---------------------------------------------------------------------------
+
+async def test_dispatch_refuses_when_parallel_disabled(monkeypatch):
+    from app.subagents import tool as subtool
+
+    tools = subtool.make_subagent_tools(_spawn_ctx(), _policy(enable_parallel=False))
+    dispatch = next(t for t in tools if t.name == "dispatch_subagents")
+    cmd = await dispatch.ainvoke({
+        "name": "dispatch_subagents",
+        "type": "tool_call",
+        "id": "c1",
+        "args": {
+            "tasks": [{"agent_id": "researcher", "task": "a"}],
+            "state": {"subagent_runs": []},
+            "config": _config(),
+        },
+    })
+    assert isinstance(cmd, Command)
+    assert "disabled" in cmd.update["messages"][0].content.lower()
+
+
+async def test_run_subagents_parallel_gather(monkeypatch):
+    from app.subagents import orchestrator
+
+    fake = _FakeChildGraph(reply="ok")
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+
+    results = await orchestrator.run_subagents(
+        [{"agent_id": "researcher", "task": "a"}, {"agent_id": "researcher", "task": "b"}],
+        state={"subagent_runs": []}, config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(enable_parallel=True, max_parallel=2),
+    )
+    assert len(results) == 2
+    assert all(r.status == "completed" for r in results)
+
+
+async def test_run_subagents_executes_concurrently(monkeypatch):
+    """Children genuinely OVERLAP in time (not run one-after-another).
+
+    Tracks live concurrency: each stubbed child holds its slot briefly while
+    siblings start. Peak observed concurrency >= 2 proves real fan-out — this
+    assertion would fail (peak == 1) if run_subagents awaited children serially.
+    """
+    from app.subagents import orchestrator
+    from app.subagents.models import SubagentRunResult
+
+    active = 0
+    peak = 0
+
+    async def _tracked(agent_id, task, *, state, config, spawn_ctx, policy):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.05)  # hold the slot so siblings overlap
+        finally:
+            active -= 1
+        return SubagentRunResult(
+            run_id=f"r-{task}", agent_id=agent_id, status="completed", summary="ok"
+        )
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _tracked)
+
+    results = await orchestrator.run_subagents(
+        [{"agent_id": "researcher", "task": t} for t in ("a", "b", "c")],
+        state={"subagent_runs": []}, config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(enable_parallel=True, max_parallel=3),
+    )
+    assert len(results) == 3
+    assert peak >= 2
+
+
+async def test_run_subagents_respects_max_parallel_cap(monkeypatch):
+    """The semaphore bounds live concurrency at ``max_parallel``.
+
+    Four children, ``max_parallel=2`` → peak concurrency is exactly 2, never 4.
+    """
+    from app.subagents import orchestrator
+    from app.subagents.models import SubagentRunResult
+
+    active = 0
+    peak = 0
+
+    async def _tracked(agent_id, task, *, state, config, spawn_ctx, policy):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        try:
+            await asyncio.sleep(0.02)
+        finally:
+            active -= 1
+        return SubagentRunResult(
+            run_id=f"r-{task}", agent_id=agent_id, status="completed", summary="ok"
+        )
+
+    monkeypatch.setattr(orchestrator, "run_subagent", _tracked)
+
+    results = await orchestrator.run_subagents(
+        [{"agent_id": "researcher", "task": t} for t in ("a", "b", "c", "d")],
+        state={"subagent_runs": []}, config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(enable_parallel=True, max_parallel=2),
+    )
+    assert len(results) == 4
+    assert peak == 2
+
+
+# ---------------------------------------------------------------------------
+# Handoff extraction
+# ---------------------------------------------------------------------------
+
+def test_extract_handoff_prefers_handoff_block():
+    from app.subagents.orchestrator import _extract_handoff
+
+    msg = AIMessage(content="thinking...\nHANDOFF: The capital is Paris.")
+    summary, _ = _extract_handoff(msg)
+    assert summary == "The capital is Paris."
+
+
+def test_extract_handoff_falls_back_to_text():
+    from app.subagents.orchestrator import _extract_handoff
+
+    msg = AIMessage(content="Just the plain final answer.")
+    summary, _ = _extract_handoff(msg)
+    assert summary == "Just the plain final answer."
+
+
+def test_extract_handoff_never_empty():
+    from app.subagents.orchestrator import _extract_handoff
+
+    msg = AIMessage(content="")
+    summary, _ = _extract_handoff(msg)
+    assert summary.strip() != ""
+
+
+# ---------------------------------------------------------------------------
+# Bootstrap registration (late-bound SpawnContext)
+# ---------------------------------------------------------------------------
+
+def test_bootstrap_registers_spawn_subagent():
+    from app.tools.bootstrap import build_local_registry, register_subagent_tools
+    from app.core.agent_profiles import get_agent_profile
+
+    store = InMemoryStore()
+    profile = get_agent_profile("default")
+    registry = build_local_registry(store, profile=profile)
+    ctx = _spawn_ctx(store)
+    register_subagent_tools(registry, ctx, profile)
+    qnames = {d.qualified_name for d in registry.all_descriptors()}
+    assert "subagent:spawn_subagent" in qnames

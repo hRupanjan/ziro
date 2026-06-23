@@ -6,12 +6,14 @@ dist/
 wheels/
 *.egg-info
 tmp/
+.mypy_cache/*
 
 # Virtual environments
 .venv
 
 # Environment variables
 .env
+.mcp.json
 
 # Dev data (SQLite checkpoints and FAISS indexes)
 data/*.db

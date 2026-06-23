@@ -16,20 +16,61 @@ from __future__ import annotations
 from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 
+from app.core.config import load_handoff_config, load_webfetch_config
 from app.tools.registry import ToolRegistry
 
 
-def build_local_registry(store: BaseStore) -> ToolRegistry:
-    """Create a ToolRegistry populated with all local (non-MCP) tools."""
+def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
+    """Create a ToolRegistry populated with all local (non-MCP) tools.
+
+    ``profile`` (optional ``AgentProfile``) selects per-agent config; without it
+    the project-root config files / library defaults are used.
+    """
     from app.graph.nodes import make_memory_tools
+    from app.handoff.tools import make_handoff_tools
     from app.rag.retriever import make_rag_tools
+    from app.tasks.tools import make_todo_tools
 
     registry = ToolRegistry()
     for t in make_rag_tools():
         registry.register(t, "rag")
     for t in make_memory_tools(store):
         registry.register(t, "memory")
+    for t in make_todo_tools():
+        registry.register(t, "tasks")
+    # F07 Human Handoff: register request_handoff under "handoff", gated by the
+    # per-agent handoff_policy.yaml `enabled` flag (off → tool unregistered).
+    hcfg = profile.load_handoff_config() if profile is not None else load_handoff_config()
+    if hcfg.enabled:
+        for t in make_handoff_tools(hcfg):
+            registry.register(t, "handoff")
+    # F-webfetch: register web_fetch under "webfetch" (deferred tool), gated by the
+    # per-agent webfetch_policy.yaml `enabled` flag (off → tool unregistered).
+    wcfg = profile.load_webfetch_config() if profile is not None else load_webfetch_config()
+    if wcfg.enabled:
+        from app.webfetch.tool import make_webfetch_tools
+
+        for t in make_webfetch_tools(wcfg):
+            registry.register(t, "webfetch")
     return registry
+
+
+def register_subagent_tools(registry: ToolRegistry, spawn_ctx, profile=None) -> None:
+    """Register the F09 subagent tools under the ``subagent`` namespace.
+
+    Called in a *second* pass after the registry + parent graph exist (the
+    bootstrap chicken-and-egg: ``spawn_subagent`` needs the registry it lives in).
+    A no-op when the parent's ``subagent_policy.yaml`` has ``enabled: false``, so
+    callers that don't want subagents (tests, indexer CLI) get them simply absent.
+    """
+    from app.core.config import load_subagent_policy
+    from app.subagents.tool import make_subagent_tools
+
+    policy = profile.load_subagent_policy() if profile is not None else load_subagent_policy()
+    if not policy.enabled:
+        return
+    for t in make_subagent_tools(spawn_ctx, policy):
+        registry.register(t, "subagent")
 
 
 def ingest_mcp_tools(

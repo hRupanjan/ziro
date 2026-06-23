@@ -62,6 +62,9 @@ class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, BaseTool] = {}
         self._descriptors: dict[str, ToolDescriptor] = {}
+        # F09 Subagents: a restricted view (see ``view``) installs an allow predicate
+        # here; the full registry allows everything.
+        self._allow = lambda qname: True
 
     def register(self, tool: BaseTool, namespace: str, source: Literal["local", "mcp"] = "local") -> None:
         qname = f"{namespace}:{tool.name}"
@@ -102,6 +105,11 @@ class ToolRegistry:
         _CACHE.pop(collection, None)
         return count
 
+    def source_of(self, qualified_name: str) -> str:
+        """Tool origin ("local" | "mcp") for a qualified name; "local" if unknown."""
+        d = self._descriptors.get(qualified_name)
+        return d.source if d else "local"
+
     def resolve_qualified_name(self, name: str) -> str | None:
         """Qualified name for a raw or qualified input; None if ambiguous or missing."""
         if name in self._tools:
@@ -109,25 +117,37 @@ class ToolRegistry:
         matches = [qn for qn in self._tools if qn.split(":", 1)[1] == name]
         return matches[0] if len(matches) == 1 else None
 
-    def search(self, query: str, k: int = 5) -> list[ToolDescriptor]:
-        """Semantic search over embedded tool descriptions; keyword fallback if index unavailable."""
+    def search(self, query: str, k: int = 5, allow=None) -> list[ToolDescriptor]:
+        """Semantic search over embedded tool descriptions; keyword fallback if index unavailable.
+
+        ``allow`` (optional predicate over qualified name) filters hits so a child's
+        progressive discovery can never surface a tool outside its intersected rights
+        (F09). When ``None``, the registry's own ``_allow`` predicate is used (the full
+        registry allows everything; a restricted ``view`` narrows it).
+        """
+        allow = allow if allow is not None else self._allow
+
         from app.rag.retriever import _load_vectorstore
 
         vs = _load_vectorstore(_TOOLS_COLLECTION)
         if vs is not None:
-            results = vs.similarity_search(query, k=k)
+            # Over-fetch then filter so the allow predicate doesn't starve results.
+            results = vs.similarity_search(query, k=k * 3)
             descriptors = [
                 self._descriptors[doc.metadata["qualified_name"]]
                 for doc in results
                 if doc.metadata.get("qualified_name") in self._descriptors
+                and allow(doc.metadata["qualified_name"])
             ]
             if descriptors:
-                return descriptors
+                return descriptors[:k]
 
         # Fallback: keyword match on name (+2) and description words (+0.5 each).
         q = query.lower()
         scored: list[tuple[float, ToolDescriptor]] = []
         for desc in self._descriptors.values():
+            if not allow(desc.qualified_name):
+                continue
             score = 0.0
             if q in desc.name.lower():
                 score += 2.0
@@ -138,6 +158,59 @@ class ToolRegistry:
                 scored.append((score, desc))
         scored.sort(key=lambda x: -x[0])
         return [d for _, d in scored[:k]]
+
+    def view(self, allowed: set[str]) -> "ToolRegistry":
+        """Return a restricted facade exposing only the ``allowed`` qualified names.
+
+        F09 permission inheritance: ``allowed`` is the intersection of the child
+        profile's tool policy and the parent's *current* rights (inherit, never
+        widen). The facade shares the SAME ``_tools`` backing dict (no duplication);
+        only ``_descriptors`` and ``_allow`` are narrowed, so a child's
+        ``search_tools`` / ``load_tools`` (via the allow predicate) can never surface
+        or activate an out-of-rights tool.
+        """
+        v = ToolRegistry()
+        v._tools = self._tools  # shared backing store
+        v._descriptors = {q: d for q, d in self._descriptors.items() if q in allowed}
+        v._allow = lambda qname: qname in allowed
+        return v
+
+    def expand(self, names: list[str]) -> list[str]:
+        """Expand namespace tokens into concrete qualified tool names.
+
+        Supports three token shapes, so a subagent ``*.agent.md`` can declare
+        permissions as whole namespaces or individual tools:
+
+        - ``"ns:tool"`` — a concrete qualified name → passed through as-is.
+        - ``"ns:*"`` or a bare ``"ns"`` (no colon) — a namespace → expanded to every
+          qualified name registered under that namespace (in *this* registry/view, so
+          a restricted view only yields the tools it actually exposes).
+
+        Order is preserved and duplicates are removed. Unknown concrete names pass
+        through unchanged (``get`` drops them harmlessly).
+        """
+        namespaces = {d.namespace for d in self._descriptors.values()}
+        out: list[str] = []
+        seen: set[str] = set()
+
+        def _add(qname: str) -> None:
+            if qname not in seen:
+                seen.add(qname)
+                out.append(qname)
+
+        for name in names:
+            ns: str | None = None
+            if ":" not in name and name in namespaces:
+                ns = name
+            elif name.endswith(":*"):
+                ns = name[:-2]
+            if ns is not None:
+                for q in sorted(self._descriptors):
+                    if self._descriptors[q].namespace == ns:
+                        _add(q)
+            else:
+                _add(name)
+        return out
 
     def select(self, names: list[str]) -> list[BaseTool]:
         """Resolve qualified or unambiguous raw names to BaseTool objects."""

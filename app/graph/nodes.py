@@ -59,12 +59,21 @@ def make_agent_node(
     meta_tools: list,
     store: BaseStore,
     profile=None,
+    runner=None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
         from app.core.agent_profiles import get_agent_profile
 
         profile = get_agent_profile("default")
+
+    # Hooks: an empty runner means every event is a no-op (zero hot-path cost).
+    from app.hooks import HookContext, HookEvent
+
+    if runner is None:
+        from app.hooks import HookRegistry, HookRunner
+
+        runner = HookRunner(HookRegistry({}))
 
     # Transport retry policy, resolved once at build. Applied as the outermost
     # layer on the tool-bound model below (RunnableRetry has no bind_tools).
@@ -82,6 +91,24 @@ def make_agent_node(
         _all_bytes = 0
 
     def agent_node(state: AgentState, config: RunnableConfig) -> dict:
+        cfg = config["configurable"]
+
+        def _hook_ctx(ev, **kw):
+            return HookContext(
+                event=ev,
+                state=dict(state),
+                config={k: cfg.get(k) for k in ("user_id", "agent_id", "thread_id")},
+                **kw,
+            )
+
+        msgs = state["messages"]
+        # session_start: no prior AI message in the thread → first model turn.
+        if not any(getattr(m, "type", None) == "ai" for m in msgs):
+            runner.run(HookEvent.session_start, _hook_ctx(HookEvent.session_start))
+        # pre_turn: this agent entry directly follows a human message (not a tool re-entry).
+        if msgs and getattr(msgs[-1], "type", None) == "human":
+            runner.run(HookEvent.pre_turn, _hook_ctx(HookEvent.pre_turn))
+
         active = registry.get(state.get("active_tools", []))
         already_bound = {t.name for t in core_tools + meta_tools}
         active = [t for t in active if t.name not in already_bound]
@@ -111,7 +138,13 @@ def make_agent_node(
 
         user_id = config["configurable"].get("user_id", "default")
         agent_id = config["configurable"].get("agent_id", profile.agent_id)
-        memories = load_memories(store, user_id, agent_id)
+        # Self-Improving Memory: rank + bound the injected block (top-N by
+        # salience x recency). Additive — load_memories degrades to library
+        # defaults if memory_policy.yaml is absent.
+        mem_cfg = profile.load_memory_config()
+        memories = load_memories(
+            store, user_id, agent_id, top_n=mem_cfg.top_n, cfg=mem_cfg
+        )
         memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
 
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
@@ -126,12 +159,38 @@ def make_agent_node(
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
+        # Skill scope (subagent-only): when the orchestrator set a `scoped_skills`
+        # allowlist for this child, name them so the model knows its surface. No-op
+        # for the top-level loop, which never sets the scope.
+        scoped_skills = cfg.get("scoped_skills") or []
+        if scoped_skills:
+            prompt = prompt + (
+                "\n\n## Skills available to you\n"
+                "Your skill access is scoped. search_skills returns only these, and "
+                "load_skill_ref works only for these:\n- "
+                + "\n- ".join(scoped_skills)
+            )
+
         # Compaction: the running summary of dropped older turns rides in the
         # system prompt — identical mechanism to memory injection — so it stays
         # outside the trimmable `messages` window.
         summary = state.get("running_summary", "")
         if summary:
             prompt = prompt + "\n\n## Summary of earlier conversation\n" + summary
+
+        # F08 (Task Execution): inject the rendered todo list next to memory +
+        # summary — same out-of-band, size-capped mechanism, so the plan stays out
+        # of the trimmable `messages` window and survives compaction / resume.
+        from app.tasks.render import render_todos
+
+        todos_block = render_todos(state.get("todos", []))
+        if todos_block:
+            prompt = prompt + (
+                "\n\n## Current task plan\n"
+                "Your working checklist. Update it with write_todos/update_todo as "
+                "you make progress; keep at most one task in_progress.\n"
+                + todos_block
+            )
 
         system = SystemMessage(content=prompt)
 
@@ -151,7 +210,11 @@ def make_agent_node(
         # retried beneath this call. Do NOT add an inner retry loop here. The
         # finish_reason/empty net below remains the last-resort handler for
         # *returned* errors (retry only re-runs on a raise, never on a returned-empty).
+        runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
         response = llm_with_tools.invoke([system] + clean_messages, config)
+        runner.run(
+            HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
+        )
 
         # Don't persist empty error responses — they corrupt subsequent turns.
         finish_reason = getattr(response, "response_metadata", {}).get(
@@ -178,6 +241,12 @@ def make_agent_node(
             else:
                 fallback = fallback_messages
             return {"messages": [AIMessage(content=fallback)]}
+
+        # post_turn: a final reply (no tool calls) ends the turn.
+        if not getattr(response, "tool_calls", None):
+            runner.run(
+                HookEvent.post_turn, _hook_ctx(HookEvent.post_turn, tool_result=response)
+            )
 
         return {"messages": [response]}
 
@@ -212,6 +281,9 @@ def make_dynamic_tool_node(
     meta_tools: list,
     registry: ToolRegistry,
     max_tool_message_tokens: int | None = None,
+    runner=None,
+    permission_policy=None,
+    store: BaseStore | None = None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -224,15 +296,38 @@ def make_dynamic_tool_node(
 
     ``max_tool_message_tokens`` (from the agent's compaction policy) caps each raw
     tool result at ingestion; ``None`` disables the cap (today's behavior).
+
+    F06 (Tool Permissions): when ``permission_policy`` is supplied, every call is
+    classified ``allow | deny | ask`` on its resolved qualified name *before*
+    dispatch. ``deny`` returns an error ``ToolMessage`` (same shape as the
+    "not active" path); ``ask`` raises the shared F02 HITL interrupt and only runs
+    on approval (grant remembered per scope). ``None`` → no gate (today's behavior).
     """
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
+
+    from app.hooks import HookContext, HookEvent
+
+    _runner = runner
+    if _runner is None:
+        from app.hooks import HookRegistry, HookRunner
+
+        _runner = HookRunner(HookRegistry({}))
+
+    # F06: resolve the permission gate dependencies once at build. When no policy
+    # is supplied (tests / offline) the gate is skipped entirely (zero overhead).
+    _perm_policy = permission_policy
+    _perm_store = store
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
         active = registry.get(active_names)
         tool_map = {t.name: t for t in core_tools + meta_tools + active}
         invoke_name_map = {t.name: t.name for t in core_tools + meta_tools + active}
+        # F06: every alias (raw / underscore / qualified) → the canonical
+        # "namespace:tool" the policy keys on. Filled in the same loop below so the
+        # gate enforces on the RESOLVED name (the anti-bypass requirement).
+        qualified_name_map: dict[str, str] = {}
 
         # The discovery surface exposes deferred tools as qualified names
         # ("namespace:tool") to avoid collisions. Some models call that exact
@@ -246,9 +341,12 @@ def make_dynamic_tool_node(
             tool_obj = tools_for_name[0]
             tool_map[qname] = tool_obj
             invoke_name_map[qname] = tool_obj.name
+            qualified_name_map[qname] = qname
+            qualified_name_map[tool_obj.name] = qname
             # Models sometimes normalize "namespace:tool" → "namespace_tool" when
             # colons aren't valid in the provider's tool-name regex. Register both.
             underscore_alias = qname.replace(":", "_")
+            qualified_name_map[underscore_alias] = qname
             if underscore_alias not in tool_map:
                 tool_map[underscore_alias] = tool_obj
                 invoke_name_map[underscore_alias] = tool_obj.name
@@ -260,10 +358,35 @@ def make_dynamic_tool_node(
         out_messages: list = []
         state_update: dict = {}
 
+        # F06: fetch durable allow-always grants once per turn (one store.search),
+        # not per call. Skipped entirely when the gate is off.
+        cfg = config["configurable"]
+        perm_user = cfg.get("user_id", "default")
+        perm_agent = cfg.get("agent_id", "default")
+        durable_grants: set[str] = set()
+        if _perm_policy is not None and _perm_store is not None:
+            from app.permissions.store import load_durable_grants
+
+            try:
+                durable_grants = load_durable_grants(_perm_store, perm_user, perm_agent)
+            except Exception:
+                durable_grants = set()
+
+        # F06: idempotent across resume — a tool_call already answered by a
+        # ToolMessage (from a pre-interrupt partial batch) must not re-dispatch.
+        answered = {
+            getattr(m, "tool_call_id", None)
+            for m in state["messages"]
+            if isinstance(m, ToolMessage)
+        }
+
         for tc in last.tool_calls:
             name = tc["name"]
             args = dict(tc.get("args", {}))
             call_id = tc.get("id", "")
+
+            if call_id and call_id in answered:
+                continue
 
             if name not in tool_map:
                 out_messages.append(
@@ -276,9 +399,113 @@ def make_dynamic_tool_node(
                 )
                 continue
 
+            # Resolve qualified name + source now; used by both the permission gate
+            # and the state-injection guard below (MCP tools must not receive state).
+            qname = (
+                qualified_name_map.get(name)
+                or registry.resolve_qualified_name(name)
+                or name
+            )
+            tool_source = registry.source_of(qname)
+
+            # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
+            if _perm_policy is not None:
+                source = tool_source
+                from app.permissions.gate import check_permission, redact_args
+
+                decision = check_permission(
+                    _perm_policy,
+                    qname,
+                    source,
+                    thread_grants=set(state.get("tool_permissions", [])),
+                    durable_grants=durable_grants,
+                )
+                if decision.action == "deny":
+                    out_messages.append(
+                        ToolMessage(
+                            f"Tool '{qname}' is not permitted by policy "
+                            f"({decision.reason}).",
+                            tool_call_id=call_id,
+                            status="error",  # SAME shape as the "not active" path
+                        )
+                    )
+                    continue
+                if decision.action == "ask":
+                    # Raise the shared F02 HITL interrupt. The driver loop renders
+                    # the request and resumes with the human's decision; chat_once
+                    # auto-denies (fail-closed) so a single-shot run never hangs.
+                    from app.graph.interrupts import request_permission
+
+                    resp = request_permission(qname, redact_args(args))
+                    approved = resp.action in ("allow", "allow_always")
+                    if not approved:
+                        out_messages.append(
+                            ToolMessage(
+                                f"Tool '{qname}' was not approved ({resp.action}).",
+                                tool_call_id=call_id,
+                                status="error",
+                            )
+                        )
+                        continue
+                    # Persist the grant per the chosen scope. "allow_always" →
+                    # durable store; otherwise honor the policy's default thread
+                    # scope so the rest of the thread skips the prompt.
+                    if resp.action == "allow_always" and _perm_store is not None:
+                        from app.permissions.store import save_durable_grant
+
+                        save_durable_grant(_perm_store, perm_user, perm_agent, qname)
+                        durable_grants.add(qname)
+                    elif decision.scope == "thread":
+                        state_update.setdefault("tool_permissions", [])
+                        if qname not in state_update["tool_permissions"]:
+                            state_update["tool_permissions"].append(qname)
+
+            # ── pre_tool hook (deny / modify / interrupt) ──
+            hook_cfg = {
+                k: config["configurable"].get(k)
+                for k in ("user_id", "agent_id", "thread_id")
+            }
+            pre_ctx = HookContext(
+                event=HookEvent.pre_tool,
+                state=dict(state),
+                config=hook_cfg,
+                tool_name=name,
+                tool_args=args,
+            )
+            outcome = _runner.run(HookEvent.pre_tool, pre_ctx)
+            if outcome.verb == "deny":
+                out_messages.append(
+                    ToolMessage(
+                        (outcome.payload or {}).get(
+                            "message",
+                            outcome.reason or f"Tool '{name}' was blocked by policy.",
+                        ),
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
+                continue
+            if outcome.verb == "interrupt":
+                # Wave 0: degrade interrupt → deny with a notice. Plan 02 replaces
+                # this branch with a real LangGraph interrupt() resume cycle.
+                out_messages.append(
+                    ToolMessage(
+                        outcome.reason or f"Tool '{name}' requires confirmation.",
+                        tool_call_id=call_id,
+                        status="error",
+                    )
+                )
+                continue
+            if outcome.verb in ("allow", "modify") and outcome.context is not None:
+                args = outcome.context.tool_args or args  # apply arg modifications
+
             # Full ToolCall format: InjectedToolCallId reads from 'id'; InjectedState
-            # reads 'state' from args. Extra fields are ignored by pydantic for plain tools.
-            # Use ainvoke so async-only MCP tools (coroutine-only StructuredTools) work.
+            # reads 'state' from args for local tools that declare it. MCP tools receive
+            # only their declared args — injecting state into an MCP call sends the full
+            # AgentState as a tool argument to the remote server, which breaks the call.
+            invoke_args = {**args}
+            if tool_source == "local":
+                invoke_args["state"] = state
             try:
                 invoke_name = invoke_name_map.get(name, name)
                 result = await tool_map[name].ainvoke(
@@ -286,15 +513,31 @@ def make_dynamic_tool_node(
                         "type": "tool_call",
                         "name": invoke_name,
                         "id": call_id,
-                        "args": {**args, "state": state},
+                        "args": invoke_args,
                     },
                     config,
                 )
             except Exception as exc:
+                logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc)
                 out_messages.append(
                     ToolMessage(f"Error: {exc}", tool_call_id=call_id, status="error")
                 )
                 continue
+
+            # ── post_tool hook (may modify the result before it becomes a ToolMessage) ──
+            post_ctx = HookContext(
+                event=HookEvent.post_tool,
+                state=dict(state),
+                config=hook_cfg,
+                tool_name=name,
+                tool_args=args,
+                tool_result=result,
+            )
+            post = _runner.run(HookEvent.post_tool, post_ctx)
+            # A `modify` decision is folded into the outcome context and surfaced
+            # as `allow` by the runner; pick up any rewritten result from there.
+            if post.verb in ("allow", "modify") and post.context is not None:
+                result = post.context.tool_result
 
             if isinstance(result, Command):
                 # Collect ack ToolMessage(s) from Command; accumulate state updates.
@@ -318,7 +561,13 @@ def make_dynamic_tool_node(
     return dynamic_tool_node
 
 
-def make_memory_tools(store: BaseStore) -> list:
+def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
+    # Self-Improving Memory: thread the dedup config so writes dedup-on-save.
+    # ``None`` → library defaults (still dedups via MemoryStore.upsert).
+    from app.memory.models import MemoryConfig
+
+    cfg = mem_cfg or MemoryConfig()
+
     @tool
     def save_memory(
         content: str,
@@ -327,7 +576,7 @@ def make_memory_tools(store: BaseStore) -> list:
         """Save an important fact about the user to long-term memory for future sessions."""
         user_id = config["configurable"].get("user_id", "default")
         agent_id = config["configurable"].get("agent_id", "default")
-        _save_memory(store, user_id, content, agent_id)
+        _save_memory(store, user_id, content, agent_id, cfg=cfg)  # → MemoryStore.upsert (dedup)
         return f"Saved to memory: {content[:100]}"
 
     return [save_memory]

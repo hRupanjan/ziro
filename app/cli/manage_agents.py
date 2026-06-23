@@ -6,6 +6,9 @@ holds only the ``default`` agent id. This CLI scaffolds, lists, removes, and
 toggles individual agents — no code changes required. New agents are seeded from
 an existing template agent (the default agent unless ``--template`` is given).
 
+Subagents are different: single-file ``.subagents/<id>.agent.md`` definitions
+(spawn-only, never in the top-level picker), scaffolded with ``add-subagent``.
+
 Usage:
     python -m app.cli.manage_agents list
     python -m app.cli.manage_agents add <agent_id> [--name NAME] [--description DESC] [--template ID] [--no-copy]
@@ -13,6 +16,8 @@ Usage:
     python -m app.cli.manage_agents enable <agent_id>
     python -m app.cli.manage_agents disable <agent_id>
     python -m app.cli.manage_agents set-default <agent_id>
+    python -m app.cli.manage_agents add-subagent <agent_id> [--name N] [--description D] [--model M] [--tools a,b] [--namespaces rag,memory] [--skills x,y]
+    python -m app.cli.manage_agents remove-subagent <agent_id>
 """
 
 from __future__ import annotations
@@ -27,7 +32,9 @@ import yaml
 from app.core.agent_profiles import (
     AGENTS_DIR,
     MANIFEST,
+    SUBAGENTS_DIR,
     all_agent_profiles,
+    all_subagent_profiles,
     default_agent_id,
 )
 
@@ -36,6 +43,7 @@ _CONFIG_FILES = (
     "tool_policy.yaml",
     "mcp_servers.yaml",
     "guardrails_policy.yaml",
+    "memory_policy.yaml",
 )
 
 
@@ -90,6 +98,15 @@ def cmd_list(_args: argparse.Namespace) -> int:
         model = profile.model or "env default"
         print(f"  [{state}] {profile.agent_id}: {profile.name}{marker}{desc}")
         print(f"          model: {model}  |  source: {src}")
+
+    subagents = all_subagent_profiles()
+    if subagents:
+        print("\nSubagents (spawn-only, .subagents/*.agent.md):")
+        for profile in subagents:
+            state = "ON " if profile.enabled else "OFF"
+            desc = f" - {profile.description}" if profile.description else ""
+            scope = f"  |  skills: {', '.join(profile.skills)}" if profile.skills else ""
+            print(f"  [{state}] {profile.agent_id}: {profile.name}{desc}{scope}")
     return 0
 
 
@@ -131,6 +148,73 @@ def cmd_add(args: argparse.Namespace) -> int:
             f"Created agent '{args.agent_id}' (enabled) with meta.yaml only.\n"
             "Add any of these config files to the folder: " + ", ".join(_CONFIG_FILES)
         )
+    return 0
+
+
+def _csv(value: str | None) -> list[str]:
+    """Split a comma-separated CLI value into a clean list (``None`` → ``[]``)."""
+    if not value:
+        return []
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def cmd_add_subagent(args: argparse.Namespace) -> int:
+    """Scaffold a single-file subagent: ``.subagents/<id>.agent.md``.
+
+    Subagents are spawn-only (never in the top-level picker) and self-contained —
+    persona in the body, metadata + allowed tools/namespaces + scoped skills in the
+    frontmatter. All other policies fall back to library defaults.
+    """
+    SUBAGENTS_DIR.mkdir(parents=True, exist_ok=True)
+    md_path = SUBAGENTS_DIR / f"{args.agent_id}.agent.md"
+    if md_path.exists():
+        print(f"Subagent '{args.agent_id}' already exists at {md_path}", file=sys.stderr)
+        return 1
+
+    name = args.name or args.agent_id
+    tools = _csv(args.tools) or [
+        "rag:search_rag",
+        "rag:search_skills",
+        "rag:load_skill_ref",
+        "memory:save_memory",
+    ]
+    frontmatter: dict = {
+        "name": name,
+        "description": args.description or "",
+        "enabled": True,
+        "model": args.model or None,
+        "tools": tools,
+    }
+    namespaces = _csv(args.namespaces)
+    if namespaces:
+        frontmatter["namespaces"] = namespaces
+    frontmatter["skills"] = _csv(args.skills)
+    frontmatter["soul"] = f"A focused {name} subagent."
+
+    body = (
+        f"You are {name}, a focused subagent.\n\n"
+        "Describe the job here — this Markdown body becomes the system prompt. You "
+        "run in ISOLATION: everything you need is in the task handed to you.\n\n"
+        "- Consult your scoped skills (search_skills) before non-trivial work.\n"
+        "- Be concise; lead with the answer.\n"
+        "- End your reply with a line beginning `HANDOFF:` containing the result the "
+        "parent should receive.\n"
+    )
+
+    fm_text = yaml.safe_dump(frontmatter, sort_keys=False).rstrip()
+    md_path.write_text(f"---\n{fm_text}\n---\n{body}", encoding="utf-8")
+    print(f"Created subagent '{args.agent_id}' at {md_path}.")
+    print("Edit the frontmatter (tools/namespaces/skills) and persona body to taste.")
+    return 0
+
+
+def cmd_remove_subagent(args: argparse.Namespace) -> int:
+    md_path = SUBAGENTS_DIR / f"{args.agent_id}.agent.md"
+    if not md_path.exists():
+        print(f"Subagent '{args.agent_id}' not found.", file=sys.stderr)
+        return 1
+    md_path.unlink()
+    print(f"Removed subagent '{args.agent_id}'.")
     return 0
 
 
@@ -221,6 +305,33 @@ def main() -> None:
     p_rm = sub.add_parser("remove", help="Delete an agent folder")
     p_rm.add_argument("agent_id")
     p_rm.set_defaults(func=cmd_remove)
+
+    p_addsub = sub.add_parser(
+        "add-subagent", help="Scaffold a single-file subagent (.subagents/<id>.agent.md)"
+    )
+    p_addsub.add_argument("agent_id")
+    p_addsub.add_argument("--name", default=None)
+    p_addsub.add_argument("--description", default=None)
+    p_addsub.add_argument(
+        "--model", default=None, help="OpenRouter model id (omit to use the env default)."
+    )
+    p_addsub.add_argument(
+        "--tools", default=None,
+        help="Comma-separated qualified tool names (default: rag + memory:save_memory).",
+    )
+    p_addsub.add_argument(
+        "--namespaces", default=None,
+        help="Comma-separated namespaces to allow whole (expanded to all their tools).",
+    )
+    p_addsub.add_argument(
+        "--skills", default=None,
+        help="Comma-separated skill names to scope this subagent to (default: none).",
+    )
+    p_addsub.set_defaults(func=cmd_add_subagent)
+
+    p_rmsub = sub.add_parser("remove-subagent", help="Delete a .subagents/<id>.agent.md")
+    p_rmsub.add_argument("agent_id")
+    p_rmsub.set_defaults(func=cmd_remove_subagent)
 
     p_en = sub.add_parser("enable", help="Turn an agent ON")
     p_en.add_argument("agent_id")

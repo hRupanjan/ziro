@@ -29,18 +29,26 @@ def load_agent_config(path: str | Path | None = None) -> dict:
 
 def load_mcp_config(path: str | Path | None = None) -> dict:
     """Load mcp_servers.yaml; returns {'servers': {}} if missing.
-    
-    Interpolates path tokens like ${PROJECT_ROOT}, ${AGENT_DIR}, ${SKILLS_DIR}
-    into absolute paths at runtime.
+
+    Interpolates two classes of token into every string field of a server entry
+    (``args``, ``url``, and the values of ``env`` / ``headers``):
+
+    - **Path tokens** — ``${PROJECT_ROOT}``, ``${AGENTS_DIR}``, ``${SKILLS_DIR}``,
+      ``${DATA_DIR}`` → absolute paths.
+    - **Environment variables** — any other ``${VAR}`` is expanded from the process
+      environment (``.env`` is loaded at import). An unset var is left untouched and
+      a warning is logged, so a missing secret surfaces instead of silently passing
+      the literal ``${VAR}`` to the server.
     """
+    import re
+
     path = Path(path) if path is not None else Path("mcp_servers.yaml")
     if not path.exists():
         return {"servers": {}}
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     data.setdefault("servers", {})
-    
-    # Interpolate path tokens in args
+
     from app.core.paths import PROJECT_ROOT, AGENTS_DIR, SKILLS_DIR, DATA_DIR
     tokens = {
         "${PROJECT_ROOT}": str(PROJECT_ROOT),
@@ -48,15 +56,36 @@ def load_mcp_config(path: str | Path | None = None) -> dict:
         "${SKILLS_DIR}": str(SKILLS_DIR),
         "${DATA_DIR}": str(DATA_DIR),
     }
-    
+
+    def _interp(value: str) -> str:
+        for token, repl in tokens.items():
+            value = value.replace(token, repl)
+        # ${VAR} / $VAR from the environment; os.path.expandvars leaves unset vars as-is.
+        value = os.path.expandvars(value)
+        for unresolved in re.findall(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", value):
+            from loguru import logger
+
+            logger.warning(
+                "MCP config: environment variable {} is unset — left unexpanded", unresolved
+            )
+        return value
+
+    def _interp_field(field: object) -> object:
+        if isinstance(field, str):
+            return _interp(field)
+        if isinstance(field, list):
+            return [_interp(x) if isinstance(x, str) else x for x in field]
+        if isinstance(field, dict):
+            return {k: _interp(v) if isinstance(v, str) else v for k, v in field.items()}
+        return field
+
     for server_cfg in data.get("servers", {}).values():
-        if "args" in server_cfg:
-            for i, arg in enumerate(server_cfg["args"]):
-                if isinstance(arg, str):
-                    for token, value in tokens.items():
-                        arg = arg.replace(token, value)
-                    server_cfg["args"][i] = arg
-    
+        if not isinstance(server_cfg, dict):
+            continue
+        for key in ("args", "url", "env", "headers", "command"):
+            if key in server_cfg:
+                server_cfg[key] = _interp_field(server_cfg[key])
+
     return data
 
 
@@ -88,6 +117,144 @@ def load_compaction_config(path: str | Path | None = None):
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     return CompactionConfig(**data)
+
+
+def load_attachment_config(path: str | Path | None = None):
+    """Load ``attachment_policy.yaml`` → ``AttachmentConfig``.
+
+    Mirrors ``load_tool_policy`` / ``load_compaction_config``: a missing file yields
+    library defaults (feature on, 4MB raw-image cap).
+    """
+    from app.io.attachments import AttachmentConfig
+
+    path = Path(path) if path is not None else Path("attachment_policy.yaml")
+    if not path.exists():
+        return AttachmentConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return AttachmentConfig(**data)
+
+
+def load_handoff_config(path: str | Path | None = None):
+    """Load ``handoff_policy.yaml`` → ``HandoffConfig`` (F07 Human Handoff).
+
+    Mirrors ``load_compaction_config()`` / ``load_attachment_config()``: a missing
+    file yields library defaults (feature on). Resolved per-agent (with project-root
+    fallback) by ``AgentProfile.load_handoff_config``.
+    """
+    from app.handoff.models import HandoffConfig
+
+    path = Path(path) if path is not None else Path("handoff_policy.yaml")
+    if not path.exists():
+        return HandoffConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return HandoffConfig(**data)
+
+
+def load_webfetch_config(path: str | Path | None = None):
+    """Load ``webfetch_policy.yaml`` → ``WebFetchConfig`` (F-webfetch).
+
+    Mirrors ``load_handoff_config()``: a missing file yields library defaults
+    (feature on). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_webfetch_config``.
+    """
+    from app.webfetch.models import WebFetchConfig
+
+    path = Path(path) if path is not None else Path("webfetch_policy.yaml")
+    if not path.exists():
+        return WebFetchConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return WebFetchConfig(**data)
+
+
+def load_hooks_config(path: str | Path | None = None):
+    """Load ``hooks.yaml`` → ``HooksConfig``.
+
+    Mirrors ``load_compaction_config()`` / ``load_tool_policy()``: a missing file
+    yields library defaults (feature on, empty hook list → no-op runner).
+    """
+    from app.hooks.models import HooksConfig
+
+    path = Path(path) if path is not None else Path("hooks.yaml")
+    if not path.exists():
+        return HooksConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return HooksConfig(**data)
+
+
+def load_permissions_policy(path: str | Path | None = None):
+    """Load ``permissions.yaml`` → ``PermissionPolicy``.
+
+    Mirrors ``load_compaction_config()`` / ``load_hooks_config()``: a missing file
+    yields safe defaults (enabled, default ``allow``, ``shell:*`` default-deny) —
+    behavior identical to today until an operator writes rules.
+    """
+    from app.permissions.models import PermissionPolicy
+
+    path = Path(path) if path is not None else Path("permissions.yaml")
+    if not path.exists():
+        return PermissionPolicy()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return PermissionPolicy(**data)
+
+
+def load_memory_config(path: str | Path | None = None):
+    """Load ``memory_policy.yaml`` → ``MemoryConfig``.
+
+    Mirrors ``load_compaction_config()``: a missing file yields library defaults
+    (feature on). The validators on ``MemoryConfig`` reject out-of-range tuning.
+    """
+    from app.memory.models import MemoryConfig
+
+    path = Path(path) if path is not None else Path("memory_policy.yaml")
+    if not path.exists():
+        return MemoryConfig()
+    with path.open() as f:
+        return MemoryConfig(**(yaml.safe_load(f) or {}))
+
+
+def load_subagent_policy(path: str | Path | None = None):
+    """Load ``subagent_policy.yaml`` → ``SpawnPolicy`` (F09 Subagents).
+
+    Mirrors ``load_compaction_config()`` / ``load_permissions_policy()``: a missing
+    file yields library defaults (feature on, ``max_depth=1``, parallel off). Resolved
+    per-agent (with project-root fallback) by ``AgentProfile.load_subagent_policy``.
+    """
+    from app.subagents.models import SpawnPolicy
+
+    path = Path(path) if path is not None else Path("subagent_policy.yaml")
+    if not path.exists():
+        return SpawnPolicy()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return SpawnPolicy(**data)
+
+
+def get_reflection_llm(cfg, model: str | None = None):
+    """Clean, tool-free LLM for the memory reflection pass — mirrors ``get_summary_llm``.
+
+    Must NOT be the agent's tool-bound LLM: a bound model can emit tool calls
+    instead of JSON, and the reasoning-configured ``get_llm()`` adds latency the
+    pass doesn't need. Model precedence: ``cfg.reflect_model`` → ``model`` (the
+    agent's ``meta.yaml`` model) → ``OPENROUTER_MODEL``.
+    """
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=cfg.reflect_model or model or OPENROUTER_MODEL,
+        api_key=SecretStr(OPENROUTER_API_KEY),
+        base_url=OPENROUTER_BASE_URL,
+        max_completion_tokens=cfg.reflect_max_tokens,
+        temperature=0.0,
+        default_headers={
+            "HTTP-Referer": "DeepAgent",
+            "X-Title": "DeepAgent",
+        },
+    )
 
 
 def load_retry_config(path: str | Path | None = None):

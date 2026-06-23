@@ -1,0 +1,27 @@
+"""Test harness helpers.
+
+The repo has no ``pytest-asyncio`` dependency; existing async tests wrap their
+coroutine in an explicit ``asyncio.run`` helper. This hook lets a plain
+``async def test_*`` (used by ``tests/test_subagents.py``) run without that
+boilerplate: when pytest hits a coroutine test function, execute it via
+``asyncio.run``. Sync tests are untouched (the hook returns ``None`` and pytest
+falls back to its normal call path).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+
+import pytest
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pyfunc_call(pyfuncitem):
+    func = pyfuncitem.obj
+    if inspect.iscoroutinefunction(func):
+        sig = inspect.signature(func)
+        kwargs = {n: pyfuncitem.funcargs[n] for n in sig.parameters if n in pyfuncitem.funcargs}
+        asyncio.run(func(**kwargs))
+        return True
+    return None
