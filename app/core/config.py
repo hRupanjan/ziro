@@ -169,6 +169,23 @@ def load_webfetch_config(path: str | Path | None = None):
     return WebFetchConfig(**data)
 
 
+def load_shell_config(path: str | Path | None = None):
+    """Load ``shell_policy.yaml`` → ``ShellConfig`` (F10 Shell Execution).
+
+    Mirrors ``load_webfetch_config()`` / ``load_handoff_config()``: a missing file
+    yields ``ShellConfig()`` — ``enabled=False``. **No file ⇒ no shell.** Resolved
+    per-agent (with project-root fallback) by ``AgentProfile.load_shell_config``.
+    """
+    from app.tools.shell_models import ShellConfig
+
+    path = Path(path) if path is not None else Path("shell_policy.yaml")
+    if not path.exists():
+        return ShellConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return ShellConfig(**data)
+
+
 def load_hooks_config(path: str | Path | None = None):
     """Load ``hooks.yaml`` → ``HooksConfig``.
 

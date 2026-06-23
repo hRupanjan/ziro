@@ -1,0 +1,115 @@
+"""Policy + decision models for the F10 ``run_shell`` tool.
+
+``ShellConfig`` is loaded from a per-agent ``shell_policy.yaml`` (mirrors
+``WebFetchConfig`` / ``HandoffConfig``). A missing file yields ``ShellConfig()`` —
+``enabled=False`` — so shell is never silently available. ``GateDecision`` is the
+pure verdict produced by ``ShellGate.check`` (``app/tools/shell.py``): it carries
+the resolved cwd and the parsed argv (for the sandbox / exec path).
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, model_validator
+
+ExecMode = Literal["host", "sandbox"]
+
+# Shipped hardened denylist (regex). NON-REMOVABLE: per-agent ``deny`` entries are
+# ADDED to these via ``ShellConfig.effective_deny`` — an agent can extend the
+# backstop but never weaken it.
+DEFAULT_DENY: list[str] = [
+    r"\brm\b\s+-[a-z]*r",  # rm -r / -rf
+    r"\bsudo\b",
+    r"\bsu\b",
+    r"\bshutdown\b",
+    r"\breboot\b",
+    r"\bmkfs\b",
+    r"\bdd\b",
+    r":\(\)\s*\{",  # fork bomb
+    r">\s*/dev/sd",
+    r"\bchmod\b\s+777",
+]
+
+
+class ShellConfig(BaseModel):
+    # Master switch. Default OFF — the mere presence of shell_policy.yaml does not
+    # enable it; an operator must set enabled:true AND allow-list shell:run_shell.
+    enabled: bool = False
+
+    # Execution target.
+    #   host    → run on the host machine (Claude-Code default).
+    #   sandbox → run inside the configured secure shell environment.
+    mode: ExecMode = "host"
+
+    # Working directory. None → the project root (PROJECT_ROOT). A per-call ``cwd``
+    # resolves against this. Confinement is OPT-IN (see ``confine``).
+    workdir: str | None = None
+
+    # When True, a requested ``cwd`` resolving outside ``workdir`` (or project root)
+    # is denied. Default False in host mode (Claude-Code runs anywhere in the repo);
+    # recommended True for sandbox mode.
+    confine: bool = False
+
+    # OPTIONAL command allowlist (regex over the raw command string). Empty list ⇒
+    # allow everything not denied (subject to the F06 permission gate). NOT
+    # fail-closed — the fail-closed safety lives in F06 (shell:* default-deny).
+    allow: list[str] = []
+
+    # Per-agent denylist EXTENSIONS (regex). These are ADDED to ``DEFAULT_DENY``
+    # (see ``effective_deny``); the shipped defaults can never be removed.
+    deny: list[str] = []
+
+    # Execution limits.
+    timeout_s: float = 30.0
+    max_output_bytes: int = 16_000  # ~4k tokens; capped again at ingestion
+
+    # Shell interpretation. Default TRUE in host mode (real shell: pipelines,
+    # redirects, &&, globbing). The permission gate + HITL is the primary control.
+    use_shell: bool = True
+    shell_executable: str | None = None  # pin the interpreter (cross-platform)
+
+    # Environment hygiene: only these env vars reach the child; everything else
+    # (OPENROUTER_API_KEY, DATABASE_URL, LANGFUSE_*, …) is stripped.
+    env_passthrough: list[str] = [
+        "PATH",
+        "LANG",
+        "LC_ALL",
+        "HOME",
+        "USERPROFILE",
+        "TEMP",
+        "TMP",
+        "SYSTEMROOT",  # Windows: many tools (cmd, python) need this to run
+    ]
+
+    # Sandbox executor. A launcher template prepended to argv when mode=="sandbox".
+    # {workdir}, {cwd}, {image} are interpolated. e.g.
+    #   "docker run --rm --network none -v {workdir}:{workdir} -w {cwd} {image}"
+    #   "wsl -e bash -lc"
+    sandbox_launcher: str | None = None
+    sandbox_image: str = ""  # filled into {image}
+
+    @property
+    def effective_deny(self) -> list[str]:
+        """Shipped hardened defaults + per-agent extensions (de-duplicated)."""
+        seen: dict[str, None] = {}
+        for pat in [*DEFAULT_DENY, *self.deny]:
+            seen.setdefault(pat, None)
+        return list(seen)
+
+    @model_validator(mode="after")
+    def _check(self) -> "ShellConfig":
+        if self.mode == "sandbox" and self.enabled and not self.sandbox_launcher:
+            raise ValueError(
+                "mode=sandbox requires a sandbox_launcher template "
+                "(e.g. 'docker run --rm --network none -v {workdir}:{workdir} "
+                "-w {cwd} {image}')."
+            )
+        return self
+
+
+class GateDecision(BaseModel):
+    allow: bool
+    reason: str = ""
+    resolved_cwd: str = ""
+    argv: list[str] = []  # parsed exec vector (sandbox mode / use_shell=False)

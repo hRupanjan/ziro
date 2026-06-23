@@ -11,8 +11,20 @@
 # Hooks fire in declaration order; ties break by `name`.
 
 version: "1"
-enabled: true        # master flag; the empty `hooks` list below means no-op
-hooks: []
+enabled: true        # master flag
+hooks:
+  # F10 shell audit. The model calls the tool unqualified ("run_shell"), so the
+  # matcher globs the suffix to also catch "shell:run_shell" / "shell_run_shell".
+  - name: shell-audit-intent
+    event: pre_tool
+    matcher: "*run_shell"
+    python: app.tools.shell_audit:log_intent
+    on_error: allow
+  - name: shell-audit-outcome
+    event: post_tool
+    matcher: "*run_shell"
+    python: app.tools.shell_audit:log_outcome
+    on_error: allow
 
 # ── Examples (downstream features ship the actual callables) ──────────────────
 #

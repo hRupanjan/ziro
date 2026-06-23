@@ -1,0 +1,392 @@
+"""Tests for F10 Shell Execution.
+
+Phase 1 — pure, offline (no process spawned): ShellGate verdicts, the
+ShellConfig validator, the source-level output cap, env scrubbing, and per-file
+config fallback. Later phases add tool-body, registration, and sandbox tests.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+
+import pytest
+
+from app.tools.shell import ShellGate, _cap_shell_output, _scrub_env, make_shell_tool
+from app.tools.shell_models import GateDecision, ShellConfig
+
+
+# --------------------------------------------------------------------------- #
+# ShellConfig
+# --------------------------------------------------------------------------- #
+def test_shell_config_defaults_off():
+    cfg = ShellConfig()
+    assert cfg.enabled is False
+    assert cfg.mode == "host"
+    assert cfg.use_shell is True
+    assert cfg.timeout_s > 0
+    # Shipped hardened denylist is present in the effective set by default.
+    assert cfg.deny == []  # field holds only per-agent EXTENSIONS
+    assert any("sudo" in p for p in cfg.effective_deny)
+    assert any("rm" in p for p in cfg.effective_deny)
+
+
+def test_shell_config_sandbox_requires_launcher_when_enabled():
+    with pytest.raises(ValueError):
+        ShellConfig(enabled=True, mode="sandbox")  # no sandbox_launcher
+
+
+def test_shell_config_sandbox_disabled_does_not_validate_launcher():
+    # Off → no launcher requirement (you can stage a sandbox config before enabling).
+    cfg = ShellConfig(enabled=False, mode="sandbox")
+    assert cfg.mode == "sandbox"
+
+
+def test_shell_config_sandbox_with_launcher_ok():
+    cfg = ShellConfig(
+        enabled=True, mode="sandbox", sandbox_launcher="wsl -e bash -lc"
+    )
+    assert cfg.sandbox_launcher == "wsl -e bash -lc"
+
+
+# --------------------------------------------------------------------------- #
+# load_shell_config — per-file fallback (mirrors load_webfetch_config)
+# --------------------------------------------------------------------------- #
+def test_load_shell_config_missing_file_yields_disabled():
+    from app.core.config import load_shell_config
+
+    cfg = load_shell_config("definitely_missing_shell_policy.yaml")
+    assert isinstance(cfg, ShellConfig)
+    assert cfg.enabled is False
+
+
+def test_load_shell_config_reads_file():
+    from app.core.config import load_shell_config
+
+    with tempfile.NamedTemporaryFile(
+        "w", suffix=".yaml", delete=False, encoding="utf-8"
+    ) as f:
+        f.write("enabled: true\ntimeout_s: 7\n")
+        path = f.name
+    try:
+        cfg = load_shell_config(path)
+        assert cfg.enabled is True
+        assert cfg.timeout_s == 7
+    finally:
+        os.unlink(path)
+
+
+def test_profile_load_shell_config_default_off():
+    from app.core.agent_profiles import get_agent_profile
+
+    cfg = get_agent_profile("default").load_shell_config()
+    assert isinstance(cfg, ShellConfig)
+    assert cfg.enabled is False
+
+
+# --------------------------------------------------------------------------- #
+# ShellGate.check — pure verdicts, no process spawned
+# --------------------------------------------------------------------------- #
+def _gate(**kw) -> ShellGate:
+    return ShellGate(ShellConfig(enabled=True, **kw))
+
+
+def test_gate_disabled_always_denies():
+    d = ShellGate(ShellConfig(enabled=False)).check("echo hi", None)
+    assert d.allow is False
+    assert "disabled" in d.reason
+
+
+def test_gate_empty_command_denied():
+    d = _gate().check("   ", None)
+    assert d.allow is False
+    assert "empty" in d.reason
+
+
+def test_gate_allow_all_when_empty_allowlist():
+    d = _gate().check("echo hello", None)
+    assert d.allow is True
+    assert d.resolved_cwd  # resolves to project root
+
+
+def test_gate_denylist_wins_over_allow_all():
+    d = _gate().check("sudo rm -rf /", None)
+    assert d.allow is False
+    assert "deny pattern" in d.reason
+
+
+def test_gate_nonempty_allowlist_requires_match():
+    g = _gate(allow=[r"^git\b"])
+    assert g.check("git status", None).allow is True
+    assert g.check("echo nope", None).allow is False
+
+
+def test_gate_per_agent_deny_adds_to_defaults():
+    # A user deny is additive; the shipped defaults still apply.
+    g = _gate(deny=[r"\bcurl\b"])
+    assert g.check("curl http://x", None).allow is False  # user pattern
+    assert g.check("sudo ls", None).allow is False  # shipped default still there
+
+
+def test_gate_confine_denies_cwd_escape():
+    g = _gate(confine=True)
+    d = g.check("echo hi", cwd="../../..")
+    assert d.allow is False
+    assert "escapes confinement" in d.reason
+
+
+def test_gate_no_confine_allows_outside_cwd_if_exists():
+    # Without confine, an existing parent dir is permitted.
+    g = _gate(confine=False)
+    d = g.check("echo hi", cwd="..")
+    assert d.allow is True
+
+
+def test_gate_nonexistent_cwd_denied():
+    g = _gate()
+    d = g.check("echo hi", cwd="no_such_dir_zzz")
+    assert d.allow is False
+    assert "does not exist" in d.reason
+
+
+def test_gate_parses_argv_for_exec_path():
+    # use_shell=False → command parsed into argv for create_subprocess_exec.
+    g = ShellGate(ShellConfig(enabled=True, use_shell=False))
+    d = g.check("echo hello world", None)
+    assert d.allow is True
+    assert d.argv == ["echo", "hello", "world"]
+
+
+def test_gate_unparseable_command_denied_on_exec_path():
+    g = ShellGate(ShellConfig(enabled=True, use_shell=False))
+    d = g.check('echo "unterminated', None)
+    assert d.allow is False
+    assert "unparseable" in d.reason
+
+
+# --------------------------------------------------------------------------- #
+# _cap_shell_output — byte-bounded, marker on truncation
+# --------------------------------------------------------------------------- #
+def test_cap_under_limit_unchanged():
+    text, truncated = _cap_shell_output("short", 100)
+    assert text == "short"
+    assert truncated is False
+
+
+def test_cap_over_limit_truncates_with_marker():
+    big = "x" * 1000
+    text, truncated = _cap_shell_output(big, 100)
+    assert truncated is True
+    assert "truncated" in text
+    assert len(text.encode("utf-8")) < len(big) + 200  # head + marker only
+
+
+# --------------------------------------------------------------------------- #
+# _scrub_env — only passthrough vars reach the child
+# --------------------------------------------------------------------------- #
+def test_scrub_env_excludes_secret():
+    os.environ["SHELL_TEST_SECRET"] = "topsecret"
+    os.environ["PATH"] = os.environ.get("PATH", "/usr/bin")
+    try:
+        env = _scrub_env(["PATH"])
+        assert "PATH" in env
+        assert "SHELL_TEST_SECRET" not in env
+    finally:
+        del os.environ["SHELL_TEST_SECRET"]
+
+
+# --------------------------------------------------------------------------- #
+# Bootstrap registration gate (Phase 2)
+# --------------------------------------------------------------------------- #
+class _NullStore:
+    """Minimal stand-in; build_local_registry only needs it for memory tools."""
+
+    def __getattr__(self, _name):  # pragma: no cover - never called in this path
+        raise AttributeError
+
+
+def _registry_with_shell(enabled: bool):
+    from app.tools.bootstrap import build_local_registry
+
+    class _Profile:
+        agent_id = "test"
+
+        def load_shell_config(self):
+            return ShellConfig(enabled=enabled)
+
+        def load_handoff_config(self):
+            from app.handoff.models import HandoffConfig
+
+            return HandoffConfig(enabled=False)
+
+        def load_webfetch_config(self):
+            from app.webfetch.models import WebFetchConfig
+
+            return WebFetchConfig(enabled=False)
+
+    from langgraph.store.memory import InMemoryStore
+
+    return build_local_registry(InMemoryStore(), profile=_Profile())
+
+
+def test_shell_not_registered_when_disabled():
+    reg = _registry_with_shell(enabled=False)
+    names = [d.qualified_name for d in reg.all_descriptors()]
+    assert "shell:run_shell" not in names
+
+
+def test_shell_registered_when_enabled():
+    reg = _registry_with_shell(enabled=True)
+    names = [d.qualified_name for d in reg.all_descriptors()]
+    assert "shell:run_shell" in names
+
+
+# --------------------------------------------------------------------------- #
+# Tool body — real (host) execution (Phase 2)
+# --------------------------------------------------------------------------- #
+def _run_shell_tool(cfg: ShellConfig, command: str, cwd: str | None = None) -> str:
+    (run_shell,) = make_shell_tool(cfg)
+    # InjectedToolArg config is supplied via ainvoke's full tool-call envelope;
+    # the tool_call form yields a ToolMessage, so return its string content.
+    msg = asyncio.run(
+        run_shell.ainvoke(
+            {
+                "type": "tool_call",
+                "name": "run_shell",
+                "id": "t1",
+                "args": {"command": command, "config": {"configurable": {}}},
+            }
+        )
+    )
+    return msg.content if hasattr(msg, "content") else str(msg)
+
+
+def test_tool_body_captures_exit_code_and_stdout():
+    # Use the running interpreter — portable across Windows/POSIX.
+    cmd = f'"{sys.executable}" -c "print(\'hello-shell\')"'
+    out = _run_shell_tool(ShellConfig(enabled=True), cmd)
+    assert "exit_code=0" in out
+    assert "hello-shell" in out
+
+
+def test_tool_body_blocked_returns_marker_no_spawn():
+    out = _run_shell_tool(ShellConfig(enabled=True), "sudo rm -rf /")
+    assert out.startswith("[blocked:")
+    assert "deny pattern" in out
+
+
+def test_tool_body_disabled_blocks():
+    out = _run_shell_tool(ShellConfig(enabled=False), "echo hi")
+    assert out.startswith("[blocked:")
+    assert "disabled" in out
+
+
+def test_tool_body_timeout_kills_and_marks():
+    cmd = f'"{sys.executable}" -c "import time; time.sleep(5)"'
+    out = _run_shell_tool(ShellConfig(enabled=True, timeout_s=0.5), cmd)
+    assert out.startswith("[timeout:")
+
+
+def test_tool_body_nonzero_exit_captured():
+    cmd = f'"{sys.executable}" -c "import sys; sys.exit(3)"'
+    out = _run_shell_tool(ShellConfig(enabled=True), cmd)
+    assert "exit_code=3" in out
+
+
+# --------------------------------------------------------------------------- #
+# Audit hooks (Phase 3)
+# --------------------------------------------------------------------------- #
+class _Ctx:
+    """Minimal HookContext stand-in (the real one is a pydantic model)."""
+
+    def __init__(self, tool_name, tool_args=None, tool_result=None, config=None):
+        self.tool_name = tool_name
+        self.tool_args = tool_args
+        self.tool_result = tool_result
+        self.config = config or {}
+
+
+def _read_audit_lines(monkeypatch, tmp_path):
+    import app.tools.shell_audit as audit
+
+    f = tmp_path / "shell-audit.jsonl"
+    monkeypatch.setattr(audit, "_AUDIT_DIR", tmp_path)
+    monkeypatch.setattr(audit, "_AUDIT_FILE", f)
+    return audit, f
+
+
+def test_audit_log_intent_writes_record(monkeypatch, tmp_path):
+    import json as _json
+
+    audit, f = _read_audit_lines(monkeypatch, tmp_path)
+    ctx = _Ctx(
+        "run_shell",
+        tool_args={"command": "echo hi", "cwd": None},
+        config={"user_id": "u", "agent_id": "researcher", "thread_id": "t"},
+    )
+    assert audit.log_intent(ctx) is None  # never gates
+    rec = _json.loads(f.read_text(encoding="utf-8").strip())
+    assert rec["phase"] == "intent"
+    assert rec["command"] == "echo hi"
+    assert rec["agent_id"] == "researcher"
+
+
+def test_audit_log_outcome_classifies_and_parses_exit(monkeypatch, tmp_path):
+    import json as _json
+
+    from langchain_core.messages import ToolMessage
+
+    audit, f = _read_audit_lines(monkeypatch, tmp_path)
+    result = ToolMessage(content="exit_code=0\nstdout:\nhi", tool_call_id="x")
+    ctx = _Ctx("run_shell", tool_args={"command": "echo hi"}, tool_result=result)
+    audit.log_outcome(ctx)
+    rec = _json.loads(f.read_text(encoding="utf-8").strip())
+    assert rec["phase"] == "outcome"
+    assert rec["outcome"] == "ran"
+    assert rec["exit_code"] == 0
+
+
+def test_audit_log_outcome_records_blocked(monkeypatch, tmp_path):
+    import json as _json
+
+    audit, f = _read_audit_lines(monkeypatch, tmp_path)
+    ctx = _Ctx("run_shell", tool_result="[blocked: matched deny pattern: ...]")
+    audit.log_outcome(ctx)
+    rec = _json.loads(f.read_text(encoding="utf-8").strip())
+    assert rec["outcome"] == "blocked"
+    assert rec["exit_code"] is None
+
+
+# --------------------------------------------------------------------------- #
+# Sandbox executor — stub launcher (Phase 4)
+# --------------------------------------------------------------------------- #
+def test_sandbox_validator_blocks_enable_without_launcher():
+    with pytest.raises(ValueError):
+        ShellConfig(enabled=True, mode="sandbox")
+
+
+def test_sandbox_executor_prepends_launcher_to_argv(tmp_path):
+    # Stub launcher = this interpreter running a tiny script that echoes the argv it
+    # received. The gate parses the command into argv (mode=sandbox), and _spawn runs
+    # `launcher + argv`, so the benign "echo hello world" arrives as the script's argv
+    # — proving the launcher prefix is prepended and the result flows back through the
+    # same tool body. A real launcher (docker/wsl) is likewise space-delimited tokens.
+    script = tmp_path / "stub_launcher.py"
+    script.write_text(
+        "import sys; print('LAUNCHED', '|'.join(sys.argv[1:]))", encoding="utf-8"
+    )
+    # Unquoted tokens: nonposix shlex.split preserves quote chars literally, so the
+    # real sandbox templates (and this stub) use bare, space-delimited tokens.
+    stub = f"{sys.executable} {script}"
+    cfg = ShellConfig(
+        enabled=True,
+        mode="sandbox",
+        sandbox_launcher=stub,
+        use_shell=False,
+    )
+    out = _run_shell_tool(cfg, "echo hello world")
+    assert "exit_code=0" in out
+    assert "LAUNCHED" in out
+    assert "echo|hello|world" in out  # argv was forwarded after the launcher prefix
