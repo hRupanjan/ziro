@@ -21,3 +21,4 @@ data/*.db-*
 data/faiss_*/
 data/audit/
 models/*.gguf
+*.log
