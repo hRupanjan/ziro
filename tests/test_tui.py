@@ -11,6 +11,7 @@ The conftest hook runs plain ``async def test_*`` via ``asyncio.run``.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -331,6 +332,35 @@ async def test_agent_switch_executes_in_tui():
         await pilot.pause()
         assert ("agent", "researcher") in runner.switches
         assert runner.runs == []  # a switch is not a model turn
+
+
+async def test_turn_runs_on_background_graph_loop_and_paints():
+    # The fix: the graph runs on a DEDICATED loop (not the UI loop). Drive a turn
+    # through that path and assert the reply is painted + the state event marshalled
+    # back to the UI side pane via call_from_thread.
+    import threading
+
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    try:
+        runner = _FakeRunner(reply="cross-loop reply", emit_state=True)
+        app = DeepAgentTUI(runner, graph_loop=loop)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            from textual.widgets import Input
+
+            inp = app.query_one(Input)
+            inp.value = "hello"
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(runner.runs) == 1
+            side = app.query_one(SidePane)
+            assert "do X" in side.last_text  # state event crossed loops to the UI
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=5)
 
 
 async def test_voice_command_reports_disabled():

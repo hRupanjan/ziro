@@ -237,22 +237,64 @@ def _silence_console_logging() -> None:
     root.setLevel(logging.WARNING)
 
 
-async def _run_tui(args) -> bool:
-    """Launch the Textual TUI over a shared TurnRunner. Returns False (so the caller
-    can degrade) if Textual is unavailable; True once the TUI has run."""
+def _launch_tui(args) -> bool:
+    """Launch the Textual TUI. Returns False (caller degrades) if Textual is absent.
+
+    The graph SESSION (store + checkpointer + every turn/switch) runs on a DEDICATED
+    background event-loop thread; the Textual app runs on the main thread. This keeps
+    blocking node work — guardrail/embedding model inference, MCP respawn on /agent —
+    OFF the UI loop, so the interface never freezes (and never gets Ctrl+C'd into a
+    terminal stuck in mouse-reporting mode)."""
     try:
-        from app.tui import run_app
+        from app.tui.app import DeepAgentTUI
     except ImportError:
         return False
+    import threading
+
     from app.cli.runner import TurnRunner
 
-    # The TUI takes the alt-screen — keep all logging off the console (see above).
+    # The TUI takes the alt-screen — keep all logging off the console.
     _silence_console_logging()
     runner = TurnRunner(
         args.user, agent=args.agent, thread_id=args.thread, interactive=True
     )
-    async with runner.session():
-        await run_app(runner)
+
+    graph_loop = asyncio.new_event_loop()
+    started = threading.Event()
+    stop = threading.Event()
+    err: dict = {}
+
+    def _bg() -> None:
+        asyncio.set_event_loop(graph_loop)
+
+        async def _hold() -> None:
+            try:
+                async with runner.session():  # build graph; keep store/cp open
+                    started.set()
+                    while not stop.is_set():
+                        await asyncio.sleep(0.1)
+            except BaseException as exc:  # surface a build failure to the launcher
+                err["e"] = exc
+                started.set()
+
+        try:
+            graph_loop.run_until_complete(_hold())
+        finally:
+            graph_loop.close()
+
+    thread = threading.Thread(target=_bg, name="deepagent-graph", daemon=True)
+    thread.start()
+    started.wait()
+    if "e" in err:
+        raise err["e"]
+
+    app = DeepAgentTUI(runner, graph_loop=graph_loop)
+    try:
+        app.run()  # blocks on the main thread; owns the terminal + its own UI loop
+    finally:
+        stop.set()
+        graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop
+        thread.join(timeout=5)
     return True
 
 
@@ -313,9 +355,10 @@ def main() -> None:
         return
 
     try:
-        # 2) TUI — default on a real terminal when Textual is importable.
+        # 2) TUI — default on a real terminal when Textual is importable. Runs the
+        # graph on a background loop (sync launcher), so it is NOT under asyncio.run.
         if sys.stdout.isatty() and not args.no_tui and not args.voice:
-            if asyncio.run(_run_tui(args)):
+            if _launch_tui(args):
                 return
         # 3) PLAIN FALLBACK — the feature-rich rich REPL (commands, voice, queue).
         asyncio.run(

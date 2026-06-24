@@ -49,10 +49,16 @@ class DeepAgentTUI(App):
         Binding("escape", "cancel_record", show=False),
     ]
 
-    def __init__(self, runner: TurnRunner) -> None:
+    def __init__(self, runner: TurnRunner, graph_loop: Any = None) -> None:
         super().__init__()
         self.runner = runner
         self._busy = False
+        # The graph (turns, agent/model switches) runs on a DEDICATED background
+        # event loop so its blocking work — guardrail/embedding model inference, MCP
+        # respawn — never freezes the UI loop. None ⇒ run inline on the UI loop
+        # (tests / degraded mode). Set by the launcher in app/main.py.
+        self._graph_loop = graph_loop
+        self._ui_loop: Any = None  # captured on_mount (the Textual event loop)
         # The same command surface the REPL ships, used for /-suggestions + /help.
         self.commands = CommandRegistry()
         register_builtins(self.commands)
@@ -101,9 +107,44 @@ class DeepAgentTUI(App):
         yield StatusFooter(id="footer")
 
     def on_mount(self) -> None:
+        self._ui_loop = asyncio.get_event_loop()
         self._refresh_footer()
         self.query_one(SidePane).update_state([], [])
         self.query_one(Input).focus()
+
+    # ---- cross-loop plumbing: run graph work on the background loop ----
+
+    async def _submit(self, coro: Any) -> Any:
+        """Await a coroutine on the graph loop (or inline if there is none)."""
+        if self._graph_loop is None:
+            return await coro
+        fut = asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
+        return await asyncio.wrap_future(fut)
+
+    async def _submit_turn(self, human: Any) -> Any:
+        """Run one turn on the graph loop, with renderers/sinks marshalled to the UI."""
+        if self._graph_loop is None:
+            return await self.runner.run_turn(
+                human, renderer=self._approve, on_event=self._on_event
+            )
+        coro = self.runner.run_turn(
+            human, renderer=self._approve_cross, on_event=self._on_event_cross
+        )
+        return await asyncio.wrap_future(
+            asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
+        )
+
+    def _on_event_cross(self, ev: dict) -> None:
+        """Stream sink fired on the graph thread → marshal onto the UI loop."""
+        try:
+            self.call_from_thread(self._on_event, ev)
+        except Exception:  # noqa: BLE001 — app shutting down; drop the late event
+            pass
+
+    async def _approve_cross(self, req: InterruptRequest) -> InterruptResponse:
+        """Interrupt renderer invoked on the graph loop → run the modal on the UI loop."""
+        fut = asyncio.run_coroutine_threadsafe(self._approve(req), self._ui_loop)
+        return await asyncio.wrap_future(fut)
 
     def _refresh_footer(self) -> None:
         self.query_one(StatusFooter).set_session(
@@ -358,7 +399,7 @@ class DeepAgentTUI(App):
         async def run() -> None:
             log = self.query_one(TranscriptLog)
             try:
-                await coro
+                await self._submit(coro)
                 if clear:
                     log.clear()
                 self._refresh_footer()
@@ -385,7 +426,7 @@ class DeepAgentTUI(App):
             else Path(f"./data/transcripts/{self.runner.thread_id}.json")
         )
         target.parent.mkdir(parents=True, exist_ok=True)
-        msgs = await self.runner.get_state_messages()
+        msgs = await self._submit(self.runner.get_state_messages())
         rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
@@ -404,9 +445,7 @@ class DeepAgentTUI(App):
 
     async def _drive(self, human: Any) -> None:
         try:
-            res = await self.runner.run_turn(
-                human, renderer=self._approve, on_event=self._on_event
-            )
+            res = await self._submit_turn(human)
             self.query_one(TranscriptLog).add_agent(res.reply)
             # F11: read the reply back aloud when voice is on (fail-open).
             if self._voice_on and self._voice_session is not None:
