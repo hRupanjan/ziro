@@ -186,6 +186,25 @@ def load_shell_config(path: str | Path | None = None):
     return ShellConfig(**data)
 
 
+def load_queue_config(path: str | Path | None = None):
+    """Load ``queue_policy.yaml`` → ``QueueConfig`` (F13 Chat Queue).
+
+    Mirrors ``load_shell_config()``: a missing file yields ``QueueConfig()`` — the
+    worker queue disabled, the inflight buffer default-sized. **No file ⇒ worker
+    off** (the inflight buffer still reads ``inflight_max_depth`` in interactive
+    mode). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_queue_config``.
+    """
+    from app.queue.models import QueueConfig
+
+    path = Path(path) if path is not None else Path("queue_policy.yaml")
+    if not path.exists():
+        return QueueConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return QueueConfig(**data)
+
+
 def load_hooks_config(path: str | Path | None = None):
     """Load ``hooks.yaml`` → ``HooksConfig``.
 

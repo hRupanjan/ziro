@@ -178,13 +178,55 @@ async def run(
     }
 
 
+async def submit(
+    user_id: str,
+    message: str,
+    agent: str | None,
+    thread_id: str | None,
+) -> dict:
+    """F13 level (b): enqueue a background job, run it to completion in this
+    invocation, and return the terminal job JSON. The worker queue must be enabled
+    in the agent's ``queue_policy.yaml`` (default OFF)."""
+    from app.queue.worker import JobRegistry, WorkerPool
+
+    profile = select_profile(agent, interactive=False)
+    qcfg = profile.load_queue_config()
+    if not qcfg.enabled:
+        return {"error": "worker queue disabled (queue_policy.yaml enabled:false)"}
+    async with get_checkpointer() as checkpointer:
+        with get_store() as store:
+            reg = JobRegistry(store)
+            pool = WorkerPool(qcfg, reg, store=store, checkpointer=checkpointer)
+            await pool.start(user_id)  # recovers orphans + spins up workers
+            job = await pool.submit(
+                user_id=user_id, agent_id=profile.agent_id,
+                message=message, thread_id=thread_id,
+            )
+            await pool.drain()  # run to completion (single-shot CLI)
+            job = reg.get(user_id, job.job_id) or job  # re-read terminal status
+    return job.model_dump()
+
+
+async def status(user_id: str, job_id: str) -> dict:
+    """F13 level (b): poll a job (or list all of a user's jobs) — store-only, so it
+    works in a different process / after a restart (the persistence guarantee)."""
+    from app.queue.worker import JobRegistry
+
+    with get_store() as store:
+        reg = JobRegistry(store)
+        if job_id == "all":
+            return {"jobs": [j.model_dump() for j in reg.list(user_id)]}
+        job = reg.get(user_id, job_id)
+        return job.model_dump() if job else {"error": f"no such job '{job_id}'"}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="DeepAgent — single-shot LLM-operable invocation"
     )
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
-    parser.add_argument("--message", required=True, help="Message to send to the agent")
+    parser.add_argument("--message", default=None, help="Message to send to the agent")
     parser.add_argument(
         "--agent",
         default=None,
@@ -196,18 +238,45 @@ def main() -> None:
         default=None,
         help="Path to an image to attach to the message (repeatable).",
     )
+    # F13 Chat Queue (level b) — background worker queue surface.
+    parser.add_argument(
+        "--submit",
+        action="store_true",
+        help="Enqueue --message as a background job; run it to completion, print the job JSON.",
+    )
+    parser.add_argument(
+        "--status",
+        default=None,
+        help="Poll a job by id (JSON), or 'all' to list this user's jobs. Store-only.",
+    )
     args = parser.parse_args()
 
     try:
-        output = asyncio.run(
-            run(
-                user_id=args.user,
-                message=args.message,
-                thread_id=args.thread,
-                agent=args.agent,
-                attach=args.attach,
+        if args.status is not None:
+            output = asyncio.run(status(user_id=args.user, job_id=args.status))
+        elif args.submit:
+            if not args.message:
+                raise ValueError("--submit requires --message")
+            output = asyncio.run(
+                submit(
+                    user_id=args.user,
+                    message=args.message,
+                    agent=args.agent,
+                    thread_id=args.thread,
+                )
             )
-        )
+        else:
+            if not args.message:
+                raise ValueError("--message is required (or use --submit / --status)")
+            output = asyncio.run(
+                run(
+                    user_id=args.user,
+                    message=args.message,
+                    thread_id=args.thread,
+                    agent=args.agent,
+                    attach=args.attach,
+                )
+            )
         print(json.dumps(output, ensure_ascii=False))
     except KeyboardInterrupt:
         sys.exit(0)

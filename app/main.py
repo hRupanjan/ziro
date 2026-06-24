@@ -12,6 +12,7 @@ from app.commands.session import ChatSession
 from app.graph.interrupts import InterruptRequest, render_interactive
 from app.graph.state import extract_text
 from app.io.attachments import build_human_message, parse_attachments
+from app.queue.inflight import InflightBuffer
 from app.core.agent_profiles import select_profile
 from app.core.config import get_langfuse_handler
 from app.memory.checkpointer import get_checkpointer
@@ -61,20 +62,40 @@ async def chat(
                 )
             print("Type /help for commands, /quit to exit.\n")
 
-            while True:
-                try:
-                    user_input = console.input("[bold green]You:[/bold green] ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    print("\nGoodbye.")
-                    break
-                if not user_input:
-                    continue
+            # ---- F13 level (a): inflight buffer ----
+            # A producer task reads the console WITHOUT blocking the event loop and
+            # parks each line in a FIFO buffer; the consumer drains ONE line per turn
+            # at the turn boundary. Input typed DURING a turn is captured, processed
+            # in order, and never jumps an open approval (the consumer only drains
+            # again after the whole turn — incl. the F02 interrupt sub-loop — returns).
+            qcfg = session.profile.load_queue_config()
+            buffer = InflightBuffer(max_depth=qcfg.inflight_max_depth)
+            stop = asyncio.Event()
+            _KEY = "interactive"  # one input stream per session, regardless of thread
+
+            async def _producer() -> None:
+                while not stop.is_set():
+                    try:
+                        line = (
+                            await asyncio.to_thread(
+                                console.input, "[bold green]You:[/bold green] "
+                            )
+                        ).strip()
+                    except (EOFError, KeyboardInterrupt):
+                        stop.set()
+                        break
+                    if line:
+                        await buffer.put(_KEY, line)
+
+            async def _process(user_input: str) -> bool:
+                """Handle one input line. Returns True to quit the session."""
+                nonlocal attach
 
                 # ---- F14: command dispatch BEFORE the graph ----
                 res = commands.dispatch(user_input, session, console)
                 if res.handled:
                     if res.quit:
-                        break
+                        return True
                     # a rebuild handler may have queued an awaitable; run it now.
                     if session.pending_coro is not None:
                         coro, session.pending_coro = session.pending_coro, None
@@ -82,10 +103,10 @@ async def chat(
                             await coro
                         except ValueError as exc:
                             console.print(f"[red]{exc}[/red]")
-                        continue
+                        return False
                     # /img queued a turn to send; fall through to invoke it.
                     if session.pending_human is None:
-                        continue
+                        return False
                     human = session.pending_human
                     session.pending_human = None
                 else:
@@ -94,13 +115,13 @@ async def chat(
                         console.print(
                             f"[yellow]Unknown command: /{name}. Type /help.[/yellow]"
                         )
-                        continue
+                        return False
                     # F04: build the (possibly multimodal) human turn from text + attach.
                     clean_text, inline_paths = parse_attachments(user_input)
                     paths = (attach or []) + inline_paths
                     attach = None  # one-shot --attach applies to the first turn only
                     if not clean_text and not paths:
-                        continue
+                        return False
                     human = build_human_message(
                         clean_text, paths, session.active_model, session.attach_cfg
                     )
@@ -134,6 +155,30 @@ async def chat(
                 console.print("\n[bold cyan]Agent:[/bold cyan]")
                 console.print(Markdown(extract_text(last_message.content)))
                 console.print()
+                return False
+
+            producer = asyncio.create_task(_producer())
+            try:
+                while not stop.is_set():
+                    # Block here between turns — drains the next buffered line, or
+                    # wakes when the producer signals stop (EOF / Ctrl-C).
+                    get_msg = asyncio.create_task(buffer.get(_KEY))
+                    stop_wait = asyncio.create_task(stop.wait())
+                    done, _pending = await asyncio.wait(
+                        {get_msg, stop_wait}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if get_msg in done:
+                        stop_wait.cancel()
+                        user_input = get_msg.result()
+                    else:
+                        get_msg.cancel()
+                        break
+                    if await _process(user_input):
+                        break
+            finally:
+                stop.set()
+                producer.cancel()
+                print("\nGoodbye.")
 
 
 def main() -> None:
