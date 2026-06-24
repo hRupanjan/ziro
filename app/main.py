@@ -1,6 +1,7 @@
 import argparse
 import asyncio
 import uuid
+from typing import Any
 
 from langgraph.types import Command
 from rich.console import Console
@@ -214,17 +215,121 @@ async def chat(
                 print("\nGoodbye.")
 
 
+def _silence_ml_output() -> None:
+    """Quiet ML-library progress/log output (HuggingFace/transformers "Loading
+    weights" + tqdm bars) at the source.
+
+    The graph runs on a background thread while the Textual TUI owns the terminal.
+    A library that writes to stdout/stderr from that thread contends with Textual's
+    stream capture and can WEDGE the thread (and freeze the UI) — the trigger is a
+    guard backend lazy-loading a model mid-session (e.g. switching to an agent whose
+    input_guard uses the deberta/Llama-Guard backends). These env vars MUST be set
+    before transformers/huggingface_hub are first imported, so this runs at launch.
+    (llama.cpp's native log lines are silenced separately, where the model loads —
+    see app.guardrails.backends._silence_llama_cpp_logging.)"""
+    import os
+
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    try:  # belt-and-suspenders if transformers is already imported
+        from transformers.utils import logging as _hf_logging
+
+        _hf_logging.set_verbosity_error()
+        _hf_logging.disable_progress_bar()
+    except Exception:  # noqa: BLE001 — transformers optional / not installed
+        pass
+
+
+class _ResilientTextIO:
+    """Transparent proxy over a console stream whose ``write``/``flush`` NEVER raise.
+
+    THE fix for the TUI freeze after switching to an agent whose reply contains a
+    character the console can't encode (em-dash, curly quotes, emoji — common in the
+    coaching ``default`` persona) or a lone surrogate emitted mid token-stream.
+
+    Why it matters: Textual's background writer thread (``_writer_thread.run``) loops
+    ``text = queue.get(); self._file.write(text); self._file.flush()`` with NO
+    exception handling and a bounded 30-item queue, where ``self._file`` is
+    ``sys.__stdout__``. If that write/flush raises (``UnicodeEncodeError`` on a
+    legacy cp1252 console — or even UTF-8 'strict' on a surrogate — or an
+    ``OSError`` from the console), the writer thread DIES. The queue then fills, the
+    UI thread blocks forever in ``queue.put`` during a render, and our per-turn
+    streaming (graph on a background loop → ``call_from_thread``) drags the graph
+    thread into the same deadlock: the turn hangs and Ctrl+C can't restore the
+    terminal. Wrapping the stream so writes can never raise removes the writer
+    thread's only death path. Confirmed by a thread-stack dump of a live hang
+    (writer thread gone; UI in ``queue.put``; graph thread in ``call_from_thread``)."""
+
+    def __init__(self, real: Any) -> None:
+        object.__setattr__(self, "_real", real)
+
+    def write(self, s: str) -> int:
+        real = object.__getattribute__(self, "_real")
+        try:
+            return real.write(s)
+        except Exception:  # noqa: BLE001 — never let a bad write kill the caller
+            try:
+                enc = getattr(real, "encoding", None) or "utf-8"
+                return real.write(s.encode(enc, "backslashreplace").decode(enc, "backslashreplace"))
+            except Exception:  # noqa: BLE001 — OS error etc.: drop it, report success
+                return len(s)
+
+    def flush(self) -> None:
+        try:
+            object.__getattribute__(self, "_real").flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __getattr__(self, name: str) -> Any:  # delegate everything else (fileno, isatty, encoding…)
+        return getattr(object.__getattribute__(self, "_real"), name)
+
+
+def _make_console_encoding_safe() -> None:
+    """Make console output encoding-/error-proof BEFORE Textual starts.
+
+    Textual captures ``sys.__stdout__`` at driver construction, so this must run
+    first. Two layers: (1) reconfigure to UTF-8 + ``backslashreplace`` for correct
+    glyphs and no strict-encoding errors; (2) wrap in :class:`_ResilientTextIO` so
+    even an ``OSError`` or a failed reconfigure can't make a write raise — see that
+    class for the freeze it prevents."""
+    import sys
+
+    # Best-effort: render non-ASCII correctly on Windows (UTF-8 code page).
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.SetConsoleOutputCP(65001)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 — non-Windows / no console: irrelevant
+        pass
+
+    for name in ("stdout", "stderr", "__stdout__", "__stderr__"):
+        stream = getattr(sys, name, None)
+        if stream is None or isinstance(stream, _ResilientTextIO):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except Exception:  # noqa: BLE001 — already-wrapped / non-reconfigurable
+            pass
+        setattr(sys, name, _ResilientTextIO(stream))
+
+
 def _silence_console_logging() -> None:
     """Redirect loguru + stdlib logging off the console to a file.
 
     The Textual TUI owns the terminal (alt-screen); any stray log line written to
     stdout/stderr corrupts the rendered UI. Route everything to ./data/logs/tui.log
     instead so the screen stays clean. Called before the runner is built (its setup
-    — bootstrap, MCP fetch, agent node — logs heavily)."""
+    — bootstrap, MCP fetch, agent node — logs heavily). Also calls
+    :func:`_silence_ml_output` so ML libraries don't write to the captured streams
+    from the background graph thread (which can wedge the UI)."""
     import logging
     import os
 
     from loguru import logger
+
+    _silence_ml_output()
 
     os.makedirs("./data/logs", exist_ok=True)
     logger.remove()  # drop loguru's default stderr sink
@@ -235,6 +340,17 @@ def _silence_console_logging() -> None:
         root.removeHandler(h)
     root.addHandler(logging.FileHandler("./data/logs/tui.log", encoding="utf-8"))
     root.setLevel(logging.WARNING)
+
+    # Log any thread that dies on an uncaught exception. A silent thread death —
+    # e.g. Textual's writer thread — otherwise wedges the UI with no trace.
+    import threading
+
+    def _thread_excepthook(args: Any) -> None:
+        logger.opt(exception=(args.exc_type, args.exc_value, args.exc_traceback)).error(
+            "Uncaught exception in thread {}", getattr(args.thread, "name", "?")
+        )
+
+    threading.excepthook = _thread_excepthook
 
 
 def _launch_tui(args) -> bool:
@@ -255,6 +371,11 @@ def _launch_tui(args) -> bool:
 
     # The TUI takes the alt-screen — keep all logging off the console.
     _silence_console_logging()
+    # CRITICAL: make console writes encoding-proof BEFORE Textual starts (it wraps
+    # sys.__stdout__). See _make_console_encoding_safe for why a single bad write
+    # otherwise freezes the whole UI.
+    _make_console_encoding_safe()
+
     runner = TurnRunner(
         args.user, agent=args.agent, thread_id=args.thread, interactive=True
     )
