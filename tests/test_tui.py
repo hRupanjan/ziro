@@ -251,6 +251,37 @@ async def test_down_arrow_key_moves_selection():
         assert sug.selected == 1
 
 
+async def test_long_arg_list_scrolls_past_window(monkeypatch):
+    # 30 models — more than MAX_ROWS (12). Navigation must reach all of them and the
+    # rendered window must slide so the selection stays visible.
+    models = [f"vendor/model-{i:02d}" for i in range(30)]
+    monkeypatch.setattr(
+        DeepAgentTUI, "_model_ids", staticmethod(lambda: list(models))
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        sug.update_for("/model ")
+        assert len(sug.matches) == 30  # full list kept, not truncated
+        # arrow down past the first window
+        for _ in range(20):
+            sug.move(1)
+        assert sug.selected == 20
+        assert sug.selected_insert == "/model vendor/model-20"
+        # the rendered window followed the selection (row 20 is visible)
+        assert "model-20" in sug.last_text
+        assert "model-00" not in sug.last_text  # scrolled off the top
+        assert "↑" in sug.last_text  # overflow hint above
+        # clamps at the end
+        for _ in range(100):
+            sug.move(1)
+        assert sug.selected == 29
+        assert "model-29" in sug.last_text
+
+
 async def test_model_arg_mode_uses_catalog(monkeypatch):
     # Offline catalog → stub the provider so the picker is deterministic.
     monkeypatch.setattr(

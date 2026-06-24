@@ -151,7 +151,8 @@ class CommandSuggestions(Static):
     #: Last text passed to ``update`` — exposed for tests/inspection.
     last_text: str = ""
 
-    #: Cap on rows rendered (model catalogs can be hundreds long).
+    #: Rows shown at once. The full match list can be hundreds long (model catalog);
+    #: it scrolls — a sliding window of this size follows the highlighted row.
     MAX_ROWS = 12
 
     def __init__(
@@ -164,12 +165,13 @@ class CommandSuggestions(Static):
         super().__init__("", *args, **kwargs)
         self._commands = commands
         self._arg_providers = arg_providers or {}
-        # Each item is (display_text, insert_text). `matches` keeps the insert texts
-        # for the app + tests; `selected` is the highlighted row.
+        # The FULL match list (not truncated). Each item is (display, insert).
+        # `selected` ranges over all of it; `_win_start` is the top of the rendered
+        # window. `matches` keeps the insert texts for the app + tests.
         self._items: list[tuple[str, str]] = []
         self.matches: list[str] = []
         self.selected: int = 0
-        self._extra: int = 0  # rows beyond MAX_ROWS not shown
+        self._win_start: int = 0
 
     def on_mount(self) -> None:
         self.display = False
@@ -183,6 +185,7 @@ class CommandSuggestions(Static):
         self._items = items
         self.matches = [insert for _disp, insert in items]
         self.selected = 0
+        self._win_start = 0
         self.display = True
         self._paint()
         return self.matches
@@ -199,20 +202,21 @@ class CommandSuggestions(Static):
                 if cmd.name.startswith(prefix):
                     usage = cmd.usage or f"/{cmd.name}"
                     out.append((f"{usage:<18} {cmd.help}", f"/{cmd.name} "))
-            self._extra = 0
             return out
-        # argument mode: /<cmd> <prefix…>
+        # argument mode: /<cmd> <prefix…> — return the FULL filtered list (windowed
+        # at render time, so navigation can scroll through every match).
         cmd_name, _, rest = body.partition(" ")
         provider = self._arg_providers.get(cmd_name.lower())
         if provider is None:
             return []  # free-form arg (/img path, /thread id, /save path) → no list
         needle = rest.strip().lower()
-        values = [v for v in provider() if needle in v.lower()]
-        self._extra = max(0, len(values) - self.MAX_ROWS)
-        return [(v, f"/{cmd_name} {v}") for v in values[: self.MAX_ROWS]]
+        return [
+            (v, f"/{cmd_name} {v}") for v in provider() if needle in v.lower()
+        ]
 
     def move(self, delta: int) -> None:
-        """Up/Down: move the highlight (clamped) and re-render."""
+        """Up/Down: move the highlight (clamped to the full list) and scroll the
+        window so the selection stays visible."""
         if not self._items:
             return
         self.selected = max(0, min(self.selected + delta, len(self._items) - 1))
@@ -230,14 +234,28 @@ class CommandSuggestions(Static):
         return self.selected_insert
 
     def _paint(self) -> None:
+        total = len(self._items)
+        # Slide the window so `selected` is always inside [win_start, win_start+MAX).
+        if self.selected < self._win_start:
+            self._win_start = self.selected
+        elif self.selected >= self._win_start + self.MAX_ROWS:
+            self._win_start = self.selected - self.MAX_ROWS + 1
+        self._win_start = max(0, min(self._win_start, max(0, total - self.MAX_ROWS)))
+        end = min(self._win_start + self.MAX_ROWS, total)
+
         lines: list[str] = []
-        for n, (disp, _insert) in enumerate(self._items):
+        above = self._win_start
+        below = total - end
+        if above:
+            lines.append(f"[dim]  ↑ {above} more[/dim]")
+        for n in range(self._win_start, end):
+            disp, _insert = self._items[n]
             if n == self.selected:
                 lines.append(f"[reverse cyan]› {disp}[/reverse cyan]")
             else:
                 lines.append(f"[cyan]  {disp}[/cyan]")
-        if self._extra:
-            lines.append(f"[dim]  …(+{self._extra} more — keep typing to filter)[/dim]")
+        if below:
+            lines.append(f"[dim]  ↓ {below} more[/dim]")
         text = "\n".join(lines)
         self.last_text = text
         self.update(text)
@@ -246,6 +264,7 @@ class CommandSuggestions(Static):
         self._items = []
         self.matches = []
         self.selected = 0
+        self._win_start = 0
         self.last_text = ""
         self.display = False
         return []
