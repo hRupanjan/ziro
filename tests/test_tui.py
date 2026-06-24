@@ -32,6 +32,12 @@ class _FakeProfile:
     model: str | None = None
     description: str = "a fake agent"
     enabled: bool = True
+    voice_enabled: bool = False
+
+    def load_voice_config(self):
+        from app.voice.models import VoiceConfig
+
+        return VoiceConfig(enabled=self.voice_enabled)
 
 
 class _FakeHuman:
@@ -325,6 +331,30 @@ async def test_agent_switch_executes_in_tui():
         await pilot.pause()
         assert ("agent", "researcher") in runner.switches
         assert runner.runs == []  # a switch is not a model turn
+
+
+async def test_voice_command_reports_disabled():
+    # Default voice_policy is OFF → /voice tells the user how to enable it and does
+    # NOT say "Unknown command".
+    runner = _FakeRunner()  # profile.voice_enabled = False
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/voice on")
+        assert handled is True
+        assert app._voice_on is False  # stayed off (policy disabled)
+
+
+async def test_voice_command_toggles_when_enabled():
+    runner = _FakeRunner(profile=_FakeProfile(voice_enabled=True))
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")
+        assert app._voice_on is True
+        assert app._voice_session is not None  # built lazily from the config
+        await app._handle_command("/voice off")
+        assert app._voice_on is False
 
 
 async def test_clear_command_starts_fresh_thread():

@@ -11,6 +11,7 @@ the UI), and stream events refresh the widgets incrementally.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from textual.app import App, ComposeResult
@@ -44,6 +45,7 @@ class DeepAgentTUI(App):
         Binding("tab", "complete_command", "Complete", show=False, priority=True),
         Binding("down", "suggest_move(1)", show=False, priority=True),
         Binding("up", "suggest_move(-1)", show=False, priority=True),
+        Binding("ctrl+r", "record", "Record (voice)", show=False),
     ]
 
     def __init__(self, runner: TurnRunner) -> None:
@@ -54,6 +56,9 @@ class DeepAgentTUI(App):
         self.commands = CommandRegistry()
         register_builtins(self.commands)
         self._agent_ids = self._load_agent_ids()
+        # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
+        self._voice_session: Any = None
+        self._voice_on = False
 
     @staticmethod
     def _load_agent_ids() -> list[str]:
@@ -200,6 +205,9 @@ class DeepAgentTUI(App):
                     log.write(f"  [cyan]{p.agent_id}[/cyan] — {p.description}")
                 log.write(f"[dim]Current: {self.runner.profile.agent_id}[/dim]")
                 return True
+            # A new agent may have a different voice policy — drop the old session.
+            self._voice_session = None
+            self._voice_on = False
             self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
             return True
         if name == "model":
@@ -209,9 +217,73 @@ class DeepAgentTUI(App):
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
             return True
+        if name == "voice":
+            self._toggle_voice(arg)
+            return True
         # A recognised command with no TUI behaviour, or an unknown one.
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
         return True
+
+    def _toggle_voice(self, arg: str) -> None:
+        """/voice [on|off]: push-to-talk voice for the TUI. Requires the agent's
+        voice_policy.yaml enabled + the voice-local deps."""
+        log = self.query_one(TranscriptLog)
+        cfg = self.runner.profile.load_voice_config()
+        if not cfg.enabled:
+            log.write(
+                "[yellow]Voice is disabled. Set enabled:true in this agent's "
+                "voice_policy.yaml and install:  uv sync --group voice-local[/yellow]"
+            )
+            return
+        if self._voice_session is None:
+            try:
+                from app.voice.pipeline import VoiceSession
+
+                self._voice_session = VoiceSession.build(cfg)
+            except Exception as exc:  # noqa: BLE001
+                log.write(f"[red]Voice unavailable: {exc}[/red]")
+                return
+        want = arg.strip().lower()
+        if want == "on":
+            self._voice_on = True
+        elif want == "off":
+            self._voice_on = False
+        else:
+            self._voice_on = not self._voice_on
+        if self._voice_on:
+            log.write(
+                "[green]Voice ON.[/green] [dim]Press Ctrl+R to record a message; "
+                "the reply is read aloud. /voice off to stop.[/dim]"
+            )
+        else:
+            log.write("[dim]Voice off.[/dim]")
+
+    def action_record(self) -> None:
+        """Ctrl+R: capture one push-to-talk utterance → STT → run it as a turn."""
+        if not self._voice_on or self._voice_session is None or self._busy:
+            return
+        self._busy = True
+        self.query_one(WorkingIndicator).start("Listening…")
+
+        async def run() -> None:
+            log = self.query_one(TranscriptLog)
+            text = ""
+            try:
+                text = (await asyncio.to_thread(self._voice_session.listen)).strip()
+            except Exception as exc:  # noqa: BLE001 — fail-open
+                log.write(f"[red]voice capture failed:[/red] {exc}")
+            finally:
+                self.query_one(WorkingIndicator).stop()
+                self._busy = False
+            if not text:
+                log.write("[dim](no speech captured — install voice-local for STT)[/dim]")
+                return
+            log.write(f"[dim]You (voice):[/dim] {text}")
+            log.add_user(text)
+            human, _paths = self.runner.make_human(text, attach=None)
+            self._start_turn(human)
+
+        self.run_worker(run(), exclusive=True)
 
     def _switch(self, coro: Any, notice: str, *, clear: bool) -> None:
         """Run an async session switch (/agent, /model) in a worker, with the loader,
@@ -274,6 +346,9 @@ class DeepAgentTUI(App):
                 human, renderer=self._approve, on_event=self._on_event
             )
             self.query_one(TranscriptLog).add_agent(res.reply)
+            # F11: read the reply back aloud when voice is on (fail-open).
+            if self._voice_on and self._voice_session is not None:
+                await asyncio.to_thread(self._voice_session.speak, res.reply)
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
