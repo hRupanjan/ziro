@@ -409,8 +409,26 @@ def test_both_entry_points_use_register_builtins():
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
     # the shipped set is stable
     assert {c.name for c in r1.all()} == {
-        "help", "agent", "thread", "model", "clear", "img", "save", "quit"
+        "help", "agent", "thread", "model", "clear", "img", "save", "quit", "voice"
     }
+
+
+def test_voice_command_toggles_session_state():
+    s = make_session(voice_session=object(), voice_on=False)
+    s.commands.get("voice").handler(s, "on", FakeConsole())
+    assert s.voice_on is True
+    s.commands.get("voice").handler(s, "off", FakeConsole())
+    assert s.voice_on is False
+    s.commands.get("voice").handler(s, "", FakeConsole())  # bare toggle
+    assert s.voice_on is True
+
+
+def test_voice_command_no_session_warns():
+    s = make_session(voice_session=None, voice_on=False)
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert s.voice_on is False
+    assert "unavailable" in con.text.lower()
 
 
 def test_extension_command_registers_and_dispatches():

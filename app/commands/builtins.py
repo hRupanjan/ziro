@@ -81,7 +81,6 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 
 def _quit(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    console.print("Goodbye.")
     return CommandResult(quit=True)
 
 
@@ -105,6 +104,28 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return CommandResult()
     session.switch_thread(arg)
     console.print(f"[green]Resumed thread '{arg}'.[/green]")
+    return CommandResult()
+
+
+def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/voice [on|off]: toggle push-to-talk voice I/O for the live session.
+
+    No-op (with a notice) when no VoiceSession was built — i.e. --voice was not
+    passed or voice_policy.yaml is disabled. Bare /voice flips the current state."""
+    if session.voice_session is None:
+        console.print(
+            "[yellow]Voice is unavailable. Start with --voice and enable "
+            "voice_policy.yaml.[/yellow]"
+        )
+        return CommandResult()
+    want = arg.strip().lower()
+    if want == "on":
+        session.voice_on = True
+    elif want == "off":
+        session.voice_on = False
+    else:
+        session.voice_on = not session.voice_on
+    console.print(f"[dim]voice {'on' if session.voice_on else 'off'}[/dim]")
     return CommandResult()
 
 
@@ -134,6 +155,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     )
     registry.register(
         Command("clear", "Start a fresh thread (same agent).", _clear, usage="/clear")
+    )
+    registry.register(
+        Command("voice", "Toggle push-to-talk voice I/O.", _voice,
+                usage="/voice [on|off]", interactive_only=True)
     )
     registry.register(
         Command("img", "Attach an image to this turn.", _img,

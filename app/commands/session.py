@@ -63,6 +63,12 @@ class ChatSession:
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
 
+    # F11 Voice I/O: a built VoiceSession (or None if voice is off/unavailable) and
+    # the live on/off toggle the `/voice` command flips. The driver loop reads
+    # `voice_on` each iteration to decide capture (mic vs console) and playback.
+    voice_session: Any = None
+    voice_on: bool = False
+
     # ---- config ----
 
     def _make_config(self) -> RunnableConfig:

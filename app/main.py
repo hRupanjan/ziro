@@ -24,6 +24,7 @@ async def chat(
     thread_id: str | None = None,
     agent: str | None = None,
     attach: list[str] | None = None,
+    voice: bool = False,
 ) -> None:
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
@@ -45,6 +46,16 @@ async def chat(
             # by swapping it back in afterwards.
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
+
+            # ---- F11 Voice I/O: build the session once, default OFF ----
+            voice_cfg = profile.load_voice_config()
+            if voice and voice_cfg.enabled:
+                from app.voice.pipeline import VoiceSession
+                session.voice_session = VoiceSession.build(voice_cfg)
+                session.voice_on = True
+                print("Voice: push-to-talk ON. Type /voice off to disable.")
+            elif voice and not voice_cfg.enabled:
+                print("[voice] --voice given but voice_policy.yaml is disabled; staying text-only.")
 
             print(
                 f"DeepAgent | agent={session.profile.agent_id} "
@@ -76,11 +87,25 @@ async def chat(
             async def _producer() -> None:
                 while not stop.is_set():
                     try:
-                        line = (
-                            await asyncio.to_thread(
-                                console.input, "[bold green]You:[/bold green] "
-                            )
-                        ).strip()
+                        if session.voice_on and session.voice_session is not None:
+                            # F11: push-to-talk capture → STT. Off-loop in a thread so
+                            # mic record + transcription never block the event loop.
+                            line = (await asyncio.to_thread(session.voice_session.listen)).strip()
+                            if line:
+                                console.print(f"[dim]You (voice):[/dim] {line}")
+                            else:
+                                # empty transcription (no speech / STT fail) → typed fallback
+                                line = (
+                                    await asyncio.to_thread(
+                                        console.input, "[bold green]You:[/bold green] "
+                                    )
+                                ).strip()
+                        else:
+                            line = (
+                                await asyncio.to_thread(
+                                    console.input, "[bold green]You:[/bold green] "
+                                )
+                            ).strip()
                     except (EOFError, KeyboardInterrupt):
                         stop.set()
                         break
@@ -152,9 +177,17 @@ async def chat(
                     invoke_input = Command(resume=resume_map)
 
                 last_message = result["messages"][-1]
+                reply_text = extract_text(last_message.content)
                 console.print("\n[bold cyan]Agent:[/bold cyan]")
-                console.print(Markdown(extract_text(last_message.content)))
+                console.print(Markdown(reply_text))
                 console.print()
+
+                # F11: read the post-output-guard reply back aloud (fail-open). Skip a
+                # refusal only when speak_refusals is off.
+                if session.voice_on and session.voice_session is not None:
+                    blocked = result.get("guardrail_blocked")
+                    if not (blocked and not session.voice_session.cfg.speak_refusals):
+                        await asyncio.to_thread(session.voice_session.speak, reply_text)
                 return False
 
             producer = asyncio.create_task(_producer())
@@ -196,6 +229,12 @@ def main() -> None:
         default=None,
         help="Path to an image to attach to the FIRST message (repeatable).",
     )
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        default=False,
+        help="Enable push-to-talk voice I/O (requires voice_policy.yaml enabled).",
+    )
     args = parser.parse_args()
     try:
         asyncio.run(
@@ -204,6 +243,7 @@ def main() -> None:
                 thread_id=args.thread,
                 agent=args.agent,
                 attach=args.attach,
+                voice=args.voice,
             )
         )
     except KeyboardInterrupt:

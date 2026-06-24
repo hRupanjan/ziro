@@ -186,6 +186,23 @@ def load_shell_config(path: str | Path | None = None):
     return ShellConfig(**data)
 
 
+def load_voice_config(path: str | Path | None = None):
+    """Load ``voice_policy.yaml`` → ``VoiceConfig`` (F11 Voice I/O).
+
+    Mirrors ``load_shell_config()`` / ``load_webfetch_config()``: a missing file
+    yields ``VoiceConfig()`` — ``enabled=False``. **No file ⇒ no voice.** Resolved
+    per-agent (with project-root fallback) by ``AgentProfile.load_voice_config``.
+    """
+    from app.voice.models import VoiceConfig
+
+    path = Path(path) if path is not None else Path("voice_policy.yaml")
+    if not path.exists():
+        return VoiceConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return VoiceConfig(**data)
+
+
 def load_queue_config(path: str | Path | None = None):
     """Load ``queue_policy.yaml`` → ``QueueConfig`` (F13 Chat Queue).
 
