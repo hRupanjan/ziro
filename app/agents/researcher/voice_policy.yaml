@@ -1,6 +1,6 @@
 # DEFAULT for every agent: voice OFF. Presence of this file does not enable it;
 # the operator must set enabled:true AND install the chosen backend(s).
-enabled: false
+enabled: true
 
 # --- STT (speech → text) ---
 stt_backend: local              # local | cloud_openai | cloud_deepgram
