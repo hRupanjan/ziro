@@ -1,0 +1,168 @@
+"""`ChatSession` — the mutable live state of one interactive run.
+
+The flat `chat()` body (app/main.py) becomes this object so the session-control
+commands (`/agent`, `/model`, `/thread`, `/clear`) can rebuild llm / tool-registry
+/ graph / config in place. The loop always reads `session.graph` / `session.config`,
+so a mid-loop rebuild is transparent.
+
+Note: `commands` is the *command* registry (the slash-command dispatch table);
+`tool_registry` is the *tool* registry (`build_local_registry`). The plan text
+conflated the two under one `registry` field — they are deliberately separate here.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Awaitable
+
+from langchain_core.runnables import RunnableConfig
+
+if TYPE_CHECKING:
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.base import BaseCheckpointSaver
+    from langgraph.store.base import BaseStore
+
+    from app.commands.registry import CommandRegistry
+    from app.core.agent_profiles import AgentProfile
+
+
+def _short_uuid() -> str:
+    return uuid.uuid4().hex[:8]
+
+
+def _empty_config() -> RunnableConfig:
+    return {}
+
+
+@dataclass
+class ChatSession:
+    """Live, mutable state of one interactive run."""
+
+    user_id: str
+    profile: "AgentProfile"
+    thread_id: str
+    # long-lived deps — opened once by the loop's `async with`, reused across switches
+    store: "BaseStore"
+    checkpointer: "BaseCheckpointSaver"
+    langfuse_handler: Any = None
+
+    # the slash-command dispatch table (handlers reach it via session.commands)
+    commands: "CommandRegistry | None" = None
+
+    # rebuilt objects (reassigned on a switch)
+    llm: Any = None
+    tool_registry: Any = None
+    graph: Any = None
+    config: RunnableConfig = field(default_factory=_empty_config)
+    attach_cfg: Any = None
+    active_model: str | None = None
+
+    # loop-coordination fields: a handler may queue an awaitable for the loop to
+    # await (rebuilds are async), or a turn for the loop to invoke (/img).
+    pending_coro: "Awaitable[None] | None" = None
+    pending_human: "HumanMessage | None" = None
+
+    # ---- config ----
+
+    def _make_config(self) -> RunnableConfig:
+        """Rebuild the RunnableConfig from the current user/thread/agent."""
+        cfg: RunnableConfig = {
+            "configurable": {
+                "thread_id": self.thread_id,
+                "user_id": self.user_id,
+                "agent_id": self.profile.agent_id,
+            }
+        }
+        if self.langfuse_handler is not None:
+            cfg["callbacks"] = [self.langfuse_handler]
+            cfg["metadata"] = {
+                "langfuse_user_id": self.user_id,
+                "langfuse_session_id": self.thread_id,
+            }
+        return cfg
+
+    # ---- builders (the heart of "full session control") ----
+
+    async def rebuild_for_agent(self, agent_id: str) -> None:
+        """/agent <id>: switch agent -> new profile, llm, tool-registry, graph, config.
+
+        Mirrors the flat chat() startup sequence (build_local_registry + MCP ingest
+        + register_subagent_tools + build_graph), now callable on demand. Starts a
+        FRESH thread for the new agent (memory is keyed by agent_id; sharing one
+        thread across agents would cross-contaminate state)."""
+        from app.core.agent_profiles import get_agent_profile
+        from app.core.config import OPENROUTER_MODEL, get_agent_llm
+        from app.graph.graph import build_graph
+        from app.subagents.orchestrator import SpawnContext
+        from app.tools.bootstrap import (
+            build_local_registry,
+            ingest_mcp_tools,
+            register_subagent_tools,
+        )
+        from app.tools.mcp_client import build_mcp_tools
+
+        profile = get_agent_profile(agent_id)  # raises ValueError if unknown
+        if not profile.enabled:
+            raise ValueError(f"Agent '{agent_id}' is disabled.")
+        self.profile = profile
+        self.thread_id = f"{self.user_id}_{profile.agent_id}_{_short_uuid()}"
+
+        self.llm = get_agent_llm(profile)
+        self.attach_cfg = profile.load_attachment_config()
+        self.active_model = profile.model or OPENROUTER_MODEL
+
+        self.tool_registry = build_local_registry(self.store, profile=profile)
+        mcp_tools = await build_mcp_tools(profile.load_mcp_config())
+        ingest_mcp_tools(self.tool_registry, mcp_tools)
+        spawn_ctx = SpawnContext(
+            llm=self.llm, store=self.store, checkpointer=self.checkpointer,
+            registry=self.tool_registry,
+            parent_core=list(profile.load_tool_policy().get("core_tools", [])),
+        )
+        register_subagent_tools(self.tool_registry, spawn_ctx, profile)
+        self.graph = build_graph(
+            self.llm, self.store, self.checkpointer,
+            registry=self.tool_registry, profile=profile,
+        )
+        self.config = self._make_config()
+
+    async def rebuild_for_model(self, model: str) -> None:
+        """/model <id>: change the model -> rebuild the llm (and the graph that binds
+        it). Tool-registry is unchanged; only the bound model differs."""
+        from app.compaction.window import resolve_output_budget
+        from app.core.config import get_llm
+        from app.graph.graph import build_graph
+        from app.subagents.orchestrator import SpawnContext
+        from app.tools.bootstrap import register_subagent_tools
+
+        # Mirror get_agent_llm's budget math, but for an OVERRIDE model id.
+        cfg = self.profile.load_compaction_config()
+        max_out = resolve_output_budget(model, cfg)
+        self.llm = get_llm(model, max_tokens=max_out)
+        self.active_model = model
+        # Re-bind the subagent SpawnContext to the new llm, then rebuild the graph.
+        spawn_ctx = SpawnContext(
+            llm=self.llm, store=self.store, checkpointer=self.checkpointer,
+            registry=self.tool_registry,
+            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+        )
+        register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
+        self.graph = build_graph(
+            self.llm, self.store, self.checkpointer,
+            registry=self.tool_registry, profile=self.profile,
+        )
+        self.config = self._make_config()
+
+    def switch_thread(self, thread_id: str) -> None:
+        """/thread <id>: resume/switch a thread. The checkpointer already persists
+        per-thread state; we only swap the id in the RunnableConfig — no rebuild of
+        llm/registry/graph needed (same agent, same model)."""
+        self.thread_id = thread_id
+        self.config = self._make_config()
+
+    def clear_thread(self) -> None:
+        """/clear: start a fresh thread on the SAME agent/model (drops in-context
+        history for the new turns; old checkpoints remain resumable by id)."""
+        self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
+        self.config = self._make_config()

@@ -2,21 +2,20 @@ import argparse
 import asyncio
 import uuid
 
-from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from rich.console import Console
 from rich.markdown import Markdown
 
-from app.graph.graph import build_graph
+from app.commands.builtins import register_builtins
+from app.commands.registry import CommandRegistry
+from app.commands.session import ChatSession
 from app.graph.interrupts import InterruptRequest, render_interactive
 from app.graph.state import extract_text
 from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
-from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
+from app.core.config import get_langfuse_handler
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
-from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
-from app.tools.mcp_client import build_mcp_tools
 
 
 async def chat(
@@ -30,58 +29,37 @@ async def chat(
     langfuse_handler = get_langfuse_handler()
     console = Console()
 
-    config: RunnableConfig = {
-        "configurable": {
-            "thread_id": thread_id,
-            "user_id": user_id,
-            "agent_id": profile.agent_id,
-        },
-    }
-    if langfuse_handler:
-        config["callbacks"] = [langfuse_handler]
-        config["metadata"] = {
-            "langfuse_user_id": user_id,
-            "langfuse_session_id": thread_id,
-        }
-
-    llm = get_agent_llm(profile)
-    attach_cfg = profile.load_attachment_config()
-    active_model = profile.model or OPENROUTER_MODEL  # same precedence as get_agent_llm
+    commands = CommandRegistry()
+    register_builtins(commands)  # F11/F13/F12 also register here
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:
-            # Build unified registry: local tools + MCP tools (graceful on server failure).
-            registry = build_local_registry(store, profile=profile)
-            mcp_tools = await build_mcp_tools(profile.load_mcp_config())
-            ingest_mcp_tools(registry, mcp_tools)
-
-            # F09: register spawn_subagent (+ siblings) in a second pass, late-binding
-            # a SpawnContext that can reach the shared deps the orchestrator needs.
-            from app.subagents.orchestrator import SpawnContext
-            from app.tools.bootstrap import register_subagent_tools
-            spawn_ctx = SpawnContext(
-                llm=llm, store=store, checkpointer=checkpointer, registry=registry,
-                parent_core=list(profile.load_tool_policy().get("core_tools", [])),
+            session = ChatSession(
+                user_id=user_id, profile=profile, thread_id=thread_id,
+                store=store, checkpointer=checkpointer,
+                langfuse_handler=langfuse_handler, commands=commands,
             )
-            register_subagent_tools(registry, spawn_ctx, profile)
-
-            graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
+            # Build llm / tool-registry / graph / config for the chosen agent.
+            # rebuild_for_agent starts a fresh thread; honour an explicit --thread
+            # by swapping it back in afterwards.
+            await session.rebuild_for_agent(profile.agent_id)
+            session.switch_thread(thread_id)
 
             print(
-                f"DeepAgent | agent={profile.agent_id} | model={profile.model or 'env default'} "
-                f"| user={user_id} | session={thread_id}"
+                f"DeepAgent | agent={session.profile.agent_id} "
+                f"| model={session.profile.model or 'env default'} "
+                f"| user={user_id} | session={session.thread_id}"
             )
             print(
                 f"Resume:  python -m app.main --user {user_id} "
-                f"--agent {profile.agent_id} --thread {thread_id}"
+                f"--agent {session.profile.agent_id} --thread {session.thread_id}"
             )
-            if attach_cfg.enabled:
+            if session.attach_cfg and session.attach_cfg.enabled:
                 print(
-                    "Images: type  /img <path>  anywhere in your message  "
-                    "(e.g. /img C:\\screenshot.png what's in this?)\n"
+                    "Images: /img <path> <question>  (e.g. /img C:\\screenshot.png what's this?)\n"
                     "        or start with  --attach <path>  for the first turn only."
                 )
-            print("Type 'exit' to quit.\n")
+            print("Type /help for commands, /quit to exit.\n")
 
             while True:
                 try:
@@ -89,33 +67,59 @@ async def chat(
                 except (EOFError, KeyboardInterrupt):
                     print("\nGoodbye.")
                     break
-
-                if user_input.lower() in ("exit", "quit"):
-                    print("Goodbye.")
-                    break
-
-                # F04: build the (possibly multimodal) human turn from text + attachments.
-                clean_text, inline_paths = parse_attachments(user_input)
-                paths = (attach or []) + inline_paths
-                attach = None  # one-shot --attach applies to the first turn only
-                # Allow a line that is only attachments (text empty, paths present).
-                if not clean_text and not paths:
+                if not user_input:
                     continue
 
-                human = build_human_message(clean_text, paths, active_model, attach_cfg)
-                # Show which images were actually attached so the user has confirmation.
-                if paths and isinstance(human.content, list):
-                    img_count = sum(1 for b in human.content if isinstance(b, dict) and b.get("type") == "image_url")
+                # ---- F14: command dispatch BEFORE the graph ----
+                res = commands.dispatch(user_input, session, console)
+                if res.handled:
+                    if res.quit:
+                        break
+                    # a rebuild handler may have queued an awaitable; run it now.
+                    if session.pending_coro is not None:
+                        coro, session.pending_coro = session.pending_coro, None
+                        try:
+                            await coro
+                        except ValueError as exc:
+                            console.print(f"[red]{exc}[/red]")
+                        continue
+                    # /img queued a turn to send; fall through to invoke it.
+                    if session.pending_human is None:
+                        continue
+                    human = session.pending_human
+                    session.pending_human = None
+                else:
+                    if user_input.startswith("/"):
+                        name = user_input[1:].split(" ", 1)[0]
+                        console.print(
+                            f"[yellow]Unknown command: /{name}. Type /help.[/yellow]"
+                        )
+                        continue
+                    # F04: build the (possibly multimodal) human turn from text + attach.
+                    clean_text, inline_paths = parse_attachments(user_input)
+                    paths = (attach or []) + inline_paths
+                    attach = None  # one-shot --attach applies to the first turn only
+                    if not clean_text and not paths:
+                        continue
+                    human = build_human_message(
+                        clean_text, paths, session.active_model, session.attach_cfg
+                    )
+
+                # Show which images were actually attached for user confirmation.
+                if isinstance(human.content, list):
+                    img_count = sum(
+                        1 for b in human.content
+                        if isinstance(b, dict) and b.get("type") == "image_url"
+                    )
                     if img_count:
                         console.print(f"[dim]  ↳ {img_count} image(s) attached[/dim]")
+
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
-                # rendering the tail so a pause is never mistaken for a blank agent
-                # turn, render each request, and resume the SAME thread with
-                # Command(resume=...).
+                # rendering the tail, render each request, and resume the SAME thread.
                 invoke_input: "dict | Command" = {"messages": [human]}
                 while True:
-                    result = await graph.ainvoke(invoke_input, config=config)
+                    result = await session.graph.ainvoke(invoke_input, config=session.config)
                     interrupts = result.get("__interrupt__")
                     if not interrupts:
                         break

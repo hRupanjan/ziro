@@ -50,6 +50,38 @@ async def run(
     agent: str | None = None,
     attach: list[str] | None = None,
 ) -> dict:
+    # F14: share the SAME command registry the interactive loop uses so the two
+    # entry points cannot drift. Single-shot honours the session-control prefixes
+    # (`/agent`, `/model`, `/thread`) that map to flags; interactive-only commands
+    # (`/help`, `/img`, `/clear`, `/save`, `/quit`) are reported as unsupported.
+    from app.commands.builtins import register_builtins
+    from app.commands.registry import CommandRegistry
+
+    _cmd_registry = CommandRegistry()
+    register_builtins(_cmd_registry)
+    model_override: str | None = None
+    if message.startswith("/"):
+        name, _, rest = message[1:].partition(" ")
+        cmd = _cmd_registry.get(name.strip().lower())
+        if cmd is None:
+            return {"error": f"unknown command: /{name}", "thread_id": thread_id}
+        if cmd.interactive_only or cmd.name in ("help", "clear", "save", "quit"):
+            return {
+                "error": f"/{cmd.name} is interactive-only (not supported in single-shot)",
+                "thread_id": thread_id,
+            }
+        # Session-control prefixes apply to THIS message, then the rest runs.
+        if cmd.name == "agent":
+            override, _, rest = rest.partition(" ")
+            agent = override.strip() or agent
+        elif cmd.name == "thread":
+            override, _, rest = rest.partition(" ")
+            thread_id = override.strip() or thread_id
+        elif cmd.name == "model":
+            override, _, rest = rest.partition(" ")
+            model_override = override.strip() or None
+        message = rest.strip()
+
     profile = select_profile(agent, interactive=False)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
@@ -68,7 +100,15 @@ async def run(
             "langfuse_session_id": thread_id,
         }
 
-    llm = get_agent_llm(profile)
+    if model_override:
+        # /model prefix: build the override llm with the correct output budget.
+        from app.compaction.window import resolve_output_budget
+        from app.core.config import get_llm
+
+        max_out = resolve_output_budget(model_override, profile.load_compaction_config())
+        llm = get_llm(model_override, max_tokens=max_out)
+    else:
+        llm = get_agent_llm(profile)
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:
@@ -91,7 +131,7 @@ async def run(
             # F04: build the (possibly multimodal) human turn from text + attachments.
             clean_text, inline_paths = parse_attachments(message)
             paths = (attach or []) + inline_paths
-            active_model = profile.model or OPENROUTER_MODEL
+            active_model = model_override or profile.model or OPENROUTER_MODEL
             human = build_human_message(
                 clean_text, paths, active_model, profile.load_attachment_config()
             )
