@@ -134,50 +134,118 @@ class WorkingIndicator(Static):
 
 
 class CommandSuggestions(Static):
-    """A dropdown-style list of slash-commands matching what the user is typing.
+    """An arrow-navigable, context-aware dropdown of slash-command suggestions.
 
-    Bound to the same :class:`~app.commands.registry.CommandRegistry` the REPL uses,
-    so the suggested surface never drifts. Hidden unless the input starts with ``/``
-    and at least one command name matches the typed prefix."""
+    Two modes, driven by what the user has typed:
+
+    - **command-name** (``/ag``) — match the registered command names (the same
+      :class:`~app.commands.registry.CommandRegistry` the REPL uses, so the surface
+      never drifts).
+    - **argument** (``/agent re``, ``/model anthropic``) — once a command name is
+      complete and a space typed, match *argument values* from a per-command
+      provider (e.g. the agent list, the OpenRouter model catalog).
+
+    Up/Down move the highlighted row; the app reads :attr:`selected_insert` to
+    complete the input. Hidden when nothing matches."""
 
     #: Last text passed to ``update`` — exposed for tests/inspection.
     last_text: str = ""
 
-    def __init__(self, commands: "list[Command]", *args: Any, **kwargs: Any) -> None:
+    #: Cap on rows rendered (model catalogs can be hundreds long).
+    MAX_ROWS = 12
+
+    def __init__(
+        self,
+        commands: "list[Command]",
+        arg_providers: "dict[str, Any] | None" = None,
+        *args: Any,
+        **kwargs: Any,
+    ) -> None:
         super().__init__("", *args, **kwargs)
         self._commands = commands
+        self._arg_providers = arg_providers or {}
+        # Each item is (display_text, insert_text). `matches` keeps the insert texts
+        # for the app + tests; `selected` is the highlighted row.
+        self._items: list[tuple[str, str]] = []
         self.matches: list[str] = []
+        self.selected: int = 0
+        self._extra: int = 0  # rows beyond MAX_ROWS not shown
 
     def on_mount(self) -> None:
         self.display = False
 
     def update_for(self, value: str) -> list[str]:
-        """Recompute suggestions for the current input value. Returns the matching
-        command names (also stored on ``self.matches``) and toggles visibility."""
-        if not value.startswith("/"):
+        """Recompute suggestions for ``value``; reset the selection; toggle
+        visibility. Returns the list of *insert* strings (also on ``self.matches``)."""
+        items = self._compute(value)
+        if not items:
             return self._hide()
-        prefix = value[1:].split(" ", 1)[0].lower()
-        matches = [c for c in self._commands if c.name.startswith(prefix)]
-        if not matches:
-            return self._hide()
-        lines: list[str] = []
-        for n, cmd in enumerate(matches):
-            usage = cmd.usage or f"/{cmd.name}"
-            arrow = "›" if n == 0 else " "
-            lines.append(f"[cyan]{arrow} {usage:<18}[/cyan] [dim]{cmd.help}[/dim]")
-        text = "\n".join(lines)
-        self.last_text = text
-        self.update(text)
+        self._items = items
+        self.matches = [insert for _disp, insert in items]
+        self.selected = 0
         self.display = True
-        self.matches = [c.name for c in matches]
+        self._paint()
         return self.matches
+
+    def _compute(self, value: str) -> list[tuple[str, str]]:
+        if not value.startswith("/"):
+            return []
+        body = value[1:]
+        if " " not in body:
+            # command-name mode
+            prefix = body.lower()
+            out: list[tuple[str, str]] = []
+            for cmd in self._commands:
+                if cmd.name.startswith(prefix):
+                    usage = cmd.usage or f"/{cmd.name}"
+                    out.append((f"{usage:<18} {cmd.help}", f"/{cmd.name} "))
+            self._extra = 0
+            return out
+        # argument mode: /<cmd> <prefix…>
+        cmd_name, _, rest = body.partition(" ")
+        provider = self._arg_providers.get(cmd_name.lower())
+        if provider is None:
+            return []  # free-form arg (/img path, /thread id, /save path) → no list
+        needle = rest.strip().lower()
+        values = [v for v in provider() if needle in v.lower()]
+        self._extra = max(0, len(values) - self.MAX_ROWS)
+        return [(v, f"/{cmd_name} {v}") for v in values[: self.MAX_ROWS]]
+
+    def move(self, delta: int) -> None:
+        """Up/Down: move the highlight (clamped) and re-render."""
+        if not self._items:
+            return
+        self.selected = max(0, min(self.selected + delta, len(self._items) - 1))
+        self._paint()
+
+    @property
+    def selected_insert(self) -> str | None:
+        if not self._items:
+            return None
+        return self._items[self.selected][1]
 
     @property
     def top(self) -> str | None:
-        return self.matches[0] if self.matches else None
+        """Insert text of the highlighted row (back-compat alias)."""
+        return self.selected_insert
+
+    def _paint(self) -> None:
+        lines: list[str] = []
+        for n, (disp, _insert) in enumerate(self._items):
+            if n == self.selected:
+                lines.append(f"[reverse cyan]› {disp}[/reverse cyan]")
+            else:
+                lines.append(f"[cyan]  {disp}[/cyan]")
+        if self._extra:
+            lines.append(f"[dim]  …(+{self._extra} more — keep typing to filter)[/dim]")
+        text = "\n".join(lines)
+        self.last_text = text
+        self.update(text)
 
     def _hide(self) -> list[str]:
+        self._items = []
         self.matches = []
+        self.selected = 0
         self.last_text = ""
         self.display = False
         return []

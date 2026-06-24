@@ -100,6 +100,8 @@ class TurnRunner:
         self.active_model = model or self.profile.model or OPENROUTER_MODEL
         self.attach_cfg = self.profile.load_attachment_config()
         self.graph: Any = None
+        self._store: Any = None
+        self._checkpointer: Any = None
         self._config = self._build_config()
 
     def _build_config(self) -> RunnableConfig:
@@ -131,31 +133,85 @@ class TurnRunner:
             return get_llm(self.model_override, max_tokens=max_out)
         return get_agent_llm(self.profile)
 
+    async def _rebuild(self) -> None:
+        """(Re)build llm → registry (+MCP +F09 subagents) → graph for the CURRENT
+        profile/model, using the already-open store + checkpointer. Shared by the
+        initial session build and the live /agent · /model switches (TUI)."""
+        from app.subagents.orchestrator import SpawnContext
+        from app.tools.bootstrap import register_subagent_tools
+
+        llm = self._build_llm()
+        registry = build_local_registry(self._store, profile=self.profile)
+        mcp_tools = await build_mcp_tools(self.profile.load_mcp_config())
+        ingest_mcp_tools(registry, mcp_tools)
+        spawn_ctx = SpawnContext(
+            llm=llm, store=self._store, checkpointer=self._checkpointer,
+            registry=registry,
+            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+        )
+        register_subagent_tools(registry, spawn_ctx, self.profile)
+        self.graph = build_graph(
+            llm, self._store, self._checkpointer, registry=registry, profile=self.profile
+        )
+        self._config = self._build_config()
+
     @asynccontextmanager
     async def session(self) -> AsyncIterator["TurnRunner"]:
         """Open checkpointer + store, build registry + graph. The single copy of the
         main.py / chat_once.py setup block (local tools + MCP + F09 subagents)."""
-        llm = self._build_llm()
         async with get_checkpointer() as checkpointer:
             with get_store() as store:
-                registry = build_local_registry(store, profile=self.profile)
-                mcp_tools = await build_mcp_tools(self.profile.load_mcp_config())
-                ingest_mcp_tools(registry, mcp_tools)
-                # F09: second-pass subagent registration (identical to both drivers).
-                from app.subagents.orchestrator import SpawnContext
-                from app.tools.bootstrap import register_subagent_tools
-
-                spawn_ctx = SpawnContext(
-                    llm=llm, store=store, checkpointer=checkpointer, registry=registry,
-                    parent_core=list(
-                        self.profile.load_tool_policy().get("core_tools", [])
-                    ),
-                )
-                register_subagent_tools(registry, spawn_ctx, self.profile)
-                self.graph = build_graph(
-                    llm, store, checkpointer, registry=registry, profile=self.profile
-                )
+                self._store = store
+                self._checkpointer = checkpointer
+                await self._rebuild()
                 yield self
+
+    # ---- live session control (TUI /agent · /model · /thread) ----
+
+    async def switch_agent(self, agent_id: str) -> None:
+        """/agent <id>: switch agent → new profile, fresh thread, rebuilt graph.
+        Mirrors ChatSession.rebuild_for_agent (memory is keyed by agent_id, so a
+        switch starts a fresh thread)."""
+        import uuid as _uuid
+
+        from app.core.agent_profiles import get_agent_profile
+
+        profile = get_agent_profile(agent_id)  # raises ValueError if unknown
+        if not profile.enabled:
+            raise ValueError(f"Agent '{agent_id}' is disabled.")
+        self.profile = profile
+        self.model_override = None
+        self.active_model = profile.model or OPENROUTER_MODEL
+        self.attach_cfg = profile.load_attachment_config()
+        self.thread_id = f"{self.user_id}_{profile.agent_id}_{_uuid.uuid4().hex[:8]}"
+        await self._rebuild()
+
+    async def switch_model(self, model: str) -> None:
+        """/model <id>: override the model and rebuild the graph that binds it."""
+        self.model_override = model
+        self.active_model = model
+        await self._rebuild()
+
+    def switch_thread(self, thread_id: str) -> None:
+        """/thread <id>: swap the thread id (the checkpointer resumes by id — no
+        graph rebuild needed, same agent + model)."""
+        self.thread_id = thread_id
+        self._config = self._build_config()
+
+    def new_thread(self) -> None:
+        """/clear: start a fresh thread on the same agent/model."""
+        import uuid as _uuid
+
+        self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
+        self._config = self._build_config()
+
+    def get_state_messages(self) -> list:
+        """/save: read the live thread's checkpointed messages (empty on miss)."""
+        try:
+            snapshot = self.graph.get_state(self._config)
+            return list(snapshot.values.get("messages", [])) if snapshot else []
+        except Exception:  # noqa: BLE001 — never let a transcript export crash the UI
+            return []
 
     def make_human(self, raw_text: str, attach: list[str] | None):
         """F04 multimodal turn — the same parse/build both front-ends used."""

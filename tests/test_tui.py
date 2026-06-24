@@ -30,6 +30,8 @@ from app.tui.widgets import SidePane, StatusFooter, TranscriptLog
 class _FakeProfile:
     agent_id: str = "fake"
     model: str | None = None
+    description: str = "a fake agent"
+    enabled: bool = True
 
 
 class _FakeHuman:
@@ -47,6 +49,7 @@ class _FakeRunner:
     reply: str = "hi there"
     emit_state: bool = False
     runs: list = field(default_factory=list)
+    switches: list = field(default_factory=list)
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []
@@ -64,6 +67,25 @@ class _FakeRunner:
                 }
             )
         return TurnResult(thread_id=self.thread_id, agent_id="fake", reply=self.reply)
+
+    # session-control surface used by the TUI command handlers
+    async def switch_agent(self, agent_id: str) -> None:
+        self.switches.append(("agent", agent_id))
+        self.profile = _FakeProfile(agent_id=agent_id)
+        self.thread_id = f"{agent_id}-thread"
+
+    async def switch_model(self, model: str) -> None:
+        self.switches.append(("model", model))
+        self.active_model = model
+
+    def switch_thread(self, thread_id: str) -> None:
+        self.thread_id = thread_id
+
+    def new_thread(self) -> None:
+        self.thread_id = "fresh-thread"
+
+    def get_state_messages(self) -> list:
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -167,20 +189,82 @@ async def test_slash_suggestions_show_and_tab_completes():
         assert sug.display is False
         assert sug.matches == []
 
-        # typing "/a" → suggestions visible, "agent" matches and is the top pick
+        # typing "/a" → suggestions visible; "agent" matches; insert text is "/agent "
         inp.value = "/a"
         sug.update_for("/a")
         assert sug.display is True
-        assert "agent" in sug.matches
-        assert sug.top == "agent"
+        assert "/agent " in sug.matches
+        assert sug.selected_insert == "/agent "
 
-        # Tab completes the input to the top command
+        # Tab completes the input to the highlighted command (trailing space)
         app.action_complete_command()
         assert inp.value == "/agent "
 
         # a bare "/" lists every command
         sug.update_for("/")
-        assert set(sug.matches) >= {"help", "agent", "thread", "model", "quit"}
+        names = {m.strip().lstrip("/") for m in sug.matches}
+        assert {"help", "agent", "thread", "model", "quit"} <= names
+
+
+async def test_suggestions_arg_mode_and_arrow_navigation():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+
+        # "/agent " → ARGUMENT mode: real agent ids from the codebase.
+        sug.update_for("/agent ")
+        assert sug.display is True
+        assert all(m.startswith("/agent ") for m in sug.matches)
+        ids = [m.split(" ", 1)[1] for m in sug.matches]
+        assert "researcher" in ids  # shipped agent
+        first = sug.selected_insert
+
+        # Down moves the highlight to the next row.
+        sug.move(1)
+        assert sug.selected == 1
+        assert sug.selected_insert != first
+        # Up clamps at the top.
+        sug.move(-1)
+        sug.move(-1)
+        assert sug.selected == 0
+
+        # filtering by prefix narrows the argument list.
+        sug.update_for("/agent research")
+        assert sug.matches
+        assert all("research" in m.lower() for m in sug.matches)
+
+
+async def test_down_arrow_key_moves_selection():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        sug.update_for("/agent ")  # arg mode, multiple agents
+        assert sug.selected == 0
+        await pilot.press("down")  # exercises the real priority keybinding
+        await pilot.pause()
+        assert sug.selected == 1
+
+
+async def test_model_arg_mode_uses_catalog(monkeypatch):
+    # Offline catalog → stub the provider so the picker is deterministic.
+    monkeypatch.setattr(
+        DeepAgentTUI, "_model_ids",
+        staticmethod(lambda: ["anthropic/claude-x", "openai/gpt-z", "google/gemini-q"]),
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        sug.update_for("/model anthropic")
+        assert sug.matches == ["/model anthropic/claude-x"]
 
 
 async def test_help_command_lists_without_running_a_turn():
@@ -197,6 +281,29 @@ async def test_help_command_lists_without_running_a_turn():
         await pilot.pause()
         # /help is intercepted before the model — no turn ran.
         assert runner.runs == []
+
+
+async def test_agent_switch_executes_in_tui():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/agent researcher")
+        assert handled is True
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert ("agent", "researcher") in runner.switches
+        assert runner.runs == []  # a switch is not a model turn
+
+
+async def test_clear_command_starts_fresh_thread():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/clear")
+        assert handled is True
+        assert runner.thread_id == "fresh-thread"
 
 
 async def test_approval_modal_handoff_input_dismisses_with_text():

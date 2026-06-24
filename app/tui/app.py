@@ -39,8 +39,11 @@ class DeepAgentTUI(App):
     BINDINGS = [
         ("ctrl+c", "quit", "Quit"),
         ("ctrl+l", "clear", "Clear"),
-        # Priority so Tab completes a /command before Input's focus traversal.
+        # Priority so these reach the suggestion list before Input's own handling
+        # (Tab focus traversal / arrow cursor moves) when the popup is open.
         Binding("tab", "complete_command", "Complete", show=False, priority=True),
+        Binding("down", "suggest_move(1)", show=False, priority=True),
+        Binding("up", "suggest_move(-1)", show=False, priority=True),
     ]
 
     def __init__(self, runner: TurnRunner) -> None:
@@ -50,78 +53,210 @@ class DeepAgentTUI(App):
         # The same command surface the REPL ships, used for /-suggestions + /help.
         self.commands = CommandRegistry()
         register_builtins(self.commands)
+        self._agent_ids = self._load_agent_ids()
+
+    @staticmethod
+    def _load_agent_ids() -> list[str]:
+        from app.core.agent_profiles import list_agent_profiles
+
+        try:
+            return [p.agent_id for p in list_agent_profiles()]
+        except Exception:  # noqa: BLE001
+            return []
+
+    @staticmethod
+    def _model_ids() -> list[str]:
+        from app.core.model_specs import list_model_ids
+
+        return list_model_ids()
 
     def compose(self) -> ComposeResult:
+        # Argument providers power the context-aware suggestion list (/agent <id>,
+        # /model <id>): agents from the codebase, models from the OpenRouter catalog.
+        arg_providers = {
+            "agent": lambda: self._agent_ids,
+            "model": self._model_ids,
+        }
         with Horizontal():
             with Vertical(id="main"):
                 yield TranscriptLog(id="transcript")
                 # Above the chatbox: suggestions (when typing '/') and the loader.
-                yield CommandSuggestions(self.commands.all(), id="suggestions")
+                yield CommandSuggestions(
+                    self.commands.all(), arg_providers, id="suggestions"
+                )
                 yield WorkingIndicator(id="working")
                 yield Input(
-                    placeholder="Message (/ for commands, /img <path> to attach)…",
+                    placeholder="Message (/ for commands, ↑↓ to pick, Tab to complete)…",
                     id="prompt",
                 )
             yield SidePane(id="side")
         yield StatusFooter(id="footer")
 
     def on_mount(self) -> None:
-        footer = self.query_one(StatusFooter)
-        footer.set_session(
-            agent=self.runner.profile.agent_id,
-            thread=self.runner.thread_id,
-            model=self.runner.profile.model or "env default",
-        )
+        self._refresh_footer()
         self.query_one(SidePane).update_state([], [])
         self.query_one(Input).focus()
+
+    def _refresh_footer(self) -> None:
+        self.query_one(StatusFooter).set_session(
+            agent=self.runner.profile.agent_id,
+            thread=self.runner.thread_id,
+            model=self.runner.active_model or "env default",
+        )
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
 
+    def action_suggest_move(self, delta: int) -> None:
+        """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
+        self.query_one(CommandSuggestions).move(delta)
+
     def action_complete_command(self) -> None:
-        """Tab: complete the input to the top suggested command (no-op otherwise)."""
+        """Tab: complete the input to the highlighted suggestion."""
         suggestions = self.query_one(CommandSuggestions)
-        top = suggestions.top
+        insert = suggestions.selected_insert
+        if insert is None:
+            return
         prompt = self.query_one(Input)
-        if top and prompt.value.startswith("/"):
-            prompt.value = f"/{top} "
-            prompt.cursor_position = len(prompt.value)
-            suggestions.update_for(prompt.value)
+        prompt.value = insert
+        prompt.cursor_position = len(insert)
+        suggestions.update_for(insert)  # may switch to arg-mode (e.g. "/agent ")
 
     def on_input_changed(self, event: Input.Changed) -> None:
-        """Live-update the slash-command suggestions as the user types."""
+        """Live-update the suggestion list as the user types."""
         self.query_one(CommandSuggestions).update_for(event.value)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
-        text = event.value.strip()
+        sug = self.query_one(CommandSuggestions)
+        raw = event.value
+
+        # If a suggestion is highlighted, Enter selects it.
+        if sug.display and sug.selected_insert is not None:
+            insert = sug.selected_insert
+            event.input.value = insert
+            event.input.cursor_position = len(insert)
+            if insert.endswith(" "):
+                # A command NAME was chosen — keep editing for its args (e.g. show
+                # the agent/model list); do not submit yet.
+                sug.update_for(insert)
+                return
+            # An argument VALUE was chosen (e.g. "/model <id>") → execute it now.
+            raw = insert
+
+        text = raw.strip()
         if not text or self._busy:
             return
         event.input.value = ""
-        self.query_one(CommandSuggestions).update_for("")  # hide on submit
+        sug.update_for("")  # hide
 
-        # Inline command handling using the real registry surface.
-        if text.startswith("/"):
-            name = text[1:].split(" ", 1)[0].lower()
-            if name in ("quit", "exit", "q"):
-                self.exit()
-                return
-            if name == "clear":
-                self.query_one(TranscriptLog).clear()
-                return
-            if name in ("help", "h"):
-                self._show_help()
-                return
-            # Other registered commands are REPL-only in this surface; tell the user
-            # rather than sending the slash-line to the model as a question.
-            if self.commands.get(name) is not None:
-                self.query_one(TranscriptLog).write(
-                    f"[dim]/{name} is available in the REPL "
-                    f"(python -m app.main --no-tui); not wired in the TUI yet.[/dim]"
-                )
-                return
+        if text.startswith("/") and await self._handle_command(text):
+            return  # command consumed it; no model turn
 
         human, _paths = self.runner.make_human(text, attach=None)
         self.query_one(TranscriptLog).add_user(text)
+        self._start_turn(human)
+
+    async def _handle_command(self, text: str) -> bool:
+        """Execute a slash-command in the TUI. Returns True if handled (no model
+        turn). Returns False to fall through to a normal turn (e.g. /img builds a
+        multimodal turn via make_human)."""
+        name, _, arg = text[1:].partition(" ")
+        name = name.strip().lower()
+        arg = arg.strip()
+        log = self.query_one(TranscriptLog)
+
+        if name in ("quit", "exit", "q"):
+            self.exit()
+            return True
+        if name in ("help", "h"):
+            self._show_help()
+            return True
+        if name == "clear":
+            self.runner.new_thread()
+            log.clear()
+            self._refresh_footer()
+            log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
+            return True
+        if name == "img":
+            return False  # fall through — make_human extracts the /img attachment
+        if name == "thread":
+            if not arg:
+                log.write(f"[dim]Current thread: {self.runner.thread_id}[/dim]")
+                return True
+            self.runner.switch_thread(arg)
+            log.clear()
+            self._refresh_footer()
+            log.write(f"[dim]Resumed thread: {arg}[/dim]")
+            return True
+        if name == "save":
+            self._save_transcript(arg)
+            return True
+        if name == "agent":
+            if not arg:
+                log.write("[bold]Agents:[/bold]")
+                from app.core.agent_profiles import list_agent_profiles
+
+                for p in list_agent_profiles():
+                    log.write(f"  [cyan]{p.agent_id}[/cyan] — {p.description}")
+                log.write(f"[dim]Current: {self.runner.profile.agent_id}[/dim]")
+                return True
+            self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
+            return True
+        if name == "model":
+            if not arg:
+                log.write(f"[dim]Current model: {self.runner.active_model}. "
+                          f"Type /model <id> (↑↓ to pick from the list).[/dim]")
+                return True
+            self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
+            return True
+        # A recognised command with no TUI behaviour, or an unknown one.
+        log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
+        return True
+
+    def _switch(self, coro: Any, notice: str, *, clear: bool) -> None:
+        """Run an async session switch (/agent, /model) in a worker, with the loader,
+        then refresh the footer and (optionally) clear the transcript."""
+        if self._busy:
+            return
+        self._busy = True
+        self.query_one(WorkingIndicator).start(f"Switching {notice}…")
+
+        async def run() -> None:
+            log = self.query_one(TranscriptLog)
+            try:
+                await coro
+                if clear:
+                    log.clear()
+                self._refresh_footer()
+                log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
+            except ValueError as exc:
+                log.write(f"[red]{exc}[/red]")
+            except Exception as exc:  # noqa: BLE001 — never wedge the UI
+                log.write(f"[bold red]switch failed:[/bold red] {exc}")
+            finally:
+                self._busy = False
+                self.query_one(WorkingIndicator).stop()
+
+        self.run_worker(run(), exclusive=True)
+
+    def _save_transcript(self, arg: str) -> None:
+        import json
+        from pathlib import Path
+
+        from app.graph.state import extract_text
+
+        log = self.query_one(TranscriptLog)
+        target = (
+            Path(arg) if arg
+            else Path(f"./data/transcripts/{self.runner.thread_id}.json")
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        msgs = self.runner.get_state_messages()
+        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]
+        target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+        log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
+
+    def _start_turn(self, human: Any) -> None:
         self._busy = True
         self.query_one(WorkingIndicator).start()
         self.run_worker(self._drive(human), exclusive=True)
