@@ -1,0 +1,280 @@
+"""Tests for the F12 shared run-one-turn core (``app/cli/runner.py``).
+
+Fully offline: no real LLM, graph, or network. We construct a :class:`TurnRunner`
+against a *fake* profile (by monkeypatching ``select_profile``) and assign a STUB
+graph to ``runner.graph`` (bypassing ``session()``), so ``run_turn`` /
+``print_once`` are exercised deterministically.
+
+Covered contracts:
+- no-interrupt turn → ``TurnResult(reply=..., interrupted=False)``;
+- interrupt turn → injected renderer called, ``interrupt_log`` recorded, second
+  ``ainvoke`` resumed with ``Command(resume=...)``;
+- ``TurnResult.to_json()`` exact key set + order (chat_once contract);
+- ``ainvoke`` / ``astream`` parity (``on_event=None`` vs a sink);
+- bounded interrupt loop (always-interrupt graph terminates);
+- ``print_once`` stdin path.
+"""
+
+from __future__ import annotations
+
+import sys
+import types
+from dataclasses import dataclass
+
+import pytest
+from langchain_core.messages import AIMessage
+from langgraph.types import Command
+
+from app.graph.interrupts import (
+    InterruptKind,
+    InterruptRequest,
+    InterruptResponse,
+    MAX_INTERRUPT_ROUNDS,
+)
+
+
+# ---------------------------------------------------------------------------
+# Fakes
+# ---------------------------------------------------------------------------
+
+
+class _FakeAttachConfig:
+    pass
+
+
+@dataclass
+class _FakeProfile:
+    agent_id: str = "fake"
+    model: str | None = None
+    enabled: bool = True
+
+    def load_attachment_config(self):
+        return _FakeAttachConfig()
+
+    def load_compaction_config(self):
+        return {}
+
+    def load_tool_policy(self):
+        return {"core_tools": []}
+
+    def load_mcp_config(self):
+        return {}
+
+
+class _FakeInterrupt:
+    """Mimics a LangGraph ``Interrupt`` (``.value`` dict + ``.id``)."""
+
+    def __init__(self, value: dict, id: str = "i1") -> None:
+        self.value = value
+        self.id = id
+
+
+class _StubGraph:
+    """Records ``ainvoke``/``astream`` inputs and returns canned states.
+
+    ``script`` is a list of dicts returned (in order) by successive ``ainvoke``
+    calls. ``astream`` yields a single ``("values", final)`` for the first script
+    entry (no-interrupt turns only use astream).
+    """
+
+    def __init__(self, script: list[dict]) -> None:
+        self.script = script
+        self.calls: list = []
+        self._idx = 0
+
+    async def ainvoke(self, invoke_input, config=None):
+        self.calls.append(invoke_input)
+        result = self.script[min(self._idx, len(self.script) - 1)]
+        self._idx += 1
+        return result
+
+    async def astream(self, invoke_input, config=None, stream_mode=None):
+        self.calls.append(invoke_input)
+        final = self.script[min(self._idx, len(self.script) - 1)]
+        self._idx += 1
+        # emit a token, then the final values
+        yield "messages", (AIMessage(content="hel"), {})
+        yield "values", final
+
+
+def _make_runner(monkeypatch, *, profile=None):
+    """Build a TurnRunner without touching the real profile/graph machinery."""
+    import app.core.agent_profiles as ap
+
+    prof = profile or _FakeProfile()
+    monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
+    # runner.py imports select_profile by name into its module namespace.
+    import app.cli.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: prof)
+
+    from app.cli.runner import TurnRunner
+
+    r = TurnRunner("u", agent=None, thread_id="t", interactive=False)
+    return r
+
+
+def _intr_request(**kw) -> InterruptRequest:
+    base = dict(
+        kind=InterruptKind.TOOL_PERMISSION,
+        reason="Approve tool call: run_shell",
+        payload={"tool": "run_shell"},
+        options=["allow", "deny"],
+        default_action="deny",
+    )
+    base.update(kw)
+    return InterruptRequest(**base)
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+async def test_run_turn_no_interrupt(monkeypatch):
+    r = _make_runner(monkeypatch)
+    r.graph = _StubGraph([{"messages": [AIMessage(content="hello")]}])
+
+    def renderer(req):  # should never be called
+        raise AssertionError("renderer must not run on a no-interrupt turn")
+
+    res = await r.run_turn(_FakeHuman("hi"), renderer=renderer)
+
+    assert res.reply == "hello"
+    assert res.interrupted is False
+    assert res.interrupts == []
+    assert isinstance(r.graph.calls[0], dict)
+
+
+async def test_run_turn_interrupt_resumes(monkeypatch):
+    r = _make_runner(monkeypatch)
+    req = _intr_request()
+    r.graph = _StubGraph(
+        [
+            {"__interrupt__": [_FakeInterrupt(req.model_dump(), id="i1")], "messages": []},
+            {"messages": [AIMessage(content="done")]},
+        ]
+    )
+
+    calls: list = []
+
+    def renderer(req_in):
+        calls.append(req_in)
+        return InterruptResponse(action="deny", source="auto_deny")
+
+    res = await r.run_turn(_FakeHuman("hi"), renderer=renderer)
+
+    # renderer was invoked
+    assert len(calls) == 1
+    assert isinstance(calls[0], InterruptRequest)
+    # interrupt logged with the required keys
+    assert res.interrupted is True
+    assert res.interrupts == [
+        {
+            "kind": "tool_permission",
+            "reason": req.reason,
+            "action": "deny",
+            "source": "auto_deny",
+        }
+    ]
+    # second ainvoke received a Command(resume=...)
+    assert isinstance(r.graph.calls[1], Command)
+    assert r.graph.calls[1].resume == {"i1": InterruptResponse(action="deny", source="auto_deny").model_dump()}
+    assert res.reply == "done"
+
+
+def test_to_json_exact_keys_and_order():
+    from app.cli.runner import TurnResult
+
+    res = TurnResult(thread_id="t", agent_id="a", reply="r")
+    keys = list(res.to_json().keys())
+    assert keys == [
+        "thread_id",
+        "agent_id",
+        "reply",
+        "guardrail_blocked",
+        "guardrail_reason",
+        "guardrail_category",
+        "interrupted",
+        "interrupts",
+    ]
+
+
+async def test_ainvoke_astream_parity(monkeypatch):
+    final = {"messages": [AIMessage(content="hello")]}
+
+    # ainvoke path (on_event=None)
+    r1 = _make_runner(monkeypatch)
+    r1.graph = _StubGraph([final])
+    res_ainvoke = await r1.run_turn(_FakeHuman("hi"), renderer=_deny)
+
+    # astream path (sink set)
+    r2 = _make_runner(monkeypatch)
+    r2.graph = _StubGraph([final])
+    events: list = []
+    res_astream = await r2.run_turn(
+        _FakeHuman("hi"), renderer=_deny, on_event=events.append
+    )
+
+    assert res_ainvoke.reply == res_astream.reply == "hello"
+    assert res_ainvoke.raw == res_astream.raw
+    # the sink saw at least one "state" event
+    assert any(e.get("type") == "state" for e in events)
+
+
+async def test_interrupt_loop_is_bounded(monkeypatch):
+    r = _make_runner(monkeypatch)
+    req = _intr_request()
+    # A graph that ALWAYS interrupts.
+    always = {"__interrupt__": [_FakeInterrupt(req.model_dump(), id="i1")], "messages": [AIMessage(content="x")]}
+    r.graph = _StubGraph([always])
+
+    res = await r.run_turn(_FakeHuman("hi"), renderer=_deny)
+
+    # Terminated without hanging; bounded by MAX_INTERRUPT_ROUNDS.
+    assert res.interrupted is True
+    assert len(r.graph.calls) == MAX_INTERRUPT_ROUNDS
+
+
+async def test_print_once_reads_stdin(monkeypatch):
+    """message=None → print_once reads a patched sys.stdin, via a stubbed session."""
+    import app.cli.runner as runner_mod
+
+    captured: dict = {}
+
+    @runner_mod.asynccontextmanager
+    async def fake_session(self):
+        self.graph = _StubGraph([{"messages": [AIMessage(content="echo")]}])
+        yield self
+
+    monkeypatch.setattr(runner_mod.TurnRunner, "session", fake_session)
+    monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: _FakeProfile())
+    monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(read=lambda: "  piped message  "))
+
+    def _capture_human(self, raw_text, attach):
+        captured["text"] = raw_text
+        return _FakeHuman(raw_text), []
+
+    monkeypatch.setattr(runner_mod.TurnRunner, "make_human", _capture_human)
+
+    out = await runner_mod.print_once(
+        user_id="u", message=None, thread_id="t", agent=None, attach=None
+    )
+
+    assert captured["text"] == "piped message"
+    assert out["reply"] == "echo"
+    assert list(out.keys())[0] == "thread_id"
+
+
+# ---------------------------------------------------------------------------
+# Tiny shared helpers
+# ---------------------------------------------------------------------------
+
+
+class _FakeHuman:
+    def __init__(self, content: str) -> None:
+        self.content = content
+
+
+def _deny(req):
+    return InterruptResponse(action="deny", source="auto_deny")

@@ -48,6 +48,7 @@ dependencies = [
     # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
     "llama-cpp-python>=0.3",
     "loguru>=0.7.3",
+    "textual>=8.2.7",
 ]
 
 [dependency-groups]

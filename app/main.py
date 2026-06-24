@@ -214,7 +214,27 @@ async def chat(
                 print("\nGoodbye.")
 
 
+async def _run_tui(args) -> bool:
+    """Launch the Textual TUI over a shared TurnRunner. Returns False (so the caller
+    can degrade) if Textual is unavailable; True once the TUI has run."""
+    try:
+        from app.tui import run_app
+    except ImportError:
+        return False
+    from app.cli.runner import TurnRunner
+
+    runner = TurnRunner(
+        args.user, agent=args.agent, thread_id=args.thread, interactive=True
+    )
+    async with runner.session():
+        await run_app(runner)
+    return True
+
+
 def main() -> None:
+    import json
+    import sys
+
     parser = argparse.ArgumentParser(description="DeepAgent — LangGraph conversational agent")
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
@@ -235,8 +255,44 @@ def main() -> None:
         default=False,
         help="Enable push-to-talk voice I/O (requires voice_policy.yaml enabled).",
     )
+    # F12: the claude -p flip. `-p "msg"` (arg) OR bare `-p` (read stdin) → one
+    # headless turn, print, exit. Bare invocation → Textual TUI (TTY) or the rich REPL.
+    parser.add_argument(
+        "-p", "--print", dest="print_msg", nargs="?", const="", default=None,
+        help="Headless: run one turn and print the reply, then exit.",
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help="With -p: emit the chat_once JSON line instead of plain text.",
+    )
+    parser.add_argument(
+        "--no-tui", action="store_true",
+        help="Force the plain rich REPL instead of the Textual TUI.",
+    )
     args = parser.parse_args()
+
+    # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
+    if args.print_msg is not None:
+        from app.cli.runner import print_once
+
+        msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
+        try:
+            out = asyncio.run(print_once(
+                user_id=args.user, message=msg, thread_id=args.thread,
+                agent=args.agent, attach=args.attach,
+            ))
+        except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(out, ensure_ascii=False) if args.json else out["reply"])
+        return
+
     try:
+        # 2) TUI — default on a real terminal when Textual is importable.
+        if sys.stdout.isatty() and not args.no_tui and not args.voice:
+            if asyncio.run(_run_tui(args)):
+                return
+        # 3) PLAIN FALLBACK — the feature-rich rich REPL (commands, voice, queue).
         asyncio.run(
             chat(
                 user_id=args.user,

@@ -1,0 +1,55 @@
+/* DeepAgent TUI styles (F12). Minimal, valid Textual CSS. */
+
+Screen {
+    layout: vertical;
+}
+
+#main {
+    width: 1fr;
+    height: 1fr;
+}
+
+#transcript {
+    height: 1fr;
+    border: round $primary;
+    padding: 0 1;
+}
+
+#prompt {
+    dock: bottom;
+    height: 3;
+    border: round $accent;
+}
+
+#side {
+    width: 30;
+    height: 1fr;
+    border: round $secondary;
+    padding: 0 1;
+}
+
+#footer {
+    dock: bottom;
+    height: 1;
+    background: $panel;
+    color: $text;
+    padding: 0 1;
+}
+
+#modal {
+    align: center middle;
+    width: 60;
+    height: auto;
+    border: thick $primary;
+    background: $surface;
+    padding: 1 2;
+}
+
+#title {
+    text-style: bold;
+    color: $warning;
+}
+
+#modal Button {
+    margin: 1 1 0 0;
+}
