@@ -15,8 +15,21 @@ Screen {
     padding: 0 1;
 }
 
+/* transcript is 1fr, so suggestions/working/prompt stack at the bottom of #main,
+   putting the loader + command suggestions directly above the chatbox. */
+#suggestions {
+    height: auto;
+    max-height: 8;
+    padding: 0 1;
+    background: $panel;
+}
+
+#working {
+    height: 1;
+    padding: 0 1;
+}
+
 #prompt {
-    dock: bottom;
     height: 3;
     border: round $accent;
 }

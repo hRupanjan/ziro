@@ -136,6 +136,69 @@ async def test_approval_modal_button_dismisses_with_response():
         assert result["value"] == InterruptResponse(action="allow", source="human")
 
 
+async def test_working_indicator_toggles_display():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import WorkingIndicator
+
+        wi = app.query_one(WorkingIndicator)
+        assert wi.display is False  # idle by default
+        wi.start()
+        assert wi.display is True
+        assert wi.FRAMES[0] in "".join(wi.FRAMES)  # animates braille frames
+        wi.stop()
+        assert wi.display is False
+
+
+async def test_slash_suggestions_show_and_tab_completes():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from textual.widgets import Input
+
+        from app.tui.widgets import CommandSuggestions
+
+        inp = app.query_one(Input)
+        sug = app.query_one(CommandSuggestions)
+
+        # non-slash text → no suggestions
+        sug.update_for("hello")
+        assert sug.display is False
+        assert sug.matches == []
+
+        # typing "/a" → suggestions visible, "agent" matches and is the top pick
+        inp.value = "/a"
+        sug.update_for("/a")
+        assert sug.display is True
+        assert "agent" in sug.matches
+        assert sug.top == "agent"
+
+        # Tab completes the input to the top command
+        app.action_complete_command()
+        assert inp.value == "/agent "
+
+        # a bare "/" lists every command
+        sug.update_for("/")
+        assert set(sug.matches) >= {"help", "agent", "thread", "model", "quit"}
+
+
+async def test_help_command_lists_without_running_a_turn():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from textual.widgets import Input
+
+        inp = app.query_one(Input)
+        inp.focus()
+        inp.value = "/help"
+        await pilot.press("enter")
+        await pilot.pause()
+        # /help is intercepted before the model — no turn ran.
+        assert runner.runs == []
+
+
 async def test_approval_modal_handoff_input_dismisses_with_text():
     app = DeepAgentTUI(_FakeRunner())
     async with app.run_test() as pilot:
