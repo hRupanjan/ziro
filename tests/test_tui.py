@@ -90,7 +90,7 @@ class _FakeRunner:
     def new_thread(self) -> None:
         self.thread_id = "fresh-thread"
 
-    def get_state_messages(self) -> list:
+    async def get_state_messages(self) -> list:
         return []
 
 

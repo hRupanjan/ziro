@@ -205,10 +205,13 @@ class TurnRunner:
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
         self._config = self._build_config()
 
-    def get_state_messages(self) -> list:
-        """/save: read the live thread's checkpointed messages (empty on miss)."""
+    async def get_state_messages(self) -> list:
+        """/save: read the live thread's checkpointed messages (empty on miss).
+
+        Uses the ASYNC state API — the TUI runs on the event loop with an
+        AsyncSqliteSaver, where a sync ``get_state`` raises (cross-thread access)."""
         try:
-            snapshot = self.graph.get_state(self._config)
+            snapshot = await self.graph.aget_state(self._config)
             return list(snapshot.values.get("messages", [])) if snapshot else []
         except Exception:  # noqa: BLE001 — never let a transcript export crash the UI
             return []

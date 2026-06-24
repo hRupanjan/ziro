@@ -197,7 +197,7 @@ class DeepAgentTUI(App):
             log.write(f"[dim]Resumed thread: {arg}[/dim]")
             return True
         if name == "save":
-            self._save_transcript(arg)
+            await self._save_transcript(arg)
             return True
         if name == "agent":
             if not arg:
@@ -373,7 +373,7 @@ class DeepAgentTUI(App):
 
         self.run_worker(run(), exclusive=True)
 
-    def _save_transcript(self, arg: str) -> None:
+    async def _save_transcript(self, arg: str) -> None:
         import json
         from pathlib import Path
 
@@ -385,7 +385,7 @@ class DeepAgentTUI(App):
             else Path(f"./data/transcripts/{self.runner.thread_id}.json")
         )
         target.parent.mkdir(parents=True, exist_ok=True)
-        msgs = self.runner.get_state_messages()
+        msgs = await self.runner.get_state_messages()
         rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")

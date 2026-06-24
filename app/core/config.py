@@ -388,12 +388,19 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
     if max_tokens and supports_parameter(resolved_model, "max_tokens") is not False:
         kwargs["max_completion_tokens"] = max_tokens
 
-    reasoning = None
+    # Reasoning: pass it through ``extra_body`` (OpenRouter's top-level ``reasoning``
+    # field on the Chat Completions API) — NOT the ChatOpenAI ``reasoning=`` ctor
+    # param. In langchain-openai >=1.x, setting ``reasoning=`` flips the client to
+    # the OpenAI **Responses API**, which (when streamed, e.g. the TUI/astream path)
+    # persists reasoning items into message ``content`` with ``status:in_progress``;
+    # re-sending that history on the next turn is rejected as an invalid Responses
+    # request (HTTP 400, the ``reasoning``/``summary`` errors). Staying on Chat
+    # Completions keeps reasoning in ``reasoning_details``, which round-trips cleanly.
     if (
         OPENROUTER_REASONING_EFFORT
         and supports_parameter(resolved_model, "reasoning") is not False
     ):
-        reasoning = {"effort": OPENROUTER_REASONING_EFFORT}
+        kwargs["extra_body"] = {"reasoning": {"effort": OPENROUTER_REASONING_EFFORT}}
 
     # NOTE: retry is applied as the OUTERMOST layer on the *tool-bound* model in
     # ``make_agent_node`` (RunnableRetry has no ``bind_tools``, so it cannot wrap
@@ -406,7 +413,6 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
             "HTTP-Referer": "DeepAgent",
             "X-Title": "DeepAgent",
         },
-        reasoning=reasoning,
         **kwargs,
     )
 
