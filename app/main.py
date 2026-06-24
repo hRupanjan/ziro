@@ -214,6 +214,29 @@ async def chat(
                 print("\nGoodbye.")
 
 
+def _silence_console_logging() -> None:
+    """Redirect loguru + stdlib logging off the console to a file.
+
+    The Textual TUI owns the terminal (alt-screen); any stray log line written to
+    stdout/stderr corrupts the rendered UI. Route everything to ./data/logs/tui.log
+    instead so the screen stays clean. Called before the runner is built (its setup
+    — bootstrap, MCP fetch, agent node — logs heavily)."""
+    import logging
+    import os
+
+    from loguru import logger
+
+    os.makedirs("./data/logs", exist_ok=True)
+    logger.remove()  # drop loguru's default stderr sink
+    logger.add("./data/logs/tui.log", level="INFO", enqueue=True)
+    # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        root.removeHandler(h)
+    root.addHandler(logging.FileHandler("./data/logs/tui.log", encoding="utf-8"))
+    root.setLevel(logging.WARNING)
+
+
 async def _run_tui(args) -> bool:
     """Launch the Textual TUI over a shared TurnRunner. Returns False (so the caller
     can degrade) if Textual is unavailable; True once the TUI has run."""
@@ -223,6 +246,8 @@ async def _run_tui(args) -> bool:
         return False
     from app.cli.runner import TurnRunner
 
+    # The TUI takes the alt-screen — keep all logging off the console (see above).
+    _silence_console_logging()
     runner = TurnRunner(
         args.user, agent=args.agent, thread_id=args.thread, interactive=True
     )
