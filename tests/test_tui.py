@@ -357,6 +357,88 @@ async def test_voice_command_toggles_when_enabled():
         assert app._voice_on is False
 
 
+class _FakeRecorder:
+    def __init__(self) -> None:
+        self.recording = False
+        self.starts = 0
+        self.stops = 0
+        self.cancels = 0
+
+    def start(self) -> None:
+        self.recording = True
+        self.starts += 1
+
+    def stop(self) -> bytes:
+        self.recording = False
+        self.stops += 1
+        return b"wavbytes"
+
+    def cancel(self) -> None:
+        self.recording = False
+        self.cancels += 1
+
+
+class _FakeVoice:
+    def __init__(self, recorder: _FakeRecorder) -> None:
+        from types import SimpleNamespace
+
+        self.cfg = SimpleNamespace(max_record_seconds=60.0)
+        self._rec = recorder
+        self.spoke: list = []
+
+    def make_recorder(self) -> _FakeRecorder:
+        return self._rec
+
+    def transcribe(self, audio: bytes) -> str:
+        return "hello from voice"
+
+    def speak(self, text: str) -> None:
+        self.spoke.append(text)
+
+
+async def test_record_toggle_does_not_block_ui_then_runs_turn():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        rec = _FakeRecorder()
+        app._voice_session = _FakeVoice(rec)
+        app._voice_on = True
+
+        # First Ctrl+R → START. Recording must NOT mark the app busy (so the stop
+        # key still works — this is the freeze fix).
+        app.action_record()
+        assert rec.recording is True
+        assert rec.starts == 1
+        assert app._busy is False
+
+        # Second Ctrl+R → STOP → transcribe (worker) → run the turn.
+        app.action_record()
+        assert rec.recording is False
+        assert rec.stops == 1
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert len(runner.runs) == 1  # transcription became a turn
+
+
+async def test_escape_cancels_recording_without_a_turn():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        rec = _FakeRecorder()
+        app._voice_session = _FakeVoice(rec)
+        app._voice_on = True
+
+        app.action_record()  # start
+        assert rec.recording is True
+        app.action_cancel_record()  # Esc
+        assert rec.recording is False
+        assert rec.cancels == 1
+        assert app._busy is False
+        assert runner.runs == []  # cancelled → no turn
+
+
 async def test_clear_command_starts_fresh_thread():
     runner = _FakeRunner()
     app = DeepAgentTUI(runner)

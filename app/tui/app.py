@@ -46,6 +46,7 @@ class DeepAgentTUI(App):
         Binding("down", "suggest_move(1)", show=False, priority=True),
         Binding("up", "suggest_move(-1)", show=False, priority=True),
         Binding("ctrl+r", "record", "Record (voice)", show=False),
+        Binding("escape", "cancel_record", show=False),
     ]
 
     def __init__(self, runner: TurnRunner) -> None:
@@ -59,6 +60,8 @@ class DeepAgentTUI(App):
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
         self._voice_session: Any = None
         self._voice_on = False
+        self._recorder: Any = None       # non-blocking mic recorder (built lazily)
+        self._record_timer: Any = None   # max-seconds auto-stop safety
 
     @staticmethod
     def _load_agent_ids() -> list[str]:
@@ -206,8 +209,7 @@ class DeepAgentTUI(App):
                 log.write(f"[dim]Current: {self.runner.profile.agent_id}[/dim]")
                 return True
             # A new agent may have a different voice policy — drop the old session.
-            self._voice_session = None
-            self._voice_on = False
+            self._reset_voice()
             self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
             return True
         if name == "model":
@@ -252,36 +254,96 @@ class DeepAgentTUI(App):
             self._voice_on = not self._voice_on
         if self._voice_on:
             log.write(
-                "[green]Voice ON.[/green] [dim]Press Ctrl+R to record a message; "
-                "the reply is read aloud. /voice off to stop.[/dim]"
+                "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
+                "(Esc cancels); the reply is read aloud. /voice off to stop.[/dim]"
             )
         else:
+            self._cancel_active_recording()
             log.write("[dim]Voice off.[/dim]")
 
+    def _cancel_active_recording(self) -> None:
+        self._clear_record_timer()
+        if self._recorder is not None and self._recorder.recording:
+            self._recorder.cancel()
+            self.query_one(WorkingIndicator).stop()
+
+    def _reset_voice(self) -> None:
+        """Drop the voice session + recorder (e.g. on an agent switch)."""
+        self._cancel_active_recording()
+        self._voice_session = None
+        self._voice_on = False
+        self._recorder = None
+
     def action_record(self) -> None:
-        """Ctrl+R: capture one push-to-talk utterance → STT → run it as a turn."""
-        if not self._voice_on or self._voice_session is None or self._busy:
+        """Ctrl+R: toggle push-to-talk. Press once to start the (non-blocking) mic
+        stream, press again to stop → transcribe → run the turn. A max-seconds timer
+        auto-stops. Recording itself never sets `_busy`, so the stop key always
+        works and the UI never freezes."""
+        if not self._voice_on or self._voice_session is None:
             return
-        self._busy = True
-        self.query_one(WorkingIndicator).start("Listening…")
+        if self._recorder is None:
+            self._recorder = self._voice_session.make_recorder()
+        if self._recorder.recording:
+            self._stop_and_transcribe()
+        else:
+            self._start_recording()
+
+    def action_cancel_record(self) -> None:
+        """Esc: discard an in-progress recording (no transcription)."""
+        if self._recorder is not None and self._recorder.recording:
+            self._clear_record_timer()
+            self._recorder.cancel()
+            self.query_one(WorkingIndicator).stop()
+            self.query_one(TranscriptLog).write("[dim]recording cancelled[/dim]")
+
+    def _start_recording(self) -> None:
+        if self._busy:
+            return
+        try:
+            self._recorder.start()
+        except Exception as exc:  # noqa: BLE001 — no mic / no PortAudio
+            self.query_one(TranscriptLog).write(f"[red]mic unavailable: {exc}[/red]")
+            return
+        self.query_one(WorkingIndicator).start("🎙 recording — Ctrl+R to stop, Esc to cancel")
+        secs = float(getattr(self._voice_session.cfg, "max_record_seconds", 60.0) or 60.0)
+        self._record_timer = self.set_timer(secs, self._auto_stop_record)
+
+    def _auto_stop_record(self) -> None:
+        if self._recorder is not None and self._recorder.recording:
+            self._stop_and_transcribe()
+
+    def _clear_record_timer(self) -> None:
+        if self._record_timer is not None:
+            self._record_timer.stop()
+            self._record_timer = None
+
+    def _stop_and_transcribe(self) -> None:
+        self._clear_record_timer()
+        audio = self._recorder.stop()
+        self.query_one(WorkingIndicator).start("transcribing…")
+        self._busy = True  # now busy: transcription + the turn
 
         async def run() -> None:
+            # ONE worker: transcribe → drive the turn inline (no nested exclusive
+            # worker, which would cancel this one). `_busy` stays true throughout;
+            # `_drive` clears it + stops the indicator in its finally.
             log = self.query_one(TranscriptLog)
             text = ""
             try:
-                text = (await asyncio.to_thread(self._voice_session.listen)).strip()
+                # STT is blocking (whisper, lazy cold-start) → off the UI thread.
+                text = (await asyncio.to_thread(self._voice_session.transcribe, audio)).strip()
             except Exception as exc:  # noqa: BLE001 — fail-open
-                log.write(f"[red]voice capture failed:[/red] {exc}")
-            finally:
+                log.write(f"[red]transcription failed:[/red] {exc}")
+            if not text:
                 self.query_one(WorkingIndicator).stop()
                 self._busy = False
-            if not text:
                 log.write("[dim](no speech captured — install voice-local for STT)[/dim]")
                 return
             log.write(f"[dim]You (voice):[/dim] {text}")
             log.add_user(text)
             human, _paths = self.runner.make_human(text, attach=None)
-            self._start_turn(human)
+            self.query_one(WorkingIndicator).start()  # switch to "Agent working…"
+            await self._drive(human)
 
         self.run_worker(run(), exclusive=True)
 

@@ -55,7 +55,7 @@ class FasterWhisperSTT:
         key = f"whisper:{self._cfg.stt_model}"
         if key not in _MODEL_CACHE:
             try:
-                from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+                from faster_whisper import WhisperModel  # type: ignore[import-not-found, import-untyped]
             except ImportError as e:
                 raise RuntimeError(
                     "Install the voice-local group: uv sync --group voice-local"
@@ -90,7 +90,7 @@ class PiperTTS:
         key = f"piper:{self._cfg.tts_model}"
         if key not in _MODEL_CACHE:
             try:
-                from piper import PiperVoice  # type: ignore[import-not-found]
+                from piper import PiperVoice  # type: ignore[import-not-found, import-untyped]
             except ImportError as e:
                 raise RuntimeError(
                     "Install the voice-local group: uv sync --group voice-local"
