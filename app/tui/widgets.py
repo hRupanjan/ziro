@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 from rich.markdown import Markdown
 from textual.widgets import RichLog, Static
 
-from app.tui.theme import STEEL
+from app.tui.theme import active
 
 if TYPE_CHECKING:
     from app.commands.registry import Command
@@ -25,15 +25,16 @@ if TYPE_CHECKING:
 class HeaderBar(Static):
     """Top identity strip: ``DEEPAGENT`` wordmark + ``agent / model`` (steel, dim).
 
-    The amber rule beneath it lives in the stylesheet (``#header`` border-bottom),
-    so this widget only renders the one line of text."""
+    The accent rule beneath it lives in the stylesheet (``#header`` border-bottom),
+    so this widget only renders the one line of text. Colors follow the active theme."""
 
     last_text: str = ""
 
     def set_session(self, *, agent: str, model: str) -> None:
+        steel = active().secondary
         text = (
             f"[b]DEEPAGENT[/b]    "
-            f"[{STEEL}]{agent}[/{STEEL}] [dim]/[/dim] [dim]{model}[/dim]"
+            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]"
         )
         self.last_text = text
         self.update(text)
@@ -50,19 +51,19 @@ class TranscriptLog(RichLog):
         self._stream_buffer: str = ""
 
     def add_user(self, text: str) -> None:
-        from app.tui.theme import AMBER
+        amber = active().primary
 
         self.write("")  # blank-line rhythm between turns
-        self.write(f"[b][{AMBER}]you[/{AMBER}][/b]")
+        self.write(f"[b][{amber}]you[/{amber}][/b]")
         self.write(f"  {text}")
 
     def add_agent(self, text: str) -> None:
-        from app.tui.theme import STEEL
+        steel = active().secondary
 
         # A turn ended: drop any half-streamed buffer and render the final reply.
         self._stream_buffer = ""
         self.write("")
-        self.write(f"[b][{STEEL}]agent[/{STEEL}][/b]")
+        self.write(f"[b][{steel}]agent[/{steel}][/b]")
         self.write(Markdown(text))
 
     def stream_token(self, chunk: Any) -> None:
@@ -104,17 +105,17 @@ class SidePane(Static):
     last_text: str = ""
 
     def update_state(self, todos: list, active_tools: list[str]) -> None:
-        from app.tui.theme import AMBER, MUTED, STEEL
+        p = active()
 
         # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
         # pending | in_progress | done | cancelled. The bracketed mark chars are
         # kept byte-for-byte (bug-63 guard); only color markup wraps them.
         style = {
-            "in_progress": ("~", AMBER),
-            "done": ("✓", STEEL),
-            "cancelled": ("-", MUTED),
+            "in_progress": ("~", p.primary),
+            "done": ("✓", p.secondary),
+            "cancelled": ("-", p.muted),
         }
-        lines: list[str] = [f"[b][{STEEL}]Todos[/{STEEL}][/b]"]
+        lines: list[str] = [f"[b][{p.secondary}]Todos[/{p.secondary}][/b]"]
         if todos:
             for t in todos:
                 status = t.get("status") if isinstance(t, dict) else None
@@ -127,7 +128,7 @@ class SidePane(Static):
                 lines.append(f"  {row}" if color is None else f"  [{color}]{row}[/{color}]")
         else:
             lines.append("  [dim](none)[/dim]")
-        lines += ["", f"[b][{STEEL}]Active tools[/{STEEL}][/b]"]
+        lines += ["", f"[b][{p.secondary}]Active tools[/{p.secondary}][/b]"]
         if active_tools:
             lines += [f"  [dim]-[/dim] {n}" for n in active_tools]
         else:
@@ -169,10 +170,10 @@ class WorkingIndicator(Static):
             self._timer.pause()
 
     def _tick(self) -> None:
-        from app.tui.theme import AMBER
+        amber = active().primary
 
         self._i = (self._i + 1) % len(self.FRAMES)
-        self.update(f"[{AMBER}]{self.FRAMES[self._i]}[/{AMBER}] [dim]{self._label}[/dim]")
+        self.update(f"[{amber}]{self.FRAMES[self._i]}[/{amber}] [dim]{self._label}[/dim]")
 
 
 class CommandSuggestions(Static):
@@ -285,7 +286,7 @@ class CommandSuggestions(Static):
         self._win_start = max(0, min(self._win_start, max(0, total - self.MAX_ROWS)))
         end = min(self._win_start + self.MAX_ROWS, total)
 
-        from app.tui.theme import AMBER, STEEL
+        p = active()
 
         lines: list[str] = []
         above = self._win_start
@@ -295,9 +296,9 @@ class CommandSuggestions(Static):
         for n in range(self._win_start, end):
             disp, _insert = self._items[n]
             if n == self.selected:
-                lines.append(f"[reverse {AMBER}]› {disp}[/reverse {AMBER}]")
+                lines.append(f"[reverse {p.primary}]› {disp}[/reverse {p.primary}]")
             else:
-                lines.append(f"[{STEEL}]  {disp}[/{STEEL}]")
+                lines.append(f"[{p.secondary}]  {disp}[/{p.secondary}]")
         if below:
             lines.append(f"[dim]  ↓ {below} more[/dim]")
         text = "\n".join(lines)
@@ -334,14 +335,14 @@ class StatusFooter(Static):
         self._set(self._session_line)
 
     def update_usage(self, values: dict) -> None:
-        from app.tui.theme import AMBER
+        amber = active().primary
 
         usage = self._read_usage(values)
         if usage is None:
             # Nothing to add — keep the static session line.
             self._set(self._session_line)
             return
-        self._set(f"{self._session_line}  [dim]|[/dim]  [{AMBER}]tokens: {usage}[/{AMBER}]")
+        self._set(f"{self._session_line}  [dim]|[/dim]  [{amber}]tokens: {usage}[/{amber}]")
 
     @staticmethod
     def _read_usage(values: dict) -> Any:
