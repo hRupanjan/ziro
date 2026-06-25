@@ -8,6 +8,7 @@ from typing import Any
 from langchain_core.runnables import Runnable, RunnableConfig
 from pydantic import SecretStr
 
+from app.core.config import OPENROUTER_HEADERS
 from app.guardrails.models import (
     AnyBackendConfig,
     BackendConfig,
@@ -568,6 +569,7 @@ def make_backend(cfg: AnyBackendConfig) -> Runnable:
         base_url=cfg.base_url,
         temperature=cfg.temperature,
         max_completion_tokens=cfg.max_tokens,
+        default_headers=OPENROUTER_HEADERS,
     )
     return LLMGuardrailRunnable(
         llm.with_structured_output(GuardrailDecision),

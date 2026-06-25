@@ -14,6 +14,16 @@ OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
+# App identity OpenRouter shows on its activity/rankings pages. Pulled from .env so
+# the title + URL are configurable per deployment; defaults preserve prior behavior.
+OPENROUTER_APP_TITLE = os.getenv("OPENROUTER_APP_TITLE", "DeepAgent")
+OPENROUTER_APP_URL = os.getenv("OPENROUTER_APP_URL", "https://www.langchain.com/langgraph")
+# Header names per OpenRouter spec; sent on every ChatOpenAI call below.
+OPENROUTER_HEADERS = {
+    "HTTP-Referer": OPENROUTER_APP_URL,
+    "X-OpenRouter-Title": OPENROUTER_APP_TITLE,
+}
+
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
@@ -303,10 +313,7 @@ def get_reflection_llm(cfg, model: str | None = None):
         base_url=OPENROUTER_BASE_URL,
         max_completion_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
-        default_headers={
-            "HTTP-Referer": "DeepAgent",
-            "X-Title": "DeepAgent",
-        },
+        default_headers=OPENROUTER_HEADERS,
     )
 
 
@@ -351,10 +358,7 @@ def get_summary_llm(cfg, model: str | None = None):
         base_url=OPENROUTER_BASE_URL,
         max_completion_tokens=cfg.summary_max_tokens,
         temperature=0.0,
-        default_headers={
-            "HTTP-Referer": "DeepAgent",
-            "X-Title": "DeepAgent",
-        },
+        default_headers=OPENROUTER_HEADERS,
     )
 
 
@@ -409,10 +413,7 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
         model=resolved_model,
         api_key=SecretStr(OPENROUTER_API_KEY),
         base_url=OPENROUTER_BASE_URL,
-        default_headers={
-            "HTTP-Referer": "DeepAgent",
-            "X-Title": "DeepAgent",
-        },
+        default_headers=OPENROUTER_HEADERS,
         **kwargs,
     )
 
