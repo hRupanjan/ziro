@@ -183,6 +183,50 @@ async def test_run_turn_interrupt_resumes(monkeypatch):
     assert res.reply == "done"
 
 
+async def test_run_turn_surfaces_text_bundled_with_tool_call(monkeypatch):
+    """Regression: model put the real answer in an AIMessage that also carried a
+    tool call, then ended the turn with a thin closer. run_turn must surface the
+    answer, not only the closer (the 'content was missing' bug)."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+
+    r = _make_runner(monkeypatch)
+    r.graph = _StubGraph(
+        [
+            {
+                "messages": [
+                    HumanMessage(content="get me the files"),
+                    AIMessage(
+                        content="Here is the summary of both files ...",
+                        tool_calls=[
+                            {"name": "update_todo", "args": {}, "id": "c1", "type": "tool_call"}
+                        ],
+                    ),
+                    ToolMessage(content="ok", tool_call_id="c1"),
+                    AIMessage(content="All three tasks complete."),
+                ]
+            }
+        ]
+    )
+
+    res = await r.run_turn(_FakeHuman("get me the files"), renderer=lambda req: None)
+
+    assert "summary of both files" in res.reply
+    assert "All three tasks complete." in res.reply
+
+
+async def test_run_turn_guardrail_block_surfaces_refusal_only(monkeypatch):
+    """A blocked turn keeps the single refusal verbatim (no turn assembly)."""
+    r = _make_runner(monkeypatch)
+    r.graph = _StubGraph(
+        [{"messages": [AIMessage(content="I can't help with that.")], "guardrail_blocked": True}]
+    )
+
+    res = await r.run_turn(_FakeHuman("bad"), renderer=lambda req: None)
+
+    assert res.guardrail_blocked is True
+    assert res.reply == "I can't help with that."
+
+
 def test_to_json_exact_keys_and_order():
     from app.cli.runner import TurnResult
 

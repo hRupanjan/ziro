@@ -30,7 +30,7 @@ from app.graph.interrupts import (
     InterruptResponse,
     render_non_interactive,
 )
-from app.graph.state import extract_text
+from app.graph.state import collect_turn_reply, extract_text
 from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
 from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
@@ -259,12 +259,18 @@ class TurnRunner:
                 resume_map[intr.id] = resp.model_dump()
             invoke_input = Command(resume=resume_map)
 
-        last = result["messages"][-1]
+        messages = result["messages"]
+        blocked = result.get("guardrail_blocked", False)
+        # On a guardrail block the graph routes to END with a single refusal as the
+        # last message — surface it verbatim. Otherwise assemble the full turn so
+        # answer text the model bundled with tool calls is not dropped (the
+        # "content was missing" bug). See collect_turn_reply.
+        reply = extract_text(messages[-1].content) if blocked else collect_turn_reply(messages)
         return TurnResult(
             thread_id=self.thread_id,
             agent_id=self.profile.agent_id,
-            reply=extract_text(last.content),
-            guardrail_blocked=result.get("guardrail_blocked", False),
+            reply=reply,
+            guardrail_blocked=blocked,
             guardrail_reason=result.get("guardrail_reason") or None,
             guardrail_category=result.get("guardrail_category") or None,
             interrupted=bool(interrupt_log),

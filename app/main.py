@@ -11,7 +11,7 @@ from app.commands.builtins import register_builtins
 from app.commands.registry import CommandRegistry
 from app.commands.session import ChatSession
 from app.graph.interrupts import InterruptRequest, render_interactive
-from app.graph.state import extract_text
+from app.graph.state import collect_turn_reply, extract_text
 from app.io.attachments import build_human_message, parse_attachments
 from app.queue.inflight import InflightBuffer
 from app.core.agent_profiles import select_profile
@@ -177,8 +177,13 @@ async def chat(
                         resume_map[intr.id] = resp.model_dump()
                     invoke_input = Command(resume=resume_map)
 
-                last_message = result["messages"][-1]
-                reply_text = extract_text(last_message.content)
+                # On a guardrail block the last message is the sole refusal; surface
+                # it verbatim. Otherwise assemble the whole turn so answer text the
+                # model bundled with a tool call is not dropped (see collect_turn_reply).
+                if result.get("guardrail_blocked"):
+                    reply_text = extract_text(result["messages"][-1].content)
+                else:
+                    reply_text = collect_turn_reply(result["messages"])
                 console.print("\n[bold cyan]Agent:[/bold cyan]")
                 console.print(Markdown(reply_text))
                 console.print()

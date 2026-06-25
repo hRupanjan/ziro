@@ -150,7 +150,7 @@ class WorkerPool:
             InterruptRequest,
             render_non_interactive,
         )
-        from app.graph.state import extract_text
+        from app.graph.state import collect_turn_reply
         from app.io.attachments import build_human_message, parse_attachments
         from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
         from app.tools.mcp_client import build_mcp_tools
@@ -198,7 +198,7 @@ class WorkerPool:
             await self._reg.mark(
                 job,
                 JobStatus.DONE,
-                result=extract_text(result["messages"][-1].content),
+                result=collect_turn_reply(result["messages"]),
                 interrupts=log,
             )
         except Exception as exc:  # noqa: BLE001 — never crash a worker
