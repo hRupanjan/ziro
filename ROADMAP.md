@@ -1,10 +1,21 @@
 # DeepAgent Feature Roadmap
 
-This roadmap sequences fourteen planned capabilities against the current LangGraph
+This roadmap sequences nineteen planned capabilities against the current LangGraph
 architecture. It is grounded in the existing code (`app/graph/`, `app/tools/`,
-`app/core/`, `app/memory/`, `app/guardrails/`, `app/compaction/`) so that each
-feature names the exact modules it touches, the features it depends on, and
-whether it can be built in parallel with others.
+`app/core/`, `app/memory/`, `app/guardrails/`, `app/compaction/`, `app/tui/`) so
+that each feature names the exact modules it touches, the features it depends on,
+and whether it can be built in parallel with others.
+
+> **Batch 2 (F15–F19)** adds runtime control + connectivity + distribution:
+> a live **thinking-effort switch** and a **context-usage meter** in the TUI, a
+> **universal MCP connector layer** (all transports incl. **OAuth**) with a live
+> connection manager, an **MCP control panel** in the TUI (list / connect /
+> reconnect, Claude-Code-style), and an **installable, project-based package**
+> (pipx/PyPI primary + standalone binaries; layered `./.deepagent/` →
+> `~/.deepagent/` → bundled-defaults config discovery so the tool runs from any
+> directory with its own agents, skills, subagents, and policies). These ride
+> **Track E** (UX), a new **Track F** (MCP & Connectivity), and a new **Track G**
+> (Distribution & Packaging). See Waves 5–6 below.
 
 The guiding constraint from the request: **some features must be built in
 parallel based on codebase impact.** The biggest source of contention is
@@ -95,6 +106,27 @@ Key facts the roadmap builds on:
    └─────────────────┘     └──────────────────┘
 ```
 
+### Batch 2 (F15–F19) — runtime control, connectivity, distribution
+
+```
+   ┌─────────────────┐     ┌──────────────────┐    (Track E TUI add-ons; no graph
+   │ THINKING SWITCH │     │ CONTEXT BAR      │     change. Reuse get_llm rebuild
+   │ (runtime effort)│     │ (>50% meter)     │     + compaction/window budget.)
+   └─────────────────┘     └──────────────────┘
+
+   ┌──────────────────────┐         ┌──────────────────────┐
+   │ UNIVERSAL MCP +OAUTH │────────▶│ MCP CONTROL PANEL     │  (panel drives the
+   │ (Track F: connectors │  feeds  │ (Track E TUI: list /  │   live connection
+   │  + live mgr + OAuth) │         │  connect / reconnect) │   manager F18 builds)
+   └──────────────────────┘         └──────────────────────┘
+
+   ┌──────────────────────────────────────────┐
+   │ INSTALLABLE PACKAGE + PROJECT CONFIG       │  (Track G: pipx/PyPI + binaries;
+   │ (layered ./.deepagent → ~/.deepagent →     │   layered config discovery so the
+   │  bundled defaults; runs from any dir)      │   tool is project-based, OS-wide)
+   └──────────────────────────────────────────┘
+```
+
 ---
 
 ## 3. Parallel Tracks (ownership = minimal merge conflict)
@@ -108,7 +140,9 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **B** | Graph Infra | Hooks Framework, HITL plumbing, Tool Permission, Human Handoff | `graph.py`, `app/hooks/`, tool node, new policy files | **High** (serialize within track) |
 | **C** | Memory | Self-Improving Memory | `app/memory/`, one new graph node | **Low** — isolated module |
 | **D** | Orchestration | Task Execution (todo), Subagents | `app/subagents/`, `app/tasks/`, `state.py` fields, new tools | **Medium** — coordinate `state.py` |
-| **E** | Interface & UX | Voice I/O, CLI Revamp, Chat Queue, Command System | `main.py`, `cli/chat_once.py`, new `app/voice/` `app/queue/` `app/commands/` | **High on `main.py`** (serialize within track) |
+| **E** | Interface & UX | Voice I/O, CLI Revamp, Chat Queue, Command System, **Thinking Switch (F15)**, **Context Bar (F16)**, **MCP Control Panel (F17)** | `main.py`, `cli/chat_once.py`, `app/tui/`, new `app/voice/` `app/queue/` `app/commands/` | **High on `main.py` / `app/tui/`** (serialize within track) |
+| **F** | MCP & Connectivity | **Universal MCP Connectors + OAuth (F18)** | `app/tools/mcp_client.py`, new `app/tools/mcp_manager.py` `app/tools/oauth.py`, `mcp_servers.yaml` schema, `bootstrap.py` | **Low** — owns the MCP client layer; coordinate re-ingest with `bootstrap.py` |
+| **G** | Distribution & Packaging | **Installable Package + Project Config (F19)** | `pyproject.toml`, `app/core/paths.py`, `app/core/agent_profiles.py`, new `app/cli/init.py`, CI release matrix | **Low** — own track; coordinate config-discovery with `agent_profiles.py` |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
 (Hooks → Permission/Handoff). Tracks A, C, D run concurrently with B but
@@ -119,6 +153,19 @@ driver-loop counterpart to Track B: it never touches graph topology but all four
 of its features converge on `main.py` / `cli/chat_once.py`, so it is internally
 serialized (Commands → Voice/Queue → CLI Revamp) with the Rich-TUI rewrite last
 so it can render every other surface (todos, interrupts, voice, queue) at once.
+
+**Batch 2 ownership:** the three Track-E add-ons (F15 Thinking Switch, F16
+Context Bar, F17 MCP Control Panel) all land *after* the F12 TUI shipped, so they
+extend `app/tui/` rather than rewire it. F15 (footer indicator + `get_llm`
+rebuild) and F16 (a `ContextMeter` widget + `compaction/window` math) are
+**independent additive widgets** — parallel-safe with each other. F17 is the UI
+over Track F's live MCP manager, so it is sequenced **after F18**. **Track F**
+(F18) owns the MCP client layer end-to-end and only hands the panel a manager
+API. **Track G** (F19) is almost fully independent — it changes *where* config is
+discovered (`paths.py` + `agent_profiles.py` layering) and adds packaging
+metadata, touching no graph or driver-loop code; its one coordination point is
+the `agent_profiles.py` resolver that every per-agent `load_*` already funnels
+through.
 
 ---
 
@@ -162,7 +209,23 @@ Wave 1:  [Retry] [Multimodal] [Self-Improving Memory]   (parallel, no deps)
 Wave 2:                 [Tool Permission] [Human Handoff] [Task/Todo]
 Wave 3:                          [Subagents]
 Wave 4:                                   [Shell Execution]   (deps shipped)
+Wave 5:  [Thinking Switch] [Context Bar] [Universal MCP+OAuth] [Installable Package]  (parallel, no deps)
+Wave 6:                          [MCP Control Panel]   (deps: F18)
 ```
+
+### Wave 5 — Runtime Control + Connectivity + Distribution (fully parallel)
+All four start immediately; none depend on each other. They ride the shipped TUI
+(F12), MCP client (`mcp_client.py`), and config-loader pattern.
+- **Thinking Effort Switch** (F15, Track E) — runtime `reasoning.effort` control.
+- **Context Progress Bar** (F16, Track E) — >50% usage meter, bottom-right TUI.
+- **Universal MCP Connectors + OAuth** (F18, Track F) — all transports incl.
+  OAuth, plus a live connection manager (connect/disconnect/reconnect).
+- **Installable Package + Project Config** (F19, Track G) — pipx/PyPI + binaries;
+  layered `./.deepagent/` → `~/.deepagent/` → bundled-defaults discovery.
+
+### Wave 6 — Composed UI over the new connectivity layer
+- **MCP Control Panel** (F17, Track E + F) — depends on F18's live manager; F12
+  TUI is shipped, so this is a new panel/modal, not a rewire.
 
 ---
 
@@ -663,6 +726,214 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
+### F15 — Thinking Effort Switch  *(Track E · Wave 5)*
+
+- **Goal:** Change the model's reasoning effort (`high`/`medium`/`low`/`off`)
+  **mid-session** from the TUI/REPL — no restart, no env edit — so the user can
+  trade latency for depth per turn.
+- **Codebase impact:** Low. Today reasoning is frozen at startup:
+  [config.py](app/core/config.py) reads `OPENROUTER_REASONING_EFFORT` once and
+  bakes `extra_body={"reasoning":{"effort":…}}` into `get_llm()`
+  ([config.py:404-407](app/core/config.py)). The switch makes effort a *runtime*
+  parameter and rebinds the LLM, reusing the existing rebuild precedent
+  (`ChatSession.rebuild_for_model` in [session.py](app/commands/session.py)).
+- **Files:** [config.py](app/core/config.py) (`get_llm(..., reasoning_effort=…)`
+  param overriding the env default; honor `supports_parameter(model,"reasoning")`),
+  [session.py](app/commands/session.py) (`rebuild_for_effort` mirroring
+  `rebuild_for_model`), [builtins.py](app/commands/builtins.py) (`/think
+  <high|medium|low|off>` command), [app/tui/app.py](app/tui/app.py) +
+  [widgets.py](app/tui/widgets.py) (footer effort indicator + a key-binding that
+  cycles effort), [main.py](app/main.py) (REPL `/think`).
+- **Approach:** Thread `reasoning_effort` through the same path `model` already
+  takes (`AgentProfile.model` → `get_llm`). `/think` (and a TUI keybinding) mutate
+  session state and call `rebuild_for_effort`, which rebuilds `llm_with_tools` and
+  the graph binding exactly like a model swap. Gate on the model catalog: if the
+  active model doesn't support `reasoning`, show a clear "model has no thinking"
+  message instead of a 400. Show the live value in the footer.
+- **Depends on:** Nothing. Soft: F14 Commands (`/think` registers into the table),
+  F12 TUI (footer/keybinding surface) — both shipped.
+- **Parallel-safe:** Yes — additive footer widget + a config param; parallel with
+  F16. Coordinate `app/tui/app.py` edits with other Track-E add-ons.
+- **Risks:** Mid-stream switch must land at a clean turn boundary (apply on the
+  *next* turn, never mid-stream); models that reject `reasoning` (guard via
+  `model_specs`); ensure the summary LLM stays reasoning-off regardless.
+- **Acceptance:** `/think low` then a turn runs at low effort; footer reflects it;
+  survives across turns; unsupported model degrades with a message; no restart.
+- **Size:** M.
+
+---
+
+### F16 — Context Progress Bar  *(Track E · Wave 5)*
+
+- **Goal:** A live context-usage meter that appears at the **bottom-right of the
+  TUI once usage passes 50%** of the usable input budget, so the user sees
+  compaction approaching.
+- **Codebase impact:** Low, TUI-local. The math already exists — compaction
+  computes the exact budget every turn:
+  [window.py](app/compaction/window.py) `usable_input_budget` /
+  `trigger_tokens` and [tokenizer.py](app/compaction/tokenizer.py)
+  `count_request_tokens`. The footer already reads token usage from stream
+  `values` ([widgets.py:318-361](app/tui/widgets.py) `StatusFooter`). F16 turns
+  those numbers into a percentage gauge.
+- **Files:** [widgets.py](app/tui/widgets.py) (new `ContextMeter` Static/widget,
+  bottom-right, hidden below 50%, color-ramps amber→red toward the trigger),
+  [app/tui/app.py](app/tui/app.py) (mount it; update on each stream `values`
+  event), [styles.tcss](app/tui/styles.tcss) (dock bottom-right),
+  small reuse of [window.py](app/compaction/window.py) to expose
+  `usable_input_budget` + `trigger_tokens` for the denominator (no compaction
+  topology change).
+- **Approach:** On each render tick, compute `pct = current_request_tokens /
+  usable_input_budget(model)`. Below `0.5` the widget is hidden; at/above it
+  docks bottom-right showing `▕▏ NN%` with the compaction trigger marked, ramping
+  color as `pct → trigger_pct`. Pull the denominator from the same model-aware
+  budget compaction uses so the bar and the actual trigger never disagree.
+- **Depends on:** Nothing. Soft: F12 TUI (shipped). Reuses compaction window math.
+- **Parallel-safe:** Yes — a self-contained docked widget; parallel with F15.
+- **Risks:** Token count drift vs the real trigger (share one source of truth in
+  `window.py`); cheap per-tick recompute (reuse the already-counted request
+  tokens, don't re-tokenize); terminal-resize layout for the docked corner.
+- **Acceptance:** Below 50% nothing shows; crossing 50% reveals the bar bottom-
+  right; it tracks toward the trigger and matches when compaction actually fires;
+  resize-safe.
+- **Size:** S/M.
+
+---
+
+### F18 — Universal MCP Connectors + OAuth  *(Track F · Wave 5)*
+
+- **Goal:** Support **every** MCP connector kind — `stdio`, `sse`,
+  `streamable_http`, `websocket`, **and OAuth-protected HTTP servers** — and add
+  a **live connection manager** so servers can be connected, disconnected, and
+  **reconnected at runtime** (the backbone the F17 panel drives).
+- **Codebase impact:** Centered on [mcp_client.py](app/tools/mcp_client.py),
+  which today builds connections (`_build_connection`) and fetches tools eagerly
+  per call with **no persistent session and no auth flow** — every
+  `get_tools()` opens and closes a fresh session ([mcp_client.py:6-13](app/tools/mcp_client.py)).
+  F18 adds (a) an OAuth connection builder and (b) a long-lived manager with
+  reconnect.
+- **Files:** [mcp_client.py](app/tools/mcp_client.py) (OAuth branch in
+  `_build_connection`; pass the MCP SDK auth provider / bearer headers), new
+  `app/tools/mcp_manager.py` (`McpManager`: per-server lifecycle —
+  `connect`/`disconnect`/`reconnect`/`status`, holds the `MultiServerMCPClient`,
+  re-ingests on reconnect), new `app/tools/oauth.py` (OAuth2 authorization-code +
+  device-code flows, PKCE, token cache under `data/mcp_oauth/`, refresh),
+  `mcp_servers.yaml` schema (`auth:` block — `type: oauth`, `client_id`,
+  `scopes`, `token_url`/discovery), [bootstrap.py](app/tools/bootstrap.py)
+  (`reingest_mcp_server` to swap one server's tools in the live registry),
+  [config.py](app/core/config.py) (`load_mcp_config` already exists).
+- **Approach:** Keep the per-transport `_build_connection` switch and add an
+  `auth` overlay: for `type: oauth`, run the flow (`oauth.py`) once, cache tokens,
+  inject `Authorization: Bearer` (and auto-refresh) into the `streamable_http`/
+  `sse` connection headers. The `McpManager` holds connection state per server
+  (`disconnected`/`connecting`/`connected`/`error` + last error), exposes async
+  `connect/disconnect/reconnect`, and on (re)connect fetches tools and calls
+  `reingest_mcp_server` so the registry/discovery surface stays current. Failures
+  stay non-fatal (existing `_fetch_one` posture).
+- **Depends on:** Nothing hard. Lean on `langchain-mcp-adapters` auth support +
+  the MCP Python SDK OAuth provider (verify current API via Context7 before
+  coding).
+- **Parallel-safe:** Yes — owns the MCP client layer (Track F). Coordinate the
+  `reingest_mcp_server` addition with `bootstrap.py`.
+- **Risks:** OAuth flow needs a browser/callback or device code — must work
+  headless (device code) and in TUI; token storage security (scrub like env,
+  `data/` perms); reconnect must not double-register tools (idempotent re-ingest);
+  long-lived sessions vs the current open/close-per-call simplicity (lifecycle +
+  cleanup on exit).
+- **Acceptance:** An OAuth-protected MCP server authenticates and its tools load;
+  all four transports work; a server can be disconnected and reconnected at
+  runtime with its tools re-ingested; failures stay non-fatal; tokens refresh.
+- **Size:** L.
+
+---
+
+### F17 — MCP Control Panel  *(Track E + F · Wave 6)*
+
+- **Goal:** A Claude-Code-style **MCP panel in the TUI** — list configured
+  servers with live status, view their tools, and **connect / disconnect /
+  reconnect** a server on demand without restarting.
+- **Codebase impact:** UI over Track F. The graph and registry are untouched; the
+  panel is a new Textual screen/modal driving `McpManager` (F18). Mirrors the
+  existing modal pattern ([app/tui/modals.py](app/tui/modals.py) `ApprovalModal`).
+- **Files:** new `app/tui/mcp_panel.py` (a `ModalScreen` listing servers ×
+  status × tool counts, with connect/reconnect/disconnect actions),
+  [app/tui/app.py](app/tui/app.py) (keybinding + action to open it),
+  [builtins.py](app/commands/builtins.py) (`/mcp` command opens the panel / prints
+  status in the REPL), reads `McpManager.status()` and calls its
+  `connect/disconnect/reconnect` (F18), [styles.tcss](app/tui/styles.tcss).
+- **Approach:** The panel renders `McpManager`'s per-server status and tool
+  inventory; row actions call the manager's async lifecycle methods and refresh on
+  completion (spinner while `connecting`, error text on failure). `/mcp` works in
+  both surfaces — opens the panel in the TUI, prints a status table in the REPL.
+  No registry rewrite: re-ingest is the manager's job (F18).
+- **Depends on:** **F18** (hard — needs the live manager + status API). Soft: F12
+  TUI (shipped), F14 Commands (`/mcp`).
+- **Parallel-safe:** No vs F18 (sequence after it). Parallel with F15/F16 once
+  F18's manager API is stubbed; coordinate `app/tui/app.py` edits within Track E.
+- **Risks:** Async lifecycle actions blocking the UI thread (run in workers, never
+  on the event loop); stale status after background reconnect (subscribe/refresh);
+  OAuth flow surfacing *inside* the TUI (delegate to F18, show a "authorize in
+  browser / enter code" prompt).
+- **Acceptance:** Panel lists every configured server with live status; a down
+  server reconnects from the panel and its tools reappear in discovery; `/mcp`
+  works in TUI and REPL; UI never freezes during a connect.
+- **Size:** L.
+
+---
+
+### F19 — Installable Package + Project-Based Config  *(Track G · Wave 5)*
+
+- **Goal:** Make DeepAgent an **installable, OS-wide CLI** (`deepagent`) that runs
+  from **any directory** with **per-directory settings, policies, agents, skills,
+  and subagents** — Claude-Code-style. Distributed **pipx/PyPI first, standalone
+  binaries (Linux/Windows/macOS) as a second artifact**. Config resolves by
+  **layered discovery**: `./.deepagent/` (project) → `~/.deepagent/` (user) →
+  bundled package defaults.
+- **Codebase impact:** Two parts. (1) **Packaging** — add a console entry point +
+  build config; bundle the default agents/skills as package data. (2)
+  **Config discovery** — today paths anchor to the repo root
+  ([paths.py](app/core/paths.py) `PROJECT_ROOT`, `AGENTS_DIR`, `SKILLS_DIR`,
+  `DATA_DIR`) and `AgentProfile` resolves `app/agents/<id>/`
+  ([agent_profiles.py](app/core/agent_profiles.py)). F19 generalizes both into a
+  precedence chain so the *current working directory* can own config.
+- **Files:** [pyproject.toml](pyproject.toml) (`[project.scripts] deepagent =
+  "app.main:main_cli"`, build backend, package-data for bundled
+  `app/agents/`+`skills/`), [paths.py](app/core/paths.py) (resolve layered roots:
+  cwd `.deepagent/` → `~/.deepagent/` → installed package dir; `DATA_DIR` →
+  project-local `.deepagent/data/`), [agent_profiles.py](app/core/agent_profiles.py)
+  (search agents/subagents/skills across the layer chain, most-specific wins;
+  per-file fallback already exists — extend it across layers), new
+  `app/cli/init.py` (`deepagent init` scaffolds `./.deepagent/` with starter
+  agents/policies in the cwd), packaging CI (PyInstaller/Nuitka spec +
+  GitHub Actions release matrix for the three OSes), [startup.py](app/cli/startup.py)
+  (model downloads land under the resolved data dir).
+- **Approach:** Introduce a `resolve_config_layers()` that returns the ordered
+  search roots; every existing `load_*`/profile lookup walks it (cwd project dir
+  shadows user dir shadows bundled defaults), so a project folder can ship its own
+  `agents/`, `.subagents/`, `skills/`, and policy YAMLs while still inheriting
+  unset files from the user/bundled layers. `deepagent init` writes a minimal
+  `./.deepagent/`. Packaging: a `[project.scripts]` entry for pipx/PyPI first;
+  then a frozen-binary build (lazy/optional audio + ML deps so the base binary
+  stays sane). Keep the repo-root layout working in dev (it becomes the "bundled
+  defaults" layer).
+- **Depends on:** Nothing hard. Soft coordination: any feature touching
+  `agent_profiles.py` resolution (F17/F18 read MCP config via the profile) — land
+  the layering as an additive resolver so their `load_*` calls are unaffected.
+- **Parallel-safe:** Yes — own track (G); no graph/driver-loop/TUI code. The one
+  shared file is `agent_profiles.py` (additive layer resolver).
+- **Risks:** `PROJECT_ROOT` is referenced widely — audit every consumer before
+  repointing (grep `paths.py` importers); frozen binaries + native deps
+  (faster-whisper/torch/spaCy) bloat/break — keep them optional extras, binary
+  ships the text core; Windows/macOS path + permission quirks; data-dir migration
+  for existing `./data/` users (back-compat shim).
+- **Acceptance:** `pipx install` yields a working `deepagent` on all three OSes;
+  running it in a folder with `./.deepagent/` uses that folder's agents/policies/
+  skills/subagents, falling back to user then bundled defaults; `deepagent init`
+  scaffolds a project; standalone binary launches the text core without a host
+  Python; dev repo-root run still works.
+- **Size:** XL.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -683,6 +954,18 @@ Parallel-safe · Risks · Acceptance · Size.**
   [agent_profiles.py](app/core/agent_profiles.py) per-file-fallback pattern and
   add a `load_*` to [config.py](app/core/config.py) — keep the four-loader
   symmetry.
+- **Config discovery becomes layered (F19):** the per-file fallback in
+  [agent_profiles.py](app/core/agent_profiles.py) generalizes from "agent folder →
+  root default" to a **layer chain** (`./.deepagent/` → `~/.deepagent/` → bundled
+  package defaults). Land it as an additive `resolve_config_layers()` so every
+  existing `load_*` keeps working unchanged; the repo root becomes the "bundled
+  defaults" layer in dev. Audit all [paths.py](app/core/paths.py) consumers before
+  repointing `PROJECT_ROOT`/`DATA_DIR`.
+- **MCP becomes stateful (F18):** the open/close-per-call MCP client gains a
+  long-lived `McpManager`. Reconnect must re-ingest tools **idempotently** into
+  the shared `ToolRegistry`, and OAuth token caches follow the same secret-scrub
+  discipline as the env passthrough. The F17 panel and any future surface drive
+  the manager API, never the client directly.
 - **Compaction interaction:** Interrupts (F5/F6/F7) and new injected prompt
   blocks (F3 memory, F8 todos) ride alongside the compaction summary
   ([nodes.py:119-126](app/graph/nodes.py)). Verify token accounting in
@@ -719,6 +1002,11 @@ Parallel-safe · Risks · Acceptance · Size.**
 | 2 | Voice I/O | E | 2 | — (soft: Multimodal, Commands) | L |
 | 2 | Chat Queue | E | 2 | — (soft: HITL) | L |
 | 3 | CLI Revamp (TUI + `-p`) | E | 3 | — (soft: Todos, HITL, Voice, Queue, Commands) | L |
+| 5 | Thinking Effort Switch | E | 5 | — (soft: Commands, TUI) | M |
+| 5 | Context Progress Bar | E | 5 | — (soft: TUI) | S/M |
+| 5 | Universal MCP Connectors + OAuth | F | 5 | — | L |
+| 5 | Installable Package + Project Config | G | 5 | — | XL |
+| 6 | MCP Control Panel | E + F | 6 | F18 | L |
 
 **Parallel start (day one):** Hooks + HITL (B), Retry + Multimodal (A),
 Self-Improving Memory (C) — five workstreams with no cross-dependencies.
@@ -728,3 +1016,12 @@ is the registry the rest of Track E plugs into. Permission, Handoff, Subagents,
 and Shell join as their dependencies land. Within Track E the order is
 **Commands → Voice/Queue → CLI Revamp** (the TUI rewrite lands last so it
 renders every other surface).
+
+**Batch 2 parallel start:** F15 (Thinking Switch), F16 (Context Bar), F18
+(Universal MCP + OAuth), and F19 (Installable Package) have **no cross-deps** and
+start together in Wave 5 — three tracks at once (E, F, G). F17 (MCP Control
+Panel) is the only sequenced Batch-2 item: it waits for F18's live manager, then
+lands in Wave 6 as a TUI panel over the shipped F12 surface. Within Track E,
+F15/F16 are independent additive widgets (parallel with each other); all
+`app/tui/app.py` edits across F15/F16/F17 are batched through one owner like the
+`main.py` contention rule.

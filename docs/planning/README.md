@@ -1,6 +1,6 @@
 # Feature Planning — Index
 
-Detailed, code-grounded implementation plans for the fourteen roadmap features
+Detailed, code-grounded implementation plans for the nineteen roadmap features
 (see [`../../ROADMAP.md`](../../ROADMAP.md) for the high-level sequencing,
 parallel tracks, and dependency graph). Each plan here matches the depth of the
 existing design notes ([`../guardrails.md`](../guardrails.md),
@@ -39,6 +39,17 @@ acceptance criteria, testing, and a phased task checklist.
 | 12 | [CLI Revamp (TUI + `-p`)](12-cli-revamp.md) | E | 3 | — (soft: 02, 08, 11, 13, 14) | L |
 | 13 | [Chat Queue](13-chat-queue.md) | E | 2 | — (soft: 02, 12) | L |
 | 14 | [Command System (slash)](14-command-system.md) | E | 1 | — | M |
+| 15 | [Thinking Effort Switch](15-thinking-switch.md) | E | 5 | — (soft: 12, 14) | M |
+| 16 | [Context Progress Bar](16-context-progress-bar.md) | E | 5 | — (soft: 12) | S/M |
+| 17 | [MCP Control Panel](17-mcp-control-panel.md) | E + F | 6 | 18 | L |
+| 18 | [Universal MCP Connectors + OAuth](18-universal-mcp-oauth.md) | F | 5 | — | L |
+| 19 | [Installable Package + Project Config](19-installable-package.md) | G | 5 | — | XL |
+
+> **Batch 2 (15–19)** adds two new tracks — **F** (MCP & Connectivity, plan 18)
+> and **G** (Distribution & Packaging, plan 19) — plus three Track-E TUI add-ons
+> (15, 16, 17). Decisions locked for this batch: **packaging = pipx/PyPI primary +
+> standalone binaries later**; **project config = layered discovery**
+> (`./.deepagent/` → `~/.deepagent/` → bundled package defaults).
 
 ## Build order
 
@@ -48,11 +59,17 @@ Wave 1:  03 Retry · 04 Multimodal · 05 Self-Improving Memory · 14 Command Sys
 Wave 2:  06 Tool Permission · 07 Human Handoff · 08 Task/Todo · 11 Voice · 13 Chat Queue
 Wave 3:  09 Subagents · 12 CLI Revamp (TUI + -p)
 Wave 4:  10 Shell Execution   (deps 06/01/02 shipped)
+Wave 5:  15 Thinking Switch · 16 Context Bar · 18 Universal MCP+OAuth · 19 Installable Package   (parallel, no deps)
+Wave 6:  17 MCP Control Panel   (deps 18)
 ```
 
 Day-one parallel starts: 01, 02 (Track B) · 03, 04 (Track A) · 05 (Track C) ·
 08 (Track D, needs only a coordinated `app/graph/state.py` field batch) ·
 14 (Track E foundation — the slash-command registry the rest of Track E plugs into).
+
+Batch-2 parallel starts (after F12 TUI shipped): 15, 16 (Track E TUI add-ons) ·
+18 (Track F, MCP client layer) · 19 (Track G, packaging + layered config) — four
+workstreams, three tracks, no cross-deps. 17 follows 18 (Wave 6).
 
 **Track E (Interface & UX)** — plans 11–14 never touch graph topology but all
 converge on `app/main.py` / `app/cli/chat_once.py`, so the track is internally
@@ -74,3 +91,19 @@ voice state, queue depth, the command palette).
   plans 11, 12, 13, 14 all edit the driver loop. Serialize within Track E
   (14 → 11/13 → 12). Plan 12 extracts the shared turn core into
   `app/cli/runner.py`; land it mindful that 11/13/14 also touch these files.
+- **`app/tui/` is the Batch-2 Track-E contention point** — plans 15 (footer
+  effort indicator), 16 (`ContextMeter` widget), and 17 (MCP panel modal) all add
+  to `app/tui/app.py` / `widgets.py` / `styles.tcss`. They are additive (new
+  widgets/screens, no rewire of the shipped F12 TUI); batch the `app.py` edits
+  through one owner like the `main.py` rule above.
+- **`app/tools/mcp_client.py` becomes stateful (plan 18)** — the open/close-per-
+  call client gains a long-lived `McpManager` + OAuth. Reconnect must re-ingest
+  tools **idempotently** into the shared `ToolRegistry`; plan 17 drives the
+  manager API, never the client directly. Coordinate the `reingest_mcp_server`
+  addition with `app/tools/bootstrap.py`.
+- **`app/core/agent_profiles.py` config resolution generalizes (plan 19)** — the
+  per-file fallback becomes a **layer chain** (`./.deepagent/` → `~/.deepagent/` →
+  bundled defaults) via an additive `resolve_config_layers()`. Land it so every
+  existing `load_*` keeps working unchanged; audit `app/core/paths.py` consumers
+  before repointing `PROJECT_ROOT` / `DATA_DIR`. Plans 17/18 read MCP config via
+  the profile, so keep the resolver backward-compatible.
