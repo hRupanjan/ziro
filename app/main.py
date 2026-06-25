@@ -51,20 +51,35 @@ def render_banner(agent_id: str, model: str, user_id: str, thread_id: str) -> Gr
     return Group(Rule(style="rule.line"), head, session, resume)
 
 
+def _resolve_initial_theme(flag: str | None) -> str:
+    """Startup theme precedence: --theme flag > saved pref > 'carbon'."""
+    from app.core.ui_prefs import get_theme_pref
+
+    return flag or get_theme_pref() or "carbon"
+
+
 async def chat(
     user_id: str,
     thread_id: str | None = None,
     agent: str | None = None,
     attach: list[str] | None = None,
     voice: bool = False,
+    theme: str | None = None,
 ) -> None:
+    from app.tui.theme import active, set_active, to_rich_theme
+
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
+    # Resolve the startup theme (flag > saved pref > carbon) before building the console.
+    try:
+        set_active(_resolve_initial_theme(theme))
+    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → carbon
+        set_active("carbon")
     # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
-    # (the amber rule) — a legacy Windows cp1252 console would otherwise crash on it.
+    # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()
-    console = Console(theme=REPL_THEME)
+    console = Console(theme=to_rich_theme(active()))
 
     commands = CommandRegistry()
     register_builtins(commands)  # F11/F13/F12 also register here
@@ -417,7 +432,10 @@ def _launch_tui(args) -> bool:
     if "e" in err:
         raise err["e"]
 
-    app = DeepAgentTUI(runner, graph_loop=graph_loop)
+    app = DeepAgentTUI(
+        runner, graph_loop=graph_loop,
+        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
+    )
     try:
         app.run()  # blocks on the main thread; owns the terminal + its own UI loop
     finally:
@@ -465,6 +483,10 @@ def main() -> None:
         "--no-tui", action="store_true",
         help="Force the plain rich REPL instead of the Textual TUI.",
     )
+    parser.add_argument(
+        "--theme", default=None,
+        help="UI theme name (overrides the saved preference for this launch).",
+    )
     args = parser.parse_args()
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
@@ -497,6 +519,7 @@ def main() -> None:
                 agent=args.agent,
                 attach=args.attach,
                 voice=args.voice,
+                theme=args.theme,
             )
         )
     except KeyboardInterrupt:
