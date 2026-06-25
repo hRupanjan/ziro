@@ -138,6 +138,34 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/theme [name]: switch the UI theme live (and persist the choice).
+
+    Bare lists the discovered themes; an unknown name lists without switching.
+    The live swap uses Rich's stackable push_theme so the next prompt + reply
+    render in the new palette."""
+    from app.core.ui_prefs import set_theme_pref
+    from app.tui.theme import active, discover_palettes, set_active, to_rich_theme
+
+    palettes = discover_palettes()
+    if not arg:
+        console.print("[bold]Themes:[/bold]")
+        current = active().name
+        for n, p in sorted(palettes.items()):
+            mark = "→" if n == current else " "
+            console.print(f"  {mark} [cyan]{n}[/cyan] — {p.label}")
+        return CommandResult()
+    name = arg.strip()
+    if name not in palettes:
+        console.print(f"[yellow]Unknown theme: {name}. Type /theme to list.[/yellow]")
+        return CommandResult()
+    set_active(name)
+    console.push_theme(to_rich_theme(active()))
+    set_theme_pref(name)
+    console.print(f"[green]theme → {name}[/green]")
+    return CommandResult()
+
+
 def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("help", "List commands.", _help, usage="/help", aliases=("h",))
@@ -152,6 +180,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("model", "Switch the model (rebuilds the llm).", _model,
                 usage="/model [id]")
+    )
+    registry.register(
+        Command("theme", "Switch the UI theme (live + persisted).", _theme,
+                usage="/theme [name]")
     )
     registry.register(
         Command("clear", "Start a fresh thread (same agent).", _clear, usage="/clear")

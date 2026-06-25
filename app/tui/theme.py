@@ -1,54 +1,168 @@
-"""Carbon palette for the DeepAgent UI (TUI + REPL).
+"""Themes for the DeepAgent UI (TUI + REPL).
 
-Single source of truth for the redesign: a Textual ``Theme`` plus the two accent
-constants used by the handful of direct-markup spots (TUI speaker labels, REPL
-banner/prompts). Carbon-black background, two accents only — amber (primary) and
-steel-blue (secondary); a muted red is reserved strictly for error states.
+A theme is **data** — a YAML file of eight semantic color slots (roles, not literal
+color names). This module owns the palette model, a loader, three-root discovery,
+Textual+Rich converters, and a module-level *active palette* pointer that widgets
+read at render time so a ``/theme`` switch recolors everything live.
+
+Carbon (the shipped default, amber + steel on carbon black) is synthesized in code
+(``BUILTIN_CARBON``) so the app is never themeless even if its YAML is absent.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
+import yaml
+from loguru import logger
+from rich.theme import Theme as RichTheme
 from textual.theme import Theme
 
-# The two brand accents (+ neutral dim + a semantic error color).
-AMBER = "#E8A33D"   # primary: you, focus, in-progress, prompt caret, tokens
-STEEL = "#6FA8C7"   # secondary: agent, section headers, hairline borders
-MUTED = "#6B7280"   # dim secondary text / meta / scroll hints
-ERROR = "#C5524A"   # semantic only: error / refusal lines
+from app.core.paths import APP_DIR, PROJECT_ROOT
 
-CARBON = Theme(
-    name="deepagent-carbon",
-    primary=AMBER,
-    secondary=STEEL,
-    accent=AMBER,
-    warning=AMBER,
-    error=ERROR,
-    success=STEEL,
-    foreground="#D7D3CA",
-    background="#0E0F13",
-    surface="#15171C",
-    panel="#1B1E25",
-    dark=True,
-    variables={
-        "text-muted": MUTED,
-        "border": STEEL,
-        "border-blurred": MUTED,
-    },
+# Back-compat carbon literals (some tests + the carbon palette reference these).
+AMBER = "#E8A33D"
+STEEL = "#6FA8C7"
+MUTED = "#6B7280"
+ERROR = "#C5524A"
+
+_SLOTS = (
+    "background", "surface", "panel", "foreground",
+    "primary", "secondary", "muted", "error",
 )
 
 
-def apply_theme(app: Any) -> bool:
-    """Register + activate the carbon theme on ``app``.
+@dataclass(frozen=True)
+class Palette:
+    """A named set of UI color slots. Roles, not literal color names, so any
+    palette maps cleanly onto the same widgets."""
 
-    Wrapped so a future Textual Theme-API change degrades to the built-in dark
-    theme instead of wedging startup. Returns ``True`` on success, ``False`` if
-    registration/activation raised.
-    """
+    name: str
+    label: str
+    background: str
+    surface: str
+    panel: str
+    foreground: str
+    primary: str
+    secondary: str
+    muted: str
+    error: str
+
+
+BUILTIN_CARBON = Palette(
+    name="carbon", label="Carbon",
+    background="#0E0F13", surface="#15171C", panel="#1B1E25",
+    foreground="#D7D3CA", primary=AMBER, secondary=STEEL, muted=MUTED, error=ERROR,
+)
+
+
+def load_palette(path: Path) -> Palette:
+    """Parse one theme YAML file into a Palette. Raises ValueError on a missing slot."""
+    data: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    missing = [s for s in _SLOTS if not data.get(s)]
+    if missing:
+        raise ValueError(f"theme {path.name} missing slots: {', '.join(missing)}")
+    name = str(data.get("name") or path.stem)
+    return Palette(
+        name=name,
+        label=str(data.get("label") or name.title()),
+        background=data["background"], surface=data["surface"], panel=data["panel"],
+        foreground=data["foreground"], primary=data["primary"],
+        secondary=data["secondary"], muted=data["muted"], error=data["error"],
+    )
+
+
+# Per-name Textual Theme cache so a palette maps to a stable object (and carbon
+# maps to the legacy CARBON instance the back-compat tests pin).
+_THEME_CACHE: dict[str, Theme] = {}
+
+
+def to_textual_theme(p: Palette) -> Theme:
+    cached = _THEME_CACHE.get(p.name)
+    if cached is not None:
+        return cached
+    theme = Theme(
+        name=f"deepagent-{p.name}",
+        primary=p.primary, secondary=p.secondary, accent=p.primary,
+        warning=p.primary, error=p.error, success=p.secondary,
+        foreground=p.foreground, background=p.background,
+        surface=p.surface, panel=p.panel, dark=True,
+        variables={"text-muted": p.muted, "border": p.secondary,
+                   "border-blurred": p.muted},
+    )
+    _THEME_CACHE[p.name] = theme
+    return theme
+
+
+def to_rich_theme(p: Palette) -> RichTheme:
+    return RichTheme({
+        "you": f"bold {p.primary}",
+        "agent": f"bold {p.secondary}",
+        "meta": p.muted,
+        "wordmark": f"bold {p.foreground}",
+        "rule.line": p.primary,
+    })
+
+
+# The legacy carbon Textual Theme — seed the cache so to_textual_theme(carbon) is it.
+CARBON = to_textual_theme(BUILTIN_CARBON)
+
+# Discovery roots (module-level so tests can monkeypatch them).
+BUNDLED_THEMES = APP_DIR / "tui" / "themes"
+HOME_THEMES = Path.home() / ".deepagent" / "themes"
+
+
+def _scan(root: Path, out: dict[str, Palette]) -> None:
+    if not root.is_dir():
+        return
+    for f in sorted(root.glob("*.yaml")):
+        try:
+            p = load_palette(f)
+        except Exception as exc:  # noqa: BLE001 — one bad file must not break discovery
+            logger.warning("skipping theme {}: {}", f.name, exc)
+            continue
+        out[p.name] = p  # later roots override earlier by name
+
+
+def discover_palettes() -> dict[str, Palette]:
+    """All themes by name, across the three roots (later overrides earlier).
+    Carbon is always present even if no file defines it."""
+    out: dict[str, Palette] = {"carbon": BUILTIN_CARBON}
+    _scan(BUNDLED_THEMES, out)
+    _scan(PROJECT_ROOT / "themes", out)
+    _scan(HOME_THEMES, out)
+    return out
+
+
+_ACTIVE: Palette = BUILTIN_CARBON
+
+
+def active() -> Palette:
+    return _ACTIVE
+
+
+def set_active(name_or_palette: "str | Palette") -> Palette:
+    """Set the active palette. A str is resolved via discovery (KeyError if unknown)."""
+    global _ACTIVE
+    if isinstance(name_or_palette, Palette):
+        _ACTIVE = name_or_palette
+    else:
+        _ACTIVE = discover_palettes()[name_or_palette]
+    return _ACTIVE
+
+
+def apply_theme(app: Any, name: str | None = None) -> bool:
+    """Register + activate a palette's Textual theme on ``app`` and set it active.
+
+    ``name`` None ⇒ use the current active palette. Wrapped: failure returns False
+    and the app keeps its built-in theme."""
     try:
-        app.register_theme(CARBON)
-        app.theme = "deepagent-carbon"
+        p = set_active(name) if name else active()
+        theme = to_textual_theme(p)
+        app.register_theme(theme)
+        app.theme = theme.name
         return True
     except Exception:  # noqa: BLE001 — never fail startup on a cosmetic step
         return False

@@ -1,0 +1,10 @@
+name: gruvbox
+label: Gruvbox
+background: "#1D2021"
+surface: "#282828"
+panel: "#3C3836"
+foreground: "#EBDBB2"
+primary: "#FABD2F"
+secondary: "#83A598"
+muted: "#928374"
+error: "#FB4934"
