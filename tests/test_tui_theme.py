@@ -1,0 +1,125 @@
+"""Tests for the Carbon UI theme (``app/tui/theme.py``) + header + restyles.
+
+Offline + headless. The palette/theme assertions are pure; the header/app
+assertions reuse the fake runner from ``tests/test_tui.py`` under Textual's
+``run_test()`` harness (no LLM, no graph).
+"""
+
+from __future__ import annotations
+
+from app.tui.theme import AMBER, CARBON, ERROR, MUTED, STEEL, apply_theme
+
+
+# ---------------------------------------------------------------------------
+# Task 1 — palette + theme + safe activation
+# ---------------------------------------------------------------------------
+
+
+def test_palette_constants_are_the_two_accents_plus_neutrals():
+    assert AMBER == "#E8A33D"
+    assert STEEL == "#6FA8C7"
+    assert MUTED == "#6B7280"
+    assert ERROR == "#C5524A"
+
+
+def test_carbon_theme_identity_and_palette():
+    assert CARBON.name == "deepagent-carbon"
+    assert CARBON.dark is True
+    assert CARBON.primary == AMBER
+    assert CARBON.secondary == STEEL
+    assert CARBON.background == "#0E0F13"
+    assert CARBON.surface == "#15171C"
+    assert CARBON.panel == "#1B1E25"
+    assert CARBON.foreground == "#D7D3CA"
+
+
+def test_apply_theme_returns_false_and_never_raises_on_failure():
+    class _Boom:
+        def register_theme(self, *_a, **_k):
+            raise RuntimeError("theme API changed")
+
+    assert apply_theme(_Boom()) is False
+
+
+def test_apply_theme_registers_and_activates_on_a_stub_app():
+    class _StubApp:
+        def __init__(self) -> None:
+            self.registered = None
+            self.theme = "textual-dark"
+
+        def register_theme(self, theme) -> None:
+            self.registered = theme
+
+    app = _StubApp()
+    assert apply_theme(app) is True
+    assert app.registered is CARBON
+    assert app.theme == "deepagent-carbon"
+
+
+# ---------------------------------------------------------------------------
+# Task 2 — header bar + theme activation on mount
+# ---------------------------------------------------------------------------
+
+
+async def test_header_bar_renders_wordmark_and_session():
+    from app.tui.widgets import HeaderBar
+
+    hb = HeaderBar()
+    hb.set_session(agent="researcher", model="gpt-4o")
+    assert "DEEPAGENT" in hb.last_text
+    assert "researcher" in hb.last_text
+    assert "gpt-4o" in hb.last_text
+
+
+async def test_app_mounts_header_and_activates_carbon_theme():
+    from app.tui.app import DeepAgentTUI
+    from app.tui.widgets import HeaderBar
+    from tests.test_tui import _FakeRunner
+
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        header = app.query_one(HeaderBar)
+        assert "DEEPAGENT" in header.last_text
+        assert "fake" in header.last_text          # agent id from the fake profile
+        assert app.theme == "deepagent-carbon"     # theme activated on mount
+
+
+# ---------------------------------------------------------------------------
+# Task 3 — colored marks + speaker labels
+# ---------------------------------------------------------------------------
+
+
+def test_sidepane_marks_are_colored_but_vocabulary_preserved():
+    from app.tui.widgets import SidePane
+
+    pane = SidePane()
+    pane.update_state(
+        [
+            {"content": "pend", "status": "pending"},
+            {"content": "doing", "status": "in_progress"},
+            {"content": "finished", "status": "done"},
+        ],
+        ["rag:search_rag"],
+    )
+    text = pane.last_text
+    # canonical marks still present (bug-63 guard) ...
+    assert "[~] doing" in text
+    assert "[✓] finished" in text
+    assert "[ ] pend" in text
+    # ... and the in-progress mark now carries the amber accent.
+    assert AMBER in text
+    # section headers are steel.
+    assert STEEL in text
+
+
+def test_transcript_labels_import_the_accents():
+    # RichLog has no clean post-write string; the meaningful color assertion lives
+    # in SidePane (above). Here we only guarantee the constants the labels use are
+    # importable and the methods run without raising.
+    from app.tui.widgets import TranscriptLog
+
+    log = TranscriptLog()
+    log.add_user("hello")
+    log.add_agent("hi back")
+    assert AMBER and STEEL  # constants importable; label colors verified manually

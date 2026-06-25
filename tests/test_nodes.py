@@ -71,7 +71,7 @@ def test_agent_node_no_custom_prompt_uses_base_system(monkeypatch, tmp_path):
 
     call_args = fake_llm.invoke.call_args[0][0]
     system_msg = next(m for m in call_args if isinstance(m, SystemMessage))
-    assert "helpful" in system_msg.content.lower()
+    assert "autonomous generalist agent" in system_msg.content.lower()
 
 
 def test_agent_node_binds_active_tools(monkeypatch, tmp_path):

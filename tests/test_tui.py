@@ -180,8 +180,18 @@ async def test_approval_modal_button_dismisses_with_response():
 
         app.run_worker(push_and_wait())
         await pilot.pause()
-        # press the "allow" button
-        await pilot.click("#opt-allow")
+        # Wait for the modal button to be mounted AND laid out (non-zero region)
+        # before pressing it — a coordinate click on an un-laid-out widget raises
+        # OutOfBounds. Press the button via its widget reference, which is robust to
+        # the exact on-screen offset.
+        from textual.widgets import Button
+
+        button = app.screen.query_one("#opt-allow", Button)
+        for _ in range(10):
+            if button.region:
+                break
+            await pilot.pause()
+        button.press()
         await pilot.pause()
 
         assert result["value"] == InterruptResponse(action="allow", source="human")

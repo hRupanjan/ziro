@@ -1,7 +1,10 @@
-/* DeepAgent TUI styles (F12). Minimal, valid Textual CSS. */
+/* DeepAgent TUI — Carbon theme. Colors come from app/tui/theme.py (deepagent-carbon);
+   this sheet only references design tokens so the palette stays single-sourced. */
 
 Screen {
     layout: vertical;
+    background: $background;
+    color: $foreground;
 }
 
 #main {
@@ -9,59 +12,79 @@ Screen {
     height: 1fr;
 }
 
-#transcript {
-    height: 1fr;
-    border: round $primary;
-    padding: 0 1;
+/* Identity strip: wordmark + session, with an amber hairline underneath.
+   height 2 = one row of text + the border-bottom rule (height 1 clips the text). */
+#header {
+    height: 2;
+    padding: 0 2;
+    border-bottom: solid $primary;
+    background: $background;
 }
 
-/* transcript is 1fr, so suggestions/working/prompt stack at the bottom of #main,
-   putting the loader + command suggestions directly above the chatbox. */
+#transcript {
+    height: 1fr;
+    border: none;
+    padding: 1 2;
+    background: $background;
+}
+
+/* Loader + command suggestions sit directly above the chatbox. */
 #suggestions {
     height: auto;
     max-height: 14;
-    padding: 0 1;
+    padding: 0 2;
     background: $panel;
-    border: round $accent-darken-1;
+    border: round $secondary;
 }
 
 #working {
     height: 1;
-    padding: 0 1;
+    padding: 0 2;
 }
 
 #prompt {
     height: 3;
-    border: round $accent;
+    border: round $primary;       /* amber: the active input is the focal point */
+    background: $surface;
+    padding: 0 1;
 }
 
 #side {
-    width: 30;
+    width: 32;
     height: 1fr;
-    border: round $secondary;
-    padding: 0 1;
+    border-left: solid $secondary;  /* one quiet hairline separates the pane */
+    padding: 1 2;
+    background: $background;
 }
 
 #footer {
     dock: bottom;
     height: 1;
     background: $panel;
-    color: $text;
-    padding: 0 1;
+    color: $text-muted;
+    padding: 0 2;
 }
 
 #modal {
     align: center middle;
-    width: 60;
+    width: 64;
     height: auto;
-    border: thick $primary;
+    border: round $primary;
     background: $surface;
     padding: 1 2;
 }
 
 #title {
     text-style: bold;
-    color: $warning;
+    color: $primary;
+}
+
+#reason {
+    color: $foreground;
+}
+
+#detail {
+    color: $secondary;
 }
 
 #modal Button {
