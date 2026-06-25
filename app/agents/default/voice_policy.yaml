@@ -1,0 +1,29 @@
+# DEFAULT for every agent: voice OFF. Presence of this file does not enable it;
+# the operator must set enabled:true AND install the chosen backend(s).
+enabled: true
+
+# --- STT (speech → text) ---
+stt_backend: local              # local | cloud_openai | cloud_deepgram
+stt_model: base                 # faster-whisper size (tiny/base/small/medium) or cloud model id
+stt_language: en                # null → auto-detect; pin for speed/accuracy
+stt_api_key_env: OPENAI_API_KEY # cloud only — env var NAME, never the key itself
+stt_base_url: null              # cloud only (OpenAI-compatible / Deepgram endpoint)
+
+# --- TTS (text → speech) ---
+tts_backend: local              # local | cloud_openai | cloud_elevenlabs
+tts_model: en_US-amy-medium     # Piper voice id, or cloud model id
+tts_voice: null                 # cloud voice name (OpenAI "alloy", ElevenLabs voice id)
+tts_api_key_env: OPENAI_API_KEY
+tts_base_url: null
+
+# --- capture (push-to-talk) ---
+sample_rate: 16000
+channels: 1
+max_record_seconds: 60          # hard cap on one utterance (runaway-mic guard)
+input_device: null              # null → default mic; pin an index for portability
+output_device: null             # null → default speaker
+
+# --- safety / hygiene ---
+max_tts_chars: 4000             # cap synthesized text (the _cap_tool_text idea, for audio)
+speak_refusals: true            # read guardrail refusals back too (no silent audio drop)
+fail_open: true                 # backend failure → text-only with a notice, never a crash

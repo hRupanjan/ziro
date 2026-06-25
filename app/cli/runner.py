@@ -1,0 +1,318 @@
+"""Shared run-one-turn core for every DeepAgent front-end (TUI, ``-p`` headless,
+the ``chat_once`` single-shot).
+
+Owns the single copy of: profile resolve → build llm/registry/graph → the
+interrupt-aware ``ainvoke``/resume loop. Front-ends inject an interrupt *renderer*
+(``render_interactive`` / a TUI modal / ``render_non_interactive``) and optionally
+an *event sink* (the TUI uses ``astream`` for incremental paint), and consume a
+``TurnResult`` whose ``to_json()`` is the exact ``chat_once`` JSON contract.
+
+This is the F12 de-duplication lever: the interactive REPL, the headless ``-p``
+path, and the single-shot ``chat_once`` all funnel their turn through
+``TurnRunner.run_turn`` — there is one setup block and one resume loop.
+"""
+
+from __future__ import annotations
+
+import sys
+import uuid
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from typing import Any, AsyncIterator, Awaitable, Callable, Optional
+
+from langchain_core.runnables import RunnableConfig
+from langgraph.types import Command
+
+from app.graph.graph import build_graph
+from app.graph.interrupts import (
+    MAX_INTERRUPT_ROUNDS,
+    InterruptRequest,
+    InterruptResponse,
+    render_non_interactive,
+)
+from app.graph.state import collect_turn_reply, extract_text
+from app.io.attachments import build_human_message, parse_attachments
+from app.core.agent_profiles import select_profile
+from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
+from app.memory.checkpointer import get_checkpointer
+from app.memory.store import get_store
+from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
+from app.tools.mcp_client import build_mcp_tools
+
+# An interrupt renderer maps a request → a response. Sync (render_interactive /
+# render_non_interactive) or async (the TUI modal awaits a human button press).
+Renderer = Callable[
+    [InterruptRequest], "InterruptResponse | Awaitable[InterruptResponse]"
+]
+EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
+
+
+@dataclass
+class TurnResult:
+    """Everything any front-end needs from one turn — superset of the chat_once
+    JSON contract plus the message tail the TUI paints."""
+
+    thread_id: str
+    agent_id: str
+    reply: str
+    guardrail_blocked: bool = False
+    guardrail_reason: Optional[str] = None
+    guardrail_category: Optional[str] = None
+    interrupted: bool = False
+    interrupts: list[dict] = field(default_factory=list)
+    raw: dict = field(default_factory=dict)  # final graph result (TUI reads todos/tools)
+
+    def to_json(self) -> dict:
+        """The EXACT chat_once contract (same keys, same order). Back-compat."""
+        return {
+            "thread_id": self.thread_id,
+            "agent_id": self.agent_id,
+            "reply": self.reply,
+            "guardrail_blocked": self.guardrail_blocked,
+            "guardrail_reason": self.guardrail_reason,
+            "guardrail_category": self.guardrail_category,
+            "interrupted": self.interrupted,
+            "interrupts": self.interrupts,
+        }
+
+
+class TurnRunner:
+    """Async context manager: heavy setup once, many turns. The TUI holds it open
+    for a whole session; ``-p`` / ``chat_once`` open it for exactly one turn."""
+
+    def __init__(
+        self,
+        user_id: str,
+        *,
+        agent: str | None,
+        thread_id: str | None,
+        interactive: bool,
+        model: str | None = None,
+    ):
+        self.user_id = user_id
+        self.interactive = interactive
+        self.profile = select_profile(agent, interactive=interactive)
+        self.thread_id = (
+            thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
+        )
+        # /model override (F14) takes precedence over the agent's pinned model.
+        self.model_override = model
+        self.active_model = model or self.profile.model or OPENROUTER_MODEL
+        self.attach_cfg = self.profile.load_attachment_config()
+        self.graph: Any = None
+        self._store: Any = None
+        self._checkpointer: Any = None
+        self._config = self._build_config()
+
+    def _build_config(self) -> RunnableConfig:
+        cfg: RunnableConfig = {
+            "configurable": {
+                "thread_id": self.thread_id,
+                "user_id": self.user_id,
+                "agent_id": self.profile.agent_id,
+            }
+        }
+        handler = get_langfuse_handler()
+        if handler:
+            cfg["callbacks"] = [handler]
+            cfg["metadata"] = {
+                "langfuse_user_id": self.user_id,
+                "langfuse_session_id": self.thread_id,
+            }
+        return cfg
+
+    def _build_llm(self) -> Any:
+        """Agent llm, or an override-model llm with the correct output budget."""
+        if self.model_override:
+            from app.compaction.window import resolve_output_budget
+            from app.core.config import get_llm
+
+            max_out = resolve_output_budget(
+                self.model_override, self.profile.load_compaction_config()
+            )
+            return get_llm(self.model_override, max_tokens=max_out)
+        return get_agent_llm(self.profile)
+
+    async def _rebuild(self) -> None:
+        """(Re)build llm → registry (+MCP +F09 subagents) → graph for the CURRENT
+        profile/model, using the already-open store + checkpointer. Shared by the
+        initial session build and the live /agent · /model switches (TUI)."""
+        from app.subagents.orchestrator import SpawnContext
+        from app.tools.bootstrap import register_subagent_tools
+
+        llm = self._build_llm()
+        registry = build_local_registry(self._store, profile=self.profile)
+        mcp_tools = await build_mcp_tools(self.profile.load_mcp_config())
+        ingest_mcp_tools(registry, mcp_tools)
+        spawn_ctx = SpawnContext(
+            llm=llm, store=self._store, checkpointer=self._checkpointer,
+            registry=registry,
+            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+        )
+        register_subagent_tools(registry, spawn_ctx, self.profile)
+        self.graph = build_graph(
+            llm, self._store, self._checkpointer, registry=registry, profile=self.profile
+        )
+        self._config = self._build_config()
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator["TurnRunner"]:
+        """Open checkpointer + store, build registry + graph. The single copy of the
+        main.py / chat_once.py setup block (local tools + MCP + F09 subagents)."""
+        async with get_checkpointer() as checkpointer:
+            with get_store() as store:
+                self._store = store
+                self._checkpointer = checkpointer
+                await self._rebuild()
+                yield self
+
+    # ---- live session control (TUI /agent · /model · /thread) ----
+
+    async def switch_agent(self, agent_id: str) -> None:
+        """/agent <id>: switch agent → new profile, fresh thread, rebuilt graph.
+        Mirrors ChatSession.rebuild_for_agent (memory is keyed by agent_id, so a
+        switch starts a fresh thread)."""
+        import uuid as _uuid
+
+        from app.core.agent_profiles import get_agent_profile
+
+        profile = get_agent_profile(agent_id)  # raises ValueError if unknown
+        if not profile.enabled:
+            raise ValueError(f"Agent '{agent_id}' is disabled.")
+        self.profile = profile
+        self.model_override = None
+        self.active_model = profile.model or OPENROUTER_MODEL
+        self.attach_cfg = profile.load_attachment_config()
+        self.thread_id = f"{self.user_id}_{profile.agent_id}_{_uuid.uuid4().hex[:8]}"
+        await self._rebuild()
+
+    async def switch_model(self, model: str) -> None:
+        """/model <id>: override the model and rebuild the graph that binds it."""
+        self.model_override = model
+        self.active_model = model
+        await self._rebuild()
+
+    def switch_thread(self, thread_id: str) -> None:
+        """/thread <id>: swap the thread id (the checkpointer resumes by id — no
+        graph rebuild needed, same agent + model)."""
+        self.thread_id = thread_id
+        self._config = self._build_config()
+
+    def new_thread(self) -> None:
+        """/clear: start a fresh thread on the same agent/model."""
+        import uuid as _uuid
+
+        self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
+        self._config = self._build_config()
+
+    async def get_state_messages(self) -> list:
+        """/save: read the live thread's checkpointed messages (empty on miss).
+
+        Uses the ASYNC state API — the TUI runs on the event loop with an
+        AsyncSqliteSaver, where a sync ``get_state`` raises (cross-thread access)."""
+        try:
+            snapshot = await self.graph.aget_state(self._config)
+            return list(snapshot.values.get("messages", [])) if snapshot else []
+        except Exception:  # noqa: BLE001 — never let a transcript export crash the UI
+            return []
+
+    def make_human(self, raw_text: str, attach: list[str] | None):
+        """F04 multimodal turn — the same parse/build both front-ends used."""
+        clean_text, inline_paths = parse_attachments(raw_text)
+        paths = (attach or []) + inline_paths
+        human = build_human_message(
+            clean_text, paths, self.active_model, self.attach_cfg
+        )
+        return human, paths
+
+    async def run_turn(
+        self,
+        human: Any,
+        *,
+        renderer: Renderer,
+        on_event: EventSink | None = None,
+    ) -> TurnResult:
+        """THE single copy of the interrupt-aware resume loop. Bounded for safety
+        (it was unbounded in main.py — the TUI inherits the chat_once bound)."""
+        invoke_input: "dict | Command" = {"messages": [human]}
+        interrupt_log: list[dict] = []
+        result: dict = {}
+        for _ in range(MAX_INTERRUPT_ROUNDS):
+            result = await self._invoke(invoke_input, on_event)
+            interrupts = result.get("__interrupt__")
+            if not interrupts:
+                break
+            resume_map = {}
+            for intr in interrupts:
+                req = InterruptRequest(**intr.value)
+                resp = renderer(req)
+                if hasattr(resp, "__await__"):  # async TUI modal
+                    resp = await resp  # type: ignore[misc]
+                interrupt_log.append(
+                    {
+                        "kind": req.kind.value,
+                        "reason": req.reason,
+                        "action": resp.action,
+                        "source": resp.source,
+                    }
+                )
+                resume_map[intr.id] = resp.model_dump()
+            invoke_input = Command(resume=resume_map)
+
+        messages = result["messages"]
+        blocked = result.get("guardrail_blocked", False)
+        # On a guardrail block the graph routes to END with a single refusal as the
+        # last message — surface it verbatim. Otherwise assemble the full turn so
+        # answer text the model bundled with tool calls is not dropped (the
+        # "content was missing" bug). See collect_turn_reply.
+        reply = extract_text(messages[-1].content) if blocked else collect_turn_reply(messages)
+        return TurnResult(
+            thread_id=self.thread_id,
+            agent_id=self.profile.agent_id,
+            reply=reply,
+            guardrail_blocked=blocked,
+            guardrail_reason=result.get("guardrail_reason") or None,
+            guardrail_category=result.get("guardrail_category") or None,
+            interrupted=bool(interrupt_log),
+            interrupts=interrupt_log,
+            raw=result,
+        )
+
+    async def _invoke(self, invoke_input: Any, on_event: EventSink | None) -> dict:
+        """ainvoke when no sink; astream (incremental) when the TUI wants events."""
+        if on_event is None:
+            return await self.graph.ainvoke(invoke_input, config=self._config)
+        final: dict = {}
+        async for mode, chunk in self.graph.astream(
+            invoke_input, config=self._config, stream_mode=["messages", "values"]
+        ):
+            if mode == "values":
+                final = chunk  # latest full state (todos, active_tools, messages)
+                on_event({"type": "state", "values": chunk})
+            else:  # ("messages", (msg, metadata)) token stream
+                on_event({"type": "token", "chunk": chunk})
+        return final
+
+
+# ---- the -p / chat_once front-end (one turn, plain or JSON) ----
+
+async def print_once(
+    *,
+    user_id: str,
+    message: str | None,
+    thread_id: str | None,
+    agent: str | None,
+    attach: list[str] | None,
+    model: str | None = None,
+) -> dict:
+    """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
+    (the bare ``-p`` + pipe path)."""
+    if message is None:
+        message = sys.stdin.read().strip()
+    runner = TurnRunner(
+        user_id, agent=agent, thread_id=thread_id, interactive=False, model=model
+    )
+    async with runner.session():
+        human, _ = runner.make_human(message, attach)
+        res = await runner.run_turn(human, renderer=render_non_interactive)
+    return res.to_json()

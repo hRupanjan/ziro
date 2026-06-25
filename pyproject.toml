@@ -37,6 +37,7 @@ dependencies = [
     "langfuse",
     # Utilities
     "httpx", # web_fetch tool HTTP client (F-webfetch); also a LangChain transitive dep
+    "sounddevice>=0.4", # mic capture + speaker playback (voice I/O, F11)
     "python-dotenv",
     "rich>=13.0",
     # PII detection — Presidio needs the spaCy en_core_web_lg model, declared as a
@@ -47,6 +48,7 @@ dependencies = [
     # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
     "llama-cpp-python>=0.3",
     "loguru>=0.7.3",
+    "textual>=8.2.7",
 ]
 
 [dependency-groups]
@@ -55,6 +57,14 @@ dev = [
     "pytest>=9.0.3",
     "types-pyyaml>=6.0.12.20260518",
     "grandalf>=0.8.0",
+]
+
+# Optional local voice-model backends (F11 Voice I/O). Mirrors the documented
+# guardrails-local group: a text-only or cloud-only install carries no audio-model
+# weight. Install with `uv sync --group voice-local`.
+voice-local = [
+    "faster-whisper>=1.0", # local STT (CPU int8)
+    "piper-tts>=1.2",      # local TTS (CPU)
 ]
 
 # Required because en_core_web_lg above is a direct URL (PEP 508) dependency.

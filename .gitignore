@@ -20,4 +20,6 @@ data/*.db
 data/*.db-*
 data/faiss_*/
 data/audit/
+data/voices/
 models/*.gguf
+*.log

@@ -26,8 +26,18 @@ def _schema_bytes(tools: list) -> int:
             pass
     return total
 
+# Generic fallback identity. Agents override it via `intro:` in agent_config.yaml;
+# BASE_SYSTEM itself stays agent-neutral — it describes only the shared workflow.
+DEFAULT_INTRO = (
+    "You are a helpful, knowledgeable assistant with persistent memory "
+    "and access to a knowledge base."
+)
+
+# Agent-neutral operating manual. Identity/persona come from {intro} + {soul_prompt}
+# (both supplied per-agent via agent_config.yaml); everything below describes the
+# harness workflow that is identical for every agent.
 BASE_SYSTEM = """\
-You are a helpful, knowledgeable assistant with persistent memory and access to a knowledge base.
+{intro}
 {soul_prompt}
 
 Core tools (always available):
@@ -152,8 +162,12 @@ def make_agent_node(
 
         agent_cfg = profile.load_agent_config()
         soul = agent_cfg.get("soul_prompt", "")
+        intro = (agent_cfg.get("intro") or DEFAULT_INTRO).strip()
         prompt = BASE_SYSTEM.format(
-            memories=memory_str, namespaces=namespace_str, soul_prompt=soul.strip()
+            intro=intro,
+            memories=memory_str,
+            namespaces=namespace_str,
+            soul_prompt=soul.strip(),
         )
         custom = agent_cfg.get("system_prompt", "")
         if custom:
@@ -544,7 +558,22 @@ def make_dynamic_tool_node(
                 cmd_update = result.update or {}
                 out_messages.extend(cmd_update.get("messages", []))
                 for k, v in cmd_update.items():
-                    if k != "messages":
+                    if k == "messages":
+                        continue
+                    # Multiple Command-returning tools in ONE batch may patch the
+                    # SAME reducer-backed list key (e.g. two update_todo calls).
+                    # Concatenate list patches so EVERY patch reaches the state
+                    # reducer (_merge_todos / _merge_unique); last-write-wins here
+                    # would silently drop all but the final tool's patch. Sentinel
+                    # / scalar values (ReplaceTodos, ReplaceActiveTools, strings)
+                    # keep replacement semantics.
+                    if (
+                        k in state_update
+                        and isinstance(state_update[k], list)
+                        and isinstance(v, list)
+                    ):
+                        state_update[k] = state_update[k] + v
+                    else:
                         state_update[k] = v
             else:
                 out_messages.append(

@@ -111,6 +111,11 @@ def _catalog() -> dict[str, ModelSpec]:
     return _CATALOG
 
 
+def list_model_ids() -> list[str]:
+    """Sorted OpenRouter model ids from the cached catalog (empty if offline)."""
+    return sorted(_catalog().keys())
+
+
 def get_model_spec(model: str | None) -> ModelSpec | None:
     """Return the cached spec for ``model``, or ``None`` if unknown/unavailable."""
     if not model:

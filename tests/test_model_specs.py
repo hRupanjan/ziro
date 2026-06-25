@@ -95,3 +95,24 @@ def test_get_llm_permissive_when_catalog_empty(monkeypatch):
     # Unknown model (empty catalog) → assume support, set max_tokens.
     llm = config_mod.get_llm("ghost", max_tokens=5000)
     assert llm.max_tokens == 5000
+
+
+def test_get_llm_reasoning_rides_extra_body_not_responses_api(monkeypatch):
+    # Regression: reasoning must go through OpenRouter's Chat Completions
+    # ``extra_body`` — NOT the ChatOpenAI ``reasoning=`` ctor param, which flips
+    # langchain-openai to the Responses API and corrupts streamed reasoning history
+    # (the multi-turn 400 in the TUI/voice path).
+    monkeypatch.setattr(config_mod, "OPENROUTER_REASONING_EFFORT", "medium")
+    _seed(monkeypatch, {"m": ModelSpec("m", 128000, 8192, frozenset({"reasoning"}))})
+    llm = config_mod.get_llm("m")
+    assert llm.extra_body == {"reasoning": {"effort": "medium"}}
+    # not on the Responses API, and the reasoning= ctor param is unset
+    assert getattr(llm, "use_responses_api", False) in (False, None)
+    assert getattr(llm, "reasoning", None) is None
+
+
+def test_get_llm_no_reasoning_when_unsupported(monkeypatch):
+    monkeypatch.setattr(config_mod, "OPENROUTER_REASONING_EFFORT", "medium")
+    _seed(monkeypatch, {"m": ModelSpec("m", 128000, 8192, frozenset({"tools"}))})
+    llm = config_mod.get_llm("m")
+    assert getattr(llm, "extra_body", None) in (None, {})

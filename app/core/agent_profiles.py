@@ -45,8 +45,10 @@ if TYPE_CHECKING:
     from app.io.attachments import AttachmentConfig
     from app.memory.models import MemoryConfig
     from app.permissions.models import PermissionPolicy
+    from app.queue.models import QueueConfig
     from app.subagents.models import SpawnPolicy
     from app.tools.shell_models import ShellConfig
+    from app.voice.models import VoiceConfig
     from app.webfetch.models import WebFetchConfig
 
 from app.core.paths import AGENTS_DIR
@@ -181,6 +183,16 @@ class AgentProfile:
         from app.core.config import load_shell_config
 
         return load_shell_config(self._resolve("shell_policy.yaml"))
+
+    def load_voice_config(self) -> "VoiceConfig":
+        from app.core.config import load_voice_config
+
+        return load_voice_config(self._resolve("voice_policy.yaml"))
+
+    def load_queue_config(self) -> "QueueConfig":
+        from app.core.config import load_queue_config
+
+        return load_queue_config(self._resolve("queue_policy.yaml"))
 
 
 def _read_manifest() -> dict:

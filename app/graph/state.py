@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from typing import Annotated, Union
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph.message import add_messages
 from typing_extensions import TypedDict
 
@@ -71,6 +71,38 @@ def extract_text(content) -> str:
     if isinstance(content, list):
         return "\n".join(block["text"] for block in content if block.get("type") == "text")
     return str(content)
+
+
+def collect_turn_reply(messages: list[BaseMessage]) -> str:
+    """Assemble the user-visible reply from *all* assistant text produced this turn.
+
+    A turn is every message after the last HumanMessage. The model frequently
+    bundles substantive answer text into the SAME AIMessage as a tool call (e.g.
+    summarizing files while flipping a todo to ``done``), then emits a thin
+    closing message once the tool loop settles. Reading only ``messages[-1]``
+    therefore drops the real answer and surfaces the closer — the bug behind the
+    "content was missing" reports.
+
+    We instead concatenate the text of every AIMessage in the turn span, skipping
+    pure tool-call messages (empty text). This is robust to where the model places
+    the prose: alongside tool calls, before the closer, or split across several
+    assistant turns. Falls back to the last message's text if the span yields
+    nothing (e.g. an empty-reply turn whose only content is the fallback message).
+    """
+    start = 0
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], HumanMessage):
+            start = i + 1
+            break
+    parts: list[str] = []
+    for msg in messages[start:]:
+        if isinstance(msg, AIMessage):
+            text = extract_text(msg.content).strip()
+            if text:
+                parts.append(text)
+    if parts:
+        return "\n\n".join(parts)
+    return extract_text(messages[-1].content) if messages else ""
 
 
 class AgentState(TypedDict):

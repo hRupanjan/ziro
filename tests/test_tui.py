@@ -1,0 +1,531 @@
+"""Tests for the F12 Textual TUI (``app/tui/``).
+
+Offline + headless via Textual's ``run_test()`` harness (no real terminal). A
+*fake* runner (not a real :class:`TurnRunner`) drives the app so there is no LLM
+or graph. We assert: the layout mounts, a submitted turn paints the agent reply +
+refreshes the side pane, and the approval modal dismisses with the chosen
+:class:`InterruptResponse`.
+
+The conftest hook runs plain ``async def test_*`` via ``asyncio.run``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.cli.runner import TurnResult
+from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from app.tui.app import DeepAgentTUI
+from app.tui.modals import ApprovalModal
+from app.tui.widgets import SidePane, StatusFooter, TranscriptLog
+
+
+# ---------------------------------------------------------------------------
+# Fake runner
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _FakeProfile:
+    agent_id: str = "fake"
+    model: str | None = None
+    description: str = "a fake agent"
+    enabled: bool = True
+    voice_enabled: bool = False
+
+    def load_voice_config(self):
+        from app.voice.models import VoiceConfig
+
+        return VoiceConfig(enabled=self.voice_enabled)
+
+
+class _FakeHuman:
+    def __init__(self, text: str) -> None:
+        self.content = text
+
+
+@dataclass
+class _FakeRunner:
+    """Minimal stand-in exposing the surface ``DeepAgentTUI`` reads."""
+
+    profile: _FakeProfile = field(default_factory=_FakeProfile)
+    thread_id: str = "t1"
+    active_model: str = "fake-model"
+    reply: str = "hi there"
+    emit_state: bool = False
+    runs: list = field(default_factory=list)
+    switches: list = field(default_factory=list)
+
+    def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
+        return _FakeHuman(text), []
+
+    async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
+        self.runs.append(human)
+        if self.emit_state and on_event is not None:
+            on_event(
+                {
+                    "type": "state",
+                    "values": {
+                        "todos": [{"content": "do X", "status": "in_progress"}],
+                        "active_tools": ["rag:search_rag"],
+                    },
+                }
+            )
+        return TurnResult(thread_id=self.thread_id, agent_id="fake", reply=self.reply)
+
+    # session-control surface used by the TUI command handlers
+    async def switch_agent(self, agent_id: str) -> None:
+        self.switches.append(("agent", agent_id))
+        self.profile = _FakeProfile(agent_id=agent_id)
+        self.thread_id = f"{agent_id}-thread"
+
+    async def switch_model(self, model: str) -> None:
+        self.switches.append(("model", model))
+        self.active_model = model
+
+    def switch_thread(self, thread_id: str) -> None:
+        self.thread_id = thread_id
+
+    def new_thread(self) -> None:
+        self.thread_id = "fresh-thread"
+
+    async def get_state_messages(self) -> list:
+        return []
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+
+async def test_app_mounts_core_widgets():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # all core widgets present
+        app.query_one(TranscriptLog)
+        app.query_one(SidePane)
+        app.query_one(StatusFooter)
+        from textual.widgets import Input
+
+        app.query_one(Input)
+        # footer carries the session line
+        footer = app.query_one(StatusFooter)
+        assert "fake" in footer.last_text
+        assert "t1" in footer.last_text
+
+
+def test_sidepane_glyphs_match_todo_status_vocabulary():
+    """The side pane must render the canonical status set (pending/in_progress/
+    done/cancelled). Repro of the test-63 bug: the widget keyed on 'completed',
+    a status that never exists, so 'done' todos rendered as blank '[ ]' —
+    indistinguishable from pending even though the backend marked them done."""
+    pane = SidePane()
+    pane.update_state(
+        [
+            {"content": "pend", "status": "pending"},
+            {"content": "doing", "status": "in_progress"},
+            {"content": "finished", "status": "done"},
+            {"content": "dropped", "status": "cancelled"},
+        ],
+        [],
+    )
+    text = pane.last_text
+    assert "[✓] finished" in text  # done -> tick (was blank)
+    assert "[~] doing" in text
+    assert "[-] dropped" in text  # cancelled -> - (was blank)
+    assert "[ ] pend" in text
+
+
+async def test_submitting_input_runs_turn_and_paints_reply():
+    runner = _FakeRunner(reply="the agent reply", emit_state=True)
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from textual.widgets import Input
+
+        inp = app.query_one(Input)
+        inp.value = "hello agent"
+        await pilot.press("enter")
+        # let the worker run to completion
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # the turn ran once
+        assert len(runner.runs) == 1
+        # the state event updated the side pane
+        side = app.query_one(SidePane)
+        assert "do X" in side.last_text
+        assert "rag:search_rag" in side.last_text
+
+
+async def test_approval_modal_button_dismisses_with_response():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: run_shell",
+            payload={"tool": "run_shell"},
+            options=["allow", "deny"],
+            default_action="deny",
+        )
+
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        # press the "allow" button
+        await pilot.click("#opt-allow")
+        await pilot.pause()
+
+        assert result["value"] == InterruptResponse(action="allow", source="human")
+
+
+async def test_working_indicator_toggles_display():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import WorkingIndicator
+
+        wi = app.query_one(WorkingIndicator)
+        assert wi.display is False  # idle by default
+        wi.start()
+        assert wi.display is True
+        assert wi.FRAMES[0] in "".join(wi.FRAMES)  # animates braille frames
+        wi.stop()
+        assert wi.display is False
+
+
+async def test_slash_suggestions_show_and_tab_completes():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from textual.widgets import Input
+
+        from app.tui.widgets import CommandSuggestions
+
+        inp = app.query_one(Input)
+        sug = app.query_one(CommandSuggestions)
+
+        # non-slash text → no suggestions
+        sug.update_for("hello")
+        assert sug.display is False
+        assert sug.matches == []
+
+        # typing "/a" → suggestions visible; "agent" matches; insert text is "/agent "
+        inp.value = "/a"
+        sug.update_for("/a")
+        assert sug.display is True
+        assert "/agent " in sug.matches
+        assert sug.selected_insert == "/agent "
+
+        # Tab completes the input to the highlighted command (trailing space)
+        app.action_complete_command()
+        assert inp.value == "/agent "
+
+        # a bare "/" lists every command
+        sug.update_for("/")
+        names = {m.strip().lstrip("/") for m in sug.matches}
+        assert {"help", "agent", "thread", "model", "quit"} <= names
+
+
+async def test_suggestions_arg_mode_and_arrow_navigation():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+
+        # "/agent " → ARGUMENT mode: real agent ids from the codebase.
+        sug.update_for("/agent ")
+        assert sug.display is True
+        assert all(m.startswith("/agent ") for m in sug.matches)
+        ids = [m.split(" ", 1)[1] for m in sug.matches]
+        assert "researcher" in ids  # shipped agent
+        first = sug.selected_insert
+
+        # Down moves the highlight to the next row.
+        sug.move(1)
+        assert sug.selected == 1
+        assert sug.selected_insert != first
+        # Up clamps at the top.
+        sug.move(-1)
+        sug.move(-1)
+        assert sug.selected == 0
+
+        # filtering by prefix narrows the argument list.
+        sug.update_for("/agent research")
+        assert sug.matches
+        assert all("research" in m.lower() for m in sug.matches)
+
+
+async def test_down_arrow_key_moves_selection():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        sug.update_for("/agent ")  # arg mode, multiple agents
+        assert sug.selected == 0
+        await pilot.press("down")  # exercises the real priority keybinding
+        await pilot.pause()
+        assert sug.selected == 1
+
+
+async def test_long_arg_list_scrolls_past_window(monkeypatch):
+    # 30 models — more than MAX_ROWS (12). Navigation must reach all of them and the
+    # rendered window must slide so the selection stays visible.
+    models = [f"vendor/model-{i:02d}" for i in range(30)]
+    monkeypatch.setattr(
+        DeepAgentTUI, "_model_ids", staticmethod(lambda: list(models))
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        sug.update_for("/model ")
+        assert len(sug.matches) == 30  # full list kept, not truncated
+        # arrow down past the first window
+        for _ in range(20):
+            sug.move(1)
+        assert sug.selected == 20
+        assert sug.selected_insert == "/model vendor/model-20"
+        # the rendered window followed the selection (row 20 is visible)
+        assert "model-20" in sug.last_text
+        assert "model-00" not in sug.last_text  # scrolled off the top
+        assert "↑" in sug.last_text  # overflow hint above
+        # clamps at the end
+        for _ in range(100):
+            sug.move(1)
+        assert sug.selected == 29
+        assert "model-29" in sug.last_text
+
+
+async def test_model_arg_mode_uses_catalog(monkeypatch):
+    # Offline catalog → stub the provider so the picker is deterministic.
+    monkeypatch.setattr(
+        DeepAgentTUI, "_model_ids",
+        staticmethod(lambda: ["anthropic/claude-x", "openai/gpt-z", "google/gemini-q"]),
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        sug.update_for("/model anthropic")
+        assert sug.matches == ["/model anthropic/claude-x"]
+
+
+async def test_help_command_lists_without_running_a_turn():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from textual.widgets import Input
+
+        inp = app.query_one(Input)
+        inp.focus()
+        inp.value = "/help"
+        await pilot.press("enter")
+        await pilot.pause()
+        # /help is intercepted before the model — no turn ran.
+        assert runner.runs == []
+
+
+async def test_agent_switch_executes_in_tui():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/agent researcher")
+        assert handled is True
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert ("agent", "researcher") in runner.switches
+        assert runner.runs == []  # a switch is not a model turn
+
+
+async def test_turn_runs_on_background_graph_loop_and_paints():
+    # The fix: the graph runs on a DEDICATED loop (not the UI loop). Drive a turn
+    # through that path and assert the reply is painted + the state event marshalled
+    # back to the UI side pane via call_from_thread.
+    import threading
+
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    try:
+        runner = _FakeRunner(reply="cross-loop reply", emit_state=True)
+        app = DeepAgentTUI(runner, graph_loop=loop)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            from textual.widgets import Input
+
+            inp = app.query_one(Input)
+            inp.value = "hello"
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(runner.runs) == 1
+            side = app.query_one(SidePane)
+            assert "do X" in side.last_text  # state event crossed loops to the UI
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=5)
+
+
+async def test_voice_command_reports_disabled():
+    # Default voice_policy is OFF → /voice tells the user how to enable it and does
+    # NOT say "Unknown command".
+    runner = _FakeRunner()  # profile.voice_enabled = False
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/voice on")
+        assert handled is True
+        assert app._voice_on is False  # stayed off (policy disabled)
+
+
+async def test_voice_command_toggles_when_enabled():
+    runner = _FakeRunner(profile=_FakeProfile(voice_enabled=True))
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")
+        assert app._voice_on is True
+        assert app._voice_session is not None  # built lazily from the config
+        await app._handle_command("/voice off")
+        assert app._voice_on is False
+
+
+class _FakeRecorder:
+    def __init__(self) -> None:
+        self.recording = False
+        self.starts = 0
+        self.stops = 0
+        self.cancels = 0
+
+    def start(self) -> None:
+        self.recording = True
+        self.starts += 1
+
+    def stop(self) -> bytes:
+        self.recording = False
+        self.stops += 1
+        return b"wavbytes"
+
+    def cancel(self) -> None:
+        self.recording = False
+        self.cancels += 1
+
+
+class _FakeVoice:
+    def __init__(self, recorder: _FakeRecorder) -> None:
+        from types import SimpleNamespace
+
+        self.cfg = SimpleNamespace(max_record_seconds=60.0)
+        self._rec = recorder
+        self.spoke: list = []
+
+    def make_recorder(self) -> _FakeRecorder:
+        return self._rec
+
+    def transcribe(self, audio: bytes) -> str:
+        return "hello from voice"
+
+    def speak(self, text: str) -> None:
+        self.spoke.append(text)
+
+
+async def test_record_toggle_does_not_block_ui_then_runs_turn():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        rec = _FakeRecorder()
+        app._voice_session = _FakeVoice(rec)
+        app._voice_on = True
+
+        # First Ctrl+R → START. Recording must NOT mark the app busy (so the stop
+        # key still works — this is the freeze fix).
+        app.action_record()
+        assert rec.recording is True
+        assert rec.starts == 1
+        assert app._busy is False
+
+        # Second Ctrl+R → STOP → transcribe (worker) → run the turn.
+        app.action_record()
+        assert rec.recording is False
+        assert rec.stops == 1
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert len(runner.runs) == 1  # transcription became a turn
+
+
+async def test_escape_cancels_recording_without_a_turn():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        rec = _FakeRecorder()
+        app._voice_session = _FakeVoice(rec)
+        app._voice_on = True
+
+        app.action_record()  # start
+        assert rec.recording is True
+        app.action_cancel_record()  # Esc
+        assert rec.recording is False
+        assert rec.cancels == 1
+        assert app._busy is False
+        assert runner.runs == []  # cancelled → no turn
+
+
+async def test_clear_command_starts_fresh_thread():
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/clear")
+        assert handled is True
+        assert runner.thread_id == "fresh-thread"
+
+
+async def test_approval_modal_handoff_input_dismisses_with_text():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.HANDOFF,
+            reason="Need human input",
+            options=[],
+            default_action="__queue__",
+        )
+
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        from textual.widgets import Input
+
+        # The modal is the top screen; query it (not the base screen).
+        reply = app.screen.query_one("#handoff-reply", Input)
+        reply.value = "use option B"
+        reply.focus()
+        await pilot.press("enter")
+        await pilot.pause()
+
+        assert result["value"] == InterruptResponse(action="use option B", source="human")

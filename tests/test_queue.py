@@ -1,0 +1,294 @@
+"""Tests for F13 Chat Queue — offline, deterministic.
+
+A ``FakeStore`` (in-memory dict-of-dicts BaseStore-like) backs the ``JobRegistry``
+round-trips; a fake graph (a stub whose ``ainvoke`` returns a canned reply after an
+optional ``asyncio.sleep``) drives the ``WorkerPool`` concurrency / failure tests
+without any real LLM or network. Coroutine tests run via the conftest hook.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.queue.inflight import InflightBuffer
+from app.queue.models import JobStatus, QueueConfig, QueuedJob
+from app.queue.worker import JobRegistry, WorkerPool
+
+
+# --------------------------------------------------------------------------- #
+# Fakes
+# --------------------------------------------------------------------------- #
+class _Item:
+    """Minimal stand-in for a LangGraph store Item (only ``.value`` is used)."""
+
+    def __init__(self, value: dict):
+        self.value = value
+
+
+class FakeStore:
+    """In-memory dict-of-dicts BaseStore-like. Sync put/get/search, matching the
+    synchronous LangGraph store surface JobRegistry relies on."""
+
+    def __init__(self) -> None:
+        self._data: dict[tuple, dict[str, dict]] = {}
+
+    def put(self, namespace: tuple, key: str, value: dict) -> None:
+        self._data.setdefault(namespace, {})[key] = dict(value)
+
+    def get(self, namespace: tuple, key: str) -> _Item | None:
+        bucket = self._data.get(namespace, {})
+        return _Item(bucket[key]) if key in bucket else None
+
+    def search(self, namespace: tuple) -> list[_Item]:
+        return [_Item(v) for v in self._data.get(namespace, {}).values()]
+
+
+def _mk_job(job_id: str = "j1", user_id: str = "u1", status: JobStatus = JobStatus.QUEUED) -> QueuedJob:
+    return QueuedJob(
+        job_id=job_id,
+        user_id=user_id,
+        agent_id="researcher",
+        thread_id=f"job::{user_id}::{job_id}",
+        message="hello",
+        status=status,
+        created_at="2026-01-01T00:00:00+00:00",
+    )
+
+
+# --------------------------------------------------------------------------- #
+# QueueConfig / QueuedJob
+# --------------------------------------------------------------------------- #
+def test_queue_config_defaults_off():
+    cfg = QueueConfig()
+    assert cfg.enabled is False
+    assert cfg.workers == 2
+    assert cfg.max_depth == 32
+    assert cfg.inflight_max_depth == 16
+    assert cfg.job_recursion_limit == 50
+    assert cfg.requeue_running_on_start is True
+    assert cfg.result_ttl_days == 7
+
+
+def test_queued_job_round_trip_serialization():
+    job = _mk_job()
+    value = job.to_value()
+    assert value["job_id"] == "j1"
+    assert value["status"] == "queued"
+    restored = QueuedJob.from_item(_Item(value))
+    assert restored == job
+
+
+def test_load_queue_config_missing_file_yields_disabled():
+    from app.core.config import load_queue_config
+
+    cfg = load_queue_config("definitely_missing_queue_policy.yaml")
+    assert cfg.enabled is False
+    assert cfg.inflight_max_depth == 16
+
+
+# --------------------------------------------------------------------------- #
+# InflightBuffer — FIFO + depth + backpressure
+# --------------------------------------------------------------------------- #
+async def test_inflight_fifo_and_depth():
+    buf = InflightBuffer(max_depth=8)
+    tid = "t1"
+    assert buf.depth(tid) == 0
+    await buf.put(tid, "m1")
+    await buf.put(tid, "m2")
+    await buf.put(tid, "m3")
+    assert buf.depth(tid) == 3
+    assert await buf.get(tid) == "m1"
+    assert await buf.get(tid) == "m2"
+    assert await buf.get(tid) == "m3"
+    assert buf.depth(tid) == 0
+
+
+async def test_inflight_backpressure_blocks_then_unblocks():
+    buf = InflightBuffer(max_depth=2)
+    tid = "t1"
+    await buf.put(tid, "m1")
+    await buf.put(tid, "m2")  # now full
+
+    put3 = asyncio.create_task(buf.put(tid, "m3"))
+    await asyncio.sleep(0.02)
+    assert not put3.done()  # blocked on a full buffer (backpressure)
+
+    assert await buf.get(tid) == "m1"  # drain one
+    await asyncio.wait_for(put3, timeout=1.0)  # producer unblocks
+    assert buf.depth(tid) == 2
+
+
+async def test_inflight_per_thread_isolation():
+    buf = InflightBuffer(max_depth=4)
+    await buf.put("a", "a1")
+    await buf.put("b", "b1")
+    assert buf.depth("a") == 1
+    assert buf.depth("b") == 1
+    assert await buf.get("a") == "a1"
+    assert await buf.get("b") == "b1"
+
+
+# --------------------------------------------------------------------------- #
+# JobRegistry — round-trip + single-writer
+# --------------------------------------------------------------------------- #
+async def test_registry_round_trip_through_store():
+    store = FakeStore()
+    reg = JobRegistry(store)
+    job = _mk_job()
+    await reg.create(job)
+    await reg.mark(job, JobStatus.RUNNING)
+    await reg.mark(job, JobStatus.DONE, result="the reply")
+
+    # Read back via a FRESH registry (cache empty) → store is the source of truth.
+    reg2 = JobRegistry(store)
+    got = reg2.get("u1", "j1")
+    assert got is not None
+    assert got.status is JobStatus.DONE
+    assert got.result == "the reply"
+    assert got.started_at is not None
+    assert got.finished_at is not None
+
+    listed = reg2.list("u1")
+    assert len(listed) == 1
+    assert listed[0].job_id == "j1"
+
+
+async def test_registry_single_writer_no_lost_update():
+    store = FakeStore()
+    reg = JobRegistry(store)
+    jobs = [_mk_job(job_id=f"j{i}") for i in range(20)]
+    for j in jobs:
+        await reg.create(j)
+
+    # Fire many concurrent marks; the single-writer lock must serialize them.
+    await asyncio.gather(*(reg.mark(j, JobStatus.DONE, result=j.job_id) for j in jobs))
+
+    reg2 = JobRegistry(store)
+    listed = {j.job_id: j for j in reg2.list("u1")}
+    assert len(listed) == 20
+    for i in range(20):
+        assert listed[f"j{i}"].status is JobStatus.DONE
+        assert listed[f"j{i}"].result == f"j{i}"
+
+
+# --------------------------------------------------------------------------- #
+# WorkerPool — concurrency bound, backpressure, recovery, failure isolation
+# --------------------------------------------------------------------------- #
+def _patch_run_one(monkeypatch, *, sleep: float = 0.05, fail_ids: set | None = None,
+                   counter: dict | None = None):
+    """Monkeypatch WorkerPool._run_one with a fake that marks RUNNING/DONE/ERROR
+    using the real registry, simulating a graph with an async sleep."""
+    fail_ids = fail_ids or set()
+    counter = counter if counter is not None else {"now": 0, "max": 0}
+
+    async def fake_run_one(self, job):
+        await self._reg.mark(job, JobStatus.RUNNING)
+        counter["now"] += 1
+        counter["max"] = max(counter["max"], counter["now"])
+        try:
+            await asyncio.sleep(sleep)
+            if job.job_id in fail_ids:
+                raise RuntimeError("boom")
+            await self._reg.mark(job, JobStatus.DONE, result=f"reply::{job.job_id}")
+        except Exception as exc:  # noqa: BLE001
+            await self._reg.mark(job, JobStatus.ERROR, error=str(exc))
+        finally:
+            counter["now"] -= 1
+
+    monkeypatch.setattr(WorkerPool, "_run_one", fake_run_one)
+    return counter
+
+
+async def test_worker_pool_concurrency_bound(monkeypatch):
+    counter = _patch_run_one(monkeypatch, sleep=0.05)
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=2, max_depth=32)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    for i in range(6):
+        await pool.submit(user_id="u1", agent_id="researcher", message=f"m{i}")
+    await pool.drain()
+
+    assert counter["max"] <= 2  # workers:2 ⇒ never more than 2 concurrent
+    done = [j for j in reg.list("u1") if j.status is JobStatus.DONE]
+    assert len(done) == 6
+
+
+async def test_worker_pool_backpressure_rejects_over_cap(monkeypatch):
+    # No workers consuming yet — fill the queue and prove the (N+1)th is rejected.
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=1, max_depth=2)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    # Don't start() (no workers draining), so the asyncio.Queue fills.
+    j1 = await pool.submit(user_id="u1", agent_id="researcher", message="m1")
+    j2 = await pool.submit(user_id="u1", agent_id="researcher", message="m2")
+    j3 = await pool.submit(user_id="u1", agent_id="researcher", message="m3")
+    assert j1.status is JobStatus.QUEUED
+    assert j2.status is JobStatus.QUEUED
+    assert j3.status is JobStatus.REJECTED
+    assert "queue full" in (j3.error or "")
+
+
+async def test_worker_pool_failure_isolation(monkeypatch):
+    counter = _patch_run_one(monkeypatch, sleep=0.01, fail_ids={"willfail"})
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=2, max_depth=32)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+
+    # One job that raises, plus several healthy ones submitted around it.
+    bad = QueuedJob(job_id="willfail", user_id="u1", agent_id="researcher",
+                    thread_id="t", message="x", created_at="2026-01-01T00:00:00+00:00")
+    await reg.create(bad)
+    pool._queue.put_nowait(bad)  # type: ignore[attr-defined]
+    for i in range(4):
+        await pool.submit(user_id="u1", agent_id="researcher", message=f"ok{i}")
+    await pool.drain()
+
+    jobs = {j.job_id: j for j in reg.list("u1")}
+    assert jobs["willfail"].status is JobStatus.ERROR
+    assert "boom" in (jobs["willfail"].error or "")
+    # Worker survived: the healthy jobs still completed.
+    done = [j for j in jobs.values() if j.status is JobStatus.DONE]
+    assert len(done) == 4
+
+
+async def test_worker_pool_recovery_requeues_queued_and_running_true(monkeypatch):
+    counter = _patch_run_one(monkeypatch, sleep=0.01)
+    store = FakeStore()
+    # Pre-seed a QUEUED and a RUNNING (orphan) row directly in the store.
+    store.put(("jobs", "u1"), "q1", _mk_job("q1", status=JobStatus.QUEUED).to_value())
+    store.put(("jobs", "u1"), "r1", _mk_job("r1", status=JobStatus.RUNNING).to_value())
+
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=2, requeue_running_on_start=True)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")  # recover() re-enqueues both
+    await pool.drain()
+
+    jobs = {j.job_id: j for j in reg.list("u1")}
+    assert jobs["q1"].status is JobStatus.DONE
+    assert jobs["r1"].status is JobStatus.DONE  # requeued orphan completed
+
+
+async def test_worker_pool_recovery_running_to_error_when_flag_false(monkeypatch):
+    _patch_run_one(monkeypatch, sleep=0.01)
+    store = FakeStore()
+    store.put(("jobs", "u1"), "q1", _mk_job("q1", status=JobStatus.QUEUED).to_value())
+    store.put(("jobs", "u1"), "r1", _mk_job("r1", status=JobStatus.RUNNING).to_value())
+
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=2, requeue_running_on_start=False)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    await pool.drain()
+
+    jobs = {j.job_id: j for j in reg.list("u1")}
+    assert jobs["q1"].status is JobStatus.DONE  # QUEUED always re-enqueued
+    assert jobs["r1"].status is JobStatus.ERROR  # orphan → ERROR
+    assert "orphaned" in (jobs["r1"].error or "")

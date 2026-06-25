@@ -79,7 +79,10 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
         agent_cfg = profile.load_agent_config()
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
+        from app.graph.nodes import DEFAULT_INTRO
+
         base_prompt = BASE_SYSTEM.format(
+            intro=(agent_cfg.get("intro") or DEFAULT_INTRO).strip(),
             memories="None yet.",
             namespaces=namespace_str,
             soul_prompt=agent_cfg.get("soul_prompt", "").strip(),

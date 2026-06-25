@@ -28,7 +28,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
 from app.graph.graph import build_graph
-from app.graph.state import extract_text
+from app.graph.state import collect_turn_reply, extract_text
 from app.core.config import get_langfuse_handler, get_llm
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
@@ -81,8 +81,12 @@ async def run_scenario(graph, langfuse_handler, scenario_path: str, session_id: 
         result = await graph.ainvoke(
             {"messages": [HumanMessage(content=user_text)]}, config=config
         )
-        reply = extract_text(result["messages"][-1].content)
         blocked = result.get("guardrail_blocked", False)
+        reply = (
+            extract_text(result["messages"][-1].content)
+            if blocked
+            else collect_turn_reply(result["messages"])
+        )
 
         transcript.append({
             "turn": turn_no,

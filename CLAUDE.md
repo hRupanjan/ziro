@@ -7,11 +7,18 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 uv sync                                    # install dependencies
 uv sync --group guardrails-local           # + Presidio PII + Llama Guard backends
-python -m app.main --user <USER_ID>            # start chat session (interactive agent picker)
+uv sync --group voice-local                # + faster-whisper STT + Piper TTS (F11 local voice)
+python -m app.main --user <USER_ID>            # start chat session (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>    # start with a specific agent
 python -m app.main --user <USER_ID> --thread <THREAD_ID>  # resume session
+python -m app.main --user <USER_ID> --no-tui              # force the plain rich REPL (F12)
+python -m app.main --user <USER_ID> --voice               # push-to-talk voice I/O (F11; needs voice_policy.yaml enabled)
+python -m app.main --user <USER_ID> -p "<MSG>"            # F12 headless: one turn → reply text, exit
+python -m app.main --user <USER_ID> -p "<MSG>" --json     # F12 headless: chat_once JSON line (bare -p reads stdin)
 python -m app.cli.chat_once --user <USER_ID> --message <MSG>  # single-shot JSON output
 python -m app.cli.chat_once --user <USER_ID> --agent <AGENT_ID> --message <MSG>  # single-shot, specific agent
+python -m app.cli.chat_once --user <USER_ID> --agent <AGENT_ID> --message <MSG> --submit  # F13: enqueue a background job (worker queue)
+python -m app.cli.chat_once --user <USER_ID> --status <JOB_ID|all>  # F13: poll a background job / list jobs
 python -m app.cli.manage_agents list               # list agents + per-agent on/off state
 python -m app.cli.manage_agents add <AGENT_ID> --name NAME  # scaffold a new agent (seeded from the default agent)
 python -m app.cli.manage_agents remove <AGENT_ID>  # delete an agent
@@ -235,6 +242,52 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   line `python -c`. The sandbox launcher mounts to a fixed POSIX `/work` (a Windows
   drive-colon breaks `-v {workdir}:{cwd}`).
 
+### Track E — Interface & UX (F11–F14)
+
+The driver-loop / front-end layer. **No graph topology or `AgentState` change** —
+all four features live upstream of `graph.ainvoke` or downstream of the rendered
+reply. Build order was **Commands → Voice/Queue → CLI Revamp** (serialized on
+`app/main.py`).
+
+- **Command System (F14)** — a user **slash-command** surface dispatched in the
+  driver loop *before* the LLM (no model call, no transcript pollution).
+  `app/commands/registry.py` (`Command`, `CommandRegistry.dispatch` — exact-match-
+  or-text), `app/commands/builtins.py` (`/help /agent /thread /model /clear /img
+  /save /quit /voice`), and `app/commands/session.py` (`ChatSession` — the mutable
+  session object whose `rebuild_for_agent` / `rebuild_for_model` / `switch_thread` /
+  `clear_thread` power session control). The flat `chat()` became a `ChatSession`.
+  `chat_once` shares the same registry (recognition + `/agent`/`/model`/`/thread`
+  prefixes). Distinct from LLM-facing skills/tools.
+- **Chat Queue (F13)** — two queue levels, no graph change. `app/queue/inflight.py`
+  (`InflightBuffer` — per-session FIFO; a `main.py` producer reads the console
+  off-event-loop, the consumer drains one line per turn at the boundary, so
+  mid-turn input is captured and never jumps an open HITL approval) and
+  `app/queue/worker.py` (`JobRegistry` single-writer, store-mirrored under
+  `("jobs", user_id)`, + `WorkerPool` bounded `asyncio` pool driving the unchanged
+  `build_graph` on namespaced job threads; survives restart via `recover()`).
+  `chat_once --submit` / `--status`. Per-agent `queue_policy.yaml` (worker default
+  OFF; inflight always on). `researcher` ships `enabled:true`.
+- **Voice I/O (F11)** — pluggable push-to-talk STT/TTS bracketing the turn (STT
+  feeds `build_human_message`; TTS speaks the post-output-guard reply).
+  `app/voice/{models,backends,pipeline}.py` — `VoiceConfig` (default OFF),
+  `STTBackend`/`TTSBackend` protocols, local (faster-whisper/piper) + cloud
+  (OpenAI/Deepgram/ElevenLabs over httpx) impls, `make_stt_backend`/`make_tts_backend`
+  factories, lazy `_MODEL_CACHE`. **All audio imports are function-local** — the
+  package imports with no audio libs installed. `--voice` flag + `/voice` command;
+  per-agent `voice_policy.yaml` (default `enabled:false`). Optional `voice-local`
+  dep group. `chat_once` stays text-only.
+- **CLI Revamp (F12)** — one entry point over a shared core. `app/cli/runner.py`
+  (`TurnRunner` — one setup block + one bounded interrupt-aware resume loop;
+  `ainvoke` or `astream` via an injected `on_event`; `TurnResult.to_json()` is the
+  exact `chat_once` JSON contract) + `print_once`. `app/main.py` dispatches:
+  `-p "msg"` / bare `-p`+stdin → headless print (text or `--json`); bare + TTY +
+  Textual → the **Textual TUI** (`app/tui/` — transcript, todo/active_tools side
+  pane, status footer, `ApprovalModal` rendering the shared `InterruptRequest`);
+  else the feature-rich rich REPL (`--no-tui` / `--voice` force it). `chat_once.run`
+  delegates to `print_once` (de-dup; `--submit`/`--status` + command recognition
+  kept). TUI is import-guarded — no Textual / no TTY degrades to the REPL; `-p`
+  never needs Textual.
+
 ### Key Modules
 
 All Python source lives under the `app/` package (see `docs/folder-architecture.md`): cross-cutting foundation in `app/core/`, thin entry points in `app/cli/`, and `graph`/`guardrails`/`memory`/`rag`/`tools`/`compaction` as `app/<pkg>`. `skills/` stays at the repo root (content read by path, not imported).
@@ -272,7 +325,11 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors) |
 | `app/tools/shell_audit.py` | F10: `log_intent`/`log_outcome` audit hooks → `data/audit/shell-audit.jsonl` (dev) + `tool_audit` table (prod) |
 | `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab) for `researcher_docker`; built via the `pdf-sandbox` compose service |
-| `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check` |
+| `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check`; `runner.py` (F12 `TurnRunner` shared turn core + `print_once`) |
+| `app/commands/` | F14: `registry.py` (`Command`/`CommandRegistry`), `session.py` (`ChatSession`), `builtins.py` (`register_builtins`) — the user slash-command surface |
+| `app/queue/` | F13: `inflight.py` (`InflightBuffer`), `worker.py` (`JobRegistry` store-mirrored + `WorkerPool`), `models.py` (`QueuedJob`/`QueueConfig`) |
+| `app/voice/` | F11: `models.py` (`VoiceConfig`, default OFF), `backends.py` (`STTBackend`/`TTSBackend` protocols + local/cloud impls + factories), `pipeline.py` (`VoiceSession`, capture/playback) — audio imports all function-local |
+| `app/tui/` | F12: `app.py` (`DeepAgentTUI`), `widgets.py` (transcript/footer/side pane), `modals.py` (`ApprovalModal`), `styles.tcss` — Textual front-end over `TurnRunner`, import-guarded |
 
 ### Planning docs
 

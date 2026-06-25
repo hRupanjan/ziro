@@ -1,0 +1,89 @@
+"""The `Command` protocol + dispatch table — pure stdlib, no LangChain/graph import.
+
+Importable from both `app/main.py` and `app/cli/chat_once.py` without dragging in
+heavy deps, so the two entry points share one source of truth for command names.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from rich.console import Console
+
+    from app.commands.session import ChatSession
+
+
+@dataclass
+class CommandResult:
+    """What the driver loop should do after a command runs.
+
+    The loop NEVER invokes the graph for a recognised command — these flags only
+    steer the loop itself.
+    """
+
+    handled: bool = True       # was this a recognised command? (False => treat as text)
+    quit: bool = False         # should the loop exit?
+    message: str | None = None  # optional line to print (handlers may print directly too)
+
+
+@runtime_checkable
+class CommandHandler(Protocol):
+    def __call__(
+        self, session: "ChatSession", arg: str, console: "Console"
+    ) -> CommandResult: ...
+
+
+@dataclass
+class Command:
+    name: str                       # canonical name WITHOUT the leading slash, e.g. "agent"
+    help: str                       # one-line help shown by /help
+    handler: CommandHandler
+    usage: str = ""                 # e.g. "/agent <id>"
+    aliases: tuple[str, ...] = ()   # e.g. ("quit",) -> /q, /exit
+    interactive_only: bool = False  # excluded from chat_once's recognised set
+
+
+class CommandRegistry:
+    """Declarative dispatch table. The single surface F11/F12/F13 register into."""
+
+    def __init__(self) -> None:
+        self._by_name: dict[str, Command] = {}
+
+    def register(self, command: Command) -> None:
+        """Register a command (and its aliases). Last registration wins, so a
+        feature can override a built-in if it must."""
+        self._by_name[command.name] = command
+        for alias in command.aliases:
+            self._by_name[alias] = command
+
+    def get(self, name: str) -> Command | None:
+        """Exact-match lookup. Returns None for an unregistered token so the loop
+        can fall through and treat the line as plain text."""
+        return self._by_name.get(name)
+
+    def all(self) -> list[Command]:
+        """De-duplicated command list (aliases collapse to their canonical entry),
+        sorted by name — the order /help prints."""
+        seen: dict[str, Command] = {}
+        for cmd in self._by_name.values():
+            seen[cmd.name] = cmd
+        return sorted(seen.values(), key=lambda c: c.name)
+
+    def dispatch(
+        self, line: str, session: "ChatSession", console: "Console"
+    ) -> CommandResult:
+        """Parse `/name args...` and run it. The ONE entry point both CLIs call.
+
+        - A line that does not start with '/' => handled=False (plain text).
+        - A '/' line whose token is NOT a registered name => handled=False too
+          (exact-match-or-text — a legit message starting with '/' is preserved).
+        """
+        if not line.startswith("/"):
+            return CommandResult(handled=False)
+        name, _, arg = line[1:].partition(" ")
+        cmd = self.get(name.strip().lower())
+        if cmd is None:
+            return CommandResult(handled=False)  # caller decides: unknown vs. plain text
+        return cmd.handler(session, arg.strip(), console)

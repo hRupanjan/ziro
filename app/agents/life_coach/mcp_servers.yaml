@@ -1,0 +1,63 @@
+# MCP server declarations — Phase 3 progressive tool loading.
+#
+# Add entries here to expose MCP servers to the agent.
+# Tools become discoverable via search_tools / load_tools; they are NOT
+# bound to the LLM until the model explicitly activates them.
+#
+# Top-level fields per server:
+#   transport:  "stdio" | "streamable_http" | "sse"
+#   command:    executable for stdio transport
+#   args:       CLI args list for stdio transport
+#   url:        endpoint for streamable_http / sse transports
+#   allowlist:  optional list of raw tool names to admit into the registry
+#               (omit or leave empty = all tools from that server)
+#   enabled:    set to false to disable without removing the entry (default: true)
+
+servers:
+  filesystem:
+    transport: stdio
+    command: npx
+    # Use ${PROJECT_ROOT} token — resolved at runtime to the actual repo root.
+    # This works on any machine and in Docker/CI environments.
+    args:
+      - "-y"
+      - "@modelcontextprotocol/server-filesystem"
+      - "${PROJECT_ROOT}"
+    enabled: true
+
+  # GitHub — requires GITHUB_TOKEN env var
+  # github:
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-github"]
+  #   allowlist:
+  #     - search_repositories
+  #     - get_file_contents
+  #     - create_issue
+  #     - list_issues
+  #   enabled: false
+
+  # Brave Search — requires BRAVE_API_KEY env var
+  # brave-search:
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-brave-search"]
+  #   enabled: false
+
+  tavily-search:
+    transport: streamable_http
+    url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
+    enabled: true
+
+  # Fetch — HTTP fetch tool, no key required
+  # fetch:
+  #   transport: stdio
+  #   command: npx
+  #   args: ["-y", "@modelcontextprotocol/server-fetch"]
+  #   enabled: false
+
+  # Custom HTTP MCP server example
+  # custom:
+  #   transport: streamable_http
+  #   url: "http://localhost:8080/mcp"
+  #   enabled: false

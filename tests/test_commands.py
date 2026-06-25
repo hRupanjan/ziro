@@ -1,0 +1,448 @@
+"""F14 — user slash-command surface. All offline (no LLM, no network)."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+from typing import Any
+
+import pytest
+
+from app.commands.builtins import register_builtins
+from app.commands.registry import Command, CommandRegistry, CommandResult
+from app.commands.session import ChatSession
+
+
+# --------------------------------------------------------------------------- #
+# Fakes
+# --------------------------------------------------------------------------- #
+
+class FakeConsole:
+    """Records printed lines instead of writing to a terminal."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+
+    def print(self, *args: Any, **kwargs: Any) -> None:
+        self.lines.append(" ".join(str(a) for a in args))
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.lines)
+
+
+@dataclass
+class FakeProfile:
+    agent_id: str = "researcher"
+    description: str = "a research aide"
+    model: str | None = None
+    enabled: bool = True
+
+
+def make_session(**kw: Any) -> ChatSession:
+    commands = CommandRegistry()
+    register_builtins(commands)
+    defaults: dict[str, Any] = dict(
+        user_id="u1",
+        profile=FakeProfile(),
+        thread_id="u1_researcher_abc123",
+        store=object(),
+        checkpointer=object(),
+        commands=commands,
+        active_model="some/model",
+    )
+    defaults.update(kw)
+    s = ChatSession(**defaults)
+    s.config = s._make_config()
+    return s
+
+
+def _noop(session: ChatSession, arg: str, console: Any) -> CommandResult:
+    return CommandResult()
+
+
+# --------------------------------------------------------------------------- #
+# Registry core
+# --------------------------------------------------------------------------- #
+
+def test_register_adds_command_and_aliases():
+    r = CommandRegistry()
+    r.register(Command("quit", "Exit.", _noop, aliases=("exit", "q")))
+    assert r.get("quit") is r.get("exit") is r.get("q")
+    assert r.get("quit").name == "quit"
+
+
+def test_get_is_exact_match_and_none_for_unknown():
+    r = CommandRegistry()
+    r.register(Command("agent", "h", _noop))
+    assert r.get("agent") is not None
+    assert r.get("agentt") is None
+    assert r.get("ag") is None
+
+
+def test_all_dedups_aliases_and_sorts():
+    r = CommandRegistry()
+    r.register(Command("quit", "Exit.", _noop, aliases=("exit", "q")))
+    r.register(Command("agent", "Switch.", _noop))
+    names = [c.name for c in r.all()]
+    assert names == ["agent", "quit"]  # sorted, aliases collapsed
+
+
+def test_last_registration_wins():
+    r = CommandRegistry()
+    r.register(Command("help", "old", _noop))
+    new_help = Command("help", "new", _noop)
+    r.register(new_help)
+    assert r.get("help") is new_help
+    assert r.get("help").help == "new"
+
+
+# --------------------------------------------------------------------------- #
+# dispatch parsing + collision rule
+# --------------------------------------------------------------------------- #
+
+def test_dispatch_parses_name_and_arg():
+    captured: dict[str, str] = {}
+
+    def handler(session, arg, console):
+        captured["arg"] = arg
+        return CommandResult()
+
+    r = CommandRegistry()
+    r.register(Command("agent", "h", handler))
+    s = make_session(commands=r)
+    res = r.dispatch("/agent foo bar", s, FakeConsole())
+    assert res.handled is True
+    assert captured["arg"] == "foo bar"
+
+
+def test_dispatch_non_slash_is_text():
+    r = CommandRegistry()
+    register_builtins(r)
+    s = make_session(commands=r)
+    res = r.dispatch("hello there", s, FakeConsole())
+    assert res.handled is False
+
+
+def test_dispatch_unknown_slash_token_is_unhandled():
+    r = CommandRegistry()
+    register_builtins(r)
+    s = make_session(commands=r)
+    res = r.dispatch("/nope do something", s, FakeConsole())
+    assert res.handled is False
+
+
+def test_dispatch_is_case_insensitive():
+    r = CommandRegistry()
+    register_builtins(r)
+    s = make_session(commands=r)
+    res = r.dispatch("/QUIT", s, FakeConsole())
+    assert res.handled is True and res.quit is True
+
+
+def test_dispatch_legit_slash_prose_not_consumed():
+    # "/etc/hosts ..." -> first token "etc/hosts" is not a registered name.
+    r = CommandRegistry()
+    register_builtins(r)
+    s = make_session(commands=r)
+    res = r.dispatch("/etc/hosts is the file", s, FakeConsole())
+    assert res.handled is False
+
+
+# --------------------------------------------------------------------------- #
+# _make_config
+# --------------------------------------------------------------------------- #
+
+def test_make_config_shape():
+    s = make_session()
+    cfg = s._make_config()
+    assert cfg["configurable"] == {
+        "thread_id": "u1_researcher_abc123",
+        "user_id": "u1",
+        "agent_id": "researcher",
+    }
+    assert "callbacks" not in cfg  # no langfuse handler attached
+
+
+def test_make_config_attaches_langfuse_when_present():
+    handler = object()
+    s = make_session(langfuse_handler=handler)
+    cfg = s._make_config()
+    assert cfg["callbacks"] == [handler]
+    assert cfg["metadata"]["langfuse_session_id"] == "u1_researcher_abc123"
+
+
+# --------------------------------------------------------------------------- #
+# Built-in handlers (fake session)
+# --------------------------------------------------------------------------- #
+
+def test_help_lists_all_commands_no_llm():
+    s = make_session()
+    con = FakeConsole()
+    res = s.commands.get("help").handler(s, "", con)
+    assert res.handled is True and res.quit is False
+    # every registered canonical name appears in /help output
+    for cmd in s.commands.all():
+        assert f"/{cmd.name}" in con.text
+
+
+def test_clear_starts_fresh_thread():
+    s = make_session()
+    old = s.thread_id
+    s.commands.get("clear").handler(s, "", FakeConsole())
+    assert s.thread_id != old
+    assert s.config["configurable"]["thread_id"] == s.thread_id
+
+
+def test_thread_switch_swaps_id_only():
+    s = make_session()
+    s.commands.get("thread").handler(s, "u1_researcher_OLD", FakeConsole())
+    assert s.thread_id == "u1_researcher_OLD"
+    assert s.config["configurable"]["thread_id"] == "u1_researcher_OLD"
+
+
+def test_thread_no_arg_prints_current():
+    s = make_session()
+    con = FakeConsole()
+    s.commands.get("thread").handler(s, "", con)
+    assert s.thread_id in con.text
+
+
+def test_quit_returns_quit_true():
+    s = make_session()
+    res = s.commands.get("quit").handler(s, "", FakeConsole())
+    assert res.quit is True
+
+
+def test_agent_queues_pending_coro():
+    s = make_session()
+    res = s.commands.get("agent").handler(s, "researcher", FakeConsole())
+    assert res.handled is True
+    assert s.pending_coro is not None
+    asyncio.get_event_loop_policy()  # keep loop tooling importable
+    s.pending_coro.close()  # don't actually run the rebuild
+
+
+def test_agent_no_arg_lists_agents():
+    s = make_session()
+    con = FakeConsole()
+    res = s.commands.get("agent").handler(s, "", con)
+    assert s.pending_coro is None
+    assert "Available agents" in con.text
+
+
+def test_model_queues_pending_coro():
+    s = make_session()
+    res = s.commands.get("model").handler(s, "anthropic/claude-x", FakeConsole())
+    assert s.pending_coro is not None
+    s.pending_coro.close()
+
+
+def test_img_no_path_warns():
+    s = make_session()
+    con = FakeConsole()
+    s.commands.get("img").handler(s, "", con)
+    assert s.pending_human is None
+    assert "Usage" in con.text
+
+
+def test_img_with_temp_png_queues_pending_human(tmp_path):
+    import base64
+
+    from app.io.attachments import AttachmentConfig
+
+    # 1x1 transparent PNG
+    png = base64.b64decode(
+        b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    img = tmp_path / "x.png"
+    img.write_bytes(png)
+    s = make_session(active_model=None, attach_cfg=AttachmentConfig())
+    s.commands.get("img").handler(s, f"{img} what is this", FakeConsole())
+    assert s.pending_human is not None
+    assert isinstance(s.pending_human.content, list)
+
+
+def test_save_writes_transcript(tmp_path):
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    class FakeSnapshot:
+        values = {"messages": [HumanMessage(content="hi"), AIMessage(content="yo")]}
+
+    class FakeGraph:
+        def get_state(self, config):
+            return FakeSnapshot()
+
+    s = make_session(graph=FakeGraph())
+    out = tmp_path / "t.json"
+    s.commands.get("save").handler(s, str(out), FakeConsole())
+    import json
+
+    rows = json.loads(out.read_text(encoding="utf-8"))
+    assert [r["content"] for r in rows] == ["hi", "yo"]
+
+
+def test_save_on_unreadable_state_writes_empty(tmp_path):
+    class FakeGraph:
+        def get_state(self, config):
+            raise RuntimeError("locked")
+
+    s = make_session(graph=FakeGraph())
+    out = tmp_path / "t.json"
+    s.commands.get("save").handler(s, str(out), FakeConsole())
+    import json
+
+    assert json.loads(out.read_text(encoding="utf-8")) == []
+
+
+# --------------------------------------------------------------------------- #
+# ChatSession rebuilds (stubbed deps)
+# --------------------------------------------------------------------------- #
+
+def test_switch_and_clear_touch_only_thread_and_config():
+    s = make_session(llm="LLM", tool_registry="REG", graph="GRAPH")
+    s.switch_thread("newthread")
+    assert s.thread_id == "newthread"
+    # llm/registry/graph identity unchanged
+    assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
+
+
+def test_rebuild_for_agent_reassigns_objects(monkeypatch):
+    import app.commands.session as sess_mod
+
+    calls: dict[str, Any] = {}
+
+    new_profile = FakeProfile(agent_id="default", model=None, enabled=True)
+    new_profile.load_attachment_config = lambda: "ATTACH"  # type: ignore[attr-defined]
+    new_profile.load_mcp_config = lambda: {}  # type: ignore[attr-defined]
+    new_profile.load_tool_policy = lambda: {"core_tools": ["a"]}  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(
+        "app.core.agent_profiles.get_agent_profile", lambda aid: new_profile
+    )
+    monkeypatch.setattr("app.core.config.get_agent_llm", lambda p: "NEW_LLM")
+    monkeypatch.setattr("app.core.config.OPENROUTER_MODEL", "env/model")
+    monkeypatch.setattr(
+        "app.tools.bootstrap.build_local_registry",
+        lambda store, profile: "NEW_REG",
+    )
+
+    async def fake_mcp(cfg):
+        return []
+
+    monkeypatch.setattr("app.tools.mcp_client.build_mcp_tools", fake_mcp)
+    monkeypatch.setattr(
+        "app.tools.bootstrap.ingest_mcp_tools", lambda reg, tools: None
+    )
+    monkeypatch.setattr(
+        "app.tools.bootstrap.register_subagent_tools",
+        lambda reg, ctx, prof: calls.setdefault("subagents", True),
+    )
+    monkeypatch.setattr(
+        "app.subagents.orchestrator.SpawnContext",
+        lambda **kw: object(),
+    )
+    monkeypatch.setattr(
+        "app.graph.graph.build_graph",
+        lambda llm, store, cp, registry, profile: "NEW_GRAPH",
+    )
+
+    s = make_session()
+    old_thread = s.thread_id
+    asyncio.run(s.rebuild_for_agent("default"))
+
+    assert s.profile is new_profile
+    assert s.llm == "NEW_LLM"
+    assert s.tool_registry == "NEW_REG"
+    assert s.graph == "NEW_GRAPH"
+    assert s.active_model == "env/model"
+    assert s.thread_id != old_thread  # fresh thread on switch
+    assert s.config["configurable"]["agent_id"] == "default"
+
+
+def test_rebuild_for_agent_rejects_disabled(monkeypatch):
+    disabled = FakeProfile(agent_id="off", enabled=False)
+    monkeypatch.setattr(
+        "app.core.agent_profiles.get_agent_profile", lambda aid: disabled
+    )
+    s = make_session()
+    with pytest.raises(ValueError, match="disabled"):
+        asyncio.run(s.rebuild_for_agent("off"))
+
+
+def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
+    s = make_session(llm="OLD", tool_registry="REG", graph="OLD_G")
+    s.profile.load_compaction_config = lambda: object()  # type: ignore[attr-defined]
+    s.profile.load_tool_policy = lambda: {"core_tools": []}  # type: ignore[attr-defined]
+
+    monkeypatch.setattr("app.compaction.window.resolve_output_budget", lambda m, c: 1024)
+    monkeypatch.setattr("app.core.config.get_llm", lambda m, max_tokens: "NEW_LLM")
+    monkeypatch.setattr(
+        "app.tools.bootstrap.register_subagent_tools", lambda reg, ctx, prof: None
+    )
+    monkeypatch.setattr(
+        "app.subagents.orchestrator.SpawnContext", lambda **kw: object()
+    )
+    monkeypatch.setattr(
+        "app.graph.graph.build_graph",
+        lambda llm, store, cp, registry, profile: "NEW_G",
+    )
+
+    asyncio.run(s.rebuild_for_model("vendor/new-model"))
+    assert s.llm == "NEW_LLM"
+    assert s.active_model == "vendor/new-model"
+    assert s.tool_registry == "REG"  # registry identity unchanged
+    assert s.graph == "NEW_G"
+
+
+# --------------------------------------------------------------------------- #
+# Shared registry / parity
+# --------------------------------------------------------------------------- #
+
+def test_both_entry_points_use_register_builtins():
+    # main.py and chat_once.py both build the table from register_builtins; assert
+    # the recognised-name set is identical when built the same way.
+    r1 = CommandRegistry()
+    register_builtins(r1)
+    r2 = CommandRegistry()
+    register_builtins(r2)
+    assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
+    # the shipped set is stable
+    assert {c.name for c in r1.all()} == {
+        "help", "agent", "thread", "model", "clear", "img", "save", "quit", "voice"
+    }
+
+
+def test_voice_command_toggles_session_state():
+    s = make_session(voice_session=object(), voice_on=False)
+    s.commands.get("voice").handler(s, "on", FakeConsole())
+    assert s.voice_on is True
+    s.commands.get("voice").handler(s, "off", FakeConsole())
+    assert s.voice_on is False
+    s.commands.get("voice").handler(s, "", FakeConsole())  # bare toggle
+    assert s.voice_on is True
+
+
+def test_voice_command_no_session_warns():
+    s = make_session(voice_session=None, voice_on=False)
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert s.voice_on is False
+    assert "unavailable" in con.text.lower()
+
+
+def test_extension_command_registers_and_dispatches():
+    # proves the F11/F13/F12 plug-in path: one register call -> appears + dispatches.
+    r = CommandRegistry()
+    register_builtins(r)
+    fired: dict[str, bool] = {}
+
+    def voice_handler(session, arg, console):
+        fired["voice"] = True
+        return CommandResult()
+
+    r.register(Command("voice", "Toggle voice.", voice_handler, usage="/voice"))
+    s = make_session(commands=r)
+    assert any(c.name == "voice" for c in r.all())
+    res = r.dispatch("/voice on", s, FakeConsole())
+    assert res.handled is True and fired.get("voice") is True

@@ -8,6 +8,7 @@ from typing import Any
 from langchain_core.runnables import Runnable, RunnableConfig
 from pydantic import SecretStr
 
+from app.core.config import OPENROUTER_HEADERS
 from app.guardrails.models import (
     AnyBackendConfig,
     BackendConfig,
@@ -34,6 +35,37 @@ except ImportError:  # pragma: no cover
     hf_pipeline = None  # type: ignore[assignment]
 
 _PIPELINE_CACHE: dict[str, Any] = {}
+
+_LLAMA_LOG_SILENCED = False
+_LLAMA_LOG_CB: Any = None  # keep a strong ref so the ctypes callback isn't GC'd
+
+
+def _silence_llama_cpp_logging() -> None:
+    """Install a no-op llama.cpp log callback (once).
+
+    llama.cpp logs via a global C callback that writes to stderr directly, which
+    ``Llama(verbose=False)`` does not suppress. Left alone, those native writes
+    from the background graph thread contend with the Textual TUI's terminal
+    capture and can wedge the thread. Routing the callback to a no-op silences
+    them at the source. Safe + idempotent; a failure here is non-fatal."""
+    global _LLAMA_LOG_SILENCED, _LLAMA_LOG_CB
+    if _LLAMA_LOG_SILENCED:
+        return
+    try:
+        import ctypes
+
+        import llama_cpp
+
+        @ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p)
+        def _noop(_level: int, _text: bytes, _user: Any) -> None:  # pragma: no cover
+            return None
+
+        _LLAMA_LOG_CB = _noop  # strong ref (GC of the callback would crash native code)
+        llama_cpp.llama_log_set(_noop, ctypes.c_void_p(0))
+    except Exception:  # noqa: BLE001 — older llama_cpp / signature drift: non-fatal
+        pass
+    finally:
+        _LLAMA_LOG_SILENCED = True
 
 
 def _cleanup_pipeline_cache() -> None:
@@ -471,6 +503,13 @@ class LlamaGuardRunnable(Runnable):
                 raise RuntimeError(
                     "Install 'llama-cpp-python' (CPU-only: pip install llama-cpp-python)"
                 ) from e
+            # `verbose=False` does NOT stop llama.cpp's NATIVE log lines
+            # (e.g. "llama_context: n_ctx_seq ..."): those come from C via a global
+            # log callback, bypassing sys.stderr. Under the Textual TUI the graph
+            # runs on a background thread while Textual owns the terminal, so a
+            # native write to stderr can wedge that thread (and freeze the UI).
+            # Install a no-op log callback to silence them at the source.
+            _silence_llama_cpp_logging()
             _PIPELINE_CACHE[key] = Llama(
                 model_path=self._cfg.model_path,
                 n_ctx=self._cfg.n_ctx,
@@ -530,6 +569,7 @@ def make_backend(cfg: AnyBackendConfig) -> Runnable:
         base_url=cfg.base_url,
         temperature=cfg.temperature,
         max_completion_tokens=cfg.max_tokens,
+        default_headers=OPENROUTER_HEADERS,
     )
     return LLMGuardrailRunnable(
         llm.with_structured_output(GuardrailDecision),

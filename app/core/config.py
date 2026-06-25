@@ -14,6 +14,16 @@ OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
+# App identity OpenRouter shows on its activity/rankings pages. Pulled from .env so
+# the title + URL are configurable per deployment; defaults preserve prior behavior.
+OPENROUTER_APP_TITLE = os.getenv("OPENROUTER_APP_TITLE", "DeepAgent")
+OPENROUTER_APP_URL = os.getenv("OPENROUTER_APP_URL", "https://www.langchain.com/langgraph")
+# Header names per OpenRouter spec; sent on every ChatOpenAI call below.
+OPENROUTER_HEADERS = {
+    "HTTP-Referer": OPENROUTER_APP_URL,
+    "X-OpenRouter-Title": OPENROUTER_APP_TITLE,
+}
+
 LANGFUSE_PUBLIC_KEY = os.getenv("LANGFUSE_PUBLIC_KEY", "")
 LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
@@ -186,6 +196,42 @@ def load_shell_config(path: str | Path | None = None):
     return ShellConfig(**data)
 
 
+def load_voice_config(path: str | Path | None = None):
+    """Load ``voice_policy.yaml`` → ``VoiceConfig`` (F11 Voice I/O).
+
+    Mirrors ``load_shell_config()`` / ``load_webfetch_config()``: a missing file
+    yields ``VoiceConfig()`` — ``enabled=False``. **No file ⇒ no voice.** Resolved
+    per-agent (with project-root fallback) by ``AgentProfile.load_voice_config``.
+    """
+    from app.voice.models import VoiceConfig
+
+    path = Path(path) if path is not None else Path("voice_policy.yaml")
+    if not path.exists():
+        return VoiceConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return VoiceConfig(**data)
+
+
+def load_queue_config(path: str | Path | None = None):
+    """Load ``queue_policy.yaml`` → ``QueueConfig`` (F13 Chat Queue).
+
+    Mirrors ``load_shell_config()``: a missing file yields ``QueueConfig()`` — the
+    worker queue disabled, the inflight buffer default-sized. **No file ⇒ worker
+    off** (the inflight buffer still reads ``inflight_max_depth`` in interactive
+    mode). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_queue_config``.
+    """
+    from app.queue.models import QueueConfig
+
+    path = Path(path) if path is not None else Path("queue_policy.yaml")
+    if not path.exists():
+        return QueueConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return QueueConfig(**data)
+
+
 def load_hooks_config(path: str | Path | None = None):
     """Load ``hooks.yaml`` → ``HooksConfig``.
 
@@ -267,10 +313,7 @@ def get_reflection_llm(cfg, model: str | None = None):
         base_url=OPENROUTER_BASE_URL,
         max_completion_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
-        default_headers={
-            "HTTP-Referer": "DeepAgent",
-            "X-Title": "DeepAgent",
-        },
+        default_headers=OPENROUTER_HEADERS,
     )
 
 
@@ -315,10 +358,7 @@ def get_summary_llm(cfg, model: str | None = None):
         base_url=OPENROUTER_BASE_URL,
         max_completion_tokens=cfg.summary_max_tokens,
         temperature=0.0,
-        default_headers={
-            "HTTP-Referer": "DeepAgent",
-            "X-Title": "DeepAgent",
-        },
+        default_headers=OPENROUTER_HEADERS,
     )
 
 
@@ -352,12 +392,19 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
     if max_tokens and supports_parameter(resolved_model, "max_tokens") is not False:
         kwargs["max_completion_tokens"] = max_tokens
 
-    reasoning = None
+    # Reasoning: pass it through ``extra_body`` (OpenRouter's top-level ``reasoning``
+    # field on the Chat Completions API) — NOT the ChatOpenAI ``reasoning=`` ctor
+    # param. In langchain-openai >=1.x, setting ``reasoning=`` flips the client to
+    # the OpenAI **Responses API**, which (when streamed, e.g. the TUI/astream path)
+    # persists reasoning items into message ``content`` with ``status:in_progress``;
+    # re-sending that history on the next turn is rejected as an invalid Responses
+    # request (HTTP 400, the ``reasoning``/``summary`` errors). Staying on Chat
+    # Completions keeps reasoning in ``reasoning_details``, which round-trips cleanly.
     if (
         OPENROUTER_REASONING_EFFORT
         and supports_parameter(resolved_model, "reasoning") is not False
     ):
-        reasoning = {"effort": OPENROUTER_REASONING_EFFORT}
+        kwargs["extra_body"] = {"reasoning": {"effort": OPENROUTER_REASONING_EFFORT}}
 
     # NOTE: retry is applied as the OUTERMOST layer on the *tool-bound* model in
     # ``make_agent_node`` (RunnableRetry has no ``bind_tools``, so it cannot wrap
@@ -366,11 +413,7 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
         model=resolved_model,
         api_key=SecretStr(OPENROUTER_API_KEY),
         base_url=OPENROUTER_BASE_URL,
-        default_headers={
-            "HTTP-Referer": "DeepAgent",
-            "X-Title": "DeepAgent",
-        },
-        reasoning=reasoning,
+        default_headers=OPENROUTER_HEADERS,
         **kwargs,
     )
 

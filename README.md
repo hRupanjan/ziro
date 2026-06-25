@@ -14,6 +14,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Subagents** — delegate a self-contained subtask to a child subagent in isolated context; subagents are single-file `*.agent.md` definitions (persona + scoped tools/skills) with inherited, never-widened permissions
 - **Web fetch** — optional SSRF-guarded `web_fetch(url)` tool that returns cleaned, length-capped page text
 - **Shell execution** — optional `run_shell` tool that runs real commands on the host or in a Docker sandbox; default-deny + human approval (F06/HITL), denylist backstop, timeout + process-tree kill, output caps, env scrubbing, and full audit
+- **Local voice** — optional push-to-talk speech I/O (F11): faster-whisper STT + Piper TTS, fully on-device, no cloud key required (cloud STT/TTS also pluggable)
 - **MCP support** — connect external MCP servers (stdio, SSE, streamable HTTP); their tools enter the same discovery surface
 - **Guardrails** — configurable input/output guards (regex injection, ML classifier, PII, Llama Guard content safety); YAML-driven, no code changes to add rules
 - **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via the agent's `agent_config.yaml`
@@ -30,7 +31,13 @@ uv sync
 
 # 2. (Optional) local guardrail backends — Presidio PII + Llama Guard content safety
 uv sync --group guardrails-local
-python -m app.cli.startup   # verify and download spaCy en_core_web_lg and Llama Guard GGUF if absent
+
+# 2b. (Optional) local voice — faster-whisper STT + Piper TTS (push-to-talk, no cloud key)
+uv sync --group voice-local
+
+# Download any local models for the groups installed above (spaCy, Llama Guard GGUF,
+# default Piper voice) — only fetches what's missing and what the installed groups need.
+python -m app.cli.startup
 
 # 3. Configure environment
 cp .env.example .env
@@ -72,9 +79,11 @@ python -m app.cli.chat_once --user alice --message "Hello"
 ```bash
 uv sync                                                              # install dependencies
 uv sync --group guardrails-local                                     # + Presidio PII + Llama Guard backends
-python -m app.cli.startup                                            # download spaCy + Llama Guard models if absent
+uv sync --group voice-local                                          # + faster-whisper STT + Piper TTS (local voice)
+python -m app.cli.startup                                            # download spaCy + Llama Guard + default Piper voice if absent
 python -m app.main --user <USER_ID>                                  # start chat session (interactive agent picker)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>              # start with a specific agent
+python -m app.main --user <USER_ID> --voice                         # push-to-talk voice I/O (needs voice-local + voice_policy enabled)
 python -m app.main --user <USER_ID> --thread <THREAD_ID>            # resume session
 python -m app.cli.chat_once --user <USER_ID> --message <MSG>        # single-shot JSON output
 python -m app.cli.chat_once --user <USER_ID> --agent <AGENT_ID> --message <MSG>  # single-shot, specific agent
@@ -167,6 +176,27 @@ An optional `run_shell(command, cwd?)` deferred tool (namespace `shell`) runs re
 - **Audit** — `pre_tool` / `post_tool` hooks log every invocation (intent + outcome, including blocked/timeout) to `data/audit/shell-audit.jsonl` (dev) or a `tool_audit` table (prod). See [`docs/audit-log.md`](docs/audit-log.md).
 
 Two agents ship the opt-in: `researcher` (host mode; its persona bakes a map-reduce flow for summarizing large PDFs without overflowing context) and `researcher_docker` (`mode: sandbox`, launcher `docker run --rm --network none -v {workdir}:/work -w /work {image}`, image `deepagent-pdf:latest` — build with `docker compose build pdf-sandbox`).
+
+### Local Voice
+
+Optional push-to-talk speech I/O (F11): the turn is bracketed by STT (your speech → the user message) and TTS (the post-output-guard reply → audio). Default backends are **fully local** — faster-whisper for STT, Piper for TTS — so no cloud API key is needed (cloud STT/TTS over `httpx` are also pluggable per agent). Gated by the agent's `voice_policy.yaml` (`enabled: false` by default).
+
+Setup is two commands:
+
+```bash
+uv sync --group voice-local   # faster-whisper STT + Piper TTS (+ sounddevice/PortAudio)
+python -m app.cli.startup     # downloads the default Piper voice into data/voices/ (gitignored)
+```
+
+Then enable it in the agent's `app/agents/<id>/voice_policy.yaml`:
+
+```yaml
+enabled: true
+tts_backend: local
+tts_model: data/voices/en_US-amy-medium.onnx   # path to the downloaded .onnx (config .onnx.json resolved alongside)
+```
+
+Run with `python -m app.main --user <id> --voice`, or toggle `/voice on` in the TUI (Ctrl+R to start/stop recording). Piper voices come from the Rhasspy catalog (`<lang>-<name>-<quality>`); download others with `python -m piper.download_voices <voice-id> --download-dir data/voices` and point `tts_model` at the new `.onnx`. The `researcher` agent ships voice-enabled.
 
 ### Context Compaction
 

@@ -1,22 +1,23 @@
 import argparse
 import asyncio
 import uuid
+from typing import Any
 
-from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
 from rich.console import Console
 from rich.markdown import Markdown
 
-from app.graph.graph import build_graph
+from app.commands.builtins import register_builtins
+from app.commands.registry import CommandRegistry
+from app.commands.session import ChatSession
 from app.graph.interrupts import InterruptRequest, render_interactive
-from app.graph.state import extract_text
+from app.graph.state import collect_turn_reply, extract_text
 from app.io.attachments import build_human_message, parse_attachments
+from app.queue.inflight import InflightBuffer
 from app.core.agent_profiles import select_profile
-from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
+from app.core.config import get_langfuse_handler
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
-from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
-from app.tools.mcp_client import build_mcp_tools
 
 
 async def chat(
@@ -24,98 +25,148 @@ async def chat(
     thread_id: str | None = None,
     agent: str | None = None,
     attach: list[str] | None = None,
+    voice: bool = False,
 ) -> None:
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
     console = Console()
 
-    config: RunnableConfig = {
-        "configurable": {
-            "thread_id": thread_id,
-            "user_id": user_id,
-            "agent_id": profile.agent_id,
-        },
-    }
-    if langfuse_handler:
-        config["callbacks"] = [langfuse_handler]
-        config["metadata"] = {
-            "langfuse_user_id": user_id,
-            "langfuse_session_id": thread_id,
-        }
-
-    llm = get_agent_llm(profile)
-    attach_cfg = profile.load_attachment_config()
-    active_model = profile.model or OPENROUTER_MODEL  # same precedence as get_agent_llm
+    commands = CommandRegistry()
+    register_builtins(commands)  # F11/F13/F12 also register here
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:
-            # Build unified registry: local tools + MCP tools (graceful on server failure).
-            registry = build_local_registry(store, profile=profile)
-            mcp_tools = await build_mcp_tools(profile.load_mcp_config())
-            ingest_mcp_tools(registry, mcp_tools)
-
-            # F09: register spawn_subagent (+ siblings) in a second pass, late-binding
-            # a SpawnContext that can reach the shared deps the orchestrator needs.
-            from app.subagents.orchestrator import SpawnContext
-            from app.tools.bootstrap import register_subagent_tools
-            spawn_ctx = SpawnContext(
-                llm=llm, store=store, checkpointer=checkpointer, registry=registry,
-                parent_core=list(profile.load_tool_policy().get("core_tools", [])),
+            session = ChatSession(
+                user_id=user_id, profile=profile, thread_id=thread_id,
+                store=store, checkpointer=checkpointer,
+                langfuse_handler=langfuse_handler, commands=commands,
             )
-            register_subagent_tools(registry, spawn_ctx, profile)
+            # Build llm / tool-registry / graph / config for the chosen agent.
+            # rebuild_for_agent starts a fresh thread; honour an explicit --thread
+            # by swapping it back in afterwards.
+            await session.rebuild_for_agent(profile.agent_id)
+            session.switch_thread(thread_id)
 
-            graph = build_graph(llm, store, checkpointer, registry=registry, profile=profile)
+            # ---- F11 Voice I/O: build the session once, default OFF ----
+            voice_cfg = profile.load_voice_config()
+            if voice and voice_cfg.enabled:
+                from app.voice.pipeline import VoiceSession
+                session.voice_session = VoiceSession.build(voice_cfg)
+                session.voice_on = True
+                print("Voice: push-to-talk ON. Type /voice off to disable.")
+            elif voice and not voice_cfg.enabled:
+                print("[voice] --voice given but voice_policy.yaml is disabled; staying text-only.")
 
             print(
-                f"DeepAgent | agent={profile.agent_id} | model={profile.model or 'env default'} "
-                f"| user={user_id} | session={thread_id}"
+                f"DeepAgent | agent={session.profile.agent_id} "
+                f"| model={session.profile.model or 'env default'} "
+                f"| user={user_id} | session={session.thread_id}"
             )
             print(
                 f"Resume:  python -m app.main --user {user_id} "
-                f"--agent {profile.agent_id} --thread {thread_id}"
+                f"--agent {session.profile.agent_id} --thread {session.thread_id}"
             )
-            if attach_cfg.enabled:
+            if session.attach_cfg and session.attach_cfg.enabled:
                 print(
-                    "Images: type  /img <path>  anywhere in your message  "
-                    "(e.g. /img C:\\screenshot.png what's in this?)\n"
+                    "Images: /img <path> <question>  (e.g. /img C:\\screenshot.png what's this?)\n"
                     "        or start with  --attach <path>  for the first turn only."
                 )
-            print("Type 'exit' to quit.\n")
+            print("Type /help for commands, /quit to exit.\n")
 
-            while True:
-                try:
-                    user_input = console.input("[bold green]You:[/bold green] ").strip()
-                except (EOFError, KeyboardInterrupt):
-                    print("\nGoodbye.")
-                    break
+            # ---- F13 level (a): inflight buffer ----
+            # A producer task reads the console WITHOUT blocking the event loop and
+            # parks each line in a FIFO buffer; the consumer drains ONE line per turn
+            # at the turn boundary. Input typed DURING a turn is captured, processed
+            # in order, and never jumps an open approval (the consumer only drains
+            # again after the whole turn — incl. the F02 interrupt sub-loop — returns).
+            qcfg = session.profile.load_queue_config()
+            buffer = InflightBuffer(max_depth=qcfg.inflight_max_depth)
+            stop = asyncio.Event()
+            _KEY = "interactive"  # one input stream per session, regardless of thread
 
-                if user_input.lower() in ("exit", "quit"):
-                    print("Goodbye.")
-                    break
+            async def _producer() -> None:
+                while not stop.is_set():
+                    try:
+                        if session.voice_on and session.voice_session is not None:
+                            # F11: push-to-talk capture → STT. Off-loop in a thread so
+                            # mic record + transcription never block the event loop.
+                            line = (await asyncio.to_thread(session.voice_session.listen)).strip()
+                            if line:
+                                console.print(f"[dim]You (voice):[/dim] {line}")
+                            else:
+                                # empty transcription (no speech / STT fail) → typed fallback
+                                line = (
+                                    await asyncio.to_thread(
+                                        console.input, "[bold green]You:[/bold green] "
+                                    )
+                                ).strip()
+                        else:
+                            line = (
+                                await asyncio.to_thread(
+                                    console.input, "[bold green]You:[/bold green] "
+                                )
+                            ).strip()
+                    except (EOFError, KeyboardInterrupt):
+                        stop.set()
+                        break
+                    if line:
+                        await buffer.put(_KEY, line)
 
-                # F04: build the (possibly multimodal) human turn from text + attachments.
-                clean_text, inline_paths = parse_attachments(user_input)
-                paths = (attach or []) + inline_paths
-                attach = None  # one-shot --attach applies to the first turn only
-                # Allow a line that is only attachments (text empty, paths present).
-                if not clean_text and not paths:
-                    continue
+            async def _process(user_input: str) -> bool:
+                """Handle one input line. Returns True to quit the session."""
+                nonlocal attach
 
-                human = build_human_message(clean_text, paths, active_model, attach_cfg)
-                # Show which images were actually attached so the user has confirmation.
-                if paths and isinstance(human.content, list):
-                    img_count = sum(1 for b in human.content if isinstance(b, dict) and b.get("type") == "image_url")
+                # ---- F14: command dispatch BEFORE the graph ----
+                res = commands.dispatch(user_input, session, console)
+                if res.handled:
+                    if res.quit:
+                        return True
+                    # a rebuild handler may have queued an awaitable; run it now.
+                    if session.pending_coro is not None:
+                        coro, session.pending_coro = session.pending_coro, None
+                        try:
+                            await coro
+                        except ValueError as exc:
+                            console.print(f"[red]{exc}[/red]")
+                        return False
+                    # /img queued a turn to send; fall through to invoke it.
+                    if session.pending_human is None:
+                        return False
+                    human = session.pending_human
+                    session.pending_human = None
+                else:
+                    if user_input.startswith("/"):
+                        name = user_input[1:].split(" ", 1)[0]
+                        console.print(
+                            f"[yellow]Unknown command: /{name}. Type /help.[/yellow]"
+                        )
+                        return False
+                    # F04: build the (possibly multimodal) human turn from text + attach.
+                    clean_text, inline_paths = parse_attachments(user_input)
+                    paths = (attach or []) + inline_paths
+                    attach = None  # one-shot --attach applies to the first turn only
+                    if not clean_text and not paths:
+                        return False
+                    human = build_human_message(
+                        clean_text, paths, session.active_model, session.attach_cfg
+                    )
+
+                # Show which images were actually attached for user confirmation.
+                if isinstance(human.content, list):
+                    img_count = sum(
+                        1 for b in human.content
+                        if isinstance(b, dict) and b.get("type") == "image_url"
+                    )
                     if img_count:
                         console.print(f"[dim]  ↳ {img_count} image(s) attached[/dim]")
+
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
-                # rendering the tail so a pause is never mistaken for a blank agent
-                # turn, render each request, and resume the SAME thread with
-                # Command(resume=...).
+                # rendering the tail, render each request, and resume the SAME thread.
                 invoke_input: "dict | Command" = {"messages": [human]}
                 while True:
-                    result = await graph.ainvoke(invoke_input, config=config)
+                    result = await session.graph.ainvoke(invoke_input, config=session.config)
                     interrupts = result.get("__interrupt__")
                     if not interrupts:
                         break
@@ -126,13 +177,229 @@ async def chat(
                         resume_map[intr.id] = resp.model_dump()
                     invoke_input = Command(resume=resume_map)
 
-                last_message = result["messages"][-1]
+                # On a guardrail block the last message is the sole refusal; surface
+                # it verbatim. Otherwise assemble the whole turn so answer text the
+                # model bundled with a tool call is not dropped (see collect_turn_reply).
+                if result.get("guardrail_blocked"):
+                    reply_text = extract_text(result["messages"][-1].content)
+                else:
+                    reply_text = collect_turn_reply(result["messages"])
                 console.print("\n[bold cyan]Agent:[/bold cyan]")
-                console.print(Markdown(extract_text(last_message.content)))
+                console.print(Markdown(reply_text))
                 console.print()
+
+                # F11: read the post-output-guard reply back aloud (fail-open). Skip a
+                # refusal only when speak_refusals is off.
+                if session.voice_on and session.voice_session is not None:
+                    blocked = result.get("guardrail_blocked")
+                    if not (blocked and not session.voice_session.cfg.speak_refusals):
+                        await asyncio.to_thread(session.voice_session.speak, reply_text)
+                return False
+
+            producer = asyncio.create_task(_producer())
+            try:
+                while not stop.is_set():
+                    # Block here between turns — drains the next buffered line, or
+                    # wakes when the producer signals stop (EOF / Ctrl-C).
+                    get_msg = asyncio.create_task(buffer.get(_KEY))
+                    stop_wait = asyncio.create_task(stop.wait())
+                    done, _pending = await asyncio.wait(
+                        {get_msg, stop_wait}, return_when=asyncio.FIRST_COMPLETED
+                    )
+                    if get_msg in done:
+                        stop_wait.cancel()
+                        user_input = get_msg.result()
+                    else:
+                        get_msg.cancel()
+                        break
+                    if await _process(user_input):
+                        break
+            finally:
+                stop.set()
+                producer.cancel()
+                print("\nGoodbye.")
+
+
+def _silence_ml_output() -> None:
+    """Quiet ML-library progress/log output (transformers "Loading weights", tqdm)
+    so a model load can't scribble on the TUI's alt-screen. Env vars must be set
+    before transformers/huggingface_hub import, so this runs at launch. (llama.cpp's
+    native logs are silenced in app.guardrails.backends._silence_llama_cpp_logging.)"""
+    import os
+
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+    try:  # belt-and-suspenders if transformers is already imported
+        from transformers.utils import logging as _hf_logging
+
+        _hf_logging.set_verbosity_error()
+        _hf_logging.disable_progress_bar()
+    except Exception:  # noqa: BLE001 — transformers optional / not installed
+        pass
+
+
+class _ResilientTextIO:
+    """Transparent console-stream proxy whose ``write``/``flush`` never raise.
+
+    Textual's output writer thread does ``sys.__stdout__.write``/``flush`` with no
+    exception handling; one raising write (an un-encodable char in a reply, or a
+    surrogate from token streaming) kills that thread, fills its bounded queue, and
+    deadlocks the UI. Swallowing write/flush errors removes that death path."""
+
+    def __init__(self, real: Any) -> None:
+        object.__setattr__(self, "_real", real)
+
+    def write(self, s: str) -> int:
+        real = object.__getattribute__(self, "_real")
+        try:
+            return real.write(s)
+        except Exception:  # noqa: BLE001 — fall back to an encode-safe write
+            try:
+                enc = getattr(real, "encoding", None) or "utf-8"
+                return real.write(s.encode(enc, "backslashreplace").decode(enc, "backslashreplace"))
+            except Exception:  # noqa: BLE001 — OS error etc.: drop, report success
+                return len(s)
+
+    def flush(self) -> None:
+        try:
+            object.__getattribute__(self, "_real").flush()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def __getattr__(self, name: str) -> Any:  # delegate fileno/isatty/encoding/…
+        return getattr(object.__getattribute__(self, "_real"), name)
+
+
+def _make_console_encoding_safe() -> None:
+    """Make console output encoding-/error-proof before Textual captures the streams.
+
+    UTF-8 + ``backslashreplace`` for correct glyphs and no strict-encoding errors,
+    then wrap in :class:`_ResilientTextIO` so no write can crash Textual's writer
+    thread (the cause of the post-switch UI freeze)."""
+    import sys
+
+    try:  # render non-ASCII correctly on Windows (UTF-8 code page)
+        import ctypes
+
+        ctypes.windll.kernel32.SetConsoleOutputCP(65001)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001 — non-Windows / no console
+        pass
+
+    for name in ("stdout", "stderr", "__stdout__", "__stderr__"):
+        stream = getattr(sys, name, None)
+        if stream is None or isinstance(stream, _ResilientTextIO):
+            continue
+        try:
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except Exception:  # noqa: BLE001 — non-reconfigurable stream
+            pass
+        setattr(sys, name, _ResilientTextIO(stream))
+
+
+def _silence_console_logging() -> None:
+    """Redirect loguru + stdlib logging off the console to a file.
+
+    The Textual TUI owns the terminal (alt-screen); any stray log line corrupts the
+    rendered UI. Route everything to ./data/logs/tui.log, silence ML-library output
+    (:func:`_silence_ml_output`), and log uncaught thread exceptions (a silent thread
+    death otherwise wedges the UI with no trace). Runs before the runner is built."""
+    import logging
+    import os
+
+    from loguru import logger
+
+    _silence_ml_output()
+
+    os.makedirs("./data/logs", exist_ok=True)
+    logger.remove()  # drop loguru's default stderr sink
+    logger.add("./data/logs/tui.log", level="INFO", enqueue=True)
+    # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
+    root = logging.getLogger()
+    for h in list(root.handlers):
+        root.removeHandler(h)
+    root.addHandler(logging.FileHandler("./data/logs/tui.log", encoding="utf-8"))
+    root.setLevel(logging.WARNING)
+
+    import threading
+
+    def _thread_excepthook(args: Any) -> None:
+        logger.opt(exception=(args.exc_type, args.exc_value, args.exc_traceback)).error(
+            "Uncaught exception in thread {}", getattr(args.thread, "name", "?")
+        )
+
+    threading.excepthook = _thread_excepthook
+
+
+def _launch_tui(args) -> bool:
+    """Launch the Textual TUI. Returns False (caller degrades) if Textual is absent.
+
+    The graph SESSION (store + checkpointer + every turn/switch) runs on a DEDICATED
+    background event-loop thread; the Textual app runs on the main thread. This keeps
+    blocking node work — guardrail/embedding model inference, MCP respawn on /agent —
+    OFF the UI loop, so the interface never freezes (and never gets Ctrl+C'd into a
+    terminal stuck in mouse-reporting mode)."""
+    try:
+        from app.tui.app import DeepAgentTUI
+    except ImportError:
+        return False
+    import threading
+
+    from app.cli.runner import TurnRunner
+
+    # The TUI takes the alt-screen — keep logging off the console, and make console
+    # writes encoding-safe BEFORE Textual captures sys.__stdout__.
+    _silence_console_logging()
+    _make_console_encoding_safe()
+
+    runner = TurnRunner(
+        args.user, agent=args.agent, thread_id=args.thread, interactive=True
+    )
+
+    graph_loop = asyncio.new_event_loop()
+    started = threading.Event()
+    stop = threading.Event()
+    err: dict = {}
+
+    def _bg() -> None:
+        asyncio.set_event_loop(graph_loop)
+
+        async def _hold() -> None:
+            try:
+                async with runner.session():  # build graph; keep store/cp open
+                    started.set()
+                    while not stop.is_set():
+                        await asyncio.sleep(0.1)
+            except BaseException as exc:  # surface a build failure to the launcher
+                err["e"] = exc
+                started.set()
+
+        try:
+            graph_loop.run_until_complete(_hold())
+        finally:
+            graph_loop.close()
+
+    thread = threading.Thread(target=_bg, name="deepagent-graph", daemon=True)
+    thread.start()
+    started.wait()
+    if "e" in err:
+        raise err["e"]
+
+    app = DeepAgentTUI(runner, graph_loop=graph_loop)
+    try:
+        app.run()  # blocks on the main thread; owns the terminal + its own UI loop
+    finally:
+        stop.set()
+        graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop
+        thread.join(timeout=5)
+    return True
 
 
 def main() -> None:
+    import json
+    import sys
+
     parser = argparse.ArgumentParser(description="DeepAgent — LangGraph conversational agent")
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
@@ -147,14 +414,58 @@ def main() -> None:
         default=None,
         help="Path to an image to attach to the FIRST message (repeatable).",
     )
+    parser.add_argument(
+        "--voice",
+        action="store_true",
+        default=False,
+        help="Enable push-to-talk voice I/O (requires voice_policy.yaml enabled).",
+    )
+    # F12: the claude -p flip. `-p "msg"` (arg) OR bare `-p` (read stdin) → one
+    # headless turn, print, exit. Bare invocation → Textual TUI (TTY) or the rich REPL.
+    parser.add_argument(
+        "-p", "--print", dest="print_msg", nargs="?", const="", default=None,
+        help="Headless: run one turn and print the reply, then exit.",
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help="With -p: emit the chat_once JSON line instead of plain text.",
+    )
+    parser.add_argument(
+        "--no-tui", action="store_true",
+        help="Force the plain rich REPL instead of the Textual TUI.",
+    )
     args = parser.parse_args()
+
+    # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
+    if args.print_msg is not None:
+        from app.cli.runner import print_once
+
+        msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
+        try:
+            out = asyncio.run(print_once(
+                user_id=args.user, message=msg, thread_id=args.thread,
+                agent=args.agent, attach=args.attach,
+            ))
+        except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+            sys.exit(1)
+        print(json.dumps(out, ensure_ascii=False) if args.json else out["reply"])
+        return
+
     try:
+        # 2) TUI — default on a real terminal when Textual is importable. Runs the
+        # graph on a background loop (sync launcher), so it is NOT under asyncio.run.
+        if sys.stdout.isatty() and not args.no_tui and not args.voice:
+            if _launch_tui(args):
+                return
+        # 3) PLAIN FALLBACK — the feature-rich rich REPL (commands, voice, queue).
         asyncio.run(
             chat(
                 user_id=args.user,
                 thread_id=args.thread,
                 agent=args.agent,
                 attach=args.attach,
+                voice=args.voice,
             )
         )
     except KeyboardInterrupt:
