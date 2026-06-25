@@ -4,9 +4,13 @@ import uuid
 from typing import Any
 
 from langgraph.types import Command
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markdown import Markdown
+from rich.rule import Rule
+from rich.text import Text
+from rich.theme import Theme as RichTheme
 
+from app.tui.theme import AMBER, MUTED, STEEL
 from app.commands.builtins import register_builtins
 from app.commands.registry import CommandRegistry
 from app.commands.session import ChatSession
@@ -20,6 +24,33 @@ from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 
 
+# Centralized REPL palette — mirrors the carbon TUI theme so the two faces match.
+REPL_THEME = RichTheme(
+    {
+        "you": f"bold {AMBER}",
+        "agent": f"bold {STEEL}",
+        "meta": MUTED,
+        "wordmark": "bold #D7D3CA",
+        "rule.line": AMBER,
+    }
+)
+
+
+def render_banner(agent_id: str, model: str, user_id: str, thread_id: str) -> Group:
+    """The REPL startup banner: amber rule, DEEPAGENT wordmark, dim session lines."""
+    head = Text()
+    head.append("DEEPAGENT", style="wordmark")
+    head.append("    ")
+    head.append(f"{agent_id} / {model or 'env default'}", style="agent")
+    session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
+    resume = Text(
+        f"resume:  python -m app.main --user {user_id} "
+        f"--agent {agent_id} --thread {thread_id}",
+        style="meta",
+    )
+    return Group(Rule(style="rule.line"), head, session, resume)
+
+
 async def chat(
     user_id: str,
     thread_id: str | None = None,
@@ -30,7 +61,7 @@ async def chat(
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
-    console = Console()
+    console = Console(theme=REPL_THEME)
 
     commands = CommandRegistry()
     register_builtins(commands)  # F11/F13/F12 also register here
@@ -58,21 +89,18 @@ async def chat(
             elif voice and not voice_cfg.enabled:
                 print("[voice] --voice given but voice_policy.yaml is disabled; staying text-only.")
 
-            print(
-                f"DeepAgent | agent={session.profile.agent_id} "
-                f"| model={session.profile.model or 'env default'} "
-                f"| user={user_id} | session={session.thread_id}"
-            )
-            print(
-                f"Resume:  python -m app.main --user {user_id} "
-                f"--agent {session.profile.agent_id} --thread {session.thread_id}"
-            )
+            console.print(render_banner(
+                session.profile.agent_id,
+                session.profile.model or "env default",
+                user_id,
+                session.thread_id,
+            ))
             if session.attach_cfg and session.attach_cfg.enabled:
-                print(
-                    "Images: /img <path> <question>  (e.g. /img C:\\screenshot.png what's this?)\n"
-                    "        or start with  --attach <path>  for the first turn only."
+                console.print(
+                    "[meta]Images: /img <path> <question>  "
+                    "(e.g. /img C:\\screenshot.png what's this?)[/meta]"
                 )
-            print("Type /help for commands, /quit to exit.\n")
+            console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
 
             # ---- F13 level (a): inflight buffer ----
             # A producer task reads the console WITHOUT blocking the event loop and
@@ -98,13 +126,13 @@ async def chat(
                                 # empty transcription (no speech / STT fail) → typed fallback
                                 line = (
                                     await asyncio.to_thread(
-                                        console.input, "[bold green]You:[/bold green] "
+                                        console.input, "[you]You:[/you] "
                                     )
                                 ).strip()
                         else:
                             line = (
                                 await asyncio.to_thread(
-                                    console.input, "[bold green]You:[/bold green] "
+                                    console.input, "[you]You:[/you] "
                                 )
                             ).strip()
                     except (EOFError, KeyboardInterrupt):
@@ -184,7 +212,7 @@ async def chat(
                     reply_text = extract_text(result["messages"][-1].content)
                 else:
                     reply_text = collect_turn_reply(result["messages"])
-                console.print("\n[bold cyan]Agent:[/bold cyan]")
+                console.print("\n[agent]Agent:[/agent]")
                 console.print(Markdown(reply_text))
                 console.print()
 
