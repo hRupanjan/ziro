@@ -51,9 +51,11 @@ class DeepAgentTUI(App):
         Binding("escape", "cancel_record", show=False),
     ]
 
-    def __init__(self, runner: TurnRunner, graph_loop: Any = None) -> None:
+    def __init__(self, runner: TurnRunner, graph_loop: Any = None,
+                 initial_theme: str | None = None) -> None:
         super().__init__()
         self.runner = runner
+        self._initial_theme = initial_theme
         self._busy = False
         # The graph (turns, agent/model switches) runs on a DEDICATED background
         # event loop so its blocking work — guardrail/embedding model inference, MCP
@@ -86,12 +88,22 @@ class DeepAgentTUI(App):
 
         return list_model_ids()
 
+    @staticmethod
+    def _theme_names() -> list[str]:
+        from app.tui.theme import discover_palettes
+
+        try:
+            return list(discover_palettes().keys())
+        except Exception:  # noqa: BLE001
+            return ["carbon"]
+
     def compose(self) -> ComposeResult:
         # Argument providers power the context-aware suggestion list (/agent <id>,
         # /model <id>): agents from the codebase, models from the OpenRouter catalog.
         arg_providers = {
             "agent": lambda: self._agent_ids,
             "model": self._model_ids,
+            "theme": lambda: sorted(self._theme_names()),
         }
         with Horizontal():
             with Vertical(id="main"):
@@ -111,7 +123,8 @@ class DeepAgentTUI(App):
 
     def on_mount(self) -> None:
         self._ui_loop = asyncio.get_event_loop()
-        apply_theme(self)  # activate carbon theme (safe no-op on failure)
+        # named ⇒ that palette; None ⇒ current active (carbon default). Safe on failure.
+        apply_theme(self, self._initial_theme)
         self._refresh_footer()
         self.query_one(SidePane).update_state([], [])
         self.query_one(Input).focus()
@@ -270,9 +283,36 @@ class DeepAgentTUI(App):
         if name == "voice":
             self._toggle_voice(arg)
             return True
+        if name == "theme":
+            self._switch_theme(arg, log)
+            return True
         # A recognised command with no TUI behaviour, or an unknown one.
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
         return True
+
+    def _switch_theme(self, arg: str, log: TranscriptLog) -> None:
+        """/theme [name]: switch the UI theme live + persist. Bare lists; unknown lists."""
+        from app.core.ui_prefs import set_theme_pref
+        from app.tui.theme import active, apply_theme as _apply, discover_palettes
+
+        palettes = discover_palettes()
+        if not arg:
+            log.write("[bold]Themes:[/bold]")
+            current = active().name
+            for n, p in sorted(palettes.items()):
+                mark = "→" if n == current else " "
+                log.write(f"  {mark} [cyan]{n}[/cyan] — {p.label}")
+            return
+        if arg not in palettes:
+            log.write(f"[yellow]Unknown theme: {arg}. Type /theme to list.[/yellow]")
+            return
+        if _apply(self, arg):
+            self._refresh_footer()
+            self.query_one(SidePane).update_state([], [])
+            set_theme_pref(arg)
+            log.write(f"[green]theme → {arg}[/green]")
+        else:
+            log.write(f"[red]could not apply theme {arg}[/red]")
 
     def _toggle_voice(self, arg: str) -> None:
         """/voice [on|off]: push-to-talk voice for the TUI. Requires the agent's

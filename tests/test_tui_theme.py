@@ -113,6 +113,42 @@ def test_sidepane_marks_are_colored_but_vocabulary_preserved():
     assert STEEL in text
 
 
+async def test_tui_theme_command_switches_and_persists(monkeypatch):
+    import app.core.ui_prefs as ui_prefs
+    import app.tui.theme as theme_mod
+    from app.tui.app import DeepAgentTUI
+    from tests.test_tui import _FakeRunner
+
+    saved: dict = {}
+    monkeypatch.setattr(ui_prefs, "set_theme_pref", lambda n: saved.update(theme=n))
+
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/theme nord")
+        assert handled is True
+        await pilot.pause()
+        assert app.theme == "deepagent-nord"
+        assert theme_mod.active().name == "nord"
+        assert saved.get("theme") == "nord"
+        # unknown theme: lists, no switch
+        await app._handle_command("/theme bogus")
+        assert app.theme == "deepagent-nord"
+    theme_mod.set_active("carbon")
+
+
+async def test_tui_initial_theme_applied_on_mount():
+    import app.tui.theme as theme_mod
+    from app.tui.app import DeepAgentTUI
+    from tests.test_tui import _FakeRunner
+
+    app = DeepAgentTUI(_FakeRunner(), initial_theme="gruvbox")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.theme == "deepagent-gruvbox"
+    theme_mod.set_active("carbon")
+
+
 def test_transcript_labels_import_the_accents():
     # RichLog has no clean post-write string; the meaningful color assertion lives
     # in SidePane (above). Here we only guarantee the constants the labels use are
