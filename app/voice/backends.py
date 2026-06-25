@@ -101,7 +101,9 @@ class PiperTTS:
     def synthesize(self, text: str) -> bytes:
         buf = io.BytesIO()
         with wave.open(buf, "wb") as wf:
-            self._voice().synthesize(text, wf)
+            # piper-tts >= 1.3: synthesize() yields AudioChunks; synthesize_wav()
+            # writes to the wave file and sets its format (channels/rate/width).
+            self._voice().synthesize_wav(text, wf)
         return buf.getvalue()
 
 

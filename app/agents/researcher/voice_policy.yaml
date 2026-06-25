@@ -11,7 +11,7 @@ stt_base_url: null              # cloud only (OpenAI-compatible / Deepgram endpo
 
 # --- TTS (text → speech) ---
 tts_backend: local              # local | cloud_openai | cloud_elevenlabs
-tts_model: en_US-amy-medium     # Piper voice id, or cloud model id
+tts_model: data/voices/en_US-amy-medium.onnx  # Piper voice = path to the .onnx file (config .onnx.json resolved alongside)
 tts_voice: null                 # cloud voice name (OpenAI "alloy", ElevenLabs voice id)
 tts_api_key_env: OPENAI_API_KEY
 tts_base_url: null
