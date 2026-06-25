@@ -169,8 +169,10 @@ class WorkingIndicator(Static):
             self._timer.pause()
 
     def _tick(self) -> None:
+        from app.tui.theme import AMBER
+
         self._i = (self._i + 1) % len(self.FRAMES)
-        self.update(f"[yellow]{self.FRAMES[self._i]}[/yellow] [dim]{self._label}[/dim]")
+        self.update(f"[{AMBER}]{self.FRAMES[self._i]}[/{AMBER}] [dim]{self._label}[/dim]")
 
 
 class CommandSuggestions(Static):
@@ -283,6 +285,8 @@ class CommandSuggestions(Static):
         self._win_start = max(0, min(self._win_start, max(0, total - self.MAX_ROWS)))
         end = min(self._win_start + self.MAX_ROWS, total)
 
+        from app.tui.theme import AMBER, STEEL
+
         lines: list[str] = []
         above = self._win_start
         below = total - end
@@ -291,9 +295,9 @@ class CommandSuggestions(Static):
         for n in range(self._win_start, end):
             disp, _insert = self._items[n]
             if n == self.selected:
-                lines.append(f"[reverse cyan]› {disp}[/reverse cyan]")
+                lines.append(f"[reverse {AMBER}]› {disp}[/reverse {AMBER}]")
             else:
-                lines.append(f"[cyan]  {disp}[/cyan]")
+                lines.append(f"[{STEEL}]  {disp}[/{STEEL}]")
         if below:
             lines.append(f"[dim]  ↓ {below} more[/dim]")
         text = "\n".join(lines)
@@ -330,12 +334,14 @@ class StatusFooter(Static):
         self._set(self._session_line)
 
     def update_usage(self, values: dict) -> None:
+        from app.tui.theme import AMBER
+
         usage = self._read_usage(values)
         if usage is None:
             # Nothing to add — keep the static session line.
             self._set(self._session_line)
             return
-        self._set(f"{self._session_line}  |  tokens: {usage}")
+        self._set(f"{self._session_line}  [dim]|[/dim]  [{AMBER}]tokens: {usage}[/{AMBER}]")
 
     @staticmethod
     def _read_usage(values: dict) -> Any:
