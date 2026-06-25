@@ -24,8 +24,10 @@ from app.commands.builtins import register_builtins
 from app.commands.registry import CommandRegistry
 from app.graph.interrupts import InterruptRequest, InterruptResponse
 from app.tui.modals import ApprovalModal
+from app.tui.theme import apply_theme
 from app.tui.widgets import (
     CommandSuggestions,
+    HeaderBar,
     SidePane,
     StatusFooter,
     TranscriptLog,
@@ -93,6 +95,7 @@ class DeepAgentTUI(App):
         }
         with Horizontal():
             with Vertical(id="main"):
+                yield HeaderBar(id="header")
                 yield TranscriptLog(id="transcript")
                 # Above the chatbox: suggestions (when typing '/') and the loader.
                 yield CommandSuggestions(
@@ -108,6 +111,7 @@ class DeepAgentTUI(App):
 
     def on_mount(self) -> None:
         self._ui_loop = asyncio.get_event_loop()
+        apply_theme(self)  # activate carbon theme (safe no-op on failure)
         self._refresh_footer()
         self.query_one(SidePane).update_state([], [])
         self.query_one(Input).focus()
@@ -147,10 +151,13 @@ class DeepAgentTUI(App):
         return await asyncio.wrap_future(fut)
 
     def _refresh_footer(self) -> None:
+        agent = self.runner.profile.agent_id
+        model = self.runner.active_model or "env default"
+        self.query_one(HeaderBar).set_session(agent=agent, model=model)
         self.query_one(StatusFooter).set_session(
-            agent=self.runner.profile.agent_id,
+            agent=agent,
             thread=self.runner.thread_id,
-            model=self.runner.active_model or "env default",
+            model=model,
         )
 
     def action_clear(self) -> None:

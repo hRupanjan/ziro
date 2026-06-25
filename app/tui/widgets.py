@@ -16,8 +16,27 @@ from typing import TYPE_CHECKING, Any
 from rich.markdown import Markdown
 from textual.widgets import RichLog, Static
 
+from app.tui.theme import STEEL
+
 if TYPE_CHECKING:
     from app.commands.registry import Command
+
+
+class HeaderBar(Static):
+    """Top identity strip: ``DEEPAGENT`` wordmark + ``agent / model`` (steel, dim).
+
+    The amber rule beneath it lives in the stylesheet (``#header`` border-bottom),
+    so this widget only renders the one line of text."""
+
+    last_text: str = ""
+
+    def set_session(self, *, agent: str, model: str) -> None:
+        text = (
+            f"[b]DEEPAGENT[/b]    "
+            f"[{STEEL}]{agent}[/{STEEL}] [dim]/[/dim] [dim]{model}[/dim]"
+        )
+        self.last_text = text
+        self.update(text)
 
 
 class TranscriptLog(RichLog):
@@ -31,12 +50,19 @@ class TranscriptLog(RichLog):
         self._stream_buffer: str = ""
 
     def add_user(self, text: str) -> None:
-        self.write(f"[bold green]You:[/bold green] {text}")
+        from app.tui.theme import AMBER
+
+        self.write("")  # blank-line rhythm between turns
+        self.write(f"[b][{AMBER}]you[/{AMBER}][/b]")
+        self.write(f"  {text}")
 
     def add_agent(self, text: str) -> None:
+        from app.tui.theme import STEEL
+
         # A turn ended: drop any half-streamed buffer and render the final reply.
         self._stream_buffer = ""
-        self.write("[bold cyan]Agent:[/bold cyan]")
+        self.write("")
+        self.write(f"[b][{STEEL}]agent[/{STEEL}][/b]")
         self.write(Markdown(text))
 
     def stream_token(self, chunk: Any) -> None:
@@ -78,23 +104,32 @@ class SidePane(Static):
     last_text: str = ""
 
     def update_state(self, todos: list, active_tools: list[str]) -> None:
-        lines: list[str] = ["[b]Todos[/b]"]
+        from app.tui.theme import AMBER, MUTED, STEEL
+
+        # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
+        # pending | in_progress | done | cancelled. The bracketed mark chars are
+        # kept byte-for-byte (bug-63 guard); only color markup wraps them.
+        style = {
+            "in_progress": ("~", AMBER),
+            "done": ("✓", STEEL),
+            "cancelled": ("-", MUTED),
+        }
+        lines: list[str] = [f"[b][{STEEL}]Todos[/{STEEL}][/b]"]
         if todos:
             for t in todos:
                 status = t.get("status") if isinstance(t, dict) else None
-                # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
-                # pending | in_progress | done | cancelled. Keep in sync — keying on
-                # a stale "completed" silently rendered done todos as blank "[ ]".
-                mark = {"in_progress": "~", "done": "✓", "cancelled": "-"}.get(
-                    status or "", " "
-                )
+                mark, color = style.get(status or "", (" ", None))
                 content = t.get("content", "") if isinstance(t, dict) else str(t)
-                lines.append(f"  [{mark}] {content}")
+                # Wrap the whole "[mark] content" span in one color so the canonical
+                # "[✓] finished" substring stays contiguous (bug-63 guard) while the
+                # row still reads in its status color.
+                row = f"[{mark}] {content}"
+                lines.append(f"  {row}" if color is None else f"  [{color}]{row}[/{color}]")
         else:
             lines.append("  [dim](none)[/dim]")
-        lines += ["", "[b]Active tools[/b]"]
+        lines += ["", f"[b][{STEEL}]Active tools[/{STEEL}][/b]"]
         if active_tools:
-            lines += [f"  - {n}" for n in active_tools]
+            lines += [f"  [dim]-[/dim] {n}" for n in active_tools]
         else:
             lines.append("  [dim](none)[/dim]")
         text = "\n".join(lines)
