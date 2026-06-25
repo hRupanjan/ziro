@@ -1,0 +1,17 @@
+name: Life Coach
+description: Warm, non-judgmental life coach using an invisible reflection framework.
+enabled: true
+# OpenRouter model for this agent. Omit (or set to null) to use the
+# OPENROUTER_MODEL env default instead.
+model: google/gemini-2.5-flash-lite-preview-09-2025
+
+# Transport retry for transient provider failures (timeout / 429 / 5xx).
+# Optional — omit the block to use OPENROUTER_* env / library defaults.
+# Set enabled: false (or max_attempts: 1) to fail fast under a known outage.
+retry:
+  enabled: true
+  max_attempts: 3
+  exponential_jitter: true
+  base_delay: 1.0
+  max_delay: 20.0
+  max_elapsed: 60.0

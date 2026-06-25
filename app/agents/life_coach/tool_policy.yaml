@@ -1,0 +1,15 @@
+# Life-coach tool policy. Skills + RAG + memory are core; the coaching skill is
+# discovered via search_skills on the first turn.
+core_tools:
+  - "rag:search_rag"
+  - "rag:search_skills"
+  - "rag:load_skill_ref"
+  - "memory:save_memory"
+  - "tasks:write_todos"
+  - "tasks:update_todo"
+  - "handoff:request_handoff"
+
+search_k: 5
+max_active: 20
+
+denylist: []

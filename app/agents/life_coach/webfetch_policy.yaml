@@ -1,0 +1,14 @@
+# Default-agent web_fetch policy (F-webfetch). Deferred tool: discovered via
+# search_tools, activated with load_tools(["webfetch:web_fetch"]). Set
+# `enabled: false` to disable — the tool is then never registered (invisible to
+# discovery and the permission view). That absence IS the disable switch.
+enabled: true
+
+timeout_seconds: 15.0
+max_content_chars: 20000
+max_redirects: 5
+allowed_schemes: ["http", "https"]
+
+# SSRF guard: refuse loopback / private / link-local targets. Keep ON.
+block_private_hosts: true
+denylist_hosts: []

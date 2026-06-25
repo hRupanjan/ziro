@@ -1,0 +1,12 @@
+# F07 Human Handoff policy.
+enabled: true                  # master flag — false → request_handoff unregistered
+operator_prompt: |
+  [HUMAN HANDOFF] The agent escalated this conversation.
+  Reason: {reason}
+  Type your reply to the user (blank = use fallback):
+timeout_seconds: null          # null → wait indefinitely (Dev CLI). Prod worker should bound it.
+on_timeout: fallback           # fallback | refuse | keep_waiting
+fallback_message: >
+  A team member will follow up with you shortly. In the meantime,
+  is there anything else I can help with?
+inject_as: assistant           # assistant | tool
