@@ -1,0 +1,10 @@
+name: carbon
+label: Carbon
+background: "#0E0F13"
+surface: "#15171C"
+panel: "#1B1E25"
+foreground: "#D7D3CA"
+primary: "#E8A33D"
+secondary: "#6FA8C7"
+muted: "#6B7280"
+error: "#C5524A"
