@@ -174,6 +174,62 @@ def test_update_todo_normalizes_bad_status():
 
 
 # ---------------------------------------------------------------------------
+# DynamicToolNode — multiple Command updates to the same state key in one batch
+# ---------------------------------------------------------------------------
+
+def test_tool_node_merges_two_update_todos_in_one_batch():
+    """Two update_todo calls in a single AI message must BOTH be applied.
+
+    Repro of the test-62 bug: the model marked t1 and t2 done in one assistant
+    turn. The tool node collected each Command's ``todos`` update by last-write-
+    wins per key, so t1's patch was clobbered by t2's and only t2 reached the
+    reducer (t1 stayed in_progress). The combined update must carry both patches
+    so ``_merge_todos`` flips both.
+    """
+    import asyncio
+
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langchain_core.messages.tool import tool_call
+    from langgraph.types import Command
+
+    from app.graph.nodes import make_dynamic_tool_node
+    from app.tasks.reducer import _merge_todos
+    from app.tasks.tools import make_todo_tools
+    from app.tools.registry import ToolRegistry
+
+    reg = ToolRegistry()
+    for t in make_todo_tools():
+        reg.register(t, "tasks")
+
+    node = make_dynamic_tool_node(core_tools=[], meta_tools=[], registry=reg)
+
+    todos = [
+        {"id": "t1", "content": "Search", "status": "in_progress"},
+        {"id": "t2", "content": "Report", "status": "pending"},
+    ]
+    ai_msg = AIMessage(
+        content="done",
+        tool_calls=[
+            tool_call(name="update_todo", args={"id": "t1", "status": "done"}, id="c1"),
+            tool_call(name="update_todo", args={"id": "t2", "status": "done"}, id="c2"),
+        ],
+    )
+    state = {
+        "messages": [HumanMessage(content="hi"), ai_msg],
+        "active_tools": ["tasks:update_todo"],
+        "todos": todos,
+    }
+    result = asyncio.run(node(state, {"configurable": {}}))
+    assert isinstance(result, Command)
+
+    # Apply the combined update through the real reducer, as LangGraph would.
+    merged = _merge_todos(todos, result.update["todos"])
+    by_id = {t["id"]: t["status"] for t in merged}
+    assert by_id["t1"] == "done"  # BUG: was "in_progress" — t1 patch clobbered
+    assert by_id["t2"] == "done"
+
+
+# ---------------------------------------------------------------------------
 # Render
 # ---------------------------------------------------------------------------
 

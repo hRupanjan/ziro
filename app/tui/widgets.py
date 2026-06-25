@@ -82,7 +82,12 @@ class SidePane(Static):
         if todos:
             for t in todos:
                 status = t.get("status") if isinstance(t, dict) else None
-                mark = {"completed": "x", "in_progress": "~"}.get(status or "", " ")
+                # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
+                # pending | in_progress | done | cancelled. Keep in sync — keying on
+                # a stale "completed" silently rendered done todos as blank "[ ]".
+                mark = {"in_progress": "~", "done": "✓", "cancelled": "-"}.get(
+                    status or "", " "
+                )
                 content = t.get("content", "") if isinstance(t, dict) else str(t)
                 lines.append(f"  [{mark}] {content}")
         else:

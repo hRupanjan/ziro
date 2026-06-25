@@ -32,10 +32,17 @@ def make_todo_tools() -> list:
         """Create or fully rewrite the task plan as a checklist.
 
         Pass the WHOLE plan as a list of items, each {"content": str,
-        "status": "pending|in_progress|done|cancelled"}. Omit "id" to have one
-        assigned. Use this to lay out a multi-step task before starting, and to
-        re-plan. Keep at most one item "in_progress". Use update_todo to flip a
-        single item's status without resending the whole list."""
+        "status": <status>}. Omit "id" to have one assigned. Use this to lay out
+        a multi-step task before starting, and to re-plan. Keep at most one item
+        "in_progress". Use update_todo to flip a single item's status without
+        resending the whole list.
+
+        "status" MUST be exactly one of these four values (do not invent others;
+        any unrecognized value is coerced to "pending"):
+        - "pending"     — not started yet
+        - "in_progress" — currently working on it (at most one item)
+        - "done"        — finished successfully
+        - "cancelled"   — abandoned / no longer needed"""
         normalized: list[Todo] = []
         for raw in todos:
             status = raw.get("status", "pending")
@@ -73,7 +80,15 @@ def make_todo_tools() -> list:
         Typical use: mark a step started (status="in_progress") or finished
         (status="done"), optionally with a short result note. Only the fields you
         pass are changed; the rest of the item and the rest of the list are
-        untouched."""
+        untouched.
+
+        "status", when given, MUST be exactly one of these four values (do not
+        invent others; any unrecognized value is coerced to "pending"):
+        - "pending"     — not started yet
+        - "in_progress" — currently working on it (at most one item)
+        - "done"        — finished successfully
+        - "cancelled"   — abandoned / no longer needed
+        Leave status="" to keep the current status unchanged."""
         existing_ids = {t.get("id") for t in state.get("todos", [])}
         if id not in existing_ids:
             return Command(

@@ -117,6 +117,28 @@ async def test_app_mounts_core_widgets():
         assert "t1" in footer.last_text
 
 
+def test_sidepane_glyphs_match_todo_status_vocabulary():
+    """The side pane must render the canonical status set (pending/in_progress/
+    done/cancelled). Repro of the test-63 bug: the widget keyed on 'completed',
+    a status that never exists, so 'done' todos rendered as blank '[ ]' —
+    indistinguishable from pending even though the backend marked them done."""
+    pane = SidePane()
+    pane.update_state(
+        [
+            {"content": "pend", "status": "pending"},
+            {"content": "doing", "status": "in_progress"},
+            {"content": "finished", "status": "done"},
+            {"content": "dropped", "status": "cancelled"},
+        ],
+        [],
+    )
+    text = pane.last_text
+    assert "[✓] finished" in text  # done -> tick (was blank)
+    assert "[~] doing" in text
+    assert "[-] dropped" in text  # cancelled -> - (was blank)
+    assert "[ ] pend" in text
+
+
 async def test_submitting_input_runs_turn_and_paints_reply():
     runner = _FakeRunner(reply="the agent reply", emit_state=True)
     app = DeepAgentTUI(runner)

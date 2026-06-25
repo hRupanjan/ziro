@@ -544,7 +544,22 @@ def make_dynamic_tool_node(
                 cmd_update = result.update or {}
                 out_messages.extend(cmd_update.get("messages", []))
                 for k, v in cmd_update.items():
-                    if k != "messages":
+                    if k == "messages":
+                        continue
+                    # Multiple Command-returning tools in ONE batch may patch the
+                    # SAME reducer-backed list key (e.g. two update_todo calls).
+                    # Concatenate list patches so EVERY patch reaches the state
+                    # reducer (_merge_todos / _merge_unique); last-write-wins here
+                    # would silently drop all but the final tool's patch. Sentinel
+                    # / scalar values (ReplaceTodos, ReplaceActiveTools, strings)
+                    # keep replacement semantics.
+                    if (
+                        k in state_update
+                        and isinstance(state_update[k], list)
+                        and isinstance(v, list)
+                    ):
+                        state_update[k] = state_update[k] + v
+                    else:
                         state_update[k] = v
             else:
                 out_messages.append(
