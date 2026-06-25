@@ -409,7 +409,8 @@ def test_both_entry_points_use_register_builtins():
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
     # the shipped set is stable
     assert {c.name for c in r1.all()} == {
-        "help", "agent", "thread", "model", "clear", "img", "save", "quit", "voice"
+        "help", "agent", "thread", "model", "clear", "img", "save", "quit",
+        "voice", "theme",
     }
 
 
