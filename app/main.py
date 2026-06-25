@@ -61,6 +61,9 @@ async def chat(
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
+    # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
+    # (the amber rule) — a legacy Windows cp1252 console would otherwise crash on it.
+    _make_console_encoding_safe()
     console = Console(theme=REPL_THEME)
 
     commands = CommandRegistry()

@@ -12,9 +12,10 @@ Screen {
     height: 1fr;
 }
 
-/* Identity strip: wordmark + session, with an amber hairline underneath. */
+/* Identity strip: wordmark + session, with an amber hairline underneath.
+   height 2 = one row of text + the border-bottom rule (height 1 clips the text). */
 #header {
-    height: 1;
+    height: 2;
     padding: 0 2;
     border-bottom: solid $primary;
     background: $background;
