@@ -189,8 +189,15 @@ def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print(
             f"[bold]{st.name}[/bold]  [dim]({st.state}, {st.tool_count} tools)[/dim]"
         )
-        for t in st.tools:
-            console.print(f"  [cyan]{t}[/cyan]")
+        if st.tool_specs:                # richer peek: func(args) — description
+            for spec in st.tool_specs:
+                sig = f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()"
+                console.print(f"  [cyan]{sig}[/cyan]")
+                if spec.description:
+                    console.print(f"    [dim]{spec.description}[/dim]")
+        else:
+            for t in st.tools:
+                console.print(f"  [cyan]{t}[/cyan]")
         if st.last_error:
             console.print(f"  [red]error:[/red] {st.last_error}")
         return CommandResult()

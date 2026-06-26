@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from textual import work
 from textual.app import ComposeResult
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Static
 
@@ -32,6 +32,11 @@ from app.tui.theme import active
 if TYPE_CHECKING:
     from app.tools.mcp_manager import McpManager
     from app.tools.mcp_models import ServerStatus
+
+# How often the panel re-polls manager.status() for background state changes
+# (drops, reconnect-retries, OAuth completion). Diff-based: a tick only repaints
+# when the snapshot actually changed, so an idle cursor never jumps.
+_POLL_INTERVAL_S = 1.0
 
 # A "submit" maps a coroutine onto the loop the manager lives on. The app passes
 # DeepAgentTUI._submit (graph-loop marshalling); tests pass an inline awaiter.
@@ -54,7 +59,7 @@ class McpPanel(ModalScreen[None]):
         ("d", "act('disconnect')", "Disconnect"),
         ("r", "act('reconnect')", "Reconnect"),
         ("f", "refresh", "Refresh"),
-        ("enter", "toggle_tools", "Tools"),
+        ("enter", "peek_tools", "Tools"),
     ]
 
     def __init__(self, manager: "McpManager", submit: Submit) -> None:
@@ -62,7 +67,7 @@ class McpPanel(ModalScreen[None]):
         self._manager = manager
         self._submit = submit
         self._busy: set[str] = set()       # servers with an in-flight action
-        self._expanded: str | None = None  # server whose tools sub-panel is open
+        self._last_sig: tuple | None = None  # last rendered status signature (diff poll)
 
     def compose(self) -> ComposeResult:
         with Vertical(id="mcp-panel"):
@@ -80,8 +85,27 @@ class McpPanel(ModalScreen[None]):
 
     def on_mount(self) -> None:
         self._render_table()
+        # Focus the table so arrow keys traverse rows immediately (the panel opens
+        # with no widget focused otherwise, so up/down would reach nothing).
+        self.query_one("#mcp-table", DataTable).focus()
+        # Diff-based background poll for state changes the panel didn't initiate.
+        self.set_interval(_POLL_INTERVAL_S, self._poll)
 
     # ---- rendering -------------------------------------------------------
+
+    def _status_signature(self) -> tuple:
+        """Cheap snapshot of the volatile per-server fields. The poll repaints only
+        when this changes, so idle ticks never clear the table or jump the cursor."""
+        return tuple(
+            (st.name, st.name in self._busy, st.state, st.tool_count, st.last_error)
+            for st in self._manager.status().values()
+        )
+
+    def _poll(self) -> None:
+        """Repaint on any background status change (drops, reconnect-retries, OAuth)."""
+        sig = self._status_signature()
+        if sig != self._last_sig:
+            self._render_table()
 
     def _render_table(self) -> None:
         """Repaint every row from manager.status() (a cheap, synchronous snapshot)."""
@@ -96,6 +120,7 @@ class McpPanel(ModalScreen[None]):
                 table.cursor_coordinate = cursor
             except Exception:  # noqa: BLE001 — out-of-range after a removal
                 pass
+        self._last_sig = self._status_signature()
         self._render_detail()
 
     def _row_cells(self, st: "ServerStatus") -> tuple[str, str, str, str, str]:
@@ -123,33 +148,34 @@ class McpPanel(ModalScreen[None]):
         return str(row_key.value) if row_key and row_key.value is not None else None
 
     def _render_detail(self) -> None:
-        """Bottom strip: expanded tools list, or last_error for the selected row."""
-        name = self._expanded or self._selected_server()
+        """Bottom strip: last_error for the selected row (tools live in the modal)."""
+        name = self._selected_server()
         detail = self.query_one("#mcp-detail", Static)
         if not name:
             detail.update("")
             return
         st = self._manager.status().get(name)
-        if st is None:
-            detail.update("")
-            return
-        p = active()
-        if st.state == "error" and st.last_error:
+        if st is not None and st.state == "error" and st.last_error:
+            p = active()
             detail.update(f"[{p.error}]error:[/{p.error}] {st.last_error}")
-        elif self._expanded == name and st.tools:
-            rows = "\n".join(f"  [dim]-[/dim] {t}" for t in st.tools)
-            detail.update(f"[b]{name} tools[/b]\n{rows}")
-        elif self._expanded == name:
-            detail.update(f"[dim]{name}: no tools[/dim]")
+        elif st is not None and st.tools:
+            detail.update(f"[dim]{name}: {st.tool_count} tools — press Enter to peek[/dim]")
         else:
             detail.update("")
 
     # ---- actions (all run in workers; never block the UI loop) -----------
 
-    def action_toggle_tools(self) -> None:
-        sel = self._selected_server()
-        self._expanded = None if self._expanded == sel else sel
-        self._render_detail()
+    def action_peek_tools(self) -> None:
+        """Open a scrollable modal listing the selected server's tools (func, args,
+        description). Data rides on ``ServerStatus`` — the panel never touches the
+        registry."""
+        name = self._selected_server()
+        if name is None:
+            return
+        st = self._manager.status().get(name)
+        if st is None or st.state != "connected":
+            return
+        self.app.push_screen(McpToolsModal(st))
 
     def action_refresh(self) -> None:
         self._render_table()
@@ -193,6 +219,43 @@ class McpPanel(ModalScreen[None]):
         finally:
             self._busy.discard(server)
             self._render_table()                          # reflect the returned status
+
+
+class McpToolsModal(ModalScreen[None]):
+    """Scrollable peek at one connected server's tools (func name, args, description).
+
+    Renders ``ServerStatus.tool_specs`` (filled by the manager from its registry).
+    Falls back to the bare ``tools`` qualified names when no specs are present (e.g.
+    a connection that used the per-call fetch path, or a test stub), so the peek
+    always shows *something* for a connected server."""
+
+    BINDINGS = [("escape", "dismiss", "Close"), ("enter", "dismiss", "Close")]
+
+    def __init__(self, status: "ServerStatus") -> None:
+        super().__init__()
+        self._status = status
+
+    def compose(self) -> ComposeResult:
+        st = self._status
+        p = active()
+        with Vertical(id="mcp-tools"):
+            yield Static(f"{st.name} — {st.tool_count} tools", id="mcp-tools-title")
+            with VerticalScroll(id="mcp-tools-list"):
+                if st.tool_specs:
+                    for spec in st.tool_specs:
+                        sig = f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()"
+                        yield Static(f"[b]{sig}[/b]")
+                        if spec.description:
+                            yield Static(f"[{p.muted}]{spec.description}[/{p.muted}]")
+                elif st.tools:
+                    for name in st.tools:
+                        yield Static(f"[dim]-[/dim] {name}")
+                else:
+                    yield Static(f"[{p.muted}]{st.name}: no tools[/{p.muted}]")
+            yield Button("Close", id="mcp-tools-close")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
 
 
 class OAuthPromptModal(ModalScreen[None]):

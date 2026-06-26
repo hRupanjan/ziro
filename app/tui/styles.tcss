@@ -106,6 +106,19 @@ Screen {
 #mcp-detail { color: $secondary; padding: 1 0 0 0; }
 #mcp-actions { height: auto; padding-top: 1; }
 #mcp-actions Button { margin: 0 1 0 0; }
+/* F17 tool-peek modal — scrollable list of one server's tools. */
+#mcp-tools {
+    align: center middle;
+    width: 76;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#mcp-tools-title { text-style: bold; color: $primary; }
+#mcp-tools-list { height: auto; max-height: 20; }
+#mcp-tools Button { margin: 1 1 0 0; }
 #mcp-oauth {
     align: center middle;
     width: 64;

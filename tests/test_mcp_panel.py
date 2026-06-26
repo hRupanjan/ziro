@@ -195,17 +195,100 @@ async def test_panel_lists_every_server_with_state_and_tools():
         assert rows["beta"][4] == "0"
 
 
-async def test_selecting_row_and_enter_expands_tools():
-    mgr = make_manager(alpha=_up("alpha", 2))
+async def test_table_is_focused_on_mount():
+    """Arrow keys must traverse rows — the table has to hold focus when the panel
+    opens (regression: it opened unfocused, so up/down reached nothing)."""
+    mgr = make_manager(alpha=_up("alpha", 2), beta=_down("beta"))
+    app = _make_host_app(mgr, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.focused is _table(app)
+        # down arrow moves the row cursor (was at row 0)
+        start = _table(app).cursor_coordinate.row
+        await pilot.press("down")
+        await pilot.pause()
+        assert _table(app).cursor_coordinate.row == start + 1
+
+
+async def test_enter_opens_tools_modal_with_specs():
+    from app.tools.mcp_models import ServerStatus, ToolSpec
+    from app.tui.mcp_panel import McpToolsModal
+
+    st = ServerStatus(
+        name="alpha", state="connected", transport="stdio", tool_count=1,
+        tools=["alpha:search"],
+        tool_specs=[ToolSpec(name="search", args="query: str, k?: int",
+                             description="Semantic search over docs.")],
+    )
+    mgr = make_manager(alpha=st)
+    app = _make_host_app(mgr, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _panel(app).action_peek_tools()
+        await pilot.pause()
+        assert isinstance(app.screen, McpToolsModal)
+        from textual.widgets import Static
+        text = " ".join(_static_text(w) for w in app.screen.query(Static))
+        assert "search(query: str, k?: int)" in text
+        assert "Semantic search over docs." in text
+
+
+async def test_tools_modal_falls_back_to_bare_names_without_specs():
+    """A connected server with no tool_specs (per-call fetch path / stub) still
+    peeks its qualified tool names rather than showing nothing."""
+    from app.tui.mcp_panel import McpToolsModal
+
+    mgr = make_manager(alpha=_up("alpha", 2))  # _up sets tools, not tool_specs
+    app = _make_host_app(mgr, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _panel(app).action_peek_tools()
+        await pilot.pause()
+        assert isinstance(app.screen, McpToolsModal)
+        from textual.widgets import Static
+        text = " ".join(_static_text(w) for w in app.screen.query(Static))
+        assert "alpha:t0" in text and "alpha:t1" in text
+
+
+async def test_enter_on_disconnected_row_opens_no_modal():
+    from app.tui.mcp_panel import McpPanel
+    mgr = make_manager(beta=_down("beta"))
+    app = _make_host_app(mgr, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        _panel(app).action_peek_tools()
+        await pilot.pause()
+        assert isinstance(app.screen, McpPanel)  # still the panel, no modal pushed
+
+
+async def test_poll_repaints_on_background_state_change():
+    """The diff poll must surface a state change the panel didn't initiate."""
+    mgr = make_manager(alpha=_down("alpha"))
+    app = _make_host_app(mgr, make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # mutate the manager's snapshot out-of-band (as a background drop would)
+        mgr.servers["alpha"] = _up("alpha", 4)
+        _panel(app)._poll()
+        await pilot.pause()
+        cells = [str(c) for c in _table(app).get_row("alpha")]
+        assert "connected" in cells[1]
+        assert cells[4] == "4"
+
+
+async def test_poll_is_noop_when_unchanged():
+    """An idle tick must not repaint (no cursor jump / flicker)."""
+    mgr = make_manager(alpha=_up("alpha", 2), beta=_up("beta", 1))
     app = _make_host_app(mgr, make_submit([]))
     async with app.run_test() as pilot:
         await pilot.pause()
         panel = _panel(app)
-        panel.action_toggle_tools()
+        calls = {"n": 0}
+        orig = panel._render_table
+        panel._render_table = lambda: (calls.__setitem__("n", calls["n"] + 1), orig())[1]  # type: ignore
+        panel._poll()  # nothing changed
         await pilot.pause()
-        detail = _detail_text(app)
-        assert "alpha:t0" in detail
-        assert "alpha:t1" in detail
+        assert calls["n"] == 0
 
 
 async def test_error_row_renders_last_error_in_detail():
