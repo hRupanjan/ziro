@@ -90,6 +90,43 @@ wins; an unset file inherits from the next layer down.
   data dir), so the token map is repointed at the new resolved dirs — one change,
   every MCP consumer benefits.
 
+### Forward compatibility — Track H (F20–F23) builds directly on this plan
+
+F19 is the **substrate** for the Embeddability & Extensibility track. Land these
+seams so Track H is additive, not a rework. Full design:
+[`../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md).
+
+- **The optional extras ARE the capability-install targets (F21).** The
+  `guardrails-local` / `voice-local` extras defined here are what the F21
+  `CapabilityManager` pip-installs at runtime
+  (`python -m pip install deepagent[voice-local]`). Keep the extra **names stable**
+  and keep the heavy deps out of base `dependencies` (Phase 3) — the capability
+  manager's "managed install" path depends on both. A capability descriptor's
+  `extras` field references these by name.
+- **The layered policy resolver is the capability on/off switch (F21).** The F21
+  manager flips a capability by writing `enabled: true` into the **project layer**
+  (`./.deepagent/agents/<id>/<policy>.yaml`) — exactly the per-file override this
+  plan enables (§ "Project override of a single policy"). No new switch mechanism;
+  the manager writes the same file a user would hand-edit.
+- **`resolve_models_dir()` is where capability models land (F21).** The manager
+  downloads Whisper/Piper/Llama-Guard artifacts to the resolved models dir this
+  plan introduces — reusing the `startup.py` download repoint (§ startup.py).
+- **`deepagent init` gains `--flavour` (F22).** The scaffolder here
+  (`app/cli/init.py`) is extended by F22 to seed from a flavour manifest and run a
+  managed capability `add` per listed capability. Keep `init_project` factored so a
+  `flavour=` parameter slots in without restructuring.
+- **`main_cli` subcommand router gains `capability` / `flavour` verbs (F23/F22).**
+  The router added here (`init`, `agents`) is where `deepagent capability …` and
+  `deepagent flavour …` register. Keep the dispatch table open for new verbs.
+- **The importable `deepagent` package name is reserved here (F20).** This plan
+  ships the console **script** `deepagent`; F20 adds the importable **package**
+  `deepagent` (the public SDK). They coexist (script ≠ import name). Reserve the
+  name and the `packages` list slot now (see the pyproject note) so F20 is purely
+  additive.
+- **`manage_agents --layer` and capability writes share the project layer.** Both
+  default to writing the project layer; the `--layer user|bundled` override this
+  plan adds is the same control surface the capability manager honors.
+
 ## Key abstractions
 
 Two new pieces, one renamed mental model.
@@ -508,12 +545,18 @@ all              = ["deepagent-test[guardrails-local,voice-local]"]
 # Ship the bundled defaults layer INSIDE the wheel: agents (incl. .subagents, all
 # YAML/MD) and the skills tree. hatchling already packages the `app` + `skills`
 # dirs; force-include the non-.py data so config files survive the build.
+# NOTE (Track H / F20): the importable SDK package `deepagent` is ALSO shipped here
+# (packages = ["app", "deepagent", "skills"]). The console-script name `deepagent`
+# (a [project.scripts] entry) and the import name `deepagent` (a package) coexist —
+# the script is an installed executable, the package is what `import deepagent`
+# resolves. F20 adds the package; this plan only reserves the name.
 [tool.hatch.build.targets.wheel]
-packages = ["app", "skills"]
+packages = ["app", "skills"]    # F20 appends "deepagent"
 
 [tool.hatch.build.targets.wheel.force-include]
 "app/agents" = "app/agents"     # registry.yaml, meta.yaml, *_policy.yaml, .subagents/*.agent.md
 "skills"     = "skills"         # SKILL.md + reference files
+# F22 adds: "flavours" = "flavours"   (bundled flavour manifests)
 ```
 
 > **Critical packaging note:** torch + spaCy + presidio + llama-cpp currently sit

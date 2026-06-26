@@ -143,6 +143,7 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **E** | Interface & UX | Voice I/O, CLI Revamp, Chat Queue, Command System, **Thinking Switch (F15)**, **Context Bar (F16)**, **MCP Control Panel (F17)** | `main.py`, `cli/chat_once.py`, `app/tui/`, new `app/voice/` `app/queue/` `app/commands/` | **High on `main.py` / `app/tui/`** (serialize within track) |
 | **F** | MCP & Connectivity | **Universal MCP Connectors + OAuth (F18)** | `app/tools/mcp_client.py`, new `app/tools/mcp_manager.py` `app/tools/oauth.py`, `mcp_servers.yaml` schema, `bootstrap.py` | **Low** — owns the MCP client layer; coordinate re-ingest with `bootstrap.py` |
 | **G** | Distribution & Packaging | **Installable Package + Project Config (F19)** | `pyproject.toml`, `app/core/paths.py`, `app/core/agent_profiles.py`, new `app/cli/init.py`, CI release matrix | **Low** — own track; coordinate config-discovery with `agent_profiles.py` |
+| **H** | Embeddability & Extensibility | **SDK Facade (F20)**, **Capability Registry+Manager (F21)**, **Flavours (F22)**, **Capability TUI+Cmds (F23)** | new `deepagent/`, new `app/capabilities/`, `flavours/`, CLI re-wire (`main.py`/`runner.py`/`chat_once.py`), `app/tui/capability_panel.py`, `agent_profiles.py` (flavour loader) | **Low** — new packages + front-door re-wire; no graph/`AgentState` change. Coordinate `agent_profiles.py` (flavour loader) + `app/tui/app.py` (panel) |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
 (Hooks → Permission/Handoff). Tracks A, C, D run concurrently with B but
@@ -211,7 +212,16 @@ Wave 3:                          [Subagents]
 Wave 4:                                   [Shell Execution]   (deps shipped)
 Wave 5:  [Thinking Switch] [Context Bar] [Universal MCP+OAuth] [Installable Package]  (parallel, no deps)
 Wave 6:                          [MCP Control Panel]   (deps: F18)
+Wave 7:  [SDK Facade] [Capability Registry+Manager] ──▶ [Flavours] [Capability TUI+Cmds]  (Track H)
 ```
+
+### Wave 7 — Embeddability & Extensibility (Track H, after F19/F14/F12)
+DeepAgent becomes a **library + CLI over one core**, gains a **unified capability
+plane** (add voice/guardrails/shell/webfetch after install via command or button,
+managed with guided fallback), and **flavours** (preset bundles). F20 (SDK) and
+F21 (capability registry) start together; F22 (flavours) follows F21; F23
+(capability TUI/commands) follows F21 + F20. Full design:
+[`docs/superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](docs/superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md).
 
 ### Wave 5 — Runtime Control + Connectivity + Distribution (fully parallel)
 All four start immediately; none depend on each other. They ride the shipped TUI
@@ -934,6 +944,191 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
+## 5b. Batch 3 (F20–F23) — Track H: Embeddability & Extensibility
+
+> **Batch 3** turns DeepAgent from a runtime terminal into a **library + CLI over
+> one core**, adds a **unified capability plane** (add voice/guardrails/shell/
+> webfetch *after* install via a command or a TUI button — pip extra + model
+> download + policy flip, managed with a guided fallback for frozen/locked envs),
+> and **flavours** (named preset bundles of agents + capabilities + policies).
+> New **Track H**. Full design:
+> [`docs/superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](docs/superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md).
+> Hard substrate: **F19** (layered config + extras split), **F14** (commands),
+> **F12** (TUI / `TurnRunner`), plus the four features refactored into the registry
+> (**F10** shell, **F11** voice, guardrails, **F-webfetch**). No graph topology or
+> `AgentState` change — Track H adds packages and re-points front doors.
+
+```
+   ┌──────────────────────┐     ┌──────────────────────────────┐
+   │ SDK FACADE (F20)      │     │ CAPABILITY REGISTRY+MGR (F21) │  (F20 ∥ F21;
+   │ deepagent/ public pkg │     │ app/capabilities/ + refactor  │   independent
+   │ CLI = thin SDK client │     │ voice/guardrails/shell/webfetch│  packages)
+   └──────────┬───────────┘     └───────────────┬──────────────┘
+              │                                  │
+              │                 ┌────────────────┴───────────────┐
+              │                 ▼                                ▼
+              │        ┌──────────────────┐         ┌──────────────────────┐
+              └───────▶│ CAP TUI + CMDS   │◀────────│ FLAVOURS (F22)        │
+                       │ (F23: panel +    │         │ flavours/<n>.yaml     │
+                       │  /capability)    │         │ init + /flavour use   │
+                       └──────────────────┘         └──────────────────────┘
+```
+
+### F20 — SDK Facade & Core/CLI Split  *(Track H · Wave 7)*
+
+- **Goal:** Publish a stable, semver'd **importable Python SDK** (`deepagent`
+  package) so anyone embeds the agent loop in their own codebase, with the CLI
+  (F19 `main_cli` + TUI + `chat_once`) re-pointed to be a **thin client of the
+  same SDK** — one core, two faces.
+- **Codebase impact:** Additive package + a driver-loop re-wire. The seam already
+  exists: the F12 `TurnRunner` is the shared turn core both faces use, so the SDK
+  owns "profile → `build_graph` → `TurnRunner`" and the front-ends own rendering.
+- **Files:** new `deepagent/` package (`__init__.py` public exports, `agent.py`
+  `DeepAgent`, `capabilities.py` `CapabilitiesHandle`, `types.py`),
+  [main.py](app/main.py) + [cli/runner.py](app/cli/runner.py) +
+  [cli/chat_once.py](app/cli/chat_once.py) (construct via the SDK path),
+  [pyproject.toml](pyproject.toml) (expose `deepagent` as an importable package;
+  console entry stays `main_cli`).
+- **Approach:** `DeepAgent(user=, agent=|flavour=, thread=, model=)` resolves an
+  `AgentProfile`, builds the registry + graph, and drives turns through
+  `TurnRunner` — `chat`/`achat`/`stream`/`astream`, `capabilities`,
+  `use_flavour`, a context manager opening/closing store + checkpointer. Advanced
+  users get `.graph` / `.as_runnable()` to mount DeepAgent as a **sub-graph** in
+  their own LangGraph (the embeddable-component path; the compiled graph is
+  already a `Runnable`). The CLI re-wire keeps the `-p`/`--json` output
+  byte-identical to F12.
+- **Depends on:** F12 (`TurnRunner`), F19 (packaging). Soft: F21 (capabilities
+  handle), F22 (flavour arg).
+- **Parallel-safe:** Yes — owns `deepagent/`; the CLI re-wire is serialized within
+  Track H but parallel with Tracks A–G.
+- **Risks:** Public-surface drift (semver `deepagent` only; `app.*` internal;
+  pin `__all__` with a surface test); CLI re-wire regressions (TurnRunner is the
+  shared core — snapshot-test the `-p` contract).
+- **Acceptance:** `from deepagent import DeepAgent; DeepAgent(user="u").chat("hi")`
+  works in a fresh venv with no repo checkout; CLI/`chat_once` ride the SDK with
+  identical `-p`/JSON output; `.graph` mounts in a host LangGraph.
+- **Size:** L.
+
+---
+
+### F21 — Capability Registry & Manager  *(Track H · Wave 7)*
+
+- **Goal:** A **unified capability plane** — one `add` / `remove` / `status`
+  surface that pulls a pip extra, downloads models, and flips a policy to enable a
+  capability **after install**, **managed with guard rails** (auto in-process when
+  the env allows; guided fallback for frozen/locked/offline). Refactor the four
+  existing optional features (voice, guardrails, shell, webfetch) into it.
+- **Codebase impact:** New package + descriptors over **existing** policy switches.
+  Today each feature hard-codes its own policy file, dep group, and model-download
+  path; F21 makes them uniform `Capability` descriptors driven by one manager. No
+  graph change — the manager only flips policy YAML (existing loaders read it) and
+  re-registers tools/backends through existing seams.
+- **Files:** new `app/capabilities/` (`models.py` `Capability`/`ModelArtifact`/
+  `PolicyPatch`/`CapabilityState`, `registry.py` `CapabilityRegistry` +
+  entry-point discovery **seam**, `manager.py` `CapabilityManager`,
+  `builtins.py` the four descriptors, `context.py` `CapabilityContext`),
+  small hooks in [bootstrap.py](app/tools/bootstrap.py) (re-register shell/webfetch
+  on enable), reuse [startup.py](app/cli/startup.py) downloader +
+  `resolve_models_dir()` (F19), audit via the F10 shell-audit sink shape.
+- **Approach:** `Capability` declares `extras`, `probe_imports`, `model_artifacts`,
+  `policy_targets`, `requires_restart`, and `on_enable`/`on_disable`/`detect`
+  hooks. `CapabilityManager.add` detects the install env
+  (`frozen`/`in_venv`/`pip_writable`/`network` → `can_pip`); when auto-capable it
+  runs `python -m pip install deepagent[<extra>]` (**only registry-declared
+  extras**), downloads models, flips the policy in the project layer, and
+  hot-loads; otherwise it does the model-download + policy-flip it can and returns
+  the exact pip command, marking "deps pending" so a re-check auto-completes. One
+  capability op per session (lock); every op audited + traced.
+- **Depends on:** F19 (extras split, layered policy + `resolve_models_dir`), F14
+  (commands consume it), and the four refactored features (F10/F11/guardrails/
+  webfetch). Soft: F4 Hooks (capability lifecycle telemetry).
+- **Parallel-safe:** Yes — owns `app/capabilities/`; parallel with F20.
+- **Risks:** In-process pip into the wrong interpreter (require detected venv/pipx
+  + writable site-packages, else guided; `sys.executable -m pip` only); hot-load
+  limits (audio/native init → `requires_restart` flag, report "restart to
+  activate"); policy-file rewrites losing comments (ruamel round-trip when present,
+  always into the project layer); model-source security (pinned refs + `sha256`).
+- **Acceptance:** `status` reports deps/models/enabled/ready for all four; in a
+  venv `add voice-local` installs + downloads + flips + hot-loads with no reinstall;
+  a frozen binary falls back to guided (no pip, models+policy done, command
+  returned); shell/webfetch/voice/guardrails enable+disable through the manager
+  with unchanged observable behavior; manager-unused behavior is identical.
+- **Size:** XL.
+
+---
+
+### F22 — Flavours  *(Track H · Wave 7)*
+
+- **Goal:** Named **preset bundles** — a `flavour.yaml` manifest of agents +
+  enabled capabilities + policy overrides — scaffoldable (`init --flavour`) and
+  **runtime-switchable** (`/flavour use`). Bundled: `minimal`, `research`,
+  `coder`, `voice-assistant`, `guarded`.
+- **Codebase impact:** Additive manifest + loader over the F19 layer chain and the
+  F21 manager. No graph change.
+- **Files:** new `flavours/<name>.yaml` (bundled, package-data), `FlavourManifest`
+  loader in [agent_profiles.py](app/core/agent_profiles.py) (walks
+  `resolve_config_layers()`, most-specific wins), [cli/init.py](app/cli/init.py)
+  (`--flavour` seeds the project + runs managed `add` per capability),
+  [commands/builtins.py](app/commands/builtins.py) (`/flavour list|use`),
+  [commands/session.py](app/commands/session.py) (apply on switch via
+  `rebuild_for_agent`).
+- **Approach:** A manifest names `default_agent`, `agents`, `capabilities`,
+  `policies`, `model`. Selecting a flavour (SDK `flavour=`, CLI `--flavour`, or
+  `/flavour use`) sets the active profile to its default agent, ensures its
+  capabilities via the F21 manager (auto/guided), and applies policy overrides.
+  `deepagent init --flavour coder` scaffolds `./.deepagent/` seeded from the
+  flavour. Flavours resolve through the same layer chain as agents, so a project
+  can ship or override one.
+- **Depends on:** F21 (capability manager), F19 (layered config + `init`). Soft:
+  F14 (`/flavour`), F20 (SDK `flavour=` arg).
+- **Parallel-safe:** After F21 within Track H.
+- **Risks:** A flavour requesting an unavailable capability in a locked env —
+  surface the guided steps, don't hard-fail the switch; flavour/agent id collisions
+  across layers (annotate source layer like F19 does for agents).
+- **Acceptance:** `init --flavour coder` scaffolds a runnable project with the
+  coder agent + its capabilities; `/flavour use research` switches at runtime;
+  bundled flavours resolve through the F19 layer chain; a project flavour shadows a
+  bundled one.
+- **Size:** M.
+
+---
+
+### F23 — Capability TUI Panel + Commands  *(Track H · Wave 7)*
+
+- **Goal:** The **command/button** surface for capabilities — `/capability
+  list|add|remove|status` in both faces, and a **TUI panel** where a capability is
+  added or removed from a **button click** (off the event loop, guided modal on a
+  locked env). The literal "tweak it / add that capability" UX from the goal.
+- **Codebase impact:** UI over F21, mirroring the F17 MCP-panel pattern. No graph
+  or registry rewrite.
+- **Files:** new `app/tui/capability_panel.py` (a `ModalScreen` — rows =
+  capability × state × `[Add]`/`[Remove]`, actions run in a Textual **worker**),
+  [app/tui/app.py](app/tui/app.py) (keybinding + action to open it),
+  [app/tui/styles.tcss](app/tui/styles.tcss), [commands/builtins.py](app/commands/builtins.py)
+  (`/capability` opens the panel in the TUI, prints a table in the REPL),
+  [cli/chat_once.py](app/cli/chat_once.py) (recognize `/capability` non-interactive
+  → auto mode, print `AddResult`).
+- **Approach:** The panel renders `CapabilityManager.status()` and drives
+  `add`/`remove` per row in a worker (spinner during pip/download, never blocking
+  the UI); a locked/frozen env opens a guided modal (exact command + a re-check
+  button). `/capability` works in both surfaces; the footer shows the active
+  flavour (F22).
+- **Depends on:** **F21** (manager + status, hard), F20 (SDK-backed session), F12
+  (TUI, shipped), F14 (commands).
+- **Parallel-safe:** After F21 + F20 within Track H. Parallel with Tracks A–G.
+  Coordinate `app/tui/app.py` edits with the other Track-E TUI add-ons (one owner
+  rule, like F15/F16/F17).
+- **Risks:** Long pip/download blocking the event loop (Textual workers only);
+  stale panel state after a background add (re-detect + refresh); guided/OAuth-style
+  prompts surfacing inside the TUI (delegate to the manager, show "run this /
+  re-check").
+- **Acceptance:** The panel lists every capability with live state; a button adds
+  or removes one without freezing the UI; a locked env shows the guided modal;
+  `/capability` works in TUI and REPL.
+- **Size:** M.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -1007,6 +1202,10 @@ Parallel-safe · Risks · Acceptance · Size.**
 | 5 | Universal MCP Connectors + OAuth | F | 5 | — | L |
 | 5 | Installable Package + Project Config | G | 5 | — | XL |
 | 6 | MCP Control Panel | E + F | 6 | F18 | L |
+| 7 | SDK Facade & Core/CLI Split | H | 7 | F12, F19 | L |
+| 7 | Capability Registry & Manager | H | 7 | F19, F14, F10/F11/guardrails/webfetch | XL |
+| 7 | Flavours | H | 7 | F21, F19 | M |
+| 7 | Capability TUI Panel + Commands | H | 7 | F21, F20, F12, F14 | M |
 
 **Parallel start (day one):** Hooks + HITL (B), Retry + Multimodal (A),
 Self-Improving Memory (C) — five workstreams with no cross-dependencies.

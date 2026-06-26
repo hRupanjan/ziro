@@ -44,12 +44,28 @@ acceptance criteria, testing, and a phased task checklist.
 | 17 | [MCP Control Panel](17-mcp-control-panel.md) | E + F | 6 | 18 | L |
 | 18 | [Universal MCP Connectors + OAuth](18-universal-mcp-oauth.md) | F | 5 | — | L |
 | 19 | [Installable Package + Project Config](19-installable-package.md) | G | 5 | — | XL |
+| 20 | SDK Facade & Core/CLI Split *(plan pending)* | H | 7 | 12, 19 | L |
+| 21 | Capability Registry & Manager *(plan pending)* | H | 7 | 19, 14, 10/11/guardrails/webfetch | XL |
+| 22 | Flavours *(plan pending)* | H | 7 | 21, 19 | M |
+| 23 | Capability TUI Panel + Commands *(plan pending)* | H | 7 | 21, 20, 12, 14 | M |
 
 > **Batch 2 (15–19)** adds two new tracks — **F** (MCP & Connectivity, plan 18)
 > and **G** (Distribution & Packaging, plan 19) — plus three Track-E TUI add-ons
 > (15, 16, 17). Decisions locked for this batch: **packaging = pipx/PyPI primary +
 > standalone binaries later**; **project config = layered discovery**
 > (`./.deepagent/` → `~/.deepagent/` → bundled package defaults).
+
+> **Batch 3 (20–23)** adds **Track H — Embeddability & Extensibility**: DeepAgent
+> becomes a **library + CLI over one core** (F20 SDK facade), gains a **unified
+> capability plane** (F21 — add voice/guardrails/shell/webfetch *after* install via
+> command or TUI button: pip extra + model download + policy flip, managed with a
+> guided fallback for frozen/locked envs; the four existing features refactor into
+> it), **flavours** (F22 — named preset bundles), and the **capability panel/commands**
+> (F23). Locked decisions: **both SDK + CLI**; **managed install with guard rails**;
+> **flavour = preset bundle**; **refactor the four features into one registry**.
+> Full design (shared by all four cards):
+> [`../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md).
+> Per-feature plans (`20`–`23`) to be written via the writing-plans flow.
 
 ## Build order
 
@@ -61,6 +77,7 @@ Wave 3:  09 Subagents · 12 CLI Revamp (TUI + -p)
 Wave 4:  10 Shell Execution   (deps 06/01/02 shipped)
 Wave 5:  15 Thinking Switch · 16 Context Bar · 18 Universal MCP+OAuth · 19 Installable Package   (parallel, no deps)
 Wave 6:  17 MCP Control Panel   (deps 18)
+Wave 7:  20 SDK Facade · 21 Capability Registry+Manager ──▶ 22 Flavours · 23 Capability TUI+Cmds   (Track H)
 ```
 
 Day-one parallel starts: 01, 02 (Track B) · 03, 04 (Track A) · 05 (Track C) ·
@@ -70,6 +87,11 @@ Day-one parallel starts: 01, 02 (Track B) · 03, 04 (Track A) · 05 (Track C) ·
 Batch-2 parallel starts (after F12 TUI shipped): 15, 16 (Track E TUI add-ons) ·
 18 (Track F, MCP client layer) · 19 (Track G, packaging + layered config) — four
 workstreams, three tracks, no cross-deps. 17 follows 18 (Wave 6).
+
+Batch-3 starts (after 19/14/12 shipped): 20 (SDK facade, owns new `deepagent/`)
+and 21 (capability plane, owns new `app/capabilities/`) run in parallel; 22
+(flavours) follows 21; 23 (capability TUI/commands) follows 21 + 20. Track H adds
+packages and re-points front doors — no graph topology or `AgentState` change.
 
 **Track E (Interface & UX)** — plans 11–14 never touch graph topology but all
 converge on `app/main.py` / `app/cli/chat_once.py`, so the track is internally
@@ -107,3 +129,21 @@ voice state, queue depth, the command palette).
   existing `load_*` keeps working unchanged; audit `app/core/paths.py` consumers
   before repointing `PROJECT_ROOT` / `DATA_DIR`. Plans 17/18 read MCP config via
   the profile, so keep the resolver backward-compatible.
+- **`deepagent/` SDK is the public seam (plan 20)** — the importable package is
+  the only semver'd surface; `app.*` stays internal. The CLI / TUI / `chat_once`
+  re-point to construct via the SDK, which owns "profile → `build_graph` →
+  `TurnRunner`" (the F12 shared core), so the re-wire keeps the `-p`/JSON contract
+  byte-identical. Pin `deepagent.__all__` with a surface test.
+- **`app/capabilities/` is a new front door over existing switches (plan 21)** —
+  the `CapabilityManager` only flips existing policy YAML (loaders already read it)
+  and re-registers tools/backends through existing seams (`build_local_registry`,
+  voice backends). In-process pip targets the active interpreter **only** when a
+  venv/pipx + writable site-packages + non-frozen env is detected; otherwise it
+  falls back to guided (model download + policy flip still done). Only
+  registry-declared extras are ever installed. Refactoring 10/11/guardrails/
+  webfetch into descriptors must preserve their default-off posture and
+  function-local heavy imports.
+- **Flavours resolve through the F19 layer chain (plan 22)** — `flavours/<name>.yaml`
+  is discovered most-specific-first like agents; a project can ship or shadow one.
+  A flavour requesting an unavailable capability surfaces the guided steps rather
+  than hard-failing the switch.
