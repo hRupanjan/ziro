@@ -384,7 +384,51 @@ def read_total_tokens(values: dict) -> int | None:
         if isinstance(u, int):
             return u
     total = values.get("total_tokens")
-    return int(total) if total is not None else None
+    if total is not None:
+        return int(total)
+    # The graph state carries no top-level usage channel — the real figure rides on
+    # the last AIMessage's ``usage_metadata`` (LangChain) or ``response_metadata``
+    # token usage. Scan messages newest-first so the meter/footer track live usage.
+    return _tokens_from_messages(values.get("messages"))
+
+
+def _tokens_from_messages(messages: Any) -> int | None:
+    """Pull the most recent per-call token total off the message list.
+
+    ``input_tokens`` is the size of the request the model just saw — the right
+    numerator for "context used". Falls back to ``total_tokens``/``total`` when an
+    input figure is absent. Tolerant of message objects (attrs) and plain dicts."""
+    if not isinstance(messages, list):
+        return None
+
+    def _usage(m: Any) -> dict | None:
+        um = getattr(m, "usage_metadata", None)
+        if um is None and isinstance(m, dict):
+            um = m.get("usage_metadata")
+        if isinstance(um, dict) and um:
+            return um
+        rm = getattr(m, "response_metadata", None)
+        if rm is None and isinstance(m, dict):
+            rm = m.get("response_metadata")
+        if isinstance(rm, dict):
+            tu = rm.get("token_usage") or rm.get("usage")
+            if isinstance(tu, dict) and tu:
+                return tu
+        return None
+
+    for m in reversed(messages):
+        u = _usage(m)
+        if not u:
+            continue
+        val = (
+            u.get("input_tokens")
+            or u.get("prompt_tokens")
+            or u.get("total_tokens")
+            or u.get("total")
+        )
+        if val is not None:
+            return int(val)
+    return None
 
 
 class ContextMeter(Static):
@@ -396,9 +440,9 @@ class ContextMeter(Static):
     the meter shows the percentage of the usable budget — they complement."""
 
     #: Below this fraction of the usable budget the meter is hidden entirely.
-    REVEAL_PCT = 0.50
-    #: Rendered bar width in cells (kept small so the docked corner is resize-safe).
-    WIDTH = 14
+    REVEAL_PCT = 0.5
+    #: Rendered bar width in cells (sized to the right pane's inner width).
+    WIDTH = 20
 
     #: Last text passed to ``update`` — exposed for tests/inspection.
     last_text: str = ""
@@ -440,22 +484,19 @@ class ContextMeter(Static):
 
     def _render_bar(self, g: Any) -> str:
         p = active()
-        # Color ramp: steel→amber band comfortably below the line; hot amber as it
-        # nears the trigger; error red once at/over the trigger line.
+        # Subtle by default: a muted track that only gains color as it matters.
+        # Steel/muted comfortably below the line; hot amber as it nears the
+        # trigger; error red once at/over the compaction line.
         ratio = g.used_pct
         if ratio >= g.trigger_pct:
             color = p.error
         elif ratio >= g.trigger_pct * 0.85:
             color = p.primary       # hot amber: about to compact
         else:
-            color = p.secondary     # comfortably below the line
+            color = p.muted         # quiet until it matters
         filled = min(self.WIDTH, round(ratio * self.WIDTH))
-        # Mark the trigger cell so the user can SEE the compaction line on the bar.
-        trig_cell = min(self.WIDTH - 1, round(g.trigger_pct * self.WIDTH))
-        cells = []
-        for i in range(self.WIDTH):
-            ch = "▏" if i == trig_cell else ("█" if i < filled else "░")
-            cells.append(ch)
-        bar = "".join(cells)
+        # Thin track (▱) fills to a thin block (▰) — lower visual weight than █/░.
+        bar = "".join("▰" if i < filled else "▱" for i in range(self.WIDTH))
         pct = round(ratio * 100)
-        return f"[{color}]▕{bar}▏ {pct}%[/{color}]"
+        header = f"[b][{p.secondary}]Context[/{p.secondary}][/b]"
+        return f"{header}\n[{color}]{bar}[/{color}] [dim]{pct}%[/dim]"

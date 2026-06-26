@@ -16,7 +16,7 @@ from typing import Any
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input
 
 from app.cli.runner import TurnRunner
@@ -126,10 +126,13 @@ class DeepAgentTUI(App):
                     placeholder="Message (/ for commands, ↑↓ to pick, Tab to complete)…",
                     id="prompt",
                 )
-            yield SidePane(id="side")
+            # Right pane: todos/active-tools scroll above; context gauge docked at
+            # the pane's bottom (F16), so the lists never push it off-screen.
+            with Vertical(id="side"):
+                with VerticalScroll(id="side-scroll"):
+                    yield SidePane(id="side-content")
+                yield ContextMeter(id="context-meter")
         yield StatusFooter(id="footer")
-        # F16: context-usage gauge — docks bottom-right via CSS; hidden until >= 50%.
-        yield ContextMeter(id="context-meter")
 
     def on_mount(self) -> None:
         self._ui_loop = asyncio.get_event_loop()
@@ -195,6 +198,25 @@ class DeepAgentTUI(App):
                 )
             except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
                 pass
+
+    async def _refresh_usage(self) -> None:
+        """Repaint footer tokens + context meter from the CURRENT thread's state.
+
+        Stream events only fire during a turn, so a /thread, /agent, or /model switch
+        would otherwise leave both showing the previous thread's count. We read the
+        new thread's checkpointed messages and re-derive the numerator (same
+        ``read_total_tokens`` path the live stream uses). Fail-open: any error just
+        leaves the gauge hidden rather than wedging the switch."""
+        try:
+            msgs = await self._submit(self.runner.get_state_messages())
+        except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
+            msgs = []
+        values = {"messages": msgs}
+        try:
+            self.query_one(StatusFooter).update_usage(values)
+            self.query_one(ContextMeter).update_usage(read_total_tokens(values))
+        except Exception:  # noqa: BLE001 — never let a repaint wedge the UI
+            pass
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
@@ -309,6 +331,7 @@ class DeepAgentTUI(App):
             self.runner.new_thread()
             log.clear()
             self._refresh_footer()
+            await self._refresh_usage()  # fresh thread → reset tokens + hide meter
             log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
             return True
         if name == "img":
@@ -320,6 +343,7 @@ class DeepAgentTUI(App):
             self.runner.switch_thread(arg)
             log.clear()
             self._refresh_footer()
+            await self._refresh_usage()  # resumed thread → show its current usage
             log.write(f"[dim]Resumed thread: {arg}[/dim]")
             return True
         if name == "save":
@@ -538,6 +562,8 @@ class DeepAgentTUI(App):
                 if clear:
                     log.clear()
                 self._refresh_footer()
+                await self._refresh_usage()  # agent/model switch → re-derive % vs the
+                #                              new model's budget (denominator changed)
                 log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
             except ValueError as exc:
                 log.write(f"[red]{exc}[/red]")
