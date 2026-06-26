@@ -53,6 +53,7 @@ class DeepAgentTUI(App):
         Binding("escape", "cancel_record", show=False),
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
+        Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
     ]
 
     # F15: the Ctrl+T cycle order (also used to advance from the current value).
@@ -210,6 +211,36 @@ class DeepAgentTUI(App):
             nxt = "low"
         self._switch(self.runner.switch_effort(nxt), f"reasoning → {nxt}", clear=False)
 
+    def action_open_mcp(self) -> None:
+        """Ctrl+O (or /mcp): open the MCP control panel over the live manager.
+
+        The manager (F18) lives on the runner; if a stateless/degraded path left
+        it unset, surface a notice instead of crashing. The panel awaits manager
+        coroutines through ``self._submit`` (graph-loop marshalling)."""
+        manager = getattr(self.runner, "mcp_manager", None)
+        if manager is None:
+            self.query_one(TranscriptLog).write(
+                "[yellow]MCP manager unavailable (no servers configured).[/yellow]"
+            )
+            return
+        from app.tui.mcp_panel import McpPanel
+
+        self.push_screen(McpPanel(manager, submit=self._submit))
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Disable the input-bound priority bindings (Tab/Up/Down) while a modal
+        screen is on top, so those keys fall through to the modal's focused widget.
+
+        Without this, the ``priority=True`` suggestion bindings would swallow Up/Down
+        even when an MCP panel (or any modal) holds focus — breaking row traversal."""
+        from textual.screen import ModalScreen
+
+        if action in ("suggest_move", "complete_command") and isinstance(
+            self.screen, ModalScreen
+        ):
+            return False
+        return True
+
     def action_suggest_move(self, delta: int) -> None:
         """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
         self.query_one(CommandSuggestions).move(delta)
@@ -336,6 +367,9 @@ class DeepAgentTUI(App):
             return True
         if name == "voice":
             self._toggle_voice(arg)
+            return True
+        if name == "mcp":
+            self.action_open_mcp()
             return True
         if name == "theme":
             self._switch_theme(arg, log)

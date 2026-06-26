@@ -416,7 +416,7 @@ def test_both_entry_points_use_register_builtins():
     # the shipped set is stable
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "clear", "img", "save", "quit",
-        "voice", "theme", "think",
+        "voice", "theme", "think", "mcp",
     }
 
 

@@ -45,7 +45,7 @@ def _make_tool(name: str) -> StructuredTool:
 
 def test_build_connection_stdio_minimal():
     cfg = {"transport": "stdio", "command": "npx", "args": ["-y", "some-server"]}
-    conn = _build_connection(cfg)
+    conn = asyncio.run(_build_connection(cfg))
     assert conn["transport"] == "stdio"
     assert conn["command"] == "npx"
     assert conn["args"] == ["-y", "some-server"]
@@ -57,40 +57,47 @@ def test_build_connection_stdio_with_env(monkeypatch):
     monkeypatch.setenv("PATH_SENTINEL", "from-os-environ")
     monkeypatch.setenv("TOKEN", "from-os-environ")
     cfg = {"transport": "stdio", "command": "npx", "args": [], "env": {"TOKEN": "abc"}}
-    conn = _build_connection(cfg)
+    conn = asyncio.run(_build_connection(cfg))
     assert conn["env"]["TOKEN"] == "abc"             # cfg overrides os.environ
     assert conn["env"]["PATH_SENTINEL"] == "from-os-environ"  # os.environ passed through
 
 
 def test_build_connection_sse():
     cfg = {"transport": "sse", "url": "http://localhost:9000/sse"}
-    conn = _build_connection(cfg)
+    conn = asyncio.run(_build_connection(cfg))
     assert conn["transport"] == "sse"
     assert conn["url"] == "http://localhost:9000/sse"
 
 
 def test_build_connection_sse_with_headers():
     cfg = {"transport": "sse", "url": "http://host/sse", "headers": {"Auth": "Bearer x"}}
-    conn = _build_connection(cfg)
+    conn = asyncio.run(_build_connection(cfg))
     assert conn["headers"] == {"Auth": "Bearer x"}
 
 
 def test_build_connection_streamable_http():
     cfg = {"transport": "streamable_http", "url": "http://localhost:8080/mcp"}
-    conn = _build_connection(cfg)
+    conn = asyncio.run(_build_connection(cfg))
     assert conn["transport"] == "streamable_http"
     assert conn["url"] == "http://localhost:8080/mcp"
 
 
 def test_build_connection_streamable_http_with_headers():
     cfg = {"transport": "streamable_http", "url": "http://host/mcp", "headers": {"X-Key": "v"}}
-    conn = _build_connection(cfg)
+    conn = asyncio.run(_build_connection(cfg))
     assert conn["headers"] == {"X-Key": "v"}
+
+
+def test_build_connection_websocket():
+    cfg = {"transport": "websocket", "url": "wss://host/ws"}
+    conn = asyncio.run(_build_connection(cfg))
+    assert conn["transport"] == "websocket"
+    assert conn["url"] == "wss://host/ws"
 
 
 def test_build_connection_unknown_transport_raises():
     with pytest.raises(ValueError, match="Unknown MCP transport"):
-        _build_connection({"transport": "websocket_custom", "url": "ws://x"})
+        asyncio.run(_build_connection({"transport": "websocket_custom", "url": "ws://x"}))
 
 
 # ---------------------------------------------------------------------------

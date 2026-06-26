@@ -53,6 +53,9 @@ class ChatSession:
     # rebuilt objects (reassigned on a switch)
     llm: Any = None
     tool_registry: Any = None
+    # F18: live MCP connection manager (owns sessions; a /mcp command + the F17
+    # panel drive it). Rebuilt on /agent; preserved across /model.
+    mcp_manager: Any = None
     graph: Any = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: Any = None
@@ -106,10 +109,9 @@ class ChatSession:
         from app.subagents.orchestrator import SpawnContext
         from app.tools.bootstrap import (
             build_local_registry,
-            ingest_mcp_tools,
             register_subagent_tools,
         )
-        from app.tools.mcp_client import build_mcp_tools
+        from app.tools.mcp_manager import McpManager
 
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown
         if not profile.enabled:
@@ -124,8 +126,18 @@ class ChatSession:
         self.active_model = profile.model or OPENROUTER_MODEL
 
         self.tool_registry = build_local_registry(self.store, profile=profile)
-        mcp_tools = await build_mcp_tools(profile.load_mcp_config())
-        ingest_mcp_tools(self.tool_registry, mcp_tools)
+        # Warm the embedding model + vector indices off-thread so the first
+        # search_tools/search_rag doesn't pay the ~15-20s cold model load. It
+        # overlaps the (often slow) MCP connect below, hiding the cost entirely.
+        from app.rag.retriever import warm_retrieval_in_background
+
+        warm_retrieval_in_background()
+        # F18: live MCP connection manager replaces the stateless build+ingest. A
+        # prior manager (agent switch) is torn down first. connect_all is non-fatal.
+        if self.mcp_manager is not None:
+            await self.mcp_manager.aclose()
+        self.mcp_manager = McpManager(self.tool_registry, profile.load_mcp_config())
+        await self.mcp_manager.connect_all()
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,

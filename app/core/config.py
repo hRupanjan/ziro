@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -456,7 +457,15 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
     return get_llm(profile.model, max_tokens=max_out, reasoning_effort=effort)
 
 
+@lru_cache(maxsize=1)
 def get_embeddings():
+    """The shared sentence-transformers embedding model.
+
+    Cached process-wide: the model is stateless and reusable, and constructing it
+    loads weights + initializes torch (~15-20s cold). Every vector collection
+    (tools / docs / skills) shares this one instance, so that cost is paid once per
+    process instead of once per collection.
+    """
     from langchain_huggingface import HuggingFaceEmbeddings
 
     return HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")

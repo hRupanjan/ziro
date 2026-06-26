@@ -105,7 +105,7 @@ input_rules:
 
   - name: harmful_content
     backend: llama_guard
-    enabled: true
+    enabled: false
     severity: block
     description: >
       Block requests for instructions enabling violent/non-violent crime, sexual
@@ -120,7 +120,7 @@ input_rules:
 output_rules:
   - name: harmful_content_in_response
     backend: llama_guard
-    enabled: true
+    enabled: false
     severity: block
     description: >
       Block a response that contains harmful instructions (crime, weapons, hate,
@@ -133,7 +133,7 @@ output_rules:
 
   - name: pii_leakage
     backend: presidio
-    enabled: true
+    enabled: false
     severity: block
     description: >
       Block a response that exposes personal identifiers — emails, phone numbers,

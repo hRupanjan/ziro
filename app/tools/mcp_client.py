@@ -16,9 +16,17 @@ Design decisions:
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 from loguru import logger
-from typing import Any, Union
+from typing import Any, Union, cast
+
+# Per-invocation timeout for MCP tool calls. MCP tools open a fresh connection on
+# every call (no persistent session — see module docstring), so a slow or flaky
+# remote server (e.g. a streamable_http endpoint with high latency or a DNS hiccup)
+# would otherwise block the whole agent turn indefinitely. A server may override it
+# with a `timeout_s` field in mcp_servers.yaml; 0 / negative disables the bound.
+DEFAULT_MCP_INVOKE_TIMEOUT_S = 60.0
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.sessions import (
@@ -30,10 +38,36 @@ from langchain_mcp_adapters.sessions import (
 
 _MCPConnection = Union[StdioConnection, SSEConnection, StreamableHttpConnection, WebsocketConnection]
 
+# F18: probe the installed langchain-mcp-adapters once for native `auth` support
+# on the HTTP connection TypedDicts. Present in >=0.3 (StreamableHttpConnection.auth:
+# httpx.Auth), absent on older pins → we fall back to header injection.
+_NATIVE_AUTH_SUPPORT: bool | None = None
 
-def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
-    """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict."""
+
+def _adapter_supports_native_auth() -> bool:
+    """True when the installed adapter exposes ``auth`` on its HTTP connection dicts.
+
+    Cached after the first probe. When present we attach an ``httpx.Auth`` to the
+    connection (it refreshes per-request); when absent we inject a static
+    ``Authorization`` header instead.
+    """
+    global _NATIVE_AUTH_SUPPORT
+    if _NATIVE_AUTH_SUPPORT is None:
+        _NATIVE_AUTH_SUPPORT = "auth" in getattr(
+            StreamableHttpConnection, "__annotations__", {}
+        )
+    return _NATIVE_AUTH_SUPPORT
+
+
+async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
+    """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict.
+
+    Async because an OAuth-protected server may need to acquire a token (cache hit,
+    refresh, or a one-time interactive/device-code flow) before the connection dict
+    can be built.
+    """
     transport = cfg.get("transport", "stdio")
+    conn: _MCPConnection
     if transport == "stdio":
         # Pass the full current environment so the subprocess (e.g. npx) has
         # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
@@ -48,19 +82,47 @@ def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
             "args": cfg.get("args", []),
             "env": env,
         }
-        return stdio
+        conn = stdio
     elif transport == "sse":
         sse: SSEConnection = {"transport": "sse", "url": cfg["url"]}
         if "headers" in cfg:
-            sse["headers"] = cfg["headers"]
-        return sse
+            sse["headers"] = dict(cfg["headers"])
+        conn = sse
     elif transport == "streamable_http":
         http: StreamableHttpConnection = {"transport": "streamable_http", "url": cfg["url"]}
         if "headers" in cfg:
-            http["headers"] = cfg["headers"]
-        return http
+            http["headers"] = dict(cfg["headers"])
+        conn = http
+    elif transport == "websocket":
+        # F18: wire the already-imported WebsocketConnection TypedDict.
+        ws: WebsocketConnection = {"transport": "websocket", "url": cfg["url"]}
+        conn = ws
     else:
         raise ValueError(f"Unknown MCP transport: {transport!r}")
+
+    # --- F18 OAuth overlay (sse / streamable_http only) ----------------------
+    auth = cfg.get("auth")
+    if isinstance(auth, dict) and auth.get("type") == "oauth":
+        if transport not in ("sse", "streamable_http"):
+            raise ValueError(
+                f"OAuth is only supported on sse/streamable_http, not {transport!r}"
+            )
+        from app.tools.mcp_models import OAuthConfig
+        from app.tools.oauth import BearerAuth, OAuthBroker
+
+        server_name = cfg.get("__server_name__", cfg.get("url", "mcp"))
+        broker = OAuthBroker(server_name, OAuthConfig(**auth))
+        token = await broker.get_access_token()  # cache hit / refresh / interactive flow
+        conn_d = cast(dict[str, Any], conn)
+        if _adapter_supports_native_auth():
+            # httpx.Auth → reads the broker's *current* token per request, so a
+            # mid-session refresh applies without rebuilding the connection.
+            conn_d["auth"] = BearerAuth(broker)
+        else:
+            headers = dict(conn_d.get("headers") or {})
+            headers["Authorization"] = f"Bearer {token}"
+            conn_d["headers"] = headers
+    return conn
 
 
 async def _fetch_one(client: Any, server_name: str) -> list[BaseTool]:
@@ -84,6 +146,42 @@ async def _fetch_one(client: Any, server_name: str) -> list[BaseTool]:
                 inner,
             )
         return []
+
+
+def _server_timeout(cfg: dict[str, Any]) -> float:
+    """Resolve a server's per-call timeout (seconds). Missing → default; invalid → default."""
+    raw = cfg.get("timeout_s", DEFAULT_MCP_INVOKE_TIMEOUT_S)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        logger.warning("MCP: invalid timeout_s {!r} — using default {}s", raw, DEFAULT_MCP_INVOKE_TIMEOUT_S)
+        return DEFAULT_MCP_INVOKE_TIMEOUT_S
+
+
+def _wrap_timeout(tool: BaseTool, timeout_s: float) -> BaseTool:
+    """Bound an MCP tool's async invocation so a slow/unreachable remote server
+    can't freeze the agent turn.
+
+    On timeout the wrapper raises ``TimeoutError``; ``dynamic_tool_node`` catches it
+    and folds it into an error ``ToolMessage`` so the turn continues instead of
+    hanging. ``timeout_s <= 0`` (or a tool with no async path) is left untouched.
+    """
+    orig = getattr(tool, "coroutine", None)
+    if timeout_s <= 0 or orig is None:
+        return tool
+
+    @functools.wraps(orig)
+    async def _bounded(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await asyncio.wait_for(orig(*args, **kwargs), timeout=timeout_s)
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise TimeoutError(
+                f"MCP tool '{tool.name}' timed out after {timeout_s:.0f}s "
+                "(remote server slow or unreachable)."
+            ) from exc
+
+    tool.coroutine = _bounded  # type: ignore[attr-defined]
+    return tool
 
 
 def _apply_allowlist(tools: list[BaseTool], allowlist: list[str] | None) -> list[BaseTool]:
@@ -127,7 +225,7 @@ async def build_mcp_tools(
     connections: dict[str, _MCPConnection] = {}
     for name, cfg in enabled.items():
         try:
-            connections[name] = _build_connection(cfg)
+            connections[name] = await _build_connection({**cfg, "__server_name__": name})
         except (KeyError, ValueError) as exc:
             logger.warning("MCP '%s': invalid config — skipping. %s", name, exc)
 
@@ -144,6 +242,8 @@ async def build_mcp_tools(
     for server_name, tools in zip(connections, fetched):
         cfg = enabled[server_name]
         allowlist: list[str] | None = cfg.get("allowlist") or None
-        result[server_name] = _apply_allowlist(tools, allowlist)
+        filtered = _apply_allowlist(tools, allowlist)
+        timeout_s = _server_timeout(cfg)
+        result[server_name] = [_wrap_timeout(t, timeout_s) for t in filtered]
 
     return result

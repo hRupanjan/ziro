@@ -24,3 +24,41 @@ servers:
   #   command: npx
   #   args: ["-y", "@modelcontextprotocol/server-fetch"]
   #   enabled: true
+
+  # --- F18: websocket transport (now supported) ---
+  # realtime:
+  #   transport: websocket
+  #   url: "wss://mcp.example.com/ws"
+  #   enabled: true
+
+  # --- F18: OAuth-protected streamable_http, interactive PKCE flow ---
+  # The flow runs ONCE on first connect; the token is cached 0600 under
+  # data/mcp_oauth/<server>.json and refreshed transparently. `flow: auto` uses
+  # the browser+loopback PKCE flow when a browser is available, else falls back
+  # to the headless RFC 8628 device-code flow.
+  # linear:
+  #   transport: streamable_http
+  #   url: "https://mcp.linear.app/mcp"
+  #   auth:
+  #     type: oauth
+  #     client_id: "${LINEAR_CLIENT_ID}"
+  #     scopes: ["read", "write"]
+  #     discovery_url: "https://mcp.linear.app/.well-known/oauth-authorization-server"
+  #     flow: auto
+  #     redirect_port: 0          # 0 → OS picks a free loopback port
+  #   enabled: true
+
+  # --- F18: OAuth, headless device-code (servers, CI, SSH) ---
+  # github-oauth:
+  #   transport: streamable_http
+  #   url: "https://api.githubcopilot.com/mcp/"
+  #   auth:
+  #     type: oauth
+  #     client_id: "${GH_OAUTH_CLIENT_ID}"
+  #     client_secret: "${GH_OAUTH_CLIENT_SECRET}"     # confidential client
+  #     scopes: ["repo", "read:org"]
+  #     authorization_url: "https://github.com/login/oauth/authorize"
+  #     token_url: "https://github.com/login/oauth/access_token"
+  #     device_authorization_url: "https://github.com/login/device/code"
+  #     flow: device_code
+  #   enabled: true

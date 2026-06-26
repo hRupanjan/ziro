@@ -152,15 +152,20 @@ class WorkerPool:
         )
         from app.graph.state import collect_turn_reply
         from app.io.attachments import build_human_message, parse_attachments
-        from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
-        from app.tools.mcp_client import build_mcp_tools
+        from app.tools.bootstrap import build_local_registry
+        from app.tools.mcp_manager import McpManager
 
         await self._reg.mark(job, JobStatus.RUNNING)
+        mcp_manager: McpManager | None = None
         try:
             profile = get_agent_profile(job.agent_id)
             llm = get_agent_llm(profile)
             registry = build_local_registry(self._store, profile=profile)
-            ingest_mcp_tools(registry, await build_mcp_tools(profile.load_mcp_config()))
+            # F18: a per-job McpManager owns sessions and (re)ingests tools
+            # idempotently; connect_all is non-fatal. Torn down in finally so a
+            # long-running worker never leaks stdio subprocesses / sockets.
+            mcp_manager = McpManager(registry, profile.load_mcp_config())
+            await mcp_manager.connect_all()
             graph = build_graph(
                 llm, self._store, self._cp, registry=registry, profile=profile
             )
@@ -204,6 +209,9 @@ class WorkerPool:
         except Exception as exc:  # noqa: BLE001 — never crash a worker
             logger.exception("job {} failed", job.job_id)
             await self._reg.mark(job, JobStatus.ERROR, error=str(exc))
+        finally:
+            if mcp_manager is not None:
+                await mcp_manager.aclose()
 
     async def _worker(self) -> None:
         while True:

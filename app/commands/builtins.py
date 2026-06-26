@@ -202,6 +202,63 @@ def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/mcp: print the live MCP server status table.
+
+    REPL surface (the TUI opens a panel instead — see DeepAgentTUI.action_open_mcp).
+    ``status()`` is synchronous and non-raising (F18), so the handler stays sync and
+    makes no graph/model call. With an argument, show that one server's tools."""
+    manager = getattr(session, "mcp_manager", None)
+    if manager is None:
+        console.print("[yellow]MCP manager unavailable (no servers configured).[/yellow]")
+        return CommandResult()
+    statuses = manager.status()
+    if not statuses:
+        console.print("[dim]No MCP servers configured.[/dim]")
+        return CommandResult()
+
+    if arg.strip():                      # /mcp <server> → that server's tools
+        st = statuses.get(arg.strip())
+        if st is None:
+            console.print(f"[yellow]Unknown MCP server: {arg.strip()}[/yellow]")
+            return CommandResult()
+        console.print(
+            f"[bold]{st.name}[/bold]  [dim]({st.state}, {st.tool_count} tools)[/dim]"
+        )
+        if st.tool_specs:                # richer peek: func(args) — description
+            for spec in st.tool_specs:
+                sig = f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()"
+                console.print(f"  [cyan]{sig}[/cyan]")
+                if spec.description:
+                    console.print(f"    [dim]{spec.description}[/dim]")
+        else:
+            for t in st.tools:
+                console.print(f"  [cyan]{t}[/cyan]")
+        if st.last_error:
+            console.print(f"  [red]error:[/red] {st.last_error}")
+        return CommandResult()
+
+    from rich.table import Table         # rich is already a dep (main.py)
+
+    table = Table(title="MCP servers")
+    for col in ("server", "state", "transport", "auth", "tools"):
+        table.add_column(col)
+    for st in statuses.values():
+        color = {"connected": "green", "error": "red",
+                 "connecting": "yellow"}.get(st.state, "dim")
+        table.add_row(
+            st.name, f"[{color}]{st.state}[/{color}]", st.transport,
+            st.auth_kind + (" 🔒" if st.auth_kind == "oauth" else ""),
+            str(st.tool_count),
+        )
+    console.print(table)
+    console.print(
+        "[dim]Connect/disconnect/reconnect live from the TUI panel "
+        "(Ctrl+O or /mcp in the TUI).[/dim]"
+    )
+    return CommandResult()
+
+
 def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("help", "List commands.", _help, usage="/help", aliases=("h",))
@@ -235,6 +292,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("img", "Attach an image to this turn.", _img,
                 usage="/img <path> [text]", interactive_only=True)
+    )
+    registry.register(
+        Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
+                usage="/mcp [server]", interactive_only=True)
     )
     registry.register(
         Command("save", "Save the transcript to a file.", _save, usage="/save [path]")

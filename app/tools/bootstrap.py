@@ -110,3 +110,32 @@ def ingest_mcp_tools(
             logger.info(
                 "Registered {} MCP tool(s) from server '{}'", len(tools), server_name
             )
+
+
+def reingest_mcp_server(
+    registry: ToolRegistry,
+    server_name: str,
+    tools: list[BaseTool],
+) -> tuple[int, int]:
+    """Replace a single MCP server's tools in the registry, idempotently (F18).
+
+    Unregisters every tool currently under ``server_name`` then registers the
+    freshly fetched ``tools`` under the same namespace with ``source="mcp"``.
+    Re-runnable: calling twice with the same tools yields the same registry state
+    (no duplicates). Pass ``tools=[]`` to disconnect (pure removal).
+
+    Returns (removed_count, added_count).
+    """
+    removed = registry.unregister_namespace(server_name)
+    for tool in tools:
+        registry.register(tool, namespace=server_name, source="mcp")
+    if tools:
+        from loguru import logger
+
+        logger.info(
+            "Re-ingested {} MCP tool(s) for server '{}' (removed {} stale)",
+            len(tools),
+            server_name,
+            len(removed),
+        )
+    return len(removed), len(tools)
