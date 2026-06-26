@@ -138,6 +138,42 @@ def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+_EFFORTS = ("high", "medium", "low", "off")
+
+
+def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/think <high|medium|low|off>: set the live reasoning effort and rebuild the
+    bound LLM + graph (mirrors /model — queues pending_coro for the loop). Bare
+    /think prints the current value. Warns (does not block) on a model that cannot
+    reason (F15)."""
+    if not arg:
+        console.print(
+            f"[dim]Current reasoning effort: "
+            f"{session.reasoning_effort or 'env default'}. "
+            f"Use /think <high|medium|low|off>.[/dim]"
+        )
+        return CommandResult()
+    effort = arg.strip().lower()
+    if effort not in _EFFORTS:
+        console.print(
+            f"[yellow]Unknown effort: {effort}. "
+            f"Choose one of: {', '.join(_EFFORTS)}.[/yellow]"
+        )
+        return CommandResult()
+    # Graceful degrade: warn (don't block) when the live model can't reason.
+    from app.core.model_specs import supports_parameter
+
+    model = session.active_model or session.profile.model
+    if effort != "off" and supports_parameter(model, "reasoning") is False:
+        console.print(
+            f"[yellow]Model '{model}' does not support reasoning; "
+            f"/think {effort} will have no effect on this model.[/yellow]"
+        )
+    session.pending_coro = session.rebuild_for_effort(effort)
+    console.print(f"[green]Reasoning effort → '{effort}'.[/green]")
+    return CommandResult()
+
+
 def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/theme [name]: switch the UI theme live (and persist the choice).
 
@@ -241,6 +277,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("theme", "Switch the UI theme (live + persisted).", _theme,
                 usage="/theme [name]")
+    )
+    registry.register(
+        Command("think", "Set reasoning effort (high|medium|low|off).", _think,
+                usage="/think <high|medium|low|off>")
     )
     registry.register(
         Command("clear", "Start a fresh thread (same agent).", _clear, usage="/clear")

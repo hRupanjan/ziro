@@ -40,6 +40,15 @@ class _FakeProfile:
 
         return VoiceConfig(enabled=self.voice_enabled)
 
+    def load_compaction_config(self):
+        # F16: a fixed window so the ContextMeter denominator is deterministic offline.
+        from app.compaction.models import CompactionConfig
+
+        return CompactionConfig(
+            model_context_window=10000, reserved_output_tokens=1000,
+            schema_headroom_pct=0.05, trigger_pct=0.75,
+        )
+
 
 class _FakeHuman:
     def __init__(self, text: str) -> None:
@@ -53,6 +62,7 @@ class _FakeRunner:
     profile: _FakeProfile = field(default_factory=_FakeProfile)
     thread_id: str = "t1"
     active_model: str = "fake-model"
+    reasoning_effort: str | None = None
     reply: str = "hi there"
     emit_state: bool = False
     runs: list = field(default_factory=list)
@@ -84,6 +94,10 @@ class _FakeRunner:
     async def switch_model(self, model: str) -> None:
         self.switches.append(("model", model))
         self.active_model = model
+
+    async def switch_effort(self, effort: str) -> None:
+        self.switches.append(("effort", effort))
+        self.reasoning_effort = effort
 
     def switch_thread(self, thread_id: str) -> None:
         self.thread_id = thread_id

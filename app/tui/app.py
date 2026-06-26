@@ -16,7 +16,7 @@ from typing import Any
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input
 
 from app.cli.runner import TurnRunner
@@ -27,11 +27,13 @@ from app.tui.modals import ApprovalModal
 from app.tui.theme import apply_theme
 from app.tui.widgets import (
     CommandSuggestions,
+    ContextMeter,
     HeaderBar,
     SidePane,
     StatusFooter,
     TranscriptLog,
     WorkingIndicator,
+    read_total_tokens,
 )
 
 
@@ -49,8 +51,13 @@ class DeepAgentTUI(App):
         Binding("up", "suggest_move(-1)", show=False, priority=True),
         Binding("ctrl+r", "record", "Record (voice)", show=False),
         Binding("escape", "cancel_record", show=False),
+        # F15: cycle reasoning effort off → low → medium → high → off.
+        Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
         Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
     ]
+
+    # F15: the Ctrl+T cycle order (also used to advance from the current value).
+    _THINK_CYCLE = ("off", "low", "medium", "high")
 
     def __init__(self, runner: TurnRunner, graph_loop: Any = None,
                  initial_theme: str | None = None) -> None:
@@ -119,7 +126,12 @@ class DeepAgentTUI(App):
                     placeholder="Message (/ for commands, ↑↓ to pick, Tab to complete)…",
                     id="prompt",
                 )
-            yield SidePane(id="side")
+            # Right pane: todos/active-tools scroll above; context gauge docked at
+            # the pane's bottom (F16), so the lists never push it off-screen.
+            with Vertical(id="side"):
+                with VerticalScroll(id="side-scroll"):
+                    yield SidePane(id="side-content")
+                yield ContextMeter(id="context-meter")
         yield StatusFooter(id="footer")
 
     def on_mount(self) -> None:
@@ -167,15 +179,59 @@ class DeepAgentTUI(App):
     def _refresh_footer(self) -> None:
         agent = self.runner.profile.agent_id
         model = self.runner.active_model or "env default"
-        self.query_one(HeaderBar).set_session(agent=agent, model=model)
+        effort = self.runner.reasoning_effort or "default"
+        self.query_one(HeaderBar).set_session(agent=agent, model=model, effort=effort)
         self.query_one(StatusFooter).set_session(
             agent=agent,
             thread=self.runner.thread_id,
             model=model,
+            effort=effort,
         )
+        # F16: re-bind the meter's denominator to the (possibly new) model + config so
+        # the budget tracks the live session. Defensive: a minimal/fake profile may
+        # omit load_compaction_config — skip configuring rather than crash the UI.
+        cfg_loader = getattr(self.runner.profile, "load_compaction_config", None)
+        if cfg_loader is not None:
+            try:
+                self.query_one(ContextMeter).configure(
+                    model=self.runner.active_model, cfg=cfg_loader()
+                )
+            except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
+                pass
+
+    async def _refresh_usage(self) -> None:
+        """Repaint footer tokens + context meter from the CURRENT thread's state.
+
+        Stream events only fire during a turn, so a /thread, /agent, or /model switch
+        would otherwise leave both showing the previous thread's count. We read the
+        new thread's checkpointed messages and re-derive the numerator (same
+        ``read_total_tokens`` path the live stream uses). Fail-open: any error just
+        leaves the gauge hidden rather than wedging the switch."""
+        try:
+            msgs = await self._submit(self.runner.get_state_messages())
+        except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
+            msgs = []
+        values = {"messages": msgs}
+        try:
+            self.query_one(StatusFooter).update_usage(values)
+            self.query_one(ContextMeter).update_usage(read_total_tokens(values))
+        except Exception:  # noqa: BLE001 — never let a repaint wedge the UI
+            pass
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
+
+    def action_cycle_think(self) -> None:
+        """Ctrl+T: cycle reasoning effort off → low → medium → high → off and rebuild
+        at a clean boundary via the same _switch worker /model uses (F15)."""
+        cur = self.runner.reasoning_effort or "off"
+        if cur in self._THINK_CYCLE:
+            nxt = self._THINK_CYCLE[
+                (self._THINK_CYCLE.index(cur) + 1) % len(self._THINK_CYCLE)
+            ]
+        else:
+            nxt = "low"
+        self._switch(self.runner.switch_effort(nxt), f"reasoning → {nxt}", clear=False)
 
     def action_open_mcp(self) -> None:
         """Ctrl+O (or /mcp): open the MCP control panel over the live manager.
@@ -275,6 +331,7 @@ class DeepAgentTUI(App):
             self.runner.new_thread()
             log.clear()
             self._refresh_footer()
+            await self._refresh_usage()  # fresh thread → reset tokens + hide meter
             log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
             return True
         if name == "img":
@@ -286,6 +343,7 @@ class DeepAgentTUI(App):
             self.runner.switch_thread(arg)
             log.clear()
             self._refresh_footer()
+            await self._refresh_usage()  # resumed thread → show its current usage
             log.write(f"[dim]Resumed thread: {arg}[/dim]")
             return True
         if name == "save":
@@ -310,6 +368,26 @@ class DeepAgentTUI(App):
                           f"Type /model <id> (↑↓ to pick from the list).[/dim]")
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
+            return True
+        if name == "think":
+            efforts = ("high", "medium", "low", "off")
+            if not arg:
+                log.write(
+                    f"[dim]Current reasoning effort: "
+                    f"{self.runner.reasoning_effort or 'default'}. "
+                    f"Type /think <high|medium|low|off> (or Ctrl+T to cycle).[/dim]"
+                )
+                return True
+            effort = arg.strip().lower()
+            if effort not in efforts:
+                log.write(
+                    f"[yellow]Unknown effort: {effort}. "
+                    f"Choose one of: {', '.join(efforts)}.[/yellow]"
+                )
+                return True
+            self._switch(
+                self.runner.switch_effort(effort), f"reasoning → {effort}", clear=False
+            )
             return True
         if name == "voice":
             self._toggle_voice(arg)
@@ -484,6 +562,8 @@ class DeepAgentTUI(App):
                 if clear:
                     log.clear()
                 self._refresh_footer()
+                await self._refresh_usage()  # agent/model switch → re-derive % vs the
+                #                              new model's budget (denominator changed)
                 log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
             except ValueError as exc:
                 log.write(f"[red]{exc}[/red]")
@@ -552,6 +632,8 @@ class DeepAgentTUI(App):
                 values.get("todos", []), values.get("active_tools", [])
             )
             self.query_one(StatusFooter).update_usage(values)
+            # F16: same numerator, shown as % of the usable budget.
+            self.query_one(ContextMeter).update_usage(read_total_tokens(values))
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
         """The interrupt renderer: push a modal, await the human's choice."""

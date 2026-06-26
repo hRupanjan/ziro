@@ -45,6 +45,7 @@ async def run(
     _cmd_registry = CommandRegistry()
     register_builtins(_cmd_registry)
     model_override: str | None = None
+    effort_override: str | None = None
     if message.startswith("/"):
         name, _, rest = message[1:].partition(" ")
         cmd = _cmd_registry.get(name.strip().lower())
@@ -65,6 +66,9 @@ async def run(
         elif cmd.name == "model":
             override, _, rest = rest.partition(" ")
             model_override = override.strip() or None
+        elif cmd.name == "think":  # F15: pin the effort for this single turn
+            override, _, rest = rest.partition(" ")
+            effort_override = override.strip().lower() or None
         message = rest.strip()
 
     # F12: the setup + interrupt-aware turn now lives in the shared core
@@ -76,6 +80,7 @@ async def run(
     return await print_once(
         user_id=user_id, message=message, thread_id=thread_id,
         agent=agent, attach=attach, model=model_override,
+        reasoning_effort=effort_override,
     )
 
 

@@ -60,6 +60,9 @@ class ChatSession:
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: Any = None
     active_model: str | None = None
+    # F15: live reasoning effort (None ⇒ env / meta.yaml default). The /think command
+    # mutates this and rebuilds; /model and /agent preserve it across their rebuilds.
+    reasoning_effort: str | None = None
 
     # loop-coordination fields: a handler may queue an awaitable for the loop to
     # await (rebuilds are async), or a turn for the loop to invoke (/img).
@@ -116,7 +119,9 @@ class ChatSession:
         self.profile = profile
         self.thread_id = f"{self.user_id}_{profile.agent_id}_{_short_uuid()}"
 
-        self.llm = get_agent_llm(profile)
+        # F15: preserve the live effort across an agent swap; get_agent_llm falls
+        # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.
+        self.llm = get_agent_llm(profile, reasoning_effort=self.reasoning_effort)
         self.attach_cfg = profile.load_attachment_config()
         self.active_model = profile.model or OPENROUTER_MODEL
 
@@ -157,9 +162,38 @@ class ChatSession:
         # Mirror get_agent_llm's budget math, but for an OVERRIDE model id.
         cfg = self.profile.load_compaction_config()
         max_out = resolve_output_budget(model, cfg)
-        self.llm = get_llm(model, max_tokens=max_out)
+        # F15: thread the CURRENT effort so a /model swap preserves the chosen effort.
+        self.llm = get_llm(model, max_tokens=max_out,
+                           reasoning_effort=self.reasoning_effort)
         self.active_model = model
         # Re-bind the subagent SpawnContext to the new llm, then rebuild the graph.
+        spawn_ctx = SpawnContext(
+            llm=self.llm, store=self.store, checkpointer=self.checkpointer,
+            registry=self.tool_registry,
+            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+        )
+        register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
+        self.graph = build_graph(
+            self.llm, self.store, self.checkpointer,
+            registry=self.tool_registry, profile=self.profile,
+        )
+        self.config = self._make_config()
+
+    async def rebuild_for_effort(self, effort: str) -> None:
+        """/think <high|medium|low|off>: re-bind the LLM at a new reasoning effort and
+        rebuild the graph that binds it. Tool-registry unchanged (mirrors
+        rebuild_for_model). Re-binds the CURRENT model (active_model override > the
+        agent's pinned model > env) so /think and /model compose (F15)."""
+        from app.compaction.window import resolve_output_budget
+        from app.core.config import OPENROUTER_MODEL, get_llm
+        from app.graph.graph import build_graph
+        from app.subagents.orchestrator import SpawnContext
+        from app.tools.bootstrap import register_subagent_tools
+
+        self.reasoning_effort = effort
+        model = self.active_model or self.profile.model or OPENROUTER_MODEL
+        max_out = resolve_output_budget(model, self.profile.load_compaction_config())
+        self.llm = get_llm(model, max_tokens=max_out, reasoning_effort=effort)
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,

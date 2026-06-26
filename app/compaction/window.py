@@ -15,6 +15,7 @@ resolution never blocks a turn.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 from loguru import logger
 
@@ -121,3 +122,50 @@ def trigger_tokens(window: int, cfg: CompactionConfig, model: str | None = None)
 def target_tokens(window: int, cfg: CompactionConfig, model: str | None = None) -> int:
     """Low-water mark: drop oldest messages until the retained request is under this."""
     return int(usable_input_budget(window, cfg, model) * cfg.target_pct)
+
+
+# --- F16 Context Progress Bar: a read-only budget snapshot for the TUI meter. ---
+
+
+@dataclass(frozen=True)
+class BudgetGauge:
+    """A read-only snapshot of where a turn sits relative to the compaction line.
+
+    Everything here is derived from the SAME functions the compaction node uses
+    (``usable_input_budget`` / ``trigger_tokens``), so the meter and the real
+    trigger can never disagree.
+    """
+
+    used: int            # tokens currently in the request (from stream usage)
+    usable: int          # usable_input_budget(window, cfg, model)
+    trigger: int         # trigger_tokens(window, cfg, model) — the compaction line
+    window: int          # resolved context window for the active model
+
+    @property
+    def used_pct(self) -> float:
+        """Fraction of the usable input budget consumed (0.0–…; may exceed 1.0)."""
+        return self.used / self.usable if self.usable > 0 else 0.0
+
+    @property
+    def trigger_pct(self) -> float:
+        """The compaction line as a fraction of the usable budget (== cfg.trigger_pct
+        unless absolute_trigger_cap is in play)."""
+        return self.trigger / self.usable if self.usable > 0 else 0.0
+
+
+def resolve_budget_gauge(
+    used_tokens: int, model: str | None, cfg: CompactionConfig
+) -> BudgetGauge:
+    """Bundle the meter's denominator + trip-line for ``used_tokens``.
+
+    Pure + cheap: one window resolution (cached after first lookup via
+    ``model_specs``) + arithmetic. NO tokenizing — ``used_tokens`` is supplied by
+    the caller (the stream's usage total). Safe to call once per stream tick.
+
+    Shares this file (and therefore the resolution order) with the real trigger, so
+    the bar's red line is exactly ``trigger_tokens`` — single source of truth (F16).
+    """
+    window = resolve_context_window(model or "", cfg)
+    usable = usable_input_budget(window, cfg, model)
+    trigger = trigger_tokens(window, cfg, model)
+    return BudgetGauge(used=used_tokens, usable=usable, trigger=trigger, window=window)

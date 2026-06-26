@@ -88,6 +88,7 @@ class TurnRunner:
         thread_id: str | None,
         interactive: bool,
         model: str | None = None,
+        reasoning_effort: str | None = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
@@ -97,11 +98,17 @@ class TurnRunner:
         )
         # /model override (F14) takes precedence over the agent's pinned model.
         self.model_override = model
+        # F15: live reasoning effort (None ⇒ env / meta.yaml default). /think + Ctrl+T
+        # mutate it; /model and /agent preserve it (effort is orthogonal to model/agent).
+        self.reasoning_effort = reasoning_effort
         self.active_model = model or self.profile.model or OPENROUTER_MODEL
         self.attach_cfg = self.profile.load_attachment_config()
         self.graph: Any = None
         self._store: Any = None
         self._checkpointer: Any = None
+        # The live tool registry (local + MCP + F09 subagents). Kept so a /model or
+        # /think switch can rebind the graph WITHOUT tearing down + reconnecting MCP.
+        self._registry: Any = None
         # F18: the live MCP connection manager (owns sessions; F17 panel drives it).
         self.mcp_manager: Any = None
         self._config = self._build_config()
@@ -132,16 +139,19 @@ class TurnRunner:
             max_out = resolve_output_budget(
                 self.model_override, self.profile.load_compaction_config()
             )
-            return get_llm(self.model_override, max_tokens=max_out)
-        return get_agent_llm(self.profile)
+            return get_llm(self.model_override, max_tokens=max_out,
+                           reasoning_effort=self.reasoning_effort)
+        return get_agent_llm(self.profile, reasoning_effort=self.reasoning_effort)
 
     async def _rebuild(self) -> None:
-        """(Re)build llm → registry (+MCP +F09 subagents) → graph for the CURRENT
-        profile/model, using the already-open store + checkpointer. Shared by the
-        initial session build and the live /agent · /model switches (TUI)."""
-        from app.subagents.orchestrator import SpawnContext
-        from app.tools.bootstrap import register_subagent_tools
+        """Full (re)build: llm → registry (+MCP +F09 subagents) → graph for the
+        CURRENT profile, using the already-open store + checkpointer. Used by the
+        initial session build and the /agent switch (a new profile means a new tool
+        policy + new MCP servers, so the registry + connections must be rebuilt).
 
+        /model and /think do NOT change the tool surface or the MCP servers, so they
+        use the lighter ``_rebuild_graph`` instead — reconnecting MCP on an effort
+        flip needlessly re-runs OAuth flows and can hang the switch (F15/F18)."""
         llm = self._build_llm()
         registry = build_local_registry(self._store, profile=self.profile)
         # F18: a live McpManager owns per-server sessions and (re)ingests tools
@@ -151,14 +161,34 @@ class TurnRunner:
             await self.mcp_manager.aclose()
         self.mcp_manager = McpManager(registry, self.profile.load_mcp_config())
         await self.mcp_manager.connect_all()
+        self._registry = registry
+        self._wire_graph(llm)
+
+    def _rebuild_graph(self) -> None:
+        """Light rebuild: a new llm + the graph that binds it, reusing the LIVE
+        registry and MCP manager. For /model and /think — neither changes the tool
+        surface or the MCP servers, so the (possibly OAuth-gated, possibly slow) MCP
+        teardown + reconnect a full ``_rebuild`` does would be wrong here."""
+        if self._registry is None:  # no prior full build (degraded path) → do one
+            raise RuntimeError("graph rebuild requested before the registry was built")
+        self._wire_graph(self._build_llm())
+
+    def _wire_graph(self, llm: Any) -> None:
+        """Bind ``llm`` into the F09 subagent spawn context and (re)build the graph
+        over the live ``self._registry``. Re-registering subagent tools is idempotent
+        (the registry keys by qualified name), so this is safe to call repeatedly."""
+        from app.subagents.orchestrator import SpawnContext
+        from app.tools.bootstrap import register_subagent_tools
+
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
-            registry=registry,
+            registry=self._registry,
             parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
         )
-        register_subagent_tools(registry, spawn_ctx, self.profile)
+        register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(
-            llm, self._store, self._checkpointer, registry=registry, profile=self.profile
+            llm, self._store, self._checkpointer,
+            registry=self._registry, profile=self.profile,
         )
         self._config = self._build_config()
 
@@ -198,10 +228,22 @@ class TurnRunner:
         await self._rebuild()
 
     async def switch_model(self, model: str) -> None:
-        """/model <id>: override the model and rebuild the graph that binds it."""
+        """/model <id>: override the model and rebind the graph to it. The tool
+        surface + MCP servers are profile-scoped (unchanged by a model swap), so this
+        reuses the live registry/connections — no MCP reconnect. Preserves the live
+        reasoning effort (F15 — effort is orthogonal to model)."""
         self.model_override = model
         self.active_model = model
-        await self._rebuild()
+        self._rebuild_graph()
+
+    async def switch_effort(self, effort: str) -> None:
+        """/think <effort> (or Ctrl+T): change reasoning effort and rebind the graph.
+        _build_llm already honours self.reasoning_effort. Effort touches only LLM
+        kwargs — not the tool surface or MCP — so this takes the light graph-only
+        path; a full _rebuild would reconnect MCP and can re-trigger OAuth and hang
+        the switch (F15/F18)."""
+        self.reasoning_effort = effort
+        self._rebuild_graph()
 
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: swap the thread id (the checkpointer resumes by id — no
@@ -315,13 +357,16 @@ async def print_once(
     agent: str | None,
     attach: list[str] | None,
     model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict:
     """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
-    (the bare ``-p`` + pipe path)."""
+    (the bare ``-p`` + pipe path). ``reasoning_effort`` pins the F15 effort for this
+    one turn (used by the optional ``--think`` flag / ``/think`` recognition)."""
     if message is None:
         message = sys.stdin.read().strip()
     runner = TurnRunner(
-        user_id, agent=agent, thread_id=thread_id, interactive=False, model=model
+        user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
+        reasoning_effort=reasoning_effort,
     )
     async with runner.session():
         human, _ = runner.make_human(message, attach)

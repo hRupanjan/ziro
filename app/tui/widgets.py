@@ -30,11 +30,13 @@ class HeaderBar(Static):
 
     last_text: str = ""
 
-    def set_session(self, *, agent: str, model: str) -> None:
+    def set_session(self, *, agent: str, model: str,
+                    effort: str | None = None) -> None:
         steel = active().secondary
+        eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
         text = (
             f"[b]DEEPAGENT[/b]    "
-            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]"
+            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{eff}"
         )
         self.last_text = text
         self.update(text)
@@ -330,8 +332,12 @@ class StatusFooter(Static):
         self.last_text = text
         self.update(text)
 
-    def set_session(self, *, agent: str, thread: str, model: str) -> None:
-        self._session_line = f"agent: {agent}  |  thread: {thread}  |  model: {model}"
+    def set_session(self, *, agent: str, thread: str, model: str,
+                    effort: str | None = None) -> None:
+        eff = f"  |  think: {effort or 'default'}"
+        self._session_line = (
+            f"agent: {agent}  |  thread: {thread}  |  model: {model}{eff}"
+        )
         self._set(self._session_line)
 
     def update_usage(self, values: dict) -> None:
@@ -346,19 +352,151 @@ class StatusFooter(Static):
 
     @staticmethod
     def _read_usage(values: dict) -> Any:
+        # Numeric extraction is shared with the ContextMeter via read_total_tokens
+        # (single source of the numerator). The footer keeps its richer string
+        # fallback (k=v pairs) for a dict-shaped usage with no total.
+        total = read_total_tokens(values)
+        if total is not None:
+            return total
         if not isinstance(values, dict):
             return None
-        # Tolerate a few shapes the graph/stream metadata may carry.
         for key in ("usage", "token_usage", "usage_metadata"):
             u = values.get(key)
             if isinstance(u, dict):
-                total = u.get("total_tokens") or u.get("total")
-                if total is not None:
-                    return total
                 return ", ".join(f"{k}={v}" for k, v in u.items())
-            if isinstance(u, int):
-                return u
-        total = values.get("total_tokens")
-        if total is not None:
-            return total
         return None
+
+
+def read_total_tokens(values: dict) -> int | None:
+    """Extract the total-token count from a stream ``values`` payload, tolerant of
+    the ``usage`` / ``token_usage`` / ``usage_metadata`` shapes. Single source of the
+    numerator for the footer (absolute) and the ContextMeter (% of budget). Returns
+    ``None`` when no numeric total is present (e.g. a k=v-only usage dict), so the
+    meter stays hidden — fail-safe (F16)."""
+    if not isinstance(values, dict):
+        return None
+    for key in ("usage", "token_usage", "usage_metadata"):
+        u = values.get(key)
+        if isinstance(u, dict):
+            total = u.get("total_tokens") or u.get("total")
+            if total is not None:
+                return int(total)
+        if isinstance(u, int):
+            return u
+    total = values.get("total_tokens")
+    if total is not None:
+        return int(total)
+    # The graph state carries no top-level usage channel — the real figure rides on
+    # the last AIMessage's ``usage_metadata`` (LangChain) or ``response_metadata``
+    # token usage. Scan messages newest-first so the meter/footer track live usage.
+    return _tokens_from_messages(values.get("messages"))
+
+
+def _tokens_from_messages(messages: Any) -> int | None:
+    """Pull the most recent per-call token total off the message list.
+
+    ``input_tokens`` is the size of the request the model just saw — the right
+    numerator for "context used". Falls back to ``total_tokens``/``total`` when an
+    input figure is absent. Tolerant of message objects (attrs) and plain dicts."""
+    if not isinstance(messages, list):
+        return None
+
+    def _usage(m: Any) -> dict | None:
+        um = getattr(m, "usage_metadata", None)
+        if um is None and isinstance(m, dict):
+            um = m.get("usage_metadata")
+        if isinstance(um, dict) and um:
+            return um
+        rm = getattr(m, "response_metadata", None)
+        if rm is None and isinstance(m, dict):
+            rm = m.get("response_metadata")
+        if isinstance(rm, dict):
+            tu = rm.get("token_usage") or rm.get("usage")
+            if isinstance(tu, dict) and tu:
+                return tu
+        return None
+
+    for m in reversed(messages):
+        u = _usage(m)
+        if not u:
+            continue
+        val = (
+            u.get("input_tokens")
+            or u.get("prompt_tokens")
+            or u.get("total_tokens")
+            or u.get("total")
+        )
+        if val is not None:
+            return int(val)
+    return None
+
+
+class ContextMeter(Static):
+    """Bottom-right context-usage gauge (F16). Hidden under ``REVEAL_PCT`` of the
+    usable input budget; revealed at/above it, ramping amber → red toward the
+    compaction trigger. Read-only: it paints a count the stream already produced
+    against the budget math (``window.py``) the compaction layer already owns, so the
+    bar's red line is the real compaction line. The footer keeps the absolute count;
+    the meter shows the percentage of the usable budget — they complement."""
+
+    #: Below this fraction of the usable budget the meter is hidden entirely.
+    REVEAL_PCT = 0.5
+    #: Rendered bar width in cells (sized to the right pane's inner width).
+    WIDTH = 20
+
+    #: Last text passed to ``update`` — exposed for tests/inspection.
+    last_text: str = ""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._cfg: Any = None
+        self._model: str | None = None
+
+    def on_mount(self) -> None:
+        self.display = False  # nothing to show until usage is known and >= 50%
+
+    def configure(self, *, model: str | None, cfg: Any) -> None:
+        """Bind the active model + the agent's compaction config (called on mount and
+        on every /agent or /model switch, so the denominator tracks the session)."""
+        self._model = model
+        self._cfg = cfg
+
+    def update_usage(self, used_tokens: int | None) -> None:
+        """Recompute + repaint from a usage total (or hide if usage is unknown).
+
+        ``used_tokens`` is the figure ``read_total_tokens`` already extracted — we do
+        NOT re-tokenize. Cheap enough to call on every stream ``values`` tick."""
+        from app.compaction.window import resolve_budget_gauge
+
+        if used_tokens is None or self._cfg is None:
+            self.display = False
+            return
+        gauge = resolve_budget_gauge(used_tokens, self._model, self._cfg)
+        if gauge.used_pct < self.REVEAL_PCT:
+            self.display = False
+            return
+        self.display = True
+        self._set(self._render_bar(gauge))
+
+    def _set(self, text: str) -> None:
+        self.last_text = text
+        self.update(text)
+
+    def _render_bar(self, g: Any) -> str:
+        p = active()
+        # Subtle by default: a muted track that only gains color as it matters.
+        # Steel/muted comfortably below the line; hot amber as it nears the
+        # trigger; error red once at/over the compaction line.
+        ratio = g.used_pct
+        if ratio >= g.trigger_pct:
+            color = p.error
+        elif ratio >= g.trigger_pct * 0.85:
+            color = p.primary       # hot amber: about to compact
+        else:
+            color = p.muted         # quiet until it matters
+        filled = min(self.WIDTH, round(ratio * self.WIDTH))
+        # Thin track (▱) fills to a thin block (▰) — lower visual weight than █/░.
+        bar = "".join("▰" if i < filled else "▱" for i in range(self.WIDTH))
+        pct = round(ratio * 100)
+        header = f"[b][{p.secondary}]Context[/{p.secondary}][/b]"
+        return f"{header}\n[{color}]{bar}[/{color}] [dim]{pct}%[/dim]"
