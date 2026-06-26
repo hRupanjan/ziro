@@ -49,6 +49,7 @@ class DeepAgentTUI(App):
         Binding("up", "suggest_move(-1)", show=False, priority=True),
         Binding("ctrl+r", "record", "Record (voice)", show=False),
         Binding("escape", "cancel_record", show=False),
+        Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
     ]
 
     def __init__(self, runner: TurnRunner, graph_loop: Any = None,
@@ -176,6 +177,22 @@ class DeepAgentTUI(App):
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
 
+    def action_open_mcp(self) -> None:
+        """Ctrl+O (or /mcp): open the MCP control panel over the live manager.
+
+        The manager (F18) lives on the runner; if a stateless/degraded path left
+        it unset, surface a notice instead of crashing. The panel awaits manager
+        coroutines through ``self._submit`` (graph-loop marshalling)."""
+        manager = getattr(self.runner, "mcp_manager", None)
+        if manager is None:
+            self.query_one(TranscriptLog).write(
+                "[yellow]MCP manager unavailable (no servers configured).[/yellow]"
+            )
+            return
+        from app.tui.mcp_panel import McpPanel
+
+        self.push_screen(McpPanel(manager, submit=self._submit))
+
     def action_suggest_move(self, delta: int) -> None:
         """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
         self.query_one(CommandSuggestions).move(delta)
@@ -282,6 +299,9 @@ class DeepAgentTUI(App):
             return True
         if name == "voice":
             self._toggle_voice(arg)
+            return True
+        if name == "mcp":
+            self.action_open_mcp()
             return True
         if name == "theme":
             self._switch_theme(arg, log)

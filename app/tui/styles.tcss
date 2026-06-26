@@ -90,3 +90,29 @@ Screen {
 #modal Button {
     margin: 1 1 0 0;
 }
+
+/* F17 MCP control panel — same token discipline as #modal. */
+#mcp-panel {
+    align: center middle;
+    width: 88;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#mcp-title { text-style: bold; color: $primary; }
+#mcp-table { height: auto; max-height: 16; background: $surface; }
+#mcp-detail { color: $secondary; padding: 1 0 0 0; }
+#mcp-actions { height: auto; padding-top: 1; }
+#mcp-actions Button { margin: 0 1 0 0; }
+#mcp-oauth {
+    align: center middle;
+    width: 64;
+    height: auto;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#mcp-oauth-title { text-style: bold; color: $primary; }
+#mcp-oauth Button { margin: 1 1 0 0; }
