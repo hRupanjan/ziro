@@ -90,3 +90,58 @@ Screen {
 #modal Button {
     margin: 1 1 0 0;
 }
+
+/* F17 MCP control panel — same token discipline as #modal. */
+#mcp-panel {
+    align: center middle;
+    width: 88;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#mcp-title { text-style: bold; color: $primary; }
+#mcp-table { height: auto; max-height: 16; background: $surface; }
+#mcp-detail { color: $secondary; padding: 1 0 0 0; }
+#mcp-actions { height: auto; padding-top: 1; }
+#mcp-actions Button { margin: 0 1 0 0; }
+/* F17 tool-peek modal — scrollable list of one server's tools. */
+#mcp-tools {
+    align: center middle;
+    width: 76;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#mcp-tools-title { text-style: bold; color: $primary; }
+#mcp-tools-list { height: auto; max-height: 20; }
+#mcp-tools Button { margin: 1 1 0 0; }
+/* One block per tool, separated by a blank row + a hairline rule. */
+.tool-entry {
+    height: auto;
+    margin-bottom: 1;
+    padding-bottom: 1;
+    border-bottom: solid $secondary;
+}
+.tool-sig { color: $foreground; text-style: bold; }
+/* Description: Markdown, muted + compact so it reads as subordinate to the name.
+   (Terminals have no font scaling; dim weight stands in for "smaller".) */
+.tool-desc {
+    color: $text-muted;
+    background: $surface;
+    margin: 0;
+    padding: 0;
+}
+#mcp-oauth {
+    align: center middle;
+    width: 64;
+    height: auto;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#mcp-oauth-title { text-style: bold; color: $primary; }
+#mcp-oauth Button { margin: 1 1 0 0; }

@@ -24,6 +24,40 @@ def _make_tool(name: str, description: str = ""):
     )
 
 
+def test_args_summary_from_dict_args_schema_mcp_shape():
+    """langchain_mcp_adapters sets args_schema to the raw JSON-schema *dict*
+    (tool.inputSchema). _build_args_summary must read args off that dict, not
+    collapse to '(no args)'."""
+    from app.tools.registry import _build_args_summary
+
+    class _PydModel:
+        @staticmethod
+        def model_json_schema():
+            return {"properties": {}}  # empty pydantic input schema (MCP case)
+
+    class _McpTool:
+        name = "read_text_file"
+        description = "Read a file as text."
+        args_schema = {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "head": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+                "tail": {"type": ["integer", "null"]},
+            },
+            "required": ["path"],
+        }
+
+        def get_input_schema(self):
+            return _PydModel()
+
+    summary = _build_args_summary(_McpTool())  # type: ignore[arg-type]
+    assert "path: string" in summary
+    assert "head?: integer" in summary   # optional via anyOf
+    assert "tail?: integer" in summary   # optional via type list
+    assert summary != "(no args)"
+
+
 # ---------------------------------------------------------------------------
 # ToolRegistry — register / resolve
 # ---------------------------------------------------------------------------

@@ -17,6 +17,16 @@ Transport = Literal["stdio", "sse", "streamable_http", "websocket"]
 AuthKind = Literal["none", "headers", "oauth"]
 
 
+class ToolSpec(BaseModel):
+    """One tool's peekable surface for the F17 panel: function name, argument
+    signature, and description. Filled by ``McpManager`` from its registry on
+    connect; carries no token material."""
+
+    name: str
+    args: str = ""  # e.g. "query: str, k?: int" (from the registry args_summary)
+    description: str = ""
+
+
 class ServerStatus(BaseModel):
     """Immutable per-server snapshot. Returned from connect/disconnect/reconnect
     and ``status()``. Carries no token material."""
@@ -27,6 +37,7 @@ class ServerStatus(BaseModel):
     auth_kind: AuthKind = "none"
     tool_count: int = 0
     tools: list[str] = []  # qualified names: "<server>:<tool>"
+    tool_specs: list[ToolSpec] = []  # richer per-tool metadata for the peek modal
     last_error: str | None = None
 
 

@@ -23,13 +23,17 @@ def _build_args_summary(tool: BaseTool) -> str:
     try:
         schema = tool.get_input_schema().model_json_schema()
         props = schema.get("properties", {})
-        # MCP tools expose their schema via tool.args_schema.schema() instead;
-        # fall back to it when the pydantic input schema is empty.
+        # MCP tools (langchain_mcp_adapters) set args_schema to the raw JSON-schema
+        # *dict* (tool.inputSchema), not a pydantic model — use it directly. Older
+        # pydantic-model schemas expose .schema(); fall back to that.
         if not props:
             raw = getattr(tool, "args_schema", None)
-            if raw is not None:
+            if isinstance(raw, dict):
+                props = raw.get("properties", {})
+                schema = raw
+            elif raw is not None:
                 try:
-                    raw_schema = raw.schema() if callable(raw.schema) else {}
+                    raw_schema = raw.schema() if callable(getattr(raw, "schema", None)) else {}
                     props = raw_schema.get("properties", {})
                     schema = raw_schema
                 except Exception:
@@ -48,12 +52,27 @@ def _build_args_summary(tool: BaseTool) -> str:
             return "(no args)"
         required = set(schema.get("required", []))
         parts = [
-            f"{n}{'?' if n not in required else ''}: {info.get('type', 'any')}"
+            f"{n}{'?' if n not in required else ''}: {_schema_type(info)}"
             for n, info in props.items()
         ]
         return ", ".join(parts)
     except Exception:
         return ""
+
+
+def _schema_type(info: dict) -> str:
+    """Best-effort type label for one JSON-schema property, resolving the common
+    ``anyOf: [{type: X}, {type: null}]`` (optional) shape MCP servers emit."""
+    t = info.get("type")
+    if isinstance(t, list):  # e.g. ["string", "null"]
+        t = next((x for x in t if x != "null"), None)
+    if not t:
+        for variant in info.get("anyOf", info.get("oneOf", [])):
+            vt = variant.get("type")
+            if vt and vt != "null":
+                t = vt
+                break
+    return t or "any"
 
 
 class ToolRegistry:

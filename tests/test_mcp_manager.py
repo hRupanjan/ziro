@@ -175,6 +175,29 @@ def test_disconnect_removes_tools():
     assert reg.all_descriptors() == []
 
 
+def test_connect_populates_tool_specs_from_registry():
+    reg = _registry()
+    mgr = McpManager(reg, _config("fs"))
+    p1, p2, p3 = _patched({"fs": [_tool("read"), _tool("write")]})
+    with p1, p2, p3:
+        st = asyncio.run(mgr.connect("fs"))
+    by_name = {s.name: s for s in st.tool_specs}
+    assert set(by_name) == {"read", "write"}
+    # args signature + description come straight off the registry descriptor
+    assert "query" in by_name["read"].args
+    assert by_name["read"].description == "Does read."
+
+
+def test_disconnect_clears_tool_specs():
+    reg = _registry()
+    mgr = McpManager(reg, _config("fs"))
+    p1, p2, p3 = _patched({"fs": [_tool("read")]})
+    with p1, p2, p3:
+        asyncio.run(mgr.connect("fs"))
+        st = asyncio.run(mgr.disconnect("fs"))
+    assert st.tool_specs == []
+
+
 def test_reconnect_roundtrips():
     reg = _registry()
     mgr = McpManager(reg, _config("fs"))

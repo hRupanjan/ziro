@@ -40,7 +40,7 @@ from app.tools.mcp_client import (
     _server_timeout,
     _wrap_timeout,
 )
-from app.tools.mcp_models import ServerStatus, auth_kind_of
+from app.tools.mcp_models import ServerStatus, ToolSpec, auth_kind_of
 from app.tools.registry import ToolRegistry
 
 # Extra headroom for the one-time session open + tool listing (can be much slower
@@ -106,6 +106,7 @@ class McpManager:
                     "state": "disconnected",
                     "tool_count": 0,
                     "tools": [],
+                    "tool_specs": [],
                     "last_error": None,
                 }
             )
@@ -181,6 +182,7 @@ class McpManager:
                 state="connected",
                 tool_count=len(tools),
                 tools=[f"{server_name}:{t.name}" for t in tools],
+                tool_specs=self._tool_specs(server_name),
                 last_error=None,
             )
         except Exception as exc:  # auth/config error before fetch: stay non-fatal
@@ -361,6 +363,16 @@ class McpManager:
             self._registry.index_descriptions()
         except Exception as exc:
             logger.warning("MCP index refresh failed (ignored): {}", exc)
+
+    def _tool_specs(self, server_name: str) -> list[ToolSpec]:
+        """Peekable per-tool metadata for ``server_name`` from this manager's own
+        registry (name, arg signature, description). The F17 panel reads these off
+        ``ServerStatus`` so it never has to touch the ToolRegistry itself."""
+        return [
+            ToolSpec(name=d.name, args=d.args_summary, description=d.description)
+            for d in self._registry.all_descriptors()
+            if d.namespace == server_name
+        ]
 
     def _mark(self, server_name: str, **fields: Any) -> ServerStatus:
         st = self._status.get(server_name) or ServerStatus(name=server_name)
