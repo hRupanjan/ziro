@@ -78,6 +78,22 @@ class ToolRegistry:
             args_summary=_build_args_summary(tool),
         )
 
+    def unregister(self, qualified_name: str) -> None:
+        """Remove a single tool by qualified name (no-op if absent)."""
+        self._tools.pop(qualified_name, None)
+        self._descriptors.pop(qualified_name, None)
+
+    def unregister_namespace(self, namespace: str) -> list[str]:
+        """Remove every tool under a namespace. Returns the removed qualified names.
+
+        Used by ``reingest_mcp_server`` (F18) so a reconnect replaces a server's
+        tools wholesale rather than accumulating duplicates.
+        """
+        removed = [q for q, d in self._descriptors.items() if d.namespace == namespace]
+        for q in removed:
+            self.unregister(q)
+        return removed
+
     def index_descriptions(self, collection: str = _TOOLS_COLLECTION) -> int:
         """Embed all registered tool descriptors into the tools vector-store collection.
 

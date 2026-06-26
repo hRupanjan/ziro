@@ -36,8 +36,8 @@ from app.core.agent_profiles import select_profile
 from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
-from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
-from app.tools.mcp_client import build_mcp_tools
+from app.tools.bootstrap import build_local_registry
+from app.tools.mcp_manager import McpManager
 
 # An interrupt renderer maps a request → a response. Sync (render_interactive /
 # render_non_interactive) or async (the TUI modal awaits a human button press).
@@ -102,6 +102,8 @@ class TurnRunner:
         self.graph: Any = None
         self._store: Any = None
         self._checkpointer: Any = None
+        # F18: the live MCP connection manager (owns sessions; F17 panel drives it).
+        self.mcp_manager: Any = None
         self._config = self._build_config()
 
     def _build_config(self) -> RunnableConfig:
@@ -142,8 +144,13 @@ class TurnRunner:
 
         llm = self._build_llm()
         registry = build_local_registry(self._store, profile=self.profile)
-        mcp_tools = await build_mcp_tools(self.profile.load_mcp_config())
-        ingest_mcp_tools(registry, mcp_tools)
+        # F18: a live McpManager owns per-server sessions and (re)ingests tools
+        # idempotently. connect_all() is non-fatal — a down/unauthenticated server
+        # degrades to state="error" and never breaks the rest.
+        if self.mcp_manager is not None:
+            await self.mcp_manager.aclose()
+        self.mcp_manager = McpManager(registry, self.profile.load_mcp_config())
+        await self.mcp_manager.connect_all()
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
             registry=registry,
@@ -164,7 +171,11 @@ class TurnRunner:
                 self._store = store
                 self._checkpointer = checkpointer
                 await self._rebuild()
-                yield self
+                try:
+                    yield self
+                finally:
+                    if self.mcp_manager is not None:
+                        await self.mcp_manager.aclose()
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 
