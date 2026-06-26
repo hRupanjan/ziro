@@ -11,6 +11,9 @@ OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
+# A small whitelist so a typo'd /think value can't reach the provider. Empty / "off"
+# both mean "no reasoning"; the rest are OpenRouter's effort levels.
+VALID_REASONING_EFFORTS = ("high", "medium", "low", "off", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
@@ -362,7 +365,11 @@ def get_summary_llm(cfg, model: str | None = None):
     )
 
 
-def get_llm(model: str | None = None, max_tokens: int | None = None):
+def get_llm(
+    model: str | None = None,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
+):
     """Build the chat LLM.
 
     Args:
@@ -375,6 +382,10 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
             so a reasoning-heavy model can't silently consume its whole output
             allowance on thinking and return an empty message. ``None`` leaves
             the reply unbounded (provider default).
+        reasoning_effort: per-build reasoning effort ("high"/"medium"/"low"/"off").
+            When None, falls back to the ``OPENROUTER_REASONING_EFFORT`` env var.
+            "off" (or "") disables reasoning for this build even if the env enables
+            it. Sent only when the model advertises ``reasoning`` support (F15).
 
     Request params (``max_tokens``, ``reasoning``) are gated by the model's
     advertised ``supported_parameters``: we only send a param the model accepts,
@@ -400,11 +411,15 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
     # re-sending that history on the next turn is rejected as an invalid Responses
     # request (HTTP 400, the ``reasoning``/``summary`` errors). Staying on Chat
     # Completions keeps reasoning in ``reasoning_details``, which round-trips cleanly.
-    if (
-        OPENROUTER_REASONING_EFFORT
-        and supports_parameter(resolved_model, "reasoning") is not False
-    ):
-        kwargs["extra_body"] = {"reasoning": {"effort": OPENROUTER_REASONING_EFFORT}}
+    # Effort precedence: explicit arg > env default. "off"/"" ⇒ omit reasoning (F15).
+    effort = (
+        reasoning_effort if reasoning_effort is not None else OPENROUTER_REASONING_EFFORT
+    )
+    effort = (effort or "").strip().lower()
+    if effort == "off":
+        effort = ""
+    if effort and supports_parameter(resolved_model, "reasoning") is not False:
+        kwargs["extra_body"] = {"reasoning": {"effort": effort}}
 
     # NOTE: retry is applied as the OUTERMOST layer on the *tool-bound* model in
     # ``make_agent_node`` (RunnableRetry has no ``bind_tools``, so it cannot wrap
@@ -418,19 +433,27 @@ def get_llm(model: str | None = None, max_tokens: int | None = None):
     )
 
 
-def get_agent_llm(profile):
+def get_agent_llm(profile, reasoning_effort: str | None = None):
     """Build the chat LLM for an ``AgentProfile`` with a model-aware output cap.
 
     Resolves the reply budget from the agent's compaction policy + the model's
     OpenRouter ``max_completion_tokens`` (the same number compaction reserves out
     of the input budget) and binds it as ``max_tokens`` — keeping reserved and
     usable output in lock-step so a turn always has room to answer.
+
+    ``reasoning_effort`` (F15): a live override of the effort. Precedence is
+    explicit override > the agent's ``meta.yaml`` default > env (handled in
+    ``get_llm``). ``None`` reproduces the agent's pinned default (or env).
     """
     from app.compaction.window import resolve_output_budget
 
     cfg = profile.load_compaction_config()
     max_out = resolve_output_budget(profile.model or OPENROUTER_MODEL, cfg)
-    return get_llm(profile.model, max_tokens=max_out)
+    effort = (
+        reasoning_effort if reasoning_effort is not None
+        else getattr(profile, "reasoning_effort", None)
+    )
+    return get_llm(profile.model, max_tokens=max_out, reasoning_effort=effort)
 
 
 def get_embeddings():

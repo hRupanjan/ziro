@@ -320,7 +320,10 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     monkeypatch.setattr(
         "app.core.agent_profiles.get_agent_profile", lambda aid: new_profile
     )
-    monkeypatch.setattr("app.core.config.get_agent_llm", lambda p: "NEW_LLM")
+    monkeypatch.setattr(
+        "app.core.config.get_agent_llm",
+        lambda p, reasoning_effort=None: "NEW_LLM",
+    )
     monkeypatch.setattr("app.core.config.OPENROUTER_MODEL", "env/model")
     monkeypatch.setattr(
         "app.tools.bootstrap.build_local_registry",
@@ -376,7 +379,10 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
     s.profile.load_tool_policy = lambda: {"core_tools": []}  # type: ignore[attr-defined]
 
     monkeypatch.setattr("app.compaction.window.resolve_output_budget", lambda m, c: 1024)
-    monkeypatch.setattr("app.core.config.get_llm", lambda m, max_tokens: "NEW_LLM")
+    monkeypatch.setattr(
+        "app.core.config.get_llm",
+        lambda m, max_tokens, reasoning_effort=None: "NEW_LLM",
+    )
     monkeypatch.setattr(
         "app.tools.bootstrap.register_subagent_tools", lambda reg, ctx, prof: None
     )
@@ -410,7 +416,7 @@ def test_both_entry_points_use_register_builtins():
     # the shipped set is stable
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "clear", "img", "save", "quit",
-        "voice", "theme",
+        "voice", "theme", "think",
     }
 
 

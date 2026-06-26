@@ -30,11 +30,13 @@ class HeaderBar(Static):
 
     last_text: str = ""
 
-    def set_session(self, *, agent: str, model: str) -> None:
+    def set_session(self, *, agent: str, model: str,
+                    effort: str | None = None) -> None:
         steel = active().secondary
+        eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
         text = (
             f"[b]DEEPAGENT[/b]    "
-            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]"
+            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{eff}"
         )
         self.last_text = text
         self.update(text)
@@ -330,8 +332,12 @@ class StatusFooter(Static):
         self.last_text = text
         self.update(text)
 
-    def set_session(self, *, agent: str, thread: str, model: str) -> None:
-        self._session_line = f"agent: {agent}  |  thread: {thread}  |  model: {model}"
+    def set_session(self, *, agent: str, thread: str, model: str,
+                    effort: str | None = None) -> None:
+        eff = f"  |  think: {effort or 'default'}"
+        self._session_line = (
+            f"agent: {agent}  |  thread: {thread}  |  model: {model}{eff}"
+        )
         self._set(self._session_line)
 
     def update_usage(self, values: dict) -> None:

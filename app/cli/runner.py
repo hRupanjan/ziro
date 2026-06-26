@@ -88,6 +88,7 @@ class TurnRunner:
         thread_id: str | None,
         interactive: bool,
         model: str | None = None,
+        reasoning_effort: str | None = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
@@ -97,6 +98,9 @@ class TurnRunner:
         )
         # /model override (F14) takes precedence over the agent's pinned model.
         self.model_override = model
+        # F15: live reasoning effort (None ⇒ env / meta.yaml default). /think + Ctrl+T
+        # mutate it; /model and /agent preserve it (effort is orthogonal to model/agent).
+        self.reasoning_effort = reasoning_effort
         self.active_model = model or self.profile.model or OPENROUTER_MODEL
         self.attach_cfg = self.profile.load_attachment_config()
         self.graph: Any = None
@@ -130,8 +134,9 @@ class TurnRunner:
             max_out = resolve_output_budget(
                 self.model_override, self.profile.load_compaction_config()
             )
-            return get_llm(self.model_override, max_tokens=max_out)
-        return get_agent_llm(self.profile)
+            return get_llm(self.model_override, max_tokens=max_out,
+                           reasoning_effort=self.reasoning_effort)
+        return get_agent_llm(self.profile, reasoning_effort=self.reasoning_effort)
 
     async def _rebuild(self) -> None:
         """(Re)build llm → registry (+MCP +F09 subagents) → graph for the CURRENT
@@ -187,9 +192,17 @@ class TurnRunner:
         await self._rebuild()
 
     async def switch_model(self, model: str) -> None:
-        """/model <id>: override the model and rebuild the graph that binds it."""
+        """/model <id>: override the model and rebuild the graph that binds it.
+        Preserves the live reasoning effort (F15 — effort is orthogonal to model)."""
         self.model_override = model
         self.active_model = model
+        await self._rebuild()
+
+    async def switch_effort(self, effort: str) -> None:
+        """/think <effort> (or Ctrl+T): change reasoning effort and rebuild the graph
+        that binds the LLM. Mirrors switch_model (registry/tools unchanged) — _build_llm
+        already honours self.reasoning_effort, so _rebuild needs no other change (F15)."""
+        self.reasoning_effort = effort
         await self._rebuild()
 
     def switch_thread(self, thread_id: str) -> None:
@@ -304,13 +317,16 @@ async def print_once(
     agent: str | None,
     attach: list[str] | None,
     model: str | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict:
     """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
-    (the bare ``-p`` + pipe path)."""
+    (the bare ``-p`` + pipe path). ``reasoning_effort`` pins the F15 effort for this
+    one turn (used by the optional ``--think`` flag / ``/think`` recognition)."""
     if message is None:
         message = sys.stdin.read().strip()
     runner = TurnRunner(
-        user_id, agent=agent, thread_id=thread_id, interactive=False, model=model
+        user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
+        reasoning_effort=reasoning_effort,
     )
     async with runner.session():
         human, _ = runner.make_human(message, attach)

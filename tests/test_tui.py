@@ -53,6 +53,7 @@ class _FakeRunner:
     profile: _FakeProfile = field(default_factory=_FakeProfile)
     thread_id: str = "t1"
     active_model: str = "fake-model"
+    reasoning_effort: str | None = None
     reply: str = "hi there"
     emit_state: bool = False
     runs: list = field(default_factory=list)
@@ -84,6 +85,10 @@ class _FakeRunner:
     async def switch_model(self, model: str) -> None:
         self.switches.append(("model", model))
         self.active_model = model
+
+    async def switch_effort(self, effort: str) -> None:
+        self.switches.append(("effort", effort))
+        self.reasoning_effort = effort
 
     def switch_thread(self, thread_id: str) -> None:
         self.thread_id = thread_id

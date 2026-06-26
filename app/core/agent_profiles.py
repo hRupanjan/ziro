@@ -75,6 +75,9 @@ class AgentProfile:
     config_dir: Path | None
     enabled: bool = True
     model: str | None = None  # OpenRouter model id; None → OPENROUTER_MODEL env default
+    # Optional per-agent reasoning effort default (high|medium|low|off). None ⇒ the
+    # OPENROUTER_REASONING_EFFORT env default. The runtime /think switch overrides it (F15).
+    reasoning_effort: str | None = None
     # Single-file subagent definition (``.subagents/<id>.agent.md``). When set, the
     # persona + tool policy are read from this file's frontmatter/body instead of the
     # split YAML files; all other policy files fall back to library defaults.
@@ -234,6 +237,7 @@ def _load_profile_dir(agent_dir: Path) -> AgentProfile:
         config_dir=agent_dir,
         enabled=bool(meta.get("enabled", True)),
         model=(meta.get("model") or None),
+        reasoning_effort=(meta.get("reasoning_effort") or None),
     )
 
 
@@ -297,6 +301,7 @@ def _load_subagent_md(md_path: Path) -> AgentProfile:
         config_dir=None,
         enabled=bool(frontmatter.get("enabled", True)),
         model=(frontmatter.get("model") or None),
+        reasoning_effort=(frontmatter.get("reasoning_effort") or None),
         agent_md_path=md_path,
         skills=list(frontmatter.get("skills", []) or []),
     )

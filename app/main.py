@@ -36,12 +36,19 @@ REPL_THEME = RichTheme(
 )
 
 
-def render_banner(agent_id: str, model: str, user_id: str, thread_id: str) -> Group:
-    """The REPL startup banner: amber rule, DEEPAGENT wordmark, dim session lines."""
+def render_banner(
+    agent_id: str, model: str, user_id: str, thread_id: str,
+    effort: str | None = None,
+) -> Group:
+    """The REPL startup banner: amber rule, DEEPAGENT wordmark, dim session lines.
+
+    ``effort`` (F15) appends the live reasoning effort to the head line when set."""
     head = Text()
     head.append("DEEPAGENT", style="wordmark")
     head.append("    ")
     head.append(f"{agent_id} / {model or 'env default'}", style="agent")
+    if effort:
+        head.append(f"  ·  think: {effort}", style="meta")
     session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
     resume = Text(
         f"resume:  python -m app.main --user {user_id} "
@@ -65,6 +72,7 @@ async def chat(
     attach: list[str] | None = None,
     voice: bool = False,
     theme: str | None = None,
+    think: str | None = None,
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
 
@@ -94,6 +102,10 @@ async def chat(
             # Build llm / tool-registry / graph / config for the chosen agent.
             # rebuild_for_agent starts a fresh thread; honour an explicit --thread
             # by swapping it back in afterwards.
+            # F15: seed the reasoning effort before the first build so the agent LLM
+            # carries it from turn one (--think > the agent's meta.yaml default > env).
+            if think:
+                session.reasoning_effort = think
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
 
@@ -112,6 +124,7 @@ async def chat(
                 session.profile.model or "env default",
                 user_id,
                 session.thread_id,
+                effort=session.reasoning_effort,
             ))
             if session.attach_cfg and session.attach_cfg.enabled:
                 console.print(
@@ -400,7 +413,8 @@ def _launch_tui(args) -> bool:
     _make_console_encoding_safe()
 
     runner = TurnRunner(
-        args.user, agent=args.agent, thread_id=args.thread, interactive=True
+        args.user, agent=args.agent, thread_id=args.thread, interactive=True,
+        reasoning_effort=getattr(args, "think", None),
     )
 
     graph_loop = asyncio.new_event_loop()
@@ -487,6 +501,10 @@ def main() -> None:
         "--theme", default=None,
         help="UI theme name (overrides the saved preference for this launch).",
     )
+    parser.add_argument(
+        "--think", default=None, choices=["high", "medium", "low", "off"],
+        help="Seed the reasoning effort for this session (F15; /think to change live).",
+    )
     args = parser.parse_args()
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
@@ -498,6 +516,7 @@ def main() -> None:
             out = asyncio.run(print_once(
                 user_id=args.user, message=msg, thread_id=args.thread,
                 agent=args.agent, attach=args.attach,
+                reasoning_effort=getattr(args, "think", None),
             ))
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
@@ -520,6 +539,7 @@ def main() -> None:
                 attach=args.attach,
                 voice=args.voice,
                 theme=args.theme,
+                think=args.think,
             )
         )
     except KeyboardInterrupt:

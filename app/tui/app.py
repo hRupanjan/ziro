@@ -49,7 +49,12 @@ class DeepAgentTUI(App):
         Binding("up", "suggest_move(-1)", show=False, priority=True),
         Binding("ctrl+r", "record", "Record (voice)", show=False),
         Binding("escape", "cancel_record", show=False),
+        # F15: cycle reasoning effort off → low → medium → high → off.
+        Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
     ]
+
+    # F15: the Ctrl+T cycle order (also used to advance from the current value).
+    _THINK_CYCLE = ("off", "low", "medium", "high")
 
     def __init__(self, runner: TurnRunner, graph_loop: Any = None,
                  initial_theme: str | None = None) -> None:
@@ -166,15 +171,29 @@ class DeepAgentTUI(App):
     def _refresh_footer(self) -> None:
         agent = self.runner.profile.agent_id
         model = self.runner.active_model or "env default"
-        self.query_one(HeaderBar).set_session(agent=agent, model=model)
+        effort = self.runner.reasoning_effort or "default"
+        self.query_one(HeaderBar).set_session(agent=agent, model=model, effort=effort)
         self.query_one(StatusFooter).set_session(
             agent=agent,
             thread=self.runner.thread_id,
             model=model,
+            effort=effort,
         )
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
+
+    def action_cycle_think(self) -> None:
+        """Ctrl+T: cycle reasoning effort off → low → medium → high → off and rebuild
+        at a clean boundary via the same _switch worker /model uses (F15)."""
+        cur = self.runner.reasoning_effort or "off"
+        if cur in self._THINK_CYCLE:
+            nxt = self._THINK_CYCLE[
+                (self._THINK_CYCLE.index(cur) + 1) % len(self._THINK_CYCLE)
+            ]
+        else:
+            nxt = "low"
+        self._switch(self.runner.switch_effort(nxt), f"reasoning → {nxt}", clear=False)
 
     def action_suggest_move(self, delta: int) -> None:
         """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
@@ -279,6 +298,26 @@ class DeepAgentTUI(App):
                           f"Type /model <id> (↑↓ to pick from the list).[/dim]")
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
+            return True
+        if name == "think":
+            efforts = ("high", "medium", "low", "off")
+            if not arg:
+                log.write(
+                    f"[dim]Current reasoning effort: "
+                    f"{self.runner.reasoning_effort or 'default'}. "
+                    f"Type /think <high|medium|low|off> (or Ctrl+T to cycle).[/dim]"
+                )
+                return True
+            effort = arg.strip().lower()
+            if effort not in efforts:
+                log.write(
+                    f"[yellow]Unknown effort: {effort}. "
+                    f"Choose one of: {', '.join(efforts)}.[/yellow]"
+                )
+                return True
+            self._switch(
+                self.runner.switch_effort(effort), f"reasoning → {effort}", clear=False
+            )
             return True
         if name == "voice":
             self._toggle_voice(arg)
