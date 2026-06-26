@@ -121,6 +121,12 @@ class ChatSession:
         self.active_model = profile.model or OPENROUTER_MODEL
 
         self.tool_registry = build_local_registry(self.store, profile=profile)
+        # Warm the embedding model + vector indices off-thread so the first
+        # search_tools/search_rag doesn't pay the ~15-20s cold model load. It
+        # overlaps the (often slow) MCP connect below, hiding the cost entirely.
+        from app.rag.retriever import warm_retrieval_in_background
+
+        warm_retrieval_in_background()
         # F18: live MCP connection manager replaces the stateless build+ingest. A
         # prior manager (agent switch) is torn down first. connect_all is non-fatal.
         if self.mcp_manager is not None:

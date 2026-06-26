@@ -16,9 +16,17 @@ Design decisions:
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 from loguru import logger
 from typing import Any, Union, cast
+
+# Per-invocation timeout for MCP tool calls. MCP tools open a fresh connection on
+# every call (no persistent session — see module docstring), so a slow or flaky
+# remote server (e.g. a streamable_http endpoint with high latency or a DNS hiccup)
+# would otherwise block the whole agent turn indefinitely. A server may override it
+# with a `timeout_s` field in mcp_servers.yaml; 0 / negative disables the bound.
+DEFAULT_MCP_INVOKE_TIMEOUT_S = 60.0
 
 from langchain_core.tools import BaseTool
 from langchain_mcp_adapters.sessions import (
@@ -140,6 +148,42 @@ async def _fetch_one(client: Any, server_name: str) -> list[BaseTool]:
         return []
 
 
+def _server_timeout(cfg: dict[str, Any]) -> float:
+    """Resolve a server's per-call timeout (seconds). Missing → default; invalid → default."""
+    raw = cfg.get("timeout_s", DEFAULT_MCP_INVOKE_TIMEOUT_S)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        logger.warning("MCP: invalid timeout_s {!r} — using default {}s", raw, DEFAULT_MCP_INVOKE_TIMEOUT_S)
+        return DEFAULT_MCP_INVOKE_TIMEOUT_S
+
+
+def _wrap_timeout(tool: BaseTool, timeout_s: float) -> BaseTool:
+    """Bound an MCP tool's async invocation so a slow/unreachable remote server
+    can't freeze the agent turn.
+
+    On timeout the wrapper raises ``TimeoutError``; ``dynamic_tool_node`` catches it
+    and folds it into an error ``ToolMessage`` so the turn continues instead of
+    hanging. ``timeout_s <= 0`` (or a tool with no async path) is left untouched.
+    """
+    orig = getattr(tool, "coroutine", None)
+    if timeout_s <= 0 or orig is None:
+        return tool
+
+    @functools.wraps(orig)
+    async def _bounded(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await asyncio.wait_for(orig(*args, **kwargs), timeout=timeout_s)
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise TimeoutError(
+                f"MCP tool '{tool.name}' timed out after {timeout_s:.0f}s "
+                "(remote server slow or unreachable)."
+            ) from exc
+
+    tool.coroutine = _bounded  # type: ignore[attr-defined]
+    return tool
+
+
 def _apply_allowlist(tools: list[BaseTool], allowlist: list[str] | None) -> list[BaseTool]:
     if not allowlist:
         return tools
@@ -198,6 +242,8 @@ async def build_mcp_tools(
     for server_name, tools in zip(connections, fetched):
         cfg = enabled[server_name]
         allowlist: list[str] | None = cfg.get("allowlist") or None
-        result[server_name] = _apply_allowlist(tools, allowlist)
+        filtered = _apply_allowlist(tools, allowlist)
+        timeout_s = _server_timeout(cfg)
+        result[server_name] = [_wrap_timeout(t, timeout_s) for t in filtered]
 
     return result
