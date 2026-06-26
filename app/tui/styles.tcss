@@ -126,7 +126,7 @@ Screen {
     padding-bottom: 1;
     border-bottom: solid $secondary;
 }
-.tool-sig { color: $primary; text-style: bold; }
+.tool-sig { color: $foreground; text-style: bold; }
 /* Description: Markdown, muted + compact so it reads as subordinate to the name.
    (Terminals have no font scaling; dim weight stands in for "smaller".) */
 .tool-desc {
