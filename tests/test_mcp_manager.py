@@ -297,6 +297,163 @@ def test_close_session_awaits_client_aclose():
 
 
 # ---------------------------------------------------------------------------
+# Persistent session — owner task holds the session open; calls run cross-task;
+# teardown exits the session context exactly once with no leaked tasks.
+# ---------------------------------------------------------------------------
+
+def test_persistent_session_holds_open_and_tears_down_clean():
+    import contextlib
+
+    reg = _registry()
+    mgr = McpManager(reg, _config("fs"))
+    events = {"entered": 0, "exited": 0}
+
+    class _Session:
+        pass
+
+    class _Client:
+        @contextlib.asynccontextmanager
+        async def session(self, name, *, auto_initialize=True):
+            events["entered"] += 1
+            try:
+                yield _Session()
+            finally:
+                events["exited"] += 1
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    async def fake_load(session, *, server_name=None, **kw):
+        return [_tool("read")]
+
+    async def scenario():
+        await mgr.connect("fs")
+        # owner task is alive and parked on its shutdown event while connected
+        assert "fs" in mgr._owner and not mgr._owner["fs"].done()
+        # invoke from THIS task — a different task than the owner holding the session
+        tool = {t.name: t for t in reg.get(["fs:read"])}["read"]
+        out = await tool.ainvoke(
+            {"type": "tool_call", "name": "read", "id": "1", "args": {"query": "q"}}
+        )
+        await mgr.aclose()
+        return out
+
+    # load_mcp_tools is imported inside _serve_session from the adapter package.
+    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("app.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
+        patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
+        out = asyncio.run(scenario())
+
+    assert mgr.status()["fs"].tool_count == 1          # session-bound tool ingested
+    assert out.content == "r:read"                      # cross-task call succeeded
+    assert events == {"entered": 1, "exited": 1}        # opened + closed exactly once
+    assert len(mgr._owner) == 0 and len(mgr._shutdown) == 0  # no leaked owner task
+
+
+def test_stale_call_reconnects_and_retries_once():
+    import contextlib
+
+    reg = _registry()
+    mgr = McpManager(reg, _config("fs"))
+    state = {"alive": False, "loads": 0}
+
+    class _Session:
+        pass
+
+    class _Client:
+        @contextlib.asynccontextmanager
+        async def session(self, name, *, auto_initialize=True):
+            yield _Session()
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    def _make_tool() -> StructuredTool:
+        async def _call(**kwargs):
+            if not state["alive"]:
+                raise ConnectionError("stale session")  # transport-level → retryable
+            return "ok"
+
+        return StructuredTool(
+            name="read",
+            description="read",
+            args_schema={"type": "object", "properties": {"query": {"type": "string"}}},
+            coroutine=_call,
+        )
+
+    async def fake_load(session, *, server_name=None, **kw):
+        state["loads"] += 1
+        if state["loads"] >= 2:
+            state["alive"] = True  # the reconnect heals the connection
+        return [_make_tool()]
+
+    async def scenario():
+        await mgr.connect("fs")  # load #1, connection "dead"
+        tool = {t.name: t for t in reg.get(["fs:read"])}["read"]
+        out = await tool.ainvoke(
+            {"type": "tool_call", "name": "read", "id": "1", "args": {"query": "q"}}
+        )
+        await mgr.aclose()
+        return out
+
+    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("app.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
+        patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
+        out = asyncio.run(scenario())
+
+    assert out.content == "ok"            # retry on the freshly-reconnected tool succeeded
+    assert state["loads"] == 2           # exactly one reconnect (initial connect + one heal)
+    assert mgr._generation["fs"] == 2    # generation bumped once
+
+
+def test_non_transport_failure_after_reconnect_surfaces():
+    """If the reconnect can't heal it (tool still raises), the error surfaces — the
+    retry is one-shot, it does not loop."""
+    import contextlib
+
+    reg = _registry()
+    mgr = McpManager(reg, _config("fs"))
+    loads = {"n": 0}
+
+    class _Client:
+        @contextlib.asynccontextmanager
+        async def session(self, name, *, auto_initialize=True):
+            yield object()
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    async def fake_load(session, *, server_name=None, **kw):
+        loads["n"] += 1
+
+        async def _call(**kwargs):
+            raise ConnectionError("still dead")
+
+        return [
+            StructuredTool(
+                name="read",
+                description="read",
+                args_schema={"type": "object", "properties": {}},
+                coroutine=_call,
+            )
+        ]
+
+    async def scenario():
+        await mgr.connect("fs")
+        tool = {t.name: t for t in reg.get(["fs:read"])}["read"]
+        with pytest.raises(ConnectionError):
+            await tool.ainvoke({"type": "tool_call", "name": "read", "id": "1", "args": {}})
+        await mgr.aclose()
+
+    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("app.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
+        patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
+        asyncio.run(scenario())
+
+    assert loads["n"] == 2  # initial + exactly one reconnect attempt, then give up
+
+
+# ---------------------------------------------------------------------------
 # F06 continuity — source/qname preserved across reconnect
 # ---------------------------------------------------------------------------
 
