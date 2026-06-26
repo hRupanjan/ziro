@@ -250,6 +250,47 @@ async def test_tools_modal_falls_back_to_bare_names_without_specs():
         assert "alpha:t0" in text and "alpha:t1" in text
 
 
+async def test_enter_key_on_focused_table_opens_modal():
+    """Pressing Enter (DataTable consumes it as RowSelected) must still open the
+    peek modal — the panel handles RowSelected, not just the screen binding."""
+    from app.tools.mcp_models import ServerStatus, ToolSpec
+    from app.tui.mcp_panel import McpToolsModal
+
+    st = ServerStatus(
+        name="alpha", state="connected", tool_count=1, tools=["alpha:search"],
+        tool_specs=[ToolSpec(name="search", args="q: str", description="Find.")],
+    )
+    app = _make_host_app(make_manager(alpha=st), make_submit([]))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.focused is _table(app)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert isinstance(app.screen, McpToolsModal)
+
+
+async def test_app_check_action_lets_arrows_through_to_modal():
+    """The priority Up/Down suggestion bindings must yield to a modal so the panel's
+    table receives arrow keys (root cause of the no-traversal bug)."""
+    from tests.test_tui import _FakeRunner
+    from app.tui.app import DeepAgentTUI
+    from app.tui.mcp_panel import McpPanel
+
+    runner = _FakeRunner()
+    runner.mcp_manager = make_manager(alpha=_up("alpha"))  # type: ignore[attr-defined]
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # no modal → suggestion nav enabled
+        assert app.check_action("suggest_move", (1,)) is True
+        await app._handle_command("/mcp")
+        await pilot.pause()
+        assert isinstance(app.screen, McpPanel)
+        # modal up → suggestion nav disabled (keys fall through to the table)
+        assert app.check_action("suggest_move", (1,)) is False
+        assert app.check_action("complete_command", ()) is False
+
+
 async def test_enter_on_disconnected_row_opens_no_modal():
     from app.tui.mcp_panel import McpPanel
     mgr = make_manager(beta=_down("beta"))

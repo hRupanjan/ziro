@@ -184,6 +184,11 @@ class McpPanel(ModalScreen[None]):
         """Selecting a different row refreshes the detail strip (error / tools)."""
         self._render_detail()
 
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        """Enter on a focused DataTable fires RowSelected (and consumes the key, so
+        the screen-level 'enter' binding never runs) — open the peek modal here."""
+        self.action_peek_tools()
+
     def on_button_pressed(self, event: Button.Pressed) -> None:
         bid = event.button.id or ""
         if bid == "mcp-close":

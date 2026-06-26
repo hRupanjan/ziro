@@ -193,6 +193,20 @@ class DeepAgentTUI(App):
 
         self.push_screen(McpPanel(manager, submit=self._submit))
 
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Disable the input-bound priority bindings (Tab/Up/Down) while a modal
+        screen is on top, so those keys fall through to the modal's focused widget.
+
+        Without this, the ``priority=True`` suggestion bindings would swallow Up/Down
+        even when an MCP panel (or any modal) holds focus — breaking row traversal."""
+        from textual.screen import ModalScreen
+
+        if action in ("suggest_move", "complete_command") and isinstance(
+            self.screen, ModalScreen
+        ):
+            return False
+        return True
+
     def action_suggest_move(self, delta: int) -> None:
         """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
         self.query_one(CommandSuggestions).move(delta)
