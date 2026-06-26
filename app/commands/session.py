@@ -14,17 +14,24 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable
+from typing import TYPE_CHECKING, Awaitable
 
 from langchain_core.runnables import RunnableConfig
 
 if TYPE_CHECKING:
+    from langchain_core.callbacks import BaseCallbackHandler
+    from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
     from langgraph.checkpoint.base import BaseCheckpointSaver
+    from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
     from app.commands.registry import CommandRegistry
     from app.core.agent_profiles import AgentProfile
+    from app.io.attachments import AttachmentConfig
+    from app.tools.mcp_manager import McpManager
+    from app.tools.registry import ToolRegistry
+    from app.voice.pipeline import VoiceSession
 
 
 def _short_uuid() -> str:
@@ -45,20 +52,20 @@ class ChatSession:
     # long-lived deps — opened once by the loop's `async with`, reused across switches
     store: "BaseStore"
     checkpointer: "BaseCheckpointSaver"
-    langfuse_handler: Any = None
+    langfuse_handler: "BaseCallbackHandler | None" = None
 
     # the slash-command dispatch table (handlers reach it via session.commands)
     commands: "CommandRegistry | None" = None
 
     # rebuilt objects (reassigned on a switch)
-    llm: Any = None
-    tool_registry: Any = None
+    llm: "BaseChatModel | None" = None
+    tool_registry: "ToolRegistry | None" = None
     # F18: live MCP connection manager (owns sessions; a /mcp command + the F17
     # panel drive it). Rebuilt on /agent; preserved across /model.
-    mcp_manager: Any = None
-    graph: Any = None
+    mcp_manager: "McpManager | None" = None
+    graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
-    attach_cfg: Any = None
+    attach_cfg: "AttachmentConfig | None" = None
     active_model: str | None = None
     # F15: live reasoning effort (None ⇒ env / meta.yaml default). The /think command
     # mutates this and rebuilds; /model and /agent preserve it across their rebuilds.
@@ -72,7 +79,7 @@ class ChatSession:
     # F11 Voice I/O: a built VoiceSession (or None if voice is off/unavailable) and
     # the live on/off toggle the `/voice` command flips. The driver loop reads
     # `voice_on` each iteration to decide capture (mic vs console) and playback.
-    voice_session: Any = None
+    voice_session: "VoiceSession | None" = None
     voice_on: bool = False
 
     # ---- config ----
@@ -167,6 +174,7 @@ class ChatSession:
                            reasoning_effort=self.reasoning_effort)
         self.active_model = model
         # Re-bind the subagent SpawnContext to the new llm, then rebuild the graph.
+        assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,
@@ -194,6 +202,7 @@ class ChatSession:
         model = self.active_model or self.profile.model or OPENROUTER_MODEL
         max_out = resolve_output_budget(model, self.profile.load_compaction_config())
         self.llm = get_llm(model, max_tokens=max_out, reasoning_effort=effort)
+        assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,

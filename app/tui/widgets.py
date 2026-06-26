@@ -19,7 +19,11 @@ from textual.widgets import RichLog, Static
 from app.tui.theme import active
 
 if TYPE_CHECKING:
+    from textual.timer import Timer
+
     from app.commands.registry import Command
+    from app.compaction.models import CompactionConfig
+    from app.compaction.window import BudgetGauge
 
 
 class HeaderBar(Static):
@@ -68,7 +72,7 @@ class TranscriptLog(RichLog):
         self.write(f"[b][{steel}]agent[/{steel}][/b]")
         self.write(Markdown(text))
 
-    def stream_token(self, chunk: Any) -> None:
+    def stream_token(self, chunk: object) -> None:
         """Append a streamed token delta to the in-progress assistant line.
 
         ``chunk`` is the ``("messages", (msg, metadata))`` payload value — i.e. a
@@ -81,8 +85,8 @@ class TranscriptLog(RichLog):
         self._stream_buffer += text
 
     @staticmethod
-    def _extract_chunk_text(chunk: Any) -> str:
-        msg: Any = chunk
+    def _extract_chunk_text(chunk: object) -> str:
+        msg: object = chunk
         # astream "messages" mode yields (message, metadata) tuples.
         if isinstance(chunk, tuple) and chunk:
             msg = chunk[0]
@@ -152,7 +156,7 @@ class WorkingIndicator(Static):
         super().__init__("", *args, **kwargs)
         self._i = 0
         self._label = "Agent working…"
-        self._timer: Any = None
+        self._timer: "Timer | None" = None
 
     def on_mount(self) -> None:
         self.display = False  # idle by default
@@ -351,7 +355,7 @@ class StatusFooter(Static):
         self._set(f"{self._session_line}  [dim]|[/dim]  [{amber}]tokens: {usage}[/{amber}]")
 
     @staticmethod
-    def _read_usage(values: dict) -> Any:
+    def _read_usage(values: dict) -> int | str | None:
         # Numeric extraction is shared with the ContextMeter via read_total_tokens
         # (single source of the numerator). The footer keeps its richer string
         # fallback (k=v pairs) for a dict-shaped usage with no total.
@@ -392,7 +396,7 @@ def read_total_tokens(values: dict) -> int | None:
     return _tokens_from_messages(values.get("messages"))
 
 
-def _tokens_from_messages(messages: Any) -> int | None:
+def _tokens_from_messages(messages: object) -> int | None:
     """Pull the most recent per-call token total off the message list.
 
     ``input_tokens`` is the size of the request the model just saw — the right
@@ -401,7 +405,7 @@ def _tokens_from_messages(messages: Any) -> int | None:
     if not isinstance(messages, list):
         return None
 
-    def _usage(m: Any) -> dict | None:
+    def _usage(m: object) -> dict | None:
         um = getattr(m, "usage_metadata", None)
         if um is None and isinstance(m, dict):
             um = m.get("usage_metadata")
@@ -449,13 +453,13 @@ class ContextMeter(Static):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self._cfg: Any = None
+        self._cfg: "CompactionConfig | None" = None
         self._model: str | None = None
 
     def on_mount(self) -> None:
         self.display = False  # nothing to show until usage is known and >= 50%
 
-    def configure(self, *, model: str | None, cfg: Any) -> None:
+    def configure(self, *, model: str | None, cfg: "CompactionConfig") -> None:
         """Bind the active model + the agent's compaction config (called on mount and
         on every /agent or /model switch, so the denominator tracks the session)."""
         self._model = model
@@ -482,7 +486,7 @@ class ContextMeter(Static):
         self.last_text = text
         self.update(text)
 
-    def _render_bar(self, g: Any) -> str:
+    def _render_bar(self, g: "BudgetGauge") -> str:
         p = active()
         # Subtle by default: a muted track that only gains color as it matters.
         # Steel/muted comfortably below the line; hot amber as it nears the

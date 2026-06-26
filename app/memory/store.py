@@ -16,8 +16,7 @@ import os
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any
-
+from langgraph.store.base import BaseStore
 from loguru import logger
 
 from app.core.config import DATABASE_URL, USE_PRODUCTION
@@ -75,7 +74,7 @@ def get_store():
 class MemoryStore:
     """Dedup-on-write + ranked read over the ``("memory", user_id, agent_id)`` namespace."""
 
-    def __init__(self, store: Any, cfg: MemoryConfig, user_id: str, agent_id: str = "default"):
+    def __init__(self, store: BaseStore, cfg: MemoryConfig, user_id: str, agent_id: str = "default"):
         self._store = store
         self._cfg = cfg
         self._ns = ("memory", user_id, agent_id)
@@ -146,7 +145,7 @@ class MemoryStore:
 
 
 def save_memory(
-    store: Any,
+    store: BaseStore,
     user_id: str,
     content: str,
     agent_id: str = "default",
@@ -157,7 +156,7 @@ def save_memory(
 
 
 def load_memories(
-    store: Any,
+    store: BaseStore,
     user_id: str,
     agent_id: str = "default",
     top_n: int | None = None,

@@ -12,7 +12,7 @@ the UI), and stream events refresh the widgets incrementally.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -20,6 +20,17 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input
 
 from app.cli.runner import TurnRunner
+
+if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
+    from langchain_core.messages import HumanMessage
+    from textual.timer import Timer
+
+    from app.cli.runner import TurnResult
+    from app.voice.pipeline import Recorder, VoiceSession
+
+T = TypeVar("T")
 from app.commands.builtins import register_builtins
 from app.commands.registry import CommandRegistry
 from app.graph.interrupts import InterruptRequest, InterruptResponse
@@ -59,7 +70,7 @@ class DeepAgentTUI(App):
     # F15: the Ctrl+T cycle order (also used to advance from the current value).
     _THINK_CYCLE = ("off", "low", "medium", "high")
 
-    def __init__(self, runner: TurnRunner, graph_loop: Any = None,
+    def __init__(self, runner: TurnRunner, graph_loop: "asyncio.AbstractEventLoop | None" = None,
                  initial_theme: str | None = None) -> None:
         super().__init__()
         self.runner = runner
@@ -70,16 +81,16 @@ class DeepAgentTUI(App):
         # respawn — never freezes the UI loop. None ⇒ run inline on the UI loop
         # (tests / degraded mode). Set by the launcher in app/main.py.
         self._graph_loop = graph_loop
-        self._ui_loop: Any = None  # captured on_mount (the Textual event loop)
+        self._ui_loop: "asyncio.AbstractEventLoop | None" = None  # captured on_mount (the Textual event loop)
         # The same command surface the REPL ships, used for /-suggestions + /help.
         self.commands = CommandRegistry()
         register_builtins(self.commands)
         self._agent_ids = self._load_agent_ids()
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
-        self._voice_session: Any = None
+        self._voice_session: "VoiceSession | None" = None
         self._voice_on = False
-        self._recorder: Any = None       # non-blocking mic recorder (built lazily)
-        self._record_timer: Any = None   # max-seconds auto-stop safety
+        self._recorder: "Recorder | None" = None       # non-blocking mic recorder (built lazily)
+        self._record_timer: "Timer | None" = None   # max-seconds auto-stop safety
 
     @staticmethod
     def _load_agent_ids() -> list[str]:
@@ -144,14 +155,14 @@ class DeepAgentTUI(App):
 
     # ---- cross-loop plumbing: run graph work on the background loop ----
 
-    async def _submit(self, coro: Any) -> Any:
+    async def _submit(self, coro: "Coroutine[Any, Any, T]") -> T:
         """Await a coroutine on the graph loop (or inline if there is none)."""
         if self._graph_loop is None:
             return await coro
         fut = asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
         return await asyncio.wrap_future(fut)
 
-    async def _submit_turn(self, human: Any) -> Any:
+    async def _submit_turn(self, human: "HumanMessage") -> "TurnResult":
         """Run one turn on the graph loop, with renderers/sinks marshalled to the UI."""
         if self._graph_loop is None:
             return await self.runner.run_turn(
@@ -173,6 +184,7 @@ class DeepAgentTUI(App):
 
     async def _approve_cross(self, req: InterruptRequest) -> InterruptResponse:
         """Interrupt renderer invoked on the graph loop → run the modal on the UI loop."""
+        assert self._ui_loop is not None  # captured in on_mount before any turn runs
         fut = asyncio.run_coroutine_threadsafe(self._approve(req), self._ui_loop)
         return await asyncio.wrap_future(fut)
 
@@ -499,6 +511,9 @@ class DeepAgentTUI(App):
     def _start_recording(self) -> None:
         if self._busy:
             return
+        # action_record builds the recorder + guarantees a live session before this.
+        assert self._recorder is not None
+        assert self._voice_session is not None
         try:
             self._recorder.start()
         except Exception as exc:  # noqa: BLE001 — no mic / no PortAudio
@@ -518,10 +533,15 @@ class DeepAgentTUI(App):
             self._record_timer = None
 
     def _stop_and_transcribe(self) -> None:
+        # Reached only via action_record / _auto_stop_record while recording is live,
+        # so the recorder + session are always present here.
+        assert self._recorder is not None
+        assert self._voice_session is not None
         self._clear_record_timer()
         audio = self._recorder.stop()
         self.query_one(WorkingIndicator).start("transcribing…")
         self._busy = True  # now busy: transcription + the turn
+        session = self._voice_session  # bind non-None for the closure below
 
         async def run() -> None:
             # ONE worker: transcribe → drive the turn inline (no nested exclusive
@@ -531,7 +551,7 @@ class DeepAgentTUI(App):
             text = ""
             try:
                 # STT is blocking (whisper, lazy cold-start) → off the UI thread.
-                text = (await asyncio.to_thread(self._voice_session.transcribe, audio)).strip()
+                text = (await asyncio.to_thread(session.transcribe, audio)).strip()
             except Exception as exc:  # noqa: BLE001 — fail-open
                 log.write(f"[red]transcription failed:[/red] {exc}")
             if not text:
@@ -547,7 +567,7 @@ class DeepAgentTUI(App):
 
         self.run_worker(run(), exclusive=True)
 
-    def _switch(self, coro: Any, notice: str, *, clear: bool) -> None:
+    def _switch(self, coro: "Coroutine[Any, Any, None]", notice: str, *, clear: bool) -> None:
         """Run an async session switch (/agent, /model) in a worker, with the loader,
         then refresh the footer and (optionally) clear the transcript."""
         if self._busy:
@@ -592,7 +612,7 @@ class DeepAgentTUI(App):
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
 
-    def _start_turn(self, human: Any) -> None:
+    def _start_turn(self, human: "HumanMessage") -> None:
         self._busy = True
         self.query_one(WorkingIndicator).start()
         self.run_worker(self._drive(human), exclusive=True)
@@ -604,7 +624,7 @@ class DeepAgentTUI(App):
             usage = cmd.usage or f"/{cmd.name}"
             log.write(f"  [cyan]{usage:<18}[/cyan] {cmd.help}")
 
-    async def _drive(self, human: Any) -> None:
+    async def _drive(self, human: "HumanMessage") -> None:
         try:
             res = await self._submit_turn(human)
             self.query_one(TranscriptLog).add_agent(res.reply)

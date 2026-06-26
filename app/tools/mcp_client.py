@@ -19,7 +19,10 @@ import asyncio
 import functools
 import os
 from loguru import logger
-from typing import Any, Union, cast
+from typing import TYPE_CHECKING, Any, Union, cast
+
+if TYPE_CHECKING:
+    from langchain_mcp_adapters.client import MultiServerMCPClient
 
 # Per-invocation timeout for MCP tool calls. MCP tools open a fresh connection on
 # every call (no persistent session — see module docstring), so a slow or flaky
@@ -125,7 +128,7 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     return conn
 
 
-async def _fetch_one(client: Any, server_name: str) -> list[BaseTool]:
+async def _fetch_one(client: "MultiServerMCPClient", server_name: str) -> list[BaseTool]:
     """Fetch tools from one server. Returns [] on any error so failures are non-fatal."""
     try:
         tools: list[BaseTool] = await client.get_tools(server_name=server_name)

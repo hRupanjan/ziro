@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from langgraph.store.base import Item
+
 from pydantic import BaseModel, model_validator
 
 
@@ -48,7 +50,7 @@ class MemoryRecord:
         }
 
     @classmethod
-    def from_item(cls, item: Any) -> "MemoryRecord":
+    def from_item(cls, item: Item) -> "MemoryRecord":
         """Build a record from a store item, tolerating the legacy plain-string shape.
 
         Legacy records were ``{"content": str}`` only — every other field falls

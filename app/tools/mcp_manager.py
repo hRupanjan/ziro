@@ -28,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
@@ -42,6 +42,10 @@ from app.tools.mcp_client import (
 )
 from app.tools.mcp_models import ServerStatus, ToolSpec, auth_kind_of
 from app.tools.registry import ToolRegistry
+
+if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
+    from langchain_mcp_adapters.client import MultiServerMCPClient
 
 # Extra headroom for the one-time session open + tool listing (can be much slower
 # than a single call — e.g. a remote server enumerating dozens of tools), on top
@@ -76,7 +80,7 @@ class McpManager:
             for n, c in self._servers.items()
         }
         # Per-server live MultiServerMCPClient (built lazily on connect).
-        self._clients: dict[str, Any] = {}
+        self._clients: dict[str, "MultiServerMCPClient"] = {}
         # Per-server persistent-session machinery: an owner task holds the session
         # open and parks on its shutdown event until teardown.
         self._owner: dict[str, asyncio.Task] = {}
@@ -194,13 +198,13 @@ class McpManager:
             self._safe_index()
             return self._mark(server_name, state="error", last_error=str(exc))
 
-    def _build_client(self, connections: dict[str, Any]) -> Any:
+    def _build_client(self, connections: dict[str, Any]) -> "MultiServerMCPClient":
         from langchain_mcp_adapters.client import MultiServerMCPClient
 
         return MultiServerMCPClient(connections)
 
     async def _open_persistent_session(
-        self, server_name: str, client: Any, timeout_s: float
+        self, server_name: str, client: "MultiServerMCPClient", timeout_s: float
     ) -> list:
         """Spawn the owner task that holds ``client.session(name)`` open and return
         the session-bound tools it loads.
@@ -225,7 +229,7 @@ class McpManager:
     async def _serve_session(
         self,
         server_name: str,
-        client: Any,
+        client: "MultiServerMCPClient",
         ready: asyncio.Future,
         shutdown: asyncio.Event,
     ) -> None:
@@ -259,7 +263,7 @@ class McpManager:
                 )
         # leaving the `async with` here (same task) closes the session/transport cleanly
 
-    def _wrap_reconnect(self, tool: Any, server_name: str, bound_gen: int) -> Any:
+    def _wrap_reconnect(self, tool: "BaseTool", server_name: str, bound_gen: int) -> "BaseTool":
         """Wrap an (already timeout-bounded) MCP tool so a dropped/stale connection
         is healed transparently: on a raised transport error, reconnect the server
         once and retry the call on the freshly-ingested tool.
@@ -299,7 +303,7 @@ class McpManager:
 
     async def _reconnect_for_retry(
         self, server_name: str, tool_name: str, bound_gen: int, exc: Exception
-    ) -> Any:
+    ) -> "BaseTool | None":
         """Reconnect ``server_name`` (unless another call already did since this tool
         was bound) and return the freshly-ingested tool object, or ``None`` if the
         reconnect failed. Serialized under the topology lock like every (re)connect."""

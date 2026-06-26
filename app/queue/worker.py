@@ -20,6 +20,8 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, List
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.store.base import BaseStore
 from loguru import logger
 
 from app.queue.models import JobStatus, QueueConfig, QueuedJob
@@ -37,7 +39,7 @@ class JobRegistry:
     SOURCE OF TRUTH on restart; the in-memory dict is a hot cache for fast polls.
     """
 
-    def __init__(self, store: Any):
+    def __init__(self, store: BaseStore):
         self._store = store
         self._lock = asyncio.Lock()
         self._cache: dict[str, QueuedJob] = {}
@@ -103,8 +105,8 @@ class WorkerPool:
         cfg: QueueConfig,
         registry: JobRegistry,
         *,
-        store: Any,
-        checkpointer: Any,
+        store: BaseStore,
+        checkpointer: BaseCheckpointSaver,
     ):
         self._cfg = cfg
         self._reg = registry

@@ -26,11 +26,14 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from loguru import logger
 
 from app.core.paths import DATA_DIR
+
+if TYPE_CHECKING:
+    from app.hooks.models import HookContext
 
 _AUDIT_DIR = DATA_DIR / "audit"
 _AUDIT_FILE = _AUDIT_DIR / "shell-audit.jsonl"
@@ -81,7 +84,7 @@ def _write_prod(record: dict[str, Any]) -> None:
         logger.warning("shell-audit DB write failed (kept JSONL line): {}", exc)
 
 
-def _ctx_ids(ctx: Any) -> dict[str, Any]:
+def _ctx_ids(ctx: "HookContext") -> dict[str, Any]:
     cfg = getattr(ctx, "config", None) or {}
     return {
         "user_id": cfg.get("user_id"),
@@ -90,7 +93,7 @@ def _ctx_ids(ctx: Any) -> dict[str, Any]:
     }
 
 
-def log_intent(ctx: Any) -> None:
+def log_intent(ctx: "HookContext") -> None:
     """pre_tool: record the command + cwd a shell call is about to run."""
     args = getattr(ctx, "tool_args", None) or {}
     record = {
@@ -115,7 +118,7 @@ def _classify(result_text: str) -> str:
     return "ran"
 
 
-def log_outcome(ctx: Any) -> None:
+def log_outcome(ctx: "HookContext") -> None:
     """post_tool: record exit status, output size, and outcome classification."""
     result = getattr(ctx, "tool_result", None)
     text = getattr(result, "content", None)

@@ -13,9 +13,9 @@ never corrupt the conversation or the user-visible reply.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.store.base import BaseStore
 from loguru import logger
 
 from app.graph.state import AgentState
@@ -25,7 +25,7 @@ from app.memory.store import MemoryStore
 
 
 def make_reflect_memory_node(
-    reflector: ReflectFn | None, cfg: MemoryConfig, store: Any
+    reflector: ReflectFn | None, cfg: MemoryConfig, store: BaseStore
 ) -> Callable[[AgentState, RunnableConfig], dict]:
     def reflect_memory_node(state: AgentState, config: RunnableConfig) -> dict:
         if not cfg.enabled or reflector is None:

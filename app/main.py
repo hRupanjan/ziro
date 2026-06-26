@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import uuid
-from typing import Any
+from typing import Any, TextIO
 
 from langgraph.types import Command
 from rich.console import Console, Group
@@ -207,6 +207,7 @@ async def chat(
                     attach = None  # one-shot --attach applies to the first turn only
                     if not clean_text and not paths:
                         return False
+                    assert session.attach_cfg is not None  # set by rebuild_for_agent
                     human = build_human_message(
                         clean_text, paths, session.active_model, session.attach_cfg
                     )
@@ -224,6 +225,7 @@ async def chat(
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
                 # rendering the tail, render each request, and resume the SAME thread.
                 invoke_input: "dict | Command" = {"messages": [human]}
+                assert session.graph is not None  # built by rebuild_for_agent at startup
                 while True:
                     result = await session.graph.ainvoke(invoke_input, config=session.config)
                     interrupts = result.get("__interrupt__")
@@ -307,7 +309,7 @@ class _ResilientTextIO:
     surrogate from token streaming) kills that thread, fills its bounded queue, and
     deadlocks the UI. Swallowing write/flush errors removes that death path."""
 
-    def __init__(self, real: Any) -> None:
+    def __init__(self, real: TextIO) -> None:
         object.__setattr__(self, "_real", real)
 
     def write(self, s: str) -> int:
@@ -383,7 +385,7 @@ def _silence_console_logging() -> None:
 
     import threading
 
-    def _thread_excepthook(args: Any) -> None:
+    def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
         logger.opt(exception=(args.exc_type, args.exc_value, args.exc_traceback)).error(
             "Uncaught exception in thread {}", getattr(args.thread, "name", "?")
         )
