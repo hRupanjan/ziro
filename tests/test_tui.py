@@ -40,6 +40,15 @@ class _FakeProfile:
 
         return VoiceConfig(enabled=self.voice_enabled)
 
+    def load_compaction_config(self):
+        # F16: a fixed window so the ContextMeter denominator is deterministic offline.
+        from app.compaction.models import CompactionConfig
+
+        return CompactionConfig(
+            model_context_window=10000, reserved_output_tokens=1000,
+            schema_headroom_pct=0.05, trigger_pct=0.75,
+        )
+
 
 class _FakeHuman:
     def __init__(self, text: str) -> None:

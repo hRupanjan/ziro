@@ -65,6 +65,19 @@ Screen {
     padding: 0 2;
 }
 
+/* F16: context-usage gauge — bottom-right, one row above the footer. Hidden by the
+   widget (display:none) until usage >= REVEAL_PCT, so it costs nothing when idle. */
+#context-meter {
+    dock: bottom;
+    layer: overlay;          /* float above the transcript, not in the column flow */
+    offset: 0 -1;            /* lift one row so the docked footer stays visible */
+    width: auto;             /* only as wide as "▕███░░▏ NN%" needs */
+    height: 1;
+    align-horizontal: right; /* bottom-RIGHT */
+    padding: 0 2;
+    background: transparent;  /* sit over the transcript without a panel block */
+}
+
 #modal {
     align: center middle;
     width: 64;

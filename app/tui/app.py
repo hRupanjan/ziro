@@ -27,11 +27,13 @@ from app.tui.modals import ApprovalModal
 from app.tui.theme import apply_theme
 from app.tui.widgets import (
     CommandSuggestions,
+    ContextMeter,
     HeaderBar,
     SidePane,
     StatusFooter,
     TranscriptLog,
     WorkingIndicator,
+    read_total_tokens,
 )
 
 
@@ -125,6 +127,8 @@ class DeepAgentTUI(App):
                 )
             yield SidePane(id="side")
         yield StatusFooter(id="footer")
+        # F16: context-usage gauge — docks bottom-right via CSS; hidden until >= 50%.
+        yield ContextMeter(id="context-meter")
 
     def on_mount(self) -> None:
         self._ui_loop = asyncio.get_event_loop()
@@ -179,6 +183,17 @@ class DeepAgentTUI(App):
             model=model,
             effort=effort,
         )
+        # F16: re-bind the meter's denominator to the (possibly new) model + config so
+        # the budget tracks the live session. Defensive: a minimal/fake profile may
+        # omit load_compaction_config — skip configuring rather than crash the UI.
+        cfg_loader = getattr(self.runner.profile, "load_compaction_config", None)
+        if cfg_loader is not None:
+            try:
+                self.query_one(ContextMeter).configure(
+                    model=self.runner.active_model, cfg=cfg_loader()
+                )
+            except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
+                pass
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
@@ -557,6 +572,8 @@ class DeepAgentTUI(App):
                 values.get("todos", []), values.get("active_tools", [])
             )
             self.query_one(StatusFooter).update_usage(values)
+            # F16: same numerator, shown as % of the usable budget.
+            self.query_one(ContextMeter).update_usage(read_total_tokens(values))
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
         """The interrupt renderer: push a modal, await the human's choice."""
