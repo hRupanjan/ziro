@@ -535,23 +535,36 @@ async def test_runner_switch_effort_sets_field_and_rebuilds(monkeypatch):
     r = _make_runner(monkeypatch)
     rebuilt: dict = {"n": 0}
 
-    async def fake_rebuild():
+    # Effort takes the LIGHT graph-only rebuild (no MCP reconnect) — a full
+    # _rebuild would tear down + reconnect every server and can hang on OAuth.
+    def fake_rebuild_graph():
         rebuilt["n"] += 1
 
-    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+    monkeypatch.setattr(r, "_rebuild_graph", fake_rebuild_graph)
     await r.switch_effort("medium")
     assert r.reasoning_effort == "medium"
     assert rebuilt["n"] == 1
+
+
+async def test_runner_switch_effort_does_not_reconnect_mcp(monkeypatch):
+    """Regression (F15/F18): /think must not go through the full _rebuild, whose
+    MCP teardown + reconnect can re-trigger OAuth and hang the switch."""
+    r = _make_runner(monkeypatch)
+
+    async def fail_rebuild():
+        raise AssertionError("switch_effort must not call the full _rebuild")
+
+    monkeypatch.setattr(r, "_rebuild", fail_rebuild)
+    monkeypatch.setattr(r, "_rebuild_graph", lambda: None)
+    await r.switch_effort("medium")
+    assert r.reasoning_effort == "medium"
 
 
 async def test_runner_switch_model_preserves_effort(monkeypatch):
     r = _make_runner(monkeypatch)
     r.reasoning_effort = "high"
 
-    async def fake_rebuild():
-        pass
-
-    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+    monkeypatch.setattr(r, "_rebuild_graph", lambda: None)
     await r.switch_model("new/model")
     assert r.reasoning_effort == "high"  # not reset
 
