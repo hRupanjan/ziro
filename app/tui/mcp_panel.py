@@ -25,7 +25,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
-from textual.widgets import Button, DataTable, Static
+from textual.widgets import Button, DataTable, Markdown, Static
 
 from app.tui.theme import active
 
@@ -249,12 +249,15 @@ class McpToolsModal(ModalScreen[None]):
                 if st.tool_specs:
                     for spec in st.tool_specs:
                         sig = f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()"
-                        yield Static(f"[b]{sig}[/b]")
-                        if spec.description:
-                            yield Static(f"[{p.muted}]{spec.description}[/{p.muted}]")
+                        # One bordered entry per tool: bold accent signature on top,
+                        # the description rendered as Markdown (muted, subordinate).
+                        with Vertical(classes="tool-entry"):
+                            yield Static(f"[b]{sig}[/b]", classes="tool-sig")
+                            if spec.description:
+                                yield Markdown(spec.description, classes="tool-desc")
                 elif st.tools:
                     for name in st.tools:
-                        yield Static(f"[dim]-[/dim] {name}")
+                        yield Static(f"[dim]-[/dim] {name}", classes="tool-entry")
                 else:
                     yield Static(f"[{p.muted}]{st.name}: no tools[/{p.muted}]")
             yield Button("Close", id="mcp-tools-close")

@@ -227,10 +227,12 @@ async def test_enter_opens_tools_modal_with_specs():
         _panel(app).action_peek_tools()
         await pilot.pause()
         assert isinstance(app.screen, McpToolsModal)
-        from textual.widgets import Static
-        text = " ".join(_static_text(w) for w in app.screen.query(Static))
-        assert "search(query: str, k?: int)" in text
-        assert "Semantic search over docs." in text
+        from textual.widgets import Static, Markdown
+        sigs = " ".join(_static_text(w) for w in app.screen.query(Static))
+        assert "search(query: str, k?: int)" in sigs
+        # description renders as a Markdown block (not a Static)
+        md = " ".join(w.source for w in app.screen.query(Markdown))
+        assert "Semantic search over docs." in md
 
 
 async def test_tools_modal_falls_back_to_bare_names_without_specs():

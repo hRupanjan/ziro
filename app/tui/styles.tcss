@@ -119,6 +119,22 @@ Screen {
 #mcp-tools-title { text-style: bold; color: $primary; }
 #mcp-tools-list { height: auto; max-height: 20; }
 #mcp-tools Button { margin: 1 1 0 0; }
+/* One block per tool, separated by a blank row + a hairline rule. */
+.tool-entry {
+    height: auto;
+    margin-bottom: 1;
+    padding-bottom: 1;
+    border-bottom: solid $secondary;
+}
+.tool-sig { color: $primary; text-style: bold; }
+/* Description: Markdown, muted + compact so it reads as subordinate to the name.
+   (Terminals have no font scaling; dim weight stands in for "smaller".) */
+.tool-desc {
+    color: $text-muted;
+    background: $surface;
+    margin: 0;
+    padding: 0;
+}
 #mcp-oauth {
     align: center middle;
     width: 64;
