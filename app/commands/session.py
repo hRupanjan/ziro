@@ -12,6 +12,7 @@ conflated the two under one `registry` field — they are deliberately separate 
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Awaitable
@@ -76,11 +77,26 @@ class ChatSession:
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
 
+    # The turn task currently in flight (the REPL loop runs each turn as a task and
+    # parks it here so /stop can cancel it mid-flight). None between turns.
+    current_turn: "asyncio.Task[bool] | None" = None
+
     # F11 Voice I/O: a built VoiceSession (or None if voice is off/unavailable) and
     # the live on/off toggle the `/voice` command flips. The driver loop reads
     # `voice_on` each iteration to decide capture (mic vs console) and playback.
     voice_session: "VoiceSession | None" = None
     voice_on: bool = False
+
+    # ---- turn control ----
+
+    def request_stop(self) -> bool:
+        """Cancel the in-flight turn, if any. Returns True if a live turn was
+        cancelled, False if nothing was running. Safe to call from any task."""
+        turn = self.current_turn
+        if turn is not None and not turn.done():
+            turn.cancel()
+            return True
+        return False
 
     # ---- config ----
 

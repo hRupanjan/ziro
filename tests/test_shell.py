@@ -78,12 +78,12 @@ def test_load_shell_config_reads_file():
         os.unlink(path)
 
 
-def test_profile_load_shell_config_default_off():
+def test_profile_load_shell_config_default_on():
     from app.core.agent_profiles import get_agent_profile
 
     cfg = get_agent_profile("default").load_shell_config()
     assert isinstance(cfg, ShellConfig)
-    assert cfg.enabled is False
+    assert cfg.enabled is True
 
 
 # --------------------------------------------------------------------------- #

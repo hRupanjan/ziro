@@ -515,6 +515,85 @@ async def test_escape_cancels_recording_without_a_turn():
         assert runner.runs == []  # cancelled → no turn
 
 
+def _transcript_text(app) -> str:
+    """Flatten the RichLog scrollback to plain text (markup stripped) for asserts."""
+    log = app.query_one(TranscriptLog)
+    return "\n".join(getattr(s, "text", "") for s in log.lines)
+
+
+@dataclass
+class _BlockingRunner(_FakeRunner):
+    """A runner whose turn hangs until cancelled — to exercise the stop path."""
+
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
+        self.runs.append(human)
+        self.started.set()
+        await asyncio.sleep(60)  # never completes on its own; cancelled by /stop
+        return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="late")
+
+
+async def test_ctrl_s_stops_an_inflight_turn():
+    runner = _BlockingRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from textual.widgets import Input
+
+        app.query_one(Input).value = "hang please"
+        await pilot.press("enter")
+        # wait until the turn is actually running
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._turn_active is True
+
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app._busy is False
+        assert app._turn_active is False
+        assert "stopped" in _transcript_text(app).lower()
+
+
+async def test_slash_stop_works_while_busy():
+    runner = _BlockingRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from textual.widgets import Input
+
+        inp = app.query_one(Input)
+        inp.value = "hang please"
+        await pilot.press("enter")
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._busy is True
+
+        # Submitting /stop while busy must still reach the cancel path.
+        inp.value = "/stop"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app._turn_active is False
+        assert "stopped" in _transcript_text(app).lower()
+
+
+async def test_stop_is_a_noop_when_idle():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_stop_turn()  # nothing running → must not raise
+        await pilot.pause()
+        assert app._turn_active is False
+
+
 async def test_clear_command_starts_fresh_thread():
     runner = _FakeRunner()
     app = DeepAgentTUI(runner)

@@ -312,11 +312,17 @@ reply. Build order was **Commands → Voice/Queue → CLI Revamp** (serialized o
   driver loop *before* the LLM (no model call, no transcript pollution).
   `app/commands/registry.py` (`Command`, `CommandRegistry.dispatch` — exact-match-
   or-text), `app/commands/builtins.py` (`/help /agent /thread /model /clear /img
-  /save /quit /voice`), and `app/commands/session.py` (`ChatSession` — the mutable
-  session object whose `rebuild_for_agent` / `rebuild_for_model` / `switch_thread` /
-  `clear_thread` power session control). The flat `chat()` became a `ChatSession`.
-  `chat_once` shares the same registry (recognition + `/agent`/`/model`/`/thread`
-  prefixes). Distinct from LLM-facing skills/tools.
+  /save /quit /voice /theme /think /mcp /stop`), and `app/commands/session.py`
+  (`ChatSession` — the mutable session object whose `rebuild_for_agent` /
+  `rebuild_for_model` / `switch_thread` / `clear_thread` power session control, plus
+  `request_stop` / `current_turn` for mid-turn cancellation). The flat `chat()` became
+  a `ChatSession`. `chat_once` shares the same registry (recognition +
+  `/agent`/`/model`/`/thread` prefixes). Distinct from LLM-facing skills/tools.
+  **`/stop`** (alias `/halt`, or **Ctrl+S** in the TUI) aborts the turn currently in
+  flight: the REPL input *producer* intercepts the line (the consumer only drains
+  between turns) and cancels the parked `current_turn` task; the TUI cancels the
+  graph-loop future (cascading to the running graph task) via `action_stop_turn`,
+  handled before the suggestion/`_busy` guards so it fires on the first Enter.
 - **Chat Queue (F13)** — two queue levels, no graph change. `app/queue/inflight.py`
   (`InflightBuffer` — per-session FIFO; a `main.py` producer reads the console
   off-event-loop, the consumer drains one line per turn at the boundary, so

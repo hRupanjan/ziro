@@ -12,6 +12,7 @@ the UI), and stream events refresh the widgets incrementally.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from textual.app import App, ComposeResult
@@ -56,6 +57,8 @@ class DeepAgentTUI(App):
     BINDINGS = [
         ("ctrl+c", "quit", "Quit"),
         ("ctrl+l", "clear", "Clear"),
+        # Stop the in-flight turn at any time (also via the /stop command).
+        Binding("ctrl+s", "stop_turn", "Stop", show=False),
         # Priority so these reach the suggestion list before Input's own handling
         # (Tab focus traversal / arrow cursor moves) when the popup is open.
         Binding("tab", "complete_command", "Complete", show=False, priority=True),
@@ -78,6 +81,10 @@ class DeepAgentTUI(App):
         self.runner = runner
         self._initial_theme = initial_theme
         self._busy = False
+        # Stop support: a model turn is in flight (_turn_active) and the graph-loop
+        # future running it (_turn_future) so Ctrl+S / /stop can cancel it mid-flight.
+        self._turn_active = False
+        self._turn_future: "concurrent.futures.Future | None" = None
         # F26: a provided runner ⇒ already built (tests / back-compat). None ⇒ BOOT
         # mode — the shell paints and accepts input while the engine builds on a
         # background thread; the built runner arrives via attach_runner(). Input typed
@@ -254,9 +261,14 @@ class DeepAgentTUI(App):
         coro = self.runner.run_turn(
             human, renderer=self._approve_cross, on_event=self._on_event_cross
         )
-        return await asyncio.wrap_future(
-            asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
-        )
+        # Keep the concurrent future so action_stop_turn can cancel it (cancelling
+        # cascades to the graph task on the background loop). Cleared when the turn ends.
+        fut = asyncio.run_coroutine_threadsafe(coro, self._graph_loop)
+        self._turn_future = fut
+        try:
+            return await asyncio.wrap_future(fut)
+        finally:
+            self._turn_future = None
 
     def _on_event_cross(self, ev: dict) -> None:
         """Stream sink fired on the graph thread → marshal onto the UI loop."""
@@ -324,6 +336,20 @@ class DeepAgentTUI(App):
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
 
+    def action_stop_turn(self) -> None:
+        """Ctrl+S / /stop: abort the model turn currently in flight.
+
+        Cancels the graph-loop future (which cascades to cancel the running graph
+        task); if there is no future (inline/degraded path used by tests) it cancels
+        the worker carrying the turn. No-op when nothing is running."""
+        if not self._turn_active:
+            return
+        fut = self._turn_future
+        if fut is not None:
+            fut.cancel()
+        else:
+            self.workers.cancel_all()
+
     def action_cycle_think(self) -> None:
         """Ctrl+T: cycle reasoning effort off → low → medium → high → off and rebuild
         at a clean boundary via the same _switch worker /model uses (F15)."""
@@ -390,6 +416,18 @@ class DeepAgentTUI(App):
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         sug = self.query_one(CommandSuggestions)
         raw = event.value
+
+        # /stop must abort the in-flight turn on the FIRST Enter — handle it before
+        # the suggestion-completion block (which would otherwise complete "/stop " and
+        # swallow the keypress) and before the _busy guard (which blocks submission
+        # while a turn runs).
+        from app.commands.builtins import is_stop_command
+
+        if is_stop_command(raw.strip()):
+            event.input.value = ""
+            sug.update_for("")
+            self.action_stop_turn()
+            return
 
         # If a suggestion is highlighted, Enter selects it.
         if sug.display and sug.selected_insert is not None:
@@ -468,6 +506,9 @@ class DeepAgentTUI(App):
 
         if name in ("quit", "exit", "q"):
             self.exit()
+            return True
+        if name in ("stop", "halt"):
+            self.action_stop_turn()
             return True
         if name in ("help", "h"):
             self._show_help()
@@ -769,17 +810,22 @@ class DeepAgentTUI(App):
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path
         # manages them too.
         self._busy = True
-        self.query_one(WorkingIndicator).start()
+        self._turn_active = True
+        self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
         try:
             res = await self._submit_turn(human)
             self.query_one(TranscriptLog).add_agent(res.reply)
             # F11: read the reply back aloud when voice is on (fail-open).
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
+        except asyncio.CancelledError:
+            # /stop or Ctrl+S cancelled the turn — report, don't surface as an error.
+            self.query_one(TranscriptLog).write("[dim]■ stopped[/dim]")
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:
             self._busy = False
+            self._turn_active = False
             self.query_one(WorkingIndicator).stop()
 
     def _on_event(self, ev: dict) -> None:
