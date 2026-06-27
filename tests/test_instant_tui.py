@@ -109,14 +109,14 @@ async def test_tui_boots_without_a_runner():
 
 
 async def test_input_while_booting_is_queued_not_run():
-    from textual.widgets import Input
+    from app.tui.widgets import ChatInput
     from app.tui.app import DeepAgentTUI
 
     app = DeepAgentTUI()
     async with app.run_test() as pilot:
         await pilot.pause()
         for line in ("hello", "world"):
-            app.query_one(Input).value = line
+            app.query_one(ChatInput).value = line
             await pilot.press("enter")
             await pilot.pause()
         assert app._pending_input == ["hello", "world"]   # queued, in order
@@ -135,7 +135,7 @@ def test_try_local_command_quit():
 
 
 async def test_attach_runner_drains_queue_in_order():
-    from textual.widgets import Input
+    from app.tui.widgets import ChatInput
     from app.tui.app import DeepAgentTUI
 
     app = DeepAgentTUI()
@@ -143,7 +143,7 @@ async def test_attach_runner_drains_queue_in_order():
     async with app.run_test() as pilot:
         await pilot.pause()
         for line in ("first", "second"):
-            app.query_one(Input).value = line
+            app.query_one(ChatInput).value = line
             await pilot.press("enter")
             await pilot.pause()
         assert app._pending_input == ["first", "second"]

@@ -69,7 +69,7 @@ async def chat(
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
-    from app.commands.builtins import register_builtins
+    from app.commands.builtins import is_stop_command, register_builtins
     from app.commands.registry import CommandRegistry
     from app.commands.session import ChatSession
     from app.core.agent_profiles import select_profile
@@ -175,7 +175,15 @@ async def chat(
                         stop.set()
                         break
                     if line:
-                        await buffer.put(_KEY, line)
+                        # /stop must take effect mid-turn, so intercept it here (the
+                        # consumer only drains between turns — too late to interrupt).
+                        if is_stop_command(line):
+                            if session.request_stop():
+                                console.print("[meta]■ stopping…[/meta]")
+                            else:
+                                console.print("[dim]Nothing is running.[/dim]")
+                        else:
+                            await buffer.put(_KEY, line)
 
             async def _process(user_input: str) -> bool:
                 """Handle one input line. Returns True to quit the session."""
@@ -278,7 +286,21 @@ async def chat(
                     else:
                         get_msg.cancel()
                         break
-                    if await _process(user_input):
+                    # Run the turn as a task parked on the session so a /stop line
+                    # read by the producer can cancel it mid-flight (request_stop).
+                    turn = asyncio.ensure_future(_process(user_input))
+                    session.current_turn = turn
+                    try:
+                        should_quit = await turn
+                    except asyncio.CancelledError:
+                        console.print("[meta]■ stopped[/meta]\n")
+                        should_quit = False
+                        # A cancelled turn left the langfuse tracer mid-span; swap in a
+                        # fresh handler so later turns trace cleanly (see reset_langfuse).
+                        session.reset_langfuse()
+                    finally:
+                        session.current_turn = None
+                    if should_quit:
                         break
             finally:
                 stop.set()

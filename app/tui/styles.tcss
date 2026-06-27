@@ -42,8 +42,12 @@ Screen {
     padding: 0 2;
 }
 
+/* Multiline chat input (ChatInput / TextArea). Grows with content from one line
+   up to a cap, then scrolls internally — so a long paste never eats the screen. */
 #prompt {
-    height: 3;
+    height: auto;
+    min-height: 3;
+    max-height: 12;
     border: round $primary;       /* amber: the active input is the focal point */
     background: $surface;
     padding: 0 1;

@@ -19,7 +19,7 @@ from app.cli.runner import TurnResult
 from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.app import DeepAgentTUI
 from app.tui.modals import ApprovalModal
-from app.tui.widgets import SidePane, StatusFooter, TranscriptLog
+from app.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
 
 
 # ---------------------------------------------------------------------------
@@ -108,6 +108,9 @@ class _FakeRunner:
     async def get_state_messages(self) -> list:
         return []
 
+    def reset_langfuse(self) -> None:
+        self.switches.append(("reset_langfuse", None))
+
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -122,9 +125,9 @@ async def test_app_mounts_core_widgets():
         app.query_one(TranscriptLog)
         app.query_one(SidePane)
         app.query_one(StatusFooter)
-        from textual.widgets import Input
+        from app.tui.widgets import ChatInput
 
-        app.query_one(Input)
+        app.query_one(ChatInput)
         # footer carries the session line
         footer = app.query_one(StatusFooter)
         assert "fake" in footer.last_text
@@ -158,9 +161,9 @@ async def test_submitting_input_runs_turn_and_paints_reply():
     app = DeepAgentTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from textual.widgets import Input
+        from app.tui.widgets import ChatInput
 
-        inp = app.query_one(Input)
+        inp = app.query_one(ChatInput)
         inp.value = "hello agent"
         await pilot.press("enter")
         # let the worker run to completion
@@ -173,6 +176,48 @@ async def test_submitting_input_runs_turn_and_paints_reply():
         side = app.query_one(SidePane)
         assert "do X" in side.last_text
         assert "rag:search_rag" in side.last_text
+
+
+async def test_shift_enter_and_ctrl_j_insert_newline_enter_submits():
+    """Multiline input: Shift+Enter / Ctrl+J add a newline (never submit); a plain
+    Enter sends the whole buffer and clears the box."""
+    runner = _FakeRunner(reply="ok")
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.focus()
+        await pilot.press("h", "i")
+        await pilot.press("shift+enter")          # newline, not submit
+        await pilot.press("t", "h", "e", "r", "e")
+        assert inp.value == "hi\nthere"
+        assert len(runner.runs) == 0
+        await pilot.press("ctrl+j")               # terminal-agnostic newline
+        await pilot.press("x")
+        assert inp.value == "hi\nthere\nx"
+        assert len(runner.runs) == 0
+        await pilot.press("enter")                # submit the multiline buffer
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert len(runner.runs) == 1
+        assert runner.runs[0].content == "hi\nthere\nx"
+        assert inp.value == ""                    # cleared after submit
+
+
+async def test_up_arrow_moves_cursor_between_lines_when_no_popup():
+    """With the suggestion popup hidden, Up/Down navigate the input's lines instead
+    of being swallowed by the (priority) suggestion bindings."""
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.focus()
+        await pilot.press("a")
+        await pilot.press("shift+enter")
+        await pilot.press("b")                    # cursor now on row 1
+        await pilot.press("up")
+        assert inp.cursor_location[0] == 0        # moved up to row 0
 
 
 async def test_approval_modal_button_dismisses_with_response():
@@ -230,11 +275,11 @@ async def test_slash_suggestions_show_and_tab_completes():
     app = DeepAgentTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from textual.widgets import Input
+        from app.tui.widgets import ChatInput
 
         from app.tui.widgets import CommandSuggestions
 
-        inp = app.query_one(Input)
+        inp = app.query_one(ChatInput)
         sug = app.query_one(CommandSuggestions)
 
         # non-slash text → no suggestions
@@ -356,9 +401,9 @@ async def test_help_command_lists_without_running_a_turn():
     app = DeepAgentTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from textual.widgets import Input
+        from app.tui.widgets import ChatInput
 
-        inp = app.query_one(Input)
+        inp = app.query_one(ChatInput)
         inp.focus()
         inp.value = "/help"
         await pilot.press("enter")
@@ -394,9 +439,9 @@ async def test_turn_runs_on_background_graph_loop_and_paints():
         app = DeepAgentTUI(runner, graph_loop=loop)
         async with app.run_test() as pilot:
             await pilot.pause()
-            from textual.widgets import Input
+            from app.tui.widgets import ChatInput
 
-            inp = app.query_one(Input)
+            inp = app.query_one(ChatInput)
             inp.value = "hello"
             await pilot.press("enter")
             await app.workers.wait_for_complete()
@@ -513,6 +558,87 @@ async def test_escape_cancels_recording_without_a_turn():
         assert rec.cancels == 1
         assert app._busy is False
         assert runner.runs == []  # cancelled → no turn
+
+
+def _transcript_text(app) -> str:
+    """Flatten the RichLog scrollback to plain text (markup stripped) for asserts."""
+    log = app.query_one(TranscriptLog)
+    return "\n".join(getattr(s, "text", "") for s in log.lines)
+
+
+@dataclass
+class _BlockingRunner(_FakeRunner):
+    """A runner whose turn hangs until cancelled — to exercise the stop path."""
+
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+
+    async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
+        self.runs.append(human)
+        self.started.set()
+        await asyncio.sleep(60)  # never completes on its own; cancelled by /stop
+        return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="late")
+
+
+async def test_ctrl_s_stops_an_inflight_turn():
+    runner = _BlockingRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import ChatInput
+
+        app.query_one(ChatInput).value = "hang please"
+        await pilot.press("enter")
+        # wait until the turn is actually running
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._turn_active is True
+
+        await pilot.press("ctrl+s")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app._busy is False
+        assert app._turn_active is False
+        assert "stopped" in _transcript_text(app).lower()
+        # the langfuse tracer is reset after a stop (cancel leaks span state)
+        assert ("reset_langfuse", None) in runner.switches
+
+
+async def test_slash_stop_works_while_busy():
+    runner = _BlockingRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import ChatInput
+
+        inp = app.query_one(ChatInput)
+        inp.value = "hang please"
+        await pilot.press("enter")
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._busy is True
+
+        # Submitting /stop while busy must still reach the cancel path.
+        inp.value = "/stop"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app._turn_active is False
+        assert "stopped" in _transcript_text(app).lower()
+
+
+async def test_stop_is_a_noop_when_idle():
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_stop_turn()  # nothing running → must not raise
+        await pilot.pause()
+        assert app._turn_active is False
 
 
 async def test_clear_command_starts_fresh_thread():

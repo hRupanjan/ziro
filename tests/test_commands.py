@@ -416,8 +416,70 @@ def test_both_entry_points_use_register_builtins():
     # the shipped set is stable
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "clear", "img", "save", "quit",
-        "voice", "theme", "think", "mcp",
+        "voice", "theme", "think", "mcp", "stop",
     }
+
+
+def test_is_stop_command_recognizes_stop_and_alias():
+    from app.commands.builtins import is_stop_command
+
+    assert is_stop_command("/stop")
+    assert is_stop_command("/halt")
+    assert is_stop_command("/STOP")          # case-insensitive
+    assert is_stop_command("/stop now")      # name + trailing arg
+    assert not is_stop_command("stop")       # no slash → plain text
+    assert not is_stop_command("/stopwatch") # exact-name match only
+    assert not is_stop_command("/quit")
+
+
+def test_request_stop_cancels_inflight_turn():
+    async def go() -> None:
+        s = make_session()
+        assert s.request_stop() is False  # nothing running
+
+        started = asyncio.Event()
+
+        async def long_turn() -> bool:
+            started.set()
+            await asyncio.sleep(60)
+            return False
+
+        task = asyncio.ensure_future(long_turn())
+        s.current_turn = task
+        await started.wait()
+        assert s.request_stop() is True   # a live turn was cancelled
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert task.cancelled()
+
+    asyncio.run(go())
+
+
+def test_stop_command_handler_reports_nothing_running():
+    s = make_session()
+    console = FakeConsole()
+    s.commands.dispatch("/stop", s, console)
+    assert "Nothing is running" in console.text
+
+
+def test_reset_langfuse_swaps_handler_and_rebuilds_config(monkeypatch):
+    # A cancelled turn leaves the langfuse handler mid-span; reset_langfuse must hand
+    # the session a FRESH handler and rebuild the config so later turns trace cleanly.
+    fresh = object()
+    import app.core.config as cfgmod
+
+    monkeypatch.setattr(cfgmod, "reset_langfuse_handler", lambda: fresh)
+    old = object()
+    s = make_session(langfuse_handler=old)
+    s.reset_langfuse()
+    assert s.langfuse_handler is fresh
+    assert s.config["callbacks"] == [fresh]
+
+
+def test_reset_langfuse_is_noop_without_langfuse():
+    s = make_session(langfuse_handler=None)
+    s.reset_langfuse()  # must not raise / not touch config
+    assert s.langfuse_handler is None
 
 
 def test_voice_command_toggles_session_state():

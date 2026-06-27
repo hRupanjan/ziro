@@ -329,6 +329,17 @@ class TurnRunner:
         self.thread_id = thread_id
         self._config = self._build_config()
 
+    def reset_langfuse(self) -> None:
+        """After a stopped turn, hand the next turn a clean langfuse handler. A run
+        cancelled mid-flight skips langchain's error callbacks, so the langfuse handler
+        is left with unended spans + leaked state. ``_build_config`` always pulls a
+        FRESH handler, so flushing the old client + rebuilding the config is enough to
+        recover the tracer (no-op when langfuse is unconfigured)."""
+        from app.core.config import reset_langfuse_handler
+
+        reset_langfuse_handler()  # flush completed spans; the fresh handler is built below
+        self._config = self._build_config()
+
     def new_thread(self) -> None:
         """/clear: start a fresh thread on the same agent/model."""
         import uuid as _uuid

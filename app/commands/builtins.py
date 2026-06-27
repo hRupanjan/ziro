@@ -86,6 +86,34 @@ def _quit(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult(quit=True)
 
 
+# Canonical names that mean "abort the in-flight turn". Shared so the REPL producer
+# (which must intercept the line BEFORE it is buffered) and the registry agree.
+STOP_COMMANDS = frozenset({"stop", "halt"})
+
+
+def is_stop_command(line: str) -> bool:
+    """True if ``line`` is a /stop (or alias) slash-command. Used by the REPL input
+    producer to cancel a running turn mid-flight instead of queuing the line."""
+    if not line.startswith("/"):
+        return False
+    name = line[1:].partition(" ")[0].strip().lower()
+    return name in STOP_COMMANDS
+
+
+def _stop(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/stop: abort the turn currently running on this session.
+
+    Interactive front-ends route a /stop typed mid-turn straight to the cancel path
+    (the REPL producer, the TUI key/intercept). Reaching this handler means no turn
+    is in flight (commands dispatch between turns), so report that — but still try the
+    cancel in case a front-end calls it with a live turn registered."""
+    if session.request_stop():
+        console.print("[meta]■ stopped[/meta]")
+    else:
+        console.print("[dim]Nothing is running.[/dim]")
+    return CommandResult()
+
+
 # ----- session control (mutate the live session) -----
 
 def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -298,6 +326,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
                 usage="/mcp [server]", interactive_only=True)
+    )
+    registry.register(
+        Command("stop", "Stop the turn that is currently running.", _stop,
+                usage="/stop", aliases=("halt",))
     )
     registry.register(
         Command("save", "Save the transcript to a file.", _save, usage="/save [path]")

@@ -165,6 +165,9 @@ the engine is ready is **queued** and runs, in order, once it is.
 | `search_skills(query)` | Core | Semantic search over SKILL.md files ("skills" collection); returns available references |
 | `load_skill_ref(skill_name, filename)` | Core | Load a specific reference/script file from a skill directory on demand |
 | `save_memory(content)` | Core | Persist a user fact to long-term store |
+| `write_todos(todos)` | Core (`tasks`) | F08: rewrite the turn's todo list; returns a `Command` (state merge); renders in the TUI side pane |
+| `update_todo(id, …)` | Core (`tasks`) | F08: update one todo's `status`/`content`/`result` |
+| `request_handoff(reason)` | Core (`handoff`) | F07: pause the turn for a human operator, inject their reply as the next message. Gated by `handoff_policy.yaml` `enabled` |
 | `search_tools(query)` | Meta | Find available deferred tools by keyword |
 | `load_tools(names)` | Meta | Activate deferred tools for this thread |
 | `list_tools(namespace)` | Meta | Browse all tools by namespace |
@@ -301,6 +304,79 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   line `python -c`. The sandbox launcher mounts to a fixed POSIX `/work` (a Windows
   drive-colon breaks `-v {workdir}:{cwd}`).
 
+### Hooks (F01)
+
+`app/hooks/` is a declarative lifecycle-interception layer — clean plugin points
+for permission gating, shell audit, memory reflection, retry telemetry. Events:
+`session_start`, `pre_turn`/`post_turn`, `pre_tool`/`post_tool`, `pre_model`/
+`post_model`. An agent's `hooks.yaml` lists `HookSpec` entries (`name`, `event`,
+`matcher` glob, a Python dotted path **or** shell command, `timeout_s`, `on_error`
+[allow|deny]).
+
+- **Modules** — `models.py` (`HookEvent`, `HookSpec`, `HooksConfig`, `HookContext`
+  snapshot, `HookDecision` allow|deny|modify|interrupt, `HookOutcome`),
+  `registry.py` (`HookRegistry` — built from config, indexed by event),
+  `runner.py` (`HookRunner.run(event, ctx)` — short-circuit on deny/interrupt,
+  fold `modify`), `callables.py` (build a callable from a spec).
+- **Matcher** — fnmatch glob over tool **qualified** names for `pre_tool`/
+  `post_tool` (e.g. `"playwright:*"`, `"*run_shell"`); non-tool events ignore it.
+- **Cost** — hooks are ordered once at startup; a no-hook registry is zero
+  per-turn cost. Loaded via `AgentProfile.load_hooks_config()`.
+
+### Tool Permissions (F06)
+
+`app/permissions/` gates every tool call behind a per-agent policy, wired as a
+`pre_tool` hook. `permissions.yaml`: `enabled`, `default_action` (allow|deny|ask),
+`deny`/`ask`/`allow` globs over tool/namespace qualified names, `dangerous_default_deny`
+(ships `["shell:*"]`), `remember_default_scope` (once|thread|always).
+
+- **Modules** — `models.py` (`PermissionPolicy`, `PermissionDecision`,
+  `PermissionRequest` interrupt payload, `PermissionResume`), `policy.py`
+  (`evaluate(...)` pure decision), `gate.py` (`check_permission`, `redact_args` —
+  mask secrets / truncate), `hook.py` (hook wiring), `store.py` (durable grants per
+  user/agent).
+- **Flow** — `deny` → error `ToolMessage`; `ask` → F5 HITL interrupt
+  (TUI `ApprovalModal` / REPL prompt / `chat_once` auto-deny, fail-closed);
+  approvals remembered per `remember_default_scope`. Loaded via
+  `AgentProfile.load_permissions_config()`.
+
+### Human Handoff (F07)
+
+`app/handoff/` — a `request_handoff(reason)` **core** tool (namespace `handoff`)
+that escalates to a human: pauses the turn, surfaces the reason to an operator,
+accepts a human-authored reply, resumes with that reply injected as the next
+message. `handoff_policy.yaml` (`HandoffConfig`): `enabled`, `operator_prompt`,
+`timeout_seconds` + `on_timeout` + `fallback_message`, `inject_as`
+(assistant|tool). Modules: `models.py`, `tools.py` (`make_handoff_tools`). Loaded
+via `AgentProfile.load_handoff_config()` (missing file → defaults, feature ON).
+
+### Task / Todo List (F08)
+
+`app/tasks/` — state-based todo persistence. Tools `write_todos(todos)` (full
+rewrite) and `update_todo(id, status|content|result)` both return a `Command` for
+state merge. Todos live in `AgentState.todos` (per-id reducer `ReplaceTodos`),
+survive checkpointing, and render in the TUI side pane; a todo may carry an
+`agent_id` for subagent delegation. Modules: `models.py` (`Todo`, `TodoStatus`),
+`tools.py` (`make_todo_tools`), `reducer.py`, `render.py`. Registered as **core**
+tools (namespace `tasks`).
+
+### Multimodal Input (F02)
+
+`app/io/attachments.py` — images attach via the `/img <path>` directive or CLI
+`--attach`. `build_human_message(text, paths, model, cfg)` checks
+`supports_multimodal(model)` (`app/core/model_specs.py`): vision models get base64
+data-URI image blocks in a multimodal `HumanMessage`; text-only models get a
+graceful notice. `AttachmentConfig` (`attachment_policy.yaml`): `enabled`,
+`max_image_bytes` (4MB default), `allowed_image_types`, notice strings. Loaded via
+`AgentProfile.load_attachment_config()`.
+
+### Self-Improving Memory (F03)
+
+Per-agent `memory_policy.yaml` governs how facts are extracted from a turn and
+reflected into the long-term store (keyed `("memory", user_id, agent_id)`). Loaded
+via `AgentProfile.load_memory_config()`; the store/tool layer stays
+`app/memory/store.py` (`save_memory` / `load_memories`).
+
 ### Track E — Interface & UX (F11–F14)
 
 The driver-loop / front-end layer. **No graph topology or `AgentState` change** —
@@ -312,11 +388,22 @@ reply. Build order was **Commands → Voice/Queue → CLI Revamp** (serialized o
   driver loop *before* the LLM (no model call, no transcript pollution).
   `app/commands/registry.py` (`Command`, `CommandRegistry.dispatch` — exact-match-
   or-text), `app/commands/builtins.py` (`/help /agent /thread /model /clear /img
-  /save /quit /voice`), and `app/commands/session.py` (`ChatSession` — the mutable
-  session object whose `rebuild_for_agent` / `rebuild_for_model` / `switch_thread` /
-  `clear_thread` power session control). The flat `chat()` became a `ChatSession`.
-  `chat_once` shares the same registry (recognition + `/agent`/`/model`/`/thread`
-  prefixes). Distinct from LLM-facing skills/tools.
+  /save /quit /voice /theme /think /mcp /stop`), and `app/commands/session.py`
+  (`ChatSession` — the mutable session object whose `rebuild_for_agent` /
+  `rebuild_for_model` / `switch_thread` / `clear_thread` power session control, plus
+  `request_stop` / `current_turn` for mid-turn cancellation). The flat `chat()` became
+  a `ChatSession`. `chat_once` shares the same registry (recognition +
+  `/agent`/`/model`/`/thread` prefixes). Distinct from LLM-facing skills/tools.
+  **`/stop`** (alias `/halt`, or **Ctrl+S** in the TUI) aborts the turn currently in
+  flight: the REPL input *producer* intercepts the line (the consumer only drains
+  between turns) and cancels the parked `current_turn` task; the TUI cancels the
+  graph-loop future (cascading to the running graph task) via `action_stop_turn`,
+  handled before the suggestion/`_busy` guards so it fires on the first Enter.
+  A cancelled turn skips langchain's error callbacks (CancelledError is a
+  `BaseException`), so the langfuse handler is left with unended spans + leaked
+  run-state/OTEL tokens that would corrupt every later turn's tracing — both stop
+  paths therefore call `reset_langfuse` (`config.reset_langfuse_handler`: flush the
+  client + swap in a fresh handler, rebuild the config) right after the cancel.
 - **Chat Queue (F13)** — two queue levels, no graph change. `app/queue/inflight.py`
   (`InflightBuffer` — per-session FIFO; a `main.py` producer reads the console
   off-event-loop, the consumer drains one line per turn at the boundary, so
@@ -346,6 +433,43 @@ reply. Build order was **Commands → Voice/Queue → CLI Revamp** (serialized o
   delegates to `print_once` (de-dup; `--submit`/`--status` + command recognition
   kept). TUI is import-guarded — no Textual / no TTY degrades to the REPL; `-p`
   never needs Textual.
+
+### Track E/F — Runtime Control + Connectivity (F15–F18)
+
+Runtime-control + live-connectivity layer over the F12 TUI + F14 commands. No
+graph/`AgentState` change.
+
+- **Thinking Effort Switch (F15)** — `/think <high|medium|low|off>` re-binds the
+  LLM at a new `reasoning_effort` and rebuilds the graph (mirrors `/model`, queues
+  `pending_coro`). `ChatSession.rebuild_for_effort` →
+  `get_llm(model, reasoning_effort=...)`. Graceful degrade: warns (does not block)
+  when `supports_parameter(model, "reasoning")` is False. Shown in the TUI header.
+- **Context Progress Bar (F16)** — `ContextMeter` (`app/tui/widgets.py`) reveals at
+  ≥50% of the usable input budget (`REVEAL_PCT`), shading muted → amber → red toward
+  the compaction trigger, with a trip-line marker at the trigger line. Numerator from
+  `read_total_tokens(values)`; gauge from `app/compaction/window.py:resolve_budget_gauge`
+  (`BudgetGauge`). Hidden fail-safe when usage is unknown.
+- **Universal MCP Connectors + OAuth (F18)** — live `McpManager`
+  (`app/tools/mcp_manager.py`): per-server config + immutable `ServerStatus`
+  snapshot, persistent session per server (one owner task holds it open → tool calls
+  reuse it, ~38s→~2s), re-ingests tools into the shared `ToolRegistry` on every
+  connect so discovery stays current; failure non-fatal. Transports stdio / SSE /
+  streamable_http / websocket + OAuth. `app/tools/mcp_models.py`: `ServerStatus`,
+  `ToolSpec` (peek), `OAuthConfig` (flow auto|authorization_code|device_code,
+  discovery_url or explicit endpoints, redirect_port). `app/tools/mcp_client.py`
+  `_build_connection` acquires/refreshes tokens (device-code when headless).
+- **MCP Control Panel (F17)** — `McpPanel` modal (`app/tui/mcp_panel.py`), opened by
+  `Ctrl+O` or `/mcp` in the TUI: a `DataTable` of servers (state glyph, transport,
+  auth, tool count) mapping Connect/Disconnect/Reconnect to the manager's async API
+  (run in a Textual worker; refresh from the post-call `status()` snapshot), tool
+  peek, and `OAuthPromptModal` for device-code prompts. REPL `/mcp [server]` prints a
+  status table / one server's tools (sync, non-raising).
+- **Themes** — `app/tui/theme.py` maps semantic color slots (8-slot `Palette`, not
+  literal hex) to Textual + Rich. Carbon (amber + steel on carbon black) is the
+  built-in default; `nord` + `gruvbox` ship in `app/tui/themes/`. Three-root
+  discovery (bundled / project `./themes/` / home `~/.deepagent/themes/`; later wins
+  by name). `/theme [name]` swaps live (`set_active` + Rich `push_theme`) and persists
+  via `app/core/ui_prefs.py` (`data/ui_prefs.json`).
 
 ### Key Modules
 
@@ -380,6 +504,16 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
 | `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, child resolved via `get_subagent_profile`, rights intersection + namespace expansion, skill-scope threading, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`, children enumerated from `.subagents/`) |
 | `app/webfetch/` | F-webfetch: `models.py` (`WebFetchConfig`), `tool.py` (`make_webfetch_tools` — `web_fetch`, SSRF guard, HTML→text). Gated by `webfetch_policy.yaml` `enabled` |
+| `app/hooks/` | F01: `models.py` (`HookEvent`/`HookSpec`/`HookContext`/`HookDecision`/`HookOutcome`), `registry.py` (`HookRegistry`), `runner.py` (`HookRunner`), `callables.py` (Python/shell callables). Loaded via `hooks.yaml` |
+| `app/permissions/` | F06: `models.py` (`PermissionPolicy`/`PermissionDecision`/`PermissionRequest`/`PermissionResume`), `policy.py` (`evaluate`), `gate.py` (`check_permission`/`redact_args`), `hook.py` (pre_tool wiring), `store.py` (durable grants) |
+| `app/handoff/` | F07: `models.py` (`HandoffConfig`), `tools.py` (`make_handoff_tools` — `request_handoff`). Gated by `handoff_policy.yaml` `enabled` |
+| `app/tasks/` | F08: `models.py` (`Todo`/`TodoStatus`), `tools.py` (`make_todo_tools` — `write_todos`/`update_todo`, return `Command`), `reducer.py` (`ReplaceTodos`), `render.py` |
+| `app/io/attachments.py` | F02: `AttachmentConfig`, `parse_attachments`, `to_image_block`, `build_human_message` (multimodal vs text-only via `supports_multimodal`) |
+| `app/tools/mcp_manager.py` | F18: `McpManager` — live connect/disconnect/reconnect, persistent per-server sessions, tool re-ingest into the shared registry |
+| `app/tools/mcp_models.py` | F18: `ServerStatus` (immutable snapshot), `ToolSpec` (peek), `OAuthConfig` (flow + endpoints/discovery) |
+| `app/tui/theme.py` + `app/tui/themes/` | Theme palettes (`Palette`, carbon/nord/gruvbox, `discover_palettes`, live `set_active`, `to_textual_theme`/`to_rich_theme`); `app/core/ui_prefs.py` persists the pick |
+| `app/tui/mcp_panel.py` | F17: `McpPanel` modal + `OAuthPromptModal` (device-code) — live MCP control over `McpManager` |
+| `app/tui/widgets.py` | F12/F16: transcript, footer, todo/active-tools side pane, `ContextMeter` (context-usage gauge), `HeaderBar` |
 | `app/tools/shell_models.py` | F10: `ShellConfig` (off by default; `DEFAULT_DENY` + `effective_deny`; sandbox validator), `GateDecision`, `ExecMode` |
 | `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors) |
 | `app/tools/shell_audit.py` | F10: `log_intent`/`log_outcome` audit hooks → `data/audit/shell-audit.jsonl` (dev) + `tool_audit` table (prod) |
