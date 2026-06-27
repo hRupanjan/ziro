@@ -405,6 +405,33 @@ def _silence_console_logging() -> None:
     threading.excepthook = _thread_excepthook
 
 
+import contextlib
+
+
+@contextlib.contextmanager
+def _defer_transformers():
+    """F26: skip langchain_core's eager GPT-2-tokenizer import during the graph build.
+
+    ``langchain_core.language_models.base`` does ``try: from transformers import
+    GPT2TokenizerFast`` at import — pulling **torch (~5.7s)** even though this app counts
+    tokens with tiktoken and never uses that fallback. We temporarily make ``import
+    transformers`` raise ImportError (only if it isn't already loaded), so langchain_core
+    sets ``_HAS_TRANSFORMERS=False`` and the graph builds torch-free. transformers is
+    restored on exit, so embeddings + the DeBERTa guardrail still import it lazily later
+    (on the background warm thread / first guarded turn) — nothing is removed.
+    """
+    import sys
+
+    inserted = "transformers" not in sys.modules
+    if inserted:
+        sys.modules["transformers"] = None  # → ImportError on `import transformers`
+    try:
+        yield
+    finally:
+        if inserted:
+            sys.modules.pop("transformers", None)  # restore: real import works again
+
+
 def _launch_tui(args) -> bool:
     """Launch the Textual TUI. Returns False (caller degrades) if Textual is absent.
 
@@ -445,7 +472,11 @@ def _launch_tui(args) -> bool:
         asyncio.set_event_loop(graph_loop)
 
         async def _hold() -> None:
-            from app.cli.runner import TurnRunner  # heavy import HERE — off the UI thread
+            # F26: import the graph stack with the eager GPT-2/torch import deferred, so
+            # the engine builds torch-free and fast; torch loads lazily on the warm
+            # thread (embeddings) / first guarded turn.
+            with _defer_transformers():
+                from app.cli.runner import TurnRunner  # heavy import — off the UI thread
 
             try:
                 runner = TurnRunner(
