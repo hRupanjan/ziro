@@ -198,6 +198,18 @@ def make_reply_fallback_node():
     return reply_fallback_node
 
 
+def _schedule_tool_index(registry) -> None:
+    """F24: build the tool-description index on the embeddings warm thread (after the
+    model loads) instead of inline. Keeps ``build_graph`` off the ~16 s model load so
+    the UI paints fast, while still giving ``search_tools`` a real index once the warm
+    completes — never a keyword-only fallback during warmup ("defer, don't degrade")."""
+    from app.core.embeddings import get_provider
+
+    provider = get_provider()
+    provider.schedule_index(registry.index_descriptions)
+    provider.start_warming()
+
+
 def build_graph(
     llm,
     store: BaseStore,
@@ -235,12 +247,10 @@ def build_graph(
         from app.tools.bootstrap import build_local_registry
         registry = build_local_registry(store, profile=profile)
 
-    # Embed tool descriptions for semantic search (cheap; re-runs on every startup).
-    # Falls back to keyword search silently if embedding fails.
-    try:
-        registry.index_descriptions()
-    except Exception as e:
-        print(f"Warning: tool description indexing failed (keyword search active): {e}")
+    # F24: index tool descriptions on the embeddings warm thread (not inline) so the
+    # build doesn't block on the model load; search_tools waits for the real index
+    # during warmup rather than degrading to keyword search.
+    _schedule_tool_index(registry)
 
     # Resolve core tools from policy (always bound to LLM every turn). Namespace
     # tokens (``rag`` / ``rag:*``) declared in a subagent ``*.agent.md`` expand to

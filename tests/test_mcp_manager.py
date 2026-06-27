@@ -525,5 +525,38 @@ def test_concurrent_connects_serialize_under_lock():
         assert start.split(":")[1] == end.split(":")[1]
 
 
+def test_connect_all_runs_servers_concurrently():
+    """connect_all overlaps every server's (slow) network connect instead of
+    serializing them one-at-a-time — the fix for startup waiting on the *sum* of
+    all servers' connect times rather than the slowest. (Individual connect() calls
+    still serialize — see test_concurrent_connects_serialize_under_lock.)"""
+    reg = _registry()
+    mgr = McpManager(reg, _config("a", "b", "c"))
+    order: list[str] = []
+
+    async def fake_build(cfg):
+        name = cfg["__server_name__"]
+        order.append(f"start:{name}")
+        await asyncio.sleep(0.05)  # stand-in for the real OAuth / session-open latency
+        order.append(f"end:{name}")
+        return {"transport": "stdio"}
+
+    async def fake_fetch(client, name):
+        return [_tool("t")]
+
+    async def run():
+        with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
+            patch("app.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
+            patch("app.tools.mcp_manager.McpManager._build_client", return_value=object()):
+            st = await mgr.connect_all()
+        return st
+
+    st = asyncio.run(run())
+    # All three connects START before any of them END → genuinely concurrent. The old
+    # lock-serialized path produced [start:a, end:a, start:b, end:b, start:c, end:c].
+    assert order[:3] == ["start:a", "start:b", "start:c"]
+    assert all(s.state == "connected" for s in st.values())
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

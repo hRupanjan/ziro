@@ -35,6 +35,29 @@ def ensure_gguf() -> None:
     ])
 
 
+def ensure_embeddings() -> None:
+    """Pre-download the embeddings model so the F24 offline pin is always satisfied.
+
+    With the model cached, launches set ``HF_HUB_OFFLINE`` (skipping ~9 s of Hub
+    metadata checks); without it, the first run downloads it (and only then can go
+    offline). Running this on a provisioned host guarantees the fast path. No-op when
+    already cached.
+    """
+    from app._hf_bootstrap import _embeddings_cached
+
+    if _embeddings_cached():
+        return
+    print("[startup] Downloading sentence-transformers/all-MiniLM-L6-v2...")
+    # Force online for the download even if an env forced offline.
+    import os
+
+    for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
+        os.environ.pop(var, None)
+    from langchain_huggingface import HuggingFaceEmbeddings
+
+    HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+
+
 def ensure_voice() -> None:
     """Download the default Piper voice for local TTS (F11).
 
@@ -59,6 +82,7 @@ def ensure_voice() -> None:
 
 
 if __name__ == "__main__":
+    ensure_embeddings()
     ensure_spacy()
     ensure_gguf()
     ensure_voice()

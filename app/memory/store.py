@@ -16,6 +16,7 @@ import os
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from langchain_core.embeddings import Embeddings
 from langgraph.store.base import BaseStore
 from loguru import logger
 
@@ -23,13 +24,44 @@ from app.core.config import DATABASE_URL, USE_PRODUCTION
 from app.memory.models import MemoryConfig, MemoryRecord
 
 
-def _build_index() -> dict | None:
-    """Index config for native semantic search; None if embeddings unavailable."""
-    try:
+class _LazyEmbeddings(Embeddings):
+    """F24: defers embedding-model resolution until the first embed call, so opening
+    the store never blocks on the ~16 s load. Resolution goes through
+    ``get_embeddings()`` → the provider's blocking-until-ready ``get()``, so the first
+    memory put/search gets the REAL model (waiting if the warm is still in flight) —
+    never a degraded vector. Raises only on permanent failure, which the semantic
+    branch of ``_find_near_duplicate`` catches and degrades to substring dedup."""
+
+    def _model(self) -> Embeddings:
         from app.core.config import get_embeddings
 
-        # 384 = HuggingFace all-MiniLM-L6-v2 (app/core/config.get_embeddings()).
-        return {"dims": 384, "embed": get_embeddings(), "fields": ["content"]}
+        model = get_embeddings()
+        if model is None:  # permanent failure (FAILED) → signal "no semantic index"
+            raise RuntimeError("embeddings unavailable")
+        return model
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return self._model().embed_documents(texts)
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._model().embed_query(text)
+
+
+def _build_index() -> dict | None:
+    """Index config for native semantic search; None if embeddings are permanently
+    unavailable (substring dedup then applies).
+
+    F24: uses a lazy embedder so store-open never blocks; ``dims`` is static (384 =
+    HuggingFace all-MiniLM-L6-v2), so no model is needed here. A ``FAILED`` provider
+    (forced-offline + uncached) skips the index up front; a transient warmup does
+    not — the first embed call simply waits for the model.
+    """
+    try:
+        from app.core.embeddings import EmbState, get_provider
+
+        if get_provider().state is EmbState.FAILED:
+            return None
+        return {"dims": 384, "embed": _LazyEmbeddings(), "fields": ["content"]}
     except Exception as exc:  # noqa: BLE001
         logger.warning("memory index unavailable; degrading to substring dedup: {}", exc)
         return None
@@ -100,16 +132,25 @@ class MemoryStore:
 
     def _find_near_duplicate(self, content: str) -> MemoryRecord | None:
         if self._semantic:
-            hits = self._store.search(
-                self._ns, query=content, limit=self._cfg.dedup_search_k
-            )
-            for h in hits:
-                if getattr(h, "score", 0.0) >= self._cfg.dedup_threshold:
-                    rec = MemoryRecord.from_item(h)
-                    if rec.superseded_by is None:
-                        return rec
-            return None
-        # Fallback (no index): normalized substring containment.
+            try:
+                hits = self._store.search(
+                    self._ns, query=content, limit=self._cfg.dedup_search_k
+                )
+            except Exception as exc:  # noqa: BLE001 — F24: late embeddings failure
+                # The lazy index raised (provider went FAILED after store-open). Never
+                # crash a memory write — degrade to substring dedup for this call.
+                logger.warning("semantic dedup unavailable; substring fallback: {}", exc)
+            else:
+                for h in hits:
+                    if getattr(h, "score", 0.0) >= self._cfg.dedup_threshold:
+                        rec = MemoryRecord.from_item(h)
+                        if rec.superseded_by is None:
+                            return rec
+                return None
+        return self._substring_duplicate(content)
+
+    def _substring_duplicate(self, content: str) -> MemoryRecord | None:
+        """No-index fallback: normalized substring containment."""
         needle = content.lower()
         for rec in self.all_records():
             if rec.superseded_by is None and (

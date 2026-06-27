@@ -17,9 +17,19 @@ fall back to their own defaults — resolution must never crash a build or a tur
 
 from __future__ import annotations
 
+import json
+import os
+import time
 from dataclasses import dataclass
 
 from loguru import logger
+
+from app.core.paths import DATA_DIR
+
+# F24: persist the catalog to disk so a cold start is served from cache (no network
+# on the critical path). Specs change rarely, so a daily refresh is ample.
+_CATALOG_PATH = DATA_DIR / "model_catalog.json"
+_CATALOG_TTL_S = 24 * 3600
 
 
 @dataclass(frozen=True)
@@ -91,7 +101,7 @@ def _fetch_catalog() -> dict[str, ModelSpec]:
 
         from app.core.config import OPENROUTER_BASE_URL
 
-        resp = httpx.get(f"{OPENROUTER_BASE_URL}/models", timeout=10.0)
+        resp = httpx.get(f"{OPENROUTER_BASE_URL}/models", timeout=5.0)
         resp.raise_for_status()
         for entry in resp.json().get("data", []):
             if not isinstance(entry, dict):
@@ -104,10 +114,63 @@ def _fetch_catalog() -> dict[str, ModelSpec]:
     return catalog
 
 
+def _spec_to_dict(spec: ModelSpec) -> dict:
+    """JSON-serialisable form of a ModelSpec (frozensets → sorted lists)."""
+    return {
+        "id": spec.id,
+        "context_length": spec.context_length,
+        "max_completion_tokens": spec.max_completion_tokens,
+        "supported_parameters": sorted(spec.supported_parameters),
+        "input_modalities": sorted(spec.input_modalities),
+    }
+
+
+def _spec_from_dict(d: dict) -> ModelSpec:
+    return ModelSpec(
+        id=d["id"],
+        context_length=d.get("context_length"),
+        max_completion_tokens=d.get("max_completion_tokens"),
+        supported_parameters=frozenset(d.get("supported_parameters") or []),
+        input_modalities=frozenset(d.get("input_modalities") or []),
+    )
+
+
+def _read_disk_catalog() -> dict[str, ModelSpec] | None:
+    """The disk-cached catalog if present and younger than the TTL, else None."""
+    try:
+        mtime = os.path.getmtime(_CATALOG_PATH)
+    except OSError:
+        return None
+    if (time.time() - mtime) > _CATALOG_TTL_S:
+        return None  # stale → refetch
+    try:
+        raw = json.loads(_CATALOG_PATH.read_text(encoding="utf-8"))
+        return {mid: _spec_from_dict(d) for mid, d in raw.items()}
+    except Exception as exc:  # noqa: BLE001 — corrupt/partial cache → refetch
+        logger.debug("model catalog cache unreadable; refetching: {}", exc)
+        return None
+
+
+def _write_disk_catalog(catalog: dict[str, ModelSpec]) -> None:
+    """Best-effort persist; a write failure never breaks a build or a turn."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {mid: _spec_to_dict(s) for mid, s in catalog.items()}
+        _CATALOG_PATH.write_text(json.dumps(payload), encoding="utf-8")
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("model catalog cache write failed: {}", exc)
+
+
 def _catalog() -> dict[str, ModelSpec]:
     global _CATALOG
     if _CATALOG is None:
-        _CATALOG = _fetch_catalog()
+        disk = _read_disk_catalog()
+        if disk is not None:
+            _CATALOG = disk
+        else:
+            _CATALOG = _fetch_catalog()
+            if _CATALOG:  # only persist a non-empty fetch (don't cache an outage)
+                _write_disk_catalog(_CATALOG)
     return _CATALOG
 
 

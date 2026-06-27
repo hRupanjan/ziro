@@ -46,36 +46,10 @@ def _load_vectorstore(collection: str):
     return vs
 
 
-def warm_retrieval(collections: tuple[str, ...] = ("tools", "docs", "skills")) -> None:
-    """Eagerly load the embedding model + vector indices so the FIRST user-facing
-    search (search_tools / search_rag / search_skills) doesn't pay the ~15-20s cold
-    model load. Runs a tiny query per collection to warm the encode path, not just
-    the FAISS load. Idempotent (embeddings + vectorstores are cached) and fully
-    non-fatal — a failure here only forfeits the warmup, it never breaks startup."""
-    from loguru import logger
-
-    for collection in collections:
-        try:
-            vs = _load_vectorstore(collection)
-            if vs is not None:
-                vs.similarity_search("warmup", k=1)  # forces the embed/encode path
-        except Exception as e:  # noqa: BLE001 — warmup is best-effort
-            logger.debug("retrieval warmup for '{}' skipped: {}", collection, e)
-
-
-def warm_retrieval_in_background(
-    collections: tuple[str, ...] = ("tools", "docs", "skills"),
-):
-    """Start ``warm_retrieval`` on a daemon thread and return it. Lets the slow,
-    one-time embedding-model load overlap other startup work (e.g. MCP connect)
-    instead of landing on the first user turn."""
-    import threading
-
-    t = threading.Thread(
-        target=warm_retrieval, args=(collections,), daemon=True, name="retrieval-warmup"
-    )
-    t.start()
-    return t
+# F24: the standalone retrieval warmup was superseded by EmbeddingsProvider — the
+# model is warmed on the provider's daemon thread at launch, and _load_vectorstore
+# blocks-until-ready through get_embeddings(), so the first search waits for the real
+# index rather than paying a cold load or degrading. (was warm_retrieval[_in_background])
 
 
 def _safe_name(name: str) -> bool:

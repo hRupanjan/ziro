@@ -125,10 +125,25 @@ class McpManager:
         return dict(self._status)  # snapshot copy; tokens never present
 
     async def connect_all(self) -> dict[str, ServerStatus]:
-        # Concurrent, each guarded — one failure never blocks the rest (non-fatal).
-        await asyncio.gather(
-            *(self.connect(n) for n in self._servers), return_exceptions=True
-        )
+        """Connect every enabled server **concurrently** so their slow network I/O
+        (OAuth, persistent-session open, remote tool listing) OVERLAPS — startup
+        waits on the *slowest* server, not the sum of all of them.
+
+        The whole batch runs under a single hold of the topology lock, so a
+        panel-driven ``connect``/``disconnect``/``reconnect`` still can't interleave
+        with startup; the parallelism is *inside* the batch — the lock holder fans out
+        ``_connect_locked`` for every server at once (NOT ``self.connect``, which would
+        re-take the same non-reentrant lock and serialize the servers one-at-a-time as
+        this method used to). Each server's connect is independently non-fatal, and
+        ``return_exceptions=True`` keeps one failure from cancelling its siblings.
+        Individual ``connect()`` calls keep serializing against each other (each takes
+        the lock on its own) — only this batch path runs them in parallel.
+        """
+        async with self._lock:
+            await asyncio.gather(
+                *(self._connect_locked(n) for n in self._servers),
+                return_exceptions=True,
+            )
         return self.status()
 
     async def aclose(self) -> None:

@@ -15,10 +15,12 @@ ask:
   - "playwright:*"                # approve any browser action (remembered per thread)
   - "telegram:*"                  # approve sending/reacting to messages
   - "*:*write*"                   # approve writes regardless of namespace
+  - "shell:run_shell"             # HITL every command (precedence ask > allow)
 
 allow:
   - "rag:*"                       # local read-only tools always allowed
   - "memory:*"
   - "tasks:*"
+  - "shell:run_shell"             # lifts the shell:* dangerous-default-deny (gated by ask above)
 
 remember_default_scope: thread    # on approval, remember for the rest of this thread by default

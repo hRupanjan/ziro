@@ -225,6 +225,11 @@ class CommandSuggestions(Static):
     def on_mount(self) -> None:
         self.display = False
 
+    def set_commands(self, commands: "list[Command]") -> None:
+        """F26: rebind the command list (the boot shell starts with none until the
+        engine attaches and registers them)."""
+        self._commands = commands
+
     def update_for(self, value: str) -> list[str]:
         """Recompute suggestions for ``value``; reset the selection; toggle
         visibility. Returns the list of *insert* strings (also on ``self.matches``)."""
@@ -343,6 +348,31 @@ class StatusFooter(Static):
             f"agent: {agent}  |  thread: {thread}  |  model: {model}{eff}"
         )
         self._set(self._session_line)
+
+    def set_startup(self, status: dict | None) -> None:
+        """F25: prepend a ``● warming model · connecting MCP (n)…`` indicator while
+        background startup work is in flight; clears to the plain session line once
+        ``ready`` (or no status). Honest progress — never implies wrong data."""
+        if not status or status.get("ready"):
+            self._set(self._session_line)
+            return
+        parts: list[str] = []
+        # F26: the engine (graph) is still building → "starting"; once built but the
+        # model is still warming → "warming model" (build_ready defaults True so F25
+        # callers that omit the key are unchanged).
+        if not status.get("build_ready", True):
+            parts.append("starting")
+        elif not status.get("model_ready"):
+            parts.append("warming model")
+        if not status.get("mcp_done") and status.get("mcp_total"):
+            parts.append(f"connecting MCP ({status.get('mcp_connecting', 0)})")
+        if not parts:
+            self._set(self._session_line)
+            return
+        amber = active().primary
+        self._set(
+            f"[{amber}]● {' · '.join(parts)}…[/{amber}]  [dim]|[/dim]  {self._session_line}"
+        )
 
     def update_usage(self, values: dict) -> None:
         amber = active().primary
@@ -499,8 +529,15 @@ class ContextMeter(Static):
         else:
             color = p.muted         # quiet until it matters
         filled = min(self.WIDTH, round(ratio * self.WIDTH))
-        # Thin track (▱) fills to a thin block (▰) — lower visual weight than █/░.
-        bar = "".join("▰" if i < filled else "▱" for i in range(self.WIDTH))
+        # F16: mark the compaction line — the cell at trigger_pct is a trip-line glyph
+        # (▏, precedence over fill), so the bar shows WHERE compaction fires, not just
+        # how full it is. Thin track (▱) fills to a thin block (▰) — lower visual
+        # weight than █/░.
+        trip = min(self.WIDTH - 1, round(g.trigger_pct * self.WIDTH))
+        bar = "".join(
+            "▏" if i == trip else ("▰" if i < filled else "▱")
+            for i in range(self.WIDTH)
+        )
         pct = round(ratio * 100)
         header = f"[b][{p.secondary}]Context[/{p.secondary}][/b]"
         return f"{header}\n[{color}]{bar}[/{color}] [dim]{pct}%[/dim]"

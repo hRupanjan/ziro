@@ -23,5 +23,6 @@ data/faiss_*/
 data/audit/
 data/voices/
 data/mcp_oauth/
+data/model_catalog.json
 models/*.gguf
 *.log
