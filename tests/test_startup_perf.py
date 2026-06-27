@@ -386,3 +386,112 @@ def test_lazy_embeddings_resolves_through_get_embeddings(monkeypatch):
     le = store_mod._LazyEmbeddings()
     assert le.embed_query("hi") == [0.1, 0.2]
     assert le.embed_documents(["a", "b"]) == [[0.1, 0.2], [0.1, 0.2]]
+
+
+# =========================================================================== #
+# Phase 3 — disk-cached model catalog (off the critical path)
+# =========================================================================== #
+def _spec(mid="m"):
+    from app.core.model_specs import ModelSpec
+
+    return ModelSpec(mid, 128000, 8192, frozenset({"max_tokens", "reasoning"}),
+                     frozenset({"text", "image"}))
+
+
+def test_spec_dict_roundtrip():
+    from app.core import model_specs as ms
+
+    s = _spec()
+    s2 = ms._spec_from_dict(ms._spec_to_dict(s))
+    assert s2 == s  # frozen dataclass equality across all fields
+
+
+def test_read_disk_catalog_missing(tmp_path, monkeypatch):
+    from app.core import model_specs as ms
+
+    monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "nope.json")
+    assert ms._read_disk_catalog() is None
+
+
+def test_read_disk_catalog_stale_is_ignored(tmp_path, monkeypatch):
+    import os
+    import time
+    from app.core import model_specs as ms
+
+    path = tmp_path / "model_catalog.json"
+    monkeypatch.setattr(ms, "_CATALOG_PATH", path)
+    ms._write_disk_catalog({"m": _spec()})
+    old = time.time() - (ms._CATALOG_TTL_S + 100)
+    os.utime(path, (old, old))            # age the file past the TTL
+    assert ms._read_disk_catalog() is None
+
+
+def test_read_disk_catalog_fresh_roundtrips(tmp_path, monkeypatch):
+    from app.core import model_specs as ms
+
+    monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "model_catalog.json")
+    ms._write_disk_catalog({"m": _spec()})
+    got = ms._read_disk_catalog()
+    assert got is not None
+    assert got["m"] == _spec()
+
+
+def test_catalog_uses_disk_without_fetching(tmp_path, monkeypatch):
+    from app.core import model_specs as ms
+
+    monkeypatch.setattr(ms, "_CATALOG", None)
+    monkeypatch.setattr(ms, "_read_disk_catalog", lambda: {"m": _spec()})
+
+    def _boom():
+        raise AssertionError("network fetch must not run when disk cache is fresh")
+
+    monkeypatch.setattr(ms, "_fetch_catalog", _boom)
+    assert ms._catalog()["m"] == _spec()
+
+
+def test_catalog_fetches_and_writes_when_cold(tmp_path, monkeypatch):
+    from app.core import model_specs as ms
+
+    monkeypatch.setattr(ms, "_CATALOG", None)
+    monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
+    monkeypatch.setattr(ms, "_fetch_catalog", lambda: {"m": _spec()})
+    written = {}
+    monkeypatch.setattr(ms, "_write_disk_catalog",
+                        lambda cat: written.update(cat))
+    assert ms._catalog()["m"] == _spec()
+    assert "m" in written  # cold fetch persisted to disk
+
+
+def test_catalog_miss_stays_conservative(monkeypatch):
+    """An empty catalog (offline, no disk cache) must yield permissive gating, never
+    a wrong/fabricated value."""
+    from app.core import model_specs as ms
+
+    monkeypatch.setattr(ms, "_CATALOG", None)
+    monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
+    monkeypatch.setattr(ms, "_fetch_catalog", lambda: {})
+    assert ms.supports_parameter("ghost", "reasoning") is None  # permissive, not False
+    assert ms.get_max_completion_tokens("ghost") is None
+
+
+def test_fetch_catalog_uses_short_timeout(monkeypatch):
+    from app.core import model_specs as ms
+
+    captured = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [{"id": "m", "context_length": 1000}]}
+
+    def _fake_get(url, timeout=None):
+        captured["timeout"] = timeout
+        return _Resp()
+
+    import httpx
+    monkeypatch.setattr(httpx, "get", _fake_get)
+    cat = ms._fetch_catalog()
+    assert captured["timeout"] == 5.0     # reduced from 10.0 so a cold fetch can't stall
+    assert "m" in cat
