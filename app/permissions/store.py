@@ -9,10 +9,10 @@ future ``revoke`` is a single ``store.delete((...), qualified_name)``.
 
 from __future__ import annotations
 
-from typing import Any
+from langgraph.store.base import BaseStore
 
 
-def load_durable_grants(store: Any, user_id: str, agent_id: str) -> set[str]:
+def load_durable_grants(store: BaseStore, user_id: str, agent_id: str) -> set[str]:
     """Return the set of allow-always granted qualified names for this user+agent."""
     items = store.search(("permissions", user_id, agent_id))
     grants: set[str] = set()
@@ -23,7 +23,7 @@ def load_durable_grants(store: Any, user_id: str, agent_id: str) -> set[str]:
     return grants
 
 
-def save_durable_grant(store: Any, user_id: str, agent_id: str, qualified_name: str) -> None:
+def save_durable_grant(store: BaseStore, user_id: str, agent_id: str, qualified_name: str) -> None:
     """Persist an allow-always grant. Idempotent (keyed on the qualified name)."""
     store.put(
         ("permissions", user_id, agent_id),
@@ -32,6 +32,6 @@ def save_durable_grant(store: Any, user_id: str, agent_id: str, qualified_name: 
     )
 
 
-def revoke_durable_grant(store: Any, user_id: str, agent_id: str, qualified_name: str) -> None:
+def revoke_durable_grant(store: BaseStore, user_id: str, agent_id: str, qualified_name: str) -> None:
     """Remove a previously granted allow-always entry."""
     store.delete(("permissions", user_id, agent_id), qualified_name)

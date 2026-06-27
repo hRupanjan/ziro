@@ -16,10 +16,13 @@ from __future__ import annotations
 
 import os
 from enum import Enum
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from rich.console import Console
 
 # Bound on the non-interactive resume loop so a node that re-interrupts on a
 # denied action can never wedge automation in an infinite loop.
@@ -104,7 +107,7 @@ def request_handoff(reason: str, context: Optional[dict[str, Any]] = None) -> In
 
 # ---- Driver-side rendering (used by main.py / chat_once.py) ----
 
-def render_interactive(req: InterruptRequest, console: Any = None) -> InterruptResponse:
+def render_interactive(req: InterruptRequest, console: "Console | None" = None) -> InterruptResponse:
     """Render an interrupt request at an interactive terminal and collect a decision.
 
     ``console`` is a ``rich.Console`` (optional); falls back to builtin ``input()``.

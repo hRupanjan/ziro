@@ -162,9 +162,18 @@ class ToolRegistry:
         """
         allow = allow if allow is not None else self._allow
 
+        from app.core.embeddings import EmbState, get_provider
         from app.rag.retriever import _load_vectorstore
 
-        vs = _load_vectorstore(_TOOLS_COLLECTION)
+        # F24 "defer, don't degrade": while the embedding model is warming, BLOCK
+        # until it is ready and use the real semantic index — never the keyword
+        # fallback (that would return a worse result than the same query a moment
+        # later). The keyword fallback is reached only when embeddings are
+        # permanently unavailable (FAILED) or the index genuinely won't load.
+        provider = get_provider()
+        if provider.state is EmbState.WARMING:
+            provider.wait_ready()
+        vs = None if provider.state is EmbState.FAILED else _load_vectorstore(_TOOLS_COLLECTION)
         if vs is not None:
             # Over-fetch then filter so the allow predicate doesn't starve results.
             results = vs.similarity_search(query, k=k * 3)

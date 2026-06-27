@@ -13,12 +13,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 from loguru import logger
 from rich.theme import Theme as RichTheme
 from textual.theme import Theme
+
+if TYPE_CHECKING:
+    from textual.app import App
 
 from app.core.paths import APP_DIR, PROJECT_ROOT
 
@@ -153,7 +156,7 @@ def set_active(name_or_palette: "str | Palette") -> Palette:
     return _ACTIVE
 
 
-def apply_theme(app: Any, name: str | None = None) -> bool:
+def apply_theme(app: "App", name: str | None = None) -> bool:
     """Register + activate a palette's Textual theme on ``app`` and set it active.
 
     ``name`` None ⇒ use the current active palette. Wrapped: failure returns False

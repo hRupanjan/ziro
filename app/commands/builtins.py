@@ -48,6 +48,7 @@ def _img(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not paths:
         console.print("[yellow]Usage: /img <path> [your question][/yellow]")
         return CommandResult()
+    assert session.attach_cfg is not None  # set by rebuild_for_agent before any turn
     human = build_human_message(
         clean_text, paths, session.active_model, session.attach_cfg
     )
@@ -68,6 +69,7 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
     target.parent.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
     try:
+        assert session.graph is not None  # only callable inside an active session
         snapshot = session.graph.get_state(session.config)
         msgs = snapshot.values.get("messages", []) if snapshot else []
         rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]

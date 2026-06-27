@@ -12,8 +12,8 @@ mode and only reads ``inflight_max_depth``).
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
 
+from langgraph.store.base import Item
 from pydantic import BaseModel, Field
 
 
@@ -50,7 +50,7 @@ class QueuedJob(BaseModel):
         return self.model_dump()
 
     @classmethod
-    def from_item(cls, item: Any) -> "QueuedJob":
+    def from_item(cls, item: Item) -> "QueuedJob":
         return cls(**item.value)
 
 

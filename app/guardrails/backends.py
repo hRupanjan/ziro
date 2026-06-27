@@ -29,10 +29,11 @@ def _build_prompt(rule: PolicyRule, text: str) -> str:
         f"Return allowed=true if it does NOT violate the policy, allowed=false if it does."
     )
 
-try:
-    from transformers import pipeline as hf_pipeline
-except ImportError:  # pragma: no cover
-    hf_pipeline = None  # type: ignore[assignment]
+# F26: transformers (→ torch, ~5.7s) is imported LAZILY in _load_pipeline, not at
+# module load — so importing the guardrails (which build_graph does) stays torch-free
+# and the engine builds fast. ``hf_pipeline`` stays a module-level name (a test seam,
+# patchable as before) but starts as None and is populated on first classification.
+hf_pipeline = None  # type: ignore[assignment]
 
 _PIPELINE_CACHE: dict[str, Any] = {}
 
@@ -339,8 +340,15 @@ class LocalClassifierRunnable(Runnable):
         )
 
     def _load_pipeline(self):
-        if hf_pipeline is None:  # pragma: no cover
-            raise RuntimeError("Install 'transformers' and 'torch' to use local_classifier backend.")
+        global hf_pipeline
+        if hf_pipeline is None:  # F26: lazy — import transformers (→ torch) on first use
+            try:
+                from transformers import pipeline as _pipeline
+            except ImportError as exc:  # pragma: no cover
+                raise RuntimeError(
+                    "Install 'transformers' and 'torch' to use local_classifier backend."
+                ) from exc
+            hf_pipeline = _pipeline
         key = f"{self._cfg.model_name}:{self._cfg.device}"
         if key not in _PIPELINE_CACHE:
             _PIPELINE_CACHE[key] = hf_pipeline(

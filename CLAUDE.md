@@ -32,7 +32,7 @@ python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m app.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files (skills/ stays at repo root)
 python -m app.tools.indexer               # re-index tool descriptions
-python -m app.cli.startup                 # download spaCy + Llama Guard models if absent
+python -m app.cli.startup                 # download embeddings + spaCy + Llama Guard models if absent (F24: pre-cache so launches go HF-offline)
 python -m app.cli.show_graph              # visualize the graph (ASCII; --format mermaid|png)
 mypy .                                    # type check
 docker compose up -d                      # start PostgreSQL + pgvector (prod mode)
@@ -97,6 +97,65 @@ Automatic conversation compaction keeps a turn's request under a configurable fr
 - **Strategy** — `hybrid` (summarize dropped span via a clean tool-free summary LLM) or `trim` (drop only). The summary rides in the system prompt via `AgentState.running_summary`, so it survives trimming and `--thread` resume.
 - **Tool-output cap** — `max_tool_message_tokens` / `max_tool_message_pct` cap a single `ToolMessage` at ingestion (`_cap_tool_text` in `nodes.py`); this applies even when the master compaction flag is off.
 - See `docs/chat-compression.md` for the design rationale.
+
+### Fast Startup & Model Warmup (F24)
+
+The embedding model (`all-MiniLM-L6-v2`) load (~20s cold, mostly HF Hub network
+checks + `sentence_transformers` import) is kept **off the startup critical path**.
+Principle: **"defer, don't degrade"** — the UI may appear before the model is ready,
+but no consumer ever returns a degraded result; it *waits* for the real model.
+
+- **HF offline bootstrap** — `app/_hf_bootstrap.py` (called first from `app/__init__.py`,
+  before any `huggingface_hub` import, whose offline flag is frozen at import) sets
+  `HF_HUB_OFFLINE` **only when the embeddings model is already cached** (filesystem
+  check) or when `DEEPAGENT_EMBEDDINGS_OFFLINE=1` forces it — removing ~9s of Hub
+  metadata checks (9242ms→447ms construct). A fresh machine stays online and
+  downloads once; `python -m app.cli.startup` (`ensure_embeddings`) pre-caches it.
+- **`EmbeddingsProvider`** (`app/core/embeddings.py`) — process-wide singleton owning
+  the model with states `cold`/`warming`/`ready`/`failed`. Warmed on a daemon thread
+  at launch (`runner._rebuild` / `ChatSession.rebuild_for_agent`). `get_embeddings()`
+  delegates to `provider.get()`, which **blocks-until-ready** (re-entrant-safe for the
+  index task), so every existing caller still gets a fully-loaded model — a
+  warmup-time caller waits, never gets a stub.
+- **Defer, don't degrade** — `registry.search` waits while `WARMING` then uses the
+  semantic index; the memory store opens with a lazy-embed proxy (`_LazyEmbeddings`)
+  so `get_store()` never blocks; `build_graph` schedules the tool-description index on
+  the warm thread (`_schedule_tool_index`). The keyword/substring fallbacks fire
+  **only** on permanent `FAILED`, never during warmup.
+- **Disk-cached catalog** — `model_specs._catalog()` reads `data/model_catalog.json`
+  (TTL 24h) before any network fetch, taking the OpenRouter `/models` call off the
+  path; a miss stays conservative (permissive gating), never wrong sizing.
+- See `docs/planning/24-fast-startup.md`. (MCP connect backgrounding is F25.)
+
+### Instant Usable TUI (F26)
+
+`python -m app.main` paints the Textual shell in **~1.6s** (was ~10-11s) and it is
+**usable immediately** — input box, transcript, footer — while the engine builds on
+the background thread. The build itself is now **torch-free** (`build_ready` in ~5s,
+was ~10-22s); torch (~5.7s) loads on the background *warm* thread (embeddings) /
+first guarded turn, not in the build path. Nothing is removed: any turn typed before
+the engine is ready is **queued** and runs, in order, once it is.
+
+- **Torch-free shell** — `import app.main` and `import app.tui.app` stay torch-free
+  (subprocess tests guard it): the graph-stack imports moved into the REPL `chat()`
+  (lazy) and into `app/tui/app.py`'s `TYPE_CHECKING` / `_register_commands`. The
+  no-`--agent` picker resolves on the main thread (torch-free); `TurnRunner` builds on
+  the bg thread.
+- **Late-bound runner** — `_launch_tui` constructs `DeepAgentTUI(runner=None)` and
+  starts `app.run()` immediately; the bg build hands over the engine via
+  `app.call_from_thread(app.attach_runner, runner)` (or `boot_failed` on error).
+- **Input queue** — `on_input_submitted` queues engine-bound input while `_build_ready`
+  is False (`/quit` works via `_try_local_command`); `_tick_startup` flips
+  `_build_ready` from `startup_status()["build_ready"]` and drains the queue in order.
+  The footer shows `● starting…` → `warming model` → `connecting MCP` → clear.
+- **Torch-free build** — `app/main.py:_defer_transformers()` temporarily blocks the
+  `transformers` import while the bg thread imports the graph stack, so
+  langchain_core skips its eager GPT-2-tokenizer import (the app counts tokens with
+  tiktoken). `app/guardrails/backends.py` imports `transformers.pipeline` lazily
+  (`_load_pipeline`). So `build_graph` is torch-free; torch loads on the warm thread.
+  Also: `_silence_console_logging` must not import `transformers` (it's gated on
+  `"transformers" in sys.modules`) or it would block the paint.
+- See `docs/planning/26-instant-usable-tui.md`.
 
 ### Tools available to the LLM
 

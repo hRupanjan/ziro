@@ -14,14 +14,24 @@ path, and the single-shot ``chat_once`` all funnel their turn through
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Optional, cast
 
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
+
+if TYPE_CHECKING:
+    from langchain_core.language_models import BaseChatModel
+    from langchain_core.messages import HumanMessage
+    from langgraph.checkpoint.base import BaseCheckpointSaver
+    from langgraph.graph.state import CompiledStateGraph
+    from langgraph.store.base import BaseStore
+
+    from app.tools.registry import ToolRegistry
 
 from app.graph.graph import build_graph
 from app.graph.interrupts import (
@@ -103,14 +113,16 @@ class TurnRunner:
         self.reasoning_effort = reasoning_effort
         self.active_model = model or self.profile.model or OPENROUTER_MODEL
         self.attach_cfg = self.profile.load_attachment_config()
-        self.graph: Any = None
-        self._store: Any = None
-        self._checkpointer: Any = None
+        self.graph: "CompiledStateGraph | None" = None
+        self._store: "BaseStore | None" = None
+        self._checkpointer: "BaseCheckpointSaver | None" = None
         # The live tool registry (local + MCP + F09 subagents). Kept so a /model or
         # /think switch can rebind the graph WITHOUT tearing down + reconnecting MCP.
-        self._registry: Any = None
+        self._registry: "ToolRegistry | None" = None
         # F18: the live MCP connection manager (owns sessions; F17 panel drives it).
-        self.mcp_manager: Any = None
+        self.mcp_manager: "McpManager | None" = None
+        # F25: the in-flight background MCP connect task (interactive paint-before-MCP).
+        self._mcp_task: "asyncio.Task | None" = None
         self._config = self._build_config()
 
     def _build_config(self) -> RunnableConfig:
@@ -130,7 +142,7 @@ class TurnRunner:
             }
         return cfg
 
-    def _build_llm(self) -> Any:
+    def _build_llm(self) -> "BaseChatModel":
         """Agent llm, or an override-model llm with the correct output budget."""
         if self.model_override:
             from app.compaction.window import resolve_output_budget
@@ -152,17 +164,77 @@ class TurnRunner:
         /model and /think do NOT change the tool surface or the MCP servers, so they
         use the lighter ``_rebuild_graph`` instead — reconnecting MCP on an effort
         flip needlessly re-runs OAuth flows and can hang the switch (F15/F18)."""
+        assert self._store is not None  # session() opens the store before any _rebuild
+        # F24: kick the embedding-model warm on its daemon thread FIRST so it overlaps
+        # the (often slow) MCP connect + graph build below — the UI paints once the
+        # graph is built, without waiting on the ~16 s model load.
+        from app.core.embeddings import get_provider
+
+        get_provider().start_warming()
         llm = self._build_llm()
         registry = build_local_registry(self._store, profile=self.profile)
         # F18: a live McpManager owns per-server sessions and (re)ingests tools
         # idempotently. connect_all() is non-fatal — a down/unauthenticated server
         # degrades to state="error" and never breaks the rest.
         if self.mcp_manager is not None:
+            await self._cancel_mcp_task()  # F25: stop a prior in-flight connect first
             await self.mcp_manager.aclose()
         self.mcp_manager = McpManager(registry, self.profile.load_mcp_config())
-        await self.mcp_manager.connect_all()
         self._registry = registry
+        # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
+        # MCP — backgrounded in interactive mode (tools appear live as servers come
+        # online), awaited headless (the single turn needs the full surface).
         self._wire_graph(llm)
+        await self._connect_mcp()
+
+    async def _connect_mcp(self) -> None:
+        """F25: connect MCP servers. Interactive → BACKGROUND task (the UI paints
+        before servers settle; each server's tools are ingested into the live registry
+        as it connects). Headless → AWAIT (the single ``-p``/``chat_once`` turn must
+        see the full tool surface)."""
+        assert self.mcp_manager is not None
+        if not self.interactive:
+            await self.mcp_manager.connect_all()
+            return
+        self._mcp_task = asyncio.create_task(self.mcp_manager.connect_all())
+
+    async def _cancel_mcp_task(self) -> None:
+        """Cancel + await an in-flight background connect (teardown / re-_rebuild)."""
+        task, self._mcp_task = self._mcp_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 — best-effort
+                pass
+
+    def startup_status(self) -> dict:
+        """F25: snapshot of background-warm progress for the UI indicator. Reads are
+        atomic (enum, ``task.done()``) and ``status()`` returns a dict copy over
+        init-fixed keys, so this is safe to call from the TUI (UI) thread while the
+        build runs on the graph loop. ``ready`` ⇒ model warm AND MCP connect settled."""
+        from app.core.embeddings import get_provider
+
+        model_ready = get_provider().is_ready()
+        task = self._mcp_task
+        mcp_done = task is None or task.done()
+        connecting = total = 0
+        if self.mcp_manager is not None:
+            st = self.mcp_manager.status()
+            total = len(st)
+            connecting = sum(1 for s in st.values() if s.state == "connecting")
+        # F26: the graph is compiled (turns can run) iff self.graph is set. This is
+        # the gate the TUI uses to drain queued input; ``ready`` (which clears the
+        # startup indicator) additionally requires the model warm + MCP settled.
+        build_ready = self.graph is not None
+        return {
+            "build_ready": build_ready,
+            "model_ready": model_ready,
+            "mcp_connecting": connecting,
+            "mcp_total": total,
+            "mcp_done": mcp_done,
+            "ready": build_ready and model_ready and mcp_done,
+        }
 
     def _rebuild_graph(self) -> None:
         """Light rebuild: a new llm + the graph that binds it, reusing the LIVE
@@ -173,13 +245,18 @@ class TurnRunner:
             raise RuntimeError("graph rebuild requested before the registry was built")
         self._wire_graph(self._build_llm())
 
-    def _wire_graph(self, llm: Any) -> None:
+    def _wire_graph(self, llm: "BaseChatModel") -> None:
         """Bind ``llm`` into the F09 subagent spawn context and (re)build the graph
         over the live ``self._registry``. Re-registering subagent tools is idempotent
         (the registry keys by qualified name), so this is safe to call repeatedly."""
         from app.subagents.orchestrator import SpawnContext
         from app.tools.bootstrap import register_subagent_tools
 
+        # session() opens store + checkpointer and _rebuild() builds the registry
+        # before any wiring, so these are always set by the time we get here.
+        assert self._store is not None
+        assert self._checkpointer is not None
+        assert self._registry is not None
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
             registry=self._registry,
@@ -204,6 +281,7 @@ class TurnRunner:
                 try:
                     yield self
                 finally:
+                    await self._cancel_mcp_task()  # F25: stop a bg connect first
                     if self.mcp_manager is not None:
                         await self.mcp_manager.aclose()
 
@@ -264,6 +342,7 @@ class TurnRunner:
         Uses the ASYNC state API — the TUI runs on the event loop with an
         AsyncSqliteSaver, where a sync ``get_state`` raises (cross-thread access)."""
         try:
+            assert self.graph is not None
             snapshot = await self.graph.aget_state(self._config)
             return list(snapshot.values.get("messages", [])) if snapshot else []
         except Exception:  # noqa: BLE001 — never let a transcript export crash the UI
@@ -280,7 +359,7 @@ class TurnRunner:
 
     async def run_turn(
         self,
-        human: Any,
+        human: "HumanMessage",
         *,
         renderer: Renderer,
         on_event: EventSink | None = None,
@@ -331,8 +410,11 @@ class TurnRunner:
             raw=result,
         )
 
-    async def _invoke(self, invoke_input: Any, on_event: EventSink | None) -> dict:
+    async def _invoke(
+        self, invoke_input: "dict | Command", on_event: EventSink | None
+    ) -> dict:
         """ainvoke when no sink; astream (incremental) when the TUI wants events."""
+        assert self.graph is not None  # only invoked inside an open session()
         if on_event is None:
             return await self.graph.ainvoke(invoke_input, config=self._config)
         final: dict = {}
@@ -340,7 +422,9 @@ class TurnRunner:
             invoke_input, config=self._config, stream_mode=["messages", "values"]
         ):
             if mode == "values":
-                final = chunk  # latest full state (todos, active_tools, messages)
+                # values-mode chunk is the full state dict (astream's union return
+                # also admits the messages-mode tuple, which this branch excludes).
+                final = cast(dict, chunk)  # latest full state (todos, active_tools, messages)
                 on_event({"type": "state", "values": chunk})
             else:  # ("messages", (msg, metadata)) token stream
                 on_event({"type": "token", "chunk": chunk})

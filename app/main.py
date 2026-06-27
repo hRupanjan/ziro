@@ -1,7 +1,7 @@
 import argparse
 import asyncio
 import uuid
-from typing import Any
+from typing import Any, TextIO
 
 from langgraph.types import Command
 from rich.console import Console, Group
@@ -11,17 +11,10 @@ from rich.text import Text
 from rich.theme import Theme as RichTheme
 
 from app.tui.theme import AMBER, MUTED, STEEL
-from app.commands.builtins import register_builtins
-from app.commands.registry import CommandRegistry
-from app.commands.session import ChatSession
-from app.graph.interrupts import InterruptRequest, render_interactive
-from app.graph.state import collect_turn_reply, extract_text
-from app.io.attachments import build_human_message, parse_attachments
-from app.queue.inflight import InflightBuffer
-from app.core.agent_profiles import select_profile
-from app.core.config import get_langfuse_handler
-from app.memory.checkpointer import get_checkpointer
-from app.memory.store import get_store
+# F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
+# stack (torch). It is used only by the REPL ``chat`` and is imported lazily there, so
+# ``import app.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
+# before torch loads — the engine builds on the background thread.
 
 
 # Centralized REPL palette — mirrors the carbon TUI theme so the two faces match.
@@ -75,6 +68,18 @@ async def chat(
     think: str | None = None,
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
+    # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
+    from app.commands.builtins import register_builtins
+    from app.commands.registry import CommandRegistry
+    from app.commands.session import ChatSession
+    from app.core.agent_profiles import select_profile
+    from app.core.config import get_langfuse_handler
+    from app.graph.interrupts import InterruptRequest, render_interactive
+    from app.graph.state import collect_turn_reply, extract_text
+    from app.io.attachments import build_human_message, parse_attachments
+    from app.memory.checkpointer import get_checkpointer
+    from app.memory.store import get_store
+    from app.queue.inflight import InflightBuffer
 
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
@@ -207,6 +212,7 @@ async def chat(
                     attach = None  # one-shot --attach applies to the first turn only
                     if not clean_text and not paths:
                         return False
+                    assert session.attach_cfg is not None  # set by rebuild_for_agent
                     human = build_human_message(
                         clean_text, paths, session.active_model, session.attach_cfg
                     )
@@ -224,6 +230,7 @@ async def chat(
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
                 # rendering the tail, render each request, and resume the SAME thread.
                 invoke_input: "dict | Command" = {"messages": [human]}
+                assert session.graph is not None  # built by rebuild_for_agent at startup
                 while True:
                     result = await session.graph.ainvoke(invoke_input, config=session.config)
                     interrupts = result.get("__interrupt__")
@@ -286,17 +293,24 @@ def _silence_ml_output() -> None:
     native logs are silenced in app.guardrails.backends._silence_llama_cpp_logging.)"""
     import os
 
+    import sys
+
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
     os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-    try:  # belt-and-suspenders if transformers is already imported
-        from transformers.utils import logging as _hf_logging
+    # F26: configure transformers logging ONLY if it's already imported — importing it
+    # here costs seconds (the package init) and would block the TUI shell from painting.
+    # The env vars above already silence the bg thread's later transformers import; this
+    # is just belt-and-suspenders for a process that loaded transformers earlier.
+    if "transformers" in sys.modules:
+        try:
+            from transformers.utils import logging as _hf_logging
 
-        _hf_logging.set_verbosity_error()
-        _hf_logging.disable_progress_bar()
-    except Exception:  # noqa: BLE001 — transformers optional / not installed
-        pass
+            _hf_logging.set_verbosity_error()
+            _hf_logging.disable_progress_bar()
+        except Exception:  # noqa: BLE001 — transformers optional / not installed
+            pass
 
 
 class _ResilientTextIO:
@@ -307,7 +321,7 @@ class _ResilientTextIO:
     surrogate from token streaming) kills that thread, fills its bounded queue, and
     deadlocks the UI. Swallowing write/flush errors removes that death path."""
 
-    def __init__(self, real: Any) -> None:
+    def __init__(self, real: TextIO) -> None:
         object.__setattr__(self, "_real", real)
 
     def write(self, s: str) -> int:
@@ -383,12 +397,39 @@ def _silence_console_logging() -> None:
 
     import threading
 
-    def _thread_excepthook(args: Any) -> None:
+    def _thread_excepthook(args: threading.ExceptHookArgs) -> None:
         logger.opt(exception=(args.exc_type, args.exc_value, args.exc_traceback)).error(
             "Uncaught exception in thread {}", getattr(args.thread, "name", "?")
         )
 
     threading.excepthook = _thread_excepthook
+
+
+import contextlib
+
+
+@contextlib.contextmanager
+def _defer_transformers():
+    """F26: skip langchain_core's eager GPT-2-tokenizer import during the graph build.
+
+    ``langchain_core.language_models.base`` does ``try: from transformers import
+    GPT2TokenizerFast`` at import — pulling **torch (~5.7s)** even though this app counts
+    tokens with tiktoken and never uses that fallback. We temporarily make ``import
+    transformers`` raise ImportError (only if it isn't already loaded), so langchain_core
+    sets ``_HAS_TRANSFORMERS=False`` and the graph builds torch-free. transformers is
+    restored on exit, so embeddings + the DeBERTa guardrail still import it lazily later
+    (on the background warm thread / first guarded turn) — nothing is removed.
+    """
+    import sys
+
+    inserted = "transformers" not in sys.modules
+    if inserted:
+        sys.modules["transformers"] = None  # → ImportError on `import transformers`
+    try:
+        yield
+    finally:
+        if inserted:
+            sys.modules.pop("transformers", None)  # restore: real import works again
 
 
 def _launch_tui(args) -> bool:
@@ -400,40 +441,57 @@ def _launch_tui(args) -> bool:
     OFF the UI loop, so the interface never freezes (and never gets Ctrl+C'd into a
     terminal stuck in mouse-reporting mode)."""
     try:
-        from app.tui.app import DeepAgentTUI
+        from app.tui.app import DeepAgentTUI  # F26: torch-free import → shell paints fast
     except ImportError:
         return False
     import threading
 
-    from app.cli.runner import TurnRunner
+    from app.core.agent_profiles import select_profile  # torch-free
+
+    # F26: resolve the agent on the MAIN thread — the no-`--agent` picker is a console
+    # prompt and Textual hasn't taken the screen yet. Torch-free; TurnRunner (which
+    # pulls torch) is built on the background thread so the shell can paint first.
+    agent_id = select_profile(args.agent, interactive=True).agent_id
 
     # The TUI takes the alt-screen — keep logging off the console, and make console
     # writes encoding-safe BEFORE Textual captures sys.__stdout__.
     _silence_console_logging()
     _make_console_encoding_safe()
 
-    runner = TurnRunner(
-        args.user, agent=args.agent, thread_id=args.thread, interactive=True,
-        reasoning_effort=getattr(args, "think", None),
-    )
-
     graph_loop = asyncio.new_event_loop()
-    started = threading.Event()
     stop = threading.Event()
-    err: dict = {}
+
+    # F26: the app boots WITHOUT a runner — it paints a usable shell immediately and
+    # accepts (queues) input; the background build hands it the engine via attach_runner.
+    app = DeepAgentTUI(
+        graph_loop=graph_loop,
+        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
+    )
 
     def _bg() -> None:
         asyncio.set_event_loop(graph_loop)
 
         async def _hold() -> None:
+            # F26: import the graph stack with the eager GPT-2/torch import deferred, so
+            # the engine builds torch-free and fast; torch loads lazily on the warm
+            # thread (embeddings) / first guarded turn.
+            with _defer_transformers():
+                from app.cli.runner import TurnRunner  # heavy import — off the UI thread
+
             try:
+                runner = TurnRunner(
+                    args.user, agent=agent_id, thread_id=args.thread, interactive=True,
+                    reasoning_effort=getattr(args, "think", None),
+                )
                 async with runner.session():  # build graph; keep store/cp open
-                    started.set()
+                    app.call_from_thread(app.attach_runner, runner)
                     while not stop.is_set():
                         await asyncio.sleep(0.1)
-            except BaseException as exc:  # surface a build failure to the launcher
-                err["e"] = exc
-                started.set()
+            except BaseException as exc:  # surface a build failure IN the shell, not blank
+                try:
+                    app.call_from_thread(app.boot_failed, repr(exc))
+                except Exception:  # noqa: BLE001 — app not running yet / shutting down
+                    pass
 
         try:
             graph_loop.run_until_complete(_hold())
@@ -442,16 +500,8 @@ def _launch_tui(args) -> bool:
 
     thread = threading.Thread(target=_bg, name="deepagent-graph", daemon=True)
     thread.start()
-    started.wait()
-    if "e" in err:
-        raise err["e"]
-
-    app = DeepAgentTUI(
-        runner, graph_loop=graph_loop,
-        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
-    )
     try:
-        app.run()  # blocks on the main thread; owns the terminal + its own UI loop
+        app.run()  # paints the shell immediately; the engine attaches when built
     finally:
         stop.set()
         graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop

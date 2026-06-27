@@ -19,6 +19,7 @@ device-code flow and handles no credentials. :class:`OAuthPromptModal` only
 
 from __future__ import annotations
 
+from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from textual import work
@@ -40,7 +41,7 @@ _POLL_INTERVAL_S = 1.0
 
 # A "submit" maps a coroutine onto the loop the manager lives on. The app passes
 # DeepAgentTUI._submit (graph-loop marshalling); tests pass an inline awaiter.
-Submit = Callable[[Awaitable[Any]], Awaitable[Any]]
+Submit = Callable[[Coroutine[Any, Any, Any]], Awaitable[Any]]
 
 _STATE_GLYPH = {
     "connected": "●",
