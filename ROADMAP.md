@@ -144,7 +144,7 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **F** | MCP & Connectivity | **Universal MCP Connectors + OAuth (F18)** | `app/tools/mcp_client.py`, new `app/tools/mcp_manager.py` `app/tools/oauth.py`, `mcp_servers.yaml` schema, `bootstrap.py` | **Low** — owns the MCP client layer; coordinate re-ingest with `bootstrap.py` |
 | **G** | Distribution & Packaging | **Installable Package + Project Config (F19)** | `pyproject.toml`, `app/core/paths.py`, `app/core/agent_profiles.py`, new `app/cli/init.py`, CI release matrix | **Low** — own track; coordinate config-discovery with `agent_profiles.py` |
 | **H** | Embeddability & Extensibility | **SDK Facade (F20)**, **Capability Registry+Manager (F21)**, **Flavours (F22)**, **Capability TUI+Cmds (F23)** | new `deepagent/`, new `app/capabilities/`, `flavours/`, CLI re-wire (`main.py`/`runner.py`/`chat_once.py`), `app/tui/capability_panel.py`, `agent_profiles.py` (flavour loader) | **Low** — new packages + front-door re-wire; no graph/`AgentState` change. Coordinate `agent_profiles.py` (flavour loader) + `app/tui/app.py` (panel) |
-| **I** | Performance & Startup | **Fast Startup & Background Model Warmup (F24)** | `app/core/embeddings.py` (new), `config.py`, `store.py`, `graph.py`, `registry.py`, `retriever.py`, `model_specs.py`, `runner.py`, `main.py`, `app/tui/` | **Low** — no graph/`AgentState` change; "defer, don't degrade" overlays existing seams. Coordinate the `get_embeddings()` callers (memory/tools/rag) through the new provider |
+| **I** | Performance & Startup | **Fast Startup & Background Model Warmup (F24)**, **Background MCP Connect + Startup Indicator (F25)** | `app/core/embeddings.py` (new), `config.py`, `store.py`, `graph.py`, `registry.py`, `retriever.py`, `model_specs.py`, `runner.py`, `main.py`, `app/tui/` | **Low** — no graph/`AgentState` change; "defer, don't degrade" overlays existing seams. Coordinate the `get_embeddings()` callers (memory/tools/rag) through the new provider |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
 (Hooks → Permission/Handoff). Tracks A, C, D run concurrently with B but
@@ -1181,6 +1181,41 @@ Parallel-safe · Risks · Acceptance · Size.**
   cache; `● warming…` indicator clears on ready; `mypy .` clean; memory/tools/rag
   suites pass unchanged (no accuracy change).
 - **Size:** L.
+
+---
+
+### F25 — Background MCP Connect + Startup Indicator  *(Track I · dep: F24)*
+
+- **Goal:** Paint the interactive UI before MCP servers finish connecting (~24-30s in
+  a real config), so the TUI appears at ~build time (~9.5s) instead of after MCP
+  settles — with MCP tools appearing live as each server connects and an honest
+  `● warming model · connecting MCP (n)…` indicator.
+- **Codebase impact:** Low/additive. `TurnRunner._rebuild`
+  ([runner.py:155-176](app/cli/runner.py)) awaits `mcp_manager.connect_all()` before
+  the build is painted; F25 wires the graph with **local tools**, paints, then
+  connects MCP on a **background task** (interactive only — headless still awaits so
+  its single turn has the full surface). The `McpManager` already connects
+  concurrently and ingests each server's tools into the shared live registry
+  ([mcp_manager.py:127-199](app/tools/mcp_manager.py)), so MCP tools appear in
+  discovery as they come online — no manager change.
+- **Files:** [runner.py](app/cli/runner.py) (`_mcp_task`, `_connect_mcp`,
+  `_cancel_mcp_task`, `_rebuild` reorder, `session()` cleanup, `startup_status()`),
+  [app/tui/widgets.py](app/tui/widgets.py) (`StatusFooter.set_startup`),
+  [app/tui/app.py](app/tui/app.py) (on_mount poll, stop-on-ready),
+  [main.py](app/main.py) (REPL banner hint). Full design:
+  [`docs/planning/25-background-mcp-connect.md`](docs/planning/25-background-mcp-connect.md).
+- **Approach:** "Defer, don't degrade" for tools: local tools fully available at
+  paint; MCP tools (already best-effort/non-fatal) arrive within seconds, never
+  surfacing wrong data (discovery only ever returns registered tools). A unified
+  indicator polls `startup_status()` (model warm + MCP connecting) until both settle.
+- **Depends on:** F24 (shipped). **Parallel-safe:** Yes — no graph/`AgentState` change.
+- **Risks:** A first turn needing a not-yet-connected MCP tool (best-effort by design;
+  indicator shows tools arriving; headless awaits); background-task teardown (cancel +
+  await before `aclose()`).
+- **Acceptance:** Interactive paints before `connect_all` completes; headless still
+  awaits; MCP tools appear live; indicator clears on ready; clean teardown; `mypy .`
+  clean; suite green.
+- **Size:** M.
 
 ---
 

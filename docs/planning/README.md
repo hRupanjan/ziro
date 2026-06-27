@@ -49,6 +49,7 @@ acceptance criteria, testing, and a phased task checklist.
 | 22 | Flavours *(plan pending)* | H | 7 | 21, 19 | M |
 | 23 | Capability TUI Panel + Commands *(plan pending)* | H | 7 | 21, 20, 12, 14 | M |
 | 24 | [Fast Startup & Background Model Warmup](24-fast-startup.md) | I | — (indep.) | — | L |
+| 25 | [Background MCP Connect + Startup Indicator](25-background-mcp-connect.md) | I | — | 24 | M |
 
 > **Batch 2 (15–19)** adds two new tracks — **F** (MCP & Connectivity, plan 18)
 > and **G** (Distribution & Packaging, plan 19) — plus three Track-E TUI add-ons
