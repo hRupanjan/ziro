@@ -12,14 +12,24 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Skills library** — index `SKILL.md` files; agent retrieves relevant skills and loads reference files on demand
 - **Progressive tool loading** — tools are deferred by default; the LLM discovers and activates only what it needs via `search_tools` / `load_tools`
 - **Subagents** — delegate a self-contained subtask to a child subagent in isolated context; subagents are single-file `*.agent.md` definitions (persona + scoped tools/skills) with inherited, never-widened permissions
+- **Tool permissions (F06)** — per-agent allow/deny/ask policy over tool/namespace globs; `ask` triggers a human-in-the-loop approval, with allow-once / allow-thread / allow-always memory; `shell:*` ships dangerous-default-deny
+- **Hooks (F01)** — declarative lifecycle interception (`session_start`, `pre/post_turn`, `pre/post_tool`, `pre/post_model`); Python-dotted or shell callables with glob matchers; powers permission gating, shell audit, memory reflection
+- **Human handoff (F07)** — optional `request_handoff` tool that pauses the turn for a human operator and injects their reply back into the conversation
+- **Task / todo list (F08)** — `write_todos` / `update_todo` state tools; the running todo list renders in the TUI side pane
+- **Self-improving memory (F03)** — per-agent `memory_policy.yaml` governs how facts are extracted and reflected into long-term store
+- **Multimodal input (F02)** — attach images via `/img <path>` or `--attach`; vision-capable models receive image blocks, text-only models degrade gracefully (`attachment_policy.yaml`)
 - **Web fetch** — optional SSRF-guarded `web_fetch(url)` tool that returns cleaned, length-capped page text
 - **Shell execution** — optional `run_shell` tool that runs real commands on the host or in a Docker sandbox; default-deny + human approval (F06/HITL), denylist backstop, timeout + process-tree kill, output caps, env scrubbing, and full audit
 - **Local voice** — optional push-to-talk speech I/O (F11): faster-whisper STT + Piper TTS, fully on-device, no cloud key required (cloud STT/TTS also pluggable)
-- **MCP support** — connect external MCP servers (stdio, SSE, streamable HTTP); their tools enter the same discovery surface
+- **MCP support (F18)** — connect external MCP servers (stdio, SSE, streamable HTTP, WebSocket) with **OAuth**; a live `McpManager` (re)ingests tools into the shared registry, persistent sessions cut per-call latency, failures non-fatal
+- **Interactive TUI (F12)** — Textual front-end (transcript, todo/active-tools side pane, status footer, approval modal); paints in ~1.6s and is usable while the engine builds on a background thread (F26); slash-commands, **live themes** (carbon/nord/gruvbox), a **context-usage meter** (F16), and an **MCP control panel** (F17, Ctrl+O)
+- **Slash commands (F14)** — `/help /agent /thread /model /theme /think /clear /voice /img /mcp /stop /save /quit` dispatched in the driver loop before the LLM (no model call, no transcript pollution)
+- **Chat queue (F13)** — in-flight buffer captures mid-turn input; optional background worker pool (`chat_once --submit/--status`) survives restart
 - **Guardrails** — configurable input/output guards (regex injection, ML classifier, PII, Llama Guard content safety); YAML-driven, no code changes to add rules
 - **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via the agent's `agent_config.yaml`
 - **Resilient replies** — empty reasoning-only turns are re-prompted once, then served a non-blank fallback rather than a blank message
-- **Thinking / reasoning** — optional extended reasoning via `OPENROUTER_REASONING_EFFORT`
+- **Thinking / reasoning** — optional extended reasoning via `OPENROUTER_REASONING_EFFORT`, switchable live with `/think <high|medium|low|off>` (F15)
+- **Fast startup** — embeddings warmup is off the critical path (F24); the TUI shell + graph build are torch-free, torch loads on a background thread (F26)
 - **Dual backends** — dev (SQLite + FAISS, zero infra) / prod (PostgreSQL + pgvector)
 - **Observability** — Langfuse and LangSmith tracing, both optional
 
@@ -114,6 +124,26 @@ python -m app.cli.show_graph --format mermaid -o g.md # Mermaid to file
 python -m app.cli.show_graph --format png -o g.png    # PNG (requires graphviz system package)
 ```
 
+### Slash commands (in-session)
+
+Typed into the running session (TUI or REPL), dispatched before the LLM — no model call, no transcript pollution (F14):
+
+| Command | Purpose |
+|---|---|
+| `/help` (`/h`) | List commands |
+| `/agent [id]` | Switch agent (rebuilds the session, fresh thread) |
+| `/thread [id]` | Switch / resume a thread |
+| `/model [id]` | Switch the model (rebuilds the LLM) |
+| `/theme [name]` | Switch the UI theme live + persist (carbon / nord / gruvbox) |
+| `/think <high\|medium\|low\|off>` | Set reasoning effort live (F15) |
+| `/clear` | Start a fresh thread (same agent) |
+| `/voice [on\|off]` | Toggle push-to-talk voice I/O (needs `--voice` + `voice_policy`) |
+| `/img <path> [text]` | Attach an image to this turn (F02) |
+| `/mcp [server]` | Show MCP servers (TUI: open the control panel, Ctrl+O) |
+| `/stop` (`/halt`) | Abort the turn currently in flight (Ctrl+S in the TUI) |
+| `/save [path]` | Save the transcript to a JSON file |
+| `/quit` (`/exit`, `/q`) | Exit the session |
+
 ## Architecture
 
 ```
@@ -148,7 +178,7 @@ Discovery loop: `search_tools("<keyword>")` → pick names → `load_tools([...]
 
 External MCP servers are declared in the agent's `mcp_servers.yaml`. On startup, tool metadata is fetched from all enabled servers and registered into the `ToolRegistry` under their server name as namespace. MCP tools enter the same deferred-discovery surface as local tools — they are NOT bound to the LLM until activated via `load_tools`.
 
-Supported transports: `stdio`, `sse`, `streamable_http`. Server failures are non-fatal; the rest of the registry is unaffected.
+Supported transports: `stdio`, `sse`, `streamable_http`, `websocket`, plus **OAuth** (F18). A live `McpManager` (`app/tools/mcp_manager.py`) owns per-server state and a `ServerStatus` snapshot, holds a persistent session per server (one owner task keeps it open so tool calls reuse it — large latency win), and re-ingests tools into the shared registry on every connect so discovery stays current. `connect` / `disconnect` / `reconnect` are driven live from the F17 panel or `/mcp`. `OAuthConfig` picks the flow (auto / authorization_code / device_code; device-code when headless); tokens are cached and refreshed per request. Server failures are non-fatal; the rest of the registry is unaffected.
 
 ### Subagents
 
@@ -198,6 +228,34 @@ tts_model: data/voices/en_US-amy-medium.onnx   # path to the downloaded .onnx (c
 
 Run with `python -m app.main --user <id> --voice`, or toggle `/voice on` in the TUI (Ctrl+R to start/stop recording). Piper voices come from the Rhasspy catalog (`<lang>-<name>-<quality>`); download others with `python -m piper.download_voices <voice-id> --download-dir data/voices` and point `tts_model` at the new `.onnx`. The `researcher` agent ships voice-enabled.
 
+### Tool Permissions (F06)
+
+Every tool call passes a per-agent permission gate (`app/permissions/`) wired as a `pre_tool` hook. The agent's `permissions.yaml` declares `allow` / `deny` / `ask` globs over tool/namespace qualified names plus a `default_action`; `dangerous_default_deny` (ships `["shell:*"]`) forces a default-deny for dangerous namespaces. An `ask` decision raises a human-in-the-loop interrupt (the TUI `ApprovalModal`, REPL prompt, or auto-deny in `chat_once`); approvals can be remembered once, for the thread, or always (`remember_default_scope`, persisted per user/agent). Tool args are redacted (secrets masked, long values truncated) before display.
+
+### Hooks (F01)
+
+`app/hooks/` is a declarative lifecycle-interception layer. An agent's `hooks.yaml` lists `HookSpec` entries — each binds a `HookEvent` (`session_start`, `pre_turn`, `post_turn`, `pre_tool`, `post_tool`, `pre_model`, `post_model`), an fnmatch `matcher` (over tool qualified names for tool events), and a callable (Python dotted path or shell command). Hooks return a `HookDecision` (`allow` / `deny` / `modify` / `interrupt`); the runner short-circuits on deny/interrupt and folds `modify`. Hooks are ordered once at startup, so a no-hook registry has zero per-turn cost. This path powers the F06 permission gate and the F10 shell audit (`*run_shell` pre/post_tool).
+
+### Human Handoff (F07)
+
+An optional `request_handoff(reason)` core tool (`app/handoff/`) lets the agent escalate to a human. It pauses the turn, surfaces the reason to an operator, accepts a human-authored reply, and resumes with that reply injected as the next message (assistant or tool, per config). The agent's `handoff_policy.yaml` (`HandoffConfig`) sets `enabled`, the operator prompt, a timeout with an `on_timeout` fallback, and `inject_as`.
+
+### Task / Todo List (F08)
+
+`app/tasks/` adds state-based todo tracking via two core tools: `write_todos(todos)` (full rewrite) and `update_todo(id, status|content|result)`. Todos live in `AgentState.todos` (merged by a per-id reducer), survive checkpointing, and render live in the TUI side pane. A todo can carry an `agent_id` to mark subagent delegation.
+
+### Multimodal Input (F02)
+
+Images attach via the `/img <path>` directive or the CLI `--attach` flag (`app/io/attachments.py`). `build_human_message` checks `supports_multimodal(model)`: vision-capable models receive base64 data-URI image blocks in a multimodal `HumanMessage`; text-only models get a graceful notice instead. Bounded by the agent's `attachment_policy.yaml` (`enabled`, `max_image_bytes`, `allowed_image_types`).
+
+### Interactive TUI & Themes (F12 / F16 / F17)
+
+`app/tui/` is a Textual front-end over the shared `TurnRunner`: a transcript, a todo/active-tools side pane, a status footer, and an `ApprovalModal` rendering the shared HITL interrupt. It paints in ~1.6s and is usable immediately while the engine builds on a background thread — any turn typed early is queued and runs in order (F26). Extras:
+
+- **Themes** — `app/tui/theme.py` maps semantic color slots (not literal hex) to Textual + Rich widgets. Carbon (amber + steel on carbon black) is the default; `nord` and `gruvbox` also ship. Palettes are discovered from three roots (bundled `app/tui/themes/`, project `./themes/`, home `~/.deepagent/themes/`); `/theme [name]` swaps live and persists to `data/ui_prefs.json`.
+- **Context meter (F16)** — a `ContextMeter` widget reveals at ≥50% of the usable input budget and shades muted → amber → red as the request approaches the compaction trigger, with a trip-line marker at the trigger line.
+- **MCP control panel (F17)** — `Ctrl+O` (or `/mcp` in the TUI) opens a modal `McpPanel`: a live table of servers (state, transport, auth, tool count) with Connect / Disconnect / Reconnect, tool peek, and an OAuth device-code prompt.
+
 ### Context Compaction
 
 Each agent has a `compaction_policy.yaml`. When a turn's request exceeds `trigger_pct` of the model's *usable input budget* (window minus reserved output and schema headroom), the `compaction` node folds older messages into a **running summary** (injected into the system prompt) and drops them from live history via `RemoveMessage` — shrinking both the in-flight request and the persisted checkpoint. The `keep_recent_min` most-recent messages are always kept verbatim, and the split is chosen to never orphan a `ToolMessage` from its parent call.
@@ -216,6 +274,9 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `load_tools(names)` | Meta | Activate deferred tools for this thread |
 | `list_tools(namespace)` | Meta | Browse all tools by namespace |
 | `unload_tools(names)` | Meta | Deactivate tools to free context |
+| `write_todos(todos)` | Core | Rewrite the turn's todo list (F08); renders in the TUI side pane |
+| `update_todo(id, …)` | Core | Update one todo's status/content/result (F08) |
+| `request_handoff(reason)` | Core | Pause the turn for a human operator and inject their reply (F07); gated by `handoff_policy.yaml` |
 | `spawn_subagent(agent_id, task)` | Deferred | Delegate a self-contained subtask to a child subagent in isolated context; returns one concise result |
 | `dispatch_subagents(tasks)` | Deferred | Parallel fan-out (gated by `enable_parallel`); one result block per child |
 | `get_subagent_transcript(run_id)` | Deferred | Pull a past child run's full transcript on demand (capped) |
@@ -262,6 +323,14 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/cli/manage_agents.py` | Scaffold, list, enable/disable, and configure agents |
 | `app/cli/show_graph.py` | Visualize the LangGraph state machine (ASCII, Mermaid, PNG) |
 | `app/subagents/` | `models.py` (`SpawnPolicy` etc.), `orchestrator.py` (`SpawnContext`, graph cache, rights intersection, skill-scope threading), `tool.py` (`make_subagent_tools`) |
+| `app/permissions/` | F06: `models.py` (`PermissionPolicy`/`PermissionDecision`/`PermissionRequest`), `gate.py`/`policy.py` (evaluate + arg redaction), `hook.py` (pre_tool wiring), `store.py` (durable grants) |
+| `app/hooks/` | F01: `models.py` (`HookEvent`/`HookSpec`/`HookContext`/`HookDecision`), `registry.py`, `runner.py`, `callables.py` (Python/shell callables) |
+| `app/handoff/` | F07: `models.py` (`HandoffConfig`), `tools.py` (`request_handoff`); gated by `handoff_policy.yaml` |
+| `app/tasks/` | F08: `models.py` (`Todo`/`TodoStatus`), `tools.py` (`write_todos`/`update_todo`), `reducer.py`, `render.py` |
+| `app/io/attachments.py` | F02: `AttachmentConfig`, `parse_attachments`, `to_image_block`, `build_human_message` (multimodal vs text-only) |
+| `app/tui/theme.py` + `themes/` | Theme palettes (`Palette`, carbon/nord/gruvbox, `discover_palettes`, live `set_active`); `app/core/ui_prefs.py` persists the choice |
+| `app/tui/mcp_panel.py` | F17: `McpPanel` modal + `OAuthPromptModal` (device-code prompt) |
+| `app/tools/mcp_manager.py` + `mcp_models.py` | F18: `McpManager` (connect/disconnect/reconnect, persistent sessions, re-ingest), `ServerStatus`/`ToolSpec`/`OAuthConfig` |
 | `app/webfetch/` | `models.py` (`WebFetchConfig`), `tool.py` (`web_fetch`, SSRF guard, HTML→text); gated by `webfetch_policy.yaml` |
 | `app/tools/shell.py` + `shell_models.py` | F10 shell: `ShellGate`, host + sandbox executors, `make_shell_tool`, output caps, process-tree kill; `ShellConfig`/`GateDecision` |
 | `app/tools/shell_audit.py` | F10 audit hooks (`log_intent`/`log_outcome`) → `data/audit/shell-audit.jsonl` / `tool_audit` table |
@@ -275,8 +344,13 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/agents/<id>/subagent_policy.yaml` | Per-parent spawn policy (`enabled`, `allowed_children`/`denylist`, `max_depth`, spawn/parallel caps) |
 | `app/agents/<id>/webfetch_policy.yaml` | Per-agent web-fetch policy (`enabled` master flag, SSRF/scheme/host controls, content cap) |
 | `app/agents/<id>/shell_policy.yaml` | Per-agent shell policy (`enabled`, `mode` host/sandbox, denylist/allowlist, timeout, output cap, env passthrough, sandbox launcher/image) |
-| `app/agents/<id>/permissions.yaml` | Per-agent F06 tool-permission policy (allow/deny/ask globs; `shell:*` default-deny) |
-| `app/agents/<id>/hooks.yaml` | Per-agent lifecycle hooks (e.g. `*run_shell` audit pre/post_tool entries) |
+| `app/agents/<id>/permissions.yaml` | Per-agent F06 tool-permission policy (allow/deny/ask globs; `shell:*` default-deny; remember scope) |
+| `app/agents/<id>/hooks.yaml` | Per-agent F01 lifecycle hooks (events, glob matcher, Python/shell callable; e.g. `*run_shell` audit pre/post_tool) |
+| `app/agents/<id>/handoff_policy.yaml` | Per-agent F07 human-handoff policy (`enabled`, operator prompt, timeout/fallback, `inject_as`) |
+| `app/agents/<id>/attachment_policy.yaml` | Per-agent F02 multimodal policy (`enabled`, `max_image_bytes`, `allowed_image_types`) |
+| `app/agents/<id>/memory_policy.yaml` | Per-agent F03 self-improving-memory policy (fact extraction / reflection) |
+| `app/agents/<id>/voice_policy.yaml` | Per-agent F11 voice policy (`enabled`, STT/TTS backend + model) |
+| `app/agents/<id>/queue_policy.yaml` | Per-agent F13 queue policy (in-flight always on; background worker default off) |
 | `app/agents/<id>/meta.yaml` | Agent `name`, `description`, `enabled`, `model` |
 | `app/agents/.subagents/<id>.agent.md` | Single-file subagent definition (frontmatter persona/tools/skills + Markdown system prompt) |
 | `app/agents/registry.yaml` | Records the default agent id |
