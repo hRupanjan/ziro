@@ -1,5 +1,11 @@
-# Life-coach tool policy. Skills + RAG + memory are core; the coaching skill is
-# discovered via search_skills on the first turn.
+# Generalist problem-solver tool policy. Skills + RAG + memory + planning are core.
+# web_fetch is core (not deferred) so the agent — and any subagent it spawns —
+# always holds it without a discovery round-trip; subagent rights are the
+# intersection of the child's request and the parent's core, so a core web_fetch
+# is inherited by scout/solver children. Subagent spawning is core too, so the
+# agent reaches for delegation directly instead of discovering it first.
+# Shell stays DEFERRED + HITL-gated (dangerous): discovered via search_tools,
+# approved per call. See shell_policy.yaml / permissions.yaml.
 core_tools:
   - "rag:search_rag"
   - "rag:search_skills"
@@ -8,6 +14,9 @@ core_tools:
   - "tasks:write_todos"
   - "tasks:update_todo"
   - "handoff:request_handoff"
+  - "webfetch:web_fetch"
+  - "subagent:spawn_subagent"
+  - "subagent:dispatch_subagents"
 
 search_k: 5
 max_active: 20

@@ -1,7 +1,8 @@
-# Shell execution policy (F10). DEFAULT: OFF — presence of this file does not
-# enable it. With enabled:false the run_shell tool is never registered, so it is
-# invisible to discovery (search_tools) and cannot be loaded or run.
-enabled: false
+# Shell execution policy (F10). Enabled so the generalist can actually solve
+# problems that need the shell (run code, inspect files, drive tools). It is
+# STILL default-deny at the F06 permission layer until permissions.yaml allow-
+# lists it, and that file pairs allow+ask so every command is HITL-approved.
+enabled: true
 
 # host → run on the host (Claude-Code default). sandbox → secure shell env.
 mode: host
