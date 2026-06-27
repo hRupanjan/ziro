@@ -141,9 +141,11 @@ def test_startup_status_ready_when_warm_and_settled(monkeypatch):
     _patch_provider_ready(monkeypatch, True)
     r.mcp_manager = _FakeManager(statuses={"a": _Status("connected")})  # type: ignore[assignment]
     r._mcp_task = _Task(done=True)  # type: ignore[assignment]
+    r.graph = object()  # F26: ready also requires the graph to be built (build_ready)
     s = r.startup_status()
     assert s["model_ready"] is True
     assert s["mcp_done"] is True
+    assert s["build_ready"] is True
     assert s["ready"] is True
 
 

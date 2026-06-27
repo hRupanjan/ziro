@@ -223,12 +223,17 @@ class TurnRunner:
             st = self.mcp_manager.status()
             total = len(st)
             connecting = sum(1 for s in st.values() if s.state == "connecting")
+        # F26: the graph is compiled (turns can run) iff self.graph is set. This is
+        # the gate the TUI uses to drain queued input; ``ready`` (which clears the
+        # startup indicator) additionally requires the model warm + MCP settled.
+        build_ready = self.graph is not None
         return {
+            "build_ready": build_ready,
             "model_ready": model_ready,
             "mcp_connecting": connecting,
             "mcp_total": total,
             "mcp_done": mcp_done,
-            "ready": model_ready and mcp_done,
+            "ready": build_ready and model_ready and mcp_done,
         }
 
     def _rebuild_graph(self) -> None:
