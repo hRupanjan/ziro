@@ -129,11 +129,12 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
 
 ### Instant Usable TUI (F26)
 
-`python -m app.main` paints the Textual shell in **~1.9s** (was ~10-11s) and it is
-**usable immediately** — input box, transcript, footer — while the heavy ML/LLM
-imports (torch, ~5.7s) and graph build (~5s) finish on the background thread. Nothing
-is removed: any turn typed before the engine is ready is **queued** and runs, in
-order, once it is.
+`python -m app.main` paints the Textual shell in **~1.6s** (was ~10-11s) and it is
+**usable immediately** — input box, transcript, footer — while the engine builds on
+the background thread. The build itself is now **torch-free** (`build_ready` in ~5s,
+was ~10-22s); torch (~5.7s) loads on the background *warm* thread (embeddings) /
+first guarded turn, not in the build path. Nothing is removed: any turn typed before
+the engine is ready is **queued** and runs, in order, once it is.
 
 - **Torch-free shell** — `import app.main` and `import app.tui.app` stay torch-free
   (subprocess tests guard it): the graph-stack imports moved into the REPL `chat()`
@@ -147,6 +148,13 @@ order, once it is.
   is False (`/quit` works via `_try_local_command`); `_tick_startup` flips
   `_build_ready` from `startup_status()["build_ready"]` and drains the queue in order.
   The footer shows `● starting…` → `warming model` → `connecting MCP` → clear.
+- **Torch-free build** — `app/main.py:_defer_transformers()` temporarily blocks the
+  `transformers` import while the bg thread imports the graph stack, so
+  langchain_core skips its eager GPT-2-tokenizer import (the app counts tokens with
+  tiktoken). `app/guardrails/backends.py` imports `transformers.pipeline` lazily
+  (`_load_pipeline`). So `build_graph` is torch-free; torch loads on the warm thread.
+  Also: `_silence_console_logging` must not import `transformers` (it's gated on
+  `"transformers" in sys.modules`) or it would block the paint.
 - See `docs/planning/26-instant-usable-tui.md`.
 
 ### Tools available to the LLM
