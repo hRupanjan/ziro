@@ -344,6 +344,26 @@ class StatusFooter(Static):
         )
         self._set(self._session_line)
 
+    def set_startup(self, status: dict | None) -> None:
+        """F25: prepend a ``● warming model · connecting MCP (n)…`` indicator while
+        background startup work is in flight; clears to the plain session line once
+        ``ready`` (or no status). Honest progress — never implies wrong data."""
+        if not status or status.get("ready"):
+            self._set(self._session_line)
+            return
+        parts: list[str] = []
+        if not status.get("model_ready"):
+            parts.append("warming model")
+        if not status.get("mcp_done") and status.get("mcp_total"):
+            parts.append(f"connecting MCP ({status.get('mcp_connecting', 0)})")
+        if not parts:
+            self._set(self._session_line)
+            return
+        amber = active().primary
+        self._set(
+            f"[{amber}]● {' · '.join(parts)}…[/{amber}]  [dim]|[/dim]  {self._session_line}"
+        )
+
     def update_usage(self, values: dict) -> None:
         amber = active().primary
 

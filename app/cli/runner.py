@@ -14,6 +14,7 @@ path, and the single-shot ``chat_once`` all funnel their turn through
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import uuid
 from contextlib import asynccontextmanager
@@ -120,6 +121,8 @@ class TurnRunner:
         self._registry: "ToolRegistry | None" = None
         # F18: the live MCP connection manager (owns sessions; F17 panel drives it).
         self.mcp_manager: "McpManager | None" = None
+        # F25: the in-flight background MCP connect task (interactive paint-before-MCP).
+        self._mcp_task: "asyncio.Task | None" = None
         self._config = self._build_config()
 
     def _build_config(self) -> RunnableConfig:
@@ -174,11 +177,59 @@ class TurnRunner:
         # idempotently. connect_all() is non-fatal — a down/unauthenticated server
         # degrades to state="error" and never breaks the rest.
         if self.mcp_manager is not None:
+            await self._cancel_mcp_task()  # F25: stop a prior in-flight connect first
             await self.mcp_manager.aclose()
         self.mcp_manager = McpManager(registry, self.profile.load_mcp_config())
-        await self.mcp_manager.connect_all()
         self._registry = registry
+        # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
+        # MCP — backgrounded in interactive mode (tools appear live as servers come
+        # online), awaited headless (the single turn needs the full surface).
         self._wire_graph(llm)
+        await self._connect_mcp()
+
+    async def _connect_mcp(self) -> None:
+        """F25: connect MCP servers. Interactive → BACKGROUND task (the UI paints
+        before servers settle; each server's tools are ingested into the live registry
+        as it connects). Headless → AWAIT (the single ``-p``/``chat_once`` turn must
+        see the full tool surface)."""
+        assert self.mcp_manager is not None
+        if not self.interactive:
+            await self.mcp_manager.connect_all()
+            return
+        self._mcp_task = asyncio.create_task(self.mcp_manager.connect_all())
+
+    async def _cancel_mcp_task(self) -> None:
+        """Cancel + await an in-flight background connect (teardown / re-_rebuild)."""
+        task, self._mcp_task = self._mcp_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 — best-effort
+                pass
+
+    def startup_status(self) -> dict:
+        """F25: snapshot of background-warm progress for the UI indicator. Reads are
+        atomic (enum, ``task.done()``) and ``status()`` returns a dict copy over
+        init-fixed keys, so this is safe to call from the TUI (UI) thread while the
+        build runs on the graph loop. ``ready`` ⇒ model warm AND MCP connect settled."""
+        from app.core.embeddings import get_provider
+
+        model_ready = get_provider().is_ready()
+        task = self._mcp_task
+        mcp_done = task is None or task.done()
+        connecting = total = 0
+        if self.mcp_manager is not None:
+            st = self.mcp_manager.status()
+            total = len(st)
+            connecting = sum(1 for s in st.values() if s.state == "connecting")
+        return {
+            "model_ready": model_ready,
+            "mcp_connecting": connecting,
+            "mcp_total": total,
+            "mcp_done": mcp_done,
+            "ready": model_ready and mcp_done,
+        }
 
     def _rebuild_graph(self) -> None:
         """Light rebuild: a new llm + the graph that binds it, reusing the LIVE
@@ -225,6 +276,7 @@ class TurnRunner:
                 try:
                     yield self
                 finally:
+                    await self._cancel_mcp_task()  # F25: stop a bg connect first
                     if self.mcp_manager is not None:
                         await self.mcp_manager.aclose()
 

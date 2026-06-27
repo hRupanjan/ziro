@@ -91,6 +91,7 @@ class DeepAgentTUI(App):
         self._voice_on = False
         self._recorder: "Recorder | None" = None       # non-blocking mic recorder (built lazily)
         self._record_timer: "Timer | None" = None   # max-seconds auto-stop safety
+        self._startup_timer: "Timer | None" = None  # F25: background-warm indicator poll
 
     @staticmethod
     def _load_agent_ids() -> list[str]:
@@ -152,6 +153,22 @@ class DeepAgentTUI(App):
         self._refresh_footer()
         self.query_one(SidePane).update_state([], [])
         self.query_one(Input).focus()
+        # F25: poll background-warm progress (embedding model + MCP connect) and show
+        # an honest indicator in the footer until both settle, then stop polling.
+        self._startup_timer = self.set_interval(0.4, self._tick_startup)
+
+    def _tick_startup(self) -> None:
+        try:
+            status = self.runner.startup_status()  # cross-thread reads only
+        except Exception:  # noqa: BLE001 — never let the indicator crash the UI
+            return
+        try:
+            self.query_one(StatusFooter).set_startup(status)
+        except Exception:  # noqa: BLE001 — footer not mounted yet / shutting down
+            return
+        if status.get("ready") and self._startup_timer is not None:
+            self._startup_timer.stop()
+            self._startup_timer = None
 
     # ---- cross-loop plumbing: run graph work on the background loop ----
 
