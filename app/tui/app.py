@@ -70,12 +70,19 @@ class DeepAgentTUI(App):
     # F15: the Ctrl+T cycle order (also used to advance from the current value).
     _THINK_CYCLE = ("off", "low", "medium", "high")
 
-    def __init__(self, runner: TurnRunner, graph_loop: "asyncio.AbstractEventLoop | None" = None,
+    def __init__(self, runner: "TurnRunner | None" = None,
+                 graph_loop: "asyncio.AbstractEventLoop | None" = None,
                  initial_theme: str | None = None) -> None:
         super().__init__()
         self.runner = runner
         self._initial_theme = initial_theme
         self._busy = False
+        # F26: a provided runner ⇒ already built (tests / back-compat). None ⇒ BOOT
+        # mode — the shell paints and accepts input while the engine builds on a
+        # background thread; the built runner arrives via attach_runner(). Input typed
+        # before then is queued and replayed, in order, once the engine is ready.
+        self._pending_input: list[str] = []
+        self._build_ready: bool = runner is not None
         # The graph (turns, agent/model switches) runs on a DEDICATED background
         # event loop so its blocking work — guardrail/embedding model inference, MCP
         # respawn — never freezes the UI loop. None ⇒ run inline on the UI loop
@@ -83,8 +90,11 @@ class DeepAgentTUI(App):
         self._graph_loop = graph_loop
         self._ui_loop: "asyncio.AbstractEventLoop | None" = None  # captured on_mount (the Textual event loop)
         # The same command surface the REPL ships, used for /-suggestions + /help.
-        self.commands = CommandRegistry()
-        register_builtins(self.commands)
+        # Registering pulls the (torch-loading) builtins import, so in boot mode it is
+        # deferred to attach_runner(); a provided runner registers now.
+        self.commands: "CommandRegistry | None" = None
+        if runner is not None:
+            self._register_commands()
         self._agent_ids = self._load_agent_ids()
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
         self._voice_session: "VoiceSession | None" = None
@@ -101,6 +111,45 @@ class DeepAgentTUI(App):
             return [p.agent_id for p in list_agent_profiles()]
         except Exception:  # noqa: BLE001
             return []
+
+    def _register_commands(self) -> None:
+        """Build the slash-command registry. Imported lazily because builtins pulls in
+        the graph stack (torch); see attach_runner / the boot-mode deferral."""
+        from app.commands.builtins import register_builtins
+        from app.commands.registry import CommandRegistry
+
+        self.commands = CommandRegistry()
+        register_builtins(self.commands)
+
+    def attach_runner(self, runner: "TurnRunner") -> None:
+        """F26: hand the built engine to the booted shell (called via
+        ``call_from_thread`` from the background build). Registers commands, marks the
+        build ready, fills in the footer, refreshes the suggestion list, and replays
+        any input queued while booting — in order."""
+        self.runner = runner
+        if self.commands is None:
+            self._register_commands()
+        assert self.commands is not None  # _register_commands set it
+        self._build_ready = True
+        try:
+            self._refresh_footer()
+            self.query_one(CommandSuggestions).set_commands(self.commands.all())
+        except Exception:  # noqa: BLE001 — widgets may not be mounted yet
+            pass
+        self._drain_pending()
+
+    def boot_failed(self, message: str) -> None:
+        """F26: surface a background-build failure in the transcript instead of a blank
+        screen or a raw traceback; the shell stays usable (e.g. /quit)."""
+        try:
+            self.query_one(TranscriptLog).write(
+                f"[bold red]startup failed:[/bold red] {message}"
+            )
+            if self._startup_timer is not None:
+                self._startup_timer.stop()
+                self._startup_timer = None
+        except Exception:  # noqa: BLE001
+            pass
 
     @staticmethod
     def _model_ids() -> list[str]:
@@ -131,7 +180,8 @@ class DeepAgentTUI(App):
                 yield TranscriptLog(id="transcript")
                 # Above the chatbox: suggestions (when typing '/') and the loader.
                 yield CommandSuggestions(
-                    self.commands.all(), arg_providers, id="suggestions"
+                    self.commands.all() if self.commands else [],
+                    arg_providers, id="suggestions",
                 )
                 yield WorkingIndicator(id="working")
                 yield Input(
@@ -158,10 +208,24 @@ class DeepAgentTUI(App):
         self._startup_timer = self.set_interval(0.4, self._tick_startup)
 
     def _tick_startup(self) -> None:
+        if self.runner is None:
+            # F26: boot mode — the engine is still importing/building on the bg thread;
+            # show a plain "starting…" until attach_runner() hands us the runner.
+            try:
+                self.query_one(StatusFooter).set_startup(
+                    {"build_ready": False, "mcp_done": True, "mcp_total": 0, "ready": False}
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            return
         try:
             status = self.runner.startup_status()  # cross-thread reads only
         except Exception:  # noqa: BLE001 — never let the indicator crash the UI
             return
+        # F26: the moment the graph is compiled, mark ready + replay queued input.
+        if status.get("build_ready") and not self._build_ready:
+            self._build_ready = True
+            self._drain_pending()
         try:
             self.query_one(StatusFooter).set_startup(status)
         except Exception:  # noqa: BLE001 — footer not mounted yet / shutting down
@@ -181,6 +245,7 @@ class DeepAgentTUI(App):
 
     async def _submit_turn(self, human: "HumanMessage") -> "TurnResult":
         """Run one turn on the graph loop, with renderers/sinks marshalled to the UI."""
+        assert self.runner is not None  # only reached via _dispatch_line when build_ready
         if self._graph_loop is None:
             return await self.runner.run_turn(
                 human, renderer=self._approve, on_event=self._on_event
@@ -206,6 +271,12 @@ class DeepAgentTUI(App):
         return await asyncio.wrap_future(fut)
 
     def _refresh_footer(self) -> None:
+        if self.runner is None:  # F26: boot mode — no session yet, show placeholders
+            self.query_one(HeaderBar).set_session(
+                agent="—", model="starting…", effort="default")
+            self.query_one(StatusFooter).set_session(
+                agent="—", thread="—", model="starting…", effort="default")
+            return
         agent = self.runner.profile.agent_id
         model = self.runner.active_model or "env default"
         effort = self.runner.reasoning_effort or "default"
@@ -236,6 +307,8 @@ class DeepAgentTUI(App):
         new thread's checkpointed messages and re-derive the numerator (same
         ``read_total_tokens`` path the live stream uses). Fail-open: any error just
         leaves the gauge hidden rather than wedging the switch."""
+        if self.runner is None:  # F26: boot mode — no session/usage yet
+            return
         try:
             msgs = await self._submit(self.runner.get_state_messages())
         except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
@@ -253,6 +326,8 @@ class DeepAgentTUI(App):
     def action_cycle_think(self) -> None:
         """Ctrl+T: cycle reasoning effort off → low → medium → high → off and rebuild
         at a clean boundary via the same _switch worker /model uses (F15)."""
+        if self.runner is None:  # F26: ignore engine-bound keys while booting
+            return
         cur = self.runner.reasoning_effort or "off"
         if cur in self._THINK_CYCLE:
             nxt = self._THINK_CYCLE[
@@ -334,12 +409,52 @@ class DeepAgentTUI(App):
         event.input.value = ""
         sug.update_for("")  # hide
 
+        # F26: /quit (and aliases) work even while booting so the user can always bail.
+        if self._try_local_command(text):
+            return
+        # Engine not built yet → queue the line; it replays in order once ready.
+        if not self._build_ready:
+            self._pending_input.append(text)
+            self.query_one(TranscriptLog).write(f"[dim]queued (starting…): {text}[/dim]")
+            return
+        await self._dispatch_line(text, await_turn=False)
+
+    def _try_local_command(self, text: str) -> bool:
+        """Handle commands that need no engine, so they work while booting. Currently
+        /quit + aliases — the one a user needs if startup is slow. Returns True if
+        handled."""
+        if not text.startswith("/"):
+            return False
+        name = text[1:].partition(" ")[0].strip().lower()
+        if name in ("quit", "exit", "q"):
+            self.exit()
+            return True
+        return False
+
+    async def _dispatch_line(self, text: str, *, await_turn: bool) -> None:
+        """Run one input line: a slash-command, or a model turn. ``await_turn=False``
+        schedules the turn in the exclusive worker (live input, non-blocking);
+        ``await_turn=True`` awaits it to completion (so a queued drain runs in order)."""
         if text.startswith("/") and await self._handle_command(text):
             return  # command consumed it; no model turn
-
+        if self.runner is None:  # safety — only reached when build_ready (runner set)
+            return
         human, _paths = self.runner.make_human(text, attach=None)
         self.query_one(TranscriptLog).add_user(text)
-        self._start_turn(human)
+        if await_turn:
+            await self._drive(human)
+        else:
+            self._start_turn(human)
+
+    def _drain_pending(self) -> None:
+        """F26: replay input queued while booting, in order, once the engine is ready."""
+        pending, self._pending_input = self._pending_input, []
+        if pending:
+            self.run_worker(self._drain_seq(pending), exclusive=True)
+
+    async def _drain_seq(self, pending: list[str]) -> None:
+        for text in pending:
+            await self._dispatch_line(text, await_turn=True)
 
     async def _handle_command(self, text: str) -> bool:
         """Execute a slash-command in the TUI. Returns True if handled (no model
@@ -356,6 +471,9 @@ class DeepAgentTUI(App):
         if name in ("help", "h"):
             self._show_help()
             return True
+        # Past here every command touches the engine; _handle_command is only reached
+        # via _dispatch_line when build_ready, so the runner is set.
+        assert self.runner is not None
         if name == "clear":
             self.runner.new_thread()
             log.clear()
@@ -458,6 +576,7 @@ class DeepAgentTUI(App):
     def _toggle_voice(self, arg: str) -> None:
         """/voice [on|off]: push-to-talk voice for the TUI. Requires the agent's
         voice_policy.yaml enabled + the voice-local deps."""
+        assert self.runner is not None  # command handler — only reached when build_ready
         log = self.query_one(TranscriptLog)
         cfg = self.runner.profile.load_voice_config()
         if not cfg.enabled:
@@ -578,6 +697,7 @@ class DeepAgentTUI(App):
                 return
             log.write(f"[dim]You (voice):[/dim] {text}")
             log.add_user(text)
+            assert self.runner is not None  # voice only enabled post-build (build_ready)
             human, _paths = self.runner.make_human(text, attach=None)
             self.query_one(WorkingIndicator).start()  # switch to "Agent working…"
             await self._drive(human)
@@ -587,6 +707,7 @@ class DeepAgentTUI(App):
     def _switch(self, coro: "Coroutine[Any, Any, None]", notice: str, *, clear: bool) -> None:
         """Run an async session switch (/agent, /model) in a worker, with the loader,
         then refresh the footer and (optionally) clear the transcript."""
+        assert self.runner is not None  # only invoked from command handlers (build_ready)
         if self._busy:
             return
         self._busy = True
@@ -601,6 +722,7 @@ class DeepAgentTUI(App):
                 self._refresh_footer()
                 await self._refresh_usage()  # agent/model switch → re-derive % vs the
                 #                              new model's budget (denominator changed)
+                assert self.runner is not None  # _switch is command-only (build_ready)
                 log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
             except ValueError as exc:
                 log.write(f"[red]{exc}[/red]")
@@ -618,6 +740,7 @@ class DeepAgentTUI(App):
 
         from app.graph.state import extract_text
 
+        assert self.runner is not None  # /save command handler — reached when build_ready
         log = self.query_one(TranscriptLog)
         target = (
             Path(arg) if arg
@@ -630,18 +753,22 @@ class DeepAgentTUI(App):
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
 
     def _start_turn(self, human: "HumanMessage") -> None:
-        self._busy = True
-        self.query_one(WorkingIndicator).start()
+        """Live-input path: schedule the turn in the exclusive worker (non-blocking,
+        so typing stays responsive). The queue-drain path awaits ``_drive`` directly."""
         self.run_worker(self._drive(human), exclusive=True)
 
     def _show_help(self) -> None:
         log = self.query_one(TranscriptLog)
         log.write("[bold]Commands:[/bold]")
-        for cmd in self.commands.all():
+        for cmd in (self.commands.all() if self.commands else []):
             usage = cmd.usage or f"/{cmd.name}"
             log.write(f"  [cyan]{usage:<18}[/cyan] {cmd.help}")
 
     async def _drive(self, human: "HumanMessage") -> None:
+        # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path
+        # manages them too.
+        self._busy = True
+        self.query_one(WorkingIndicator).start()
         try:
             res = await self._submit_turn(human)
             self.query_one(TranscriptLog).add_agent(res.reply)

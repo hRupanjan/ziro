@@ -225,6 +225,11 @@ class CommandSuggestions(Static):
     def on_mount(self) -> None:
         self.display = False
 
+    def set_commands(self, commands: "list[Command]") -> None:
+        """F26: rebind the command list (the boot shell starts with none until the
+        engine attaches and registers them)."""
+        self._commands = commands
+
     def update_for(self, value: str) -> list[str]:
         """Recompute suggestions for ``value``; reset the selection; toggle
         visibility. Returns the list of *insert* strings (also on ``self.matches``)."""
@@ -352,7 +357,12 @@ class StatusFooter(Static):
             self._set(self._session_line)
             return
         parts: list[str] = []
-        if not status.get("model_ready"):
+        # F26: the engine (graph) is still building → "starting"; once built but the
+        # model is still warming → "warming model" (build_ready defaults True so F25
+        # callers that omit the key are unchanged).
+        if not status.get("build_ready", True):
+            parts.append("starting")
+        elif not status.get("model_ready"):
             parts.append("warming model")
         if not status.get("mcp_done") and status.get("mcp_total"):
             parts.append(f"connecting MCP ({status.get('mcp_connecting', 0)})")

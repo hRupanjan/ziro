@@ -34,3 +34,85 @@ def test_startup_status_build_ready(monkeypatch):
     s = r.startup_status()
     assert s["build_ready"] is True
     assert s["ready"] is True         # build + model + (no MCP task) settled
+
+
+# --------------------------------------------------------------------------- #
+# Tasks 2+3 — boot runner-less, queue input, attach + drain
+# --------------------------------------------------------------------------- #
+from tests.test_tui import _FakeRunner  # noqa: E402 — the offline TUI fake runner
+
+
+class _BootRunner(_FakeRunner):
+    """A fake runner that reports itself fully ready (for the attach/drain test)."""
+
+    def startup_status(self) -> dict:
+        return {"build_ready": True, "model_ready": True, "mcp_connecting": 0,
+                "mcp_total": 0, "mcp_done": True, "ready": True}
+
+
+async def test_tui_boots_without_a_runner():
+    from app.tui.app import DeepAgentTUI
+    from app.tui.widgets import StatusFooter
+
+    app = DeepAgentTUI()  # boot mode — no runner
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.runner is None
+        assert app._build_ready is False
+        assert app.commands is None
+        # footer shows a booting placeholder, not a crash
+        assert "starting" in app.query_one(StatusFooter).last_text.lower() or \
+               "—" in app.query_one(StatusFooter).last_text
+
+
+async def test_input_while_booting_is_queued_not_run():
+    from textual.widgets import Input
+    from app.tui.app import DeepAgentTUI
+
+    app = DeepAgentTUI()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        for line in ("hello", "world"):
+            app.query_one(Input).value = line
+            await pilot.press("enter")
+            await pilot.pause()
+        assert app._pending_input == ["hello", "world"]   # queued, in order
+        assert app._build_ready is False
+
+
+def test_try_local_command_quit():
+    from app.tui.app import DeepAgentTUI
+
+    app = DeepAgentTUI()
+    exited = {"n": 0}
+    app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
+    assert app._try_local_command("/quit") is True
+    assert exited["n"] == 1
+    assert app._try_local_command("/agent x") is False   # engine-bound → not local
+
+
+async def test_attach_runner_drains_queue_in_order():
+    from textual.widgets import Input
+    from app.tui.app import DeepAgentTUI
+
+    app = DeepAgentTUI()
+    runner = _BootRunner(reply="ok")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        for line in ("first", "second"):
+            app.query_one(Input).value = line
+            await pilot.press("enter")
+            await pilot.pause()
+        assert app._pending_input == ["first", "second"]
+        assert runner.runs == []                 # nothing ran while booting
+
+        app.attach_runner(runner)
+        await pilot.pause()
+        await pilot.pause()
+
+        assert app.runner is runner
+        assert app._build_ready is True
+        assert app.commands is not None          # commands registered on attach
+        assert app._pending_input == []          # queue drained
+        # both queued lines ran, in order
+        assert [h.content for h in runner.runs] == ["first", "second"]
