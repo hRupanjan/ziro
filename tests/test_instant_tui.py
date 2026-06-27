@@ -39,6 +39,21 @@ def test_main_import_is_torch_free():
     )
 
 
+def test_silence_console_logging_does_not_import_transformers():
+    """Regression: _silence_console_logging() (called before app.run paints) must NOT
+    trigger the transformers import — that package init costs seconds and blocked the
+    shell from painting."""
+    code = (
+        "import app.main, sys\n"
+        "app.main._silence_console_logging()\n"
+        "sys.exit(1 if 'transformers' in sys.modules else 0)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        f"_silence_console_logging() imported transformers.\n{proc.stderr[:800]}"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Task 1 — startup_status.build_ready gate
 # --------------------------------------------------------------------------- #

@@ -293,17 +293,24 @@ def _silence_ml_output() -> None:
     native logs are silenced in app.guardrails.backends._silence_llama_cpp_logging.)"""
     import os
 
+    import sys
+
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
     os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
     os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-    try:  # belt-and-suspenders if transformers is already imported
-        from transformers.utils import logging as _hf_logging
+    # F26: configure transformers logging ONLY if it's already imported — importing it
+    # here costs seconds (the package init) and would block the TUI shell from painting.
+    # The env vars above already silence the bg thread's later transformers import; this
+    # is just belt-and-suspenders for a process that loaded transformers earlier.
+    if "transformers" in sys.modules:
+        try:
+            from transformers.utils import logging as _hf_logging
 
-        _hf_logging.set_verbosity_error()
-        _hf_logging.disable_progress_bar()
-    except Exception:  # noqa: BLE001 — transformers optional / not installed
-        pass
+            _hf_logging.set_verbosity_error()
+            _hf_logging.disable_progress_bar()
+        except Exception:  # noqa: BLE001 — transformers optional / not installed
+            pass
 
 
 class _ResilientTextIO:
