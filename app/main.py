@@ -295,6 +295,9 @@ async def chat(
                     except asyncio.CancelledError:
                         console.print("[meta]■ stopped[/meta]\n")
                         should_quit = False
+                        # A cancelled turn left the langfuse tracer mid-span; swap in a
+                        # fresh handler so later turns trace cleanly (see reset_langfuse).
+                        session.reset_langfuse()
                     finally:
                         session.current_turn = None
                     if should_quit:

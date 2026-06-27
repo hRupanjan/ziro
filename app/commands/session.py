@@ -98,6 +98,17 @@ class ChatSession:
             return True
         return False
 
+    def reset_langfuse(self) -> None:
+        """Recover the tracer after a stopped turn: a cancelled run leaves the langfuse
+        handler's spans unended + its state leaked, so flush and swap in a fresh handler
+        and rebuild the config so the next turn traces cleanly. No-op without langfuse."""
+        if self.langfuse_handler is None:
+            return
+        from app.core.config import reset_langfuse_handler
+
+        self.langfuse_handler = reset_langfuse_handler() or self.langfuse_handler
+        self.config = self._make_config()
+
     # ---- config ----
 
     def _make_config(self) -> RunnableConfig:

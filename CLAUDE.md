@@ -323,6 +323,11 @@ reply. Build order was **Commands → Voice/Queue → CLI Revamp** (serialized o
   between turns) and cancels the parked `current_turn` task; the TUI cancels the
   graph-loop future (cascading to the running graph task) via `action_stop_turn`,
   handled before the suggestion/`_busy` guards so it fires on the first Enter.
+  A cancelled turn skips langchain's error callbacks (CancelledError is a
+  `BaseException`), so the langfuse handler is left with unended spans + leaked
+  run-state/OTEL tokens that would corrupt every later turn's tracing — both stop
+  paths therefore call `reset_langfuse` (`config.reset_langfuse_handler`: flush the
+  client + swap in a fresh handler, rebuild the config) right after the cancel.
 - **Chat Queue (F13)** — two queue levels, no graph change. `app/queue/inflight.py`
   (`InflightBuffer` — per-session FIFO; a `main.py` producer reads the console
   off-event-loop, the consumer drains one line per turn at the boundary, so

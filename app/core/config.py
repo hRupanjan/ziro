@@ -483,3 +483,24 @@ def get_langfuse_handler():
         host=LANGFUSE_HOST,
     )
     return CallbackHandler(public_key=LANGFUSE_PUBLIC_KEY)
+
+
+def reset_langfuse_handler():
+    """Flush the langfuse client and return a FRESH callback handler (or None if
+    langfuse is unconfigured).
+
+    A turn cancelled mid-flight (the /stop command) never runs langchain's error
+    callbacks — CancelledError is a BaseException, so ``on_llm_error`` /
+    ``on_chain_error`` are skipped — which leaves the langfuse handler's spans
+    unended and permanently leaks its run-state maps and an un-detached OTEL context
+    token. That corruption rides the shared handler into every later turn, so after a
+    stop we flush any completed spans and hand subsequent turns a clean handler."""
+    if not (LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY):
+        return None
+    try:
+        import langfuse
+
+        langfuse.get_client().flush()
+    except Exception:  # noqa: BLE001 — flush is best-effort; never block a stop
+        pass
+    return get_langfuse_handler()

@@ -821,6 +821,10 @@ class DeepAgentTUI(App):
         except asyncio.CancelledError:
             # /stop or Ctrl+S cancelled the turn — report, don't surface as an error.
             self.query_one(TranscriptLog).write("[dim]■ stopped[/dim]")
+            # The cancelled run left the langfuse tracer mid-span; swap in a fresh
+            # handler so later turns trace cleanly (see TurnRunner.reset_langfuse).
+            if self.runner is not None:
+                self.runner.reset_langfuse()
         except Exception as exc:  # surface, never wedge the UI
             self.query_one(TranscriptLog).write(f"[bold red]error:[/bold red] {exc}")
         finally:

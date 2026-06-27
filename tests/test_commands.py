@@ -462,6 +462,26 @@ def test_stop_command_handler_reports_nothing_running():
     assert "Nothing is running" in console.text
 
 
+def test_reset_langfuse_swaps_handler_and_rebuilds_config(monkeypatch):
+    # A cancelled turn leaves the langfuse handler mid-span; reset_langfuse must hand
+    # the session a FRESH handler and rebuild the config so later turns trace cleanly.
+    fresh = object()
+    import app.core.config as cfgmod
+
+    monkeypatch.setattr(cfgmod, "reset_langfuse_handler", lambda: fresh)
+    old = object()
+    s = make_session(langfuse_handler=old)
+    s.reset_langfuse()
+    assert s.langfuse_handler is fresh
+    assert s.config["callbacks"] == [fresh]
+
+
+def test_reset_langfuse_is_noop_without_langfuse():
+    s = make_session(langfuse_handler=None)
+    s.reset_langfuse()  # must not raise / not touch config
+    assert s.langfuse_handler is None
+
+
 def test_voice_command_toggles_session_state():
     s = make_session(voice_session=object(), voice_on=False)
     s.commands.get("voice").handler(s, "on", FakeConsole())

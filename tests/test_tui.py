@@ -108,6 +108,9 @@ class _FakeRunner:
     async def get_state_messages(self) -> list:
         return []
 
+    def reset_langfuse(self) -> None:
+        self.switches.append(("reset_langfuse", None))
+
 
 # ---------------------------------------------------------------------------
 # Tests
@@ -557,6 +560,8 @@ async def test_ctrl_s_stops_an_inflight_turn():
         assert app._busy is False
         assert app._turn_active is False
         assert "stopped" in _transcript_text(app).lower()
+        # the langfuse tracer is reset after a stop (cancel leaks span state)
+        assert ("reset_langfuse", None) in runner.switches
 
 
 async def test_slash_stop_works_while_busy():
