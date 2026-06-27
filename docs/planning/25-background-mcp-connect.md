@@ -17,8 +17,8 @@ self.mcp_manager.connect_all()` ([`app/cli/runner.py:155-176`](../../app/cli/run
 so the Textual app stays blank for the whole connect.
 
 The enabling fact: **MCP tools are deferred and the registry is shared and live.**
-`McpManager.connect_all` connects every server **concurrently** and, per server,
-ingests its tools into the shared `ToolRegistry` and re-indexes
+`McpManager.connect_all` connects every server and, per server, ingests its tools
+into the shared `ToolRegistry` and re-indexes
 ([`app/tools/mcp_manager.py:127-199`](../../app/tools/mcp_manager.py)). The graph's
 meta-tools (`search_tools`/`list_tools`) query that **live** registry, and MCP tools
 are never bound to the LLM directly — they are discovered on demand. So the graph can
@@ -61,8 +61,11 @@ Same principle as F24, applied to availability rather than result quality:
 
 **Non-Goals**
 
-- **No change to `McpManager`'s connect/ingest/index logic** — it already connects
-  concurrently and ingests into the shared registry. F25 only changes *who awaits it*.
+- **No change to `McpManager`'s connect/ingest/index logic** — F25 only changes *who
+  awaits it*. (Correction, post-ship: `connect_all` was *not* actually concurrent — it
+  fanned out `self.connect(n)`, but each re-took the non-reentrant topology lock, so the
+  servers connected one-at-a-time. Fixed afterward by fanning out `_connect_locked`
+  under a single lock hold; see the concurrency note in `mcp_manager.py:connect_all`.)
 - **No graph/`AgentState` change.**
 - **No REPL `ChatSession` backgrounding** in this plan (the TUI is the default face;
   the REPL keeps awaiting connect — noted as a possible follow-up).
