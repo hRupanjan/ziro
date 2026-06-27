@@ -519,8 +519,15 @@ class ContextMeter(Static):
         else:
             color = p.muted         # quiet until it matters
         filled = min(self.WIDTH, round(ratio * self.WIDTH))
-        # Thin track (▱) fills to a thin block (▰) — lower visual weight than █/░.
-        bar = "".join("▰" if i < filled else "▱" for i in range(self.WIDTH))
+        # F16: mark the compaction line — the cell at trigger_pct is a trip-line glyph
+        # (▏, precedence over fill), so the bar shows WHERE compaction fires, not just
+        # how full it is. Thin track (▱) fills to a thin block (▰) — lower visual
+        # weight than █/░.
+        trip = min(self.WIDTH - 1, round(g.trigger_pct * self.WIDTH))
+        bar = "".join(
+            "▏" if i == trip else ("▰" if i < filled else "▱")
+            for i in range(self.WIDTH)
+        )
         pct = round(ratio * 100)
         header = f"[b][{p.secondary}]Context[/{p.secondary}][/b]"
         return f"{header}\n[{color}]{bar}[/{color}] [dim]{pct}%[/dim]"
