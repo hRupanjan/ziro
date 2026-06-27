@@ -1,5 +1,4 @@
 import os
-from functools import lru_cache
 from pathlib import Path
 
 import yaml
@@ -457,18 +456,19 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
     return get_llm(profile.model, max_tokens=max_out, reasoning_effort=effort)
 
 
-@lru_cache(maxsize=1)
 def get_embeddings():
-    """The shared sentence-transformers embedding model.
+    """The shared sentence-transformers embedding model (process-wide singleton).
 
-    Cached process-wide: the model is stateless and reusable, and constructing it
-    loads weights + initializes torch (~15-20s cold). Every vector collection
-    (tools / docs / skills) shares this one instance, so that cost is paid once per
-    process instead of once per collection.
+    F24: delegates to :class:`app.core.embeddings.EmbeddingsProvider`. Returns the
+    loaded model, **blocking until** the background warm (started at launch) settles,
+    or loading inline if nothing warmed it. The blocking-until-ready contract means a
+    warmup-time caller *waits* for the real model — it is never handed a degraded
+    substitute. Returns ``None`` only on permanent load failure, so callers can take
+    their documented offline fallback (keyword search / substring dedup).
     """
-    from langchain_huggingface import HuggingFaceEmbeddings
+    from app.core.embeddings import get_provider
 
-    return HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    return get_provider().get()
 
 
 def get_langfuse_handler():

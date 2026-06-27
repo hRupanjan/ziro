@@ -104,11 +104,20 @@ is almost always already `ready`, so the wait is usually zero.
    correct semantic path; the keyword/substring fallback fires **only** when
    embeddings are permanently unavailable. No query ever returns a warmup-degraded
    result.
-4. **Kill the ~9 s HF Hub network stall, correctness-safely.** Construct embeddings
-   with `local_files_only=True` (a *scoped* pin, not the global `HF_HUB_OFFLINE`
-   env var) and fall back to a one-time online construct when the model is not yet
-   cached. Pinning to the cached revision is *more* correct — it prevents silent
-   embedding drift against the persisted FAISS index.
+4. **Kill the ~9 s HF Hub network stall, correctness-safely.** The stall is
+   huggingface_hub resolving the model repo's revision/etags against `huggingface.co`
+   on every construct. **Verified during implementation:** the `local_files_only`
+   *kwarg* does **not** suppress it (still ~9.8 s), and setting `HF_HUB_OFFLINE` at
+   *runtime* is too late — `huggingface_hub.constants.HF_HUB_OFFLINE` is read **once
+   at import**. The only thing that works is setting the env var **before
+   huggingface_hub is imported** (proven: 9242 ms → 321 ms). So a tiny
+   `app/_hf_bootstrap.py` runs from `app/__init__.py` (the guaranteed-first
+   chokepoint, before any transformers/hub import) and sets `HF_HUB_OFFLINE=1`
+   **only when the embeddings model is already cached** (a pure filesystem check) or
+   when `DEEPAGENT_EMBEDDINGS_OFFLINE=1` forces it. Cached ⇒ offline (fast, no drift
+   against the FAISS index, no network); not cached ⇒ stay online so the one-time
+   download still works; an explicit user `HF_HUB_OFFLINE` is never overridden. The
+   decision is made *before* the load, so no in-process online fallback is needed.
 5. **Take the model catalog off the critical path.** Disk-cache the OpenRouter
    `/models` catalog (`data/model_catalog.json`) with a TTL and refresh it in the
    background; the existing conservative catalog-miss fallback covers any turn that
@@ -138,6 +147,68 @@ is almost always already `ready`, so the wait is usually zero.
   this plan overlaps its cost with the warm rather than eliminating it.
 
 ## Key abstractions
+
+### 0. The HF offline bootstrap (`app/_hf_bootstrap.py` + `app/__init__.py`, NEW)
+
+`HF_HUB_OFFLINE` must be set **before** `huggingface_hub` is imported (its constant
+is frozen at import), and `huggingface_hub` is pulled in very early (via
+`langchain_core.language_models.base` → `transformers`). The only chokepoint that
+runs before that is `app/__init__.py`, so a tiny, import-light helper lives there:
+
+```python
+# app/_hf_bootstrap.py (NEW) — imports ONLY os; called from app/__init__.py
+import os
+
+_EMB_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+
+def _hub_cache_dir() -> str:
+    cache = os.environ.get("HUGGINGFACE_HUB_CACHE")
+    if cache:
+        return cache
+    home = os.environ.get("HF_HOME") or os.path.join(
+        os.path.expanduser("~"), ".cache", "huggingface"
+    )
+    return os.path.join(home, "hub")
+
+
+def _embeddings_cached(model: str = _EMB_MODEL) -> bool:
+    folder = "models--" + model.replace("/", "--")
+    snapshots = os.path.join(_hub_cache_dir(), folder, "snapshots")
+    if not os.path.isdir(snapshots):
+        return False
+    for snap in os.listdir(snapshots):  # a usable snapshot has the model config
+        if os.path.exists(os.path.join(snapshots, snap, "config.json")):
+            return True
+    return False
+
+
+def configure_hf_offline() -> bool:
+    """Set HF offline env BEFORE huggingface_hub imports, when the embeddings model
+    is cached (or forced). Returns True iff offline was enabled. MUST run first."""
+    explicit = os.environ.get("HF_HUB_OFFLINE")
+    if explicit is not None:  # never override an operator's explicit choice
+        return explicit not in ("0", "", "false", "False")
+    forced = os.environ.get("DEEPAGENT_EMBEDDINGS_OFFLINE", "") in ("1", "true", "True")
+    if forced or _embeddings_cached():
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        os.environ["TRANSFORMERS_OFFLINE"] = "1"
+        return True
+    return False
+```
+
+```python
+# app/__init__.py (NEW content) — runs before any app submodule import
+from app._hf_bootstrap import configure_hf_offline
+
+configure_hf_offline()
+```
+
+> This is the corrected Lever 1: a *scoped, cache-aware* env set, not the global
+> always-offline flag and not the (proven-ineffective) `local_files_only` kwarg. It
+> only goes offline when the model is already cached, so a fresh machine still
+> downloads once; `app/cli/startup.py:ensure_embeddings` (Phase 5) guarantees the
+> cache exists on a provisioned host.
 
 ### 1. `EmbeddingsProvider` — the readiness gate (`app/core/embeddings.py`, NEW)
 
@@ -185,19 +256,15 @@ class EmbeddingsProvider:
     def is_ready(self) -> bool:
         return self._state is EmbState.READY
 
-    def _load(self) -> None:
-        """Construct the model. Tries the cached revision first (no network), then
-        falls back to a one-time online construct if the model is not yet cached."""
+    def _load(self):
+        """Construct the model. The ~9s HF Hub stall is already avoided by the early
+        app._hf_bootstrap.configure_hf_offline() (which set HF_HUB_OFFLINE before
+        huggingface_hub imported, when the model is cached). Here we just build."""
         from langchain_huggingface import HuggingFaceEmbeddings
 
-        name = "sentence-transformers/all-MiniLM-L6-v2"
-        try:  # fast path: cached revision, zero HF Hub network round-trips
-            return HuggingFaceEmbeddings(
-                model_name=name, model_kwargs={"local_files_only": True}
-            )
-        except Exception as exc:  # noqa: BLE001 — not cached yet → one-time online
-            logger.info("embeddings not cached; downloading once ({})", exc)
-            return HuggingFaceEmbeddings(model_name=name)
+        return HuggingFaceEmbeddings(
+            model_name="sentence-transformers/all-MiniLM-L6-v2"
+        )
 
     def start_warming(self) -> None:
         """Kick the load on a daemon thread (idempotent). Returns immediately."""
@@ -524,6 +591,8 @@ byte-identical to today.
 ## File-level changes
 
 ```
+app/_hf_bootstrap.py       # NEW — cache-aware HF_HUB_OFFLINE setter (imports only os)
+app/__init__.py            # CHANGED — calls configure_hf_offline() first (before any hub import)
 app/core/embeddings.py     # NEW — EmbeddingsProvider readiness gate + _PROVIDER singleton
 app/core/config.py         # CHANGED — get_embeddings() delegates to the provider (drop @lru_cache)
 app/memory/store.py        # CHANGED — _LazyEmbeddings proxy; _build_index() no longer eager-loads
@@ -579,7 +648,8 @@ python -m app.cli.startup        # now also downloads all-MiniLM-L6-v2 (ensure_e
 | Risk | Mitigation |
 |------|-----------|
 | **Warmup-time query returns a degraded result** (the cardinal sin). | "Defer, don't degrade": every consumer routes through `provider.get()`/`wait_ready()`, which **block until `READY`**. Keyword/substring fallbacks are gated behind `state is FAILED`, so they are unreachable during warmup. A test asserts that with the provider `WARMING`, `registry.search` blocks and returns the **semantic** result, never the keyword list. |
-| **Offline pin breaks a never-downloaded machine.** | `local_files_only=True` is wrapped in a `try/except` that falls back to a one-time online construct ([`embeddings.py` `_load`](#)); `app/cli/startup.py:ensure_embeddings` pre-caches it. Only `DEEPAGENT_EMBEDDINGS_OFFLINE=1` (opt-in) skips the fallback, and then the **documented** substring/keyword mode applies — still never *wrong*, just lower precision, exactly as a genuinely offline run today. |
+| **Offline pin breaks a never-downloaded machine.** | The bootstrap only sets `HF_HUB_OFFLINE` when the model is **already cached** (filesystem check) — a fresh machine stays online and downloads once, then is offline-fast forever after; `app/cli/startup.py:ensure_embeddings` pre-caches it. Only `DEEPAGENT_EMBEDDINGS_OFFLINE=1` (opt-in) forces offline regardless, and then a missing model yields the **documented** substring/keyword mode — still never *wrong*, just lower precision, exactly as a genuinely offline run today. |
+| **`local_files_only` kwarg / runtime `HF_HUB_OFFLINE` don't work** (discovered in implementation). | The kwarg leaves the ~9.8 s repo-metadata resolution in place, and the offline constant is frozen at huggingface_hub import. The env var is therefore set in `app/__init__.py` **before** any hub import — the one placement that actually takes effect (verified: 321 ms construct). |
 | **Blocking a coroutine on a `threading.Event`** (the graph loop pausing during a warm-racing turn). | In the TUI the graph runs on a dedicated background loop thread, so the block pauses only that turn, never the UI thread. The wait is bounded (the warm started at launch and overlaps MCP/build) and visible (`● warming…`). An optional refinement threads `await asyncio.to_thread(provider.get)` for the async tool path; noted, not required for correctness. |
 | **Stale disk-cached catalog → wrong token budget.** | 24 h TTL + best-effort background refresh; the conservative catalog-miss fallback (`default_context_window`, permissive `supports_parameter`) means a stale/absent catalog yields a *conservative request size*, never wrong displayed data. A corrupt cache file is caught and refetched. |
 | **First turn fires before the warm completes and feels slow.** | This replaces a *guaranteed* 20 s blank screen with a UI in ~5 s plus an *occasional, visible* short wait only if the user types within a few seconds — and only on the first embedding-dependent turn. Net perceived latency is strictly better; the indicator makes the wait honest. |
@@ -660,15 +730,17 @@ directly:
 
 ## Phased task checklist
 
-- [ ] **Phase 1 — The readiness gate + offline pin (no UI; the correctness core).**
+- [ ] **Phase 1 — The offline bootstrap + readiness gate (no UI; the correctness core).**
+  - [ ] `app/_hf_bootstrap.py` — `_hub_cache_dir`/`_embeddings_cached`/
+        `configure_hf_offline` (imports only `os`); `app/__init__.py` calls it first.
   - [ ] `app/core/embeddings.py` — `EmbState`, `EmbeddingsProvider`
-        (`start_warming`/`_warm_run`/`get`/`wait_ready`/`schedule_index`/`is_ready`/
-        `state`), `_PROVIDER` + `get_provider()`. `_load` does `local_files_only=True`
-        with the one-time online fallback; honour `DEEPAGENT_EMBEDDINGS_OFFLINE`.
+        (`start_warming`/`_warm_run`/`get` with re-entrant guard/`wait_ready`/
+        `schedule_index`/`is_ready`/`state`), `_PROVIDER` + `get_provider()`. `_load`
+        is a plain construct (offline handled by the bootstrap).
   - [ ] `app/core/config.py` — `get_embeddings()` delegates to the provider; drop
         `@lru_cache`.
-  - [ ] `tests/test_startup_perf.py` — provider state-machine + delegation tests;
-        `mypy .` clean.
+  - [ ] `tests/test_startup_perf.py` — bootstrap cache-detection + provider
+        state-machine + delegation tests; `mypy .` clean.
 
 - [ ] **Phase 2 — Defer-don't-degrade on every consumer (the shippable correctness slice).**
   - [ ] `app/memory/store.py` — `_LazyEmbeddings` + `_build_index()` non-eager;
