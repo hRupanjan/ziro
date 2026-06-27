@@ -19,20 +19,21 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Input
 
-from app.cli.runner import TurnRunner
-
+# F26: TurnRunner / register_builtins / CommandRegistry all pull in the graph stack
+# (torch). Keep them OUT of module import so the TUI shell can paint torch-free; they
+# load on the background build thread (TurnRunner) and in _register_commands
+# (builtins/registry, lazy). Only type-checking references remain here.
 if TYPE_CHECKING:
     from collections.abc import Coroutine
 
     from langchain_core.messages import HumanMessage
     from textual.timer import Timer
 
-    from app.cli.runner import TurnResult
+    from app.cli.runner import TurnResult, TurnRunner
+    from app.commands.registry import CommandRegistry
     from app.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
-from app.commands.builtins import register_builtins
-from app.commands.registry import CommandRegistry
 from app.graph.interrupts import InterruptRequest, InterruptResponse
 from app.tui.modals import ApprovalModal
 from app.tui.theme import apply_theme

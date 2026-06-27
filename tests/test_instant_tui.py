@@ -8,7 +8,24 @@ in the gap is queued, then runs in order once the runner attaches — nothing re
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 from tests.test_startup_mcp import _make_runner
+
+
+# --------------------------------------------------------------------------- #
+# Task 4 — the TUI shell imports torch-free (so it can paint before the engine)
+# --------------------------------------------------------------------------- #
+def test_tui_app_import_is_torch_free():
+    """Importing the TUI must NOT pull in torch — that 5.7s import belongs on the
+    background build thread, not before the shell paints. Run in a fresh subprocess
+    so a torch already imported by this test session can't mask a regression."""
+    code = "import app.tui.app, sys; sys.exit(1 if 'torch' in sys.modules else 0)"
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        f"`import app.tui.app` pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
+    )
 
 
 # --------------------------------------------------------------------------- #
