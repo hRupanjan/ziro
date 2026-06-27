@@ -1,0 +1,30 @@
+# Default-agent filesystem-tools policy (read_file / grep / glob_files).
+# Core tools under namespace "fs" — always bound (see tool_policy.yaml core_tools).
+# Pure stdlib, cross-platform (Windows + POSIX), no shell-out. Set
+# `enabled: false` to disable — the tools are then never registered (invisible to
+# discovery and the permission view). A missing file falls back to these defaults.
+enabled: true
+
+# Confine every resolved path under the project root; refuse `..` escapes.
+# Keep ON unless the agent must read outside the repo.
+confine: true
+
+# read_file caps.
+max_read_bytes: 256000   # hard byte ceiling per read
+max_read_lines: 2000     # default line window when `limit` is omitted
+
+# Result caps (a truncation marker is appended when hit).
+max_grep_matches: 200
+max_glob_results: 200
+
+# Directories pruned by grep / never descended into.
+ignore_dirs:
+  - ".git"
+  - "node_modules"
+  - "__pycache__"
+  - ".venv"
+  - "venv"
+  - ".mypy_cache"
+  - ".pytest_cache"
+  - "dist"
+  - "build"
