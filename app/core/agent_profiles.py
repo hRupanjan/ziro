@@ -39,6 +39,7 @@ from app.core.config import (
 if TYPE_CHECKING:
     from app.compaction.models import CompactionConfig
     from app.core.retry import RetryConfig
+    from app.fs.models import FsConfig
     from app.handoff.models import HandoffConfig
     from app.guardrails.models import PolicyConfig
     from app.hooks.models import HooksConfig
@@ -181,6 +182,11 @@ class AgentProfile:
         from app.core.config import load_webfetch_config
 
         return load_webfetch_config(self._resolve("webfetch_policy.yaml"))
+
+    def load_fs_config(self) -> "FsConfig":
+        from app.core.config import load_fs_config
+
+        return load_fs_config(self._resolve("fs_policy.yaml"))
 
     def load_shell_config(self) -> "ShellConfig":
         from app.core.config import load_shell_config

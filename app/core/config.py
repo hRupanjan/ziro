@@ -182,6 +182,23 @@ def load_webfetch_config(path: str | Path | None = None):
     return WebFetchConfig(**data)
 
 
+def load_fs_config(path: str | Path | None = None):
+    """Load ``fs_policy.yaml`` → ``FsConfig`` (read_file / grep / glob_files).
+
+    Mirrors ``load_webfetch_config()``: a missing file yields library defaults
+    (feature on). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_fs_config``.
+    """
+    from app.fs.models import FsConfig
+
+    path = Path(path) if path is not None else Path("fs_policy.yaml")
+    if not path.exists():
+        return FsConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return FsConfig(**data)
+
+
 def load_shell_config(path: str | Path | None = None):
     """Load ``shell_policy.yaml`` → ``ShellConfig`` (F10 Shell Execution).
 

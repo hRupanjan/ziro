@@ -17,6 +17,9 @@ core_tools:
   - "webfetch:web_fetch"
   - "subagent:spawn_subagent"
   - "subagent:dispatch_subagents"
+  - "fs:read_file"
+  - "fs:grep"
+  - "fs:glob_files"
 
 search_k: 5
 max_active: 20

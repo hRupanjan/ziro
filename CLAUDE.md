@@ -177,6 +177,9 @@ the engine is ready is **queued** and runs, in order, once it is.
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page, return cleaned text (HTML stripped, truncated); SSRF-guarded. Gated by `webfetch_policy.yaml` `enabled` |
 | `run_shell(command, cwd?)` | Deferred (`shell`) | Run a shell command on the host (or a sandbox container) and return its output. Gated by F06 (`shell:*` default-deny) + HITL; `ShellGate` denylist/cwd backstop; timeout + process-tree kill; output capped twice; env scrubbed. Gated by `shell_policy.yaml` `enabled` |
+| `read_file(path, offset?, limit?)` | Core (`fs`) | Read a project text file as numbered lines; byte/line capped, binary-safe, path-confined |
+| `grep(pattern, path, glob?, output_mode?, case_insensitive?)` | Core (`fs`) | Regex search over file contents (content/files/count); skips ignored dirs + binaries |
+| `glob_files(pattern, path?)` | Core (`fs`) | Find files by glob, mtime-sorted, repo-relative, path-confined |
 
 ### Subagents (F09)
 
@@ -303,6 +306,27 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   is unreliable (Windows appends cmd-style `/c`); host flows use cmd.exe + single-
   line `python -c`. The sandbox launcher mounts to a fixed POSIX `/work` (a Windows
   drive-colon breaks `-v {workdir}:{cwd}`).
+
+### Filesystem Tools (read_file / grep / glob_files)
+
+Three cross-platform **core** tools (namespace `fs`) for local file inspection:
+`read_file`, `grep`, `glob_files`. Pure stdlib (`pathlib`/`re`/`os`/`fnmatch`), so
+identical on Windows and POSIX — no shell-out, no new dependency. Every path is
+resolved against `PROJECT_ROOT` and refused if it escapes (`FsConfig.confine`,
+default on). On by default via `FsConfig` (per-agent `fs_policy.yaml`, missing file →
+defaults). Registered in `build_local_registry` and added to each shipped agent's
+`core_tools`; inherited by subagents via the rights intersection (like `web_fetch`).
+
+- **`read_file(path, offset?, limit?)`** — UTF-8 text as `lineno\tline`; byte-cap
+  (`max_read_bytes`) + line-window (`offset`/`limit`, `max_read_lines`); NUL-probe
+  binary detection; truncation marker.
+- **`grep(pattern, path, glob?, output_mode?, case_insensitive?)`** — `re` over an
+  `os.walk` tree pruning `ignore_dirs`; `glob` filename filter (`fnmatch`); modes
+  `content`/`files`/`count`; skips binaries; capped at `max_grep_matches`.
+- **`glob_files(pattern, path?)`** — `Path.glob` (incl. `**`), files only,
+  mtime-descending, repo-relative, capped at `max_glob_results`.
+- Modules: `app/fs/models.py` (`FsConfig`), `app/fs/tools.py` (`make_fs_tools`,
+  `_resolve` confinement helper). Loaded via `AgentProfile.load_fs_config()`.
 
 ### Hooks (F01)
 
@@ -504,6 +528,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
 | `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, child resolved via `get_subagent_profile`, rights intersection + namespace expansion, skill-scope threading, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`, children enumerated from `.subagents/`) |
 | `app/webfetch/` | F-webfetch: `models.py` (`WebFetchConfig`), `tool.py` (`make_webfetch_tools` — `web_fetch`, SSRF guard, HTML→text). Gated by `webfetch_policy.yaml` `enabled` |
+| `app/fs/` | Cross-platform core file tools: `models.py` (`FsConfig`), `tools.py` (`make_fs_tools` — `read_file`/`grep`/`glob_files`, `_resolve` path confinement). Pure stdlib. Gated by `fs_policy.yaml` `enabled` (on by default) |
 | `app/hooks/` | F01: `models.py` (`HookEvent`/`HookSpec`/`HookContext`/`HookDecision`/`HookOutcome`), `registry.py` (`HookRegistry`), `runner.py` (`HookRunner`), `callables.py` (Python/shell callables). Loaded via `hooks.yaml` |
 | `app/permissions/` | F06: `models.py` (`PermissionPolicy`/`PermissionDecision`/`PermissionRequest`/`PermissionResume`), `policy.py` (`evaluate`), `gate.py` (`check_permission`/`redact_args`), `hook.py` (pre_tool wiring), `store.py` (durable grants) |
 | `app/handoff/` | F07: `models.py` (`HandoffConfig`), `tools.py` (`make_handoff_tools` — `request_handoff`). Gated by `handoff_policy.yaml` `enabled` |
