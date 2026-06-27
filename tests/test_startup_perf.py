@@ -10,6 +10,7 @@ substitute.
 from __future__ import annotations
 
 import os
+from unittest.mock import patch
 
 import pytest
 
@@ -216,3 +217,172 @@ def test_get_embeddings_delegates_to_provider(monkeypatch):
 
     monkeypatch.setattr(emb_mod, "get_provider", lambda: _FakeProvider())
     assert config_mod.get_embeddings() is model
+
+
+# =========================================================================== #
+# Phase 2 — "defer, don't degrade" on every embedding consumer
+# =========================================================================== #
+class _FakeProvider:
+    """Controllable provider for consumer tests. ``wait_ready`` records the call and
+    (optionally) transitions the state to simulate the warm completing."""
+
+    def __init__(self, state: EmbState, *, becomes: EmbState | None = None):
+        self.state = state
+        self._becomes = becomes
+        self.waited = False
+        self.warmed = False
+        self.scheduled: list = []
+
+    def wait_ready(self, timeout=None):
+        self.waited = True
+        if self._becomes is not None:
+            self.state = self._becomes
+        return self.state is EmbState.READY
+
+    def start_warming(self):
+        self.warmed = True
+
+    def schedule_index(self, fn):
+        self.scheduled.append(fn)
+
+    def get(self):
+        return None if self.state is EmbState.FAILED else _Sentinel()
+
+
+def _patch_provider(monkeypatch, provider):
+    from app.core import embeddings as emb_mod
+
+    monkeypatch.setattr(emb_mod, "get_provider", lambda: provider)
+
+
+# ---- graph._schedule_tool_index: index is scheduled, not run inline ---------
+def test_schedule_tool_index_defers_not_inline(monkeypatch):
+    from app.graph import graph as graph_mod
+
+    provider = _FakeProvider(EmbState.COLD)
+    _patch_provider(monkeypatch, provider)
+
+    ran = {"indexed": False}
+
+    class _Reg:
+        def index_descriptions(self):
+            ran["indexed"] = True
+
+    reg = _Reg()
+    graph_mod._schedule_tool_index(reg)
+    # The index callable is handed to the provider's warm, NOT executed inline.
+    assert ran["indexed"] is False
+    assert provider.scheduled == [reg.index_descriptions]
+    assert provider.warmed is True
+
+
+# ---- registry.search: wait during warm, keyword only on FAILED --------------
+def _registry_with_one_tool():
+    from langchain_core.tools import tool
+    from app.tools.registry import ToolRegistry
+
+    @tool
+    def weather_api(query: str) -> str:
+        """Get current weather for a location."""
+        return ""
+
+    reg = ToolRegistry()
+    reg.register(weather_api, "web")
+    return reg
+
+
+def _mock_vs_returning_weather():
+    from unittest.mock import MagicMock
+    from langchain_core.documents import Document
+
+    doc = Document(
+        page_content="weather_api: Get current weather for a location.",
+        metadata={"qualified_name": "web:weather_api", "name": "weather_api",
+                  "namespace": "web", "args_summary": "query: string"},
+    )
+    vs = MagicMock()
+    vs.similarity_search.return_value = [doc]
+    return vs
+
+
+def test_search_waits_during_warm_then_semantic(monkeypatch):
+    """WARMING ⇒ search BLOCKS until ready, then returns the semantic hit — it must
+    NOT take the keyword fallback during warmup (the cardinal sin)."""
+    reg = _registry_with_one_tool()
+    provider = _FakeProvider(EmbState.WARMING, becomes=EmbState.READY)
+    _patch_provider(monkeypatch, provider)
+
+    with patch("app.rag.retriever._load_vectorstore",
+               return_value=_mock_vs_returning_weather()) as load:
+        hits = reg.search("forecast", k=3)
+
+    assert provider.waited is True            # deferred
+    load.assert_called_once()                 # semantic path used
+    assert [h.qualified_name for h in hits] == ["web:weather_api"]
+
+
+def test_search_keyword_fallback_only_on_failed(monkeypatch):
+    """FAILED (permanent) ⇒ keyword fallback, even though a vectorstore would load."""
+    reg = _registry_with_one_tool()
+    provider = _FakeProvider(EmbState.FAILED)
+    _patch_provider(monkeypatch, provider)
+
+    with patch("app.rag.retriever._load_vectorstore",
+               return_value=_mock_vs_returning_weather()) as load:
+        hits = reg.search("weather", k=3)
+
+    load.assert_not_called()                  # FAILED ⇒ never touch the vectorstore
+    assert any(h.name == "weather_api" for h in hits)  # keyword match still works
+
+
+def test_search_ready_uses_semantic_without_waiting(monkeypatch):
+    reg = _registry_with_one_tool()
+    provider = _FakeProvider(EmbState.READY)
+    _patch_provider(monkeypatch, provider)
+
+    with patch("app.rag.retriever._load_vectorstore",
+               return_value=_mock_vs_returning_weather()) as load:
+        hits = reg.search("forecast", k=3)
+
+    assert provider.waited is False           # already ready ⇒ no wait
+    load.assert_called_once()
+    assert [h.qualified_name for h in hits] == ["web:weather_api"]
+
+
+# ---- memory store: lazy index proxy, substring only on FAILED ---------------
+def test_build_index_is_lazy_and_does_not_load_at_build(monkeypatch):
+    from app.memory import store as store_mod
+
+    _patch_provider(monkeypatch, _FakeProvider(EmbState.COLD))
+    called = {"n": 0}
+    monkeypatch.setattr(store_mod, "get_embeddings",
+                        lambda: called.__setitem__("n", called["n"] + 1), raising=False)
+
+    idx = store_mod._build_index()
+    assert idx is not None
+    assert idx["dims"] == 384
+    assert isinstance(idx["embed"], store_mod._LazyEmbeddings)
+    assert called["n"] == 0   # NOT loaded at build time — store-open never blocks
+
+
+def test_build_index_none_when_failed(monkeypatch):
+    from app.memory import store as store_mod
+
+    _patch_provider(monkeypatch, _FakeProvider(EmbState.FAILED))
+    assert store_mod._build_index() is None   # permanent failure ⇒ substring dedup
+
+
+def test_lazy_embeddings_resolves_through_get_embeddings(monkeypatch):
+    from app.memory import store as store_mod
+
+    class _Model:
+        def embed_query(self, text):
+            return [0.1, 0.2]
+
+        def embed_documents(self, texts):
+            return [[0.1, 0.2] for _ in texts]
+
+    monkeypatch.setattr("app.core.config.get_embeddings", lambda: _Model())
+    le = store_mod._LazyEmbeddings()
+    assert le.embed_query("hi") == [0.1, 0.2]
+    assert le.embed_documents(["a", "b"]) == [[0.1, 0.2], [0.1, 0.2]]
