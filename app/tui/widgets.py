@@ -14,7 +14,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from rich.markdown import Markdown
-from textual.widgets import RichLog, Static
+from textual import events
+from textual.message import Message
+from textual.widgets import RichLog, Static, TextArea
 
 from app.tui.theme import active
 
@@ -24,6 +26,57 @@ if TYPE_CHECKING:
     from app.commands.registry import Command
     from app.compaction.models import CompactionConfig
     from app.compaction.window import BudgetGauge
+
+
+class ChatInput(TextArea):
+    """Multiline chat input.
+
+    Behaves like a one-line prompt that grows: **Enter submits** the turn, while
+    **Shift+Enter** (or **Ctrl+J**, for terminals that fold Shift+Enter into a bare
+    Enter) inserts a newline. Exposes a ``value`` property + a ``Submitted`` message
+    so it stays a drop-in for the single-line ``Input`` the TUI used before."""
+
+    class Submitted(Message):
+        """Posted on Enter. Mirrors ``Input.Submitted`` (``.input`` + ``.value``)."""
+
+        def __init__(self, widget: "ChatInput", value: str) -> None:
+            self.input = widget
+            self.value = value
+            super().__init__()
+
+    def __init__(self, *, placeholder: str = "", id: str | None = None) -> None:
+        super().__init__(
+            id=id,
+            placeholder=placeholder,
+            compact=True,           # no built-in border/gutter — the stylesheet owns it
+            soft_wrap=True,         # wrap long lines instead of scrolling sideways
+            show_line_numbers=False,
+            tab_behavior="focus",   # Tab leaves the box (the popup intercepts it when open)
+        )
+
+    @property
+    def value(self) -> str:
+        return self.text
+
+    @value.setter
+    def value(self, text: str) -> None:
+        self.load_text(text)
+        self.move_cursor(self.document.end)
+
+    async def _on_key(self, event: events.Key) -> None:
+        # Enter submits; Shift+Enter / Ctrl+J insert a newline. Everything else
+        # (printable keys, cursor moves) goes to the normal TextArea handling.
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            self.post_message(self.Submitted(self, self.text))
+            return
+        if event.key in ("shift+enter", "ctrl+j"):
+            event.stop()
+            event.prevent_default()
+            self.insert("\n")
+            return
+        await super()._on_key(event)
 
 
 class HeaderBar(Static):
