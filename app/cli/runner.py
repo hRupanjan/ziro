@@ -162,6 +162,12 @@ class TurnRunner:
         use the lighter ``_rebuild_graph`` instead — reconnecting MCP on an effort
         flip needlessly re-runs OAuth flows and can hang the switch (F15/F18)."""
         assert self._store is not None  # session() opens the store before any _rebuild
+        # F24: kick the embedding-model warm on its daemon thread FIRST so it overlaps
+        # the (often slow) MCP connect + graph build below — the UI paints once the
+        # graph is built, without waiting on the ~16 s model load.
+        from app.core.embeddings import get_provider
+
+        get_provider().start_warming()
         llm = self._build_llm()
         registry = build_local_registry(self._store, profile=self.profile)
         # F18: a live McpManager owns per-server sessions and (re)ingests tools

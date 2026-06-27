@@ -32,7 +32,7 @@ python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m app.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files (skills/ stays at repo root)
 python -m app.tools.indexer               # re-index tool descriptions
-python -m app.cli.startup                 # download spaCy + Llama Guard models if absent
+python -m app.cli.startup                 # download embeddings + spaCy + Llama Guard models if absent (F24: pre-cache so launches go HF-offline)
 python -m app.cli.show_graph              # visualize the graph (ASCII; --format mermaid|png)
 mypy .                                    # type check
 docker compose up -d                      # start PostgreSQL + pgvector (prod mode)
@@ -97,6 +97,35 @@ Automatic conversation compaction keeps a turn's request under a configurable fr
 - **Strategy** — `hybrid` (summarize dropped span via a clean tool-free summary LLM) or `trim` (drop only). The summary rides in the system prompt via `AgentState.running_summary`, so it survives trimming and `--thread` resume.
 - **Tool-output cap** — `max_tool_message_tokens` / `max_tool_message_pct` cap a single `ToolMessage` at ingestion (`_cap_tool_text` in `nodes.py`); this applies even when the master compaction flag is off.
 - See `docs/chat-compression.md` for the design rationale.
+
+### Fast Startup & Model Warmup (F24)
+
+The embedding model (`all-MiniLM-L6-v2`) load (~20s cold, mostly HF Hub network
+checks + `sentence_transformers` import) is kept **off the startup critical path**.
+Principle: **"defer, don't degrade"** — the UI may appear before the model is ready,
+but no consumer ever returns a degraded result; it *waits* for the real model.
+
+- **HF offline bootstrap** — `app/_hf_bootstrap.py` (called first from `app/__init__.py`,
+  before any `huggingface_hub` import, whose offline flag is frozen at import) sets
+  `HF_HUB_OFFLINE` **only when the embeddings model is already cached** (filesystem
+  check) or when `DEEPAGENT_EMBEDDINGS_OFFLINE=1` forces it — removing ~9s of Hub
+  metadata checks (9242ms→447ms construct). A fresh machine stays online and
+  downloads once; `python -m app.cli.startup` (`ensure_embeddings`) pre-caches it.
+- **`EmbeddingsProvider`** (`app/core/embeddings.py`) — process-wide singleton owning
+  the model with states `cold`/`warming`/`ready`/`failed`. Warmed on a daemon thread
+  at launch (`runner._rebuild` / `ChatSession.rebuild_for_agent`). `get_embeddings()`
+  delegates to `provider.get()`, which **blocks-until-ready** (re-entrant-safe for the
+  index task), so every existing caller still gets a fully-loaded model — a
+  warmup-time caller waits, never gets a stub.
+- **Defer, don't degrade** — `registry.search` waits while `WARMING` then uses the
+  semantic index; the memory store opens with a lazy-embed proxy (`_LazyEmbeddings`)
+  so `get_store()` never blocks; `build_graph` schedules the tool-description index on
+  the warm thread (`_schedule_tool_index`). The keyword/substring fallbacks fire
+  **only** on permanent `FAILED`, never during warmup.
+- **Disk-cached catalog** — `model_specs._catalog()` reads `data/model_catalog.json`
+  (TTL 24h) before any network fetch, taking the OpenRouter `/models` call off the
+  path; a miss stays conservative (permissive gating), never wrong sizing.
+- See `docs/planning/24-fast-startup.md`. (MCP connect backgrounding is F25.)
 
 ### Tools available to the LLM
 
