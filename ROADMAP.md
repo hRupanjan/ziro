@@ -144,6 +144,7 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **F** | MCP & Connectivity | **Universal MCP Connectors + OAuth (F18)** | `app/tools/mcp_client.py`, new `app/tools/mcp_manager.py` `app/tools/oauth.py`, `mcp_servers.yaml` schema, `bootstrap.py` | **Low** — owns the MCP client layer; coordinate re-ingest with `bootstrap.py` |
 | **G** | Distribution & Packaging | **Installable Package + Project Config (F19)** | `pyproject.toml`, `app/core/paths.py`, `app/core/agent_profiles.py`, new `app/cli/init.py`, CI release matrix | **Low** — own track; coordinate config-discovery with `agent_profiles.py` |
 | **H** | Embeddability & Extensibility | **SDK Facade (F20)**, **Capability Registry+Manager (F21)**, **Flavours (F22)**, **Capability TUI+Cmds (F23)** | new `deepagent/`, new `app/capabilities/`, `flavours/`, CLI re-wire (`main.py`/`runner.py`/`chat_once.py`), `app/tui/capability_panel.py`, `agent_profiles.py` (flavour loader) | **Low** — new packages + front-door re-wire; no graph/`AgentState` change. Coordinate `agent_profiles.py` (flavour loader) + `app/tui/app.py` (panel) |
+| **I** | Performance & Startup | **Fast Startup & Background Model Warmup (F24)** | `app/core/embeddings.py` (new), `config.py`, `store.py`, `graph.py`, `registry.py`, `retriever.py`, `model_specs.py`, `runner.py`, `main.py`, `app/tui/` | **Low** — no graph/`AgentState` change; "defer, don't degrade" overlays existing seams. Coordinate the `get_embeddings()` callers (memory/tools/rag) through the new provider |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
 (Hooks → Permission/Handoff). Tracks A, C, D run concurrently with B but
@@ -1126,6 +1127,60 @@ Parallel-safe · Risks · Acceptance · Size.**
   or removes one without freezing the UI; a locked env shows the guided modal;
   `/capability` works in TUI and REPL.
 - **Size:** M.
+
+---
+
+### F24 — Fast Startup & Background Model Warmup  *(Track I · independent, no hard deps)*
+
+- **Goal:** Cut perceived cold-start from ~20 s of blank screen to a UI in ~5 s by
+  loading the embedding model on a background thread and removing a ~9 s HuggingFace
+  Hub network stall — **without ever serving degraded data**. The governing
+  constraint is *correctness*: speed comes from *when* work happens, never from
+  quietly doing less.
+- **Codebase impact:** Cross-cutting but additive. Measured cold start is ~20.5 s,
+  all of it blocking before the banner/TUI paints: `get_embeddings()`
+  ([config.py:460-471](app/core/config.py)) is ~20 s (mostly `import
+  sentence_transformers` + ~9 s of HF Hub revision checks — proven by
+  `HF_HUB_OFFLINE=1` dropping the constructor 9242 ms→321 ms), and it sits on the
+  pre-UI path twice: `get_store()` ([store.py:26-35](app/memory/store.py)) and
+  `build_graph` → `index_descriptions()` ([graph.py:241](app/graph/graph.py)). The
+  OpenRouter `/models` fetch ([model_specs.py:86-104](app/core/model_specs.py)) adds
+  a blocking network call.
+- **Files:** new `app/core/embeddings.py` (`EmbeddingsProvider` readiness gate),
+  [config.py](app/core/config.py) (`get_embeddings` delegates),
+  [store.py](app/memory/store.py) (lazy-embed proxy),
+  [graph.py](app/graph/graph.py) (schedule the tool index on the warm),
+  [registry.py](app/tools/registry.py) (search waits during warm),
+  [retriever.py](app/rag/retriever.py), [model_specs.py](app/core/model_specs.py)
+  (disk-cached catalog), [runner.py](app/cli/runner.py) / [main.py](app/main.py) /
+  [app/tui/](app/tui/) (paint-before-warm + a `● warming…` indicator),
+  [startup.py](app/cli/startup.py) (`ensure_embeddings` pre-download).
+- **Approach:** **"Defer, don't degrade."** Decouple UI readiness from data
+  readiness: a process-wide `EmbeddingsProvider` (`cold`/`warming`/`ready`/`failed`)
+  owns the model and is warmed on a daemon thread at launch; `get_embeddings()`
+  blocks-until-ready (so every existing caller still gets the real model). Each
+  embedding consumer (`registry.search`, memory dedup, RAG) **awaits readiness**
+  during warmup and uses the correct semantic path — the keyword/substring fallbacks
+  fire only on permanent failure, never on a warmup timing accident. Pin embeddings
+  with `local_files_only=True` (+ one-time online fallback) to kill the HF Hub stall
+  *and* prevent embedding drift against the FAISS index; disk-cache the model
+  catalog with a TTL. Full design:
+  [`docs/planning/24-fast-startup.md`](docs/planning/24-fast-startup.md).
+- **Depends on:** Nothing (every touched file is shipped). Soft: F12 (TUI footer),
+  F15 (footer-indicator precedent).
+- **Parallel-safe:** Yes — no graph/`AgentState` change; coordinate the
+  `get_embeddings()` callers through the new provider in one batch.
+- **Risks:** A warmup-time query returning a degraded result (the cardinal sin) —
+  prevented by routing every consumer through the blocking-until-ready gate;
+  offline-uncached machine — covered by the online fallback + `ensure_embeddings`
+  pre-download; blocking a coroutine on a thread event — bounded + visible, the TUI
+  runs the graph off the UI thread.
+- **Acceptance:** UI paints in ≈5 s (not ≈20 s); **no** consumer ever returns a
+  keyword/substring result while the model is merely warming (only on permanent
+  failure); no HF Hub network call on a cached machine; catalog served from disk
+  cache; `● warming…` indicator clears on ready; `mypy .` clean; memory/tools/rag
+  suites pass unchanged (no accuracy change).
+- **Size:** L.
 
 ---
 

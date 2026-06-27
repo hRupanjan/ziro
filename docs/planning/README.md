@@ -48,6 +48,7 @@ acceptance criteria, testing, and a phased task checklist.
 | 21 | Capability Registry & Manager *(plan pending)* | H | 7 | 19, 14, 10/11/guardrails/webfetch | XL |
 | 22 | Flavours *(plan pending)* | H | 7 | 21, 19 | M |
 | 23 | Capability TUI Panel + Commands *(plan pending)* | H | 7 | 21, 20, 12, 14 | M |
+| 24 | [Fast Startup & Background Model Warmup](24-fast-startup.md) | I | — (indep.) | — | L |
 
 > **Batch 2 (15–19)** adds two new tracks — **F** (MCP & Connectivity, plan 18)
 > and **G** (Distribution & Packaging, plan 19) — plus three Track-E TUI add-ons
