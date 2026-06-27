@@ -11,17 +11,10 @@ from rich.text import Text
 from rich.theme import Theme as RichTheme
 
 from app.tui.theme import AMBER, MUTED, STEEL
-from app.commands.builtins import register_builtins
-from app.commands.registry import CommandRegistry
-from app.commands.session import ChatSession
-from app.graph.interrupts import InterruptRequest, render_interactive
-from app.graph.state import collect_turn_reply, extract_text
-from app.io.attachments import build_human_message, parse_attachments
-from app.queue.inflight import InflightBuffer
-from app.core.agent_profiles import select_profile
-from app.core.config import get_langfuse_handler
-from app.memory.checkpointer import get_checkpointer
-from app.memory.store import get_store
+# F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
+# stack (torch). It is used only by the REPL ``chat`` and is imported lazily there, so
+# ``import app.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
+# before torch loads — the engine builds on the background thread.
 
 
 # Centralized REPL palette — mirrors the carbon TUI theme so the two faces match.
@@ -75,6 +68,18 @@ async def chat(
     think: str | None = None,
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
+    # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
+    from app.commands.builtins import register_builtins
+    from app.commands.registry import CommandRegistry
+    from app.commands.session import ChatSession
+    from app.core.agent_profiles import select_profile
+    from app.core.config import get_langfuse_handler
+    from app.graph.interrupts import InterruptRequest, render_interactive
+    from app.graph.state import collect_turn_reply, extract_text
+    from app.io.attachments import build_human_message, parse_attachments
+    from app.memory.checkpointer import get_checkpointer
+    from app.memory.store import get_store
+    from app.queue.inflight import InflightBuffer
 
     profile = select_profile(agent, interactive=True)
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
@@ -402,40 +407,53 @@ def _launch_tui(args) -> bool:
     OFF the UI loop, so the interface never freezes (and never gets Ctrl+C'd into a
     terminal stuck in mouse-reporting mode)."""
     try:
-        from app.tui.app import DeepAgentTUI
+        from app.tui.app import DeepAgentTUI  # F26: torch-free import → shell paints fast
     except ImportError:
         return False
     import threading
 
-    from app.cli.runner import TurnRunner
+    from app.core.agent_profiles import select_profile  # torch-free
+
+    # F26: resolve the agent on the MAIN thread — the no-`--agent` picker is a console
+    # prompt and Textual hasn't taken the screen yet. Torch-free; TurnRunner (which
+    # pulls torch) is built on the background thread so the shell can paint first.
+    agent_id = select_profile(args.agent, interactive=True).agent_id
 
     # The TUI takes the alt-screen — keep logging off the console, and make console
     # writes encoding-safe BEFORE Textual captures sys.__stdout__.
     _silence_console_logging()
     _make_console_encoding_safe()
 
-    runner = TurnRunner(
-        args.user, agent=args.agent, thread_id=args.thread, interactive=True,
-        reasoning_effort=getattr(args, "think", None),
-    )
-
     graph_loop = asyncio.new_event_loop()
-    started = threading.Event()
     stop = threading.Event()
-    err: dict = {}
+
+    # F26: the app boots WITHOUT a runner — it paints a usable shell immediately and
+    # accepts (queues) input; the background build hands it the engine via attach_runner.
+    app = DeepAgentTUI(
+        graph_loop=graph_loop,
+        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
+    )
 
     def _bg() -> None:
         asyncio.set_event_loop(graph_loop)
 
         async def _hold() -> None:
+            from app.cli.runner import TurnRunner  # heavy import HERE — off the UI thread
+
             try:
+                runner = TurnRunner(
+                    args.user, agent=agent_id, thread_id=args.thread, interactive=True,
+                    reasoning_effort=getattr(args, "think", None),
+                )
                 async with runner.session():  # build graph; keep store/cp open
-                    started.set()
+                    app.call_from_thread(app.attach_runner, runner)
                     while not stop.is_set():
                         await asyncio.sleep(0.1)
-            except BaseException as exc:  # surface a build failure to the launcher
-                err["e"] = exc
-                started.set()
+            except BaseException as exc:  # surface a build failure IN the shell, not blank
+                try:
+                    app.call_from_thread(app.boot_failed, repr(exc))
+                except Exception:  # noqa: BLE001 — app not running yet / shutting down
+                    pass
 
         try:
             graph_loop.run_until_complete(_hold())
@@ -444,16 +462,8 @@ def _launch_tui(args) -> bool:
 
     thread = threading.Thread(target=_bg, name="deepagent-graph", daemon=True)
     thread.start()
-    started.wait()
-    if "e" in err:
-        raise err["e"]
-
-    app = DeepAgentTUI(
-        runner, graph_loop=graph_loop,
-        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
-    )
     try:
-        app.run()  # blocks on the main thread; owns the terminal + its own UI loop
+        app.run()  # paints the shell immediately; the engine attaches when built
     finally:
         stop.set()
         graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop

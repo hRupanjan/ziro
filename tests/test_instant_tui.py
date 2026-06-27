@@ -28,6 +28,17 @@ def test_tui_app_import_is_torch_free():
     )
 
 
+def test_main_import_is_torch_free():
+    """`python -m app.main` must reach the TUI launch torch-free; the heavy imports
+    (used only by the REPL ``chat``) load lazily, and TurnRunner builds on the bg
+    thread. Guards the whole-program paint win."""
+    code = "import app.main, sys; sys.exit(1 if 'torch' in sys.modules else 0)"
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        f"`import app.main` pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Task 1 — startup_status.build_ready gate
 # --------------------------------------------------------------------------- #
