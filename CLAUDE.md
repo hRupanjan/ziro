@@ -127,6 +127,28 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
   path; a miss stays conservative (permissive gating), never wrong sizing.
 - See `docs/planning/24-fast-startup.md`. (MCP connect backgrounding is F25.)
 
+### Instant Usable TUI (F26)
+
+`python -m app.main` paints the Textual shell in **~1.9s** (was ~10-11s) and it is
+**usable immediately** — input box, transcript, footer — while the heavy ML/LLM
+imports (torch, ~5.7s) and graph build (~5s) finish on the background thread. Nothing
+is removed: any turn typed before the engine is ready is **queued** and runs, in
+order, once it is.
+
+- **Torch-free shell** — `import app.main` and `import app.tui.app` stay torch-free
+  (subprocess tests guard it): the graph-stack imports moved into the REPL `chat()`
+  (lazy) and into `app/tui/app.py`'s `TYPE_CHECKING` / `_register_commands`. The
+  no-`--agent` picker resolves on the main thread (torch-free); `TurnRunner` builds on
+  the bg thread.
+- **Late-bound runner** — `_launch_tui` constructs `DeepAgentTUI(runner=None)` and
+  starts `app.run()` immediately; the bg build hands over the engine via
+  `app.call_from_thread(app.attach_runner, runner)` (or `boot_failed` on error).
+- **Input queue** — `on_input_submitted` queues engine-bound input while `_build_ready`
+  is False (`/quit` works via `_try_local_command`); `_tick_startup` flips
+  `_build_ready` from `startup_status()["build_ready"]` and drains the queue in order.
+  The footer shows `● starting…` → `warming model` → `connecting MCP` → clear.
+- See `docs/planning/26-instant-usable-tui.md`.
+
 ### Tools available to the LLM
 
 | Tool | Tier | Purpose |
