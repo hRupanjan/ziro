@@ -5,9 +5,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-uv sync                                    # install dependencies
-uv sync --group guardrails-local           # + Presidio PII + Llama Guard backends
-uv sync --group voice-local                # + faster-whisper STT + Piper TTS (F11 local voice)
+uv sync                                    # install dependencies (incl. local guardrail backends)
+uv sync --group voice-local                # + faster-whisper STT + Piper TTS (optional F11 local voice)
 python -m app.main --user <USER_ID>            # start chat session (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>    # start with a specific agent
 python -m app.main --user <USER_ID> --thread <THREAD_ID>  # resume session

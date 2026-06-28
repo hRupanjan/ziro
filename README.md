@@ -37,17 +37,16 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 ## Quickstart
 
 ```bash
-# 1. Install dependencies
+# 1. Install dependencies — includes the local guardrail backends
+#    (Presidio PII + Llama Guard content safety).
 uv sync
 
-# 2. (Optional) local guardrail backends — Presidio PII + Llama Guard content safety
-uv sync --group guardrails-local
-
-# 2b. (Optional) local voice — faster-whisper STT + Piper TTS (push-to-talk, no cloud key)
+# 2. (Optional) local voice — faster-whisper STT + Piper TTS (push-to-talk, no cloud key)
 uv sync --group voice-local
 
-# Download any local models for the groups installed above (spaCy, Llama Guard GGUF,
-# default Piper voice) — only fetches what's missing and what the installed groups need.
+# Download the local models the installed backends need (spaCy, Llama Guard GGUF,
+# and — only if the voice group is installed — the default Piper voice).
+# Fetches just what's missing.
 python -m app.cli.startup
 
 # 3. Configure environment
@@ -88,9 +87,8 @@ python -m app.cli.chat_once --user alice --message "Hello"
 ## Commands
 
 ```bash
-uv sync                                                              # install dependencies
-uv sync --group guardrails-local                                     # + Presidio PII + Llama Guard backends
-uv sync --group voice-local                                          # + faster-whisper STT + Piper TTS (local voice)
+uv sync                                                              # install dependencies (incl. local guardrail backends)
+uv sync --group voice-local                                          # + faster-whisper STT + Piper TTS (optional local voice)
 python -m app.cli.startup                                            # download spaCy + Llama Guard + default Piper voice if absent
 python -m app.main --user <USER_ID>                                  # start chat session (interactive agent picker)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>              # start with a specific agent
@@ -379,8 +377,8 @@ Policies are declared in the agent's `guardrails_policy.yaml`. Each rule referen
 |---|---|
 | `regex_injection` | Deterministic OWASP prompt-injection patterns + evasion detection (typoglycemia, Base64/hex, char-spacing); zero dependencies |
 | `local_classifier` | HuggingFace text-classification (prompt injection detection) |
-| `presidio` | Microsoft Presidio PII detection (requires `guardrails-local` group) |
-| `llama_guard` | Llama Guard 3 1B GGUF content safety; supports `block_categories` to scope which S-codes block (requires `guardrails-local` group + GGUF) |
+| `presidio` | Microsoft Presidio PII detection (bundled in core deps; spaCy model via `python -m app.cli.startup`) |
+| `llama_guard` | Llama Guard 3 1B GGUF content safety; supports `block_categories` to scope which S-codes block (bundled in core deps; GGUF via `python -m app.cli.startup`) |
 | `openai` | Any OpenAI-compatible API for LLM-based policy evaluation |
 
 ## Extending
