@@ -426,14 +426,25 @@ class DeepAgentTUI(App):
             # A modal on top → let Up/Down/Tab reach its focused widget.
             if isinstance(self.screen, ModalScreen):
                 return False
-            # No popup → let Up/Down move the cursor between lines and Tab traverse
-            # focus, instead of being swallowed by the (hidden) suggestion list.
             try:
-                if not self.query_one(CommandSuggestions).display:
-                    return False
+                popup_shown = self.query_one(CommandSuggestions).display
             except Exception:  # noqa: BLE001 — popup not mounted yet
                 return False
+            if popup_shown:
+                return True  # navigate the suggestion list
+            # Popup hidden. Tab → let the input traverse focus. Up/Down → scroll the
+            # transcript when the input is EMPTY (the keys users reach for first);
+            # when there is text, fall through so they move the editing cursor.
+            if action == "complete_command":
+                return False
+            return self._input_is_empty()
         return True
+
+    def _input_is_empty(self) -> bool:
+        try:
+            return not self.query_one(ChatInput).text.strip()
+        except Exception:  # noqa: BLE001 — input not mounted yet
+            return False
 
     def action_scroll_transcript(self, where: str) -> None:
         """PageUp/PageDown/Ctrl+Home/Ctrl+End: scroll the transcript from anywhere.
@@ -455,8 +466,20 @@ class DeepAgentTUI(App):
             log.scroll_end()
 
     def action_suggest_move(self, delta: int) -> None:
-        """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
-        self.query_one(CommandSuggestions).move(delta)
+        """Up/Down: move the highlighted suggestion when the popup is open; otherwise
+        (reached only with an empty input, per check_action) scroll the transcript so
+        the arrow keys browse history the way users expect."""
+        sug = self.query_one(CommandSuggestions)
+        if sug.display:
+            sug.move(delta)
+            return
+        try:
+            log = self.query_one(TranscriptLog)
+        except Exception:  # noqa: BLE001 — transcript not mounted yet
+            return
+        # A few lines per press (1 is too slow to browse), un-animated so it responds
+        # immediately and clearly leaves the bottom.
+        log.scroll_to(y=log.scroll_offset.y + delta * 3, animate=False)
 
     def action_complete_command(self) -> None:
         """Tab: complete the input to the highlighted suggestion."""
@@ -514,18 +537,20 @@ class DeepAgentTUI(App):
             await self._handle_command(text)
             return
 
-        if self._busy:
-            return
         event.input.value = ""
         sug.update_for("")  # hide
 
-        # F26: /quit (and aliases) work even while booting so the user can always bail.
+        # /quit (and aliases) work even while booting / busy so the user can always bail.
         if self._try_local_command(text):
             return
-        # Engine not built yet → queue the line; it replays in order once ready.
-        if not self._build_ready:
+        # Engine not built yet, OR a turn is already running → QUEUE the line (never
+        # drop it) and replay it, in order, once the engine is ready / the turn ends.
+        # This is what makes the chat typable mid-turn: typing + Enter is captured,
+        # not silently discarded behind the busy guard.
+        if not self._build_ready or self._busy:
             self._pending_input.append(text)
-            self.query_one(TranscriptLog).write(f"[dim]queued (starting…): {text}[/dim]")
+            why = "starting…" if not self._build_ready else "after current turn"
+            self.query_one(TranscriptLog).write(f"[dim]queued ({why}): {text}[/dim]")
             return
         await self._dispatch_line(text, await_turn=False)
 
@@ -908,6 +933,15 @@ class DeepAgentTUI(App):
             self._busy = False
             self._turn_active = False
             self.query_one(WorkingIndicator).stop()
+            # A modal (e.g. an approval prompt) may have taken focus during the turn —
+            # return it to the input so the user can type immediately afterwards.
+            try:
+                self.query_one(ChatInput).focus()
+            except Exception:  # noqa: BLE001 — input not mounted / shutting down
+                pass
+            # Replay anything typed while the turn ran, in order, once it's done.
+            if self._build_ready and self._pending_input:
+                self.call_after_refresh(self._drain_pending)
 
     def _on_event(self, ev: dict) -> None:
         """Stream sink → incremental paint.
@@ -928,8 +962,16 @@ class DeepAgentTUI(App):
             self.query_one(ContextMeter).update_usage(read_total_tokens(values))
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
-        """The interrupt renderer: push a modal, await the human's choice."""
-        return await self.push_screen_wait(ApprovalModal(req))
+        """The interrupt renderer: push a modal, await the human's choice, then return
+        focus to the input so Up/Down + scroll work again immediately after (and
+        between approvals in a multi-step turn)."""
+        try:
+            return await self.push_screen_wait(ApprovalModal(req))
+        finally:
+            try:
+                self.query_one(ChatInput).focus()
+            except Exception:  # noqa: BLE001 — input not mounted / shutting down
+                pass
 
 
 def run_tui(runner: TurnRunner) -> None:

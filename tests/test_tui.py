@@ -332,6 +332,95 @@ async def test_pageup_scrolls_transcript_even_while_busy():
         await pilot.pause()
 
 
+async def test_up_down_scroll_transcript_when_input_empty():
+    """With the input empty and no popup, Up/Down scroll the transcript (the keys a
+    user instinctively reaches for) instead of doing nothing in the empty input."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        log = app.query_one(TranscriptLog)
+        for i in range(200):
+            log.write(f"line {i}")
+        await pilot.pause()
+        assert log._at_bottom()
+        # empty input → Up scrolls the transcript up
+        await pilot.press("up")
+        await pilot.pause()
+        assert not log._at_bottom()
+        # Down scrolls back toward the bottom
+        for _ in range(400):
+            await pilot.press("down")
+        await pilot.pause()
+        assert log._at_bottom()
+
+
+async def test_up_down_still_move_cursor_when_typing():
+    """When the input has text, Up/Down move the editing cursor (not scroll) — the
+    empty-input scroll must not break multiline editing."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.focus()
+        await pilot.press("a")
+        await pilot.press("shift+enter")
+        await pilot.press("b")              # cursor on row 1, input non-empty
+        await pilot.press("up")
+        assert inp.cursor_location[0] == 0  # moved the cursor, did not scroll
+
+
+async def test_input_typed_while_busy_is_queued_not_dropped():
+    """Typing + Enter during a turn must be QUEUED (captured + cleared + acknowledged),
+    not silently dropped — the 'can't type while the agent works' bug."""
+    runner = _BlockingRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "first message"
+        await pilot.press("enter")
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._busy is True
+
+        # Type a second message while busy → queued, not dropped.
+        inp.value = "second while busy"
+        await pilot.press("enter")
+        await pilot.pause()
+        assert "second while busy" in app._pending_input  # captured, not discarded
+        assert inp.value == ""                             # input cleared (feedback)
+        assert "queued" in _transcript_text(app).lower()
+
+        # Clean teardown: clear the queue so the stop doesn't drain into another
+        # (hanging) blocking turn, then stop the in-flight one.
+        app._pending_input.clear()
+        app.action_stop_turn()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+
+async def test_queued_input_drains_after_turn():
+    """A message queued during a turn runs once the turn finishes (drain on idle)."""
+    runner = _FakeRunner(reply="ok")
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._pending_input.append("queued msg")  # as if typed mid-turn
+        inp = app.query_one(ChatInput)
+        inp.value = "trigger turn"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        await app.workers.wait_for_complete()     # the drained turn
+        await pilot.pause()
+        # both the trigger and the queued message ran, in order
+        assert len(runner.runs) == 2
+        assert runner.runs[0].content == "trigger turn"
+        assert runner.runs[1].content == "queued msg"
+
+
 async def test_scroll_binding_disabled_under_modal():
     """When a modal is on top, the transcript-scroll bindings step aside so PageUp/
     PageDown scroll the modal's own content."""
@@ -382,6 +471,63 @@ async def test_approval_modal_button_dismisses_with_response():
         await pilot.pause()
 
         assert result["value"] == InterruptResponse(action="allow", source="human")
+
+
+async def test_approval_modal_arrow_keys_reach_other_options():
+    """The modal must be fully keyboard-operable: arrows move between options so the
+    user can reach deny / allow_always without a mouse, and Enter confirms it.
+    (Repro: mouse clicks didn't register; only the auto-focused 'allow' was reachable.)"""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: shell:run_shell",
+            payload={"tool": "shell:run_shell"},
+            options=["allow", "deny", "allow_always"],
+            default_action="deny",
+        )
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        from textual.widgets import Button
+
+        # First option ('allow') is focused on open.
+        assert app.focused is app.screen.query_one("#opt-allow", Button)
+        # Right twice → 'allow_always' is focused, then Enter selects it.
+        await pilot.press("right")
+        await pilot.press("right")
+        assert app.focused is app.screen.query_one("#opt-allow_always", Button)
+        await pilot.press("enter")
+        await pilot.pause()
+        assert result["value"] == InterruptResponse(action="allow_always", source="human")
+
+
+async def test_approval_modal_escape_denies():
+    """Esc is the safe way out of a permission modal (dismisses with 'deny')."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: shell:run_shell",
+            options=["allow", "deny", "allow_always"],
+            default_action="deny",
+        )
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert result["value"] == InterruptResponse(action="deny", source="human")
 
 
 async def test_working_indicator_toggles_display():
@@ -676,6 +822,74 @@ async def test_turn_runs_on_background_graph_loop_and_paints():
             assert len(runner.runs) == 1
             side = app.query_one(SidePane)
             assert "do X" in side.last_text  # state event crossed loops to the UI
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=5)
+
+
+async def test_cross_loop_approval_modal_shows_and_resolves():
+    """HITL approval during a REAL (cross-loop) turn must show the modal and resolve.
+
+    Root cause repro: the graph runs on a background loop, so the interrupt renderer
+    is _approve_cross, which must run push_screen_wait inside a Textual worker. The
+    old code used run_coroutine_threadsafe (no worker) → Textual pushed the modal onto
+    the stack and THEN raised NoActiveWorker, orphaning an invisible modal that
+    captured all input (the "can't type / can't scroll" freeze during shell/write
+    turns). This test fails on the old path and passes once the modal runs in a worker.
+    """
+    import threading
+
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    try:
+        @dataclass
+        class _ApprovingRunner(_FakeRunner):
+            async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
+                self.runs.append(human)
+                req = InterruptRequest(
+                    kind=InterruptKind.TOOL_PERMISSION,
+                    reason="Approve tool call: run_shell",
+                    payload={"tool": "run_shell"},
+                    options=["allow", "deny"],
+                    default_action="deny",
+                )
+                resp = renderer(req)
+                if hasattr(resp, "__await__"):
+                    resp = await resp
+                return TurnResult(thread_id=self.thread_id, agent_id="fake",
+                                  reply=f"approved={resp.action}")
+
+        runner = _ApprovingRunner()
+        app = DeepAgentTUI(runner, graph_loop=loop)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.query_one(ChatInput).value = "use the shell"
+            await pilot.press("enter")
+
+            from textual.widgets import Button
+
+            from app.tui.modals import ApprovalModal
+
+            for _ in range(100):  # the modal must actually mount on the UI loop
+                if isinstance(app.screen, ApprovalModal):
+                    break
+                await pilot.pause()
+            assert isinstance(app.screen, ApprovalModal), \
+                "approval modal never shown (orphaned modal / NoActiveWorker)"
+
+            button = app.screen.query_one("#opt-allow", Button)
+            for _ in range(10):
+                if button.region:
+                    break
+                await pilot.pause()
+            button.press()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            # the approval resolved and the turn finished (input is usable again)
+            assert "approved=allow" in _transcript_text(app)
+            assert not isinstance(app.screen, ApprovalModal)
+            assert app._busy is False
     finally:
         loop.call_soon_threadsafe(loop.stop)
         t.join(timeout=5)
