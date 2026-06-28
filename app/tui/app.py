@@ -69,6 +69,14 @@ class DeepAgentTUI(App):
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
         Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
+        # Scroll the transcript from anywhere — the input always holds focus, so the
+        # RichLog's own scroll keys never fire. Priority so they reach the transcript
+        # even while typing / while a turn is busy; disabled (fall through) when a
+        # modal is on top so paging scrolls the modal instead (see check_action).
+        Binding("pageup", "scroll_transcript('pageup')", "Scroll up", show=False, priority=True),
+        Binding("pagedown", "scroll_transcript('pagedown')", "Scroll down", show=False, priority=True),
+        Binding("ctrl+home", "scroll_transcript('home')", show=False, priority=True),
+        Binding("ctrl+end", "scroll_transcript('end')", show=False, priority=True),
     ]
 
     # F15: the Ctrl+T cycle order (also used to advance from the current value).
@@ -103,7 +111,7 @@ class DeepAgentTUI(App):
         self.commands: "CommandRegistry | None" = None
         if runner is not None:
             self._register_commands()
-        self._agent_ids = self._load_agent_ids()
+        self._agent_choices = self._load_agent_choices()
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
         self._voice_session: "VoiceSession | None" = None
         self._voice_on = False
@@ -112,11 +120,13 @@ class DeepAgentTUI(App):
         self._startup_timer: "Timer | None" = None  # F25: background-warm indicator poll
 
     @staticmethod
-    def _load_agent_ids() -> list[str]:
+    def _load_agent_choices() -> list[tuple[str, str]]:
+        """(display name, id) per enabled agent — the dropdown shows the meta.yaml
+        name but inserts the stable id (which /agent + --agent also accept by name)."""
         from app.core.agent_profiles import list_agent_profiles
 
         try:
-            return [p.agent_id for p in list_agent_profiles()]
+            return [(p.name, p.agent_id) for p in list_agent_profiles()]
         except Exception:  # noqa: BLE001
             return []
 
@@ -178,7 +188,7 @@ class DeepAgentTUI(App):
         # Argument providers power the context-aware suggestion list (/agent <id>,
         # /model <id>): agents from the codebase, models from the OpenRouter catalog.
         arg_providers = {
-            "agent": lambda: self._agent_ids,
+            "agent": lambda: self._agent_choices,
             "model": self._model_ids,
             "theme": lambda: sorted(self._theme_names()),
         }
@@ -194,7 +204,8 @@ class DeepAgentTUI(App):
                 yield WorkingIndicator(id="working")
                 yield ChatInput(
                     placeholder="Message — Enter to send, Shift+Enter for newline "
-                                "(/ for commands, ↑↓ to pick, Tab to complete)…",
+                                "(/ for commands, ↑↓ to pick, Tab to complete, "
+                                "PgUp/PgDn to scroll)…",
                     id="prompt",
                 )
             # Right pane: todos/active-tools scroll above; context gauge docked at
@@ -291,7 +302,9 @@ class DeepAgentTUI(App):
             self.query_one(StatusFooter).set_session(
                 agent="—", thread="—", model="starting…", effort="default")
             return
-        agent = self.runner.profile.agent_id
+        # Display the meta.yaml name (the source of truth); fall back to the id for
+        # degraded/fake profiles that carry no name.
+        agent = getattr(self.runner.profile, "name", None) or self.runner.profile.agent_id
         model = self.runner.active_model or "env default"
         effort = self.runner.reasoning_effort or "default"
         self.query_one(HeaderBar).set_session(agent=agent, model=model, effort=effort)
@@ -381,6 +394,21 @@ class DeepAgentTUI(App):
 
         self.push_screen(McpPanel(manager, submit=self._submit))
 
+    def action_open_skills(self) -> None:
+        """/skills: open a read-only popup listing the skills the agent can reach.
+
+        Reads the on-disk skills library (torch-free, no graph/model call), so it is
+        safe to open even while a turn is in flight (issue: popup commands mid-turn).
+        A scoped persona narrows the list; the top-level agent sees the whole library."""
+        from app.core.skills_catalog import list_skills
+        from app.tui.skills_panel import SkillsModal
+
+        scope = None
+        profile = getattr(self.runner, "profile", None)
+        if profile is not None:
+            scope = set(getattr(profile, "skills", []) or []) or None
+        self.push_screen(SkillsModal(list_skills(scope=scope)))
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Disable the input-bound priority bindings (Tab/Up/Down) while a modal
         screen is on top, so those keys fall through to the modal's focused widget.
@@ -388,6 +416,11 @@ class DeepAgentTUI(App):
         Without this, the ``priority=True`` suggestion bindings would swallow Up/Down
         even when an MCP panel (or any modal) holds focus — breaking row traversal."""
         from textual.screen import ModalScreen
+
+        if action == "scroll_transcript":
+            # A modal on top → let PageUp/PageDown/Home/End scroll the modal's own
+            # content instead of the transcript hidden behind it.
+            return not isinstance(self.screen, ModalScreen)
 
         if action in ("suggest_move", "complete_command"):
             # A modal on top → let Up/Down/Tab reach its focused widget.
@@ -401,6 +434,25 @@ class DeepAgentTUI(App):
             except Exception:  # noqa: BLE001 — popup not mounted yet
                 return False
         return True
+
+    def action_scroll_transcript(self, where: str) -> None:
+        """PageUp/PageDown/Ctrl+Home/Ctrl+End: scroll the transcript from anywhere.
+
+        The transcript is focusable but the input always holds focus, so its own
+        scroll keys never fire — this gives the user reliable scroll control even
+        while typing or while a turn is running."""
+        try:
+            log = self.query_one(TranscriptLog)
+        except Exception:  # noqa: BLE001 — transcript not mounted yet
+            return
+        if where == "pageup":
+            log.scroll_page_up()
+        elif where == "pagedown":
+            log.scroll_page_down()
+        elif where == "home":
+            log.scroll_home()
+        elif where == "end":
+            log.scroll_end()
 
     def action_suggest_move(self, delta: int) -> None:
         """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
@@ -428,7 +480,7 @@ class DeepAgentTUI(App):
         # the suggestion-completion block (which would otherwise complete "/stop " and
         # swallow the keypress) and before the _busy guard (which blocks submission
         # while a turn runs).
-        from app.commands.builtins import is_stop_command
+        from app.commands.builtins import is_safe_while_busy, is_stop_command
 
         if is_stop_command(raw.strip()):
             event.input.value = ""
@@ -449,7 +501,20 @@ class DeepAgentTUI(App):
             raw = insert
 
         text = raw.strip()
-        if not text or self._busy:
+        if not text:
+            return
+
+        # Popup / UI-only commands (/mcp, /skills, /help, /theme) never touch the
+        # in-flight turn, so let them run even while a turn is busy — like /stop.
+        # Without this the _busy guard below would silently drop them, leaving the
+        # user unable to inspect MCP/skills or read help while the agent works.
+        if self._build_ready and is_safe_while_busy(text):
+            event.input.value = ""
+            sug.update_for("")
+            await self._handle_command(text)
+            return
+
+        if self._busy:
             return
         event.input.value = ""
         sug.update_for("")  # hide
@@ -550,8 +615,11 @@ class DeepAgentTUI(App):
                 from app.core.agent_profiles import list_agent_profiles
 
                 for p in list_agent_profiles():
-                    log.write(f"  [cyan]{p.agent_id}[/cyan] — {p.description}")
-                log.write(f"[dim]Current: {self.runner.profile.agent_id}[/dim]")
+                    # meta.yaml name as the label; id (what /agent expects) alongside.
+                    log.write(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
+                cur = self.runner.profile
+                cur_name = getattr(cur, "name", None) or cur.agent_id
+                log.write(f"[dim]Current: {cur_name} ({cur.agent_id})[/dim]")
                 return True
             # A new agent may have a different voice policy — drop the old session.
             self._reset_voice()
@@ -589,6 +657,9 @@ class DeepAgentTUI(App):
             return True
         if name == "mcp":
             self.action_open_mcp()
+            return True
+        if name == "skills":
+            self.action_open_skills()
             return True
         if name == "theme":
             self._switch_theme(arg, log)

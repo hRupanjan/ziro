@@ -5,5 +5,15 @@
         "."
     ],
     "python.testing.unittestEnabled": false,
-    "python.testing.pytestEnabled": true
+    "python.testing.pytestEnabled": true,
+
+    // --- DeepAgent TUI rendering in the integrated terminal ---
+    // The TUI (Textual) repaints fast and full-screen. VS Code's terminal GPU
+    // renderer can drop/garble glyphs under that load (text shows as "eneralist",
+    // "minima minima m"); turning it off renders the TUI cleanly.
+    "terminal.integrated.gpuAcceleration": "off",
+    // VS Code re-tints terminal colors to hit a contrast ratio, which shifts the
+    // theme's exact palette (e.g. the steel-blue agent name). 1 = use the theme's
+    // colors verbatim.
+    "terminal.integrated.minimumContrastRatio": 1
 }

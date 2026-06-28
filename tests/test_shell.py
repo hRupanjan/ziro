@@ -213,6 +213,11 @@ def _registry_with_shell(enabled: bool):
     class _Profile:
         agent_id = "test"
 
+        def load_fs_config(self):
+            from app.fs.models import FsConfig
+
+            return FsConfig()
+
         def load_shell_config(self):
             return ShellConfig(enabled=enabled)
 

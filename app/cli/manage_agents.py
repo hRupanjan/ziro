@@ -16,8 +16,13 @@ Usage:
     python -m app.cli.manage_agents enable <agent_id>
     python -m app.cli.manage_agents disable <agent_id>
     python -m app.cli.manage_agents set-default <agent_id>
+    python -m app.cli.manage_agents sync-launch
     python -m app.cli.manage_agents add-subagent <agent_id> [--name N] [--description D] [--model M] [--tools a,b] [--namespaces rag,memory] [--skills x,y]
     python -m app.cli.manage_agents remove-subagent <agent_id>
+
+The VS Code agent picker in ``.vscode/launch.json`` is kept in sync automatically
+on add/remove/enable/disable/set-default; ``sync-launch`` regenerates it on demand
+(e.g. after hand-editing agent folders).
 """
 
 from __future__ import annotations
@@ -60,6 +65,18 @@ def _write_manifest(data: dict) -> None:
         yaml.safe_dump(data, f, sort_keys=False)
 
 
+def _autosync_launch() -> None:
+    """Best-effort: keep the VS Code agent picker (launch.json) in sync after an
+    agent change. Never fails the command — a missing/odd launch.json (or a non-VS
+    Code setup) just leaves the dropdown untouched."""
+    try:
+        from app.cli.launch_sync import sync_launch_inputs
+
+        sync_launch_inputs(quiet=True)
+    except Exception:  # noqa: BLE001 — agent management must not depend on VS Code files
+        pass
+
+
 def _read_meta(agent_dir: Path) -> dict:
     meta_path = agent_dir / "meta.yaml"
     if meta_path.exists():
@@ -82,7 +99,16 @@ def _set_enabled(agent_id: str, enabled: bool) -> int:
     meta.setdefault("name", agent_id)
     meta["enabled"] = enabled
     _write_meta(agent_dir, meta)
+    _autosync_launch()  # enable/disable changes which agents the picker offers
     print(f"Agent '{agent_id}' is now {'ON' if enabled else 'OFF'}.")
+    return 0
+
+
+def cmd_sync_launch(_args: argparse.Namespace) -> int:
+    """Regenerate the VS Code agent picker (.vscode/launch.json) from the folders."""
+    from app.cli.launch_sync import sync_launch_inputs
+
+    sync_launch_inputs()
     return 0
 
 
@@ -125,6 +151,7 @@ def cmd_add(args: argparse.Namespace) -> int:
     if args.model:
         meta["model"] = args.model
     _write_meta(agent_dir, meta)
+    _autosync_launch()  # the new agent appears in the VS Code picker
 
     # Seed config files from a template agent (default: the manifest's default
     # agent), so a new agent starts as a working copy it can then customize.
@@ -230,6 +257,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
         manifest["default"] = "default"
         _write_manifest(manifest)
         print("Default agent reset to 'default'.")
+    _autosync_launch()  # the removed agent drops out of the VS Code picker
     return 0
 
 
@@ -271,6 +299,7 @@ def cmd_set_default(args: argparse.Namespace) -> int:
     manifest = _read_manifest()
     manifest["default"] = args.agent_id
     _write_manifest(manifest)
+    _autosync_launch()  # the picker's pre-selected default tracks the manifest
     print(f"Default agent set to '{args.agent_id}'.")
     return 0
 
@@ -349,6 +378,11 @@ def main() -> None:
     p_model.add_argument("agent_id")
     p_model.add_argument("model", help="OpenRouter model id, or 'none' to clear the override")
     p_model.set_defaults(func=cmd_set_model)
+
+    sub.add_parser(
+        "sync-launch",
+        help="Regenerate the VS Code agent picker (.vscode/launch.json) from the folders",
+    ).set_defaults(func=cmd_sync_launch)
 
     args = parser.parse_args()
     sys.exit(args.func(args))

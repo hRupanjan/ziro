@@ -30,6 +30,7 @@ from app.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
 @dataclass
 class _FakeProfile:
     agent_id: str = "fake"
+    name: str | None = None  # meta.yaml display name; None ⇒ falls back to agent_id
     model: str | None = None
     description: str = "a fake agent"
     enabled: bool = True
@@ -134,6 +135,22 @@ async def test_app_mounts_core_widgets():
         assert "t1" in footer.last_text
 
 
+async def test_footer_and_header_show_meta_name():
+    """The agent's display name (meta.yaml) is the source of truth in the header +
+    footer; the id is not shown when a name is present."""
+    runner = _FakeRunner(profile=_FakeProfile(agent_id="researcher", name="Researcher"))
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import HeaderBar
+
+        footer = app.query_one(StatusFooter)
+        header = app.query_one(HeaderBar)
+        assert "Researcher" in footer.last_text   # meta.yaml name
+        assert "agent: researcher" not in footer.last_text  # not the bare id
+        assert "Researcher" in header.last_text
+
+
 def test_sidepane_glyphs_match_todo_status_vocabulary():
     """The side pane must render the canonical status set (pending/in_progress/
     done/cancelled). Repro of the test-63 bug: the widget keyed on 'completed',
@@ -218,6 +235,117 @@ async def test_up_arrow_moves_cursor_between_lines_when_no_popup():
         await pilot.press("b")                    # cursor now on row 1
         await pilot.press("up")
         assert inp.cursor_location[0] == 0        # moved up to row 0
+
+
+async def test_transcript_follows_bottom_but_not_when_scrolled_up():
+    """Smart follow: a write sticks to the bottom only when the reader is already
+    there. After the user scrolls up, a late write must NOT yank them down — the
+    'lost control of scroll' bug."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        log = app.query_one(TranscriptLog)
+        # Fill well past one screen so there is something to scroll.
+        for i in range(200):
+            log.write(f"line {i}")
+        await pilot.pause()
+        assert log._at_bottom()                 # auto-followed to the bottom
+        bottom = log.scroll_offset.y
+
+        # User scrolls up to read history.
+        log.scroll_home(animate=False)
+        await pilot.pause()
+        assert not log._at_bottom()
+        parked = log.scroll_offset.y
+
+        # A late write (e.g. the final reply of a long turn) must NOT move them.
+        log.write("a late line while scrolled up")
+        await pilot.pause()
+        assert log.scroll_offset.y == parked    # stayed put — no yank
+        assert not log._at_bottom()
+
+        # Scrolling back to the bottom resumes following.
+        log.scroll_end(animate=False)
+        await pilot.pause()
+        log.write("now following again")
+        await pilot.pause()
+        assert log._at_bottom()
+
+
+async def test_add_user_always_jumps_to_bottom():
+    """A new user turn returns to the bottom even if the user had scrolled up."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        log = app.query_one(TranscriptLog)
+        for i in range(200):
+            log.write(f"line {i}")
+        await pilot.pause()                      # let layout compute max_scroll_y
+        log.scroll_home(animate=False)
+        await pilot.pause()
+        assert not log._at_bottom()
+        log.add_user("my new message")
+        await pilot.pause()
+        assert log._at_bottom()                 # sending jumps to the bottom
+
+
+async def test_pageup_scrolls_transcript_even_while_busy():
+    """PageUp/PageDown scroll the transcript regardless of focus or a busy turn —
+    the input holds focus, so the RichLog's own scroll keys never fire. Repro of
+    'during a long task I lost scroll/up-down control'."""
+    runner = _BlockingRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        log = app.query_one(TranscriptLog)
+        for i in range(200):
+            log.write(f"line {i}")
+        await pilot.pause()
+        assert log._at_bottom()
+
+        # Start a long (hanging) turn so the app is busy.
+        from app.tui.widgets import ChatInput
+
+        app.query_one(ChatInput).value = "hang please"
+        await pilot.press("enter")
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._busy is True
+
+        # PageUp must scroll the transcript up even though a turn is running and the
+        # input is focused.
+        before = log.scroll_offset.y
+        await pilot.press("pageup")
+        await pilot.pause()
+        assert log.scroll_offset.y < before     # scrolled up
+
+        # Ctrl+End jumps back to the bottom.
+        await pilot.press("ctrl+end")
+        await pilot.pause()
+        assert log._at_bottom()
+
+        # Clean teardown (stop the hanging turn while widgets are still mounted).
+        app.action_stop_turn()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+
+async def test_scroll_binding_disabled_under_modal():
+    """When a modal is on top, the transcript-scroll bindings step aside so PageUp/
+    PageDown scroll the modal's own content."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # No modal → scroll binding active.
+        assert app.check_action("scroll_transcript", ("pageup",)) is True
+        from app.tui.skills_panel import SkillsModal
+
+        app.push_screen(SkillsModal([]))
+        await pilot.pause()
+        # Modal on top → binding steps aside (False lets the key reach the modal).
+        assert app.check_action("scroll_transcript", ("pageup",)) is False
 
 
 async def test_approval_modal_button_dismisses_with_response():
@@ -335,6 +463,30 @@ async def test_suggestions_arg_mode_and_arrow_navigation():
         assert all("research" in m.lower() for m in sug.matches)
 
 
+async def test_agent_suggestions_show_names_insert_ids():
+    """The /agent dropdown displays the meta.yaml names but inserts the stable id;
+    typing either the id or the name still finds the agent."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        sug.update_for("/agent ")
+        # inserts use the stable id (no spaces) …
+        assert "/agent default" in sug.matches
+        assert "/agent researcher" in sug.matches
+        # … while the rendered list shows the friendly meta.yaml names.
+        assert "Generalist" in sug.last_text
+        assert "Researcher" in sug.last_text
+        # typing the id narrows correctly
+        sug.update_for("/agent life_coach")
+        assert sug.matches == ["/agent life_coach"]
+        # and typing the NAME resolves to the right id
+        sug.update_for("/agent generalist")
+        assert sug.matches == ["/agent default"]
+
+
 async def test_down_arrow_key_moves_selection():
     app = DeepAgentTUI(_FakeRunner())
     async with app.run_test() as pilot:
@@ -410,6 +562,81 @@ async def test_help_command_lists_without_running_a_turn():
         await pilot.pause()
         # /help is intercepted before the model — no turn ran.
         assert runner.runs == []
+
+
+async def test_skills_command_opens_popup(monkeypatch):
+    from app.core.skills_catalog import SkillInfo
+
+    fake = [
+        SkillInfo(name="Deep Research", description="Multi-source research.",
+                  skill_id="deep-research", path=None),  # type: ignore[arg-type]
+    ]
+    monkeypatch.setattr("app.core.skills_catalog.list_skills", lambda **kw: fake)
+    runner = _FakeRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/skills")
+        assert handled is True
+        await pilot.pause()
+        from app.tui.skills_panel import SkillsModal
+
+        assert isinstance(app.screen, SkillsModal)  # the popup is on top
+        assert runner.runs == []                    # opening a popup is not a turn
+
+
+async def test_skills_modal_close_button_dismisses(monkeypatch):
+    """The skills popup has a clear Close button that returns to the chat."""
+    from app.core.skills_catalog import SkillInfo
+
+    monkeypatch.setattr(
+        "app.core.skills_catalog.list_skills",
+        lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.action_open_skills()
+        await pilot.pause()
+        from textual.widgets import Button
+
+        from app.tui.skills_panel import SkillsModal
+
+        assert isinstance(app.screen, SkillsModal)
+        btn = app.screen.query_one("#skills-close", Button)
+        assert "Close" in str(btn.label)
+        btn.press()
+        await pilot.pause()
+        assert not isinstance(app.screen, SkillsModal)  # dismissed → back to chat
+
+
+async def test_handoff_send_button_dismisses_with_text():
+    """The handoff modal exposes a Send button (not just Enter) for discoverability."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        req = InterruptRequest(
+            kind=InterruptKind.HANDOFF, reason="Need human input",
+            options=[], default_action="__queue__",
+        )
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(ApprovalModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        from textual.widgets import Button, Input
+
+        app.screen.query_one("#handoff-reply", Input).value = "ship it"
+        btn = app.screen.query_one("#handoff-send", Button)
+        for _ in range(10):
+            if btn.region:
+                break
+            await pilot.pause()
+        btn.press()
+        await pilot.pause()
+        assert result["value"] == InterruptResponse(action="ship it", source="human")
 
 
 async def test_agent_switch_executes_in_tui():
@@ -630,6 +857,55 @@ async def test_slash_stop_works_while_busy():
 
         assert app._turn_active is False
         assert "stopped" in _transcript_text(app).lower()
+
+
+async def test_popup_command_opens_while_busy(monkeypatch):
+    """A popup command (/skills, /mcp) typed mid-turn must still open — the _busy
+    guard drops normal turns but NOT popup/read-only commands (they can't harm the
+    running turn). Repro of: '/mcp and such popup commands do nothing while busy'."""
+    from app.core.skills_catalog import SkillInfo
+
+    monkeypatch.setattr(
+        "app.core.skills_catalog.list_skills",
+        lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
+    )
+    runner = _BlockingRunner()
+    app = DeepAgentTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import ChatInput
+
+        inp = app.query_one(ChatInput)
+        inp.value = "hang please"
+        await pilot.press("enter")
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._busy is True
+
+        # Type /skills while the turn is running. First Enter completes the
+        # suggestion to "/skills "; the second submits it. The popup must open
+        # despite _busy (the bypass under test).
+        inp.value = "/skills"
+        await pilot.pause()
+        await pilot.press("enter")   # completes the highlighted suggestion
+        await pilot.pause()
+        await pilot.press("enter")   # submits "/skills "
+        await pilot.pause()
+
+        from app.tui.skills_panel import SkillsModal
+
+        assert isinstance(app.screen, SkillsModal)  # popup opened mid-turn
+        assert app._busy is True                    # the turn is still running underneath
+
+        # Clean shutdown: close the popup and stop the turn so _drive's finally runs
+        # while the widgets are still mounted (else the cancelled worker races teardown).
+        app.pop_screen()
+        app.action_stop_turn()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert app._turn_active is False
 
 
 async def test_stop_is_a_noop_when_idle():
