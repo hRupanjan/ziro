@@ -57,8 +57,11 @@ class DeepAgentTUI(App):
     BINDINGS = [
         ("ctrl+c", "quit", "Quit"),
         ("ctrl+l", "clear", "Clear"),
-        # Stop the in-flight turn at any time (also via the /stop command).
-        Binding("ctrl+s", "stop_turn", "Stop", show=False),
+        # Stop the in-flight turn at any time (also via the /stop command). Priority so
+        # it reaches the App even while a modal is the active screen — a non-priority
+        # binding is excluded from the modal's binding chain, so Ctrl+S would be dead
+        # exactly when a turn is stuck on an approval modal (the case you most need it).
+        Binding("ctrl+s", "stop_turn", "Stop", show=False, priority=True),
         # Priority so these reach the suggestion list before Input's own handling
         # (Tab focus traversal / arrow cursor moves) when the popup is open.
         Binding("tab", "complete_command", "Complete", show=False, priority=True),
@@ -93,6 +96,12 @@ class DeepAgentTUI(App):
         # future running it (_turn_future) so Ctrl+S / /stop can cancel it mid-flight.
         self._turn_active = False
         self._turn_future: "concurrent.futures.Future | None" = None
+        # The approval modal currently awaiting the human (None when none is open).
+        # push_screen_wait shields the modal from the turn's cancellation, so a
+        # stopped/errored turn would otherwise leave it orphaned on the screen stack —
+        # and an orphaned ModalScreen disables EVERY nav/scroll binding (check_action).
+        # _drive's finally pops whatever is tracked here on any turn end.
+        self._approval_modal: "ApprovalModal | None" = None
         # F26: a provided runner ⇒ already built (tests / back-compat). None ⇒ BOOT
         # mode — the shell paints and accepts input while the engine builds on a
         # background thread; the built runner arrives via attach_runner(). Input typed
@@ -358,6 +367,12 @@ class DeepAgentTUI(App):
         the worker carrying the turn. No-op when nothing is running."""
         if not self._turn_active:
             return
+        # A turn paused on an approval modal is BLOCKED inside push_screen_wait, whose
+        # asyncio.shield swallows the cancellation — so cancelling alone leaves the turn
+        # running AND the modal up (dead-locking every nav/scroll binding). Dismiss the
+        # modal first (deny = the safe default): that unblocks the renderer so the
+        # cancellation can land, and clears the ModalScreen so nav works again.
+        self._close_approval_modal()
         fut = self._turn_future
         if fut is not None:
             fut.cancel()
@@ -946,6 +961,11 @@ class DeepAgentTUI(App):
         finally:
             self._busy = False
             self._turn_active = False
+            # A turn stopped/errored while an approval modal was open leaves it orphaned
+            # (push_screen_wait shields it from the cancellation). Pop it FIRST so the
+            # active screen is the base again — otherwise every nav/scroll binding stays
+            # disabled (check_action) even though the turn is over.
+            self._close_approval_modal()
             self.query_one(WorkingIndicator).stop()
             # A modal (e.g. an approval prompt) may have taken focus during the turn —
             # return it to the input so the user can type immediately afterwards.
@@ -982,13 +1002,39 @@ class DeepAgentTUI(App):
         # Don't leave the slash-command popup open behind the modal — it would capture
         # Up/Down after the modal closes (the user-reported "popup + modal" freeze).
         self._hide_suggestions()
+        modal = ApprovalModal(req)
+        # Track it so a stopped/errored turn can pop it: push_screen_wait shields the
+        # modal from this turn's cancellation, so without cleanup it would orphan on the
+        # stack and disable every nav/scroll binding (check_action gates on ModalScreen).
+        self._approval_modal = modal
         try:
-            return await self.push_screen_wait(ApprovalModal(req))
+            result = await self.push_screen_wait(modal)
+            # Dismissed normally (button/Esc) → already popped, nothing to clean up.
+            self._approval_modal = None
+            return result
         finally:
             try:
                 self.query_one(ChatInput).focus()
             except Exception:  # noqa: BLE001 — input not mounted / shutting down
                 pass
+
+    def _close_approval_modal(self) -> None:
+        """Pop an approval modal left open when the turn ended (stop/error). On a clean
+        dismissal ``_approve`` already cleared the tracker, so this is a no-op; on a
+        cancelled/errored turn the shielded modal is still on the stack — dismiss it so
+        ``self.screen`` is no longer a ModalScreen (which would dead-lock Up/Down +
+        PageUp/PageDown via check_action). Idempotent and never raises."""
+        modal, self._approval_modal = self._approval_modal, None
+        if modal is None:
+            return
+        try:
+            if modal in self.screen_stack:
+                # auto_deny = fail-closed, the safe default; any consumer still awaiting
+                # the modal resolves cleanly. The turn is being torn down, so the value
+                # itself is moot — what matters is the screen leaving the stack.
+                modal.dismiss(InterruptResponse(action="deny", source="auto_deny"))
+        except Exception:  # noqa: BLE001 — already popped / stack mid-mutation
+            pass
 
 
 def run_tui(runner: TurnRunner) -> None:

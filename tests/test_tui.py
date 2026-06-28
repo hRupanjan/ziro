@@ -12,6 +12,7 @@ The conftest hook runs plain ``async def test_*`` via ``asyncio.run``.
 from __future__ import annotations
 
 import asyncio
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1241,3 +1242,123 @@ async def test_approval_modal_handoff_input_dismisses_with_text():
         await pilot.pause()
 
         assert result["value"] == InterruptResponse(action="use option B", source="human")
+
+
+@dataclass
+class _HangingApprovalRunner(_FakeRunner):
+    """A turn that asks for approval, then keeps running — so a stop arrives while the
+    approval modal is the active screen (the orphaned-modal freeze repro)."""
+
+    async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
+        self.runs.append(human)
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: run_shell",
+            options=["allow", "deny"],
+            default_action="deny",
+        )
+        resp = renderer(req)
+        if hasattr(resp, "__await__"):
+            resp = await resp
+        await asyncio.sleep(30)  # keep the turn alive past the approval
+        return TurnResult(thread_id=self.thread_id, agent_id="fake",
+                          reply=f"approved={resp.action}")
+
+
+async def test_ctrl_s_recovers_a_turn_stuck_on_an_approval_modal():
+    """Repro of 'after some time arrows AND scroll stopped working': a turn paused on
+    an approval modal is blocked inside push_screen_wait's asyncio.shield, so the
+    cancellation can't land and the ModalScreen stays up — and check_action disables
+    EVERY nav/scroll binding while a modal is active. Ctrl+S must dismiss the modal,
+    stop the turn, and restore Up/Down + PageUp/PageDown. Needs the real cross-loop
+    path (graph on a background loop) where the renderer is _approve_cross."""
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    try:
+        app = DeepAgentTUI(_HangingApprovalRunner(), graph_loop=loop)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.query_one(ChatInput).value = "use the shell"
+            await pilot.press("enter")
+            for _ in range(100):
+                if isinstance(app.screen, ApprovalModal):
+                    break
+                await pilot.pause()
+            assert isinstance(app.screen, ApprovalModal), "approval modal never shown"
+
+            # Both nav families are (correctly) disabled while the modal is up.
+            assert app.check_action("scroll_transcript", ("pageup",)) is False
+            assert app.check_action("suggest_move", (1,)) is False
+
+            await pilot.press("ctrl+s")
+            for _ in range(100):
+                await pilot.pause()
+                if not app._turn_active and not isinstance(app.screen, ApprovalModal):
+                    break
+
+            assert app._turn_active is False, "Ctrl+S did not stop the turn"
+            assert not isinstance(app.screen, ApprovalModal), "modal left orphaned"
+            assert app.check_action("scroll_transcript", ("pageup",)) is True
+            assert app.check_action("suggest_move", (1,)) is True
+
+            app.workers.cancel_all()
+            await pilot.pause()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=5)
+
+
+@dataclass
+class _ErroringWhileModalOpenRunner(_FakeRunner):
+    """A turn that opens an approval modal and then dies with an error while it is
+    still on the stack — the modal must not be left orphaned."""
+
+    async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
+        self.runs.append(human)
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: run_shell",
+            options=["allow", "deny"],
+            default_action="deny",
+        )
+        resp = renderer(req)
+        if hasattr(resp, "__await__"):
+            asyncio.ensure_future(resp)   # show the modal, don't await the human
+            await asyncio.sleep(0.3)
+            raise RuntimeError("boom while modal open")
+        return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="x")
+
+
+async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
+    """A turn that errors while an approval modal is open must not orphan it — the
+    _drive finally pops a still-open approval modal so nav recovers with no keypress."""
+    loop = asyncio.new_event_loop()
+    t = threading.Thread(target=loop.run_forever, daemon=True)
+    t.start()
+    try:
+        app = DeepAgentTUI(_ErroringWhileModalOpenRunner(), graph_loop=loop)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            app.query_one(ChatInput).value = "use the shell"
+            await pilot.press("enter")
+            for _ in range(100):
+                if isinstance(app.screen, ApprovalModal):
+                    break
+                await pilot.pause()
+            assert isinstance(app.screen, ApprovalModal), "approval modal never shown"
+
+            for _ in range(100):
+                await pilot.pause()
+                if not app._turn_active and not isinstance(app.screen, ApprovalModal):
+                    break
+
+            assert not isinstance(app.screen, ApprovalModal), \
+                "modal orphaned after the turn errored"
+            assert app.check_action("scroll_transcript", ("pageup",)) is True
+
+            app.workers.cancel_all()
+            await pilot.pause()
+    finally:
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=5)
