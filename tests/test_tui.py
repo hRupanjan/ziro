@@ -354,6 +354,75 @@ async def test_up_down_scroll_transcript_when_input_empty():
         assert log._at_bottom()
 
 
+async def test_up_down_scroll_with_single_line_input():
+    """Up/Down scroll the transcript even with a single-line draft in the input (no
+    newline = no cursor job for the arrows) — fixes 'leftover command text blocks
+    scroll after a modal'."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        log = app.query_one(TranscriptLog)
+        for i in range(200):
+            log.write(f"line {i}")
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "a draft message"   # single line; popup hides (non-slash)
+        await pilot.pause()
+        assert log._at_bottom()
+        await pilot.press("up")
+        await pilot.pause()
+        assert not log._at_bottom()      # scrolled despite text in the input
+
+
+async def test_popup_open_then_modal_keeps_control():
+    """The user's exact repro: slash-popup open, then a modal opens automatically.
+    The popup must hide (so it can't capture Up/Down after), the modal must be
+    arrow-navigable + Esc-deniable, and focus returns to the input afterward."""
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        sug = app.query_one(CommandSuggestions)
+        inp = app.query_one(ChatInput)
+        inp.value = "/agent "
+        await pilot.pause()                   # flush the input Changed event first
+        sug.update_for("/agent ")
+        assert sug.display is True            # popup open
+
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: shell:run_shell",
+            options=["allow", "deny", "allow_always"],
+            default_action="deny",
+        )
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app._approve(req)
+
+        app.run_worker(push_and_wait())
+
+        from textual.widgets import Button
+
+        from app.tui.modals import ApprovalModal
+
+        for _ in range(20):
+            if isinstance(app.screen, ApprovalModal) and isinstance(app.focused, Button):
+                break
+            await pilot.pause()
+        assert isinstance(app.screen, ApprovalModal)
+        assert sug.display is False           # popup hidden behind the modal
+        # arrows navigate the modal buttons (control NOT lost)
+        assert isinstance(app.focused, Button) and app.focused.id == "opt-allow"
+        await pilot.press("right")
+        assert app.focused is app.screen.query_one("#opt-deny", Button)
+        await pilot.press("escape")           # Esc → deny
+        await pilot.pause()
+        assert result["value"] == InterruptResponse(action="deny", source="human")
+        assert app.focused is app.query_one(ChatInput)  # focus restored
+
+
 async def test_up_down_still_move_cursor_when_typing():
     """When the input has text, Up/Down move the editing cursor (not scroll) — the
     empty-input scroll must not break multiline editing."""
@@ -493,11 +562,14 @@ async def test_approval_modal_arrow_keys_reach_other_options():
             result["value"] = await app.push_screen_wait(ApprovalModal(req))
 
         app.run_worker(push_and_wait())
-        await pilot.pause()
         from textual.widgets import Button
 
-        # First option ('allow') is focused on open.
-        assert app.focused is app.screen.query_one("#opt-allow", Button)
+        # First option ('allow') is focused on open (wait for mount + auto-focus).
+        for _ in range(20):
+            if isinstance(app.screen, ApprovalModal) and isinstance(app.focused, Button):
+                break
+            await pilot.pause()
+        assert isinstance(app.focused, Button) and app.focused.id == "opt-allow"
         # Right twice → 'allow_always' is focused, then Enter selects it.
         await pilot.press("right")
         await pilot.press("right")

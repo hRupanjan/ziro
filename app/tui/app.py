@@ -392,6 +392,7 @@ class DeepAgentTUI(App):
             return
         from app.tui.mcp_panel import McpPanel
 
+        self._hide_suggestions()
         self.push_screen(McpPanel(manager, submit=self._submit))
 
     def action_open_skills(self) -> None:
@@ -407,6 +408,7 @@ class DeepAgentTUI(App):
         profile = getattr(self.runner, "profile", None)
         if profile is not None:
             scope = set(getattr(profile, "skills", []) or []) or None
+        self._hide_suggestions()
         self.push_screen(SkillsModal(list_skills(scope=scope)))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -433,18 +435,30 @@ class DeepAgentTUI(App):
             if popup_shown:
                 return True  # navigate the suggestion list
             # Popup hidden. Tab → let the input traverse focus. Up/Down → scroll the
-            # transcript when the input is EMPTY (the keys users reach for first);
-            # when there is text, fall through so they move the editing cursor.
+            # transcript whenever the input has no newline (empty or single line), so
+            # the arrows browse history the way users expect; only a MULTI-line input
+            # keeps Up/Down for moving the editing cursor between its lines.
             if action == "complete_command":
                 return False
-            return self._input_is_empty()
+            return self._arrows_scroll_transcript()
         return True
 
-    def _input_is_empty(self) -> bool:
+    def _arrows_scroll_transcript(self) -> bool:
+        """True when Up/Down should scroll the transcript rather than move the input
+        cursor — i.e. the input has no newline (single line or empty), so the arrows
+        have no line-to-line cursor job."""
         try:
-            return not self.query_one(ChatInput).text.strip()
+            return "\n" not in self.query_one(ChatInput).text
         except Exception:  # noqa: BLE001 — input not mounted yet
             return False
+
+    def _hide_suggestions(self) -> None:
+        """Hide the slash-command popup. Called when a modal opens so it doesn't sit
+        open behind the modal and then capture Up/Down after the modal closes."""
+        try:
+            self.query_one(CommandSuggestions).update_for("")
+        except Exception:  # noqa: BLE001 — popup not mounted yet
+            pass
 
     def action_scroll_transcript(self, where: str) -> None:
         """PageUp/PageDown/Ctrl+Home/Ctrl+End: scroll the transcript from anywhere.
@@ -965,6 +979,9 @@ class DeepAgentTUI(App):
         """The interrupt renderer: push a modal, await the human's choice, then return
         focus to the input so Up/Down + scroll work again immediately after (and
         between approvals in a multi-step turn)."""
+        # Don't leave the slash-command popup open behind the modal — it would capture
+        # Up/Down after the modal closes (the user-reported "popup + modal" freeze).
+        self._hide_suggestions()
         try:
             return await self.push_screen_wait(ApprovalModal(req))
         finally:
