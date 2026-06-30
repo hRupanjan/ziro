@@ -59,6 +59,55 @@ def test_idle_ui(snap_compare):
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30))
 
 
+def test_sidepane_populated(snap_compare):
+    from app.tui.messages import StateChanged
+
+    async def run_before(pilot):
+        pilot.app.post_message(StateChanged(
+            todos=[
+                {"content": "Search the corpus", "status": "done"},
+                {"content": "Summarize findings", "status": "in_progress"},
+                {"content": "Draft reply", "status": "pending"},
+            ],
+            active_tools=["rag:search_rag", "webfetch:web_fetch"],
+            used_tokens=6200,
+        ))
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
+                        run_before=run_before)
+
+
+def test_context_meter_hot(snap_compare):
+    from app.tui.messages import UsageChanged
+
+    async def run_before(pilot):
+        pilot.app.post_message(UsageChanged(used_tokens=7000))  # > reveal, near trigger
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
+                        run_before=run_before)
+
+
+def test_approval_modal(snap_compare):
+    from app.graph.interrupts import InterruptKind, InterruptRequest
+
+    async def run_before(pilot):
+        req = InterruptRequest(
+            kind=InterruptKind.TOOL_PERMISSION,
+            reason="Approve tool call: shell:run_shell",
+            options=["allow", "deny", "allow_always"], default_action="deny")
+        pilot.app.run_worker(pilot.app._approve(req))
+        for _ in range(20):
+            from app.tui.modals import ApprovalModal
+            if isinstance(pilot.app.screen, ApprovalModal):
+                break
+            await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
+                        run_before=run_before)
+
+
 def test_demo_app_builds_torch_free():
     """Building the demo app must not pull torch — it serves the torch-free shell.
     Run in a fresh subprocess so torch already imported by this test session can't
