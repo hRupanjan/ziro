@@ -17,6 +17,7 @@ from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 
 from app.core.config import (
+    load_fs_config,
     load_handoff_config,
     load_shell_config,
     load_webfetch_config,
@@ -42,6 +43,14 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
         registry.register(t, "memory")
     for t in make_todo_tools():
         registry.register(t, "tasks")
+    # read_file / grep / glob_files: cross-platform local file tools under "fs".
+    # On by default (FsConfig.enabled), path-confined to the project root.
+    fcfg = profile.load_fs_config() if profile is not None else load_fs_config()
+    if fcfg.enabled:
+        from app.fs.tools import make_fs_tools
+
+        for t in make_fs_tools(fcfg):
+            registry.register(t, "fs")
     # F07 Human Handoff: register request_handoff under "handoff", gated by the
     # per-agent handoff_policy.yaml `enabled` flag (off → tool unregistered).
     hcfg = profile.load_handoff_config() if profile is not None else load_handoff_config()

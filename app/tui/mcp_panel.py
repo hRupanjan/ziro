@@ -72,13 +72,18 @@ class McpPanel(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="mcp-panel"):
-            yield Static("MCP servers", id="mcp-title")
+            yield Static("MCP servers", id="mcp-title", classes="modal-title")
             table: DataTable = DataTable(id="mcp-table", cursor_type="row")
             table.add_columns("server", "state", "transport", "auth", "tools")
             yield table
             yield Static("", id="mcp-detail")   # tools list / last_error of the selected row
+            yield Static(
+                "↑↓  select      C connect · D disconnect · R reconnect · "
+                "Enter tools      Esc  close",
+                classes="modal-hint",
+            )
             with Horizontal(id="mcp-actions"):
-                yield Button("Connect", id="mcp-connect")
+                yield Button("Connect", id="mcp-connect", variant="primary")
                 yield Button("Disconnect", id="mcp-disconnect")
                 yield Button("Reconnect", id="mcp-reconnect")
                 yield Button("Refresh", id="mcp-refresh")
@@ -235,7 +240,8 @@ class McpToolsModal(ModalScreen[None]):
     a connection that used the per-call fetch path, or a test stub), so the peek
     always shows *something* for a connected server."""
 
-    BINDINGS = [("escape", "dismiss", "Close"), ("enter", "dismiss", "Close")]
+    # Opened FROM the MCP panel, so dismissing returns there → "Back", not "Close".
+    BINDINGS = [("escape", "dismiss", "Back"), ("enter", "dismiss", "Back")]
 
     def __init__(self, status: "ServerStatus") -> None:
         super().__init__()
@@ -245,7 +251,10 @@ class McpToolsModal(ModalScreen[None]):
         st = self._status
         p = active()
         with Vertical(id="mcp-tools"):
-            yield Static(f"{st.name} — {st.tool_count} tools", id="mcp-tools-title")
+            yield Static(
+                f"{st.name} — {st.tool_count} tools",
+                id="mcp-tools-title", classes="modal-title",
+            )
             with VerticalScroll(id="mcp-tools-list"):
                 if st.tool_specs:
                     for spec in st.tool_specs:
@@ -261,7 +270,11 @@ class McpToolsModal(ModalScreen[None]):
                         yield Static(f"[dim]-[/dim] {name}", classes="tool-entry")
                 else:
                     yield Static(f"[{p.muted}]{st.name}: no tools[/{p.muted}]")
-            yield Button("Close", id="mcp-tools-close")
+            yield Static(
+                "↑↓ · PgUp/PgDn  scroll      Esc  back", classes="modal-hint"
+            )
+            with Horizontal(classes="modal-actions"):
+                yield Button("Back", id="mcp-tools-close", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(None)
@@ -282,10 +295,17 @@ class OAuthPromptModal(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="mcp-oauth"):
-            yield Static("Authorize this MCP server", id="mcp-oauth-title")
+            yield Static(
+                "Authorize this MCP server", id="mcp-oauth-title", classes="modal-title"
+            )
             yield Static(f"Open: [u]{self._uri}[/u]")
             yield Static(f"Enter code: [b]{self._code}[/b]")
-            yield Button("Done", id="oauth-done")
+            yield Static(
+                "Authorize in your browser, then press Done (or Esc).",
+                classes="modal-hint",
+            )
+            with Horizontal(classes="modal-actions"):
+                yield Button("Done", id="oauth-done", variant="primary")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         self.dismiss(None)

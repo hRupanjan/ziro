@@ -39,6 +39,7 @@ from app.core.config import (
 if TYPE_CHECKING:
     from app.compaction.models import CompactionConfig
     from app.core.retry import RetryConfig
+    from app.fs.models import FsConfig
     from app.handoff.models import HandoffConfig
     from app.guardrails.models import PolicyConfig
     from app.hooks.models import HooksConfig
@@ -182,6 +183,11 @@ class AgentProfile:
 
         return load_webfetch_config(self._resolve("webfetch_policy.yaml"))
 
+    def load_fs_config(self) -> "FsConfig":
+        from app.core.config import load_fs_config
+
+        return load_fs_config(self._resolve("fs_policy.yaml"))
+
     def load_shell_config(self) -> "ShellConfig":
         from app.core.config import load_shell_config
 
@@ -263,19 +269,30 @@ def list_agent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
 
 
 def get_agent_profile(agent_id: str | None) -> AgentProfile:
-    """Resolve a profile by id, ignoring the enabled flag.
+    """Resolve a profile by **id or meta.yaml name**, ignoring the enabled flag.
 
-    ``None`` resolves to the manifest default. Raises if the id is unknown. The
-    enabled flag is enforced by ``select_profile``, not here, so internal callers
-    (graph build fallback) can always resolve the default.
+    ``None`` resolves to the manifest default. Selection accepts either the folder
+    id (``default``) or the display name from meta.yaml (``Generalist``), matched
+    exact-first then case-insensitively — so ``--agent Generalist`` and
+    ``/agent default`` both work. Raises if neither matches. The enabled flag is
+    enforced by ``select_profile``, not here, so internal callers (graph build
+    fallback) can always resolve the default.
     """
     if agent_id is None:
         agent_id = default_agent_id()
     profiles = all_agent_profiles()
+    # Exact id → exact name → case-insensitive id/name (id wins on a tie).
     for profile in profiles:
         if profile.agent_id == agent_id:
             return profile
-    available = ", ".join(p.agent_id for p in profiles)
+    for profile in profiles:
+        if profile.name == agent_id:
+            return profile
+    key = agent_id.casefold()
+    for profile in profiles:
+        if profile.agent_id.casefold() == key or profile.name.casefold() == key:
+            return profile
+    available = ", ".join(f"{p.name} ({p.agent_id})" for p in profiles)
     raise ValueError(f"Unknown agent '{agent_id}'. Available: {available}")
 
 
@@ -345,11 +362,11 @@ def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
         )
 
     if agent_arg:
-        profile = get_agent_profile(agent_arg)
+        profile = get_agent_profile(agent_arg)  # accepts id or meta.yaml name
         if not profile.enabled:
             raise ValueError(
-                f"Agent '{agent_arg}' is disabled. "
-                f"Enable it with: python manage_agents.py enable {agent_arg}"
+                f"Agent '{profile.name}' is disabled. "
+                f"Enable it with: python manage_agents.py enable {profile.agent_id}"
             )
         return profile
 
@@ -392,7 +409,9 @@ def _prompt_picker(enabled: list[AgentProfile]) -> AgentProfile:
             return enabled[0]
         if raw.isdigit() and 1 <= int(raw) <= len(enabled):
             return enabled[int(raw) - 1]
+        # Accept the id or the meta.yaml name (case-insensitive).
+        key = raw.casefold()
         for profile in enabled:
-            if profile.agent_id == raw:
+            if key in (profile.agent_id.casefold(), profile.name.casefold()):
                 return profile
         print("Invalid selection, try again.")

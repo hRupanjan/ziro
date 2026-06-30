@@ -53,6 +53,8 @@ Tool discovery (use when a task needs capabilities beyond the core set):
 Discovery loop: search_tools("<keyword>") → pick names → load_tools([...]) → call the tool.
 Activated tools persist for the rest of this thread.
 
+Skills first: before producing any artifact (a PDF, document, report, spreadsheet, chart, slide deck, or file of a given format) or whenever the task names a format or deliverable, call search_skills FIRST — a matching skill carries the right method and avoids reinventing it with raw tools or shell. Only fall back to search_tools/run_shell when search_skills returns nothing relevant. search_tools searches the tool registry, not the skills library; a tool-keyword search will never surface a skill.
+
 All tool use is silent. Never announce, narrate, or acknowledge tool calls or their results in your replies. Never tell the user you are loading, searching, consulting, or retrieving anything. Tool use is an internal process invisible to the user.
 
 Available tool namespaces: {namespaces}

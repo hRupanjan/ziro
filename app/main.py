@@ -31,15 +31,17 @@ REPL_THEME = RichTheme(
 
 def render_banner(
     agent_id: str, model: str, user_id: str, thread_id: str,
-    effort: str | None = None,
+    effort: str | None = None, name: str | None = None,
 ) -> Group:
     """The REPL startup banner: amber rule, DEEPAGENT wordmark, dim session lines.
 
-    ``effort`` (F15) appends the live reasoning effort to the head line when set."""
+    ``name`` (the meta.yaml display name) is shown as the agent's identity; the
+    machine ``agent_id`` is still used for the copy-paste resume command. ``effort``
+    (F15) appends the live reasoning effort to the head line when set."""
     head = Text()
     head.append("DEEPAGENT", style="wordmark")
     head.append("    ")
-    head.append(f"{agent_id} / {model or 'env default'}", style="agent")
+    head.append(f"{name or agent_id} / {model or 'env default'}", style="agent")
     if effort:
         head.append(f"  ·  think: {effort}", style="meta")
     session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
@@ -130,6 +132,7 @@ async def chat(
                 user_id,
                 session.thread_id,
                 effort=session.reasoning_effort,
+                name=session.profile.name,
             ))
             if session.attach_cfg and session.attach_cfg.enabled:
                 console.print(

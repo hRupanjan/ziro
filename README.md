@@ -18,6 +18,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Task / todo list (F08)** — `write_todos` / `update_todo` state tools; the running todo list renders in the TUI side pane
 - **Self-improving memory (F03)** — per-agent `memory_policy.yaml` governs how facts are extracted and reflected into long-term store
 - **Multimodal input (F02)** — attach images via `/img <path>` or `--attach`; vision-capable models receive image blocks, text-only models degrade gracefully (`attachment_policy.yaml`)
+- **Filesystem tools** — cross-platform core tools `read_file`, `grep`, `glob_files` for local file inspection; pure stdlib (identical on Windows + POSIX), path-confined to the project root, on by default (`fs_policy.yaml`)
 - **Web fetch** — optional SSRF-guarded `web_fetch(url)` tool that returns cleaned, length-capped page text
 - **Shell execution** — optional `run_shell` tool that runs real commands on the host or in a Docker sandbox; default-deny + human approval (F06/HITL), denylist backstop, timeout + process-tree kill, output caps, env scrubbing, and full audit
 - **Local voice** — optional push-to-talk speech I/O (F11): faster-whisper STT + Piper TTS, fully on-device, no cloud key required (cloud STT/TTS also pluggable)
@@ -36,17 +37,16 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 ## Quickstart
 
 ```bash
-# 1. Install dependencies
+# 1. Install dependencies — includes the local guardrail backends
+#    (Presidio PII + Llama Guard content safety).
 uv sync
 
-# 2. (Optional) local guardrail backends — Presidio PII + Llama Guard content safety
-uv sync --group guardrails-local
-
-# 2b. (Optional) local voice — faster-whisper STT + Piper TTS (push-to-talk, no cloud key)
+# 2. (Optional) local voice — faster-whisper STT + Piper TTS (push-to-talk, no cloud key)
 uv sync --group voice-local
 
-# Download any local models for the groups installed above (spaCy, Llama Guard GGUF,
-# default Piper voice) — only fetches what's missing and what the installed groups need.
+# Download the local models the installed backends need (spaCy, Llama Guard GGUF,
+# and — only if the voice group is installed — the default Piper voice).
+# Fetches just what's missing.
 python -m app.cli.startup
 
 # 3. Configure environment
@@ -87,9 +87,8 @@ python -m app.cli.chat_once --user alice --message "Hello"
 ## Commands
 
 ```bash
-uv sync                                                              # install dependencies
-uv sync --group guardrails-local                                     # + Presidio PII + Llama Guard backends
-uv sync --group voice-local                                          # + faster-whisper STT + Piper TTS (local voice)
+uv sync                                                              # install dependencies (incl. local guardrail backends)
+uv sync --group voice-local                                          # + faster-whisper STT + Piper TTS (optional local voice)
 python -m app.cli.startup                                            # download spaCy + Llama Guard + default Piper voice if absent
 python -m app.main --user <USER_ID>                                  # start chat session (interactive agent picker)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>              # start with a specific agent
@@ -195,6 +194,16 @@ Scaffold one with `manage_agents add-subagent <id> --tools … --namespaces … 
 
 An optional `web_fetch(url)` deferred tool (namespace `webfetch`) fetches an http/https page and returns cleaned, length-capped text. Gated by the agent's `webfetch_policy.yaml` — when `enabled: false` the tool is never registered (invisible to discovery). An SSRF guard resolves the host and refuses loopback / private / link-local / reserved targets, re-checking the final URL after redirects.
 
+### Filesystem Tools
+
+Three cross-platform **core** tools (namespace `fs`) give the agent Claude-Code-style local file inspection: `read_file`, `grep`, and `glob_files`. They are pure Python stdlib (`pathlib` / `re` / `os` / `fnmatch`) — no new dependency, no shelling out — so behavior is identical on Windows and POSIX.
+
+- **`read_file(path, offset?, limit?)`** — read a UTF-8 text file as numbered lines; byte-capped (`max_read_bytes`) with an `offset`/`limit` line window (`max_read_lines`); binary files are detected and skipped.
+- **`grep(pattern, path, glob?, output_mode?, case_insensitive?)`** — regex search over file contents under a path; `glob` filters filenames; `output_mode` is `content` / `files` / `count`; prunes ignored dirs (`.git`, `node_modules`, …) and skips binaries; capped at `max_grep_matches`.
+- **`glob_files(pattern, path?)`** — find files by glob (incl. `**`), returned repo-relative and mtime-sorted (newest first), capped at `max_glob_results`.
+
+Every path is resolved against the project root and refused if it escapes (`FsConfig.confine`, default on). On by default via the agent's `fs_policy.yaml` (missing file → defaults); added to each shipped agent's `core_tools` and inherited by subagents through the rights intersection (like `web_fetch`). No F06 gate — only `shell:*` is dangerous-default-deny.
+
 ### Shell Execution
 
 An optional `run_shell(command, cwd?)` deferred tool (namespace `shell`) runs real shell commands — **on the host by default**, or inside a **Docker sandbox** via a config flip. The trust model is Claude-Code-like: a human approves what runs.
@@ -280,6 +289,9 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `spawn_subagent(agent_id, task)` | Deferred | Delegate a self-contained subtask to a child subagent in isolated context; returns one concise result |
 | `dispatch_subagents(tasks)` | Deferred | Parallel fan-out (gated by `enable_parallel`); one result block per child |
 | `get_subagent_transcript(run_id)` | Deferred | Pull a past child run's full transcript on demand (capped) |
+| `read_file(path, offset?, limit?)` | Core | Read a project text file as numbered lines; byte/line capped, binary-safe, path-confined (`fs`) |
+| `grep(pattern, path, glob?, output_mode?, case_insensitive?)` | Core | Regex search over file contents (content/files/count); skips ignored dirs + binaries (`fs`) |
+| `glob_files(pattern, path?)` | Core | Find files by glob, mtime-sorted, repo-relative, path-confined (`fs`) |
 | `web_fetch(url)` | Deferred | Fetch an http/https page, return cleaned text; SSRF-guarded; gated by `webfetch_policy.yaml` |
 | `run_shell(command, cwd?)` | Deferred | Run a shell command on the host or a sandbox container; default-deny + HITL, denylist/timeout/output-cap/env-scrub; gated by `shell_policy.yaml` |
 | *deferred tools* | Deferred | Any tool registered in the registry (local or MCP) |
@@ -332,6 +344,7 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/tui/mcp_panel.py` | F17: `McpPanel` modal + `OAuthPromptModal` (device-code prompt) |
 | `app/tools/mcp_manager.py` + `mcp_models.py` | F18: `McpManager` (connect/disconnect/reconnect, persistent sessions, re-ingest), `ServerStatus`/`ToolSpec`/`OAuthConfig` |
 | `app/webfetch/` | `models.py` (`WebFetchConfig`), `tool.py` (`web_fetch`, SSRF guard, HTML→text); gated by `webfetch_policy.yaml` |
+| `app/fs/` | `models.py` (`FsConfig`), `tools.py` (`make_fs_tools` — `read_file`/`grep`/`glob_files`, `_resolve` path confinement); pure stdlib, cross-platform; gated by `fs_policy.yaml` (on by default) |
 | `app/tools/shell.py` + `shell_models.py` | F10 shell: `ShellGate`, host + sandbox executors, `make_shell_tool`, output caps, process-tree kill; `ShellConfig`/`GateDecision` |
 | `app/tools/shell_audit.py` | F10 audit hooks (`log_intent`/`log_outcome`) → `data/audit/shell-audit.jsonl` / `tool_audit` table |
 | `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab); built via the `pdf-sandbox` compose service |
@@ -343,6 +356,7 @@ Budget math is model-aware: `app/core/model_specs.py` reads the OpenRouter `/mod
 | `app/agents/<id>/compaction_policy.yaml` | Per-agent compaction policy (`enabled`, trigger/target band, retention, summarizer) |
 | `app/agents/<id>/subagent_policy.yaml` | Per-parent spawn policy (`enabled`, `allowed_children`/`denylist`, `max_depth`, spawn/parallel caps) |
 | `app/agents/<id>/webfetch_policy.yaml` | Per-agent web-fetch policy (`enabled` master flag, SSRF/scheme/host controls, content cap) |
+| `app/agents/<id>/fs_policy.yaml` | Per-agent filesystem-tools policy (`enabled`, `confine`, read byte/line caps, grep/glob result caps, `ignore_dirs`) |
 | `app/agents/<id>/shell_policy.yaml` | Per-agent shell policy (`enabled`, `mode` host/sandbox, denylist/allowlist, timeout, output cap, env passthrough, sandbox launcher/image) |
 | `app/agents/<id>/permissions.yaml` | Per-agent F06 tool-permission policy (allow/deny/ask globs; `shell:*` default-deny; remember scope) |
 | `app/agents/<id>/hooks.yaml` | Per-agent F01 lifecycle hooks (events, glob matcher, Python/shell callable; e.g. `*run_shell` audit pre/post_tool) |
@@ -363,8 +377,8 @@ Policies are declared in the agent's `guardrails_policy.yaml`. Each rule referen
 |---|---|
 | `regex_injection` | Deterministic OWASP prompt-injection patterns + evasion detection (typoglycemia, Base64/hex, char-spacing); zero dependencies |
 | `local_classifier` | HuggingFace text-classification (prompt injection detection) |
-| `presidio` | Microsoft Presidio PII detection (requires `guardrails-local` group) |
-| `llama_guard` | Llama Guard 3 1B GGUF content safety; supports `block_categories` to scope which S-codes block (requires `guardrails-local` group + GGUF) |
+| `presidio` | Microsoft Presidio PII detection (bundled in core deps; spaCy model via `python -m app.cli.startup`) |
+| `llama_guard` | Llama Guard 3 1B GGUF content safety; supports `block_categories` to scope which S-codes block (bundled in core deps; GGUF via `python -m app.cli.startup`) |
 | `openai` | Any OpenAI-compatible API for LLM-based policy evaluation |
 
 ## Extending

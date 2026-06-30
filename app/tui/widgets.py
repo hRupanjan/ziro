@@ -101,7 +101,16 @@ class HeaderBar(Static):
 
 class TranscriptLog(RichLog):
     """Scrollback. Assistant turns render as markdown; streamed tokens accumulate
-    into an in-progress buffer that is flushed on turn end (or explicitly)."""
+    into an in-progress buffer that is flushed on turn end (or explicitly).
+
+    **Follow-the-bottom behaviour (scroll control).** ``RichLog.auto_scroll`` jumps
+    to the bottom on *every* write, which yanks the view down out from under a user
+    who has scrolled up to read while a long turn finishes. Instead we *follow* only
+    when the reader is already at the bottom: a late write (the final reply, a status
+    line) keeps the user's position if they have scrolled up, and resumes following
+    once they scroll back down. A new user turn (:meth:`add_user`) always returns to
+    the bottom — that is the one write the sender wants to see land.
+    """
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("markup", True)
@@ -109,21 +118,48 @@ class TranscriptLog(RichLog):
         super().__init__(*args, **kwargs)
         self._stream_buffer: str = ""
 
+    def _at_bottom(self) -> bool:
+        """True when the view is pinned to (or has never left) the bottom."""
+        return self.scroll_offset.y >= self.max_scroll_y - 1
+
+    def write(self, content: Any, *args: Any, **kwargs: Any) -> "TranscriptLog":
+        """Write, but only auto-scroll when the reader is already at the bottom.
+
+        Captures the at-bottom state *before* the write (so growth doesn't fake it),
+        suppresses ``RichLog``'s own auto-scroll, then re-pins only if we were
+        following. An explicit ``scroll_end=`` (rare) is honoured verbatim."""
+        explicit = kwargs.get("scroll_end")
+        follow = self._at_bottom() if explicit is None else bool(explicit)
+        kwargs["scroll_end"] = False  # never let RichLog force the scroll itself
+        super().write(content, *args, **kwargs)
+        if follow:
+            self.scroll_end(animate=False)
+        return self
+
     def add_user(self, text: str) -> None:
         amber = active().primary
 
-        self.write("")  # blank-line rhythm between turns
-        self.write(f"[b][{amber}]you[/{amber}][/b]")
-        self.write(f"  {text}")
+        # Write the rows without per-line scrolling, then scroll ONCE — a new turn
+        # always returns to the bottom (the sender wants to see it land), and one
+        # scroll per turn keeps repaints minimal.
+        self.write("", scroll_end=False)  # blank-line rhythm between turns
+        self.write(f"[b][{amber}]you[/{amber}][/b]", scroll_end=False)
+        self.write(f"  {text}", scroll_end=False)
+        self.scroll_end(animate=False)
 
     def add_agent(self, text: str) -> None:
         steel = active().secondary
 
         # A turn ended: drop any half-streamed buffer and render the final reply.
+        # Decide follow ONCE (were we at the bottom before the reply landed?), write
+        # the rows quietly, then scroll a single time only if we were following.
         self._stream_buffer = ""
-        self.write("")
-        self.write(f"[b][{steel}]agent[/{steel}][/b]")
-        self.write(Markdown(text))
+        follow = self._at_bottom()
+        self.write("", scroll_end=False)
+        self.write(f"[b][{steel}]agent[/{steel}][/b]", scroll_end=False)
+        self.write(Markdown(text), scroll_end=False)
+        if follow:
+            self.scroll_end(animate=False)
 
     def stream_token(self, chunk: object) -> None:
         """Append a streamed token delta to the in-progress assistant line.
@@ -317,9 +353,15 @@ class CommandSuggestions(Static):
         if provider is None:
             return []  # free-form arg (/img path, /thread id, /save path) → no list
         needle = rest.strip().lower()
-        return [
-            (v, f"/{cmd_name} {v}") for v in provider() if needle in v.lower()
-        ]
+        results: list[tuple[str, str]] = []
+        for item in provider():
+            # A provider may return a plain value (display == inserted, e.g. models)
+            # or a (display, value) pair — e.g. agents show the meta.yaml NAME but
+            # insert the stable id. Match on either so typing the id still finds it.
+            display, value = item if isinstance(item, tuple) else (item, item)
+            if needle in display.lower() or needle in value.lower():
+                results.append((display, f"/{cmd_name} {value}"))
+        return results
 
     def move(self, delta: int) -> None:
         """Up/Down: move the highlight (clamped to the full list) and scroll the

@@ -95,6 +95,30 @@ Screen {
     color: $text-muted;
 }
 
+/* ---- Shared modal chrome ------------------------------------------------
+   Every popup wears the same frame: a titled header anchored by an accent rule,
+   a body, then a footer hint line + a right-aligned action row. One focal accent
+   (the primary button); everything else stays quiet. */
+.modal-title {
+    text-style: bold;
+    color: $primary;
+    width: 1fr;
+    padding-bottom: 1;
+    border-bottom: solid $secondary;   /* the rule anchors the header */
+}
+.modal-hint {
+    color: $text-muted;
+    padding-top: 1;
+}
+.modal-actions {
+    height: auto;
+    align-horizontal: right;           /* the exit/primary action sits at the right */
+    padding-top: 1;
+}
+.modal-actions Button { margin: 0 0 0 2; min-width: 10; }
+/* Visible keyboard focus on whichever control is active. */
+ModalScreen Button:focus { text-style: bold reverse; }
+
 #modal {
     align: center middle;
     width: 64;
@@ -104,22 +128,16 @@ Screen {
     padding: 1 2;
 }
 
-#title {
-    text-style: bold;
-    color: $primary;
-}
-
 #reason {
     color: $foreground;
+    padding-top: 1;
 }
 
 #detail {
     color: $secondary;
 }
 
-#modal Button {
-    margin: 1 1 0 0;
-}
+#modal Input { margin-top: 1; }
 
 /* F17 MCP control panel — same token discipline as #modal. */
 #mcp-panel {
@@ -131,11 +149,10 @@ Screen {
     background: $surface;
     padding: 1 2;
 }
-#mcp-title { text-style: bold; color: $primary; }
-#mcp-table { height: auto; max-height: 16; background: $surface; }
+#mcp-table { height: auto; max-height: 16; background: $surface; margin-top: 1; }
 #mcp-detail { color: $secondary; padding: 1 0 0 0; }
-#mcp-actions { height: auto; padding-top: 1; }
-#mcp-actions Button { margin: 0 1 0 0; }
+#mcp-actions { height: auto; padding-top: 1; align-horizontal: right; }
+#mcp-actions Button { margin: 0 0 0 2; min-width: 10; }
 /* F17 tool-peek modal — scrollable list of one server's tools. */
 #mcp-tools {
     align: center middle;
@@ -146,9 +163,7 @@ Screen {
     background: $surface;
     padding: 1 2;
 }
-#mcp-tools-title { text-style: bold; color: $primary; }
-#mcp-tools-list { height: auto; max-height: 20; }
-#mcp-tools Button { margin: 1 1 0 0; }
+#mcp-tools-list { height: auto; max-height: 20; margin-top: 1; }
 /* One block per tool, separated by a blank row + a hairline rule. */
 .tool-entry {
     height: auto;
@@ -173,5 +188,30 @@ Screen {
     background: $surface;
     padding: 1 2;
 }
-#mcp-oauth-title { text-style: bold; color: $primary; }
-#mcp-oauth Button { margin: 1 1 0 0; }
+#mcp-oauth Static { padding-top: 1; }
+
+/* Skills panel — read-only popup listing the agent's skills (mirrors #mcp-tools). */
+#skills-panel {
+    align: center middle;
+    width: 80;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#skills-list { height: auto; max-height: 20; margin-top: 1; }
+/* One block per skill, separated by a blank row + a hairline rule. */
+.skill-entry {
+    height: auto;
+    margin-bottom: 1;
+    padding-bottom: 1;
+    border-bottom: solid $secondary;
+}
+.skill-name { color: $foreground; text-style: bold; }
+.skill-desc {
+    color: $text-muted;
+    background: $surface;
+    margin: 0;
+    padding: 0;
+}

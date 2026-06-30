@@ -231,6 +231,33 @@ def test_agent_no_arg_lists_agents():
     assert "Available agents" in con.text
 
 
+def test_skills_lists_library_without_running_a_turn(monkeypatch):
+    from app.core.skills_catalog import SkillInfo
+
+    fake = [
+        SkillInfo(name="Deep Research", description="Multi-source research.",
+                  skill_id="deep-research", path=None),  # type: ignore[arg-type]
+        SkillInfo(name="pdf", description="", skill_id="pdf", path=None),  # type: ignore[arg-type]
+    ]
+    monkeypatch.setattr("app.core.skills_catalog.list_skills", lambda **kw: fake)
+    s = make_session()
+    con = FakeConsole()
+    res = s.commands.get("skills").handler(s, "", con)
+    assert res.handled is True and res.quit is False
+    assert s.pending_coro is None and s.pending_human is None  # no turn / no rebuild
+    assert "Deep Research (deep-research)" in con.text
+    assert "Multi-source research." in con.text
+    assert "pdf" in con.text
+
+
+def test_skills_reports_empty_library(monkeypatch):
+    monkeypatch.setattr("app.core.skills_catalog.list_skills", lambda **kw: [])
+    s = make_session()
+    con = FakeConsole()
+    s.commands.get("skills").handler(s, "", con)
+    assert "No skills found" in con.text
+
+
 def test_model_queues_pending_coro():
     s = make_session()
     res = s.commands.get("model").handler(s, "anthropic/claude-x", FakeConsole())
@@ -416,7 +443,7 @@ def test_both_entry_points_use_register_builtins():
     # the shipped set is stable
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "clear", "img", "save", "quit",
-        "voice", "theme", "think", "mcp", "stop",
+        "voice", "theme", "think", "mcp", "skills", "stop",
     }
 
 
@@ -430,6 +457,23 @@ def test_is_stop_command_recognizes_stop_and_alias():
     assert not is_stop_command("stop")       # no slash → plain text
     assert not is_stop_command("/stopwatch") # exact-name match only
     assert not is_stop_command("/quit")
+
+
+def test_is_safe_while_busy_recognizes_popup_and_help():
+    from app.commands.builtins import is_safe_while_busy
+
+    assert is_safe_while_busy("/mcp")
+    assert is_safe_while_busy("/skills")
+    assert is_safe_while_busy("/help")
+    assert is_safe_while_busy("/h")
+    assert is_safe_while_busy("/MCP")           # case-insensitive
+    assert is_safe_while_busy("/mcp github")    # name + trailing arg
+    # turn / session-mutating commands are NOT safe to run mid-turn
+    assert not is_safe_while_busy("/agent researcher")
+    assert not is_safe_while_busy("/model x")
+    assert not is_safe_while_busy("/clear")
+    assert not is_safe_while_busy("/thread t")
+    assert not is_safe_while_busy("hello")      # plain text
 
 
 def test_request_stop_cancels_inflight_turn():

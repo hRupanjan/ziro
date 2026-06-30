@@ -100,6 +100,23 @@ def is_stop_command(line: str) -> bool:
     return name in STOP_COMMANDS
 
 
+# Commands safe to run WHILE a turn is in flight: they open a popup (MCP / skills
+# inspection) or only print help, and never mutate the running turn, graph, thread,
+# model, or session state — so a front-end may dispatch them mid-turn instead of
+# dropping them behind the busy guard. Shared so every front-end agrees on the set.
+SAFE_WHILE_BUSY_COMMANDS = frozenset({"mcp", "skills", "help", "h"})
+
+
+def is_safe_while_busy(line: str) -> bool:
+    """True if ``line`` is a slash-command safe to run during an in-flight turn
+    (a popup or a UI-only command). Front-ends route these straight through their
+    command handler instead of blocking on the busy guard."""
+    if not line.startswith("/"):
+        return False
+    name = line[1:].partition(" ")[0].strip().lower()
+    return name in SAFE_WHILE_BUSY_COMMANDS
+
+
 def _stop(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/stop: abort the turn currently running on this session.
 
@@ -120,8 +137,11 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
         console.print("Available agents:")
         for p in list_agent_profiles():
-            console.print(f"  [cyan]{p.agent_id}[/cyan] — {p.description}")
-        console.print(f"[dim]Current: {session.profile.agent_id}[/dim]")
+            # Show the meta.yaml name; keep the id (what /agent expects) alongside it.
+            console.print(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
+        cur = session.profile
+        cur_name = getattr(cur, "name", None) or cur.agent_id
+        console.print(f"[dim]Current: {cur_name} ({cur.agent_id})[/dim]")
         return CommandResult()
     session.pending_coro = session.rebuild_for_agent(arg)
     console.print(f"[green]Switching to agent '{arg}' (fresh thread)…[/green]")
@@ -289,6 +309,31 @@ def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/skills: list the skills the agent can reach (name + description).
+
+    REPL surface (the TUI opens a popup instead — see DeepAgentTUI.action_open_skills).
+    Reads the on-disk skills library directly, so it is honest regardless of whether
+    the vector index has been built. No graph/model call."""
+    from app.core.skills_catalog import list_skills
+
+    # A scoped subagent persona limits which skills it can see; the top-level agent
+    # is unscoped (sees the whole library). profile.skills is empty for top-level.
+    scope = set(getattr(session.profile, "skills", []) or []) or None
+    skills = list_skills(scope=scope)
+    if not skills:
+        console.print("[dim]No skills found (skills/<name>/SKILL.md).[/dim]")
+        return CommandResult()
+    console.print(f"[bold]Skills ({len(skills)}):[/bold]")
+    for sk in skills:
+        label = sk.name if sk.skill_id == sk.name else f"{sk.name} ({sk.skill_id})"
+        console.print(f"  [cyan]{label}[/cyan]")
+        if sk.description:
+            desc = sk.description if len(sk.description) <= 100 else sk.description[:97] + "…"
+            console.print(f"    [dim]{desc}[/dim]")
+    return CommandResult()
+
+
 def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("help", "List commands.", _help, usage="/help", aliases=("h",))
@@ -326,6 +371,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
                 usage="/mcp [server]", interactive_only=True)
+    )
+    registry.register(
+        Command("skills", "Show the skills the agent can use (TUI: popup).", _skills,
+                usage="/skills", interactive_only=True)
     )
     registry.register(
         Command("stop", "Stop the turn that is currently running.", _stop,

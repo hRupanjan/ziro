@@ -24,7 +24,12 @@
       "module": "app.main",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
-      "args": ["--user", "${input:userId}", "--thread", "${input:threadId}"]
+      "args": [
+        "--user",
+        "${input:userId}",
+        "--thread",
+        "${input:threadId}"
+      ]
     },
     {
       "name": "DeepAgent: Run Life Coach (default)",
@@ -81,7 +86,9 @@
       "module": "app.cli.manage_agents",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
-      "args": ["list"]
+      "args": [
+        "list"
+      ]
     },
     {
       "name": "Python Debugger: Current File with Arguments",
@@ -103,7 +110,24 @@
       "id": "agentId",
       "type": "pickString",
       "description": "Agent to run",
-      "options": ["default", "researcher"],
+      "options": [
+        {
+          "label": "Generalist",
+          "value": "default"
+        },
+        {
+          "label": "Life Coach",
+          "value": "life_coach"
+        },
+        {
+          "label": "Researcher",
+          "value": "researcher"
+        },
+        {
+          "label": "Researcher (Docker sandbox)",
+          "value": "researcher_docker"
+        }
+      ],
       "default": "default"
     },
     {

@@ -57,8 +57,11 @@ class DeepAgentTUI(App):
     BINDINGS = [
         ("ctrl+c", "quit", "Quit"),
         ("ctrl+l", "clear", "Clear"),
-        # Stop the in-flight turn at any time (also via the /stop command).
-        Binding("ctrl+s", "stop_turn", "Stop", show=False),
+        # Stop the in-flight turn at any time (also via the /stop command). Priority so
+        # it reaches the App even while a modal is the active screen — a non-priority
+        # binding is excluded from the modal's binding chain, so Ctrl+S would be dead
+        # exactly when a turn is stuck on an approval modal (the case you most need it).
+        Binding("ctrl+s", "stop_turn", "Stop", show=False, priority=True),
         # Priority so these reach the suggestion list before Input's own handling
         # (Tab focus traversal / arrow cursor moves) when the popup is open.
         Binding("tab", "complete_command", "Complete", show=False, priority=True),
@@ -69,6 +72,14 @@ class DeepAgentTUI(App):
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
         Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
+        # Scroll the transcript from anywhere — the input always holds focus, so the
+        # RichLog's own scroll keys never fire. Priority so they reach the transcript
+        # even while typing / while a turn is busy; disabled (fall through) when a
+        # modal is on top so paging scrolls the modal instead (see check_action).
+        Binding("pageup", "scroll_transcript('pageup')", "Scroll up", show=False, priority=True),
+        Binding("pagedown", "scroll_transcript('pagedown')", "Scroll down", show=False, priority=True),
+        Binding("ctrl+home", "scroll_transcript('home')", show=False, priority=True),
+        Binding("ctrl+end", "scroll_transcript('end')", show=False, priority=True),
     ]
 
     # F15: the Ctrl+T cycle order (also used to advance from the current value).
@@ -85,6 +96,12 @@ class DeepAgentTUI(App):
         # future running it (_turn_future) so Ctrl+S / /stop can cancel it mid-flight.
         self._turn_active = False
         self._turn_future: "concurrent.futures.Future | None" = None
+        # The approval modal currently awaiting the human (None when none is open).
+        # push_screen_wait shields the modal from the turn's cancellation, so a
+        # stopped/errored turn would otherwise leave it orphaned on the screen stack —
+        # and an orphaned ModalScreen disables EVERY nav/scroll binding (check_action).
+        # _drive's finally pops whatever is tracked here on any turn end.
+        self._approval_modal: "ApprovalModal | None" = None
         # F26: a provided runner ⇒ already built (tests / back-compat). None ⇒ BOOT
         # mode — the shell paints and accepts input while the engine builds on a
         # background thread; the built runner arrives via attach_runner(). Input typed
@@ -103,7 +120,7 @@ class DeepAgentTUI(App):
         self.commands: "CommandRegistry | None" = None
         if runner is not None:
             self._register_commands()
-        self._agent_ids = self._load_agent_ids()
+        self._agent_choices = self._load_agent_choices()
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
         self._voice_session: "VoiceSession | None" = None
         self._voice_on = False
@@ -112,11 +129,13 @@ class DeepAgentTUI(App):
         self._startup_timer: "Timer | None" = None  # F25: background-warm indicator poll
 
     @staticmethod
-    def _load_agent_ids() -> list[str]:
+    def _load_agent_choices() -> list[tuple[str, str]]:
+        """(display name, id) per enabled agent — the dropdown shows the meta.yaml
+        name but inserts the stable id (which /agent + --agent also accept by name)."""
         from app.core.agent_profiles import list_agent_profiles
 
         try:
-            return [p.agent_id for p in list_agent_profiles()]
+            return [(p.name, p.agent_id) for p in list_agent_profiles()]
         except Exception:  # noqa: BLE001
             return []
 
@@ -178,7 +197,7 @@ class DeepAgentTUI(App):
         # Argument providers power the context-aware suggestion list (/agent <id>,
         # /model <id>): agents from the codebase, models from the OpenRouter catalog.
         arg_providers = {
-            "agent": lambda: self._agent_ids,
+            "agent": lambda: self._agent_choices,
             "model": self._model_ids,
             "theme": lambda: sorted(self._theme_names()),
         }
@@ -194,7 +213,8 @@ class DeepAgentTUI(App):
                 yield WorkingIndicator(id="working")
                 yield ChatInput(
                     placeholder="Message — Enter to send, Shift+Enter for newline "
-                                "(/ for commands, ↑↓ to pick, Tab to complete)…",
+                                "(/ for commands, ↑↓ to pick, Tab to complete, "
+                                "PgUp/PgDn to scroll)…",
                     id="prompt",
                 )
             # Right pane: todos/active-tools scroll above; context gauge docked at
@@ -291,7 +311,9 @@ class DeepAgentTUI(App):
             self.query_one(StatusFooter).set_session(
                 agent="—", thread="—", model="starting…", effort="default")
             return
-        agent = self.runner.profile.agent_id
+        # Display the meta.yaml name (the source of truth); fall back to the id for
+        # degraded/fake profiles that carry no name.
+        agent = getattr(self.runner.profile, "name", None) or self.runner.profile.agent_id
         model = self.runner.active_model or "env default"
         effort = self.runner.reasoning_effort or "default"
         self.query_one(HeaderBar).set_session(agent=agent, model=model, effort=effort)
@@ -345,6 +367,12 @@ class DeepAgentTUI(App):
         the worker carrying the turn. No-op when nothing is running."""
         if not self._turn_active:
             return
+        # A turn paused on an approval modal is BLOCKED inside push_screen_wait, whose
+        # asyncio.shield swallows the cancellation — so cancelling alone leaves the turn
+        # running AND the modal up (dead-locking every nav/scroll binding). Dismiss the
+        # modal first (deny = the safe default): that unblocks the renderer so the
+        # cancellation can land, and clears the ModalScreen so nav works again.
+        self._close_approval_modal()
         fut = self._turn_future
         if fut is not None:
             fut.cancel()
@@ -379,7 +407,24 @@ class DeepAgentTUI(App):
             return
         from app.tui.mcp_panel import McpPanel
 
+        self._hide_suggestions()
         self.push_screen(McpPanel(manager, submit=self._submit))
+
+    def action_open_skills(self) -> None:
+        """/skills: open a read-only popup listing the skills the agent can reach.
+
+        Reads the on-disk skills library (torch-free, no graph/model call), so it is
+        safe to open even while a turn is in flight (issue: popup commands mid-turn).
+        A scoped persona narrows the list; the top-level agent sees the whole library."""
+        from app.core.skills_catalog import list_skills
+        from app.tui.skills_panel import SkillsModal
+
+        scope = None
+        profile = getattr(self.runner, "profile", None)
+        if profile is not None:
+            scope = set(getattr(profile, "skills", []) or []) or None
+        self._hide_suggestions()
+        self.push_screen(SkillsModal(list_skills(scope=scope)))
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
         """Disable the input-bound priority bindings (Tab/Up/Down) while a modal
@@ -389,22 +434,81 @@ class DeepAgentTUI(App):
         even when an MCP panel (or any modal) holds focus — breaking row traversal."""
         from textual.screen import ModalScreen
 
+        if action == "scroll_transcript":
+            # A modal on top → let PageUp/PageDown/Home/End scroll the modal's own
+            # content instead of the transcript hidden behind it.
+            return not isinstance(self.screen, ModalScreen)
+
         if action in ("suggest_move", "complete_command"):
             # A modal on top → let Up/Down/Tab reach its focused widget.
             if isinstance(self.screen, ModalScreen):
                 return False
-            # No popup → let Up/Down move the cursor between lines and Tab traverse
-            # focus, instead of being swallowed by the (hidden) suggestion list.
             try:
-                if not self.query_one(CommandSuggestions).display:
-                    return False
+                popup_shown = self.query_one(CommandSuggestions).display
             except Exception:  # noqa: BLE001 — popup not mounted yet
                 return False
+            if popup_shown:
+                return True  # navigate the suggestion list
+            # Popup hidden. Tab → let the input traverse focus. Up/Down → scroll the
+            # transcript whenever the input has no newline (empty or single line), so
+            # the arrows browse history the way users expect; only a MULTI-line input
+            # keeps Up/Down for moving the editing cursor between its lines.
+            if action == "complete_command":
+                return False
+            return self._arrows_scroll_transcript()
         return True
 
+    def _arrows_scroll_transcript(self) -> bool:
+        """True when Up/Down should scroll the transcript rather than move the input
+        cursor — i.e. the input has no newline (single line or empty), so the arrows
+        have no line-to-line cursor job."""
+        try:
+            return "\n" not in self.query_one(ChatInput).text
+        except Exception:  # noqa: BLE001 — input not mounted yet
+            return False
+
+    def _hide_suggestions(self) -> None:
+        """Hide the slash-command popup. Called when a modal opens so it doesn't sit
+        open behind the modal and then capture Up/Down after the modal closes."""
+        try:
+            self.query_one(CommandSuggestions).update_for("")
+        except Exception:  # noqa: BLE001 — popup not mounted yet
+            pass
+
+    def action_scroll_transcript(self, where: str) -> None:
+        """PageUp/PageDown/Ctrl+Home/Ctrl+End: scroll the transcript from anywhere.
+
+        The transcript is focusable but the input always holds focus, so its own
+        scroll keys never fire — this gives the user reliable scroll control even
+        while typing or while a turn is running."""
+        try:
+            log = self.query_one(TranscriptLog)
+        except Exception:  # noqa: BLE001 — transcript not mounted yet
+            return
+        if where == "pageup":
+            log.scroll_page_up()
+        elif where == "pagedown":
+            log.scroll_page_down()
+        elif where == "home":
+            log.scroll_home()
+        elif where == "end":
+            log.scroll_end()
+
     def action_suggest_move(self, delta: int) -> None:
-        """Up/Down: move the highlighted suggestion (no-op when the popup is hidden)."""
-        self.query_one(CommandSuggestions).move(delta)
+        """Up/Down: move the highlighted suggestion when the popup is open; otherwise
+        (reached only with an empty input, per check_action) scroll the transcript so
+        the arrow keys browse history the way users expect."""
+        sug = self.query_one(CommandSuggestions)
+        if sug.display:
+            sug.move(delta)
+            return
+        try:
+            log = self.query_one(TranscriptLog)
+        except Exception:  # noqa: BLE001 — transcript not mounted yet
+            return
+        # A few lines per press (1 is too slow to browse), un-animated so it responds
+        # immediately and clearly leaves the bottom.
+        log.scroll_to(y=log.scroll_offset.y + delta * 3, animate=False)
 
     def action_complete_command(self) -> None:
         """Tab: complete the input to the highlighted suggestion."""
@@ -428,7 +532,7 @@ class DeepAgentTUI(App):
         # the suggestion-completion block (which would otherwise complete "/stop " and
         # swallow the keypress) and before the _busy guard (which blocks submission
         # while a turn runs).
-        from app.commands.builtins import is_stop_command
+        from app.commands.builtins import is_safe_while_busy, is_stop_command
 
         if is_stop_command(raw.strip()):
             event.input.value = ""
@@ -449,18 +553,33 @@ class DeepAgentTUI(App):
             raw = insert
 
         text = raw.strip()
-        if not text or self._busy:
+        if not text:
             return
+
+        # Popup / UI-only commands (/mcp, /skills, /help, /theme) never touch the
+        # in-flight turn, so let them run even while a turn is busy — like /stop.
+        # Without this the _busy guard below would silently drop them, leaving the
+        # user unable to inspect MCP/skills or read help while the agent works.
+        if self._build_ready and is_safe_while_busy(text):
+            event.input.value = ""
+            sug.update_for("")
+            await self._handle_command(text)
+            return
+
         event.input.value = ""
         sug.update_for("")  # hide
 
-        # F26: /quit (and aliases) work even while booting so the user can always bail.
+        # /quit (and aliases) work even while booting / busy so the user can always bail.
         if self._try_local_command(text):
             return
-        # Engine not built yet → queue the line; it replays in order once ready.
-        if not self._build_ready:
+        # Engine not built yet, OR a turn is already running → QUEUE the line (never
+        # drop it) and replay it, in order, once the engine is ready / the turn ends.
+        # This is what makes the chat typable mid-turn: typing + Enter is captured,
+        # not silently discarded behind the busy guard.
+        if not self._build_ready or self._busy:
             self._pending_input.append(text)
-            self.query_one(TranscriptLog).write(f"[dim]queued (starting…): {text}[/dim]")
+            why = "starting…" if not self._build_ready else "after current turn"
+            self.query_one(TranscriptLog).write(f"[dim]queued ({why}): {text}[/dim]")
             return
         await self._dispatch_line(text, await_turn=False)
 
@@ -550,8 +669,11 @@ class DeepAgentTUI(App):
                 from app.core.agent_profiles import list_agent_profiles
 
                 for p in list_agent_profiles():
-                    log.write(f"  [cyan]{p.agent_id}[/cyan] — {p.description}")
-                log.write(f"[dim]Current: {self.runner.profile.agent_id}[/dim]")
+                    # meta.yaml name as the label; id (what /agent expects) alongside.
+                    log.write(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
+                cur = self.runner.profile
+                cur_name = getattr(cur, "name", None) or cur.agent_id
+                log.write(f"[dim]Current: {cur_name} ({cur.agent_id})[/dim]")
                 return True
             # A new agent may have a different voice policy — drop the old session.
             self._reset_voice()
@@ -589,6 +711,9 @@ class DeepAgentTUI(App):
             return True
         if name == "mcp":
             self.action_open_mcp()
+            return True
+        if name == "skills":
+            self.action_open_skills()
             return True
         if name == "theme":
             self._switch_theme(arg, log)
@@ -836,7 +961,21 @@ class DeepAgentTUI(App):
         finally:
             self._busy = False
             self._turn_active = False
+            # A turn stopped/errored while an approval modal was open leaves it orphaned
+            # (push_screen_wait shields it from the cancellation). Pop it FIRST so the
+            # active screen is the base again — otherwise every nav/scroll binding stays
+            # disabled (check_action) even though the turn is over.
+            self._close_approval_modal()
             self.query_one(WorkingIndicator).stop()
+            # A modal (e.g. an approval prompt) may have taken focus during the turn —
+            # return it to the input so the user can type immediately afterwards.
+            try:
+                self.query_one(ChatInput).focus()
+            except Exception:  # noqa: BLE001 — input not mounted / shutting down
+                pass
+            # Replay anything typed while the turn ran, in order, once it's done.
+            if self._build_ready and self._pending_input:
+                self.call_after_refresh(self._drain_pending)
 
     def _on_event(self, ev: dict) -> None:
         """Stream sink → incremental paint.
@@ -857,8 +996,45 @@ class DeepAgentTUI(App):
             self.query_one(ContextMeter).update_usage(read_total_tokens(values))
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
-        """The interrupt renderer: push a modal, await the human's choice."""
-        return await self.push_screen_wait(ApprovalModal(req))
+        """The interrupt renderer: push a modal, await the human's choice, then return
+        focus to the input so Up/Down + scroll work again immediately after (and
+        between approvals in a multi-step turn)."""
+        # Don't leave the slash-command popup open behind the modal — it would capture
+        # Up/Down after the modal closes (the user-reported "popup + modal" freeze).
+        self._hide_suggestions()
+        modal = ApprovalModal(req)
+        # Track it so a stopped/errored turn can pop it: push_screen_wait shields the
+        # modal from this turn's cancellation, so without cleanup it would orphan on the
+        # stack and disable every nav/scroll binding (check_action gates on ModalScreen).
+        self._approval_modal = modal
+        try:
+            result = await self.push_screen_wait(modal)
+            # Dismissed normally (button/Esc) → already popped, nothing to clean up.
+            self._approval_modal = None
+            return result
+        finally:
+            try:
+                self.query_one(ChatInput).focus()
+            except Exception:  # noqa: BLE001 — input not mounted / shutting down
+                pass
+
+    def _close_approval_modal(self) -> None:
+        """Pop an approval modal left open when the turn ended (stop/error). On a clean
+        dismissal ``_approve`` already cleared the tracker, so this is a no-op; on a
+        cancelled/errored turn the shielded modal is still on the stack — dismiss it so
+        ``self.screen`` is no longer a ModalScreen (which would dead-lock Up/Down +
+        PageUp/PageDown via check_action). Idempotent and never raises."""
+        modal, self._approval_modal = self._approval_modal, None
+        if modal is None:
+            return
+        try:
+            if modal in self.screen_stack:
+                # auto_deny = fail-closed, the safe default; any consumer still awaiting
+                # the modal resolves cleanly. The turn is being torn down, so the value
+                # itself is moot — what matters is the screen leaving the stack.
+                modal.dismiss(InterruptResponse(action="deny", source="auto_deny"))
+        except Exception:  # noqa: BLE001 — already popped / stack mid-mutation
+            pass
 
 
 def run_tui(runner: TurnRunner) -> None:
