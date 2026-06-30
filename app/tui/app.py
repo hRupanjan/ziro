@@ -241,13 +241,17 @@ class DeepAgentTUI(App):
         # named ⇒ that palette; None ⇒ current active (carbon default). Safe on failure.
         apply_theme(self, self._initial_theme)
         self._refresh_footer()
+        # Initial side-pane paint. NOT a dead poke: the store watchers are init=False
+        # and nothing posts StateChanged at startup, so this is the one render that
+        # gives the idle pane its "(none)" baseline. A StateChanged([], []) here would
+        # no-op (values already equal the store defaults → reactive doesn't fire),
+        # leaving the pane blank. The store path takes over once a turn streams state.
         self.query_one(SidePane).update_state([], [])
         self.query_one(ChatInput).focus()
         # F25: poll background-warm progress (embedding model + MCP connect) and show
         # an honest indicator in the footer until both settle, then stop polling.
         self._startup_timer = self.set_interval(0.4, self._tick_startup)
-        # Wire reactive store → widget subscriptions (additive; existing update_* calls
-        # remain as a safety net until Task 6 removes them).
+        # Wire reactive store → widget subscriptions.
         for w in (
             self.query_one(SidePane),
             self.query_one(StatusFooter),
@@ -290,12 +294,9 @@ class DeepAgentTUI(App):
         if self.runner is None:
             # F26: boot mode — the engine is still importing/building on the bg thread;
             # show a plain "starting…" until attach_runner() hands us the runner.
-            try:
-                self.query_one(StatusFooter).set_startup(
-                    {"build_ready": False, "mcp_done": True, "mcp_total": 0, "ready": False}
-                )
-            except Exception:  # noqa: BLE001
-                pass
+            self.post_message(StartupTicked(
+                status={"build_ready": False, "mcp_done": True, "mcp_total": 0, "ready": False}
+            ))
             return
         try:
             status = self.runner.startup_status()  # cross-thread reads only
@@ -305,10 +306,7 @@ class DeepAgentTUI(App):
         if status.get("build_ready") and not self._build_ready:
             self._build_ready = True
             self._drain_pending()
-        try:
-            self.query_one(StatusFooter).set_startup(status)
-        except Exception:  # noqa: BLE001 — footer not mounted yet / shutting down
-            return
+        self.post_message(StartupTicked(status=status))
         if status.get("ready") and self._startup_timer is not None:
             self._startup_timer.stop()
             self._startup_timer = None
@@ -356,23 +354,18 @@ class DeepAgentTUI(App):
 
     def _refresh_footer(self) -> None:
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
-            self.query_one(HeaderBar).set_session(
-                agent="—", model="starting…", effort="default")
-            self.query_one(StatusFooter).set_session(
-                agent="—", thread="—", model="starting…", effort="default")
+            self.post_message(SessionSwitched(
+                agent_name="—", agent_id="—", model="starting…",
+                thread="—", effort="default"))
             return
         # Display the meta.yaml name (the source of truth); fall back to the id for
         # degraded/fake profiles that carry no name.
         agent = getattr(self.runner.profile, "name", None) or self.runner.profile.agent_id
-        model = self.runner.active_model or "env default"
-        effort = self.runner.reasoning_effort or "default"
-        self.query_one(HeaderBar).set_session(agent=agent, model=model, effort=effort)
-        self.query_one(StatusFooter).set_session(
-            agent=agent,
+        self.post_message(SessionSwitched(
+            agent_name=agent, agent_id=self.runner.profile.agent_id,
+            model=self.runner.active_model or "env default",
             thread=self.runner.thread_id,
-            model=model,
-            effort=effort,
-        )
+            effort=self.runner.reasoning_effort or "default"))
         # F16: re-bind the meter's denominator to the (possibly new) model + config so
         # the budget tracks the live session. Defensive: a minimal/fake profile may
         # omit load_compaction_config — skip configuring rather than crash the UI.
@@ -380,8 +373,7 @@ class DeepAgentTUI(App):
         if cfg_loader is not None:
             try:
                 self.query_one(ContextMeter).configure(
-                    model=self.runner.active_model, cfg=cfg_loader()
-                )
+                    model=self.runner.active_model, cfg=cfg_loader())
             except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
                 pass
 
@@ -399,12 +391,7 @@ class DeepAgentTUI(App):
             msgs = await self._submit(self.runner.get_state_messages())
         except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
             msgs = []
-        values = {"messages": msgs}
-        try:
-            self.query_one(StatusFooter).update_usage(values)
-            self.query_one(ContextMeter).update_usage(read_total_tokens(values))
-        except Exception:  # noqa: BLE001 — never let a repaint wedge the UI
-            pass
+        self.post_message(UsageChanged(used_tokens=read_total_tokens({"messages": msgs})))
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
@@ -790,6 +777,9 @@ class DeepAgentTUI(App):
             return
         if _apply(self, arg):
             self._refresh_footer()
+            # Force a themed side-pane repaint: a StateChanged([], []) would no-op
+            # (values already equal the store) and leave the pane in the OLD palette.
+            # This direct call re-renders the current (empty) state in the new colors.
             self.query_one(SidePane).update_state([], [])
             set_theme_pref(arg)
             log.write(f"[green]theme → {arg}[/green]")
@@ -993,6 +983,7 @@ class DeepAgentTUI(App):
         self._busy = True
         self._turn_active = True
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
+        self.post_message(BusyChanged(busy=True, turn_active=True))
         try:
             res = await self._submit_turn(human)
             self.query_one(TranscriptLog).add_agent(res.reply)
@@ -1011,12 +1002,14 @@ class DeepAgentTUI(App):
         finally:
             self._busy = False
             self._turn_active = False
+            self.post_message(BusyChanged(busy=False, turn_active=False))
             # A turn stopped/errored while an approval modal was open leaves it orphaned
             # (push_screen_wait shields it from the cancellation). Pop it FIRST so the
             # active screen is the base again — otherwise every nav/scroll binding stays
             # disabled (check_action) even though the turn is over.
             self._close_approval_modal()
-            self.query_one(WorkingIndicator).stop()
+            # Spinner visibility is now owned by the busy watcher (BusyChanged above
+            # flips store.busy → WorkingIndicator.stop()), so no direct stop() here.
             # A modal (e.g. an approval prompt) may have taken focus during the turn —
             # return it to the input so the user can type immediately afterwards.
             try:
@@ -1038,12 +1031,11 @@ class DeepAgentTUI(App):
             self.query_one(TranscriptLog).stream_token(ev.get("chunk"))
         elif kind == "state":
             values = ev.get("values") or {}
-            self.query_one(SidePane).update_state(
-                values.get("todos", []), values.get("active_tools", [])
-            )
-            self.query_one(StatusFooter).update_usage(values)
-            # F16: same numerator, shown as % of the usable budget.
-            self.query_one(ContextMeter).update_usage(read_total_tokens(values))
+            self.post_message(StateChanged(
+                todos=values.get("todos", []),
+                active_tools=values.get("active_tools", []),
+                used_tokens=read_total_tokens(values),
+            ))
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
         """The interrupt renderer: push a modal, await the human's choice, then return
