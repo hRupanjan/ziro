@@ -159,7 +159,7 @@ class TranscriptLog(RichLog):
         # scroll per turn keeps repaints minimal.
         self.write("", scroll_end=False)  # blank-line rhythm between turns
         self.write(f"[b][{amber}]you[/{amber}][/b]", scroll_end=False)
-        self.write(f"  {text}", scroll_end=False)
+        self.write(Markdown(text), scroll_end=False)
         self.scroll_end(animate=False)
 
     def add_agent(self, text: str) -> None:
