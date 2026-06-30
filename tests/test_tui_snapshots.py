@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.cli.runner import TurnResult
 from app.tui.app import DeepAgentTUI
 
 
@@ -56,3 +55,11 @@ def snap_app_factory(runner: Any | None = None) -> DeepAgentTUI:
 
 def test_idle_ui(snap_compare):
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30))
+
+
+def test_demo_app_builds_torch_free():
+    import sys
+    from app.tui.demo import build_demo_app
+    app = build_demo_app()
+    assert app is not None
+    assert "torch" not in sys.modules  # demo path must not import the graph stack

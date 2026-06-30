@@ -10,7 +10,11 @@ surfaces it; the LLM remains the executor (no scheduler, no new graph node).
 from app.tasks.models import Todo, TodoStatus
 from app.tasks.reducer import ReplaceTodos, _merge_todos
 from app.tasks.render import render_todos
-from app.tasks.tools import make_todo_tools
+
+# F26: make_todo_tools is intentionally NOT imported here — it pulls
+# langgraph.prebuilt → langchain_core.language_models.base → transformers →
+# torch at package-init time, which breaks the torch-free startup path.
+# Callers that need it import directly: from app.tasks.tools import make_todo_tools
 
 __all__ = [
     "Todo",
@@ -18,5 +22,4 @@ __all__ = [
     "ReplaceTodos",
     "_merge_todos",
     "render_todos",
-    "make_todo_tools",
 ]
