@@ -1,0 +1,58 @@
+"""SVG snapshot baselines for the TUI (pytest-textual-snapshot).
+
+Each test renders a deterministic app state to SVG; the committed baseline under
+tests/__snapshots__/ is diffed on every run. Update baselines deliberately with:
+    uv run pytest tests/test_tui_snapshots.py --snapshot-update
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.cli.runner import TurnResult
+from app.tui.app import DeepAgentTUI
+
+
+@dataclass
+class _FakeProfile:
+    agent_id: str = "researcher"
+    name: str | None = "Researcher"
+    model: str | None = None
+    description: str = "a fake agent"
+    enabled: bool = True
+    voice_enabled: bool = False
+
+    def load_voice_config(self):
+        from app.voice.models import VoiceConfig
+        return VoiceConfig(enabled=self.voice_enabled)
+
+    def load_compaction_config(self):
+        from app.compaction.models import CompactionConfig
+        return CompactionConfig(
+            model_context_window=10000, reserved_output_tokens=1000,
+            schema_headroom_pct=0.05, trigger_pct=0.75,
+        )
+
+
+@dataclass
+class _SnapRunner:
+    profile: _FakeProfile = field(default_factory=_FakeProfile)
+    thread_id: str = "t1"
+    active_model: str = "anthropic/claude-x"
+    reasoning_effort: str | None = "medium"
+
+    def startup_status(self) -> dict:
+        return {"build_ready": True, "model_ready": True, "mcp_connecting": 0,
+                "mcp_total": 0, "mcp_done": True, "ready": True}
+
+    async def get_state_messages(self) -> list:
+        return []
+
+
+def snap_app_factory(runner: Any | None = None) -> DeepAgentTUI:
+    """A DeepAgentTUI wired to a deterministic runner, carbon theme pinned."""
+    return DeepAgentTUI(runner or _SnapRunner(), initial_theme="carbon")
+
+
+def test_idle_ui(snap_compare):
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30))

@@ -58,6 +58,7 @@ dev = [
     "types-pyyaml>=6.0.12.20260518",
     "grandalf>=0.8.0",
     "textual-dev>=1.8.0",
+    "pytest-textual-snapshot>=1.0.0",
 ]
 
 # Optional local voice-model backends (F11 Voice I/O). Mirrors the documented
