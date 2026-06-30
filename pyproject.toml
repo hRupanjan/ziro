@@ -34,7 +34,7 @@ dependencies = [
     # MCP integration — progressive tool loading (Phase 3)
     "langchain-mcp-adapters>=0.3.0",
     # Monitoring
-    "langfuse",
+    "langfuse>=4.12.0",
     # Utilities
     "httpx", # web_fetch tool HTTP client (F-webfetch); also a LangChain transitive dep
     "sounddevice>=0.4", # mic capture + speaker playback (voice I/O, F11)
@@ -57,6 +57,8 @@ dev = [
     "pytest>=9.0.3",
     "types-pyyaml>=6.0.12.20260518",
     "grandalf>=0.8.0",
+    "textual-dev>=1.8.0",
+    "pytest-textual-snapshot>=1.0.0",
 ]
 
 # Optional local voice-model backends (F11 Voice I/O). Mirrors the documented

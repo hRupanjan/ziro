@@ -26,3 +26,4 @@ data/mcp_oauth/
 data/model_catalog.json
 models/*.gguf
 *.log
+snapshot_report.html

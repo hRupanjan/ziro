@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from app.commands.registry import Command
     from app.compaction.models import CompactionConfig
     from app.compaction.window import BudgetGauge
+    from app.tui.store import UIStore
 
 
 class ChatInput(TextArea):
@@ -87,6 +88,20 @@ class HeaderBar(Static):
 
     last_text: str = ""
 
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint the header when session identity changes."""
+        def _session(_v: object = None) -> None:
+            self.set_session(
+                agent=store.agent_name or "—",
+                model=store.model or "—",
+                effort=store.effort or None,
+            )
+        for field in ("agent_name", "model", "effort"):
+            self.watch(store, field, _session, init=False)
+        # Re-render with the new palette when the theme changes (active() colors
+        # are baked into the markup, so we must re-run set_session on every change).
+        self.watch(store, "theme", _session, init=False)
+
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None) -> None:
         steel = active().secondary
@@ -144,7 +159,7 @@ class TranscriptLog(RichLog):
         # scroll per turn keeps repaints minimal.
         self.write("", scroll_end=False)  # blank-line rhythm between turns
         self.write(f"[b][{amber}]you[/{amber}][/b]", scroll_end=False)
-        self.write(f"  {text}", scroll_end=False)
+        self.write(Markdown(text), scroll_end=False)
         self.scroll_end(animate=False)
 
     def add_agent(self, text: str) -> None:
@@ -198,6 +213,16 @@ class SidePane(Static):
 
     #: Last text passed to ``update`` — exposed for tests/inspection.
     last_text: str = ""
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint from the store whenever todos or active_tools change."""
+        def _repaint(_value: object = None) -> None:
+            self.update_state(list(store.todos), list(store.active_tools))
+        self.watch(store, "todos", _repaint, init=False)
+        self.watch(store, "active_tools", _repaint, init=False)
+        # Re-render with the new palette when the theme changes (active() colors
+        # are baked into update_state markup, so repaint from current store values).
+        self.watch(store, "theme", _repaint, init=False)
 
     def update_state(self, todos: list, active_tools: list[str]) -> None:
         p = active()
@@ -258,6 +283,15 @@ class WorkingIndicator(Static):
         else:
             self._timer.resume()
         self._tick()
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Start/stop the spinner when the store's busy flag changes."""
+        def _on_busy(_value: object) -> None:
+            if store.busy:
+                self.start()
+            else:
+                self.stop()
+        self.watch(store, "busy", _on_busy, init=False)
 
     def stop(self) -> None:
         self.display = False
@@ -431,6 +465,38 @@ class StatusFooter(Static):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._session_line: str = ""
+        # The footer renders three independent concerns into one line: the startup
+        # indicator (prefix), the session identity, and the token usage (suffix).
+        # They are kept as state and re-composed on every change so none clobbers the
+        # others — e.g. a startup tick must not wipe the live token count.
+        self._startup: dict | None = None
+        self._usage: int | str | None = None
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint session identity and usage from the store."""
+        def _session(_v: object = None) -> None:
+            self.set_session(
+                agent=store.agent_name or "—",
+                thread=store.thread or "—",
+                model=store.model or "—",
+                effort=store.effort or "default",
+            )
+            if store.used_tokens is not None:
+                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
+        for field in ("agent_name", "thread", "model", "effort"):
+            self.watch(store, field, _session, init=False)
+        def _on_tokens(_v: object = None) -> None:
+            if store.used_tokens is not None:
+                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
+        self.watch(store, "used_tokens", _on_tokens, init=False)
+        self.watch(
+            store, "startup",
+            lambda _v: self.set_startup(store.startup),
+            init=False,
+        )
+        # Re-render with the new palette when the theme changes (update_usage /
+        # set_startup bake active() colors into markup on every call).
+        self.watch(store, "theme", _session, init=False)
 
     def _set(self, text: str) -> None:
         self.last_text = text
@@ -442,15 +508,25 @@ class StatusFooter(Static):
         self._session_line = (
             f"agent: {agent}  |  thread: {thread}  |  model: {model}{eff}"
         )
-        self._set(self._session_line)
+        self._recompose()
 
     def set_startup(self, status: dict | None) -> None:
-        """F25: prepend a ``● warming model · connecting MCP (n)…`` indicator while
-        background startup work is in flight; clears to the plain session line once
-        ``ready`` (or no status). Honest progress — never implies wrong data."""
+        """F25: show a ``● warming model · connecting MCP (n)…`` indicator while
+        background startup work is in flight; cleared once ``ready`` (or no status).
+        Honest progress — never implies wrong data."""
+        self._startup = status
+        self._recompose()
+
+    def update_usage(self, values: dict) -> None:
+        self._usage = self._read_usage(values)
+        self._recompose()
+
+    def _startup_prefix(self) -> str | None:
+        """The ``● warming model · connecting MCP (n)…`` indicator, or None when
+        startup has settled / no status is set."""
+        status = self._startup
         if not status or status.get("ready"):
-            self._set(self._session_line)
-            return
+            return None
         parts: list[str] = []
         # F26: the engine (graph) is still building → "starting"; once built but the
         # model is still warming → "warming model" (build_ready defaults True so F25
@@ -462,22 +538,22 @@ class StatusFooter(Static):
         if not status.get("mcp_done") and status.get("mcp_total"):
             parts.append(f"connecting MCP ({status.get('mcp_connecting', 0)})")
         if not parts:
-            self._set(self._session_line)
-            return
+            return None
         amber = active().primary
-        self._set(
-            f"[{amber}]● {' · '.join(parts)}…[/{amber}]  [dim]|[/dim]  {self._session_line}"
-        )
+        return f"[{amber}]● {' · '.join(parts)}…[/{amber}]"
 
-    def update_usage(self, values: dict) -> None:
-        amber = active().primary
-
-        usage = self._read_usage(values)
-        if usage is None:
-            # Nothing to add — keep the static session line.
-            self._set(self._session_line)
-            return
-        self._set(f"{self._session_line}  [dim]|[/dim]  [{amber}]tokens: {usage}[/{amber}]")
+    def _recompose(self) -> None:
+        """Compose the three concerns — startup prefix, session line, token suffix —
+        into one line. Each is independent state, so a change to one (e.g. a startup
+        tick) never clobbers another (e.g. the live token count)."""
+        line = self._session_line
+        if self._usage is not None:
+            amber = active().primary
+            line = f"{line}  [dim]|[/dim]  [{amber}]tokens: {self._usage}[/{amber}]"
+        prefix = self._startup_prefix()
+        if prefix:
+            line = f"{prefix}  [dim]|[/dim]  {line}"
+        self._set(line)
 
     @staticmethod
     def _read_usage(values: dict) -> int | str | None:
@@ -583,6 +659,14 @@ class ContextMeter(Static):
 
     def on_mount(self) -> None:
         self.display = False  # nothing to show until usage is known and >= 50%
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint the context gauge when token usage changes."""
+        self.watch(
+            store, "used_tokens",
+            lambda _v: self.update_usage(store.used_tokens),
+            init=False,
+        )
 
     def configure(self, *, model: str | None, cfg: "CompactionConfig") -> None:
         """Bind the active model + the agent's compaction config (called on mount and

@@ -1,0 +1,105 @@
+"""Deterministic, torch-free demo app for `textual serve` + Playwright peeking.
+
+    python -m app.tui.demo            # run in this terminal
+    textual serve "python -m app.tui.demo"   # serve for the browser
+    python -m app.tui.demo --real     # serve the actual engine (needs keys; slow)
+
+The ScriptedRunner emits canned stream events on a timeline so the browser shows a
+realistic, populated UI with no LLM, network, or torch import.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+from dataclasses import dataclass, field
+from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from app.tui.app import DeepAgentTUI
+
+if TYPE_CHECKING:
+    from app.cli.runner import TurnResult
+
+
+@dataclass
+class _DemoProfile:
+    agent_id: str = "researcher"
+    name: str | None = "Researcher"
+    model: str | None = None
+    description: str = "factual research aide"
+    enabled: bool = True
+    voice_enabled: bool = False
+
+    def load_voice_config(self):
+        from app.voice.models import VoiceConfig
+        return VoiceConfig(enabled=self.voice_enabled)
+
+    def load_compaction_config(self):
+        from app.compaction.models import CompactionConfig
+        return CompactionConfig(
+            model_context_window=10000, reserved_output_tokens=1000,
+            schema_headroom_pct=0.05, trigger_pct=0.75,
+        )
+
+
+class _DemoHuman:
+    def __init__(self, text: str) -> None:
+        self.content = text
+
+
+@dataclass
+class ScriptedRunner:
+    """Stand-in TurnRunner that scripts a populated turn (tokens, todos, usage)."""
+    profile: _DemoProfile = field(default_factory=_DemoProfile)
+    thread_id: str = "demo-thread"
+    active_model: str = "anthropic/claude-x"
+    reasoning_effort: str | None = "medium"
+    runs: list[_DemoHuman] = field(default_factory=list)
+
+    def startup_status(self) -> dict[str, object]:
+        return {"build_ready": True, "model_ready": True, "mcp_connecting": 0,
+                "mcp_total": 0, "mcp_done": True, "ready": True}
+
+    def make_human(self, text: str, attach: list[str] | None) -> tuple[_DemoHuman, list[str]]:
+        return _DemoHuman(text), []
+
+    async def run_turn(self, human: _DemoHuman, *, renderer: object,
+                       on_event: "Callable[[dict], None] | None" = None) -> "TurnResult":
+        from app.cli.runner import TurnResult
+        self.runs.append(human)
+        if on_event is not None:
+            for tok in ("Looking ", "into ", "that ", "now…"):
+                on_event({"type": "token", "chunk": tok})
+                await asyncio.sleep(0.15)
+            on_event({"type": "state", "values": {
+                "todos": [
+                    {"content": "Search the corpus", "status": "done"},
+                    {"content": "Summarize findings", "status": "in_progress"},
+                    {"content": "Draft reply", "status": "pending"},
+                ],
+                "active_tools": ["rag:search_rag", "webfetch:web_fetch"],
+                "usage": {"total_tokens": 6200},
+            }})
+        return TurnResult(thread_id=self.thread_id, agent_id="researcher",
+                          reply="Here is what I found, with sources.")
+
+    async def get_state_messages(self) -> list[object]:
+        return []
+
+    def reset_langfuse(self) -> None: ...
+
+
+def build_demo_app() -> DeepAgentTUI:
+    return DeepAgentTUI(ScriptedRunner(), initial_theme="carbon")  # type: ignore[arg-type]
+
+
+def main() -> None:
+    if "--real" in sys.argv:
+        from app.main import main as real_main  # lazy: pulls the graph stack
+        real_main()
+        return
+    build_demo_app().run()
+
+
+if __name__ == "__main__":
+    main()
