@@ -465,6 +465,12 @@ class StatusFooter(Static):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._session_line: str = ""
+        # The footer renders three independent concerns into one line: the startup
+        # indicator (prefix), the session identity, and the token usage (suffix).
+        # They are kept as state and re-composed on every change so none clobbers the
+        # others — e.g. a startup tick must not wipe the live token count.
+        self._startup: dict | None = None
+        self._usage: int | str | None = None
 
     def _bind_store(self, store: "UIStore") -> None:
         """Repaint session identity and usage from the store."""
@@ -502,15 +508,25 @@ class StatusFooter(Static):
         self._session_line = (
             f"agent: {agent}  |  thread: {thread}  |  model: {model}{eff}"
         )
-        self._set(self._session_line)
+        self._recompose()
 
     def set_startup(self, status: dict | None) -> None:
-        """F25: prepend a ``● warming model · connecting MCP (n)…`` indicator while
-        background startup work is in flight; clears to the plain session line once
-        ``ready`` (or no status). Honest progress — never implies wrong data."""
+        """F25: show a ``● warming model · connecting MCP (n)…`` indicator while
+        background startup work is in flight; cleared once ``ready`` (or no status).
+        Honest progress — never implies wrong data."""
+        self._startup = status
+        self._recompose()
+
+    def update_usage(self, values: dict) -> None:
+        self._usage = self._read_usage(values)
+        self._recompose()
+
+    def _startup_prefix(self) -> str | None:
+        """The ``● warming model · connecting MCP (n)…`` indicator, or None when
+        startup has settled / no status is set."""
+        status = self._startup
         if not status or status.get("ready"):
-            self._set(self._session_line)
-            return
+            return None
         parts: list[str] = []
         # F26: the engine (graph) is still building → "starting"; once built but the
         # model is still warming → "warming model" (build_ready defaults True so F25
@@ -522,22 +538,22 @@ class StatusFooter(Static):
         if not status.get("mcp_done") and status.get("mcp_total"):
             parts.append(f"connecting MCP ({status.get('mcp_connecting', 0)})")
         if not parts:
-            self._set(self._session_line)
-            return
+            return None
         amber = active().primary
-        self._set(
-            f"[{amber}]● {' · '.join(parts)}…[/{amber}]  [dim]|[/dim]  {self._session_line}"
-        )
+        return f"[{amber}]● {' · '.join(parts)}…[/{amber}]"
 
-    def update_usage(self, values: dict) -> None:
-        amber = active().primary
-
-        usage = self._read_usage(values)
-        if usage is None:
-            # Nothing to add — keep the static session line.
-            self._set(self._session_line)
-            return
-        self._set(f"{self._session_line}  [dim]|[/dim]  [{amber}]tokens: {usage}[/{amber}]")
+    def _recompose(self) -> None:
+        """Compose the three concerns — startup prefix, session line, token suffix —
+        into one line. Each is independent state, so a change to one (e.g. a startup
+        tick) never clobbers another (e.g. the live token count)."""
+        line = self._session_line
+        if self._usage is not None:
+            amber = active().primary
+            line = f"{line}  [dim]|[/dim]  [{amber}]tokens: {self._usage}[/{amber}]"
+        prefix = self._startup_prefix()
+        if prefix:
+            line = f"{prefix}  [dim]|[/dim]  {line}"
+        self._set(line)
 
     @staticmethod
     def _read_usage(values: dict) -> int | str | None:
