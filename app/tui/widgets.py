@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from app.commands.registry import Command
     from app.compaction.models import CompactionConfig
     from app.compaction.window import BudgetGauge
+    from app.tui.store import UIStore
 
 
 class ChatInput(TextArea):
@@ -86,6 +87,17 @@ class HeaderBar(Static):
     so this widget only renders the one line of text. Colors follow the active theme."""
 
     last_text: str = ""
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint the header when session identity changes."""
+        def _session(_v: object = None) -> None:
+            self.set_session(
+                agent=store.agent_name or "—",
+                model=store.model or "—",
+                effort=store.effort or None,
+            )
+        for field in ("agent_name", "model", "effort"):
+            self.watch(store, field, _session, init=False)
 
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None) -> None:
@@ -199,6 +211,13 @@ class SidePane(Static):
     #: Last text passed to ``update`` — exposed for tests/inspection.
     last_text: str = ""
 
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint from the store whenever todos or active_tools change."""
+        def _repaint(_value: object) -> None:
+            self.update_state(list(store.todos), list(store.active_tools))
+        self.watch(store, "todos", _repaint, init=False)
+        self.watch(store, "active_tools", _repaint, init=False)
+
     def update_state(self, todos: list, active_tools: list[str]) -> None:
         p = active()
 
@@ -258,6 +277,15 @@ class WorkingIndicator(Static):
         else:
             self._timer.resume()
         self._tick()
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Start/stop the spinner when the store's busy flag changes."""
+        def _on_busy(_value: object) -> None:
+            if store.busy:
+                self.start()
+            else:
+                self.stop()
+        self.watch(store, "busy", _on_busy, init=False)
 
     def stop(self) -> None:
         self.display = False
@@ -432,6 +460,31 @@ class StatusFooter(Static):
         super().__init__(*args, **kwargs)
         self._session_line: str = ""
 
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint session identity and usage from the store."""
+        def _session(_v: object = None) -> None:
+            self.set_session(
+                agent=store.agent_name or "—",
+                thread=store.thread or "—",
+                model=store.model or "—",
+                effort=store.effort or "default",
+            )
+            if store.used_tokens is not None:
+                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
+        for field in ("agent_name", "thread", "model", "effort"):
+            self.watch(store, field, _session, init=False)
+        self.watch(
+            store, "used_tokens",
+            lambda _v: store.used_tokens is not None and
+                self.update_usage({"usage": {"total_tokens": store.used_tokens}}),
+            init=False,
+        )
+        self.watch(
+            store, "startup",
+            lambda _v: self.set_startup(store.startup),
+            init=False,
+        )
+
     def _set(self, text: str) -> None:
         self.last_text = text
         self.update(text)
@@ -583,6 +636,14 @@ class ContextMeter(Static):
 
     def on_mount(self) -> None:
         self.display = False  # nothing to show until usage is known and >= 50%
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Repaint the context gauge when token usage changes."""
+        self.watch(
+            store, "used_tokens",
+            lambda _v: self.update_usage(store.used_tokens),
+            init=False,
+        )
 
     def configure(self, *, model: str | None, cfg: "CompactionConfig") -> None:
         """Bind the active model + the agent's compaction config (called on mount and

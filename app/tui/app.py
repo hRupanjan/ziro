@@ -35,7 +35,16 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 from app.graph.interrupts import InterruptRequest, InterruptResponse
+from app.tui.messages import (
+    BusyChanged,
+    SessionSwitched,
+    StartupTicked,
+    StateChanged,
+    ThemeChanged,
+    UsageChanged,
+)
 from app.tui.modals import ApprovalModal
+from app.tui.store import UIStore
 from app.tui.theme import apply_theme
 from app.tui.widgets import (
     ChatInput,
@@ -89,6 +98,7 @@ class DeepAgentTUI(App):
                  graph_loop: "asyncio.AbstractEventLoop | None" = None,
                  initial_theme: str | None = None) -> None:
         super().__init__()
+        self.store = UIStore(id="store")
         self.runner = runner
         self._initial_theme = initial_theme
         self._busy = False
@@ -201,6 +211,7 @@ class DeepAgentTUI(App):
             "model": self._model_ids,
             "theme": lambda: sorted(self._theme_names()),
         }
+        yield self.store
         with Horizontal():
             with Vertical(id="main"):
                 yield HeaderBar(id="header")
@@ -235,6 +246,45 @@ class DeepAgentTUI(App):
         # F25: poll background-warm progress (embedding model + MCP connect) and show
         # an honest indicator in the footer until both settle, then stop polling.
         self._startup_timer = self.set_interval(0.4, self._tick_startup)
+        # Wire reactive store → widget subscriptions (additive; existing update_* calls
+        # remain as a safety net until Task 6 removes them).
+        for w in (
+            self.query_one(SidePane),
+            self.query_one(StatusFooter),
+            self.query_one(HeaderBar),
+            self.query_one(ContextMeter),
+            self.query_one(WorkingIndicator),
+        ):
+            w._bind_store(self.store)
+
+    # ---- reactive store message handlers ----
+
+    def on_session_switched(self, msg: SessionSwitched) -> None:
+        self.store.agent_name = msg.agent_name
+        self.store.agent_id = msg.agent_id
+        self.store.model = msg.model
+        self.store.thread = msg.thread
+        self.store.effort = msg.effort
+
+    def on_busy_changed(self, msg: BusyChanged) -> None:
+        self.store.busy = msg.busy
+        self.store.turn_active = msg.turn_active
+
+    def on_startup_ticked(self, msg: StartupTicked) -> None:
+        self.store.startup = msg.status
+        self.store.build_ready = bool(msg.status.get("build_ready"))
+
+    def on_state_changed(self, msg: StateChanged) -> None:
+        self.store.todos = msg.todos
+        self.store.active_tools = msg.active_tools
+        if msg.used_tokens is not None:
+            self.store.used_tokens = msg.used_tokens
+
+    def on_usage_changed(self, msg: UsageChanged) -> None:
+        self.store.used_tokens = msg.used_tokens
+
+    def on_theme_changed(self, msg: ThemeChanged) -> None:
+        self.store.theme = msg.theme
 
     def _tick_startup(self) -> None:
         if self.runner is None:
