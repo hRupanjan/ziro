@@ -38,3 +38,20 @@ def test_mutable_defaults_not_shared():
     # mutating s1 must not affect s2
     s1.todos.append({"content": "y", "status": "pending"})
     assert s2.todos == []
+
+
+def test_messages_carry_payload():
+    from app.tui.messages import (
+        BusyChanged, SessionSwitched, StartupTicked, StateChanged,
+        ThemeChanged, UsageChanged,
+    )
+    s = SessionSwitched(agent_name="R", agent_id="researcher",
+                        model="m", thread="t", effort="medium")
+    assert (s.agent_name, s.agent_id, s.model, s.thread, s.effort) == \
+        ("R", "researcher", "m", "t", "medium")
+    assert BusyChanged(busy=True, turn_active=True).busy is True
+    assert StartupTicked(status={"ready": True}).status == {"ready": True}
+    sc = StateChanged(todos=[1], active_tools=["a"], used_tokens=5)
+    assert (sc.todos, sc.active_tools, sc.used_tokens) == ([1], ["a"], 5)
+    assert ThemeChanged(theme="nord").theme == "nord"
+    assert UsageChanged(used_tokens=9).used_tokens == 9
