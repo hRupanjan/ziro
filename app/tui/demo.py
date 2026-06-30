@@ -12,7 +12,8 @@ from __future__ import annotations
 import asyncio
 import sys
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from app.tui.app import DeepAgentTUI
 
@@ -63,10 +64,10 @@ class ScriptedRunner:
         return _DemoHuman(text), []
 
     async def run_turn(self, human: _DemoHuman, *, renderer: object,
-                       on_event: object = None) -> "TurnResult":
+                       on_event: "Callable[[dict], None] | None" = None) -> "TurnResult":
         from app.cli.runner import TurnResult
         self.runs.append(human)
-        if callable(on_event):
+        if on_event is not None:
             for tok in ("Looking ", "into ", "that ", "now…"):
                 on_event({"type": "token", "chunk": tok})
                 await asyncio.sleep(0.15)

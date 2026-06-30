@@ -98,6 +98,9 @@ class HeaderBar(Static):
             )
         for field in ("agent_name", "model", "effort"):
             self.watch(store, field, _session, init=False)
+        # Re-render with the new palette when the theme changes (active() colors
+        # are baked into the markup, so we must re-run set_session on every change).
+        self.watch(store, "theme", _session, init=False)
 
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None) -> None:
@@ -213,10 +216,13 @@ class SidePane(Static):
 
     def _bind_store(self, store: "UIStore") -> None:
         """Repaint from the store whenever todos or active_tools change."""
-        def _repaint(_value: object) -> None:
+        def _repaint(_value: object = None) -> None:
             self.update_state(list(store.todos), list(store.active_tools))
         self.watch(store, "todos", _repaint, init=False)
         self.watch(store, "active_tools", _repaint, init=False)
+        # Re-render with the new palette when the theme changes (active() colors
+        # are baked into update_state markup, so repaint from current store values).
+        self.watch(store, "theme", _repaint, init=False)
 
     def update_state(self, todos: list, active_tools: list[str]) -> None:
         p = active()
@@ -482,6 +488,9 @@ class StatusFooter(Static):
             lambda _v: self.set_startup(store.startup),
             init=False,
         )
+        # Re-render with the new palette when the theme changes (update_usage /
+        # set_startup bake active() colors into markup on every call).
+        self.watch(store, "theme", _session, init=False)
 
     def _set(self, text: str) -> None:
         self.last_text = text

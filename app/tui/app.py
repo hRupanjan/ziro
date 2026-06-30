@@ -281,6 +281,8 @@ class DeepAgentTUI(App):
     def on_state_changed(self, msg: StateChanged) -> None:
         self.store.todos = msg.todos
         self.store.active_tools = msg.active_tools
+        # Guard: a mid-turn state tick without usage must not blank the meter;
+        # explicit UsageChanged may clear it (used_tokens=None hides the meter).
         if msg.used_tokens is not None:
             self.store.used_tokens = msg.used_tokens
 
@@ -777,10 +779,9 @@ class DeepAgentTUI(App):
             return
         if _apply(self, arg):
             self._refresh_footer()
-            # Force a themed side-pane repaint: a StateChanged([], []) would no-op
-            # (values already equal the store) and leave the pane in the OLD palette.
-            # This direct call re-renders the current (empty) state in the new colors.
-            self.query_one(SidePane).update_state([], [])
+            # Post ThemeChanged so the reactive store watcher (store.theme) triggers
+            # all bound widget theme-watchers to repaint in the new palette.
+            self.post_message(ThemeChanged(theme=arg))
             set_theme_pref(arg)
             log.write(f"[green]theme → {arg}[/green]")
         else:

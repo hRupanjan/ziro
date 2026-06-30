@@ -40,6 +40,32 @@ def test_mutable_defaults_not_shared():
     assert s2.todos == []
 
 
+def test_all_message_types_are_posted_in_app():
+    """Every Message subclass in messages.py must appear (be posted) in app.py source.
+
+    This is a recurrence guard: a dead message type (e.g. ThemeChanged before FIX 1
+    was applied) would have been caught here. Checks source-text only — no import."""
+    import re
+    from pathlib import Path
+
+    messages_src = (
+        Path(__file__).parent.parent / "app" / "tui" / "messages.py"
+    ).read_text(encoding="utf-8")
+    app_src = (
+        Path(__file__).parent.parent / "app" / "tui" / "app.py"
+    ).read_text(encoding="utf-8")
+
+    # Find all class names that subclass Message in messages.py
+    msg_classes = re.findall(r"^class\s+(\w+)\s*\(Message\)", messages_src, re.MULTILINE)
+    assert msg_classes, "no Message subclasses found in messages.py"
+
+    missing = [name for name in msg_classes if name not in app_src]
+    assert not missing, (
+        f"Message type(s) defined in messages.py but never posted in app.py: {missing}. "
+        "Add a self.post_message(...) call or remove the dead message class."
+    )
+
+
 def test_messages_carry_payload():
     from app.tui.messages import (
         BusyChanged, SessionSwitched, StartupTicked, StateChanged,

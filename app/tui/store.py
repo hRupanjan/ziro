@@ -12,23 +12,29 @@ from textual.widgets import Static
 
 
 class UIStore(Static):
+    # ---- WATCHED fields (drive UI via widget self.watch subscriptions) ----
     # session identity
     agent_name: reactive[str] = reactive("")
     agent_id: reactive[str] = reactive("")
     model: reactive[str] = reactive("")
     thread: reactive[str] = reactive("")
     effort: reactive[str] = reactive("")
-    # lifecycle
+    # lifecycle — busy drives WorkingIndicator; startup drives StatusFooter.set_startup
     busy: reactive[bool] = reactive(False)
-    turn_active: reactive[bool] = reactive(False)
-    build_ready: reactive[bool] = reactive(False)
     startup: reactive[dict] = reactive(dict)
-    # content
+    # content — todos/active_tools drive SidePane; used_tokens drives footer+ContextMeter
     todos: reactive[list] = reactive(list)
     active_tools: reactive[list] = reactive(list)
     used_tokens: reactive[int | None] = reactive(None)
-    # chrome
+    # chrome — theme drives HeaderBar/SidePane/StatusFooter repaint in new palette
     theme: reactive[str] = reactive("carbon")
+
+    # ---- MIRROR / INSPECTION-ONLY fields (written but not currently watched) ----
+    # These mirror App-level booleans (_build_ready, _turn_active) for external
+    # inspection (e.g. tests, future widgets). No widget subscribes to them; the App's
+    # own instance attributes remain the authority for internal control-flow.
+    turn_active: reactive[bool] = reactive(False)
+    build_ready: reactive[bool] = reactive(False)
 
     def on_mount(self) -> None:
         self.display = False
