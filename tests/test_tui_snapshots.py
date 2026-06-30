@@ -6,6 +6,8 @@ tests/__snapshots__/ is diffed on every run. Update baselines deliberately with:
 """
 from __future__ import annotations
 
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -58,8 +60,16 @@ def test_idle_ui(snap_compare):
 
 
 def test_demo_app_builds_torch_free():
-    import sys
-    from app.tui.demo import build_demo_app
-    app = build_demo_app()
-    assert app is not None
-    assert "torch" not in sys.modules  # demo path must not import the graph stack
+    """Building the demo app must not pull torch — it serves the torch-free shell.
+    Run in a fresh subprocess so torch already imported by this test session can't
+    mask (or falsely trip) the guard (matches tests/test_instant_tui.py)."""
+    code = (
+        "from app.tui.demo import build_demo_app\n"
+        "import sys\n"
+        "build_demo_app()\n"
+        "sys.exit(1 if 'torch' in sys.modules else 0)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        f"build_demo_app() pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
+    )
