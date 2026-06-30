@@ -212,7 +212,7 @@ async def test_table_is_focused_on_mount():
 
 async def test_enter_opens_tools_modal_with_specs():
     from app.tools.mcp_models import ServerStatus, ToolSpec
-    from app.tui.mcp_panel import McpToolsModal
+    from app.tui.mcp_panel import McpPanel, McpToolsModal
 
     st = ServerStatus(
         name="alpha", state="connected", transport="stdio", tool_count=1,
@@ -227,12 +227,19 @@ async def test_enter_opens_tools_modal_with_specs():
         _panel(app).action_peek_tools()
         await pilot.pause()
         assert isinstance(app.screen, McpToolsModal)
-        from textual.widgets import Static, Markdown
+        from textual.widgets import Static, Markdown, Button
         sigs = " ".join(_static_text(w) for w in app.screen.query(Static))
         assert "search(query: str, k?: int)" in sigs
         # description renders as a Markdown block (not a Static)
         md = " ".join(w.source for w in app.screen.query(Markdown))
         assert "Semantic search over docs." in md
+        # the tools peek is opened FROM the panel, so its exit reads "Back" and
+        # dismissing returns to the still-open panel (not all the way to chat).
+        back = app.screen.query_one("#mcp-tools-close", Button)
+        assert "Back" in str(back.label)
+        back.press()
+        await pilot.pause()
+        assert isinstance(app.screen, McpPanel)  # back to the panel, not chat
 
 
 async def test_tools_modal_falls_back_to_bare_names_without_specs():
@@ -283,7 +290,12 @@ async def test_app_check_action_lets_arrows_through_to_modal():
     app = DeepAgentTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        # no modal → suggestion nav enabled
+        # no modal + the suggestion popup showing → suggestion nav enabled (Up/Down
+        # move the highlight). (Popup hidden correctly returns False so arrows reach
+        # the input — see test_up_arrow_moves_cursor_between_lines_when_no_popup.)
+        from app.tui.widgets import CommandSuggestions
+
+        app.query_one(CommandSuggestions).update_for("/a")
         assert app.check_action("suggest_move", (1,)) is True
         await app._handle_command("/mcp")
         await pilot.pause()
