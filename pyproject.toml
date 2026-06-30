@@ -34,7 +34,7 @@ dependencies = [
     # MCP integration — progressive tool loading (Phase 3)
     "langchain-mcp-adapters>=0.3.0",
     # Monitoring
-    "langfuse",
+    "langfuse>=4.12.0",
     # Utilities
     "httpx", # web_fetch tool HTTP client (F-webfetch); also a LangChain transitive dep
     "sounddevice>=0.4", # mic capture + speaker playback (voice I/O, F11)
