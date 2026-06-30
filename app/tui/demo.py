@@ -12,9 +12,12 @@ from __future__ import annotations
 import asyncio
 import sys
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from app.tui.app import DeepAgentTUI
+
+if TYPE_CHECKING:
+    from app.cli.runner import TurnResult
 
 
 @dataclass
@@ -50,19 +53,20 @@ class ScriptedRunner:
     thread_id: str = "demo-thread"
     active_model: str = "anthropic/claude-x"
     reasoning_effort: str | None = "medium"
-    runs: list = field(default_factory=list)
+    runs: list[_DemoHuman] = field(default_factory=list)
 
-    def startup_status(self) -> dict:
+    def startup_status(self) -> dict[str, object]:
         return {"build_ready": True, "model_ready": True, "mcp_connecting": 0,
                 "mcp_total": 0, "mcp_done": True, "ready": True}
 
-    def make_human(self, text: str, attach: Any) -> tuple[_DemoHuman, list]:
+    def make_human(self, text: str, attach: list[str] | None) -> tuple[_DemoHuman, list[str]]:
         return _DemoHuman(text), []
 
-    async def run_turn(self, human, *, renderer, on_event=None):
+    async def run_turn(self, human: _DemoHuman, *, renderer: object,
+                       on_event: object = None) -> "TurnResult":
         from app.cli.runner import TurnResult
         self.runs.append(human)
-        if on_event is not None:
+        if callable(on_event):
             for tok in ("Looking ", "into ", "that ", "now…"):
                 on_event({"type": "token", "chunk": tok})
                 await asyncio.sleep(0.15)
@@ -78,14 +82,14 @@ class ScriptedRunner:
         return TurnResult(thread_id=self.thread_id, agent_id="researcher",
                           reply="Here is what I found, with sources.")
 
-    async def get_state_messages(self) -> list:
+    async def get_state_messages(self) -> list[object]:
         return []
 
     def reset_langfuse(self) -> None: ...
 
 
 def build_demo_app() -> DeepAgentTUI:
-    return DeepAgentTUI(ScriptedRunner(), initial_theme="carbon")
+    return DeepAgentTUI(ScriptedRunner(), initial_theme="carbon")  # type: ignore[arg-type]
 
 
 def main() -> None:

@@ -473,12 +473,10 @@ class StatusFooter(Static):
                 self.update_usage({"usage": {"total_tokens": store.used_tokens}})
         for field in ("agent_name", "thread", "model", "effort"):
             self.watch(store, field, _session, init=False)
-        self.watch(
-            store, "used_tokens",
-            lambda _v: store.used_tokens is not None and
-                self.update_usage({"usage": {"total_tokens": store.used_tokens}}),
-            init=False,
-        )
+        def _on_tokens(_v: object = None) -> None:
+            if store.used_tokens is not None:
+                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
+        self.watch(store, "used_tokens", _on_tokens, init=False)
         self.watch(
             store, "startup",
             lambda _v: self.set_startup(store.startup),

@@ -82,7 +82,7 @@ def test_context_meter_hot(snap_compare):
     from app.tui.messages import UsageChanged
 
     async def run_before(pilot):
-        pilot.app.post_message(UsageChanged(used_tokens=7000))  # > reveal, near trigger
+        pilot.app.post_message(UsageChanged(used_tokens=7000))  # past the 75% trigger (7000/8550 ≈ 82%)
         await pilot.pause()
 
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
@@ -103,6 +103,9 @@ def test_approval_modal(snap_compare):
             if isinstance(pilot.app.screen, ApprovalModal):
                 break
             await pilot.pause()
+        # One extra pause after the modal is detected to let its layout pass complete
+        # before snapshotting (robustness against capturing mid-render).
+        await pilot.pause()
 
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
                         run_before=run_before)
