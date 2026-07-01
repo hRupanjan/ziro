@@ -25,6 +25,12 @@ hooks:
     matcher: "*run_shell"
     python: app.tools.shell_audit:log_outcome
     on_error: allow
+  # F27 loop guard: deny + steer after a streak of failing run_shell retries.
+  - name: shell-loop-guard
+    event: pre_tool
+    matcher: "*run_shell"
+    python: app.hooks.guards:shell_loop_guard
+    on_error: allow
 
 # ── Examples (downstream features ship the actual callables) ──────────────────
 #

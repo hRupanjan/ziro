@@ -372,12 +372,16 @@ Two independent guards so the *next* unforeseen loop dies cheaply:
    `run_shell` calls. Trip when **N (default 5) consecutive** calls (a) target the
    same file *or* (b) return the same error class (`SyntaxError`,
    `unterminated string literal`, non-zero exit on the same command stem). On trip,
-   short-circuit the call with a steering `ToolMessage`: *"Repeated failing shell
-   attempts detected against `build_pdf.py`. Stop retrying the same approach — use
-   `write_file` to create the file directly."* The persona already says "Am I stuck
-   repeating myself or looping? change approach" — this **enforces** it. Hooks fire
-   around every tool call today ([`app/graph/nodes.py`](../../app/graph/nodes.py)),
-   so this is additive.
+   short-circuit the call with a steering `ToolMessage`: *"Stop retrying variations
+   of this command … use the write_file tool …"* The persona already says "Am I
+   stuck repeating myself or looping? change approach" — this **enforces** it. Hooks
+   fire around every tool call today ([`app/graph/nodes.py`](../../app/graph/nodes.py)),
+   so this is additive. **Implemented in `app/hooks/guards.py:shell_loop_guard`**,
+   wired as a `pre_tool` hook (matcher `*run_shell`) in each shell-enabled agent's
+   `hooks.yaml`. It only blocks a command *similar* to the failing streak (SequenceMatcher
+   ratio ≥ 0.7, or both matching the `python -c` inline-write anti-pattern), so a
+   genuinely different corrective command (e.g. `python build_pdf.py`) passes — no
+   deadlock.
 2. **Hard recursion bound on the foreground run.** `runner._build_config()`
    ([`app/cli/runner.py:128-144`](../../app/cli/runner.py)) sets **no**
    `recursion_limit`. Add `cfg["recursion_limit"] = profile.foreground_recursion_limit`
@@ -401,7 +405,7 @@ Two independent guards so the *next* unforeseen loop dies cheaply:
 | `app/agents/*/permissions.yaml` | Ship `fs_write:*` as **ask** for write-capable agents. |
 | `app/agents/*/fs_policy.yaml` / `shell_policy.yaml` | Document `interpreter`, `allow_write`. |
 | [`app/cli/runner.py`](../../app/cli/runner.py), [`app/main.py`](../../app/main.py) | Foreground `recursion_limit` + `GraphRecursionError` handling. |
-| [`app/hooks/callables.py`](../../app/hooks/callables.py) | Loop-guard `pre_tool` hook. |
+| `app/hooks/guards.py` *(NEW)* | Loop-guard `pre_tool` callable `shell_loop_guard`; wired via each agent's `hooks.yaml`. |
 | [`app/graph/nodes.py`](../../app/graph/nodes.py) | One "creating files → `write_file`, never `python -c`" line in the core system prompt. |
 | `skills/pdf-report/**` *(optional, NEW first-party skill)* | Reportlab template — **does not touch the vendored `pdf` skill**. |
 | `tests/` | Bash-parity, write/edit, sandbox-shell, loop-guard, cross-platform. |
@@ -541,26 +545,26 @@ max_write_bytes: 512000  # NEW
 
 ## Phased task checklist
 
-- [ ] **Phase 1 — `write_file` / `edit_file` (highest leverage, offline).**
-  - [ ] `FsConfig.allow_write` + `max_write_bytes`.
-  - [ ] `write_file`, `edit_file` in `make_fs_tools` (reuse `_resolve`, atomic write).
-  - [ ] Register under `fs_write`; ship `fs_write:*` ask in default `permissions.yaml`.
-  - [ ] Unit tests + `mypy`.
-- [ ] **Phase 2 — Bash-parity executor.**
-  - [ ] `ShellConfig.interpreter` / `bash_path`; UTF-8 env defaults.
-  - [ ] `_resolve_bash`; `_spawn` bash-exec path; gate argv skip; CRLF strip.
-  - [ ] Sandbox `bash -lc` fix.
-  - [ ] Cross-platform tests (Windows Git Bash + POSIX).
-- [ ] **Phase 3 — Loop backstops.**
-  - [ ] `pre_tool` loop-guard hook + `hooks.yaml` wiring.
-  - [ ] Foreground `recursion_limit` + `GraphRecursionError` handling in runner/main.
-  - [ ] Hook + recursion tests.
-- [ ] **Phase 4 — File-creation steering + (optional) persistent session.**
-  - [ ] Add the "creating files → `write_file`" rule to the core system prompt
-        ([`app/graph/nodes.py`](../../app/graph/nodes.py)). **Do not edit `skills/pdf/`.**
-  - [ ] *(Optional)* ship a separate first-party `skills/pdf-report/` skill + template.
-  - [ ] `PersistentBashSession` behind `session: persistent`; lifecycle + timeout tests.
-  - [ ] Full `test-92` replay (acceptance criterion 9).
+- [x] **Phase 1 — `write_file` / `edit_file` (highest leverage, offline).**
+  - [x] `FsConfig.allow_write` + `max_write_bytes`.
+  - [x] `write_file`, `edit_file` in `make_fs_write_tools` (reuse `_resolve`, atomic write).
+  - [x] Register under `fs_write`; ship `fs_write:*` ask in default `permissions.yaml`.
+  - [x] Unit tests (15 fs tests pass, incl. test-92 nested-quote repro) + registration tests.
+- [x] **Phase 2 — Bash-parity executor.**
+  - [x] `ShellConfig.interpreter` / `bash_path`; UTF-8 env defaults.
+  - [x] `_resolve_bash`; `_spawn` bash-exec path; gate argv skip; CRLF strip.
+  - [x] Sandbox `bash -lc` fix.
+  - [x] Tests updated for the new contract; POSIX heredoc round-trip verified. *(Windows Git Bash smoke pending a Windows runner.)*
+- [x] **Phase 3 — Loop backstops.**
+  - [x] `pre_tool` loop-guard hook (`app/hooks/guards.py`) + `hooks.yaml` wiring (default/researcher/researcher_docker).
+  - [x] Foreground `recursion_limit` (`_foreground_recursion_limit`, env-overridable) + `GraphRecursionError` handling in runner + main + session config.
+  - [x] Loop-guard logic verified inline (retry-blocked / different-allowed / below-threshold / reset-after-success).
+- [~] **Phase 4 — File-creation steering + (optional) persistent session.**
+  - [x] Added the "creating files → `write_file`" rule to the core system prompt
+        ([`app/graph/nodes.py`](../../app/graph/nodes.py)). **`skills/pdf/` untouched.**
+  - [ ] *(Optional, not done)* separate first-party `skills/pdf-report/` skill + template.
+  - [ ] *(Deferred)* `PersistentBashSession` behind `session: persistent`.
+  - [ ] *(Pending a live run)* full `test-92` replay (acceptance criterion 9).
 
 ---
 

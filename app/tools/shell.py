@@ -18,6 +18,7 @@ import asyncio
 import os
 import re
 import shlex
+import shutil
 import signal
 from pathlib import Path
 from typing import Annotated
@@ -28,6 +29,40 @@ from loguru import logger
 
 from app.core.paths import PROJECT_ROOT
 from app.tools.shell_models import GateDecision, ShellConfig
+
+# F27: Git Bash install locations probed on Windows when interpreter=="bash" and no
+# explicit bash_path is set. First hit wins; WSL is the final fallback.
+_WIN_BASH_CANDIDATES = (
+    r"C:\Program Files\Git\bin\bash.exe",
+    r"C:\Program Files\Git\usr\bin\bash.exe",
+    r"C:\Program Files (x86)\Git\bin\bash.exe",
+)
+
+
+def _resolve_bash(cfg: ShellConfig) -> list[str]:
+    """Return the argv PREFIX that runs a command string through bash, ``-lc`` last.
+
+    The command is appended by the caller as a SINGLE argv element, so bash — not
+    the host shell — does the tokenizing. Identical quoting/heredoc semantics on
+    every OS; the only platform-specific part is *locating* bash. Raises when no
+    bash exists so ``run_shell`` returns a clean, actionable error instead of
+    silently falling back to cmd.exe."""
+    if cfg.bash_path:
+        return [cfg.bash_path, "-lc"]
+    if os.name != "nt":
+        return [shutil.which("bash") or "/bin/bash", "-lc"]
+    for p in _WIN_BASH_CANDIDATES:
+        if Path(p).exists():
+            return [p, "-lc"]
+    found = shutil.which("bash")
+    if found:
+        return [found, "-lc"]
+    if shutil.which("wsl"):
+        return ["wsl", "bash", "-lc"]
+    raise RuntimeError(
+        "interpreter=bash but no bash was found. Install Git for Windows or WSL, "
+        "or set shell_policy.bash_path, or use interpreter=host."
+    )
 
 
 def _cap_shell_output(text: str, max_bytes: int) -> tuple[str, bool]:
@@ -108,11 +143,13 @@ class ShellGate:
         #    sandbox runs inside a Linux container → POSIX parsing regardless of
         #    host (so quotes are stripped correctly); host exec uses the host's
         #    convention.
+        #    F27: only the host EXEC path (interpreter=host, use_shell=false)
+        #    needs a parsed argv. interpreter=bash and mode=sandbox both hand the
+        #    raw command to a bash that tokenizes it, so no pre-parse there.
         argv: list[str] = []
-        if not cfg.use_shell or cfg.mode == "sandbox":
-            arg_posix = True if cfg.mode == "sandbox" else (os.name != "nt")
+        if cfg.mode == "host" and cfg.interpreter == "host" and not cfg.use_shell:
             try:
-                argv = shlex.split(command, posix=arg_posix)
+                argv = shlex.split(command, posix=(os.name != "nt"))
             except ValueError as exc:
                 return GateDecision(allow=False, reason=f"unparseable command: {exc}")
             if not argv:
@@ -153,8 +190,7 @@ def make_shell_tool(cfg: ShellConfig):
         if cfg.mode == "sandbox":
             assert cfg.sandbox_launcher is not None  # validator guarantees this
             # posix=(os.name != "nt") so a Windows launcher / interpolated workdir
-            # with backslashes isn't mangled by POSIX escape handling — matches the
-            # gate's argv parsing convention.
+            # with backslashes isn't mangled by POSIX escape handling.
             launcher = shlex.split(
                 cfg.sandbox_launcher.format(
                     workdir=gate.root,
@@ -163,9 +199,18 @@ def make_shell_tool(cfg: ShellConfig):
                 ),
                 posix=(os.name != "nt"),
             )
+            # F27: run a real bash INSIDE the sandbox so pipes/redirects/heredocs are
+            # interpreted (previously the argv was split and shell features were lost).
             return await asyncio.create_subprocess_exec(
-                *launcher, *decision.argv, **kwargs
+                *launcher, "bash", "-lc", command, **kwargs
             )
+        if cfg.interpreter == "bash":
+            # F27: hand the command verbatim to bash (Git Bash / WSL on Windows) so
+            # quoting + heredocs behave identically on every OS.
+            return await asyncio.create_subprocess_exec(
+                *_resolve_bash(cfg), command, **kwargs
+            )
+        # interpreter == "host": legacy host default shell (cmd.exe / /bin/sh).
         if cfg.use_shell:
             return await asyncio.create_subprocess_shell(
                 command, executable=cfg.shell_executable, **kwargs
@@ -190,6 +235,12 @@ def make_shell_tool(cfg: ShellConfig):
             return f"[blocked: {decision.reason}]"
 
         env = _scrub_env(cfg.env_passthrough)
+        # F27: deterministic UTF-8 in the child so output encoding does not vary by
+        # host locale (and Windows tools stop emitting cp1252).
+        env.setdefault("PYTHONUTF8", "1")
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        if os.name != "nt":
+            env.setdefault("LC_ALL", "C.UTF-8")
         try:
             proc = await _spawn(command, decision, env)
             try:
@@ -203,8 +254,12 @@ def make_shell_tool(cfg: ShellConfig):
             logger.warning("run_shell spawn error: {}", exc)
             return f"[error: {exc}]"
 
-        out_s, _ = _cap_shell_output(out.decode("utf-8", "replace"), cfg.max_output_bytes)
-        err_s, _ = _cap_shell_output(err.decode("utf-8", "replace"), cfg.max_output_bytes)
+        # F27: normalize Windows CRLF so the model never sees \r noise in file
+        # contents or command output.
+        out_txt = out.decode("utf-8", "replace").replace("\r\n", "\n")
+        err_txt = err.decode("utf-8", "replace").replace("\r\n", "\n")
+        out_s, _ = _cap_shell_output(out_txt, cfg.max_output_bytes)
+        err_s, _ = _cap_shell_output(err_txt, cfg.max_output_bytes)
         parts = [f"exit_code={proc.returncode}"]
         if out_s.strip():
             parts.append(f"stdout:\n{out_s}")

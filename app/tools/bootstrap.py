@@ -51,6 +51,13 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
 
         for t in make_fs_tools(fcfg):
             registry.register(t, "fs")
+        # F27: mutating file tools under a SEPARATE "fs_write" namespace so the F06
+        # permission gate can `ask` (HITL) on writes while reads stay `allow`.
+        if fcfg.allow_write:
+            from app.fs.tools import make_fs_write_tools
+
+            for t in make_fs_write_tools(fcfg):
+                registry.register(t, "fs_write")
     # F07 Human Handoff: register request_handoff under "handoff", gated by the
     # per-agent handoff_policy.yaml `enabled` flag (off → tool unregistered).
     hcfg = profile.load_handoff_config() if profile is not None else load_handoff_config()

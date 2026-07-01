@@ -152,18 +152,27 @@ def test_gate_nonexistent_cwd_denied():
 
 
 def test_gate_parses_argv_for_exec_path():
-    # use_shell=False → command parsed into argv for create_subprocess_exec.
-    g = ShellGate(ShellConfig(enabled=True, use_shell=False))
+    # F27: argv is parsed only on the host EXEC path (interpreter=host, use_shell=False).
+    g = ShellGate(ShellConfig(enabled=True, interpreter="host", use_shell=False))
     d = g.check("echo hello world", None)
     assert d.allow is True
     assert d.argv == ["echo", "hello", "world"]
 
 
 def test_gate_unparseable_command_denied_on_exec_path():
-    g = ShellGate(ShellConfig(enabled=True, use_shell=False))
+    g = ShellGate(ShellConfig(enabled=True, interpreter="host", use_shell=False))
     d = g.check('echo "unterminated', None)
     assert d.allow is False
     assert "unparseable" in d.reason
+
+
+def test_gate_bash_interpreter_skips_argv_parse():
+    # F27: interpreter=bash hands the raw command to bash; the gate does not pre-parse
+    # argv, so an "unparseable" (for shlex) command is NOT denied at the gate.
+    g = ShellGate(ShellConfig(enabled=True, interpreter="bash"))
+    d = g.check("cat <<'PY' > f.py\nx = 'a'\nPY", None)
+    assert d.allow is True
+    assert d.argv == []
 
 
 # --------------------------------------------------------------------------- #
@@ -372,12 +381,10 @@ def test_sandbox_validator_blocks_enable_without_launcher():
         ShellConfig(enabled=True, mode="sandbox")
 
 
-def test_sandbox_executor_prepends_launcher_to_argv(tmp_path):
-    # Stub launcher = this interpreter running a tiny script that echoes the argv it
-    # received. The gate parses the command into argv (mode=sandbox), and _spawn runs
-    # `launcher + argv`, so the benign "echo hello world" arrives as the script's argv
-    # — proving the launcher prefix is prepended and the result flows back through the
-    # same tool body. A real launcher (docker/wsl) is likewise space-delimited tokens.
+def test_sandbox_executor_wraps_command_in_bash(tmp_path):
+    # F27: the sandbox executor runs `launcher + bash -lc <command>` so a real shell
+    # inside the container interprets the command (pipes/redirects/heredocs). The stub
+    # launcher echoes the argv it received; it should be ["bash", "-lc", <command>].
     script = tmp_path / "stub_launcher.py"
     script.write_text(
         "import sys; print('LAUNCHED', '|'.join(sys.argv[1:]))", encoding="utf-8"
@@ -385,13 +392,56 @@ def test_sandbox_executor_prepends_launcher_to_argv(tmp_path):
     # Unquoted tokens: nonposix shlex.split preserves quote chars literally, so the
     # real sandbox templates (and this stub) use bare, space-delimited tokens.
     stub = f"{sys.executable} {script}"
-    cfg = ShellConfig(
-        enabled=True,
-        mode="sandbox",
-        sandbox_launcher=stub,
-        use_shell=False,
-    )
+    cfg = ShellConfig(enabled=True, mode="sandbox", sandbox_launcher=stub)
     out = _run_shell_tool(cfg, "echo hello world")
     assert "exit_code=0" in out
     assert "LAUNCHED" in out
-    assert "echo|hello|world" in out  # argv was forwarded after the launcher prefix
+    # command handed verbatim to bash -lc after the launcher prefix
+    assert "bash|-lc|echo hello world" in out
+
+
+# --------------------------------------------------------------------------- #
+# F27 — bash-parity interpreter
+# --------------------------------------------------------------------------- #
+import shutil  # noqa: E402
+
+from app.tools.shell import _resolve_bash  # noqa: E402
+
+_HAS_BASH = shutil.which("bash") is not None
+
+
+def test_resolve_bash_uses_bash_path_override():
+    assert _resolve_bash(ShellConfig(interpreter="bash", bash_path="/opt/bash")) == [
+        "/opt/bash",
+        "-lc",
+    ]
+
+
+def test_resolve_bash_posix_default():
+    if os.name == "nt":
+        pytest.skip("POSIX-only assertion")
+    prefix = _resolve_bash(ShellConfig(interpreter="bash"))
+    assert prefix[-1] == "-lc" and prefix[0].endswith("bash")
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_bash_interpreter_roundtrips_nested_quotes(tmp_path):
+    """The test-92 reproduction: a heredoc writing a file whose contents contain
+    nested single/double quotes round-trips byte-for-byte through bash -lc — the
+    exact thing that failed under cmd.exe."""
+    target = tmp_path / "build_pdf.py"
+    body = "x = 'hello'\nprint(f\"{x}\")\n"
+    heredoc = f"cat > {target} <<'PY'\n{body}PY\n"
+    out = _run_shell_tool(ShellConfig(enabled=True, interpreter="bash"), heredoc)
+    assert "exit_code=0" in out
+    assert target.read_text() == body
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_bash_interpreter_strips_crlf(tmp_path):
+    out = _run_shell_tool(
+        ShellConfig(enabled=True, interpreter="bash"), r"printf 'a\r\nb\r\n'"
+    )
+    assert "exit_code=0" in out
+    assert "\r" not in out
+    assert "a\nb" in out

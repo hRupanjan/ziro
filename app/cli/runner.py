@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable, Optional, cast
 
 from langchain_core.runnables import RunnableConfig
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 if TYPE_CHECKING:
@@ -55,6 +56,22 @@ Renderer = Callable[
     [InterruptRequest], "InterruptResponse | Awaitable[InterruptResponse]"
 ]
 EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
+
+# F27: default foreground graph super-step bound (queue=50, subagents=25 already
+# set theirs). Env override keeps ops flexible without a code change.
+_DEFAULT_FOREGROUND_RECURSION_LIMIT = 80
+
+
+def _foreground_recursion_limit() -> int:
+    import os
+
+    raw = os.environ.get("DEEPAGENT_RECURSION_LIMIT")
+    if raw:
+        try:
+            return max(1, int(raw))
+        except ValueError:
+            pass
+    return _DEFAULT_FOREGROUND_RECURSION_LIMIT
 
 
 @dataclass
@@ -127,11 +144,16 @@ class TurnRunner:
 
     def _build_config(self) -> RunnableConfig:
         cfg: RunnableConfig = {
+            # F27: hard bound on graph super-steps for the FOREGROUND run (the queue
+            # worker and subagents already set their own). Without this a runaway
+            # tool loop runs until a human kills it (Langfuse session test-92).
+            # Override with DEEPAGENT_RECURSION_LIMIT.
+            "recursion_limit": _foreground_recursion_limit(),
             "configurable": {
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
-            }
+            },
         }
         handler = get_langfuse_handler()
         if handler:
@@ -381,7 +403,13 @@ class TurnRunner:
         interrupt_log: list[dict] = []
         result: dict = {}
         for _ in range(MAX_INTERRUPT_ROUNDS):
-            result = await self._invoke(invoke_input, on_event)
+            try:
+                result = await self._invoke(invoke_input, on_event)
+            except GraphRecursionError:
+                # F27: the graph hit the super-step bound (a stuck loop). Surface the
+                # partial work + a readable notice instead of an opaque crash.
+                result = await self._recursion_limited_result()
+                break
             interrupts = result.get("__interrupt__")
             if not interrupts:
                 break
@@ -420,6 +448,34 @@ class TurnRunner:
             interrupts=interrupt_log,
             raw=result,
         )
+
+    async def _recursion_limited_result(self) -> dict:
+        """F27: build a graceful turn result after a GraphRecursionError — the last
+        checkpointed messages plus an AIMessage explaining the stop, so callers that
+        read ``result['messages']`` still work and the user sees the partial work."""
+        from langchain_core.messages import AIMessage
+
+        from loguru import logger
+
+        logger.warning(
+            "Graph hit recursion_limit for thread '{}' — returning partial result.",
+            self.thread_id,
+        )
+        messages: list = []
+        try:
+            snap = await self.graph.aget_state(self._config)  # type: ignore[union-attr]
+            messages = list((snap.values or {}).get("messages", []))
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("could not read partial state after recursion limit: {}", exc)
+        notice = AIMessage(
+            content=(
+                "I stopped because I hit the step limit for a single turn without "
+                "finishing — I was likely repeating an approach that wasn't working. "
+                "Here's where I got to; tell me if you'd like me to continue with a "
+                "different approach."
+            )
+        )
+        return {"messages": [*messages, notice], "recursion_limited": True}
 
     async def _invoke(
         self, invoke_input: "dict | Command", on_event: EventSink | None

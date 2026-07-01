@@ -113,12 +113,16 @@ class ChatSession:
 
     def _make_config(self) -> RunnableConfig:
         """Rebuild the RunnableConfig from the current user/thread/agent."""
+        from app.cli.runner import _foreground_recursion_limit
+
         cfg: RunnableConfig = {
+            # F27: bound the foreground graph so a stuck loop can't run forever.
+            "recursion_limit": _foreground_recursion_limit(),
             "configurable": {
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
-            }
+            },
         }
         if self.langfuse_handler is not None:
             cfg["callbacks"] = [self.langfuse_handler]
