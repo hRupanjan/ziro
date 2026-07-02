@@ -30,9 +30,9 @@ def _lookup_openrouter_window(model: str) -> int | None:
     """Best-effort fetch of a model's context_length from OpenRouter.
 
     Thin wrapper over the shared, cached model catalog
-    (``app.core.model_specs``). Network-guarded there: any failure (no key,
-    offline, unknown alias) yields ``None`` so the caller falls through to the
-    configured default.
+    (``app.llm.openrouter_catalog``). Network-guarded there: any failure (no
+    key, offline, unknown alias) yields ``None`` so the caller falls through
+    to the configured default.
     """
     from app.llm.openrouter_catalog import get_context_length
 
