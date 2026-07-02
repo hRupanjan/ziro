@@ -403,8 +403,16 @@ class DeepAgentTUI(App):
 
         Cancels the graph-loop future (which cascades to cancel the running graph
         task); if there is no future (inline/degraded path used by tests) it cancels
-        the worker carrying the turn. No-op when nothing is running."""
+        the worker carrying the turn. Acknowledges (rather than silently no-op'ing)
+        when nothing is running, so a user pressing /stop or Ctrl+S always gets a
+        visible signal that the command reached the app."""
         if not self._turn_active:
+            # Not a no-op: confirm the command/key was received. A silent return here
+            # is indistinguishable from "stop is broken / the key never arrived".
+            try:
+                self.query_one(TranscriptLog).write("[dim]■ nothing running to stop[/dim]")
+            except Exception:  # noqa: BLE001 — transcript not mounted yet
+                pass
             return
         # A turn paused on an approval modal is BLOCKED inside push_screen_wait, whose
         # asyncio.shield swallows the cancellation — so cancelling alone leaves the turn

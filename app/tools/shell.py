@@ -216,7 +216,19 @@ class PersistentBashSession:
             full = command
             if cwd:
                 full = f"cd -- {shlex.quote(_to_bash_path(cwd))} && {command}"
-            return await self._run_locked(full)
+            try:
+                return await self._run_locked(full)
+            except BaseException:
+                # The command was interrupted before its sentinel arrived — a /stop
+                # cancel (CancelledError), a timeout, or the child dying mid-command.
+                # The bash child is still running the command AND the stdout stream is
+                # now out of sync with the sentinel protocol, so this process can never
+                # be trusted again: reusing it makes the NEXT call read THIS command's
+                # leftover output (repro: "stop stopped working" — the stopped command
+                # keeps bleeding through). Kill it so _ensure() respawns a clean process
+                # on the next call; re-raise so the cancel/timeout still aborts the turn.
+                self.close()
+                raise
 
     def close(self) -> None:
         if self._proc is not None and self._proc.returncode is None:

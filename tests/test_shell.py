@@ -545,5 +545,48 @@ def test_persistent_session_teardown_resets_state(tmp_path):
     assert "val=[unset]" in out2
 
 
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_survives_stop_midcommand(tmp_path):
+    """A /stop that cancels a turn mid-run_shell must not poison the persistent
+    session. Repro of "stop stopped working": the cancel worked, but the orphaned
+    bash child kept running and the NEXT turn read the interrupted command's output
+    (session desynced) — so the "stopped" command's output kept bleeding through.
+    After the fix, the interrupted session is torn down and the next call is clean."""
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    (run_shell,) = make_shell_tool(cfg)
+    tid = "persist-stop-1"
+
+    async def _go() -> str:
+        # Turn 1: a long command, cancelled mid-flight (exactly what /stop does — the
+        # tool node lets CancelledError propagate out of run_shell.ainvoke).
+        task = asyncio.ensure_future(
+            run_shell.ainvoke(
+                {"type": "tool_call", "name": "run_shell", "id": "t0",
+                 "args": {"command": "sleep 5; echo FIRST"}},
+                config={"configurable": {"thread_id": tid}},
+            )
+        )
+        await asyncio.sleep(1.0)  # let it get into the bash read
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Turn 2: the next user turn reuses the SAME session (same thread_id).
+        msg = await run_shell.ainvoke(
+            {"type": "tool_call", "name": "run_shell", "id": "t1",
+             "args": {"command": "echo SECOND"}},
+            config={"configurable": {"thread_id": tid}},
+        )
+        return msg.content if hasattr(msg, "content") else str(msg)
+
+    try:
+        out = asyncio.run(_go())
+    finally:
+        close_bash_session(tid)
+    assert "SECOND" in out       # turn 2 got its OWN output …
+    assert "FIRST" not in out    # … not the interrupted command's stale output
+
+
 def test_close_all_bash_sessions_is_safe_when_empty():
     close_all_bash_sessions()  # no sessions → no error
