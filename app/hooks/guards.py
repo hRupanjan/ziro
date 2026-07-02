@@ -30,7 +30,7 @@ if TYPE_CHECKING:  # pragma: no cover
     pass
 
 # A tail streak of this many failing run_shell calls trips the guard.
-STREAK_THRESHOLD = 4
+STREAK_THRESHOLD = 5
 # How similar (0..1) the current command must be to a recent failure to count as a
 # "retry of the same thing" rather than a genuinely new approach.
 SIMILARITY = 0.7

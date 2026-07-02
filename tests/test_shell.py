@@ -429,10 +429,15 @@ def test_bash_interpreter_roundtrips_nested_quotes(tmp_path):
     """The test-92 reproduction: a heredoc writing a file whose contents contain
     nested single/double quotes round-trips byte-for-byte through bash -lc — the
     exact thing that failed under cmd.exe."""
+    # Run inside tmp_path (workdir) and redirect to a RELATIVE name — a Windows
+    # absolute path (backslashes) would be mangled by bash's escape handling, which
+    # is exactly why the model must reason in one POSIX contract.
     target = tmp_path / "build_pdf.py"
     body = "x = 'hello'\nprint(f\"{x}\")\n"
-    heredoc = f"cat > {target} <<'PY'\n{body}PY\n"
-    out = _run_shell_tool(ShellConfig(enabled=True, interpreter="bash"), heredoc)
+    heredoc = f"cat > build_pdf.py <<'PY'\n{body}PY\n"
+    out = _run_shell_tool(
+        ShellConfig(enabled=True, interpreter="bash", workdir=str(tmp_path)), heredoc
+    )
     assert "exit_code=0" in out
     assert target.read_text() == body
 
