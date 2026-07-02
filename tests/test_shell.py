@@ -152,18 +152,27 @@ def test_gate_nonexistent_cwd_denied():
 
 
 def test_gate_parses_argv_for_exec_path():
-    # use_shell=False → command parsed into argv for create_subprocess_exec.
-    g = ShellGate(ShellConfig(enabled=True, use_shell=False))
+    # F27: argv is parsed only on the host EXEC path (interpreter=host, use_shell=False).
+    g = ShellGate(ShellConfig(enabled=True, interpreter="host", use_shell=False))
     d = g.check("echo hello world", None)
     assert d.allow is True
     assert d.argv == ["echo", "hello", "world"]
 
 
 def test_gate_unparseable_command_denied_on_exec_path():
-    g = ShellGate(ShellConfig(enabled=True, use_shell=False))
+    g = ShellGate(ShellConfig(enabled=True, interpreter="host", use_shell=False))
     d = g.check('echo "unterminated', None)
     assert d.allow is False
     assert "unparseable" in d.reason
+
+
+def test_gate_bash_interpreter_skips_argv_parse():
+    # F27: interpreter=bash hands the raw command to bash; the gate does not pre-parse
+    # argv, so an "unparseable" (for shlex) command is NOT denied at the gate.
+    g = ShellGate(ShellConfig(enabled=True, interpreter="bash"))
+    d = g.check("cat <<'PY' > f.py\nx = 'a'\nPY", None)
+    assert d.allow is True
+    assert d.argv == []
 
 
 # --------------------------------------------------------------------------- #
@@ -372,12 +381,10 @@ def test_sandbox_validator_blocks_enable_without_launcher():
         ShellConfig(enabled=True, mode="sandbox")
 
 
-def test_sandbox_executor_prepends_launcher_to_argv(tmp_path):
-    # Stub launcher = this interpreter running a tiny script that echoes the argv it
-    # received. The gate parses the command into argv (mode=sandbox), and _spawn runs
-    # `launcher + argv`, so the benign "echo hello world" arrives as the script's argv
-    # — proving the launcher prefix is prepended and the result flows back through the
-    # same tool body. A real launcher (docker/wsl) is likewise space-delimited tokens.
+def test_sandbox_executor_wraps_command_in_bash(tmp_path):
+    # F27: the sandbox executor runs `launcher + bash -lc <command>` so a real shell
+    # inside the container interprets the command (pipes/redirects/heredocs). The stub
+    # launcher echoes the argv it received; it should be ["bash", "-lc", <command>].
     script = tmp_path / "stub_launcher.py"
     script.write_text(
         "import sys; print('LAUNCHED', '|'.join(sys.argv[1:]))", encoding="utf-8"
@@ -385,13 +392,201 @@ def test_sandbox_executor_prepends_launcher_to_argv(tmp_path):
     # Unquoted tokens: nonposix shlex.split preserves quote chars literally, so the
     # real sandbox templates (and this stub) use bare, space-delimited tokens.
     stub = f"{sys.executable} {script}"
-    cfg = ShellConfig(
-        enabled=True,
-        mode="sandbox",
-        sandbox_launcher=stub,
-        use_shell=False,
-    )
+    cfg = ShellConfig(enabled=True, mode="sandbox", sandbox_launcher=stub)
     out = _run_shell_tool(cfg, "echo hello world")
     assert "exit_code=0" in out
     assert "LAUNCHED" in out
-    assert "echo|hello|world" in out  # argv was forwarded after the launcher prefix
+    # command handed verbatim to bash -lc after the launcher prefix
+    assert "bash|-lc|echo hello world" in out
+
+
+# --------------------------------------------------------------------------- #
+# F27 — bash-parity interpreter
+# --------------------------------------------------------------------------- #
+import shutil  # noqa: E402
+
+from app.tools.shell import _resolve_bash  # noqa: E402
+
+_HAS_BASH = shutil.which("bash") is not None
+
+
+def test_resolve_bash_uses_bash_path_override():
+    assert _resolve_bash(ShellConfig(interpreter="bash", bash_path="/opt/bash")) == [
+        "/opt/bash",
+        "-lc",
+    ]
+
+
+def test_resolve_bash_posix_default():
+    if os.name == "nt":
+        pytest.skip("POSIX-only assertion")
+    prefix = _resolve_bash(ShellConfig(interpreter="bash"))
+    assert prefix[-1] == "-lc" and prefix[0].endswith("bash")
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_bash_interpreter_roundtrips_nested_quotes(tmp_path):
+    """The test-92 reproduction: a heredoc writing a file whose contents contain
+    nested single/double quotes round-trips byte-for-byte through bash -lc — the
+    exact thing that failed under cmd.exe."""
+    # Run inside tmp_path (workdir) and redirect to a RELATIVE name — a Windows
+    # absolute path (backslashes) would be mangled by bash's escape handling, which
+    # is exactly why the model must reason in one POSIX contract.
+    target = tmp_path / "build_pdf.py"
+    body = "x = 'hello'\nprint(f\"{x}\")\n"
+    heredoc = f"cat > build_pdf.py <<'PY'\n{body}PY\n"
+    out = _run_shell_tool(
+        ShellConfig(enabled=True, interpreter="bash", workdir=str(tmp_path)), heredoc
+    )
+    assert "exit_code=0" in out
+    assert target.read_text() == body
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_bash_interpreter_strips_crlf(tmp_path):
+    out = _run_shell_tool(
+        ShellConfig(enabled=True, interpreter="bash"), r"printf 'a\r\nb\r\n'"
+    )
+    assert "exit_code=0" in out
+    assert "\r" not in out
+    assert "a\nb" in out
+
+
+# --------------------------------------------------------------------------- #
+# F27 Phase 4 — persistent bash session
+# --------------------------------------------------------------------------- #
+from app.tools.shell import (  # noqa: E402
+    _to_bash_path,
+    close_all_bash_sessions,
+    close_bash_session,
+)
+
+
+def test_to_bash_path_converts_windows_drive():
+    if os.name == "nt":
+        assert _to_bash_path(r"C:\Users\me\proj") == "/c/Users/me/proj"
+    else:
+        assert _to_bash_path("/home/me/proj") == "/home/me/proj"
+
+
+async def _drive_persistent(
+    cfg: ShellConfig, commands: list[str], thread_id: str, close_between: int = -1
+) -> list[str]:
+    """Drive a sequence of run_shell calls in ONE event loop (a persistent bash
+    process is bound to the loop it was spawned in — exactly the turn's single loop
+    in production). Optionally close the session after index ``close_between`` to
+    exercise teardown. Cleans up inside the loop to avoid GC-after-loop noise."""
+    (run_shell,) = make_shell_tool(cfg)
+    outs: list[str] = []
+    for i, command in enumerate(commands):
+        # thread_id rides the AMBIENT RunnableConfig (2nd ainvoke arg) — a config-typed
+        # tool param is injected from there, not from the tool-call args. This mirrors
+        # how DynamicToolNode invokes the tool in production.
+        msg = await run_shell.ainvoke(
+            {
+                "type": "tool_call",
+                "name": "run_shell",
+                "id": f"t{i}",
+                "args": {"command": command},
+            },
+            config={"configurable": {"thread_id": thread_id}},
+        )
+        outs.append(msg.content if hasattr(msg, "content") else str(msg))
+        if i == close_between:
+            close_bash_session(thread_id)
+    close_bash_session(thread_id)
+    return outs
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_keeps_state_across_calls(tmp_path):
+    """cd + exported vars persist across two separate run_shell calls on the same
+    thread — the Claude-Code 'the shell remembers' behavior."""
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    out1, out2 = asyncio.run(
+        _drive_persistent(
+            cfg,
+            ["export DA_MARKER=42; cd /", "echo cwd=$(pwd); echo marker=$DA_MARKER"],
+            "persist-test-1",
+        )
+    )
+    assert "exit_code=0" in out1
+    # Second call: the var + cwd survive because it's the same bash process.
+    assert "exit_code=0" in out2
+    assert "marker=42" in out2
+    assert "cwd=/" in out2
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_reports_exit_code(tmp_path):
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    (out,) = asyncio.run(_drive_persistent(cfg, ["false"], "persist-test-2"))
+    assert "exit_code=1" in out
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_teardown_resets_state(tmp_path):
+    """After close_bash_session, a fresh session does NOT see the old var."""
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    _, out2 = asyncio.run(
+        _drive_persistent(
+            cfg,
+            ["export DA_GONE=1", "echo val=[${DA_GONE:-unset}]"],
+            "persist-test-3",
+            close_between=0,  # kill the session after the first call
+        )
+    )
+    assert "val=[unset]" in out2
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_survives_stop_midcommand(tmp_path):
+    """A /stop that cancels a turn mid-run_shell must not poison the persistent
+    session. Repro of "stop stopped working": the cancel worked, but the orphaned
+    bash child kept running and the NEXT turn read the interrupted command's output
+    (session desynced) — so the "stopped" command's output kept bleeding through.
+    After the fix, the interrupted session is torn down and the next call is clean."""
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    (run_shell,) = make_shell_tool(cfg)
+    tid = "persist-stop-1"
+
+    async def _go() -> str:
+        # Turn 1: a long command, cancelled mid-flight (exactly what /stop does — the
+        # tool node lets CancelledError propagate out of run_shell.ainvoke).
+        task = asyncio.ensure_future(
+            run_shell.ainvoke(
+                {"type": "tool_call", "name": "run_shell", "id": "t0",
+                 "args": {"command": "sleep 5; echo FIRST"}},
+                config={"configurable": {"thread_id": tid}},
+            )
+        )
+        await asyncio.sleep(1.0)  # let it get into the bash read
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        # Turn 2: the next user turn reuses the SAME session (same thread_id).
+        msg = await run_shell.ainvoke(
+            {"type": "tool_call", "name": "run_shell", "id": "t1",
+             "args": {"command": "echo SECOND"}},
+            config={"configurable": {"thread_id": tid}},
+        )
+        return msg.content if hasattr(msg, "content") else str(msg)
+
+    try:
+        out = asyncio.run(_go())
+    finally:
+        close_bash_session(tid)
+    assert "SECOND" in out       # turn 2 got its OWN output …
+    assert "FIRST" not in out    # … not the interrupted command's stale output
+
+
+def test_close_all_bash_sessions_is_safe_when_empty():
+    close_all_bash_sessions()  # no sessions → no error

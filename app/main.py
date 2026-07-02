@@ -3,6 +3,7 @@ import asyncio
 import uuid
 from typing import Any, TextIO
 
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from rich.console import Console, Group
 from rich.markdown import Markdown
@@ -243,7 +244,29 @@ async def chat(
                 invoke_input: "dict | Command" = {"messages": [human]}
                 assert session.graph is not None  # built by rebuild_for_agent at startup
                 while True:
-                    result = await session.graph.ainvoke(invoke_input, config=session.config)
+                    try:
+                        result = await session.graph.ainvoke(invoke_input, config=session.config)
+                    except GraphRecursionError:
+                        # F27: stuck loop hit the super-step bound — surface partial
+                        # work + a readable notice instead of an opaque traceback.
+                        from langchain_core.messages import AIMessage
+
+                        snap = await session.graph.aget_state(session.config)
+                        partial = list((snap.values or {}).get("messages", []))
+                        result = {
+                            "messages": [
+                                *partial,
+                                AIMessage(
+                                    content=(
+                                        "I stopped because I hit the step limit for "
+                                        "this turn without finishing — likely repeating "
+                                        "an approach that wasn't working. Let me know if "
+                                        "you'd like me to continue differently."
+                                    )
+                                ),
+                            ]
+                        }
+                        break
                     interrupts = result.get("__interrupt__")
                     if not interrupts:
                         break

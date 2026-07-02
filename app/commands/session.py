@@ -113,12 +113,16 @@ class ChatSession:
 
     def _make_config(self) -> RunnableConfig:
         """Rebuild the RunnableConfig from the current user/thread/agent."""
+        from app.cli.runner import _foreground_recursion_limit
+
         cfg: RunnableConfig = {
+            # F27: bound the foreground graph so a stuck loop can't run forever.
+            "recursion_limit": _foreground_recursion_limit(),
             "configurable": {
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
-            }
+            },
         }
         if self.langfuse_handler is not None:
             cfg["callbacks"] = [self.langfuse_handler]
@@ -247,11 +251,21 @@ class ChatSession:
         """/thread <id>: resume/switch a thread. The checkpointer already persists
         per-thread state; we only swap the id in the RunnableConfig — no rebuild of
         llm/registry/graph needed (same agent, same model)."""
+        self._close_bash_session()
         self.thread_id = thread_id
         self.config = self._make_config()
 
     def clear_thread(self) -> None:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
         history for the new turns; old checkpoints remain resumable by id)."""
+        self._close_bash_session()
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
         self.config = self._make_config()
+
+    def _close_bash_session(self) -> None:
+        """F27: tear down any persistent bash session bound to the CURRENT thread
+        before we leave it, so a poisoned env / stray `cd` never leaks into the next
+        thread. No-op unless shell ran in ``session: persistent`` mode."""
+        from app.tools.shell import close_bash_session
+
+        close_bash_session(self.thread_id)

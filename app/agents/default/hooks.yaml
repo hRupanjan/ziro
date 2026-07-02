@@ -17,3 +17,10 @@ hooks:
     matcher: "*run_shell"
     python: app.tools.shell_audit:log_outcome
     on_error: allow
+  # F27 loop guard: break a runaway streak of failing run_shell retries (deny +
+  # steer toward write_file). A genuinely different command is still allowed.
+  - name: shell-loop-guard
+    event: pre_tool
+    matcher: "*run_shell"
+    python: app.hooks.guards:shell_loop_guard
+    on_error: allow

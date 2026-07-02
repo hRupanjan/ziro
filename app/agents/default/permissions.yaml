@@ -15,6 +15,7 @@ ask:
   - "playwright:*"                # approve any browser action (remembered per thread)
   - "telegram:*"                  # approve sending/reacting to messages
   - "*:*write*"                   # approve writes regardless of namespace
+  - "fs_write:*"                  # F27: HITL every write_file / edit_file (covers edit_file too)
   - "shell:run_shell"             # HITL every command (precedence ask > allow)
 
 allow:

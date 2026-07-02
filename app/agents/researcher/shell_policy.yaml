@@ -23,7 +23,7 @@ use_shell: true
 # interpreter (e.g. bash) when you want the denylist to target one metachar dialect.
 shell_executable: null
 
-env_passthrough: [PATH, LANG, LC_ALL, HOME, USERPROFILE, TEMP, TMP, SYSTEMROOT]
+env_passthrough: [PATH, LANG, LC_ALL, HOME, USERPROFILE, TEMP, TMP, SYSTEMROOT, PYENV, PYENV_ROOT, PYENV_HOME]
 
 sandbox_launcher: null
 sandbox_image: ""

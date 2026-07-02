@@ -1,10 +1,12 @@
-"""Cross-platform local file tools: read_file, grep, glob_files.
+"""Cross-platform local file tools: read_file, grep, glob_files (read-only) plus
+write_file, edit_file (F27, mutating).
 
 Pure stdlib (pathlib, re, os, fnmatch) — no new dependency, no shelling out, so
-behavior is identical on Windows and POSIX. Registered under the ``fs`` namespace
-in ``build_local_registry``. Every path is resolved against ``PROJECT_ROOT`` and
-(when ``cfg.confine``) refused if it escapes the repo. Tools return strings and
-never raise, matching the ``web_fetch`` refusal pattern.
+behavior is identical on Windows and POSIX. Read tools register under the ``fs``
+namespace and the mutating tools under ``fs_write`` in ``build_local_registry``
+(so F06 can ``ask`` on writes while reads stay ``allow``). Every path is resolved
+against ``PROJECT_ROOT`` and (when ``cfg.confine``) refused if it escapes the repo.
+Tools return strings and never raise, matching the ``web_fetch`` refusal pattern.
 """
 
 from __future__ import annotations
@@ -172,3 +174,90 @@ def make_fs_tools(cfg: FsConfig) -> list:
         return body
 
     return [read_file, grep, glob_files]
+
+
+def make_fs_write_tools(cfg: FsConfig) -> list:
+    """Build the mutating fs tools (write_file, edit_file) bound to ``cfg``.
+
+    Registered under the ``fs_write`` namespace so the F06 permission gate can
+    ``ask`` (HITL) on every write while leaving read tools on ``allow``. Both
+    reuse ``_resolve`` for project-root confinement and never raise.
+    """
+
+    @tool
+    def write_file(path: str, content: str, overwrite: bool = True) -> str:
+        """Create or replace a UTF-8 text file under the project root. Writes
+        ``content`` verbatim — no shell, no quoting. PREFER THIS over
+        ``run_shell`` with ``python -c`` or shell heredocs for creating scripts,
+        configs, reports, or data files. Parent directories are created. Set
+        ``overwrite=False`` to refuse an existing file."""
+        if not cfg.allow_write:
+            return "[refused: file writing disabled for this agent]"
+        target, reason = _resolve(path, cfg)
+        if target is None:
+            return reason
+        if target.exists() and target.is_dir():
+            return f"[error: path is a directory: {path}]"
+        if target.exists() and not overwrite:
+            return f"[refused: file exists (overwrite=False): {path}]"
+        data = content.encode("utf-8")
+        if len(data) > cfg.max_write_bytes:
+            return (
+                f"[refused: {len(data)} bytes exceeds "
+                f"max_write_bytes={cfg.max_write_bytes}]"
+            )
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Atomic: write a temp sibling then replace, so a failure never leaves
+            # a half-written file in place.
+            tmp = target.with_name(target.name + ".da-tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        except OSError as exc:
+            return f"[error: could not write {path}: {exc}]"
+        return f"[wrote {len(data)} bytes to {path}]"
+
+    @tool
+    def edit_file(path: str, old: str, new: str, count: int = 1) -> str:
+        """Replace an exact substring ``old`` with ``new`` in a UTF-8 text file.
+        Default replaces the first occurrence; ``count<=0`` replaces all. ``old``
+        must match exactly; when ``count==1`` it must be unique. Use for surgical
+        edits instead of rewriting the whole file."""
+        if not cfg.allow_write:
+            return "[refused: file writing disabled for this agent]"
+        target, reason = _resolve(path, cfg)
+        if target is None:
+            return reason
+        if not target.is_file():
+            return f"[error: no such file: {path}]"
+        if old == "":
+            return "[refused: `old` must be a non-empty string]"
+        raw = target.read_bytes()
+        if _looks_binary(raw[:1024]):
+            return f"[refused: binary file: {path}]"
+        text = raw.decode("utf-8", "replace")
+        occurrences = text.count(old)
+        if occurrences == 0:
+            return f"[error: `old` not found in {path}]"
+        if count == 1 and occurrences > 1:
+            return (
+                f"[refused: `old` matches {occurrences}x in {path} — make it unique "
+                f"or pass count<=0 to replace all]"
+            )
+        replaced = occurrences if count <= 0 else min(count, occurrences)
+        text = text.replace(old, new) if count <= 0 else text.replace(old, new, count)
+        data = text.encode("utf-8")
+        if len(data) > cfg.max_write_bytes:
+            return (
+                f"[refused: result {len(data)} bytes exceeds "
+                f"max_write_bytes={cfg.max_write_bytes}]"
+            )
+        try:
+            tmp = target.with_name(target.name + ".da-tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        except OSError as exc:
+            return f"[error: could not edit {path}: {exc}]"
+        return f"[edited {path}: replaced {replaced} occurrence(s)]"
+
+    return [write_file, edit_file]

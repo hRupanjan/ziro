@@ -125,3 +125,92 @@ def test_glob_confinement(monkeypatch, tmp_path):
     glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
     out = glob_files.invoke({"pattern": "*.py", "path": ".."})
     assert "refused" in out.lower()
+
+
+# --- write_file / edit_file (F27) ---
+
+
+def _write_tools(monkeypatch, tmp_path, cfg=None):
+    monkeypatch.setattr(fs_tools, "PROJECT_ROOT", tmp_path)
+    return {t.name: t for t in fs_tools.make_fs_write_tools(cfg or FsConfig())}
+
+
+def test_write_file_creates_nested_and_preserves_quotes(monkeypatch, tmp_path):
+    """The test-92 reproduction: content with nested quotes/newlines is written
+    byte-for-byte, no shell, no escaping."""
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    prog = "x = 'hello'\nprint(f\"{x} \\\"world\\\"\")\n"
+    out = write_file.invoke({"path": "tmp/build_pdf.py", "content": prog})
+    assert "wrote" in out.lower()
+    assert (tmp_path / "tmp" / "build_pdf.py").read_text() == prog
+
+
+def test_write_file_overwrite_false_refuses(monkeypatch, tmp_path):
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    write_file.invoke({"path": "a.txt", "content": "one"})
+    out = write_file.invoke({"path": "a.txt", "content": "two", "overwrite": False})
+    assert "refused" in out.lower()
+    assert (tmp_path / "a.txt").read_text() == "one"
+
+
+def test_write_file_confinement_escape(monkeypatch, tmp_path):
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    out = write_file.invoke({"path": "../evil.txt", "content": "x"})
+    assert "refused" in out.lower()
+
+
+def test_write_file_max_bytes(monkeypatch, tmp_path):
+    write_file = _write_tools(monkeypatch, tmp_path, FsConfig(max_write_bytes=10))["write_file"]
+    out = write_file.invoke({"path": "big.txt", "content": "A" * 11})
+    assert "refused" in out.lower()
+    assert not (tmp_path / "big.txt").exists()
+
+
+def test_write_file_disabled(monkeypatch, tmp_path):
+    write_file = _write_tools(monkeypatch, tmp_path, FsConfig(allow_write=False))["write_file"]
+    out = write_file.invoke({"path": "x.txt", "content": "x"})
+    assert "disabled" in out.lower()
+    assert not (tmp_path / "x.txt").exists()
+
+
+def test_write_file_no_tmp_left_behind(monkeypatch, tmp_path):
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    write_file.invoke({"path": "ok.txt", "content": "data"})
+    assert list(tmp_path.glob("**/*.da-tmp")) == []
+
+
+def test_edit_file_unique(monkeypatch, tmp_path):
+    (tmp_path / "c.txt").write_text("alpha beta gamma")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "c.txt", "old": "beta", "new": "BETA"})
+    assert "replaced 1" in out
+    assert (tmp_path / "c.txt").read_text() == "alpha BETA gamma"
+
+
+def test_edit_file_ambiguous_refused(monkeypatch, tmp_path):
+    (tmp_path / "d.txt").write_text("a a a")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "d.txt", "old": "a", "new": "b"})
+    assert "refused" in out.lower()
+    assert (tmp_path / "d.txt").read_text() == "a a a"  # unchanged
+
+
+def test_edit_file_all_occurrences(monkeypatch, tmp_path):
+    (tmp_path / "e.txt").write_text("a a a")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "e.txt", "old": "a", "new": "b", "count": 0})
+    assert "replaced 3" in out
+    assert (tmp_path / "e.txt").read_text() == "b b b"
+
+
+def test_edit_file_missing_old(monkeypatch, tmp_path):
+    (tmp_path / "f.txt").write_text("hello")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "f.txt", "old": "zzz", "new": "q"})
+    assert "not found" in out.lower()
+
+
+def test_edit_file_missing_file(monkeypatch, tmp_path):
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "nope.txt", "old": "a", "new": "b"})
+    assert "no such file" in out.lower()

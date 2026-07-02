@@ -14,6 +14,8 @@ from typing import Literal
 from pydantic import BaseModel, model_validator
 
 ExecMode = Literal["host", "sandbox"]
+Interpreter = Literal["bash", "host"]
+SessionMode = Literal["oneshot", "persistent"]
 
 # Shipped hardened denylist (regex). NON-REMOVABLE: per-agent ``deny`` entries are
 # ADDED to these via ``ShellConfig.effective_deny`` — an agent can extend the
@@ -64,10 +66,31 @@ class ShellConfig(BaseModel):
     timeout_s: float = 30.0
     max_output_bytes: int = 16_000  # ~4k tokens; capped again at ingestion
 
-    # Shell interpretation. Default TRUE in host mode (real shell: pipelines,
-    # redirects, &&, globbing). The permission gate + HITL is the primary control.
+    # F27 Bash parity. "bash" → run the command through bash on EVERY OS via
+    # `create_subprocess_exec(<bash>, "-lc", command)` (Git Bash / WSL located on
+    # Windows), so quoting, heredocs, and `$'…'` behave identically everywhere —
+    # the Claude-Code contract. "host" → legacy behavior below (host default shell
+    # via create_subprocess_shell; cmd.exe on Windows, /bin/sh on POSIX).
+    interpreter: Interpreter = "bash"
+    # Optional explicit path to bash (overrides auto-location). Only consulted when
+    # interpreter=="bash".
+    bash_path: str | None = None
+
+    # F27 Phase 4. "oneshot" → a fresh bash process per call (default; hermetic).
+    # "persistent" → one long-lived `bash -li` per thread_id, fed commands over
+    # stdin and read back to a unique sentinel, so `cd`, exported vars, and
+    # `source .venv/bin/activate` survive across calls (Claude-Code parity) and
+    # state setup is not re-paid every call. Only honored for interpreter=="bash"
+    # + mode=="host"; every other combination falls back to oneshot. The session is
+    # bound per thread, killed on timeout / thread switch, never shared across
+    # threads. stdout+stderr are merged in this mode (the sentinel rides one stream).
+    session: SessionMode = "oneshot"
+
+    # Shell interpretation for interpreter=="host" ONLY. Default TRUE (real shell:
+    # pipelines, redirects, &&, globbing). The permission gate + HITL is the primary
+    # control. Ignored when interpreter=="bash" (bash always interprets).
     use_shell: bool = True
-    shell_executable: str | None = None  # pin the interpreter (cross-platform)
+    shell_executable: str | None = None  # host mode: pin the interpreter
 
     # Environment hygiene: only these env vars reach the child; everything else
     # (OPENROUTER_API_KEY, DATABASE_URL, LANGFUSE_*, …) is stripped.
