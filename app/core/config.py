@@ -1,9 +1,13 @@
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 from dotenv import load_dotenv
 from pydantic import SecretStr
+
+if TYPE_CHECKING:
+    from app.core.retry import RetryConfig
 
 load_dotenv()
 
@@ -317,23 +321,32 @@ def load_subagent_policy(path: str | Path | None = None):
     return SpawnPolicy(**data)
 
 
-def get_reflection_llm(cfg, model: str | None = None):
-    """Clean, tool-free LLM for the memory reflection pass — mirrors ``get_summary_llm``.
+def get_reflection_llm(
+    cfg,
+    model: str | None = None,
+    retry_cfg: "RetryConfig | None" = None,
+    provider: str | None = None,
+):
+    """Clean, tool-free LLMAdapter for the memory reflection pass — mirrors
+    ``get_summary_llm``.
 
     Must NOT be the agent's tool-bound LLM: a bound model can emit tool calls
     instead of JSON, and the reasoning-configured ``get_llm()`` adds latency the
-    pass doesn't need. Model precedence: ``cfg.reflect_model`` → ``model`` (the
-    agent's ``meta.yaml`` model) → ``OPENROUTER_MODEL``.
+    pass doesn't need — so ``reasoning_effort`` is never passed here. Model
+    precedence: ``cfg.reflect_model`` → ``model`` (the agent's ``meta.yaml``
+    model) → ``OPENROUTER_MODEL``.
     """
-    from langchain_openai import ChatOpenAI
+    from app.llm.factory import build_adapter
 
-    return ChatOpenAI(
+    return build_adapter(
+        provider,
         model=cfg.reflect_model or model or OPENROUTER_MODEL,
-        api_key=SecretStr(OPENROUTER_API_KEY),
+        api_key=OPENROUTER_API_KEY,
         base_url=OPENROUTER_BASE_URL,
-        max_completion_tokens=cfg.reflect_max_tokens,
+        headers=OPENROUTER_HEADERS,
+        max_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
-        default_headers=OPENROUTER_HEADERS,
+        retry_cfg=retry_cfg,
     )
 
 
@@ -360,8 +373,13 @@ def load_retry_config(path: str | Path | None = None):
     return RetryConfig(**data)
 
 
-def get_summary_llm(cfg, model: str | None = None):
-    """Build a clean, tool-free chat model for running-summary generation.
+def get_summary_llm(
+    cfg,
+    model: str | None = None,
+    retry_cfg: "RetryConfig | None" = None,
+    provider: str | None = None,
+):
+    """Build a clean, tool-free LLMAdapter for running-summary generation.
 
     Must NOT be the agent's ``llm.bind_tools(...)`` instance — a bound LLM can
     emit tool calls instead of prose, and the reasoning-configured ``get_llm()``
@@ -370,15 +388,17 @@ def get_summary_llm(cfg, model: str | None = None):
     ``cfg.summary_model`` → ``model`` (the agent's ``meta.yaml`` model) →
     ``OPENROUTER_MODEL``.
     """
-    from langchain_openai import ChatOpenAI
+    from app.llm.factory import build_adapter
 
-    return ChatOpenAI(
+    return build_adapter(
+        provider,
         model=cfg.summary_model or model or OPENROUTER_MODEL,
-        api_key=SecretStr(OPENROUTER_API_KEY),
+        api_key=OPENROUTER_API_KEY,
         base_url=OPENROUTER_BASE_URL,
-        max_completion_tokens=cfg.summary_max_tokens,
+        headers=OPENROUTER_HEADERS,
+        max_tokens=cfg.summary_max_tokens,
         temperature=0.0,
-        default_headers=OPENROUTER_HEADERS,
+        retry_cfg=retry_cfg,
     )
 
 
@@ -386,8 +406,10 @@ def get_llm(
     model: str | None = None,
     max_tokens: int | None = None,
     reasoning_effort: str | None = None,
+    retry_cfg: "RetryConfig | None" = None,
+    provider: str | None = None,
 ):
-    """Build the chat LLM.
+    """Build the chat LLMAdapter.
 
     Args:
         model: OpenRouter model id to use. When None, falls back to the
@@ -403,55 +425,39 @@ def get_llm(
             When None, falls back to the ``OPENROUTER_REASONING_EFFORT`` env var.
             "off" (or "") disables reasoning for this build even if the env enables
             it. Sent only when the model advertises ``reasoning`` support (F15).
+        retry_cfg: transport retry policy. ``None`` → ``RetryConfig()`` defaults
+            (retry ON) — every adapter call is retried unless explicitly disabled.
+        provider: LLM provider id (``app.llm.factory``'s registry). ``None`` →
+            ``"openrouter"``.
 
     Request params (``max_tokens``, ``reasoning``) are gated by the model's
     advertised ``supported_parameters``: we only send a param the model accepts,
-    and stay permissive when the catalog is unavailable.
+    and stay permissive when the catalog is unavailable. That gating, and the
+    actual ``ChatOpenAI`` construction + retry wrap, now live in
+    ``OpenrouterAdapter.build()`` — this function only resolves env-fallback
+    precedence (model, reasoning effort) before delegating.
     """
-    from langchain_openai import ChatOpenAI
-
-    from app.llm.openrouter_catalog import supports_parameter
+    from app.llm.factory import build_adapter
 
     resolved_model = model or OPENROUTER_MODEL
-
-    kwargs: dict = {}
-    # ``supports_parameter`` returns None when the model is unknown (offline /
-    # catalog miss) — treat that as "permissive" so behaviour degrades to today's.
-    if max_tokens and supports_parameter(resolved_model, "max_tokens") is not False:
-        kwargs["max_completion_tokens"] = max_tokens
-
-    # Reasoning: pass it through ``extra_body`` (OpenRouter's top-level ``reasoning``
-    # field on the Chat Completions API) — NOT the ChatOpenAI ``reasoning=`` ctor
-    # param. In langchain-openai >=1.x, setting ``reasoning=`` flips the client to
-    # the OpenAI **Responses API**, which (when streamed, e.g. the TUI/astream path)
-    # persists reasoning items into message ``content`` with ``status:in_progress``;
-    # re-sending that history on the next turn is rejected as an invalid Responses
-    # request (HTTP 400, the ``reasoning``/``summary`` errors). Staying on Chat
-    # Completions keeps reasoning in ``reasoning_details``, which round-trips cleanly.
-    # Effort precedence: explicit arg > env default. "off"/"" ⇒ omit reasoning (F15).
     effort = (
         reasoning_effort if reasoning_effort is not None else OPENROUTER_REASONING_EFFORT
     )
-    effort = (effort or "").strip().lower()
-    if effort == "off":
-        effort = ""
-    if effort and supports_parameter(resolved_model, "reasoning") is not False:
-        kwargs["extra_body"] = {"reasoning": {"effort": effort}}
-
-    # NOTE: retry is applied as the OUTERMOST layer on the *tool-bound* model in
-    # ``make_agent_node`` (RunnableRetry has no ``bind_tools``, so it cannot wrap
-    # here without breaking the bind at the call site). See app/core/retry.py.
-    return ChatOpenAI(
+    return build_adapter(
+        provider,
         model=resolved_model,
-        api_key=SecretStr(OPENROUTER_API_KEY),
+        api_key=OPENROUTER_API_KEY,
         base_url=OPENROUTER_BASE_URL,
-        default_headers=OPENROUTER_HEADERS,
-        **kwargs,
+        headers=OPENROUTER_HEADERS,
+        max_tokens=max_tokens,
+        reasoning_effort=effort,
+        retry_cfg=retry_cfg,
     )
 
 
 def get_agent_llm(profile, reasoning_effort: str | None = None):
-    """Build the chat LLM for an ``AgentProfile`` with a model-aware output cap.
+    """Build the chat LLMAdapter for an ``AgentProfile`` with a model-aware output
+    cap, the agent's retry policy, and the agent's LLM provider.
 
     Resolves the reply budget from the agent's compaction policy + the model's
     OpenRouter ``max_completion_tokens`` (the same number compaction reserves out
@@ -470,7 +476,13 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
         reasoning_effort if reasoning_effort is not None
         else getattr(profile, "reasoning_effort", None)
     )
-    return get_llm(profile.model, max_tokens=max_out, reasoning_effort=effort)
+    return get_llm(
+        profile.model,
+        max_tokens=max_out,
+        reasoning_effort=effort,
+        retry_cfg=profile.load_retry_config(),
+        provider=getattr(profile, "provider", None),
+    )
 
 
 def get_embeddings():

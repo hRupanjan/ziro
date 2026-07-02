@@ -38,6 +38,9 @@ class _FakeChatOpenAI:
         self.kwargs = kwargs
         _FakeChatOpenAI.instances.append(self)
 
+    def with_retry(self, **kwargs):
+        return self
+
 
 def _patch_chatopenai(monkeypatch):
     """Patch the langchain_openai.ChatOpenAI symbol the config functions import."""
@@ -162,11 +165,17 @@ class _FakeProfile:
     def __init__(self, model=None, reasoning_effort=None):
         self.model = model
         self.reasoning_effort = reasoning_effort
+        self.provider = None
 
     def load_compaction_config(self):
         from app.compaction.models import CompactionConfig
 
         return CompactionConfig()
+
+    def load_retry_config(self):
+        from app.core.retry import RetryConfig
+
+        return RetryConfig()
 
 
 def _patch_output_budget(monkeypatch):
