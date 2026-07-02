@@ -559,12 +559,23 @@ max_write_bytes: 512000  # NEW
   - [x] `pre_tool` loop-guard hook (`app/hooks/guards.py`) + `hooks.yaml` wiring (default/researcher/researcher_docker).
   - [x] Foreground `recursion_limit` (`_foreground_recursion_limit`, env-overridable) + `GraphRecursionError` handling in runner + main + session config.
   - [x] Loop-guard logic verified inline (retry-blocked / different-allowed / below-threshold / reset-after-success).
-- [~] **Phase 4 — File-creation steering + (optional) persistent session.**
+- [x] **Phase 4 — File-creation steering + persistent session.**
   - [x] Added the "creating files → `write_file`" rule to the core system prompt
         ([`app/graph/nodes.py`](../../app/graph/nodes.py)). **`skills/pdf/` untouched.**
-  - [ ] *(Optional, not done)* separate first-party `skills/pdf-report/` skill + template.
-  - [ ] *(Deferred)* `PersistentBashSession` behind `session: persistent`.
-  - [ ] *(Pending a live run)* full `test-92` replay (acceptance criterion 9).
+  - [x] First-party `skills/pdf-report/` skill + `scripts/report_template.py`
+        (reportlab renderer, MIT/first-party license, steers to `write_file`).
+        `skills/pdf/` byte-unchanged; tests assert both.
+  - [x] `PersistentBashSession` behind `session: persistent` — one long-lived
+        `bash -l` per `thread_id` (sentinel protocol, stdout+stderr merged, per-call
+        timeout kills + drops the session), module registry `_SESSIONS` +
+        `close_bash_session`/`close_all_bash_sessions`; torn down on `/thread` +
+        `/clear` ([`app/commands/session.py`](../../app/commands/session.py)). Only
+        honored for `interpreter=bash` + `mode=host`; every other combo falls back to
+        one-shot. `ShellConfig.session` field added. Off by default (`oneshot`).
+        Note: used non-interactive `bash -l` (not `-li`) — an interactive shell runs
+        PS1/PROMPT_COMMAND between commands, clobbering `$?` and injecting prompt noise.
+  - [ ] *(Pending a live run)* full `test-92` replay (acceptance criterion 9) — needs
+        a live LLM turn, not offline-verifiable.
 
 ---
 

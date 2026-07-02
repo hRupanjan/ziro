@@ -251,11 +251,21 @@ class ChatSession:
         """/thread <id>: resume/switch a thread. The checkpointer already persists
         per-thread state; we only swap the id in the RunnableConfig — no rebuild of
         llm/registry/graph needed (same agent, same model)."""
+        self._close_bash_session()
         self.thread_id = thread_id
         self.config = self._make_config()
 
     def clear_thread(self) -> None:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
         history for the new turns; old checkpoints remain resumable by id)."""
+        self._close_bash_session()
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
         self.config = self._make_config()
+
+    def _close_bash_session(self) -> None:
+        """F27: tear down any persistent bash session bound to the CURRENT thread
+        before we leave it, so a poisoned env / stray `cd` never leaks into the next
+        thread. No-op unless shell ran in ``session: persistent`` mode."""
+        from app.tools.shell import close_bash_session
+
+        close_bash_session(self.thread_id)

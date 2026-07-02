@@ -450,3 +450,100 @@ def test_bash_interpreter_strips_crlf(tmp_path):
     assert "exit_code=0" in out
     assert "\r" not in out
     assert "a\nb" in out
+
+
+# --------------------------------------------------------------------------- #
+# F27 Phase 4 — persistent bash session
+# --------------------------------------------------------------------------- #
+from app.tools.shell import (  # noqa: E402
+    _to_bash_path,
+    close_all_bash_sessions,
+    close_bash_session,
+)
+
+
+def test_to_bash_path_converts_windows_drive():
+    if os.name == "nt":
+        assert _to_bash_path(r"C:\Users\me\proj") == "/c/Users/me/proj"
+    else:
+        assert _to_bash_path("/home/me/proj") == "/home/me/proj"
+
+
+async def _drive_persistent(
+    cfg: ShellConfig, commands: list[str], thread_id: str, close_between: int = -1
+) -> list[str]:
+    """Drive a sequence of run_shell calls in ONE event loop (a persistent bash
+    process is bound to the loop it was spawned in — exactly the turn's single loop
+    in production). Optionally close the session after index ``close_between`` to
+    exercise teardown. Cleans up inside the loop to avoid GC-after-loop noise."""
+    (run_shell,) = make_shell_tool(cfg)
+    outs: list[str] = []
+    for i, command in enumerate(commands):
+        # thread_id rides the AMBIENT RunnableConfig (2nd ainvoke arg) — a config-typed
+        # tool param is injected from there, not from the tool-call args. This mirrors
+        # how DynamicToolNode invokes the tool in production.
+        msg = await run_shell.ainvoke(
+            {
+                "type": "tool_call",
+                "name": "run_shell",
+                "id": f"t{i}",
+                "args": {"command": command},
+            },
+            config={"configurable": {"thread_id": thread_id}},
+        )
+        outs.append(msg.content if hasattr(msg, "content") else str(msg))
+        if i == close_between:
+            close_bash_session(thread_id)
+    close_bash_session(thread_id)
+    return outs
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_keeps_state_across_calls(tmp_path):
+    """cd + exported vars persist across two separate run_shell calls on the same
+    thread — the Claude-Code 'the shell remembers' behavior."""
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    out1, out2 = asyncio.run(
+        _drive_persistent(
+            cfg,
+            ["export DA_MARKER=42; cd /", "echo cwd=$(pwd); echo marker=$DA_MARKER"],
+            "persist-test-1",
+        )
+    )
+    assert "exit_code=0" in out1
+    # Second call: the var + cwd survive because it's the same bash process.
+    assert "exit_code=0" in out2
+    assert "marker=42" in out2
+    assert "cwd=/" in out2
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_reports_exit_code(tmp_path):
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    (out,) = asyncio.run(_drive_persistent(cfg, ["false"], "persist-test-2"))
+    assert "exit_code=1" in out
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_teardown_resets_state(tmp_path):
+    """After close_bash_session, a fresh session does NOT see the old var."""
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
+    )
+    _, out2 = asyncio.run(
+        _drive_persistent(
+            cfg,
+            ["export DA_GONE=1", "echo val=[${DA_GONE:-unset}]"],
+            "persist-test-3",
+            close_between=0,  # kill the session after the first call
+        )
+    )
+    assert "val=[unset]" in out2
+
+
+def test_close_all_bash_sessions_is_safe_when_empty():
+    close_all_bash_sessions()  # no sessions → no error

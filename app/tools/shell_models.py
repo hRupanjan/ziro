@@ -15,6 +15,7 @@ from pydantic import BaseModel, model_validator
 
 ExecMode = Literal["host", "sandbox"]
 Interpreter = Literal["bash", "host"]
+SessionMode = Literal["oneshot", "persistent"]
 
 # Shipped hardened denylist (regex). NON-REMOVABLE: per-agent ``deny`` entries are
 # ADDED to these via ``ShellConfig.effective_deny`` — an agent can extend the
@@ -74,6 +75,16 @@ class ShellConfig(BaseModel):
     # Optional explicit path to bash (overrides auto-location). Only consulted when
     # interpreter=="bash".
     bash_path: str | None = None
+
+    # F27 Phase 4. "oneshot" → a fresh bash process per call (default; hermetic).
+    # "persistent" → one long-lived `bash -li` per thread_id, fed commands over
+    # stdin and read back to a unique sentinel, so `cd`, exported vars, and
+    # `source .venv/bin/activate` survive across calls (Claude-Code parity) and
+    # state setup is not re-paid every call. Only honored for interpreter=="bash"
+    # + mode=="host"; every other combination falls back to oneshot. The session is
+    # bound per thread, killed on timeout / thread switch, never shared across
+    # threads. stdout+stderr are merged in this mode (the sentinel rides one stream).
+    session: SessionMode = "oneshot"
 
     # Shell interpretation for interpreter=="host" ONLY. Default TRUE (real shell:
     # pipelines, redirects, &&, globbing). The permission gate + HITL is the primary

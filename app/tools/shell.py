@@ -65,6 +65,19 @@ def _resolve_bash(cfg: ShellConfig) -> list[str]:
     )
 
 
+def _to_bash_path(p: str) -> str:
+    """Convert a host path to a bash-usable path. On Windows, ``C:\\a\\b`` becomes
+    the MSYS/Git-Bash form ``/c/a/b`` (backslashes → forward slashes, drive letter
+    lowercased and moved under root). POSIX paths pass through unchanged. Used to
+    ``cd`` a persistent session into a resolved cwd without tripping bash escaping."""
+    if os.name != "nt":
+        return p
+    q = p.replace("\\", "/")
+    if len(q) >= 2 and q[1] == ":":
+        q = "/" + q[0].lower() + q[2:]
+    return q
+
+
 def _cap_shell_output(text: str, max_bytes: int) -> tuple[str, bool]:
     """Bound a stream's size at the SOURCE (the ``_cap_tool_text`` philosophy,
     ``nodes.py``). Byte-based. Returns ``(capped_text, was_truncated)``."""
@@ -106,6 +119,128 @@ def _kill_tree(proc) -> None:
             proc.kill()
         except Exception:
             pass
+
+
+# F27 Phase 4: unique end-of-command marker. bash echoes it with the exit code so
+# the reader knows the command finished and can recover ``$?``. Chosen to be
+# vanishingly unlikely to appear in real output.
+_SENTINEL_RE = re.compile(r"^__DA_EOF__(-?\d+)__$")
+
+
+class PersistentBashSession:
+    """A long-lived ``bash -li`` process fed commands over stdin (F27 Phase 4).
+
+    After each command we write a ``printf`` that echoes a unique sentinel plus the
+    command's ``$?``; the reader consumes stdout (stderr is merged in) until that
+    sentinel line, recovering the output and exit code. ``cd``/exported vars/venvs
+    therefore persist across ``run`` calls — the Claude-Code "the shell remembers"
+    behavior. Bound to one ``thread_id`` by the module registry; never shared.
+
+    Not a security boundary: the F06 gate + denylist still vet every command before
+    it reaches ``run``. A poisoned env var or ``cd`` persists within the thread only,
+    and the process is killed on timeout or thread teardown.
+    """
+
+    def __init__(self, bash_prefix: list[str], root: str, env: dict, timeout_s: float):
+        # bash_prefix is e.g. ["/usr/bin/bash", "-lc"] from _resolve_bash; we run the
+        # interactive REPL instead, so keep only the executable + login flag.
+        self._exe = bash_prefix[0]
+        self._root = root
+        self._env = env
+        self._timeout = timeout_s
+        self._proc: asyncio.subprocess.Process | None = None
+        self._lock = asyncio.Lock()
+
+    async def _ensure(self) -> asyncio.subprocess.Process:
+        if self._proc is not None and self._proc.returncode is None:
+            return self._proc
+        kwargs: dict = dict(
+            cwd=self._root,
+            env=self._env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,  # merge so the sentinel rides one stream
+        )
+        if os.name != "nt":
+            kwargs["start_new_session"] = True
+        else:
+            kwargs["creationflags"] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+        # -l sources login profiles (parity); NO -i. A non-interactive bash reading
+        # commands from the stdin pipe stays alive and persists cd/vars across them,
+        # but does NOT run PS1/PROMPT_COMMAND between commands — which in interactive
+        # mode would clobber $? and inject prompt noise into the captured stream.
+        self._proc = await asyncio.create_subprocess_exec(self._exe, "-l", **kwargs)
+        # Drain any interactive/login banner + job-control warnings emitted before the
+        # first real command by running a no-op through the same protocol.
+        await self._run_locked(":")
+        return self._proc
+
+    async def _run_locked(self, command: str) -> tuple[str, int]:
+        proc = self._proc
+        assert proc is not None and proc.stdin is not None and proc.stdout is not None
+        # printf on its own line so a command with no trailing newline still terminates;
+        # %s carries $? from the *command*, captured before printf runs.
+        payload = f"{command}\nprintf '\\n__DA_EOF__%s__\\n' \"$?\"\n"
+        proc.stdin.write(payload.encode("utf-8"))
+        await proc.stdin.drain()
+
+        lines: list[str] = []
+        code = 0
+
+        async def _read() -> None:
+            nonlocal code
+            assert proc.stdout is not None
+            while True:
+                raw = await proc.stdout.readline()
+                if not raw:  # EOF — process died
+                    raise RuntimeError("bash session ended unexpectedly")
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                m = _SENTINEL_RE.match(line)
+                if m:
+                    code = int(m.group(1))
+                    return
+                lines.append(line)
+
+        await asyncio.wait_for(_read(), timeout=self._timeout)
+        # The final captured line before the sentinel is the blank printf prefix — drop
+        # one trailing empty line so output matches the oneshot path.
+        if lines and lines[-1] == "":
+            lines.pop()
+        return "\n".join(lines), code
+
+    async def run(self, command: str, cwd: str | None) -> tuple[str, int]:
+        """Run one command in the session. Serialized by a per-session lock (a turn
+        never issues concurrent shell calls, but the lock makes it safe regardless)."""
+        async with self._lock:
+            await self._ensure()
+            full = command
+            if cwd:
+                full = f"cd -- {shlex.quote(_to_bash_path(cwd))} && {command}"
+            return await self._run_locked(full)
+
+    def close(self) -> None:
+        if self._proc is not None and self._proc.returncode is None:
+            _kill_tree(self._proc)
+        self._proc = None
+
+
+# Module-level registry: one session per (thread_id, session-key). Process-lifetime.
+_SESSIONS: dict[str, PersistentBashSession] = {}
+
+
+def close_bash_session(thread_id: str) -> None:
+    """Kill + drop the persistent bash session for ``thread_id`` (thread switch /
+    ``/clear`` / ``/reset``). No-op if none exists."""
+    sess = _SESSIONS.pop(thread_id, None)
+    if sess is not None:
+        sess.close()
+
+
+def close_all_bash_sessions() -> None:
+    """Kill every persistent bash session (process shutdown)."""
+    for sess in list(_SESSIONS.values()):
+        sess.close()
+    _SESSIONS.clear()
 
 
 class ShellGate:
@@ -241,6 +376,45 @@ def make_shell_tool(cfg: ShellConfig):
         env.setdefault("PYTHONIOENCODING", "utf-8")
         if os.name != "nt":
             env.setdefault("LC_ALL", "C.UTF-8")
+
+        # F27 Phase 4: persistent-session path (bash host mode only). One bash per
+        # thread_id keeps cd/venv/env across calls. Any other mode → oneshot below.
+        if (
+            cfg.session == "persistent"
+            and cfg.interpreter == "bash"
+            and cfg.mode == "host"
+        ):
+            thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
+            sess = _SESSIONS.get(thread_id)
+            if sess is None:
+                try:
+                    sess = PersistentBashSession(
+                        _resolve_bash(cfg), decision.resolved_cwd, env, cfg.timeout_s
+                    )
+                except Exception as exc:  # no bash located
+                    logger.warning("run_shell persistent spawn error: {}", exc)
+                    return f"[error: {exc}]"
+                _SESSIONS[thread_id] = sess
+            # Only pass an explicit per-call cwd (None → stay where the session is, so
+            # a prior `cd` persists — the whole point of the persistent session).
+            try:
+                out_raw, code = await sess.run(command, cwd)
+            except asyncio.TimeoutError:
+                sess.close()
+                _SESSIONS.pop(thread_id, None)
+                return f"[timeout: command exceeded {cfg.timeout_s}s and was killed]"
+            except Exception as exc:  # session died mid-command → drop it, report
+                logger.warning("run_shell persistent session error: {}", exc)
+                sess.close()
+                _SESSIONS.pop(thread_id, None)
+                return f"[error: {exc}]"
+            out_txt = out_raw.replace("\r\n", "\n")
+            out_s, _ = _cap_shell_output(out_txt, cfg.max_output_bytes)
+            parts = [f"exit_code={code}"]
+            if out_s.strip():
+                parts.append(f"output:\n{out_s}")  # stdout+stderr merged in this mode
+            return "\n".join(parts)
+
         try:
             proc = await _spawn(command, decision, env)
             try:
