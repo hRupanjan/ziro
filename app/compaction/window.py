@@ -159,7 +159,7 @@ def resolve_budget_gauge(
     """Bundle the meter's denominator + trip-line for ``used_tokens``.
 
     Pure + cheap: one window resolution (cached after first lookup via
-    ``model_specs``) + arithmetic. NO tokenizing — ``used_tokens`` is supplied by
+    ``openrouter_catalog``) + arithmetic. NO tokenizing — ``used_tokens`` is supplied by
     the caller (the stream's usage total). Safe to call once per stream tick.
 
     Shares this file (and therefore the resolution order) with the real trigger, so

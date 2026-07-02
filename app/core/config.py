@@ -481,7 +481,7 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
         max_tokens=max_out,
         reasoning_effort=effort,
         retry_cfg=profile.load_retry_config(),
-        provider=getattr(profile, "provider", None),
+        provider=profile.provider,
     )
 
 
