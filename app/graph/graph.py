@@ -62,7 +62,7 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
     if cfg.strategy == "hybrid":
         summarizer = make_summarizer(
             get_summary_llm(
-                cfg, model, retry_cfg=profile.load_retry_config(), provider=profile.provider
+                cfg, model, retry_cfg=profile.load_retry_config(), provider=getattr(profile, "provider", None)
             ),
             cfg,
         )
@@ -122,7 +122,7 @@ def _build_reflect_node(profile, store):
     model = profile.model or OPENROUTER_MODEL
     reflector = make_reflector(
         get_reflection_llm(
-            cfg, model, retry_cfg=profile.load_retry_config(), provider=profile.provider
+            cfg, model, retry_cfg=profile.load_retry_config(), provider=getattr(profile, "provider", None)
         ),
         cfg,
     )
