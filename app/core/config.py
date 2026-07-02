@@ -410,7 +410,7 @@ def get_llm(
     """
     from langchain_openai import ChatOpenAI
 
-    from app.core.model_specs import supports_parameter
+    from app.llm.openrouter_catalog import supports_parameter
 
     resolved_model = model or OPENROUTER_MODEL
 

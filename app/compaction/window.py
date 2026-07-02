@@ -34,7 +34,7 @@ def _lookup_openrouter_window(model: str) -> int | None:
     offline, unknown alias) yields ``None`` so the caller falls through to the
     configured default.
     """
-    from app.core.model_specs import get_context_length
+    from app.llm.openrouter_catalog import get_context_length
 
     return get_context_length(model)
 
@@ -70,7 +70,7 @@ def resolve_output_budget(model: str | None, cfg: CompactionConfig) -> int:
     - **Unknown model** (catalog miss / offline): explicit value as-is, else the
       conservative ``DEFAULT_RESERVED_OUTPUT``.
     """
-    from app.core.model_specs import get_max_completion_tokens
+    from app.llm.openrouter_catalog import get_max_completion_tokens
 
     model_max = get_max_completion_tokens(model) if model else None
 

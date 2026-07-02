@@ -211,7 +211,7 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
         )
         return CommandResult()
     # Graceful degrade: warn (don't block) when the live model can't reason.
-    from app.core.model_specs import supports_parameter
+    from app.llm.openrouter_catalog import supports_parameter
 
     model = session.active_model or session.profile.model
     if effort != "off" and supports_parameter(model, "reasoning") is False:

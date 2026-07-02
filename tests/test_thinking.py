@@ -50,7 +50,7 @@ def _patch_chatopenai(monkeypatch):
 
 def _patch_supports(monkeypatch, value):
     """Force ``supports_parameter`` to a fixed verdict (True/False/None)."""
-    import app.core.model_specs as ms
+    import app.llm.openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: value)
 
@@ -412,7 +412,7 @@ def test_think_bare_prints_current(monkeypatch):
 
 
 def test_think_valid_queues_coro(monkeypatch):
-    import app.core.model_specs as ms
+    import app.llm.openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: True)
     from app.commands.builtins import _think
@@ -437,7 +437,7 @@ def test_think_invalid_does_not_queue(monkeypatch):
 
 
 def test_think_unsupported_model_warns_but_queues(monkeypatch):
-    import app.core.model_specs as ms
+    import app.llm.openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: False)
     from app.commands.builtins import _think

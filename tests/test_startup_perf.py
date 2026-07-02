@@ -392,14 +392,14 @@ def test_lazy_embeddings_resolves_through_get_embeddings(monkeypatch):
 # Phase 3 — disk-cached model catalog (off the critical path)
 # =========================================================================== #
 def _spec(mid="m"):
-    from app.core.model_specs import ModelSpec
+    from app.llm.openrouter_catalog import ModelSpec
 
     return ModelSpec(mid, 128000, 8192, frozenset({"max_tokens", "reasoning"}),
                      frozenset({"text", "image"}))
 
 
 def test_spec_dict_roundtrip():
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     s = _spec()
     s2 = ms._spec_from_dict(ms._spec_to_dict(s))
@@ -407,7 +407,7 @@ def test_spec_dict_roundtrip():
 
 
 def test_read_disk_catalog_missing(tmp_path, monkeypatch):
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "nope.json")
     assert ms._read_disk_catalog() is None
@@ -416,7 +416,7 @@ def test_read_disk_catalog_missing(tmp_path, monkeypatch):
 def test_read_disk_catalog_stale_is_ignored(tmp_path, monkeypatch):
     import os
     import time
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     path = tmp_path / "model_catalog.json"
     monkeypatch.setattr(ms, "_CATALOG_PATH", path)
@@ -427,7 +427,7 @@ def test_read_disk_catalog_stale_is_ignored(tmp_path, monkeypatch):
 
 
 def test_read_disk_catalog_fresh_roundtrips(tmp_path, monkeypatch):
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "model_catalog.json")
     ms._write_disk_catalog({"m": _spec()})
@@ -437,7 +437,7 @@ def test_read_disk_catalog_fresh_roundtrips(tmp_path, monkeypatch):
 
 
 def test_catalog_uses_disk_without_fetching(tmp_path, monkeypatch):
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
     monkeypatch.setattr(ms, "_read_disk_catalog", lambda: {"m": _spec()})
@@ -450,7 +450,7 @@ def test_catalog_uses_disk_without_fetching(tmp_path, monkeypatch):
 
 
 def test_catalog_fetches_and_writes_when_cold(tmp_path, monkeypatch):
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
     monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
@@ -465,7 +465,7 @@ def test_catalog_fetches_and_writes_when_cold(tmp_path, monkeypatch):
 def test_catalog_miss_stays_conservative(monkeypatch):
     """An empty catalog (offline, no disk cache) must yield permissive gating, never
     a wrong/fabricated value."""
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
     monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
@@ -475,7 +475,7 @@ def test_catalog_miss_stays_conservative(monkeypatch):
 
 
 def test_fetch_catalog_uses_short_timeout(monkeypatch):
-    from app.core import model_specs as ms
+    from app.llm import openrouter_catalog as ms
 
     captured = {}
 

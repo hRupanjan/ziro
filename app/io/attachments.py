@@ -20,7 +20,7 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage
 from loguru import logger
 
-from app.core.model_specs import supports_multimodal
+from app.llm.openrouter_catalog import supports_multimodal
 
 # Inline directive: "/img path/to/file.png" (quoted paths with spaces supported).
 _IMG_DIRECTIVE = re.compile(r'/img\s+("[^"]+"|\S+)')
