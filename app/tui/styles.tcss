@@ -169,23 +169,34 @@ ModalScreen Button:focus { text-style: bold reverse; }
     color: $foreground;
     padding-bottom: 1;
 }
-.question-modal RadioSet {
-    border: none;
-    background: transparent;
-    padding: 0;
+.option-row {
     height: auto;
+    margin-bottom: 1;
 }
-.question-modal RadioSet:focus { border: none; background-tint: transparent; }
+/* Each option is its own RadioButton/Checkbox (no RadioSet — see the
+   QuestionModal docstring), so the option-list-wide box each carries by
+   default is flattened the same way, plus text-wrap so a long label grows
+   to a second line instead of clipping at the modal edge. */
+.question-modal RadioButton,
 .question-modal Checkbox {
     border: none;
     background: transparent;
     padding: 0;
+    height: auto;
     width: 1fr;
+    text-wrap: wrap;
 }
-.question-modal RadioButton:focus-within,
+.question-modal RadioButton:focus,
 .question-modal Checkbox:focus {
     text-style: bold;
     background: $panel;
+}
+/* The description: its own wrapped line under the toggle, indented to sit
+   under the label rather than the toggle glyph. */
+.option-desc {
+    color: $text-muted;
+    height: auto;
+    padding: 0 0 0 4;
 }
 /* "Other" is the escape hatch, not a peer option — smaller footprint, quieter
    border, so the real choices keep visual priority. */

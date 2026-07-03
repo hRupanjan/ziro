@@ -17,30 +17,20 @@ def test_slug_falls_back_to_q_for_symbols_only():
     assert _slug("???") == "q"
 
 
-def test_option_label_without_description_is_just_the_escaped_label():
+def test_option_label_is_just_the_escaped_label():
+    """The description no longer lives on the label's line at all — it
+    renders as its own separate, independently-wrapped Static below the
+    toggle (see QuestionModal.compose) — so _option_label never touches
+    'description', even when one is present on the option dict."""
     assert _option_label({"label": "OAuth"}) == "OAuth"
+    assert _option_label({"label": "OAuth", "description": "ignored here"}) == "OAuth"
 
 
-def test_option_label_pads_short_label_to_shared_column():
-    out = _option_label({"label": "OAuth", "description": "desc"})
-    assert out == "OAuth" + " " * (28 - len("OAuth")) + "[dim]desc[/dim]"
-
-
-def test_option_label_long_label_gets_minimum_two_space_gap_not_glued():
-    """A label longer than the alignment column must never glue directly onto
-    its description (the bug reported against a live TUI run: `ljust` is a
-    no-op past its width, so label+description ran together illegibly)."""
-    long_label = "SQLite (local) / Postgres (prod)"  # > 28 chars
-    out = _option_label({"label": long_label, "description": "Recommended."})
-    assert out == f"{long_label}  [dim]Recommended.[/dim]"
-
-
-def test_option_label_escapes_literal_brackets_in_label_and_description():
-    out = _option_label({"label": "weird [b]label", "description": "has [x] too"})
+def test_option_label_escapes_literal_brackets():
+    out = _option_label({"label": "weird [b]label"})
     # Raw brackets must survive as literal text (backslash-escaped), never as
     # a live markup tag that could corrupt rendering or be misread as styling.
-    assert "\\[b]label" in out
-    assert "\\[x]" in out
+    assert out == "weird \\[b]label"
 
 
 def test_render_description_markdown_bold():

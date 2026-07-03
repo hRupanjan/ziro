@@ -29,7 +29,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
-from textual.widgets import Button, Checkbox, Input, RadioButton, RadioSet, Static
+from textual.widgets import Button, Checkbox, Input, RadioButton, Static
 
 from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 
@@ -141,8 +141,6 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
         self.dismiss(InterruptResponse(action=event.value, source="human"))
 
 
-_LABEL_COLUMN = 28  # padding width so descriptions line up into a quiet second column
-
 _MD_CODE = re.compile(r"`([^`]+)`")
 _MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _MD_ITALIC = re.compile(r"\*([^*]+)\*")
@@ -171,21 +169,14 @@ def _render_description_markdown(desc: str) -> str:
 
 
 def _option_label(opt: dict) -> str:
-    """An option's on-screen label: the choice, plus its Markdown-rendered
-    description (if any) as a trailing dim aside on the same line — a
-    description is context for the choice, not a second list item.
-
-    Labels are padded to a shared column so descriptions line up down the
-    list, but the gap is never less than 2 spaces even past that column — a
-    plain ``ljust`` would glue the description directly onto any label longer
-    than the column, making both unreadable.
-    """
-    label = opt["label"]
-    desc = (opt.get("description") or "").strip()
-    if not desc:
-        return markup_escape(label)
-    gap = " " * max(2, _LABEL_COLUMN - len(label))
-    return f"{markup_escape(label)}{gap}[dim]{_render_description_markdown(desc)}[/dim]"
+    """An option's own line: just the escaped label. The description (if any)
+    renders as a separate, independently-wrapped ``Static`` line below it
+    (see ``QuestionModal.compose``) — a single toggle-button line can't wrap
+    or grow the way free text needs to, so cramming both onto one line either
+    glues them together (long label) or truncates the description outright
+    at the modal's edge (reported against a live TUI run: readable neither
+    way)."""
+    return markup_escape(opt["label"])
 
 
 def _slug(text: str) -> str:
@@ -201,11 +192,21 @@ def _slug(text: str) -> str:
 
 class QuestionModal(ModalScreen[InterruptResponse]):
     """Render an ``ASK_USER_QUESTION`` :class:`InterruptRequest` as N questions,
-    each a :class:`RadioSet` (single-select) or a set of :class:`Checkbox`es
-    (multi-select), plus a free-text "Other" input. Dismisses with
-    ``InterruptResponse(action="answered", payload={"answers": {...}})`` — the
-    same contract ``render_interactive``'s ``_render_ask_user_question`` produces
-    for the REPL, so ``app/clarify/tools.py`` handles both identically.
+    each option as its own toggle (:class:`RadioButton` for single-select,
+    :class:`Checkbox` for multi-select) with its description — if any — as a
+    separate, independently word-wrapped line below it, plus a free-text
+    "Other" input. Dismisses with ``InterruptResponse(action="answered",
+    payload={"answers": {...}})`` — the same contract ``render_interactive``'s
+    ``_render_ask_user_question`` produces for the REPL, so
+    ``app/clarify/tools.py`` handles both identically.
+
+    Single-select exclusivity is enforced by hand (``on_radio_button_changed``)
+    rather than via :class:`RadioSet`: ``RadioSet`` only supports plain
+    ``RadioButton`` children (its selection/keyboard-nav logic indexes its
+    child list expecting every entry to be one), so a description line
+    injected between options would corrupt that indexing. Each single-select
+    question's ``RadioButton``s instead share a ``rg-<slug>`` class as their
+    group marker.
 
     Esc answers every question with its first (recommended) option rather than
     blocking — mirrors the tool's own headless best-effort fallback.
@@ -228,19 +229,20 @@ class QuestionModal(ModalScreen[InterruptResponse]):
                 with Vertical(classes="question-block"):
                     yield Static(markup_escape(q["header"].upper()), classes="question-chip")
                     yield Static(markup_escape(q["question"]), classes="question-text")
-                    if q.get("multi_select"):
-                        for opt in q["options"]:
-                            yield Checkbox(
-                                _option_label(opt),
-                                id=f"q-{header_slug}-opt-{_slug(opt['label'])}",
-                            )
-                    else:
-                        with RadioSet(id=f"radioset-{header_slug}"):
-                            for opt in q["options"]:
+                    for opt in q["options"]:
+                        opt_id = f"q-{header_slug}-opt-{_slug(opt['label'])}"
+                        with Vertical(classes="option-row"):
+                            if q.get("multi_select"):
+                                yield Checkbox(_option_label(opt), id=opt_id, classes="option-toggle")
+                            else:
                                 yield RadioButton(
                                     _option_label(opt),
-                                    id=f"q-{header_slug}-opt-{_slug(opt['label'])}",
+                                    id=opt_id,
+                                    classes=f"option-toggle rg-{header_slug}",
                                 )
+                            desc = (opt.get("description") or "").strip()
+                            if desc:
+                                yield Static(_render_description_markdown(desc), classes="option-desc")
                     yield Input(
                         placeholder="Other (free text)…",
                         id=f"other-{header_slug}",
@@ -251,9 +253,23 @@ class QuestionModal(ModalScreen[InterruptResponse]):
                 yield Button("Submit", id="question-submit", variant="primary")
 
     def on_mount(self) -> None:
-        radio_sets = self.query(RadioSet)
-        if radio_sets:
-            radio_sets.first().focus()
+        toggles = self.query("RadioButton, Checkbox")
+        if toggles:
+            toggles.first().focus()
+
+    def on_radio_button_changed(self, event: RadioButton.Changed) -> None:
+        """Enforce single-select exclusivity by hand (no RadioSet — see the
+        class docstring): turning one RadioButton on turns every other
+        RadioButton sharing its ``rg-<slug>`` group class off."""
+        event.stop()
+        if not event.radio_button.value:
+            return
+        group = next((c for c in event.radio_button.classes if c.startswith("rg-")), None)
+        if group is None:
+            return
+        for rb in self.query(RadioButton):
+            if rb is not event.radio_button and group in rb.classes:
+                rb.value = False
 
     def _collect_answers(self) -> dict[str, list[str] | str]:
         answers: dict[str, list[str] | str] = {}
@@ -272,10 +288,12 @@ class QuestionModal(ModalScreen[InterruptResponse]):
                 ]
                 answers[header] = selected or [q["options"][0]["label"]]
             else:
-                radio_set = self.query_one(f"#radioset-{header_slug}", RadioSet)
-                pressed = radio_set.pressed_button
-                label = pressed.label.plain if pressed is not None else q["options"][0]["label"]
-                answers[header] = [label]
+                checked = [
+                    opt["label"]
+                    for opt in q["options"]
+                    if self.query_one(f"#q-{header_slug}-opt-{_slug(opt['label'])}", RadioButton).value
+                ]
+                answers[header] = [checked[0]] if checked else [q["options"][0]["label"]]
         return answers
 
     def action_cancel(self) -> None:
