@@ -53,6 +53,18 @@ def test_parse_entry_ignores_nonpositive_ints():
     assert spec.max_completion_tokens is None
 
 
+def test_parse_entry_sets_provider_from_vendor_prefix():
+    entry = {"id": "anthropic/claude-3.5-sonnet", "context_length": 200000}
+    spec = ms._parse_entry(entry)
+    assert spec.provider == "anthropic"
+
+
+def test_parse_entry_provider_empty_when_no_slash():
+    entry = {"id": "no-vendor-prefix", "context_length": 100}
+    spec = ms._parse_entry(entry)
+    assert spec.provider == ""
+
+
 # --------------------------------------------------------------------------- #
 # accessors
 # --------------------------------------------------------------------------- #
@@ -72,3 +84,88 @@ def test_accessors_unknown_model_is_none(monkeypatch):
 
 def test_get_model_spec_none_input():
     assert ms.get_model_spec(None) is None
+
+
+# --------------------------------------------------------------------------- #
+# disk cache round-trip (provider back-compat)
+# --------------------------------------------------------------------------- #
+def test_spec_to_dict_from_dict_round_trips_provider():
+    spec = ModelSpec(
+        "anthropic/claude-3.5-sonnet",
+        200000,
+        8192,
+        frozenset({"max_tokens"}),
+        provider="anthropic",
+    )
+    d = ms._spec_to_dict(spec)
+    assert d["provider"] == "anthropic"
+    restored = ms._spec_from_dict(d)
+    assert restored.provider == "anthropic"
+
+
+def test_spec_from_dict_derives_provider_when_key_absent():
+    # Simulates a disk cache file written before the `provider` field existed.
+    d = {
+        "id": "openai/gpt-4o",
+        "context_length": 128000,
+        "max_completion_tokens": 4096,
+        "supported_parameters": ["max_tokens"],
+        "input_modalities": ["text"],
+    }
+    restored = ms._spec_from_dict(d)
+    assert restored.provider == "openai"
+
+
+# --------------------------------------------------------------------------- #
+# list_model_ids / list_providers
+# --------------------------------------------------------------------------- #
+def _spec(model_id, provider):
+    return ModelSpec(model_id, None, None, frozenset(), provider=provider)
+
+
+def test_list_model_ids_no_filter_returns_all_sorted(monkeypatch):
+    _seed(
+        monkeypatch,
+        {
+            "openai/gpt-4o": _spec("openai/gpt-4o", "openai"),
+            "anthropic/claude-3.5-sonnet": _spec("anthropic/claude-3.5-sonnet", "anthropic"),
+        },
+    )
+    assert ms.list_model_ids() == ["anthropic/claude-3.5-sonnet", "openai/gpt-4o"]
+
+
+def test_list_model_ids_filters_by_provider(monkeypatch):
+    _seed(
+        monkeypatch,
+        {
+            "openai/gpt-4o": _spec("openai/gpt-4o", "openai"),
+            "anthropic/claude-3.5-sonnet": _spec("anthropic/claude-3.5-sonnet", "anthropic"),
+            "anthropic/claude-3-opus": _spec("anthropic/claude-3-opus", "anthropic"),
+        },
+    )
+    assert ms.list_model_ids(provider="anthropic") == [
+        "anthropic/claude-3-opus",
+        "anthropic/claude-3.5-sonnet",
+    ]
+
+
+def test_list_model_ids_unknown_provider_returns_empty(monkeypatch):
+    _seed(monkeypatch, {"openai/gpt-4o": _spec("openai/gpt-4o", "openai")})
+    assert ms.list_model_ids(provider="ghost-vendor") == []
+
+
+def test_list_providers_returns_sorted_distinct(monkeypatch):
+    _seed(
+        monkeypatch,
+        {
+            "openai/gpt-4o": _spec("openai/gpt-4o", "openai"),
+            "anthropic/claude-3.5-sonnet": _spec("anthropic/claude-3.5-sonnet", "anthropic"),
+            "anthropic/claude-3-opus": _spec("anthropic/claude-3-opus", "anthropic"),
+        },
+    )
+    assert ms.list_providers() == ["anthropic", "openai"]
+
+
+def test_list_providers_excludes_empty_provider(monkeypatch):
+    _seed(monkeypatch, {"no-vendor-prefix": _spec("no-vendor-prefix", "")})
+    assert ms.list_providers() == []

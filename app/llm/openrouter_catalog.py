@@ -41,6 +41,7 @@ class ModelSpec:
     max_completion_tokens: int | None
     supported_parameters: frozenset[str]
     input_modalities: frozenset[str] = frozenset()
+    provider: str = ""
 
 
 # Process-wide catalog cache. ``None`` = not yet fetched; ``{}`` = fetch ran but
@@ -84,12 +85,15 @@ def _parse_entry(entry: dict) -> ModelSpec | None:
         else frozenset()
     )
 
+    provider = model_id.split("/", 1)[0] if "/" in model_id else ""
+
     return ModelSpec(
         id=model_id,
         context_length=context_length,
         max_completion_tokens=max_completion,
         supported_parameters=supported,
         input_modalities=input_modalities,
+        provider=provider,
     )
 
 
@@ -122,16 +126,22 @@ def _spec_to_dict(spec: ModelSpec) -> dict:
         "max_completion_tokens": spec.max_completion_tokens,
         "supported_parameters": sorted(spec.supported_parameters),
         "input_modalities": sorted(spec.input_modalities),
+        "provider": spec.provider,
     }
 
 
 def _spec_from_dict(d: dict) -> ModelSpec:
+    model_id = d["id"]
+    provider = d.get("provider")
+    if not provider:
+        provider = model_id.split("/", 1)[0] if "/" in model_id else ""
     return ModelSpec(
-        id=d["id"],
+        id=model_id,
         context_length=d.get("context_length"),
         max_completion_tokens=d.get("max_completion_tokens"),
         supported_parameters=frozenset(d.get("supported_parameters") or []),
         input_modalities=frozenset(d.get("input_modalities") or []),
+        provider=provider,
     )
 
 
@@ -174,9 +184,24 @@ def _catalog() -> dict[str, ModelSpec]:
     return _CATALOG
 
 
-def list_model_ids() -> list[str]:
-    """Sorted OpenRouter model ids from the cached catalog (empty if offline)."""
-    return sorted(_catalog().keys())
+def list_model_ids(provider: str | None = None) -> list[str]:
+    """Sorted OpenRouter model ids from the cached catalog (empty if offline).
+
+    ``provider`` optionally filters to one vendor (the ``vendor/slug`` prefix
+    of the model id, e.g. ``"anthropic"``) — see ``list_providers()`` to
+    discover valid values. ``None`` (default) returns every id, unchanged
+    from prior behavior. Note ``provider=""`` is a filter, not "no filter" —
+    it selects only ids with no ``/`` prefix.
+    """
+    specs = _catalog().values()
+    if provider is not None:
+        return sorted(s.id for s in specs if s.provider == provider)
+    return sorted(s.id for s in specs)
+
+
+def list_providers() -> list[str]:
+    """Sorted distinct vendor prefixes currently in the cached catalog."""
+    return sorted({s.provider for s in _catalog().values() if s.provider})
 
 
 def get_model_spec(model: str | None) -> ModelSpec | None:
