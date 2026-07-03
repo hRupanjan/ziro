@@ -31,6 +31,16 @@ hooks:
     matcher: "*run_shell"
     python: app.hooks.guards:shell_loop_guard
     on_error: allow
+  # Verification loop guard (langfuse session test-104): deny + steer once the
+  # SAME failure signature (pytest/go test/jest/mypy/tsc/rustc/panic/traceback)
+  # recurs 2+ runs in a row, even across edits that made the shell commands
+  # look different (shell-loop-guard misses that case — it only compares
+  # command text, not the underlying failure).
+  - name: verification-loop-guard
+    event: pre_tool
+    matcher: "*run_shell"
+    python: app.hooks.guards:verification_loop_guard
+    on_error: allow
 
 # ── Examples (downstream features ship the actual callables) ──────────────────
 #
