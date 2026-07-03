@@ -1362,3 +1362,88 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
     finally:
         loop.call_soon_threadsafe(loop.stop)
         t.join(timeout=5)
+
+
+async def test_question_modal_single_select_submit_dismisses_with_answer():
+    from app.tui.modals import QuestionModal
+
+    req = InterruptRequest(
+        kind=InterruptKind.ASK_USER_QUESTION,
+        reason="clarify",
+        payload={
+            "questions": [
+                {
+                    "header": "Auth method",
+                    "question": "Which auth method?",
+                    "options": [
+                        {"label": "OAuth", "description": ""},
+                        {"label": "API key", "description": ""},
+                    ],
+                    "multi_select": False,
+                }
+            ]
+        },
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(QuestionModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+
+        from textual.widgets import Button, RadioSet
+
+        radio_set = app.screen.query_one(RadioSet)
+        radio_set.action_toggle_button()  # select the first (focused) RadioButton
+        await pilot.pause()
+        submit = app.screen.query_one("#question-submit", Button)
+        for _ in range(10):
+            if submit.region:
+                break
+            await pilot.pause()
+        submit.press()
+        await pilot.pause()
+
+        assert result["value"].action == "answered"
+        assert result["value"].payload["answers"]["Auth method"] == ["OAuth"]
+
+
+async def test_question_modal_escape_answers_with_first_options():
+    from app.tui.modals import QuestionModal
+
+    req = InterruptRequest(
+        kind=InterruptKind.ASK_USER_QUESTION,
+        reason="clarify",
+        payload={
+            "questions": [
+                {
+                    "header": "Auth method",
+                    "question": "Which auth method?",
+                    "options": [
+                        {"label": "OAuth", "description": ""},
+                        {"label": "API key", "description": ""},
+                    ],
+                    "multi_select": False,
+                }
+            ]
+        },
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(QuestionModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+
+        assert result["value"].action == "answered"
+        assert result["value"].payload["answers"]["Auth method"] == ["OAuth"]

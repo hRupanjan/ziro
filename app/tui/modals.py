@@ -10,17 +10,25 @@ prompt renders (``render_interactive`` in ``app/graph/interrupts.py``), but as a
   ``InterruptResponse(action=<opt>, source="human")``.
 - ``HANDOFF`` → an :class:`Input` whose submitted text becomes the free-text
   reply (``InterruptResponse(action=<text>, source="human")``).
+
+:class:`QuestionModal` renders an ``ASK_USER_QUESTION`` :class:`InterruptRequest`
+(LLM-initiated clarifying questions, F-ask-user-question) as one
+:class:`RadioSet`/:class:`Checkbox` group per question, dismissing with
+``InterruptResponse(action="answered", payload={"answers": {...}})`` — the same
+contract the REPL's ``render_interactive`` produces, so ``app/clarify/tools.py``
+consumes both identically.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Checkbox, Input, RadioButton, RadioSet, Static
 
 from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 
@@ -130,3 +138,92 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.dismiss(InterruptResponse(action=event.value, source="human"))
+
+
+def _slug(text: str) -> str:
+    """Turn arbitrary question/option text into a valid Textual widget id
+    (``[a-zA-Z_][a-zA-Z0-9_-]*``) — headers/labels are free text (e.g. "Auth
+    method") and Textual's id grammar rejects spaces, so widget ids are built
+    from this slug while the original text stays the dict key in ``answers``."""
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", text).strip("_") or "q"
+    if slug[0].isdigit():
+        slug = f"q_{slug}"
+    return slug
+
+
+class QuestionModal(ModalScreen[InterruptResponse]):
+    """Render an ``ASK_USER_QUESTION`` :class:`InterruptRequest` as N questions,
+    each a :class:`RadioSet` (single-select) or a set of :class:`Checkbox`es
+    (multi-select), plus a free-text "Other" input. Dismisses with
+    ``InterruptResponse(action="answered", payload={"answers": {...}})`` — the
+    same contract ``render_interactive``'s ``_render_ask_user_question`` produces
+    for the REPL, so ``app/clarify/tools.py`` handles both identically.
+
+    Esc answers every question with its first (recommended) option rather than
+    blocking — mirrors the tool's own headless best-effort fallback.
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Use defaults", show=False),
+    ]
+
+    def __init__(self, req: InterruptRequest) -> None:
+        super().__init__()
+        self.req = req
+        self.questions: list[dict] = list(req.payload.get("questions", []))
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="modal"):
+            yield Static("⏸  clarifying question(s)", id="title", classes="modal-title")
+            for q in self.questions:
+                header_slug = _slug(q["header"])
+                yield Static(q["question"], classes="question-text")
+                if q.get("multi_select"):
+                    for opt in q["options"]:
+                        yield Checkbox(opt["label"], id=f"q-{header_slug}-opt-{_slug(opt['label'])}")
+                else:
+                    with RadioSet(id=f"radioset-{header_slug}"):
+                        for opt in q["options"]:
+                            yield RadioButton(opt["label"], id=f"q-{header_slug}-opt-{_slug(opt['label'])}")
+                yield Input(placeholder="Other (free text)…", id=f"other-{header_slug}")
+            yield Static("Enter/click Submit · Esc uses recommended defaults", classes="modal-hint")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Submit", id="question-submit", variant="primary")
+
+    def on_mount(self) -> None:
+        radio_sets = self.query(RadioSet)
+        if radio_sets:
+            radio_sets.first().focus()
+
+    def _collect_answers(self) -> dict[str, list[str] | str]:
+        answers: dict[str, list[str] | str] = {}
+        for q in self.questions:
+            header = q["header"]
+            header_slug = _slug(header)
+            other = self.query_one(f"#other-{header_slug}", Input).value.strip()
+            if other:
+                answers[header] = f"Other: {other}"
+                continue
+            if q.get("multi_select"):
+                selected = [
+                    opt["label"]
+                    for opt in q["options"]
+                    if self.query_one(f"#q-{header_slug}-opt-{_slug(opt['label'])}", Checkbox).value
+                ]
+                answers[header] = selected or [q["options"][0]["label"]]
+            else:
+                radio_set = self.query_one(f"#radioset-{header_slug}", RadioSet)
+                pressed = radio_set.pressed_button
+                label = pressed.label.plain if pressed is not None else q["options"][0]["label"]
+                answers[header] = [label]
+        return answers
+
+    def action_cancel(self) -> None:
+        answers = {q["header"]: [q["options"][0]["label"]] for q in self.questions}
+        self.dismiss(InterruptResponse(action="answered", payload={"answers": answers}, source="human"))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if (event.button.id or "") == "question-submit":
+            self.dismiss(
+                InterruptResponse(action="answered", payload={"answers": self._collect_answers()}, source="human")
+            )

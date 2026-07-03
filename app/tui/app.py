@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from app.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
-from app.graph.interrupts import InterruptRequest, InterruptResponse
+from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
     SessionSwitched,
@@ -43,7 +43,7 @@ from app.tui.messages import (
     ThemeChanged,
     UsageChanged,
 )
-from app.tui.modals import ApprovalModal
+from app.tui.modals import ApprovalModal, QuestionModal
 from app.tui.store import UIStore
 from app.tui.theme import apply_theme
 from app.tui.widgets import (
@@ -111,7 +111,7 @@ class DeepAgentTUI(App):
         # stopped/errored turn would otherwise leave it orphaned on the screen stack —
         # and an orphaned ModalScreen disables EVERY nav/scroll binding (check_action).
         # _drive's finally pops whatever is tracked here on any turn end.
-        self._approval_modal: "ApprovalModal | None" = None
+        self._approval_modal: "ApprovalModal | QuestionModal | None" = None
         # F26: a provided runner ⇒ already built (tests / back-compat). None ⇒ BOOT
         # mode — the shell paints and accepts input while the engine builds on a
         # background thread; the built runner arrives via attach_runner(). Input typed
@@ -1053,7 +1053,8 @@ class DeepAgentTUI(App):
         # Don't leave the slash-command popup open behind the modal — it would capture
         # Up/Down after the modal closes (the user-reported "popup + modal" freeze).
         self._hide_suggestions()
-        modal = ApprovalModal(req)
+        modal_cls = QuestionModal if req.kind == InterruptKind.ASK_USER_QUESTION else ApprovalModal
+        modal = modal_cls(req)
         # Track it so a stopped/errored turn can pop it: push_screen_wait shields the
         # modal from this turn's cancellation, so without cleanup it would orphan on the
         # stack and disable every nav/scroll binding (check_action gates on ModalScreen).
