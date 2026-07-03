@@ -54,7 +54,7 @@ hooks:
 #   - name: shell_audit_pre
 #     event: pre_tool
 #     matcher: "shell:*"
-#     shell: "logger -t deepagent-hook 'pre {tool} {args_json}'"
+#     shell: "logger -t ziro-hook 'pre {tool} {args_json}'"
 #     on_error: allow
 #
 #   # Plan 05 — memory reflection once per finished turn

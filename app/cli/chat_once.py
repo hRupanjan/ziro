@@ -128,7 +128,7 @@ async def status(user_id: str, job_id: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="DeepAgent — single-shot LLM-operable invocation"
+        description="Ziro — single-shot LLM-operable invocation"
     )
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")

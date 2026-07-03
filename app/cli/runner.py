@@ -1,4 +1,4 @@
-"""Shared run-one-turn core for every DeepAgent front-end (TUI, ``-p`` headless,
+"""Shared run-one-turn core for every Ziro front-end (TUI, ``-p`` headless,
 the ``chat_once`` single-shot).
 
 Owns the single copy of: profile resolve → build llm/registry/graph → the

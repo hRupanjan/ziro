@@ -546,7 +546,7 @@ def _launch_tui(args) -> bool:
         finally:
             graph_loop.close()
 
-    thread = threading.Thread(target=_bg, name="deepagent-graph", daemon=True)
+    thread = threading.Thread(target=_bg, name="ziro-graph", daemon=True)
     thread.start()
     try:
         app.run()  # paints the shell immediately; the engine attaches when built
@@ -561,7 +561,7 @@ def main() -> None:
     import json
     import sys
 
-    parser = argparse.ArgumentParser(description="DeepAgent — LangGraph conversational agent")
+    parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
     parser.add_argument(

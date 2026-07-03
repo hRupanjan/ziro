@@ -33,7 +33,7 @@ def _write(tmp_path: Path, data: dict) -> Path:
 def _base_launch() -> dict:
     return {
         "version": "0.2.0",
-        "configurations": [{"name": "DeepAgent: Run (pick agent)"}],
+        "configurations": [{"name": "Ziro: Run (pick agent)"}],
         "inputs": [
             {"id": "userId", "type": "promptString", "default": "test-user"},
             {
@@ -74,7 +74,7 @@ def test_sync_preserves_other_inputs_and_configurations(tmp_path, monkeypatch):
     launch_sync.sync_launch_inputs(path, quiet=True)
     data = json.loads(path.read_text(encoding="utf-8"))
     assert data["version"] == "0.2.0"
-    assert data["configurations"] == [{"name": "DeepAgent: Run (pick agent)"}]
+    assert data["configurations"] == [{"name": "Ziro: Run (pick agent)"}]
     assert any(i["id"] == "userId" for i in data["inputs"])  # untouched
 
 

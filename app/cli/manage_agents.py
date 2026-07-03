@@ -324,7 +324,7 @@ def cmd_set_default(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Manage DeepAgent multi-agent profiles")
+    parser = argparse.ArgumentParser(description="Manage Ziro multi-agent profiles")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("list", help="List agents and their on/off state").set_defaults(func=cmd_list)
