@@ -176,6 +176,16 @@ def test_ask_user_question_rejects_too_many_questions_per_config():
     assert "1" in out and "question" in out.lower()
 
 
+def test_ask_user_question_max_questions_config_cannot_widen_past_schema_ceiling():
+    cfg = ClarifyConfig(max_questions=20)  # misconfigured — should not widen past 4
+    tool = _get_clarify_tool(cfg)
+    five_questions = _questions_payload() * 5
+    for i, q in enumerate(five_questions):
+        q["header"] = f"Q{i}"
+    out = tool.invoke({"questions": five_questions})
+    assert "4" in out and "question" in out.lower()
+
+
 def test_ask_user_question_rejects_too_many_options_per_config(monkeypatch):
     monkeypatch.setattr("app.graph.interrupts.interrupt", lambda payload: {"action": "answered", "payload": {"answers": {}}})
     cfg = ClarifyConfig(max_options=2)

@@ -35,10 +35,13 @@ def make_clarify_tools(cfg: ClarifyConfig | None = None) -> list:
         """Ask the user 1-4 clarifying questions with 2-4 options each when a
         task is ambiguous or underspecified. Use this before proceeding on
         unclear requirements — not for things you can infer from context.
-        Each question may allow selecting multiple options (multi_select)."""
-        if not (1 <= len(questions) <= ccfg.max_questions):
+        Each question may allow selecting multiple options (multi_select).
+        A stricter per-agent policy may further limit these ranges; if your
+        call is rejected, retry with fewer questions or options."""
+        effective_max_questions = min(ccfg.max_questions, 4)
+        if not (1 <= len(questions) <= effective_max_questions):
             return (
-                f"Invalid ask_user_question call: expected 1-{ccfg.max_questions} "
+                f"Invalid ask_user_question call: expected 1-{effective_max_questions} "
                 f"questions, got {len(questions)}. Retry with a valid number of questions."
             )
         for q in questions:
