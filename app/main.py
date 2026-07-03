@@ -34,13 +34,13 @@ def render_banner(
     agent_id: str, model: str, user_id: str, thread_id: str,
     effort: str | None = None, name: str | None = None,
 ) -> Group:
-    """The REPL startup banner: amber rule, DEEPAGENT wordmark, dim session lines.
+    """The REPL startup banner: amber rule, ZIRO wordmark, dim session lines.
 
     ``name`` (the meta.yaml display name) is shown as the agent's identity; the
     machine ``agent_id`` is still used for the copy-paste resume command. ``effort``
     (F15) appends the live reasoning effort to the head line when set."""
     head = Text()
-    head.append("DEEPAGENT", style="wordmark")
+    head.append("ZIRO", style="wordmark")
     head.append("    ")
     head.append(f"{name or agent_id} / {model or 'env default'}", style="agent")
     if effort:

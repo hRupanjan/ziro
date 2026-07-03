@@ -66,7 +66,7 @@ async def test_header_bar_renders_wordmark_and_session():
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="gpt-4o")
-    assert "DEEPAGENT" in hb.last_text
+    assert "ZIRO" in hb.last_text
     assert "researcher" in hb.last_text
     assert "gpt-4o" in hb.last_text
 
@@ -80,7 +80,7 @@ async def test_app_mounts_header_and_activates_carbon_theme():
     async with app.run_test() as pilot:
         await pilot.pause()
         header = app.query_one(HeaderBar)
-        assert "DEEPAGENT" in header.last_text
+        assert "ZIRO" in header.last_text
         assert "fake" in header.last_text          # agent id from the fake profile
         assert app.theme == "deepagent-carbon"     # theme activated on mount
 

@@ -81,7 +81,7 @@ class ChatInput(TextArea):
 
 
 class HeaderBar(Static):
-    """Top identity strip: ``DEEPAGENT`` wordmark + ``agent / model`` (steel, dim).
+    """Top identity strip: ``ZIRO`` wordmark + ``agent / model`` (steel, dim).
 
     The accent rule beneath it lives in the stylesheet (``#header`` border-bottom),
     so this widget only renders the one line of text. Colors follow the active theme."""
@@ -107,7 +107,7 @@ class HeaderBar(Static):
         steel = active().secondary
         eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
         text = (
-            f"[b]DEEPAGENT[/b]    "
+            f"[b]ZIRO[/b]    "
             f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{eff}"
         )
         self.last_text = text

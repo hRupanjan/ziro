@@ -21,7 +21,7 @@ def test_render_banner_contains_wordmark_and_session_without_raising():
     console = Console(theme=REPL_THEME, color_system="standard", record=True, width=80)
     console.print(banner)
     out = console.export_text()
-    assert "DEEPAGENT" in out
+    assert "ZIRO" in out
     assert "researcher" in out
     assert "gpt-4o" in out
     assert "dev_researcher_abc123" in out
