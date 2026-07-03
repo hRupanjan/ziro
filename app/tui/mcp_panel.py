@@ -9,7 +9,7 @@ manager re-ingests tools itself, so a reconnect makes tools reappear in
 ``search_tools`` automatically.
 
 The panel awaits manager coroutines through a ``submit`` callable handed in by the
-app (``DeepAgentTUI._submit``), which marshals onto the graph loop the manager
+app (``ZiroTUI._submit``), which marshals onto the graph loop the manager
 lives on. In tests ``submit`` simply awaits inline.
 
 OAuth is delegated entirely to F18: this module runs no authorization-code or
@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 _POLL_INTERVAL_S = 1.0
 
 # A "submit" maps a coroutine onto the loop the manager lives on. The app passes
-# DeepAgentTUI._submit (graph-loop marshalling); tests pass an inline awaiter.
+# ZiroTUI._submit (graph-loop marshalling); tests pass an inline awaiter.
 Submit = Callable[[Coroutine[Any, Any, Any]], Awaitable[Any]]
 
 _STATE_GLYPH = {

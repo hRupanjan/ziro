@@ -282,12 +282,12 @@ async def test_app_check_action_lets_arrows_through_to_modal():
     """The priority Up/Down suggestion bindings must yield to a modal so the panel's
     table receives arrow keys (root cause of the no-traversal bug)."""
     from tests.test_tui import _FakeRunner
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from app.tui.mcp_panel import McpPanel
 
     runner = _FakeRunner()
     runner.mcp_manager = make_manager(alpha=_up("alpha"))  # type: ignore[attr-defined]
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         # no modal + the suggestion popup showing → suggestion nav enabled (Up/Down
@@ -453,12 +453,12 @@ async def test_close_button_dismisses_panel():
 
 async def test_tui_open_mcp_pushes_panel():
     from tests.test_tui import _FakeRunner
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from app.tui.mcp_panel import McpPanel
 
     runner = _FakeRunner()
     runner.mcp_manager = make_manager(alpha=_up("alpha"))  # type: ignore[attr-defined]
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/mcp")
@@ -470,12 +470,12 @@ async def test_tui_open_mcp_pushes_panel():
 
 async def test_tui_mcp_without_manager_shows_notice():
     from tests.test_tui import _FakeRunner
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from app.tui.mcp_panel import McpPanel
     from app.tui.widgets import TranscriptLog
 
     runner = _FakeRunner()  # no mcp_manager attribute set → None
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/mcp")

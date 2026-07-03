@@ -231,10 +231,10 @@ def _usable() -> int:
 async def test_meter_mounted_hidden_initially():
     async def body():
         from tests.test_tui import _FakeRunner
-        from app.tui.app import DeepAgentTUI
+        from app.tui.app import ZiroTUI
         from app.tui.widgets import ContextMeter
 
-        app = DeepAgentTUI(_FakeRunner())
+        app = ZiroTUI(_FakeRunner())
         async with app.run_test() as pilot:
             await pilot.pause()
             meter = app.query_one(ContextMeter)
@@ -246,10 +246,10 @@ async def test_meter_mounted_hidden_initially():
 async def test_meter_hidden_at_30pct_visible_at_80pct():
     async def body():
         from tests.test_tui import _FakeRunner
-        from app.tui.app import DeepAgentTUI
+        from app.tui.app import ZiroTUI
         from app.tui.widgets import ContextMeter
 
-        app = DeepAgentTUI(_FakeRunner())
+        app = ZiroTUI(_FakeRunner())
         async with app.run_test() as pilot:
             await pilot.pause()
             meter = app.query_one(ContextMeter)
@@ -277,11 +277,11 @@ async def test_meter_hidden_at_30pct_visible_at_80pct():
 async def test_meter_follows_model_switch():
     async def body():
         from tests.test_tui import _FakeRunner
-        from app.tui.app import DeepAgentTUI
+        from app.tui.app import ZiroTUI
         from app.tui.widgets import ContextMeter
 
         runner = _FakeRunner()
-        app = DeepAgentTUI(runner)
+        app = ZiroTUI(runner)
         async with app.run_test() as pilot:
             await pilot.pause()
             meter = app.query_one(ContextMeter)

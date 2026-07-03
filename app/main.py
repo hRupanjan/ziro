@@ -489,7 +489,7 @@ def _launch_tui(args) -> bool:
     OFF the UI loop, so the interface never freezes (and never gets Ctrl+C'd into a
     terminal stuck in mouse-reporting mode)."""
     try:
-        from app.tui.app import DeepAgentTUI  # F26: torch-free import → shell paints fast
+        from app.tui.app import ZiroTUI  # F26: torch-free import → shell paints fast
     except ImportError:
         return False
     import threading
@@ -511,7 +511,7 @@ def _launch_tui(args) -> bool:
 
     # F26: the app boots WITHOUT a runner — it paints a usable shell immediately and
     # accepts (queues) input; the background build hands it the engine via attach_runner.
-    app = DeepAgentTUI(
+    app = ZiroTUI(
         graph_loop=graph_loop,
         initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
     )

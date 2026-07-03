@@ -255,7 +255,7 @@ def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
 def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/mcp: print the live MCP server status table.
 
-    REPL surface (the TUI opens a panel instead — see DeepAgentTUI.action_open_mcp).
+    REPL surface (the TUI opens a panel instead — see ZiroTUI.action_open_mcp).
     ``status()`` is synchronous and non-raising (F18), so the handler stays sync and
     makes no graph/model call. With an argument, show that one server's tools."""
     manager = getattr(session, "mcp_manager", None)
@@ -312,7 +312,7 @@ def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
 def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/skills: list the skills the agent can reach (name + description).
 
-    REPL surface (the TUI opens a popup instead — see DeepAgentTUI.action_open_skills).
+    REPL surface (the TUI opens a popup instead — see ZiroTUI.action_open_skills).
     Reads the on-disk skills library directly, so it is honest regardless of whether
     the vector index has been built. No graph/model call."""
     from app.core.skills_catalog import list_skills

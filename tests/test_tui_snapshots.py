@@ -11,7 +11,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.tui.app import DeepAgentTUI
+from app.tui.app import ZiroTUI
 
 
 @dataclass
@@ -50,9 +50,9 @@ class _SnapRunner:
         return []
 
 
-def snap_app_factory(runner: Any | None = None) -> DeepAgentTUI:
-    """A DeepAgentTUI wired to a deterministic runner, carbon theme pinned."""
-    return DeepAgentTUI(runner or _SnapRunner(), initial_theme="carbon")
+def snap_app_factory(runner: Any | None = None) -> ZiroTUI:
+    """A ZiroTUI wired to a deterministic runner, carbon theme pinned."""
+    return ZiroTUI(runner or _SnapRunner(), initial_theme="carbon")
 
 
 def test_idle_ui(snap_compare):

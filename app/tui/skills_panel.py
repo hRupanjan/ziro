@@ -1,6 +1,6 @@
 """The Skills panel for the DeepAgent TUI — a read-only popup over the skills library.
 
-Opened by ``/skills`` (or :meth:`DeepAgentTUI.action_open_skills`). A
+Opened by ``/skills`` (or :meth:`ZiroTUI.action_open_skills`). A
 :class:`textual.screen.ModalScreen` that lists every skill the agent can reach
 (``app.core.skills_catalog.list_skills``) with its name + description. It is
 purely informational — it never runs a turn or mutates state — so it is safe to

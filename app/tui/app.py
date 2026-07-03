@@ -1,4 +1,4 @@
-"""DeepAgent terminal UI (Textual) — F12.
+"""Ziro terminal UI (Textual) — F12.
 
 A thin front-end over :class:`app.cli.runner.TurnRunner`: read input →
 ``run_turn`` with an async approval-modal renderer + an event sink → paint the
@@ -59,8 +59,8 @@ from app.tui.widgets import (
 )
 
 
-class DeepAgentTUI(App):
-    """The DeepAgent Textual application."""
+class ZiroTUI(App):
+    """The Ziro Textual application."""
 
     CSS_PATH = "styles.tcss"
     BINDINGS = [
@@ -1091,4 +1091,4 @@ class DeepAgentTUI(App):
 
 def run_tui(runner: TurnRunner) -> None:
     """Synchronous launcher (assumes ``runner.session()`` already entered)."""
-    DeepAgentTUI(runner).run()
+    ZiroTUI(runner).run()
