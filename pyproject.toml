@@ -1,6 +1,6 @@
 [project]
 name = "ziro"
-version = "0.1.0"
+dynamic = ["version"]  # version derived from the git tag by hatch-vcs (see [tool.hatch.version])
 description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and Langfuse"
 readme = "README.md"
 requires-python = ">=3.11.9"
@@ -110,8 +110,19 @@ packages = ["app", "ziro", "skills"]
 "flavours" = "flavours"          # (F22) bundled flavour manifests
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+# F19-release: version comes from the latest `v*` git tag (no manual pyproject
+# bump). `git tag v0.2.0 && git push --tags` -> the built wheel is 0.2.0. An
+# untagged/dirty working tree builds a dev version (e.g. 0.2.0.dev3+g<sha>).
+[tool.hatch.version]
+source = "vcs"
+
+# Stamp the resolved version into the SDK package so `ziro.__version__` and
+# `importlib.metadata.version("ziro")` agree. Generated file — gitignored.
+[tool.hatch.build.hooks.vcs]
+version-file = "ziro/_version.py"
 
 [project.scripts]
 ziro      = "app.main:main"

@@ -20,7 +20,11 @@ __all__ = [
     "StreamEvent",
 ]
 
-__version__ = "0.1.0"  # SDK semver; tracks the wheel until the surface stabilizes
+try:
+    # Written at build time by hatch-vcs from the git tag (see pyproject.toml).
+    from ziro._version import __version__
+except ImportError:  # raw source tree with no tag / no VCS metadata
+    __version__ = "0.0.0+unknown"
 
 if TYPE_CHECKING:  # for type-checkers / IDEs only — no runtime import cost
     from ziro.agent import Ziro
