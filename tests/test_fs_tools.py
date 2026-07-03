@@ -3,8 +3,8 @@ from app.fs.models import FsConfig
 
 
 def _tools(monkeypatch, tmp_path):
-    """Build fs tools rooted at tmp_path (patch PROJECT_ROOT in the module)."""
-    monkeypatch.setattr(fs_tools, "PROJECT_ROOT", tmp_path)
+    """Build fs tools rooted at tmp_path (patch WORKSPACE_ROOT in the module)."""
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
     return {t.name: t for t in fs_tools.make_fs_tools(FsConfig())}
 
 
@@ -131,7 +131,7 @@ def test_glob_confinement(monkeypatch, tmp_path):
 
 
 def _write_tools(monkeypatch, tmp_path, cfg=None):
-    monkeypatch.setattr(fs_tools, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
     return {t.name: t for t in fs_tools.make_fs_write_tools(cfg or FsConfig())}
 
 

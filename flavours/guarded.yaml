@@ -1,0 +1,11 @@
+# Safety-first — local PII (Presidio/spaCy) + Llama-Guard guardrails enabled.
+name: guarded
+description: Safety-first — local PII + Llama-Guard guardrails enabled.
+default_agent: default
+agents: [default]
+capabilities: [guardrails-local]
+policies:
+  default/guardrails_policy.yaml:
+    enable_input_guard: true
+    enable_output_guard: true
+model: null

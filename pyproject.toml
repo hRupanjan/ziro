@@ -1,6 +1,6 @@
 [project]
 name = "ziro"
-version = "0.1.0"
+dynamic = ["version"]  # version derived from the git tag by hatch-vcs (see [tool.hatch.version])
 description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and Langfuse"
 readme = "README.md"
 requires-python = ">=3.11.9"
@@ -37,19 +37,32 @@ dependencies = [
     "langfuse>=4.12.0",
     # Utilities
     "httpx", # web_fetch tool HTTP client (F-webfetch); also a LangChain transitive dep
-    "sounddevice>=0.4", # mic capture + speaker playback (voice I/O, F11)
     "python-dotenv",
     "rich>=13.0",
-    # PII detection — Presidio needs the spaCy en_core_web_lg model, declared as a
-    # direct-URL dependency so `uv sync` installs and keeps it (instead of pruning it).
-    "presidio-analyzer>=2.2",
-    "en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
-    # Llama Guard 3 GGUF — CPU-only install, no CUDA required
-    # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
-    "llama-cpp-python>=0.3",
     "loguru>=0.7.3",
     "textual>=8.2.7",
 ]
+
+# F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
+# install is the text core (LangChain/LangGraph + FAISS/sqlite + rich/textual +
+# the RAG embedding stack: torch/transformers/sentence-transformers). Heavy /
+# native guardrail + voice backends are opt-in. These extra NAMES are the F21
+# capability-install targets — keep them stable.
+[project.optional-dependencies]
+# Local content-safety + PII backends (Presidio needs the spaCy en_core_web_lg
+# model as a direct URL; Llama Guard needs llama-cpp-python).
+guardrails-local = [
+    "presidio-analyzer>=2.2",
+    "en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
+    "llama-cpp-python>=0.3", # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
+]
+# Local speech backends + audio device I/O (F11 Voice).
+voice-local = [
+    "faster-whisper>=1.0", # local STT (CPU int8)
+    "piper-tts>=1.2",      # local TTS (CPU)
+    "sounddevice>=0.4",    # mic capture + speaker playback
+]
+all = ["ziro[guardrails-local,voice-local]"]
 
 [dependency-groups]
 dev = [
@@ -60,25 +73,56 @@ dev = [
     "textual-dev>=1.8.0",
     "pytest-textual-snapshot>=1.0.0",
 ]
-
-# Optional local voice-model backends (F11 Voice I/O). Mirrors the documented
-# guardrails-local group: a text-only or cloud-only install carries no audio-model
-# weight. Install with `uv sync --group voice-local`.
-voice-local = [
-    "faster-whisper>=1.0", # local STT (CPU int8)
-    "piper-tts>=1.2",      # local TTS (CPU)
+# uv dev mirror of the PyPI extras above, so a `uv sync` dev checkout still gets
+# the guardrail + voice backends (kept installed by default via default-groups).
+guardrails-local = [
+    "presidio-analyzer>=2.2",
+    "en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
+    "llama-cpp-python>=0.3",
 ]
+voice-local = [
+    "faster-whisper>=1.0",
+    "piper-tts>=1.2",
+    "sounddevice>=0.4",
+]
+
+[tool.uv]
+# A dev `uv sync` keeps guardrails/voice available (tests exercise them). A lean
+# pipx/PyPI install honors the extras above instead.
+default-groups = ["dev", "guardrails-local", "voice-local"]
 
 # Required because en_core_web_lg above is a direct URL (PEP 508) dependency.
 [tool.hatch.metadata]
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-packages = ["app", "skills"]
+# `packages` ships every file under app/ and skills/ — including agent YAML,
+# registry.yaml, SKILL.md + references, AND the dot-dir .subagents/*.agent.md
+# (verified in the built wheel). No force-include is needed for this hatchling
+# version. F20 adds "ziro" — the public, importable SDK package (the console
+# SCRIPT `ziro` and the import PACKAGE `ziro` coexist).
+packages = ["app", "ziro", "skills"]
+
+# Ship the PEP 561 marker so `import ziro` is fully typed for consumers (py.typed
+# is not a .py file, so force-include it).
+[tool.hatch.build.targets.wheel.force-include]
+"ziro/py.typed" = "ziro/py.typed"
+"flavours" = "flavours"          # (F22) bundled flavour manifests
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+# F19-release: version comes from the latest `v*` git tag (no manual pyproject
+# bump). `git tag v0.2.0 && git push --tags` -> the built wheel is 0.2.0. An
+# untagged/dirty working tree builds a dev version (e.g. 0.2.0.dev3+g<sha>).
+[tool.hatch.version]
+source = "vcs"
+
+# Stamp the resolved version into the SDK package so `ziro.__version__` and
+# `importlib.metadata.version("ziro")` agree. Generated file — gitignored.
+[tool.hatch.build.hooks.vcs]
+version-file = "ziro/_version.py"
 
 [project.scripts]
 ziro      = "app.main:main"

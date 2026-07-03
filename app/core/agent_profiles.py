@@ -39,6 +39,7 @@ from app.core.config import (
 if TYPE_CHECKING:
     from app.clarify.models import ClarifyConfig
     from app.compaction.models import CompactionConfig
+    from app.core.flavours import FlavourManifest
     from app.core.retry import RetryConfig
     from app.fs.models import FsConfig
     from app.handoff.models import HandoffConfig
@@ -53,8 +54,52 @@ if TYPE_CHECKING:
     from app.voice.models import VoiceConfig
     from app.webfetch.models import WebFetchConfig
 
-from app.core.paths import AGENTS_DIR
+from app.core.paths import (
+    AGENTS_DIR,
+    BUNDLED_SKILLS_DIR,
+    PACKAGE_ROOT,
+    find_project_root,
+    project_config_dir,
+    resolve_config_layers,
+)
+
 MANIFEST = AGENTS_DIR / "registry.yaml"
+
+
+def _agents_root(layer: Path) -> Path:
+    """The agents directory for a config layer. The bundled layer keeps agents
+    inside the package (``app/agents``); project/user layers use ``<layer>/agents``."""
+    return AGENTS_DIR if layer == PACKAGE_ROOT else layer / "agents"
+
+
+def _subagents_root(layer: Path) -> Path:
+    """The ``.subagents/`` directory for a config layer (bundled: ``app/agents/.subagents``)."""
+    return SUBAGENTS_DIR if layer == PACKAGE_ROOT else layer / ".subagents"
+
+
+def _is_within(child: Path, parent: Path | None) -> bool:
+    """True if ``child`` is ``parent`` or lives under it (both resolved)."""
+    if parent is None:
+        return False
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _untrusted_project_ziro() -> Path | None:
+    """The project ``.ziro`` dir *iff* it exists and is NOT trusted — the layer
+    from which dangerous config files (permissions/mcp/hooks) must be ignored.
+    Returns None when there is no project layer or it is trusted."""
+    proj_root = find_project_root()
+    if proj_root is None:
+        return None
+    from app.core import trust
+
+    if trust.is_trusted(proj_root):
+        return None
+    return project_config_dir()
 # Subagents are single-file ``*.agent.md`` definitions housed here, kept separate
 # from the top-level agent folders. A dot-prefixed dir, so the agent-folder
 # enumeration (``all_agent_profiles``) skips it and subagents never appear in the
@@ -92,11 +137,31 @@ class AgentProfile:
     skills: list[str] = field(default_factory=list)
 
     def _resolve(self, filename: str) -> Path:
-        """Return the per-agent file if present, else the project-root file."""
-        if self.config_dir is not None:
+        """First existing copy of ``filename``, searching most-specific first:
+        the explicit per-agent ``config_dir`` → each config layer's
+        ``agents/<id>/filename`` then ``<layer>/filename`` → (nothing → a
+        cwd-relative path, so the loader degrades to built-in defaults).
+
+        Trust gate (F19b): a *dangerous* file (permissions / mcp / hooks) is
+        never read from an **untrusted** project ``.ziro`` layer — it falls
+        through to the user / bundled layers, so an untrusted project can neither
+        widen permissions nor launch stdio MCP / shell hooks."""
+        from app.core.trust import DANGEROUS_PROJECT_FILES
+
+        untrusted = _untrusted_project_ziro() if filename in DANGEROUS_PROJECT_FILES else None
+        if self.config_dir is not None and not _is_within(self.config_dir, untrusted):
             candidate = self.config_dir / filename
             if candidate.exists():
                 return candidate
+        for layer in resolve_config_layers():
+            if untrusted is not None and layer == untrusted:
+                continue  # skip the dangerous file from the untrusted project layer
+            scoped = _agents_root(layer) / self.agent_id / filename
+            if scoped.exists():
+                return scoped
+            root = layer / filename
+            if root.exists():
+                return root
         return Path(filename)
 
     def load_agent_config(self) -> dict:
@@ -212,10 +277,14 @@ class AgentProfile:
 
 
 def _read_manifest() -> dict:
-    if not MANIFEST.exists():
-        return {}
-    with MANIFEST.open() as f:
-        return yaml.safe_load(f) or {}
+    """The default-agent manifest, resolved most-specific-first across layers so a
+    project (or user) can pick its own default agent."""
+    for layer in resolve_config_layers():
+        mp = _agents_root(layer) / "registry.yaml"
+        if mp.exists():
+            with mp.open() as f:
+                return yaml.safe_load(f) or {}
+    return {}
 
 
 def default_agent_id() -> str:
@@ -237,17 +306,23 @@ def _root_fallback_profile() -> AgentProfile:
 
 
 def _load_profile_dir(agent_dir: Path) -> AgentProfile:
+    """Build a profile from a single agent dir (no layering) — used directly by
+    tests and internally by the layered builder for the single-layer case."""
     meta: dict = {}
     meta_path = agent_dir / "meta.yaml"
     if meta_path.exists():
         with meta_path.open() as f:
             meta = yaml.safe_load(f) or {}
     agent_id = agent_dir.name
+    return _profile_from_meta(agent_id, meta, config_dir=agent_dir)
+
+
+def _profile_from_meta(agent_id: str, meta: dict, config_dir: Path) -> AgentProfile:
     return AgentProfile(
         agent_id=agent_id,
         name=meta.get("name", agent_id),
         description=meta.get("description", ""),
-        config_dir=agent_dir,
+        config_dir=config_dir,
         enabled=bool(meta.get("enabled", True)),
         model=(meta.get("model") or None),
         provider=(meta.get("provider") or None),
@@ -255,17 +330,51 @@ def _load_profile_dir(agent_dir: Path) -> AgentProfile:
     )
 
 
+def _layer_agent_dirs(agent_id: str) -> list[Path]:
+    """Every existing ``agents/<id>`` dir across layers, most-specific first."""
+    dirs: list[Path] = []
+    for layer in resolve_config_layers():
+        d = _agents_root(layer) / agent_id
+        if d.is_dir():
+            dirs.append(d)
+    return dirs
+
+
+def _build_layered_profile(agent_id: str) -> AgentProfile:
+    """Merge an agent's ``meta.yaml`` across layers (lower layers fill unset keys);
+    ``config_dir`` = the most-specific layer's dir, so ``_resolve`` reads that
+    layer's policy files first and inherits the rest from lower layers."""
+    dirs = _layer_agent_dirs(agent_id)
+    if not dirs:
+        return _root_fallback_profile()
+    meta: dict = {}
+    for d in reversed(dirs):  # lowest layer first; higher layers override
+        mp = d / "meta.yaml"
+        if mp.exists():
+            with mp.open() as f:
+                meta.update(yaml.safe_load(f) or {})
+    return _profile_from_meta(agent_id, meta, config_dir=dirs[0])
+
+
 def all_agent_profiles() -> list[AgentProfile]:
-    """Every agent folder, regardless of its enabled flag (for management/lookup)."""
-    profiles: list[AgentProfile] = []
-    if AGENTS_DIR.exists():
-        for child in sorted(AGENTS_DIR.iterdir()):
+    """Every agent across all config layers (project → user → bundled), regardless
+    of its enabled flag. A higher layer's ``<id>`` shadows a lower one; a project
+    can add new agents or override bundled ones (whole dir or a single policy)."""
+    ordered_ids: list[str] = []
+    seen: set[str] = set()
+    for layer in resolve_config_layers():
+        root = _agents_root(layer)
+        if not root.exists():
+            continue
+        for child in sorted(root.iterdir()):
             if child.is_dir() and not child.name.startswith((".", "_")):
-                profiles.append(_load_profile_dir(child))
-    if not profiles:
-        # No agent folders defined → fall back to a single root-config agent.
-        profiles.append(_root_fallback_profile())
-    return profiles
+                if child.name not in seen:
+                    seen.add(child.name)
+                    ordered_ids.append(child.name)
+    if not ordered_ids:
+        # No agent folders anywhere → fall back to a single root-config agent.
+        return [_root_fallback_profile()]
+    return [_build_layered_profile(aid) for aid in ordered_ids]
 
 
 def list_agent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
@@ -334,10 +443,22 @@ def _load_subagent_md(md_path: Path) -> AgentProfile:
 
 
 def all_subagent_profiles() -> list[AgentProfile]:
-    """Every ``.subagents/*.agent.md`` definition, regardless of its enabled flag."""
-    from app.core.agent_md import find_agent_mds
+    """Every ``.subagents/*.agent.md`` across layers (project → user → bundled),
+    regardless of its enabled flag. A higher layer's ``<id>`` shadows a lower one."""
+    from app.core.agent_md import find_agent_mds, subagent_id_from_path
 
-    return [_load_subagent_md(p) for p in find_agent_mds(SUBAGENTS_DIR)]
+    profiles: list[AgentProfile] = []
+    seen: set[str] = set()
+    for layer in resolve_config_layers():
+        root = _subagents_root(layer)
+        if not root.exists():
+            continue
+        for md_path in find_agent_mds(root):
+            sid = subagent_id_from_path(md_path)
+            if sid not in seen:
+                seen.add(sid)
+                profiles.append(_load_subagent_md(md_path))
+    return profiles
 
 
 def list_subagent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
@@ -355,6 +476,48 @@ def get_subagent_profile(agent_id: str) -> AgentProfile:
             return profile
     available = ", ".join(p.agent_id for p in all_subagent_profiles()) or "(none)"
     raise ValueError(f"Unknown subagent '{agent_id}'. Available: {available}")
+
+
+# ---------------------------------------------------------------------------
+# Flavours — preset capability bundles (F22), resolved over the same layer chain
+# ---------------------------------------------------------------------------
+
+
+def _flavours_root(layer: Path) -> Path:
+    """The flavours dir for a config layer (``<layer>/flavours``). The bundled
+    layer is PACKAGE_ROOT, so its flavours live at the repo/package root."""
+    return layer / "flavours"
+
+
+def all_flavours() -> list["FlavourManifest"]:
+    """Every flavour across all layers; a higher layer's ``<name>`` shadows a lower
+    one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins."""
+    from app.core.flavours import load_flavour
+
+    seen: dict[str, "FlavourManifest"] = {}
+    for layer in resolve_config_layers():
+        root = _flavours_root(layer)
+        if not root.is_dir():
+            continue
+        for child in sorted(root.glob("*.yaml")):
+            man = load_flavour(child, source_layer=layer)
+            if man.name not in seen:  # first (most-specific) wins
+                seen[man.name] = man
+    return list(seen.values())
+
+
+def get_flavour(name: str) -> "FlavourManifest":
+    """Resolve a flavour by name across the layer chain. Raises on a miss."""
+    flavours = all_flavours()
+    for man in flavours:
+        if man.name == name:
+            return man
+    available = ", ".join(m.name for m in flavours) or "(none)"
+    raise ValueError(f"Unknown flavour '{name}'. Available: {available}")
+
+
+def list_flavour_names() -> list[str]:
+    return sorted(m.name for m in all_flavours())
 
 
 def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:

@@ -1,15 +1,17 @@
 import subprocess
 import sys
-from pathlib import Path
 
-from app.core.paths import DATA_DIR
+from app.core.paths import resolve_models_dir
 
-GGUF_PATH = Path("models/Llama-Guard-3-1B.Q4_K_M.gguf")
+# Model artifacts are per-user (large, global) — ~/.ziro/models in installed mode,
+# ./models in a dev checkout (F19a).
+MODELS_DIR = resolve_models_dir()
+GGUF_PATH = MODELS_DIR / "Llama-Guard-3-1B.Q4_K_M.gguf"
 
-# Default Piper voice for local TTS (F11). Downloaded into data/voices/ (gitignored)
+# Default Piper voice for local TTS (F11). Downloaded into <models>/voices/
 # only when the voice-local group is installed.
 DEFAULT_VOICE = "en_US-amy-medium"
-VOICES_DIR = DATA_DIR / "voices"
+VOICES_DIR = MODELS_DIR / "voices"
 
 
 def ensure_spacy() -> None:
@@ -26,12 +28,13 @@ def ensure_spacy() -> None:
 def ensure_gguf() -> None:
     if GGUF_PATH.exists():
         return
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
     print("[startup] Downloading Llama-Guard-3-1B GGUF...")
     subprocess.check_call([
         "huggingface-cli", "download",
         "QuantFactory/Llama-Guard-3-1B-GGUF",
         "--include", "Llama-Guard-3-1B.Q4_K_M.gguf",
-        "--local-dir", "./models",
+        "--local-dir", str(MODELS_DIR),
     ])
 
 

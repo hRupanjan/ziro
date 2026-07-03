@@ -27,10 +27,11 @@ from typing import Any, Generator
 import httpx
 from loguru import logger
 
-from app.core.paths import DATA_DIR
+from app.core.paths import resolve_user_data_dir
 from app.tools.mcp_models import OAuthConfig
 
-_OAUTH_DIR = DATA_DIR / "mcp_oauth"  # data/mcp_oauth/<server>.json, perms 0600
+# OAuth tokens are secrets — per-user, never inside a repo (~/.ziro/mcp_oauth).
+_OAUTH_DIR = resolve_user_data_dir() / "mcp_oauth"  # <root>/mcp_oauth/<server>.json, perms 0600
 _EXPIRY_SKEW_S = 60  # refresh this many seconds before the token actually expires
 
 

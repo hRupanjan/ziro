@@ -32,6 +32,8 @@ if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
+    from app.core.flavour_apply import ApplyFlavourResult
+    from app.core.flavours import FlavourManifest
     from app.tools.registry import ToolRegistry
 
 from app.graph.graph import build_graph
@@ -140,6 +142,11 @@ class TurnRunner:
         self.mcp_manager: "McpManager | None" = None
         # F25: the in-flight background MCP connect task (interactive paint-before-MCP).
         self._mcp_task: "asyncio.Task | None" = None
+        # F22/F23: flavour state + a queued async apply, mirroring ChatSession so the
+        # shared /flavour + /capability handlers drive this runner unchanged (the TUI
+        # delegates its command fall-through to the same CommandRegistry the REPL uses).
+        self.pending_coro: "Awaitable[None] | None" = None
+        self._last_flavour: "ApplyFlavourResult | None" = None
         self._config = self._build_config()
 
     def _build_config(self) -> RunnableConfig:
@@ -380,6 +387,56 @@ class TurnRunner:
             return list(snapshot.values.get("messages", [])) if snapshot else []
         except Exception:  # noqa: BLE001 — never let a transcript export crash the UI
             return []
+
+    @property
+    def capabilities(self):
+        """F23: a CapabilityManager bound to this session (live registry + profile).
+        The TUI capability panel and the SDK CapabilitiesHandle drive it."""
+        from app.capabilities.manager import build_session_manager
+
+        return build_session_manager(self.profile, self._registry, self._store)
+
+    # ---- ChatSession-shaped surface for the shared /flavour + /capability handlers
+    # (F22/F23). The handlers were written against ChatSession; expose the same names
+    # here so the TUI can delegate its command fall-through to the one CommandRegistry
+    # instead of maintaining a parallel hardcoded chain that drifts out of sync. ----
+
+    @property
+    def tool_registry(self) -> "ToolRegistry | None":
+        """Alias the live registry under the name the shared handlers expect."""
+        return self._registry
+
+    @property
+    def store(self) -> "BaseStore | None":
+        return self._store
+
+    @property
+    def active_flavour(self) -> str | None:
+        """Name of the last-applied flavour (F22), or None."""
+        return self._last_flavour.flavour.name if self._last_flavour else None
+
+    async def use_flavour(self, manifest: "FlavourManifest") -> "ApplyFlavourResult":
+        """/flavour use <name>: apply a flavour to this live session. Mirrors
+        ChatSession.use_flavour so the shared _flavour handler runs unchanged."""
+        from app.capabilities.manager import build_session_manager
+        from app.core.flavour_apply import apply_flavour
+
+        assert self._registry is not None  # session() builds it before any turn/command
+        manager = build_session_manager(self.profile, self._registry, self._store)
+        self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
+        return self._last_flavour
+
+    # apply_flavour drives the session through the rebuild_for_* names; the runner
+    # spells the same operations switch_*. Alias so the shared orchestration needs no
+    # per-front-end branching.
+    async def rebuild_for_agent(self, agent_id: str) -> None:
+        await self.switch_agent(agent_id)
+
+    async def rebuild_for_model(self, model: str) -> None:
+        await self.switch_model(model)
+
+    async def rebuild_for_effort(self, effort: str) -> None:
+        await self.switch_effort(effort)
 
     def make_human(self, raw_text: str, attach: list[str] | None):
         """F04 multimodal turn — the same parse/build both front-ends used."""

@@ -56,10 +56,17 @@ def configure_hf_offline() -> bool:
     """Set ``HF_HUB_OFFLINE``/``TRANSFORMERS_OFFLINE`` when safe. Returns True iff
     offline is in effect. MUST run before any ``huggingface_hub`` import.
 
-    Precedence: an explicit operator ``HF_HUB_OFFLINE`` is never overridden;
+    Precedence: ``ZIRO_NO_ENV_MUTATION=1`` disables all host-env mutation (for
+    embedders — ``import ziro`` must not silently touch the host process env);
+    an explicit operator ``HF_HUB_OFFLINE`` is never overridden;
     ``ZIRO_EMBEDDINGS_OFFLINE=1`` forces offline regardless of cache; otherwise
     we go offline only when the embeddings model is already cached.
     """
+    if os.environ.get("ZIRO_NO_ENV_MUTATION") == "1":
+        # Never write to the host env. Report the current offline state, but leave
+        # it to the operator to set HF_HUB_OFFLINE explicitly when embedding Ziro.
+        explicit_ro = os.environ.get("HF_HUB_OFFLINE")
+        return explicit_ro not in (None, "0", "", "false", "False")
     explicit = os.environ.get("HF_HUB_OFFLINE")
     if explicit is not None:  # respect an operator's explicit choice, either way
         return explicit not in ("0", "", "false", "False")

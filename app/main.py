@@ -423,24 +423,28 @@ def _silence_console_logging() -> None:
     """Redirect loguru + stdlib logging off the console to a file.
 
     The Textual TUI owns the terminal (alt-screen); any stray log line corrupts the
-    rendered UI. Route everything to ./data/logs/tui.log, silence ML-library output
-    (:func:`_silence_ml_output`), and log uncaught thread exceptions (a silent thread
-    death otherwise wedges the UI with no trace). Runs before the runner is built."""
+    rendered UI. Route everything to the per-project logs dir, silence ML-library
+    output (:func:`_silence_ml_output`), and log uncaught thread exceptions (a silent
+    thread death otherwise wedges the UI with no trace). Runs before the runner is
+    built."""
     import logging
-    import os
 
     from loguru import logger
 
+    from app.core.paths import resolve_workspace_data_dir
+
     _silence_ml_output()
 
-    os.makedirs("./data/logs", exist_ok=True)
+    log_dir = resolve_workspace_data_dir() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = str(log_dir / "tui.log")
     logger.remove()  # drop loguru's default stderr sink
-    logger.add("./data/logs/tui.log", level="INFO", enqueue=True)
+    logger.add(log_file, level="INFO", enqueue=True)
     # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
     root = logging.getLogger()
     for h in list(root.handlers):
         root.removeHandler(h)
-    root.addHandler(logging.FileHandler("./data/logs/tui.log", encoding="utf-8"))
+    root.addHandler(logging.FileHandler(log_file, encoding="utf-8"))
     root.setLevel(logging.WARNING)
 
     import threading
@@ -557,9 +561,54 @@ def _launch_tui(args) -> bool:
     return True
 
 
+def _maybe_prompt_trust() -> None:
+    """First interactive run in a new project directory → prompt to trust it
+    (F19b). Headless / non-TTY runs default to untrusted and never prompt. A dev
+    checkout auto-trusts its own repo, so this is a no-op there."""
+    import sys
+
+    try:
+        from app.core.paths import find_project_root
+        from app.core import trust
+    except Exception:  # noqa: BLE001
+        return
+    proj = find_project_root()
+    if proj is None or trust.is_trusted(proj):
+        return
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return  # non-interactive → stay untrusted (fail-closed)
+    stale = trust.is_recorded(proj)
+    note = " (its config changed since you trusted it)" if stale else ""
+    print(f"\nThis directory ships a .ziro/ project config{note}:\n  {proj}")
+    print("Trusting it lets its permissions/MCP/hooks/.env load. Only trust code you know.")
+    try:
+        ans = input("Trust this directory? [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        ans = ""
+    if ans in ("y", "yes"):
+        trust.record_trust(proj)
+        print("Trusted. Its project config will load.\n")
+    else:
+        print("Left untrusted — project permissions/MCP/hooks/.env are ignored.\n")
+
+
 def main() -> None:
     import json
     import sys
+
+    # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
+    # the chat session (the common case), parsed by the argparse below.
+    argv = sys.argv[1:]
+    if argv and argv[0] == "init":
+        from app.cli.init import main as init_main
+
+        sys.argv = ["ziro init", *argv[1:]]
+        return init_main()
+    if argv and argv[0] == "agents":
+        from app.cli.manage_agents import main as agents_main
+
+        sys.argv = ["ziro agents", *argv[1:]]
+        return agents_main()
 
     parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
@@ -621,6 +670,9 @@ def main() -> None:
             sys.exit(1)
         print(json.dumps(out, ensure_ascii=False) if args.json else out["reply"])
         return
+
+    # Interactive only: offer to trust a project .ziro/ before building the engine.
+    _maybe_prompt_trust()
 
     try:
         # 2) TUI — default on a real terminal when Textual is importable. Runs the

@@ -21,6 +21,45 @@ from app.guardrails.models import (
 )
 
 
+# F19c: once guardrails deps (presidio / llama-cpp / spaCy model) move to the
+# optional ``guardrails-local`` extra, an agent can have a guard ENABLED with the
+# deps absent. A configured guard that cannot run must **fail closed** (block +
+# name the fix), never wave traffic through — even if ``fail_open`` is set. A
+# genuine runtime/model error still honors ``fail_open``.
+_MISSING_DEP_FIX = "ziro capability add guardrails-local"
+
+
+def _is_missing_dep(exc: BaseException) -> bool:
+    """True if ``exc`` (or its cause/context chain) is an import failure."""
+    cur: BaseException | None = exc
+    seen: set[int] = set()
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        if isinstance(cur, (ImportError, ModuleNotFoundError)):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+def _backend_load_failure(exc: BaseException, fail_open: bool, label: str) -> "GuardrailDecision":
+    """Decision for a backend that failed to LOAD. Missing dependency → fail
+    closed (block) and name the fix; otherwise honor ``fail_open``."""
+    if _is_missing_dep(exc):
+        return GuardrailDecision(
+            allowed=False,
+            reason=(
+                f"{label} requires an optional dependency that is not installed — "
+                f"run `{_MISSING_DEP_FIX}` to enable it (guard fails closed)."
+            ),
+            category="deps_missing",
+        )
+    return GuardrailDecision(
+        allowed=fail_open,
+        reason=f"{label} unavailable ({type(exc).__name__}): {exc}",
+        category="backend_unavailable",
+    )
+
+
 def _build_prompt(rule: PolicyRule, text: str) -> str:
     return (
         f"Policy rule: {rule.description}\n\n"
@@ -333,11 +372,7 @@ class LocalClassifierRunnable(Runnable):
             return [self._unavailable(exc) for _ in inputs]
 
     def _unavailable(self, exc: Exception) -> GuardrailDecision:
-        return GuardrailDecision(
-            allowed=self._cfg.fail_open,
-            reason=f"Injection classifier unavailable ({type(exc).__name__}): {exc}",
-            category="backend_unavailable",
-        )
+        return _backend_load_failure(exc, self._cfg.fail_open, "Injection classifier")
 
     def _load_pipeline(self):
         global hf_pipeline
@@ -391,11 +426,7 @@ class PresidioRunnable(Runnable):
         try:
             analyzer = self._load_analyzer()
         except Exception as exc:
-            return [GuardrailDecision(
-                allowed=self._cfg.fail_open,
-                reason=f"PII analyzer unavailable ({type(exc).__name__}): {exc}",
-                category="backend_unavailable",
-            ) for _ in inputs]
+            return [_backend_load_failure(exc, self._cfg.fail_open, "PII analyzer") for _ in inputs]
         results = []
         for text in inputs:
             findings = analyzer.analyze(
@@ -478,11 +509,7 @@ class LlamaGuardRunnable(Runnable):
         try:
             model = self._load_model()
         except Exception as exc:
-            return [GuardrailDecision(
-                allowed=self._cfg.fail_open,
-                reason=f"Llama Guard unavailable ({type(exc).__name__}): {exc}",
-                category="backend_unavailable",
-            ) for _ in inputs]
+            return [_backend_load_failure(exc, self._cfg.fail_open, "Llama Guard") for _ in inputs]
         results = []
         for prompt in inputs:
             try:

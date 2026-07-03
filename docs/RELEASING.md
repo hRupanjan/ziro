@@ -1,0 +1,122 @@
+# Releasing `ziro`
+
+The CLI ships to PyPI so anyone can `pipx install ziro`. Version is **derived
+from the git tag** (hatch-vcs) — no manual `pyproject.toml` bump. Publishing uses
+**PyPI Trusted Publishing** (OIDC): GitHub Actions proves its identity to PyPI, so
+there are **no API tokens stored anywhere**.
+
+Two stages, gated on TestPyPI (see `.github/workflows/release.yml`):
+
+| Trigger | Publishes to | Purpose |
+|---|---|---|
+| push a tag `v*` | **TestPyPI** | smoke-test the real artifact |
+| publish a GitHub Release | **PyPI** | promote to production |
+
+---
+
+## One-time setup (do this once, ever)
+
+### 1. Create the GitHub environments
+
+Repo → **Settings → Environments** → New environment. Create two:
+
+- `pypi`
+- `testpypi`
+
+(Optionally add a required-reviewer protection rule on `pypi` so a human approves
+every production publish.)
+
+### 2. Register the Trusted Publisher on (Test)PyPI
+
+The project doesn't exist yet, so use **pending publishers** — they mint the
+project on first publish.
+
+**PyPI** → https://pypi.org/manage/account/publishing/ → *Add a pending publisher*:
+
+| Field | Value |
+|---|---|
+| PyPI Project Name | `ziro` |
+| Owner | `hRupanjan` |
+| Repository name | `ziro` |
+| Workflow name | `release.yml` |
+| Environment name | `pypi` |
+
+**TestPyPI** → https://test.pypi.org/manage/account/publishing/ → same, but
+**Environment name = `testpypi`**.
+
+That's it — no secrets to paste. OIDC handles auth.
+
+---
+
+## Cutting a release
+
+Releases are cut from a **green `master`**. Version = the tag (drop-in `vX.Y.Z`).
+
+```bash
+# 0. make sure master is green locally
+git switch master && git pull
+uv sync && pytest tests/ && mypy .
+
+# 1. verify the build resolves the version you expect
+git tag v0.2.0
+uv build            # -> dist/ziro-0.2.0.tar.gz + ziro-0.2.0-...whl
+#    (delete + retag if the version is wrong: git tag -d v0.2.0)
+
+# 2. push the tag  -> CI builds + publishes to TestPyPI
+git push origin v0.2.0
+```
+
+**Smoke-test from TestPyPI** (its index has no torch/langchain, so point deps at
+real PyPI via an extra index):
+
+```bash
+pipx install \
+  --pip-args="--extra-index-url https://pypi.org/simple/" \
+  --index-url https://test.pypi.org/simple/ \
+  ziro==0.2.0
+ziro --help
+pipx uninstall ziro
+```
+
+**Promote to PyPI** — create the GitHub Release on that tag:
+
+```bash
+gh release create v0.2.0 --generate-notes    # or use the GitHub web UI
+```
+
+Publishing the Release fires the `pypi` job → the same version lands on PyPI.
+
+---
+
+## Installing / updating the CLI (end users)
+
+```bash
+pipx install ziro                 # base install (text core + RAG stack)
+pipx install "ziro[all]"          # + local guardrails + voice backends
+pipx upgrade ziro                 # pull the latest release
+pipx install ziro==0.2.0          # pin a version
+```
+
+`pipx` puts `ziro`, `ziro-once`, and `manage-agents` on your PATH in an isolated
+venv — exactly like `claude`. After install:
+
+```bash
+ziro --user <USER_ID>
+```
+
+> **Heads-up on size:** the base install pulls the RAG stack (torch,
+> transformers, sentence-transformers, faiss) — a few hundred MB. That's
+> intentional: RAG works out of the box. Guardrails/voice stay opt-in via
+> `[all]` or `ziro capability add <name>` after install.
+
+---
+
+## Versioning notes (hatch-vcs)
+
+- Tag `v0.2.0` → wheel version `0.2.0`. The leading `v` is stripped.
+- An **untagged** working tree builds a dev version like `0.2.0.dev3+g<sha>` —
+  fine locally, never published.
+- `ziro.__version__` and `importlib.metadata.version("ziro")` both report the
+  built version (stamped into the gitignored `ziro/_version.py` at build time).
+- Pre-releases: tag `v0.2.0rc1` → lands on TestPyPI as a pre-release; PyPI only
+  gets it if you cut a GitHub Release marked *pre-release*.

@@ -8,10 +8,38 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
 from app.core.config import USE_PRODUCTION, DATABASE_URL, get_embeddings
+from app.core.paths import (
+    BUNDLED_SKILLS_DIR,
+    resolve_config_layers,
+    resolve_workspace_data_dir,
+)
 
 _CACHE: dict[str, Optional[VectorStore]] = {}
 
-_SKILLS_DIR = "./skills"
+# Bundled skills root (kept for back-compat / fallback). Skill lookup now walks
+# the layer chain (project ./.ziro/skills → ~/.ziro/skills → bundled), F19b.
+_SKILLS_DIR = str(BUNDLED_SKILLS_DIR)
+
+
+def _skill_roots() -> list[str]:
+    """Skill directories across config layers, most-specific first (a project or
+    user skill shadows a bundled one of the same name)."""
+    roots: list[str] = []
+    for layer in resolve_config_layers():
+        r = layer / "skills"
+        if r.is_dir():
+            roots.append(str(r))
+    if not roots:
+        roots.append(_SKILLS_DIR)
+    return roots
+
+
+def _resolve_skill_root(skill_name: str) -> Optional[str]:
+    """The first layer's skills root that actually contains ``skill_name``."""
+    for root in _skill_roots():
+        if os.path.isdir(os.path.join(root, skill_name)):
+            return root
+    return None
 
 
 def _load_vectorstore(collection: str):
@@ -33,7 +61,7 @@ def _load_vectorstore(collection: str):
         except Exception as e:
             print(f"Warning: could not connect to PGVector collection '{collection}': {e}")
     else:
-        faiss_path = os.path.join("./data", f"faiss_{collection}")
+        faiss_path = os.path.join(str(resolve_workspace_data_dir()), f"faiss_{collection}")
         if os.path.isdir(faiss_path):
             try:
                 from langchain_community.vectorstores import FAISS
@@ -60,7 +88,8 @@ def _safe_name(name: str) -> bool:
 def _list_skill_refs(skill_name: str) -> list[str]:
     """Return filenames available under skills/<skill_name>/references/ and scripts/."""
     filenames: list[str] = []
-    skill_dir = os.path.join(_SKILLS_DIR, skill_name)
+    root = _resolve_skill_root(skill_name) or _SKILLS_DIR
+    skill_dir = os.path.join(root, skill_name)
     for subdir in ("references", "scripts"):
         subdir_path = os.path.join(skill_dir, subdir)
         if os.path.isdir(subdir_path):
@@ -173,9 +202,10 @@ def make_rag_tools() -> list:
                 f"({', '.join(sorted(scope))})."
             )
 
-        base = os.path.realpath(_SKILLS_DIR)
+        skill_root = _resolve_skill_root(skill_name) or _SKILLS_DIR
+        base = os.path.realpath(skill_root)
         for subdir in ("references", "scripts"):
-            path = os.path.join(_SKILLS_DIR, skill_name, subdir, filename)
+            path = os.path.join(skill_root, skill_name, subdir, filename)
             resolved = os.path.realpath(path)
             if not (resolved == base or resolved.startswith(base + os.sep)):
                 return "Invalid path."

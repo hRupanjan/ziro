@@ -1,0 +1,69 @@
+name: release
+
+# Two-stage release with a TestPyPI gate, tag-driven version (hatch-vcs), and
+# PyPI Trusted Publishing (OIDC — no stored tokens).
+#
+#   1. push a tag  v0.2.0            -> build + publish to TestPyPI  (smoke test)
+#   2. publish a GitHub Release      -> build + publish to PyPI      (promote)
+#
+# See docs/RELEASING.md for the runbook and the one-time PyPI/TestPyPI setup.
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build sdist + wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0        # hatch-vcs needs full history + tags to resolve the version
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+      - name: Build
+        run: uv build          # -> dist/ziro-<version>.tar.gz + .whl
+      - name: Show version
+        run: ls -l dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  testpypi:
+    name: publish to TestPyPI
+    needs: build
+    if: github.event_name == 'push'          # fires on the v* tag push
+    runs-on: ubuntu-latest
+    environment: testpypi                     # GitHub env; scopes the OIDC trust
+    permissions:
+      id-token: write                         # required for Trusted Publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+
+  pypi:
+    name: publish to PyPI
+    needs: build
+    if: github.event_name == 'release'        # fires when a GitHub Release is published
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1

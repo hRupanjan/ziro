@@ -24,11 +24,12 @@ from dataclasses import dataclass
 
 from loguru import logger
 
-from app.core.paths import DATA_DIR
+from app.core.paths import resolve_user_data_dir
 
 # F24: persist the catalog to disk so a cold start is served from cache (no network
-# on the critical path). Specs change rarely, so a daily refresh is ample.
-_CATALOG_PATH = DATA_DIR / "model_catalog.json"
+# on the critical path). Specs change rarely, so a daily refresh is ample. The
+# catalog is a global OpenRouter cache → per-user (~/.ziro), not per-project.
+_CATALOG_PATH = resolve_user_data_dir() / "model_catalog.json"
 _CATALOG_TTL_S = 24 * 3600
 
 
@@ -164,7 +165,7 @@ def _read_disk_catalog() -> dict[str, ModelSpec] | None:
 def _write_disk_catalog(catalog: dict[str, ModelSpec]) -> None:
     """Best-effort persist; a write failure never breaks a build or a turn."""
     try:
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        _CATALOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         payload = {mid: _spec_to_dict(s) for mid, s in catalog.items()}
         _CATALOG_PATH.write_text(json.dumps(payload), encoding="utf-8")
     except Exception as exc:  # noqa: BLE001

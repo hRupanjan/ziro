@@ -1,16 +1,17 @@
 """Tiny persisted UI preferences (currently just the chosen theme).
 
-A single JSON file under ./data; tolerant of a missing or corrupt file so a bad
-write can never crash startup."""
+A single JSON file under the per-user data dir (~/.ziro); tolerant of a missing
+or corrupt file so a bad write can never crash startup."""
 
 from __future__ import annotations
 
 import json
 from typing import Any
 
-from app.core.paths import DATA_DIR
+from app.core.paths import resolve_user_data_dir
 
-PREFS_PATH = DATA_DIR / "ui_prefs.json"
+# UI prefs follow the user, not the project.
+PREFS_PATH = resolve_user_data_dir() / "ui_prefs.json"
 
 
 def load_prefs() -> dict[str, Any]:

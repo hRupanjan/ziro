@@ -1,0 +1,10 @@
+# Factual research aide — web fetch + shell on, lighter guardrails.
+name: research
+description: Factual research aide — web fetch + shell on, lighter guardrails.
+default_agent: researcher
+agents: [researcher]
+capabilities: [webfetch, shell]
+policies:
+  researcher/guardrails_policy.yaml:
+    enabled: false
+model: null

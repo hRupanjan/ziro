@@ -5,8 +5,9 @@ Pure stdlib (pathlib, re, os, fnmatch) — no new dependency, no shelling out, s
 behavior is identical on Windows and POSIX. Read tools register under the ``fs``
 namespace and the mutating tools under ``fs_write`` in ``build_local_registry``
 (so F06 can ``ask`` on writes while reads stay ``allow``). Every path is resolved
-against ``PROJECT_ROOT`` and (when ``cfg.confine``) refused if it escapes the repo.
-Tools return strings and never raise, matching the ``web_fetch`` refusal pattern.
+against ``WORKSPACE_ROOT`` (the project directory, F19a) and (when ``cfg.confine``)
+refused if it escapes it. Tools return strings and never raise, matching the
+``web_fetch`` refusal pattern.
 """
 
 from __future__ import annotations
@@ -19,14 +20,14 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from app.core.paths import PROJECT_ROOT
+from app.core.paths import WORKSPACE_ROOT
 from app.fs.models import FsConfig
 
 
 def _resolve(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
-    """Resolve ``path`` against PROJECT_ROOT. Returns (resolved, "") or
+    """Resolve ``path`` against WORKSPACE_ROOT. Returns (resolved, "") or
     (None, reason) when confinement is on and the path escapes the root."""
-    root = PROJECT_ROOT.resolve()
+    root = WORKSPACE_ROOT.resolve()
     candidate = Path(path)
     target = candidate if candidate.is_absolute() else root / candidate
     target = target.resolve()
@@ -99,7 +100,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
         if not base.exists():
             return f"[error: no such path: {path}]"
 
-        root = PROJECT_ROOT.resolve()
+        root = WORKSPACE_ROOT.resolve()
 
         def _iter_files() -> Iterator[Path]:
             if base.is_file():
@@ -159,7 +160,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
             return reason
         if not base.is_dir():
             return f"[error: not a directory: {path}]"
-        root = PROJECT_ROOT.resolve()
+        root = WORKSPACE_ROOT.resolve()
         matches = [p for p in base.glob(pattern) if p.is_file()]
         matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         rels = [

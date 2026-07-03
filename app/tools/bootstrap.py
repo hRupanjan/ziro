@@ -26,6 +26,36 @@ from app.core.config import (
 from app.tools.registry import ToolRegistry
 
 
+def register_optional_tool(registry: ToolRegistry, profile, namespace: str) -> None:
+    """Register a policy-gated optional tool into a live registry iff its policy is
+    enabled. Single source of truth for the bootstrap conditional AND the F21
+    capability ``on_enable`` hook. Idempotent: re-registering a present namespace
+    is a no-op."""
+    if namespace in registry.namespaces():
+        return
+    if namespace == "webfetch":
+        wcfg = profile.load_webfetch_config() if profile else load_webfetch_config()
+        if wcfg.enabled:
+            from app.webfetch.tool import make_webfetch_tools
+
+            for t in make_webfetch_tools(wcfg):
+                registry.register(t, "webfetch")
+    elif namespace == "shell":
+        scfg = profile.load_shell_config() if profile else load_shell_config()
+        if scfg.enabled:
+            from app.tools.shell import make_shell_tool
+
+            for t in make_shell_tool(scfg):
+                registry.register(t, "shell")
+    elif namespace == "fs_write":
+        fcfg = profile.load_fs_config() if profile else load_fs_config()
+        if fcfg.enabled and fcfg.allow_write:
+            from app.fs.tools import make_fs_write_tools
+
+            for t in make_fs_write_tools(fcfg):
+                registry.register(t, "fs_write")
+
+
 def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     """Create a ToolRegistry populated with all local (non-MCP) tools.
 
@@ -66,13 +96,9 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
         for t in make_handoff_tools(hcfg):
             registry.register(t, "handoff")
     # F-webfetch: register web_fetch under "webfetch" (deferred tool), gated by the
-    # per-agent webfetch_policy.yaml `enabled` flag (off → tool unregistered).
-    wcfg = profile.load_webfetch_config() if profile is not None else load_webfetch_config()
-    if wcfg.enabled:
-        from app.webfetch.tool import make_webfetch_tools
-
-        for t in make_webfetch_tools(wcfg):
-            registry.register(t, "webfetch")
+    # per-agent webfetch_policy.yaml `enabled` flag. Single source of truth for the
+    # gate + the F21 capability on_enable hook (register_optional_tool).
+    register_optional_tool(registry, profile, "webfetch")
     # ask_user_question: register under "clarify" (core tool), gated by the
     # per-agent clarify_policy.yaml `enabled` flag (off → tool unregistered).
     ccfg = profile.load_clarify_config() if profile is not None else load_clarify_config()
@@ -82,16 +108,14 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
         for t in make_clarify_tools(ccfg):
             registry.register(t, "clarify")
     # F10 Shell: registered ONLY when the agent's policy enables it. Off by default,
-    # so the tool is not even discoverable (search_tools won't surface it). Under the
-    # "shell" namespace → qualified name "shell:run_shell" (F06 default-deny key).
+    # so the tool is not even discoverable. Qualified name "shell:run_shell" (F06
+    # default-deny key). Single source of truth (register_optional_tool) shared with
+    # the F21 capability on_enable hook.
     scfg = profile.load_shell_config() if profile is not None else load_shell_config()
+    register_optional_tool(registry, profile, "shell")
     if scfg.enabled:
         from loguru import logger
 
-        from app.tools.shell import make_shell_tool
-
-        for t in make_shell_tool(scfg):
-            registry.register(t, "shell")
         logger.warning(
             "run_shell REGISTERED for agent '{}' (mode={}). Ensure permissions.yaml "
             "allow+ask gates shell:run_shell.",

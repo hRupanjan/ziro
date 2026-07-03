@@ -44,7 +44,7 @@ class ShellConfig(BaseModel):
     #   sandbox → run inside the configured secure shell environment.
     mode: ExecMode = "host"
 
-    # Working directory. None → the project root (PROJECT_ROOT). A per-call ``cwd``
+    # Working directory. None → the workspace root (WORKSPACE_ROOT). A per-call ``cwd``
     # resolves against this. Confinement is OPT-IN (see ``confine``).
     workdir: str | None = None
 

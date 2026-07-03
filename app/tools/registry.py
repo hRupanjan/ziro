@@ -102,6 +102,10 @@ class ToolRegistry:
         self._tools.pop(qualified_name, None)
         self._descriptors.pop(qualified_name, None)
 
+    def namespaces(self) -> set[str]:
+        """The set of namespaces with at least one registered tool (F21)."""
+        return {d.namespace for d in self._descriptors.values()}
+
     def unregister_namespace(self, namespace: str) -> list[str]:
         """Remove every tool under a namespace. Returns the removed qualified names.
 

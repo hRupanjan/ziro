@@ -1,0 +1,8 @@
+# Text core only — no optional capabilities, the default generalist agent.
+name: minimal
+description: Plain text agent — no shell, voice, web fetch, or local guardrails.
+default_agent: default
+agents: [default]
+capabilities: []
+policies: {}
+model: null

@@ -61,10 +61,12 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
     Reads the checkpointed messages via the graph state. No store schema change;
     an empty/locked thread writes an empty list rather than raising."""
+    from app.core.paths import resolve_workspace_data_dir
+
     target = (
         Path(arg.strip())
         if arg.strip()
-        else Path(f"./data/transcripts/{session.thread_id}.json")
+        else resolve_workspace_data_dir() / "transcripts" / f"{session.thread_id}.json"
     )
     target.parent.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
@@ -146,6 +148,103 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
     session.pending_coro = session.rebuild_for_agent(arg)
     console.print(f"[green]Switching to agent '{arg}' (fresh thread)…[/green]")
     return CommandResult()
+
+
+def _flavour(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/flavour [list] | /flavour use <name>: list or apply a preset capability bundle.
+
+    ``use`` queues the apply on ``pending_coro`` (rebuilds are async). Like /agent it
+    starts a FRESH thread and reconnects MCP (rebuild_for_agent)."""
+    from app.core.agent_profiles import all_flavours, get_flavour
+
+    sub, _, rest = arg.partition(" ")
+    sub = sub.strip().lower()
+    if not sub or sub == "list":
+        console.print("[bold]Flavours:[/bold]")
+        for man in all_flavours():
+            layer = man.source_layer.name if man.source_layer else "?"
+            console.print(f"  [cyan]{man.name}[/cyan] — {man.description} [dim]({layer})[/dim]")
+        active = session.active_flavour
+        if active:
+            console.print(f"[dim]Active: {active}[/dim]")
+        return CommandResult()
+    if sub == "use":
+        name = rest.strip()
+        if not name:
+            console.print("[yellow]Usage: /flavour use <name>[/yellow]")
+            return CommandResult()
+        try:
+            man = get_flavour(name)
+        except ValueError as exc:
+            console.print(f"[yellow]{exc}[/yellow]")
+            return CommandResult()
+        async def _apply() -> None:
+            await session.use_flavour(man)
+
+        session.pending_coro = _apply()
+        console.print(
+            f"[green]Applying flavour '{name}' (agent -> {man.default_agent}, "
+            f"fresh thread)...[/green]"
+        )
+        return CommandResult()
+    console.print("[yellow]Usage: /flavour [list] | /flavour use <name>[/yellow]")
+    return CommandResult()
+
+
+def _capability(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/capability [list|status] | /capability add|remove <id>: manage capabilities (F23).
+
+    Reads/writes through the F21 CapabilityManager bound to the live session. ``add``/
+    ``remove`` run synchronously (the manager is sync + serialized by its own lock)."""
+    from app.capabilities.manager import build_session_manager
+
+    if session.tool_registry is None:
+        console.print("[yellow]Session not ready.[/yellow]")
+        return CommandResult()
+    manager = build_session_manager(session.profile, session.tool_registry, session.store)
+    sub, _, rest = arg.partition(" ")
+    sub = sub.strip().lower()
+    rest = rest.strip()
+
+    if not sub or sub in ("list", "status"):
+        from rich.table import Table
+
+        table = Table(title="Capabilities")
+        for col in ("capability", "deps", "models", "enabled", "ready"):
+            table.add_column(col)
+        for cid, st in manager.status().items():
+            table.add_row(
+                cid,
+                "✓" if st.deps_present else "—",
+                "✓" if st.models_present else "—",
+                "✓" if st.enabled else "—",
+                "[green]ready[/green]" if st.ready else "[dim]no[/dim]",
+            )
+        console.print(table)
+        return CommandResult()
+
+    if sub in ("add", "remove") and rest:
+        try:
+            if sub == "add":
+                add = manager.add(rest, mode="auto")
+                console.print(f"[green]add {rest}:[/green] " + _fmt_steps(add.steps))
+                if add.deps_pending:
+                    guided = [s.detail for s in add.steps if s.kind == "guided"]
+                    if guided:
+                        console.print(f"[yellow]pending - run:[/yellow] {guided[0]}")
+            else:
+                rem = manager.remove(rest)
+                console.print(f"[green]remove {rest}:[/green] " + _fmt_steps(rem.steps))
+        except ValueError as exc:
+            console.print(f"[yellow]{exc}[/yellow]")
+        return CommandResult()
+
+    console.print("[yellow]Usage: /capability [list] | /capability add|remove <id>[/yellow]")
+    return CommandResult()
+
+
+def _fmt_steps(steps) -> str:
+    return ", ".join(f"{s.kind}{'' if s.ok else '(!)'}" for s in steps) or "no-op"
 
 
 def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -371,6 +470,14 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
                 usage="/mcp [server]", interactive_only=True)
+    )
+    registry.register(
+        Command("flavour", "List or apply a preset capability bundle.", _flavour,
+                usage="/flavour [list|use <name>]")
+    )
+    registry.register(
+        Command("capability", "List / add / remove a capability.", _capability,
+                usage="/capability [list|add <id>|remove <id>]", aliases=("cap",))
     )
     registry.register(
         Command("skills", "Show the skills the agent can use (TUI: popup).", _skills,
