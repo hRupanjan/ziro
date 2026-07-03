@@ -37,6 +37,7 @@ from app.core.config import (
 )
 
 if TYPE_CHECKING:
+    from app.clarify.models import ClarifyConfig
     from app.compaction.models import CompactionConfig
     from app.core.retry import RetryConfig
     from app.fs.models import FsConfig
@@ -183,6 +184,11 @@ class AgentProfile:
         from app.core.config import load_webfetch_config
 
         return load_webfetch_config(self._resolve("webfetch_policy.yaml"))
+
+    def load_clarify_config(self) -> "ClarifyConfig":
+        from app.core.config import load_clarify_config
+
+        return load_clarify_config(self._resolve("clarify_policy.yaml"))
 
     def load_fs_config(self) -> "FsConfig":
         from app.core.config import load_fs_config
