@@ -17,10 +17,10 @@ services:
 
   # F10 sandbox image for the `researcher_docker` agent's run_shell. Build-only —
   # the `build` profile keeps it out of `docker compose up`. Build it with:
-  #   docker compose build pdf-sandbox      (tags deepagent-pdf:latest)
+  #   docker compose build pdf-sandbox      (tags ziro-pdf:latest)
   pdf-sandbox:
     profiles: ["build"]
-    image: deepagent-pdf:latest
+    image: ziro-pdf:latest
     build:
       context: ./docker/pdf-sandbox
       dockerfile: Dockerfile

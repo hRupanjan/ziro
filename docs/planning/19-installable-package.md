@@ -1,5 +1,40 @@
 # Installable Package + Project-Based Config Plan
 
+> **⚠ Replan 2026-07-03 — this plan is SPLIT into F19a/b/c; binaries deferred.**
+> See [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> for the full audit. Corrections that override this document:
+> 1. **Entry point already exists**: `ziro = "app.main:main"` (`pyproject.toml:83-86`).
+>    There is no `main_cli`; the "add the console script" premise is stale.
+> 2. **F19a Roots & Data comes first**: split `PROJECT_ROOT` into `PACKAGE_ROOT`
+>    / `WORKSPACE_ROOT` / `USER_ROOT`. `PROJECT_ROOT` is also the **confinement
+>    root** for `app/fs/tools.py:29` and `ShellGate` (`app/tools/shell.py:263`)
+>    — installed mode would confine to site-packages; both files join the change
+>    set. Repoint the CWD literals this plan misses: `./data/memories.db`
+>    (`store.py:93,101`), `./data/checkpoints.db` (`checkpointer.py:19`),
+>    `./data/faiss_*` (`retriever.py:36`, `indexer.py:10`), `./skills`
+>    (`retriever.py:14`, `skills/loader.py:11`), `models/…` (`startup.py:7,34`),
+>    TUI logs (`main.py:436-438`).
+> 3. **Data partition**: checkpoints/FAISS/audit/logs → per-project;
+>    memories/OAuth tokens (secrets — never in a repo)/`model_catalog.json`/
+>    `ui_prefs.json`/`models/` → `~/.ziro`; HF hub cache stays at
+>    `~/.cache/huggingface` (`ensure_embeddings`, `startup.py:38-58`). No bulk
+>    `migrate-data` copy (checkpoints.db ≈ 378 MB) — dev repo stays in place.
+> 4. **F19b adds the folder-trust gate** (locked decision: prompt +
+>    narrow-only). Untrusted project layer: MCP stdio commands
+>    (`mcp_client.py:72-88`), `hooks.yaml` shell hooks (`callables.py:57`),
+>    repo `.env` (`config.py:12` `load_dotenv()`), and permission **widening**
+>    are ignored; project config may only narrow.
+> 5. **F19c extras**: `voice-local` is a PEP 735 `[dependency-groups]` entry —
+>    NOT a pip extra; `guardrails-local` doesn't exist (presidio/llama-cpp/torch
+>    are base deps). Create real `[project.optional-dependencies]`; guardrails
+>    enabled-with-deps-missing = **fail-closed**. Wheel needs an explicit
+>    force-include (none exists) and hatchling **skips dot-dirs** — cover
+>    `.subagents/*.agent.md`, YAML, `SKILL.md`.
+> 6. **F19d (PyInstaller binaries) DEFERRED**: the spec's
+>    `excludes=["torch","transformers"]` breaks base RAG
+>    (`embeddings.py:51-55`); `_defer_transformers` (`main.py:459-480`) assumes
+>    the package exists. Needs its own design later.
+
 > Plan **19** · Track **G** · **Wave 5** · Hard deps: none · Size: **XL**
 > New track **G — Distribution & Packaging**. Soft coordination only:
 > [`07-tool-permissions`](.), [`17-mcp-status-panel.md`](17-mcp-status-panel.md),
@@ -10,7 +45,7 @@
 
 ## Context
 
-DeepAgent today is a **repo-anchored application, not an installable tool**. You
+Ziro today is a **repo-anchored application, not an installable tool**. You
 clone it, `uv sync`, and run `python -m app.main --user U` *from the repo root*.
 Two facts wire it to that root:
 
@@ -52,10 +87,10 @@ where you run, and agent/skill/subagent **discovery** (`AGENTS_DIR.iterdir()`,
 [`app/rag/retriever.py:14`](../../app/rag/retriever.py)) only ever looks at the
 bundled package.
 
-The goal of F19 is to make `deepagent` behave like Claude Code: install it once
-(`pipx install deepagent`), then run `deepagent` **from any directory** and have it
-pick up that directory's `./.deepagent/` config — its own agents, subagents,
-skills, policies, and data — falling back to a per-user `~/.deepagent/` and finally
+The goal of F19 is to make `ziro` behave like Claude Code: install it once
+(`pipx install ziro`), then run `ziro` **from any directory** and have it
+pick up that directory's `./.ziro/` config — its own agents, subagents,
+skills, policies, and data — falling back to a per-user `~/.ziro/` and finally
 to the agents/skills **bundled inside the installed wheel**. Most-specific layer
 wins; an unset file inherits from the next layer down.
 
@@ -64,10 +99,10 @@ wins; an unset file inherits from the next layer down.
 | # | Decision | Choice |
 |---|---|---|
 | 1 | Distribution | **Both.** pipx/PyPI (console entry point + wheel) is **primary**; standalone single-file binaries for Linux/Windows/macOS are a **second artifact** built in CI. |
-| 2 | Config discovery | **Layered.** `./.deepagent/` (project, cwd) → `~/.deepagent/` (user) → bundled package defaults. Most-specific wins; unset files inherit downward. |
+| 2 | Config discovery | **Layered.** `./.ziro/` (project, cwd) → `~/.ziro/` (user) → bundled package defaults. Most-specific wins; unset files inherit downward. |
 | 3 | Resolver shape | **Additive.** A new `resolve_config_layers() -> list[Path]` feeds a layer-walking `_resolve`. Existing single-arg `load_*` signatures are untouched, so F17/F18 keep working. |
 | 4 | Binary scope | The frozen binary ships the **text core only**. Native ML/audio deps (torch, faster-whisper, spaCy, llama-cpp) stay **optional extras**, never frozen into the base binary. |
-| 5 | Data dir | Project data lives under `./.deepagent/data/`; existing `./data/` users get a back-compat shim. |
+| 5 | Data dir | Project data lives under `./.ziro/data/`; existing `./data/` users get a back-compat shim. |
 | 6 | Dev back-compat | Running from the repo root must still work — the **repo root becomes the bundled-defaults layer** in a dev checkout. |
 
 ### How it relates to existing work
@@ -99,28 +134,28 @@ seams so Track H is additive, not a rework. Full design:
 - **The optional extras ARE the capability-install targets (F21).** The
   `guardrails-local` / `voice-local` extras defined here are what the F21
   `CapabilityManager` pip-installs at runtime
-  (`python -m pip install deepagent[voice-local]`). Keep the extra **names stable**
+  (`python -m pip install ziro[voice-local]`). Keep the extra **names stable**
   and keep the heavy deps out of base `dependencies` (Phase 3) — the capability
   manager's "managed install" path depends on both. A capability descriptor's
   `extras` field references these by name.
 - **The layered policy resolver is the capability on/off switch (F21).** The F21
   manager flips a capability by writing `enabled: true` into the **project layer**
-  (`./.deepagent/agents/<id>/<policy>.yaml`) — exactly the per-file override this
+  (`./.ziro/agents/<id>/<policy>.yaml`) — exactly the per-file override this
   plan enables (§ "Project override of a single policy"). No new switch mechanism;
   the manager writes the same file a user would hand-edit.
 - **`resolve_models_dir()` is where capability models land (F21).** The manager
   downloads Whisper/Piper/Llama-Guard artifacts to the resolved models dir this
   plan introduces — reusing the `startup.py` download repoint (§ startup.py).
-- **`deepagent init` gains `--flavour` (F22).** The scaffolder here
+- **`ziro init` gains `--flavour` (F22).** The scaffolder here
   (`app/cli/init.py`) is extended by F22 to seed from a flavour manifest and run a
   managed capability `add` per listed capability. Keep `init_project` factored so a
   `flavour=` parameter slots in without restructuring.
 - **`main_cli` subcommand router gains `capability` / `flavour` verbs (F23/F22).**
-  The router added here (`init`, `agents`) is where `deepagent capability …` and
-  `deepagent flavour …` register. Keep the dispatch table open for new verbs.
-- **The importable `deepagent` package name is reserved here (F20).** This plan
-  ships the console **script** `deepagent`; F20 adds the importable **package**
-  `deepagent` (the public SDK). They coexist (script ≠ import name). Reserve the
+  The router added here (`init`, `agents`) is where `ziro capability …` and
+  `ziro flavour …` register. Keep the dispatch table open for new verbs.
+- **The importable `ziro` package name is reserved here (F20).** This plan
+  ships the console **script** `ziro`; F20 adds the importable **package**
+  `ziro` (the public SDK). They coexist (script ≠ import name). Reserve the
   name and the `packages` list slot now (see the pyproject note) so F20 is purely
   additive.
 - **`manage_agents --layer` and capability writes share the project layer.** Both
@@ -137,23 +172,23 @@ A single function in [`app/core/paths.py`](../../app/core/paths.py) returns the
 config roots **most-specific first**:
 
 ```
-[ <cwd>/.deepagent ,  ~/.deepagent ,  <bundled package dir> ]
+[ <cwd>/.ziro ,  ~/.ziro ,  <bundled package dir> ]
    project layer        user layer        defaults layer
    (if it exists)       (if it exists)    (always present)
 ```
 
 - The **project layer** is the nearest ancestor of `cwd` that contains a
-  `.deepagent/` directory (walk up like git finds `.git`), so running in a
+  `.ziro/` directory (walk up like git finds `.git`), so running in a
   subdirectory of a project still finds it.
-- The **user layer** is `~/.deepagent/` (`Path.home()`), present only if it exists.
+- The **user layer** is `~/.ziro/` (`Path.home()`), present only if it exists.
 - The **defaults layer** is the bundled package: in an installed wheel this is the
   directory containing the `app/` package; in a dev checkout it is `PROJECT_ROOT`.
   This layer is **always** the last entry, so there is always a complete config.
 
 Every config consumer that previously reached for "the bundled file" now walks this
 list and takes the first hit. The resolver is **pure** (no I/O beyond `exists()`),
-cached per process, and overridable via an env var (`DEEPAGENT_HOME`) and the
-walk-up root (`DEEPAGENT_PROJECT`) for tests and power users.
+cached per process, and overridable via an env var (`ZIRO_HOME`) and the
+walk-up root (`ZIRO_PROJECT`) for tests and power users.
 
 ### 2. Layer-aware `AgentProfile._resolve` — generalize "folder → root" to "folder → chain"
 
@@ -161,8 +196,8 @@ Today `_resolve(filename)` is two-level (agent folder, then cwd). It becomes:
 
 ```
 agent folder (config_dir/filename, if set)        ← unchanged, highest priority
-   → project   .deepagent/agents/<id>/filename  or  .deepagent/<filename>
-   → user      ~/.deepagent/agents/<id>/filename or ~/.deepagent/<filename>
+   → project   .ziro/agents/<id>/filename  or  .ziro/<filename>
+   → user      ~/.ziro/agents/<id>/filename or ~/.ziro/<filename>
    → bundled   <pkg>/app/agents/<id>/filename    or  <pkg>/<filename>
    → built-in defaults (loader returns these when no file is found anywhere)
 ```
@@ -176,26 +211,26 @@ project only) while inheriting everything else from the user or bundled layer.
 `all_agent_profiles()`, `all_subagent_profiles()`, and skill discovery stop reading
 a single `AGENTS_DIR` / `SUBAGENTS_DIR` / `./skills` and instead **merge across the
 layer chain**, most-specific winning on `agent_id`/skill-name collisions. A project
-`.deepagent/agents/researcher/` *shadows* the bundled `researcher`; a project
-`.deepagent/agents/myagent/` *adds* one.
+`.ziro/agents/researcher/` *shadows* the bundled `researcher`; a project
+`.ziro/agents/myagent/` *adds* one.
 
 ## Architecture
 
 ```
-                         deepagent  (installed console script → app.main:main_cli)
+                         ziro  (installed console script → app.main:main_cli)
                                           │
                                           ▼
                        ┌──────────────────────────────────────────────┐
                        │ resolve_config_layers()  (app/core/paths.py)  │
-                       │   walk cwd→ancestors for .deepagent/          │
-                       │   + ~/.deepagent/ + bundled package dir       │
+                       │   walk cwd→ancestors for .ziro/          │
+                       │   + ~/.ziro/ + bundled package dir       │
                        └──────────────────────────────────────────────┘
                                           │ ordered roots
             ┌──────────────────────────┬──┴───────────────────────┬─────────────────────┐
             ▼                          ▼                          ▼                     ▼
    layered data dirs           AgentProfile._resolve      discovery (merge)      MCP token map
    DATA_DIR/MODELS_DIR         (file: first layer hit)    agents/subagents/      ${DATA_DIR}=…
-   → .deepagent/data/          per-agent + per-file       skills across layers   ${SKILLS_DIR}=…
+   → .ziro/data/          per-agent + per-file       skills across layers   ${SKILLS_DIR}=…
             │                          │                          │                     │
             └──────────────────────────┴──────────┬───────────────┴─────────────────────┘
                                                    ▼
@@ -214,15 +249,15 @@ open" changes.
      <site-packages>/skills/...            (SKILL.md files)
 
   Layout a USER may create (the "user" layer):
-     ~/.deepagent/
+     ~/.ziro/
         agents/<id>/...                     overrides or adds agents
         .subagents/<id>.agent.md            overrides or adds subagents
         skills/<name>/SKILL.md              overrides or adds skills
         <policy>.yaml                       root-level policy fallbacks
         data/                               default per-user data dir
 
-  Layout a PROJECT may create (the "project" layer, via `deepagent init`):
-     ./.deepagent/
+  Layout a PROJECT may create (the "project" layer, via `ziro init`):
+     ./.ziro/
         agents/myagent/meta.yaml + policies
         .subagents/scout.agent.md
         skills/...
@@ -238,16 +273,16 @@ app/core/paths.py             # CHANGED — resolve_config_layers(), bundled-dir
 app/core/agent_profiles.py    # CHANGED — _resolve walks the layer chain; discovery merges layers
 app/rag/retriever.py          # CHANGED — _SKILLS_DIR → layered skill resolution (drop the literal)
 app/core/config.py            # CHANGED — MCP path-token map points at the resolved (layered) dirs
-app/cli/init.py               # NEW — `deepagent init` scaffolds ./.deepagent/
+app/cli/init.py               # NEW — `ziro init` scaffolds ./.ziro/
 app/cli/startup.py            # CHANGED — model downloads land under the resolved MODELS_DIR/DATA_DIR
 app/main.py                   # CHANGED — add main_cli() console wrapper + top-level subcommand router
 app/cli/manage_agents.py      # CHANGED — write/scaffold into the chosen layer (default: project)
 pyproject.toml                # CHANGED — entry points, package-data, optional extras (PyPI mirror of groups)
-packaging/deepagent.spec      # NEW — PyInstaller spec for the standalone binary (text core)
+packaging/ziro.spec      # NEW — PyInstaller spec for the standalone binary (text core)
 .github/workflows/release.yml # NEW — wheel publish + 3-OS binary build matrix
 docs/distribution.md          # NEW — install methods, layer model, data-dir migration
 tests/test_config_layers.py   # NEW — resolver + profile-layer + discovery-merge unit tests
-tests/test_init.py            # NEW — `deepagent init` scaffolding
+tests/test_init.py            # NEW — `ziro init` scaffolding
 ```
 
 ### `app/core/paths.py` (changed) — the resolver + bundled-dir detection
@@ -274,13 +309,13 @@ APP_DIR = PROJECT_ROOT / "app"
 BUNDLED_AGENTS_DIR = APP_DIR / "agents"              # agents shipped in the package
 BUNDLED_SKILLS_DIR = PROJECT_ROOT / "skills"
 
-CONFIG_DIRNAME = ".deepagent"
+CONFIG_DIRNAME = ".ziro"
 
 
 def _find_project_root(start: Path | None = None) -> Path | None:
-    """Nearest ancestor of cwd containing a `.deepagent/` dir (git-style walk-up).
-    Overridable with DEEPAGENT_PROJECT for tests / explicit selection."""
-    override = os.environ.get("DEEPAGENT_PROJECT")
+    """Nearest ancestor of cwd containing a `.ziro/` dir (git-style walk-up).
+    Overridable with ZIRO_PROJECT for tests / explicit selection."""
+    override = os.environ.get("ZIRO_PROJECT")
     if override:
         return Path(override).resolve()
     cur = (start or Path.cwd()).resolve()
@@ -291,8 +326,8 @@ def _find_project_root(start: Path | None = None) -> Path | None:
 
 
 def _user_home() -> Path:
-    """The user layer root (~/.deepagent), overridable with DEEPAGENT_HOME."""
-    override = os.environ.get("DEEPAGENT_HOME")
+    """The user layer root (~/.ziro), overridable with ZIRO_HOME."""
+    override = os.environ.get("ZIRO_HOME")
     return Path(override).resolve() if override else (Path.home() / CONFIG_DIRNAME)
 
 
@@ -303,10 +338,10 @@ def resolve_config_layers() -> list[Path]:
     layers: list[Path] = []
     proj = _find_project_root()
     if proj is not None:
-        layers.append(proj / CONFIG_DIRNAME)         # ./.deepagent
+        layers.append(proj / CONFIG_DIRNAME)         # ./.ziro
     user = _user_home()
     if user.is_dir():
-        layers.append(user)                          # ~/.deepagent
+        layers.append(user)                          # ~/.ziro
     layers.append(PROJECT_ROOT)                      # bundled defaults (dev: repo root)
     return layers
 
@@ -318,7 +353,7 @@ def resolve_data_dir() -> Path:
     if proj is not None:
         return proj / CONFIG_DIRNAME / "data"
     user = _user_home()
-    if user.exists() or os.environ.get("DEEPAGENT_HOME"):
+    if user.exists() or os.environ.get("ZIRO_HOME"):
         return user / "data"
     return PROJECT_ROOT / "data"                     # dev back-compat
 
@@ -326,7 +361,7 @@ def resolve_data_dir() -> Path:
 def resolve_models_dir() -> Path:
     # Models are large + user-global by nature → prefer the user layer, then dev root.
     user = _user_home()
-    if user.exists() or os.environ.get("DEEPAGENT_HOME"):
+    if user.exists() or os.environ.get("ZIRO_HOME"):
         return user / "models"
     return PROJECT_ROOT / "models"
 
@@ -435,15 +470,15 @@ def _resolve_skill_dir(skill_name: str) -> Path | None:
     return None
 ```
 
-### `app/cli/init.py` (new) — `deepagent init`
+### `app/cli/init.py` (new) — `ziro init`
 
-Scaffolds a minimal, runnable `./.deepagent/` in the cwd: a single starter agent,
+Scaffolds a minimal, runnable `./.ziro/` in the cwd: a single starter agent,
 its `meta.yaml`, a couple of permissive policy stubs, and the data dir. It seeds
 from the bundled `default` agent (the same "copy the default" move
 `manage_agents add` already makes) but writes into the **project** layer.
 
 ```python
-"""`deepagent init` — scaffold a project-local ./.deepagent/ in the cwd."""
+"""`ziro init` — scaffold a project-local ./.ziro/ in the cwd."""
 from __future__ import annotations
 
 import argparse
@@ -473,18 +508,18 @@ def init_project(target: Path, *, agent_id: str = "assistant", force: bool = Fal
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Scaffold a project-local .deepagent/")
+    p = argparse.ArgumentParser(description="Scaffold a project-local .ziro/")
     p.add_argument("--agent", default="assistant", help="Starter agent id.")
-    p.add_argument("--force", action="store_true", help="Overwrite an existing .deepagent/.")
+    p.add_argument("--force", action="store_true", help="Overwrite an existing .ziro/.")
     args = p.parse_args()
     root = init_project(Path.cwd(), agent_id=args.agent, force=args.force)
-    print(f"Initialized {root}. Run `deepagent --user you` in this directory.")
+    print(f"Initialized {root}. Run `ziro --user you` in this directory.")
 ```
 
 ### `app/cli/startup.py` (changed) — downloads land under the resolved dirs
 
 Model downloads currently target `./models` (the `GGUF_PATH` literal) and
-`DATA_DIR / "voices"`. Repoint both at the resolved dirs so a `deepagent` installed
+`DATA_DIR / "voices"`. Repoint both at the resolved dirs so a `ziro` installed
 globally downloads into the user (or project) layer, not into site-packages:
 
 ```python
@@ -502,22 +537,22 @@ VOICES_DIR = resolve_data_dir() / "voices"
 The console script needs one stable callable. Add `main_cli()` that routes a small
 set of subcommands (`init`, `agents`, …) and otherwise delegates to the existing
 `main()` (the chat entry point, unchanged). Argparse with a subparser; bare
-`deepagent --user U` keeps launching the TUI/REPL exactly as today.
+`ziro --user U` keeps launching the TUI/REPL exactly as today.
 
 ```python
 def main_cli() -> None:
-    """Console-script entry point. `deepagent <subcommand>` routes to a CLI;
+    """Console-script entry point. `ziro <subcommand>` routes to a CLI;
     anything else (the common case) is the chat session = today's main()."""
     import sys
     argv = sys.argv[1:]
     sub = argv[0] if argv else ""
     if sub == "init":
         from app.cli.init import main as init_main
-        sys.argv = ["deepagent init", *argv[1:]]
+        sys.argv = ["ziro init", *argv[1:]]
         return init_main()
     if sub == "agents":
         from app.cli.manage_agents import main as agents_main
-        sys.argv = ["deepagent agents", *argv[1:]]
+        sys.argv = ["ziro agents", *argv[1:]]
         return agents_main()
     # default: the chat session (TUI / REPL / -p), unchanged.
     return main()
@@ -530,28 +565,28 @@ battle-tested `main()` dispatch (TUI / `-p` / REPL) intact.
 
 ```toml
 [project.scripts]
-deepagent      = "app.main:main_cli"          # the OS-wide CLI (NEW wrapper)
-deepagent-once = "app.cli.chat_once:main"     # kept
+ziro      = "app.main:main_cli"          # the OS-wide CLI (NEW wrapper)
+ziro-once = "app.cli.chat_once:main"     # kept
 manage-agents  = "app.cli.manage_agents:main" # kept
 
 # PyPI optional extras mirror the existing uv dependency-groups so a `pipx install
-# deepagent` is text-core only; heavy native deps are opt-in.
+# ziro` is text-core only; heavy native deps are opt-in.
 [project.optional-dependencies]
 guardrails-local = ["presidio-analyzer>=2.2", "llama-cpp-python>=0.3",
                     "en_core_web_lg @ https://github.com/explosion/spacy-models/..."]
 voice-local      = ["faster-whisper>=1.0", "piper-tts>=1.2", "sounddevice>=0.4"]
-all              = ["deepagent-test[guardrails-local,voice-local]"]
+all              = ["ziro[guardrails-local,voice-local]"]
 
 # Ship the bundled defaults layer INSIDE the wheel: agents (incl. .subagents, all
 # YAML/MD) and the skills tree. hatchling already packages the `app` + `skills`
 # dirs; force-include the non-.py data so config files survive the build.
-# NOTE (Track H / F20): the importable SDK package `deepagent` is ALSO shipped here
-# (packages = ["app", "deepagent", "skills"]). The console-script name `deepagent`
-# (a [project.scripts] entry) and the import name `deepagent` (a package) coexist —
-# the script is an installed executable, the package is what `import deepagent`
+# NOTE (Track H / F20): the importable SDK package `ziro` is ALSO shipped here
+# (packages = ["app", "ziro", "skills"]). The console-script name `ziro`
+# (a [project.scripts] entry) and the import name `ziro` (a package) coexist —
+# the script is an installed executable, the package is what `import ziro`
 # resolves. F20 adds the package; this plan only reserves the name.
 [tool.hatch.build.targets.wheel]
-packages = ["app", "skills"]    # F20 appends "deepagent"
+packages = ["app", "skills"]    # F20 appends "ziro"
 
 [tool.hatch.build.targets.wheel.force-include]
 "app/agents" = "app/agents"     # registry.yaml, meta.yaml, *_policy.yaml, .subagents/*.agent.md
@@ -568,10 +603,10 @@ packages = ["app", "skills"]    # F20 appends "deepagent"
 > with guardrails *disabled by default* when the extra is absent (the policy
 > loaders already degrade to permissive defaults).
 
-### `packaging/deepagent.spec` (new) — PyInstaller, text core only
+### `packaging/ziro.spec` (new) — PyInstaller, text core only
 
 ```python
-# PyInstaller spec — single-file `deepagent` binary, TEXT CORE ONLY.
+# PyInstaller spec — single-file `ziro` binary, TEXT CORE ONLY.
 # Excludes the heavy native ML/audio deps; they remain pip/pipx extras.
 a = Analysis(
     ["packaging/_entry.py"],            # tiny shim: from app.main import main_cli; main_cli()
@@ -580,29 +615,29 @@ a = Analysis(
     excludes=["torch", "transformers", "presidio_analyzer", "spacy",
               "llama_cpp", "faster_whisper", "piper", "sounddevice"],
 )
-# ...EXE(..., name="deepagent", console=True, onefile=True)
+# ...EXE(..., name="ziro", console=True, onefile=True)
 ```
 
 The frozen binary's bundled-defaults layer is the PyInstaller `_MEIPASS` temp dir;
 `PROJECT_ROOT` detection must recognize the frozen case (`getattr(sys, "frozen",
 False)` → use `sys._MEIPASS`). That single branch in `paths.py` makes the binary's
 bundled layer resolve correctly while the user/project layers still come from
-`~/.deepagent` and the cwd.
+`~/.ziro` and the cwd.
 
 ### `.github/workflows/release.yml` (new) — wheel + 3-OS binary matrix
 
 - Job **`wheel`**: `python -m build` → `twine upload` (PyPI) on a tag.
 - Job **`binary`**: `strategy.matrix.os: [ubuntu-latest, windows-latest, macos-latest]`,
   each installing the **base** extras only, running PyInstaller against the spec,
-  smoke-testing `deepagent --user ci -p "hi"`, and uploading the artifact to the
+  smoke-testing `ziro --user ci -p "hi"`, and uploading the artifact to the
   GitHub Release.
 
 ## Config examples
 
-**`deepagent init` output (`./.deepagent/`):**
+**`ziro init` output (`./.ziro/`):**
 
 ```
-./.deepagent/
+./.ziro/
 ├── .gitignore                 # data/
 ├── agents/
 │   ├── registry.yaml          # default: assistant
@@ -620,15 +655,15 @@ bundled layer resolve correctly while the user/project layers still come from
 inheriting everything else from the bundled `researcher`:
 
 ```yaml
-# ./.deepagent/agents/researcher/shell_policy.yaml   (the ONLY file present)
+# ./.ziro/agents/researcher/shell_policy.yaml   (the ONLY file present)
 enabled: true
 mode: host
 ```
 
-Running `deepagent --user me --agent researcher` here uses the bundled
+Running `ziro --user me --agent researcher` here uses the bundled
 `researcher`'s persona, tool policy, and guardrails, but **this** shell policy.
 
-**User-global default agent** (`~/.deepagent/agents/registry.yaml`):
+**User-global default agent** (`~/.ziro/agents/registry.yaml`):
 
 ```yaml
 default: my-everyday-agent
@@ -678,17 +713,17 @@ is repointed to a `resolve_*` call. The plan adds names rather than repointing
   Hot, cwd-sensitive call sites use the `resolve_*()` functions, not the cached
   module constants.
 - **Windows/macOS path & permission quirks.** `Path.home()`, case-insensitive
-  shadowing, and writing into `~/.deepagent` on locked-down machines. *Mitigation:*
-  `DEEPAGENT_HOME` override; create dirs lazily with `parents=True, exist_ok=True`;
+  shadowing, and writing into `~/.ziro` on locked-down machines. *Mitigation:*
+  `ZIRO_HOME` override; create dirs lazily with `parents=True, exist_ok=True`;
   reuse the existing Windows-safe console/encoding work in `main.py`; CI smoke on
   all three OSes.
 - **Data-dir migration for existing `./data/` users.** After F19 a dev checkout's
-  `DATA_DIR` may resolve to `./.deepagent/data` if a `.deepagent/` exists.
+  `DATA_DIR` may resolve to `./.ziro/data` if a `.ziro/` exists.
   *Mitigation:* a one-time back-compat shim — if the resolved data dir is empty
   *and* a legacy `./data` exists, log a clear migration hint (and optionally copy on
-  an explicit `deepagent migrate-data`); never silently abandon a populated `./data`.
+  an explicit `ziro migrate-data`); never silently abandon a populated `./data`.
 - **Discovery collisions surprise users.** A project `researcher` silently shadows
-  the bundled one. *Mitigation:* `deepagent agents list` annotates each agent with
+  the bundled one. *Mitigation:* `ziro agents list` annotates each agent with
   its source layer; document shadowing in `docs/distribution.md`.
 - **Soft-coordination with 17/18.** Both read MCP config via `AgentProfile`.
   *Mitigation:* the resolver is purely additive — `load_mcp_config` and the token
@@ -697,29 +732,29 @@ is repointed to a `resolve_*` call. The plan adds names rather than repointing
 
 ## Acceptance criteria
 
-1. **pipx install works on all three OSes.** `pipx install deepagent` (or from the
-   built wheel) yields a `deepagent` on PATH that launches a chat session on
+1. **pipx install works on all three OSes.** `pipx install ziro` (or from the
+   built wheel) yields a `ziro` on PATH that launches a chat session on
    Linux, Windows, and macOS with only the base (text-core) deps installed.
-2. **Project layer wins.** In a folder containing `./.deepagent/` with its own
-   `agents/`, `.subagents/`, `skills/`, and policy YAMLs, `deepagent` uses **that
-   folder's** agents/policies/skills/subagents, falling back to `~/.deepagent/`
+2. **Project layer wins.** In a folder containing `./.ziro/` with its own
+   `agents/`, `.subagents/`, `skills/`, and policy YAMLs, `ziro` uses **that
+   folder's** agents/policies/skills/subagents, falling back to `~/.ziro/`
    then to the bundled defaults for anything unset.
 3. **Per-file inheritance.** A project that ships only one overriding file (e.g.
    `shell_policy.yaml`) gets that file from the project layer and every other file
    from the lower layers — no need to copy a whole agent.
-4. **`deepagent init` scaffolds a project.** Running it in an empty dir creates a
-   runnable `./.deepagent/` (starter agent + policies + data dir + `.gitignore`);
-   `deepagent --user U` then runs against it.
+4. **`ziro init` scaffolds a project.** Running it in an empty dir creates a
+   runnable `./.ziro/` (starter agent + policies + data dir + `.gitignore`);
+   `ziro --user U` then runs against it.
 5. **Standalone binary launches the text core.** The PyInstaller artifact runs
-   `deepagent --user ci -p "hi"` and a basic chat with **no host Python** and no
+   `ziro --user ci -p "hi"` and a basic chat with **no host Python** and no
    guardrail/voice extras; its bundled-defaults layer resolves from `_MEIPASS`.
-6. **Dev repo-root run still works.** From the repo root with no `.deepagent/`,
-   `python -m app.main --user U` and `deepagent --user U` behave exactly as before
+6. **Dev repo-root run still works.** From the repo root with no `.ziro/`,
+   `python -m app.main --user U` and `ziro --user U` behave exactly as before
    (repo root = bundled-defaults layer; `./data` is the data dir).
 7. **Data isolation.** Checkpoints, memories, audit logs, and UI prefs for a
-   project land under `./.deepagent/data/`; for a global run, under
-   `~/.deepagent/data/`; an existing `./data` is never silently abandoned.
-8. **Extras parity.** `pipx install "deepagent[guardrails-local]"` /
+   project land under `./.ziro/data/`; for a global run, under
+   `~/.ziro/data/`; an existing `./data` is never silently abandoned.
+8. **Extras parity.** `pipx install "ziro[guardrails-local]"` /
    `[voice-local]` enable the same backends the `uv sync --group` workflow does;
    the base install carries no torch/spaCy/llama-cpp/audio weight.
 9. **No regression.** `mypy .` clean; `AgentState`, `build_graph`, `TurnRunner`,
@@ -729,14 +764,14 @@ is repointed to a `resolve_*` call. The plan adds names rather than repointing
 ## Testing
 
 Resolver and discovery logic are pure path math — test them with `tmp_path` +
-`monkeypatch.setenv("DEEPAGENT_HOME"/"DEEPAGENT_PROJECT")` and
+`monkeypatch.setenv("ZIRO_HOME"/"ZIRO_PROJECT")` and
 `resolve_config_layers.cache_clear()`, no graph or process needed.
 
-- **Layer order:** with a fake project `.deepagent/`, a fake `~/.deepagent/`, and
+- **Layer order:** with a fake project `.ziro/`, a fake `~/.ziro/`, and
   the bundled root, `resolve_config_layers()` returns exactly
   `[project, user, bundled]`; with no project dir → `[user, bundled]`; with neither
   → `[bundled]`.
-- **Walk-up:** running from a nested subdir finds the ancestor `.deepagent/`.
+- **Walk-up:** running from a nested subdir finds the ancestor `.ziro/`.
 - **`_resolve` precedence:** a file present in project, user, and bundled returns
   the project copy; present only in user returns the user copy; absent everywhere
   returns the cwd-relative path (loader then yields built-in defaults). Agent-scoped
@@ -746,19 +781,19 @@ Resolver and discovery logic are pure path math — test them with `tmp_path` +
   identically over `.subagents/`.
 - **Skill layering:** `_resolve_skill_dir` finds a project skill over a bundled one;
   the realpath containment check is applied against the resolved root (no escape).
-- **Data/models dir:** `resolve_data_dir()` → project `.deepagent/data` when a
+- **Data/models dir:** `resolve_data_dir()` → project `.ziro/data` when a
   project exists, else user, else dev `./data`; `startup.py` downloads target the
   resolved dir (assert the path passed to the downloader, no real download).
-- **`deepagent init`:** scaffolds the tree, seeds the starter agent from the bundled
+- **`ziro init`:** scaffolds the tree, seeds the starter agent from the bundled
   default, writes `registry.yaml` + `.gitignore`, refuses to clobber without
-  `--force`; a subsequent `all_agent_profiles()` (with `DEEPAGENT_PROJECT` set to
+  `--force`; a subsequent `all_agent_profiles()` (with `ZIRO_PROJECT` set to
   the tmp dir) lists the starter agent.
 - **`main_cli` routing:** `init` / `agents` subcommands dispatch to their mains;
   bare `--user U …` falls through to `main()` (mock the chat launcher).
 - **Frozen-path branch:** with `sys.frozen` + `sys._MEIPASS` monkeypatched, the
   bundled-defaults layer resolves to `_MEIPASS`.
 - **Packaging smoke (CI):** the wheel installs into a clean venv with base extras
-  only and `deepagent --user ci -p "hi"` returns a reply; the PyInstaller binary
+  only and `ziro --user ci -p "hi"` returns a reply; the PyInstaller binary
   passes the same smoke on each OS in the matrix.
 - **Verification gate:** `mypy .` clean; full suite green with the resolver
   defaulting to bundled; manual cross-OS smoke (Windows Terminal, macOS, Linux).
@@ -767,7 +802,7 @@ Resolver and discovery logic are pure path math — test them with `tmp_path` +
 
 - [ ] **Phase 1 — Layer resolver + paths/profile refactor (full back-compat, no packaging).**
   - [ ] `app/core/paths.py` — `CONFIG_DIRNAME`, `_find_project_root` (walk-up +
-        `DEEPAGENT_PROJECT`), `_user_home` (`DEEPAGENT_HOME`), cached
+        `ZIRO_PROJECT`), `_user_home` (`ZIRO_HOME`), cached
         `resolve_config_layers()`, `resolve_data_dir()`, `resolve_models_dir()`,
         frozen-binary branch; keep `PROJECT_ROOT` meaning; `DATA_DIR`/`MODELS_DIR`
         resolve layered.
@@ -784,17 +819,17 @@ Resolver and discovery logic are pure path math — test them with `tmp_path` +
   - [ ] `tests/test_config_layers.py` — resolver order, walk-up, `_resolve`
         precedence, discovery merge, skill layering, data-dir resolution.
 
-- [ ] **Phase 2 — Console entry point + wheel + package-data + `deepagent init`.**
+- [ ] **Phase 2 — Console entry point + wheel + package-data + `ziro init`.**
   - [ ] `app/main.py` — `main_cli()` wrapper + subcommand router (`init`,
         `agents`); bare invocation unchanged.
-  - [ ] `app/cli/init.py` — `init_project` + `main` (scaffold `./.deepagent/`,
+  - [ ] `app/cli/init.py` — `init_project` + `main` (scaffold `./.ziro/`,
         seed starter agent, `registry.yaml`, `.gitignore`).
   - [ ] `app/cli/manage_agents.py` — write/scaffold into the project layer by
         default (`--layer` override).
-  - [ ] `pyproject.toml` — `[project.scripts] deepagent = "app.main:main_cli"`;
+  - [ ] `pyproject.toml` — `[project.scripts] ziro = "app.main:main_cli"`;
         package-data force-include for `app/agents` + `skills`.
   - [ ] `tests/test_init.py` — scaffolding + clobber guard + discovery via
-        `DEEPAGENT_PROJECT`.
+        `ZIRO_PROJECT`.
   - [ ] `docs/distribution.md` — install methods + the three-layer model + layer
         shadowing.
 
@@ -803,19 +838,19 @@ Resolver and discovery logic are pure path math — test them with `tmp_path` +
         `dependencies` into `[project.optional-dependencies]`
         (`guardrails-local`, `voice-local`, `all`); confirm backends import them
         function-locally and the graph degrades when absent.
-  - [ ] `packaging/deepagent.spec` + `packaging/_entry.py` — text-core PyInstaller
+  - [ ] `packaging/ziro.spec` + `packaging/_entry.py` — text-core PyInstaller
         spec (excludes the heavy deps; bundles the defaults layer).
   - [ ] `.github/workflows/release.yml` — wheel publish job + 3-OS binary matrix
-        with per-OS smoke (`deepagent --user ci -p "hi"`).
+        with per-OS smoke (`ziro --user ci -p "hi"`).
   - [ ] Binary-path test (frozen `_MEIPASS` bundled layer).
 
 - [ ] **Phase 4 — Cross-OS tests + data-dir migration.**
   - [ ] Data-dir back-compat shim: detect a populated legacy `./data` against an
         empty resolved data dir; log a migration hint; optional
-        `deepagent migrate-data`.
+        `ziro migrate-data`.
   - [ ] Cross-OS path/permission hardening (`Path.home`, case-insensitive shadow,
-        `DEEPAGENT_HOME` lockdown fallback); reuse the Windows console/encoding
+        `ZIRO_HOME` lockdown fallback); reuse the Windows console/encoding
         safeguards.
   - [ ] `pipx install` smoke + binary launch smoke on Windows, macOS, Linux.
-  - [ ] `deepagent agents list` annotates each agent with its source layer;
+  - [ ] `ziro agents list` annotates each agent with its source layer;
         document shadowing. `mypy .` clean; full suite green.

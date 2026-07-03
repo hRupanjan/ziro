@@ -617,7 +617,7 @@ def get_reflection_llm(cfg, model: str | None = None):
         base_url=OPENROUTER_BASE_URL,
         max_completion_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
-        default_headers={"HTTP-Referer": "DeepAgent", "X-Title": "DeepAgent"},
+        default_headers={"HTTP-Referer": "Ziro", "X-Title": "Ziro"},
     )
 ```
 

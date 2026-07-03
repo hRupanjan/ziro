@@ -25,7 +25,7 @@
 
 ## Context
 
-DeepAgent's interactive driver loop is **strictly blocking**: it reads one line,
+Ziro's interactive driver loop is **strictly blocking**: it reads one line,
 runs the whole turn (including the F02 interrupt resume sub-loop), prints the
 reply, then reads the next line. Nothing the user types during a turn is captured
 — `console.input` is not even called until `graph.ainvoke` has fully returned.

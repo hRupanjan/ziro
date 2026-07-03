@@ -30,8 +30,8 @@
 **Interfaces:**
 - Produces:
   - `AMBER: str = "#E8A33D"`, `STEEL: str = "#6FA8C7"`, `MUTED: str = "#6B7280"`, `ERROR: str = "#C5524A"` (module-level constants).
-  - `CARBON: textual.theme.Theme` (name `"deepagent-carbon"`).
-  - `apply_theme(app) -> bool` — registers `CARBON` on `app`, sets `app.theme = "deepagent-carbon"`, returns `True`; on any exception returns `False` without raising.
+  - `CARBON: textual.theme.Theme` (name `"ziro-carbon"`).
+  - `apply_theme(app) -> bool` — registers `CARBON` on `app`, sets `app.theme = "ziro-carbon"`, returns `True`; on any exception returns `False` without raising.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -50,7 +50,7 @@ def test_palette_constants_are_the_two_accents_plus_neutrals():
 
 
 def test_carbon_theme_identity_and_palette():
-    assert CARBON.name == "deepagent-carbon"
+    assert CARBON.name == "ziro-carbon"
     assert CARBON.dark is True
     assert CARBON.primary == AMBER
     assert CARBON.secondary == STEEL
@@ -80,7 +80,7 @@ def test_apply_theme_registers_and_activates_on_a_stub_app():
     app = _StubApp()
     assert apply_theme(app) is True
     assert app.registered is CARBON
-    assert app.theme == "deepagent-carbon"
+    assert app.theme == "ziro-carbon"
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -92,7 +92,7 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'app.tui.theme'`.
 
 ```python
 # app/tui/theme.py
-"""Carbon palette for the DeepAgent UI (TUI + REPL).
+"""Carbon palette for the Ziro UI (TUI + REPL).
 
 Single source of truth for the redesign: a Textual ``Theme`` plus the two accent
 constants used by the handful of direct-markup spots (TUI speaker labels, REPL
@@ -113,7 +113,7 @@ MUTED = "#6B7280"   # dim secondary text / meta / scroll hints
 ERROR = "#C5524A"   # semantic only: error / refusal lines
 
 CARBON = Theme(
-    name="deepagent-carbon",
+    name="ziro-carbon",
     primary=AMBER,
     secondary=STEEL,
     accent=AMBER,
@@ -142,7 +142,7 @@ def apply_theme(app: Any) -> bool:
     """
     try:
         app.register_theme(CARBON)
-        app.theme = "deepagent-carbon"
+        app.theme = "ziro-carbon"
         return True
     except Exception:  # noqa: BLE001 — never fail startup on a cosmetic step
         return False
@@ -182,7 +182,7 @@ async def test_header_bar_renders_wordmark_and_session():
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="gpt-4o")
-    assert "DEEPAGENT" in hb.last_text
+    assert "ZIRO" in hb.last_text
     assert "researcher" in hb.last_text
     assert "gpt-4o" in hb.last_text
 
@@ -190,16 +190,16 @@ async def test_header_bar_renders_wordmark_and_session():
 async def test_app_mounts_header_and_activates_carbon_theme():
     # Reuse the fake runner from the TUI test module.
     from tests.test_tui import _FakeRunner
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from app.tui.widgets import HeaderBar
 
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         header = app.query_one(HeaderBar)
-        assert "DEEPAGENT" in header.last_text
+        assert "ZIRO" in header.last_text
         assert "fake" in header.last_text          # agent id from the fake profile
-        assert app.theme == "deepagent-carbon"     # theme activated on mount
+        assert app.theme == "ziro-carbon"     # theme activated on mount
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -216,7 +216,7 @@ from app.tui.theme import STEEL  # add near the top with the other imports
 
 
 class HeaderBar(Static):
-    """Top identity strip: ``DEEPAGENT`` wordmark + ``agent / model`` (steel, dim).
+    """Top identity strip: ``ZIRO`` wordmark + ``agent / model`` (steel, dim).
 
     The amber rule beneath it lives in the stylesheet (``#header`` border-bottom),
     so this widget only renders the one line of text."""
@@ -225,7 +225,7 @@ class HeaderBar(Static):
 
     def set_session(self, *, agent: str, model: str) -> None:
         text = (
-            f"[b]DEEPAGENT[/b]    "
+            f"[b]ZIRO[/b]    "
             f"[{STEEL}]{agent}[/{STEEL}] [dim]/[/dim] [dim]{model}[/dim]"
         )
         self.last_text = text
@@ -297,7 +297,7 @@ Update `_refresh_footer` to also refresh the header (one place, both stay in syn
 Replace the whole file with theme-token-based styling (carbon bg, hairline steel borders, amber focus + header rule, roomy padding):
 
 ```css
-/* DeepAgent TUI — Carbon theme. Colors come from app/tui/theme.py (deepagent-carbon);
+/* Ziro TUI — Carbon theme. Colors come from app/tui/theme.py (ziro-carbon);
    this sheet only references design tokens so the palette stays single-sourced. */
 
 Screen {
@@ -662,7 +662,7 @@ def test_render_banner_contains_wordmark_and_session_without_raising():
     console = Console(theme=REPL_THEME, color_system="standard", record=True, width=80)
     console.print(banner)
     out = console.export_text()
-    assert "DEEPAGENT" in out
+    assert "ZIRO" in out
     assert "researcher" in out
     assert "gpt-4o" in out
     assert "dev_researcher_abc123" in out
@@ -698,9 +698,9 @@ REPL_THEME = RichTheme(
 
 
 def render_banner(agent_id: str, model: str, user_id: str, thread_id: str) -> Group:
-    """The REPL startup banner: amber rule, DEEPAGENT wordmark, dim session lines."""
+    """The REPL startup banner: amber rule, ZIRO wordmark, dim session lines."""
     head = Text()
-    head.append("DEEPAGENT", style="wordmark")
+    head.append("ZIRO", style="wordmark")
     head.append("    ", style="")
     head.append(f"{agent_id} / {model or 'env default'}", style="agent")
     session = Text(f"user {user_id}  ·  thread {thread_id}", style="meta")
@@ -722,7 +722,7 @@ Change line 33 `console = Console()` to:
 
 - [ ] **Step 3c: Replace the plain banner block**
 
-Replace the existing `print(f"DeepAgent | …")` / `print(f"Resume: …")` block (the two `print(...)` calls building the session + resume lines) with:
+Replace the existing `print(f"Ziro | …")` / `print(f"Resume: …")` block (the two `print(...)` calls building the session + resume lines) with:
 
 ```python
             console.print(render_banner(
@@ -783,12 +783,12 @@ git commit -m "feat(repl): themed carbon banner + amber/steel speaker prompts"
 - [ ] **Step 1: Launch the TUI and eyeball it**
 
 Run: `python -m app.main --user dev`
-Expected: carbon-black background; `DEEPAGENT` header with an amber rule; `you` labels amber, `agent` labels steel; amber-bordered input; steel side pane; amber spinner while a turn runs. No emoji, no gradients. `Ctrl+C` to exit.
+Expected: carbon-black background; `ZIRO` header with an amber rule; `you` labels amber, `agent` labels steel; amber-bordered input; steel side pane; amber spinner while a turn runs. No emoji, no gradients. `Ctrl+C` to exit.
 
 - [ ] **Step 2: Launch the REPL and eyeball the banner**
 
 Run: `python -m app.main --user dev --no-tui`
-Expected: amber rule + `DEEPAGENT` wordmark + dim session/resume lines; `You:` amber, `Agent:` steel.
+Expected: amber rule + `ZIRO` wordmark + dim session/resume lines; `You:` amber, `Agent:` steel.
 
 - [ ] **Step 3: Full test sweep**
 

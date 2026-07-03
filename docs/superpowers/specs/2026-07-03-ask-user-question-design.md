@@ -5,7 +5,7 @@
 
 ## Goal
 
-Give the deepagent LLM a Claude-Code-style `ask_user_question` tool: when a
+Give the ziro LLM a Claude-Code-style `ask_user_question` tool: when a
 turn hits genuine ambiguity, the agent can pause, present 1-4 structured
 clarifying questions (2-4 options each, optional multi-select, free-text
 "Other"), and resume the turn with the user's answers folded back into

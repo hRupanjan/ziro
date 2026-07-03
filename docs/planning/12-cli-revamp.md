@@ -9,7 +9,7 @@
 
 ## Context
 
-DeepAgent has **two front doors that have quietly converged on the same shape**.
+Ziro has **two front doors that have quietly converged on the same shape**.
 The interactive REPL ([`app/main.py`](../../app/main.py)) reads a line, builds a
 multimodal turn, runs an interrupt-aware resume loop, and prints the tail. The
 single-shot JSON driver ([`app/cli/chat_once.py`](../../app/cli/chat_once.py))
@@ -218,7 +218,7 @@ reduced to an arg parser + a two-way branch.
             │                       │                        │
             ▼                       ▼                        ▼
    app/tui/app.py          app/cli/runner.print_once  app/main.chat()  (rich-only)
-   DeepAgentTUI(App)         (one turn, plain/JSON)     legacy REPL, degraded
+   ZiroTUI(App)         (one turn, plain/JSON)     legacy REPL, degraded
             │                       │                        │
             └───────────────┬───────┴────────────────────────┘
                             ▼
@@ -276,7 +276,7 @@ edited by this plan.
 ```
 app/cli/runner.py        # NEW — TurnRunner (shared core) + print_once (the -p front-end)
 app/tui/__init__.py      # NEW — package marker + run_tui() launcher
-app/tui/app.py           # NEW — DeepAgentTUI(textual.App): layout, session loop, event wiring
+app/tui/app.py           # NEW — ZiroTUI(textual.App): layout, session loop, event wiring
 app/tui/widgets.py       # NEW — TranscriptLog, StatusFooter, SidePane (todos + active_tools)
 app/tui/modals.py        # NEW — ApprovalModal(ModalScreen) rendering an InterruptRequest
 app/tui/styles.tcss      # NEW — Textual CSS (panes, footer, modal)
@@ -293,7 +293,7 @@ The extraction of `chat_once.run` ([`chat_once.py:46-138`](../../app/cli/chat_on
 and the `main.chat` setup ([`main.py:28-68`](../../app/main.py)) into one place.
 
 ```python
-"""Shared run-one-turn core for every DeepAgent front-end (TUI, -p headless,
+"""Shared run-one-turn core for every Ziro front-end (TUI, -p headless,
 the chat_once alias). Owns the single copy of: profile resolve → build graph →
 interrupt-aware ainvoke/resume loop. Front-ends inject an interrupt *renderer*
 and (optionally) an *event sink* and consume a TurnResult."""
@@ -480,7 +480,7 @@ async def print_once(*, user_id: str, message: str | None, thread_id: str | None
 ### `app/tui/app.py` (new) — the Textual application
 
 ```python
-"""DeepAgent terminal UI (Textual). A thin front-end over runner.TurnRunner:
+"""Ziro terminal UI (Textual). A thin front-end over runner.TurnRunner:
 read input → run_turn(modal renderer, event sink) → paint transcript + panes."""
 from __future__ import annotations
 
@@ -497,7 +497,7 @@ from app.tui.modals import ApprovalModal
 from app.tui.widgets import SidePane, StatusFooter, TranscriptLog
 
 
-class DeepAgentTUI(App):
+class ZiroTUI(App):
     CSS_PATH = "styles.tcss"
     BINDINGS = [("ctrl+c", "quit", "Quit"), ("ctrl+l", "clear", "Clear")]
 
@@ -554,7 +554,7 @@ class DeepAgentTUI(App):
 
 
 def run_tui(runner: TurnRunner) -> None:
-    DeepAgentTUI(runner).run()
+    ZiroTUI(runner).run()
 ```
 
 `_approve` is the async renderer the shared loop accepts (`run_turn` awaits it):
@@ -656,7 +656,7 @@ from app.cli.runner import TurnRunner, print_once
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="DeepAgent — LangGraph conversational agent")
+    p = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
     p.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     p.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
     p.add_argument("--agent", default=None, help="Agent ID (omit for the interactive picker)")
@@ -727,7 +727,7 @@ async def run(user_id, message, thread_id, agent=None, attach=None) -> dict:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="DeepAgent — single-shot invocation")
+    parser = argparse.ArgumentParser(description="Ziro — single-shot invocation")
     parser.add_argument("--user", required=True)
     parser.add_argument("--thread", default=None)
     parser.add_argument("--message", required=True)
@@ -907,7 +907,7 @@ Use an `InMemorySaver`-backed tiny graph + a stub LLM so turns are deterministic
 
 - [ ] **Phase 3 — Textual TUI: transcript + footer + modal (ship first).**
   - [ ] `pyproject.toml` — add `textual` (+ dev `pytest-textual-snapshot`).
-  - [ ] `app/tui/__init__.py` (`run_tui`), `app/tui/app.py` (`DeepAgentTUI`,
+  - [ ] `app/tui/__init__.py` (`run_tui`), `app/tui/app.py` (`ZiroTUI`,
         worker-driven turn, `astream` sink), `app/tui/styles.tcss`.
   - [ ] `app/tui/widgets.py` — `TranscriptLog` (markdown + token stream),
         `StatusFooter` (agent/thread/model/usage).

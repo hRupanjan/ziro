@@ -94,10 +94,10 @@ class _BootRunner(_FakeRunner):
 
 
 async def test_tui_boots_without_a_runner():
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from app.tui.widgets import StatusFooter
 
-    app = DeepAgentTUI()  # boot mode — no runner
+    app = ZiroTUI()  # boot mode — no runner
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app.runner is None
@@ -110,9 +110,9 @@ async def test_tui_boots_without_a_runner():
 
 async def test_input_while_booting_is_queued_not_run():
     from app.tui.widgets import ChatInput
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
 
-    app = DeepAgentTUI()
+    app = ZiroTUI()
     async with app.run_test() as pilot:
         await pilot.pause()
         for line in ("hello", "world"):
@@ -124,9 +124,9 @@ async def test_input_while_booting_is_queued_not_run():
 
 
 def test_try_local_command_quit():
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
 
-    app = DeepAgentTUI()
+    app = ZiroTUI()
     exited = {"n": 0}
     app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
     assert app._try_local_command("/quit") is True
@@ -136,9 +136,9 @@ def test_try_local_command_quit():
 
 async def test_attach_runner_drains_queue_in_order():
     from app.tui.widgets import ChatInput
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
 
-    app = DeepAgentTUI()
+    app = ZiroTUI()
     runner = _BootRunner(reply="ok")
     async with app.run_test() as pilot:
         await pilot.pause()

@@ -662,9 +662,9 @@ def test_banner_omits_effort_when_none():
 
 def _tui_app():
     from tests.test_tui import _FakeRunner
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
 
-    return DeepAgentTUI(_FakeRunner())
+    return ZiroTUI(_FakeRunner())
 
 
 async def test_tui_cycle_think_advances():

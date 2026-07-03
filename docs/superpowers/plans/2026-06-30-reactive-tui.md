@@ -45,8 +45,8 @@ Lock the *current* UI as an SVG baseline before any refactor, so later tasks pro
 - Create (generated): `tests/__snapshots__/test_tui_snapshots/*.svg`
 
 **Interfaces:**
-- Consumes: `app.tui.app.DeepAgentTUI`, the `_FakeRunner` pattern from `tests/test_tui.py`.
-- Produces: `snap_app_factory()` helper returning a configured `DeepAgentTUI` for snapshots; reused by Task 7.
+- Consumes: `app.tui.app.ZiroTUI`, the `_FakeRunner` pattern from `tests/test_tui.py`.
+- Produces: `snap_app_factory()` helper returning a configured `ZiroTUI` for snapshots; reused by Task 7.
 
 - [ ] **Step 1: Find the dev dependency group**
 
@@ -77,7 +77,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.cli.runner import TurnResult
-from app.tui.app import DeepAgentTUI
+from app.tui.app import ZiroTUI
 
 
 @dataclass
@@ -116,9 +116,9 @@ class _SnapRunner:
         return []
 
 
-def snap_app_factory(runner: Any | None = None) -> DeepAgentTUI:
-    """A DeepAgentTUI wired to a deterministic runner, carbon theme pinned."""
-    return DeepAgentTUI(runner or _SnapRunner(), initial_theme="carbon")
+def snap_app_factory(runner: Any | None = None) -> ZiroTUI:
+    """A ZiroTUI wired to a deterministic runner, carbon theme pinned."""
+    return ZiroTUI(runner or _SnapRunner(), initial_theme="carbon")
 
 
 def test_idle_ui(snap_compare):
@@ -153,8 +153,8 @@ A deterministic, torch-free app for `textual serve` + Playwright, and the runboo
 - Create: `docs/tui-peek.md`
 
 **Interfaces:**
-- Consumes: `app.tui.app.DeepAgentTUI`.
-- Produces: `ScriptedRunner` (emits canned `on_event` ticks + an approval via `renderer`); `build_demo_app() -> DeepAgentTUI`; `main()` CLI entry. Reused by Task 7 snapshots.
+- Consumes: `app.tui.app.ZiroTUI`.
+- Produces: `ScriptedRunner` (emits canned `on_event` ticks + an approval via `renderer`); `build_demo_app() -> ZiroTUI`; `main()` CLI entry. Reused by Task 7 snapshots.
 
 - [ ] **Step 1: Write the demo-app smoke test**
 
@@ -195,7 +195,7 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.tui.app import DeepAgentTUI
+from app.tui.app import ZiroTUI
 
 
 @dataclass
@@ -265,8 +265,8 @@ class ScriptedRunner:
     def reset_langfuse(self) -> None: ...
 
 
-def build_demo_app() -> DeepAgentTUI:
-    return DeepAgentTUI(ScriptedRunner(), initial_theme="carbon")
+def build_demo_app() -> ZiroTUI:
+    return ZiroTUI(ScriptedRunner(), initial_theme="carbon")
 
 
 def main() -> None:
@@ -572,7 +572,7 @@ Wire `UIStore` into the App and add `on_<Message>` handlers that mutate it. Widg
 
 **Interfaces:**
 - Consumes: `UIStore` (Task 3); messages (Task 4).
-- Produces: `DeepAgentTUI.store: UIStore`; handlers `on_session_switched`, `on_busy_changed`, `on_startup_ticked`, `on_state_changed`, `on_usage_changed`, `on_theme_changed`. Widget methods `_bind_store(store)` on `SidePane`, `StatusFooter`, `HeaderBar`, `ContextMeter`, `WorkingIndicator`.
+- Produces: `ZiroTUI.store: UIStore`; handlers `on_session_switched`, `on_busy_changed`, `on_startup_ticked`, `on_state_changed`, `on_usage_changed`, `on_theme_changed`. Widget methods `_bind_store(store)` on `SidePane`, `StatusFooter`, `HeaderBar`, `ContextMeter`, `WorkingIndicator`.
 
 - [ ] **Step 1: Write the failing reactive test**
 
@@ -582,7 +582,7 @@ Create `tests/test_tui_reactive.py`:
 """Pilot tests: posting a message mutates the store AND repaints the bound widget."""
 from __future__ import annotations
 
-from app.tui.app import DeepAgentTUI
+from app.tui.app import ZiroTUI
 from app.tui.messages import SessionSwitched, StateChanged
 from app.tui.widgets import SidePane, StatusFooter
 # Reuse the fake runner from the main TUI test module.
@@ -590,7 +590,7 @@ from tests.test_tui import _FakeRunner
 
 
 async def test_state_changed_message_updates_sidepane_via_store():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         app.post_message(StateChanged(
@@ -606,7 +606,7 @@ async def test_state_changed_message_updates_sidepane_via_store():
 
 
 async def test_session_switched_message_updates_footer_via_store():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         app.post_message(SessionSwitched(
@@ -623,7 +623,7 @@ async def test_session_switched_message_updates_footer_via_store():
 - [ ] **Step 2: Run it (fails — no `app.store`)**
 
 Run: `uv run pytest tests/test_tui_reactive.py -q`
-Expected: FAIL with `AttributeError: 'DeepAgentTUI' object has no attribute 'store'`.
+Expected: FAIL with `AttributeError: 'ZiroTUI' object has no attribute 'store'`.
 
 - [ ] **Step 3: Mount the store in the App**
 
@@ -653,7 +653,7 @@ In `compose`, yield it first inside the root (it is display:none):
 
 - [ ] **Step 4: Add message handlers that mutate the store**
 
-Add to `DeepAgentTUI` (anywhere among the handlers):
+Add to `ZiroTUI` (anywhere among the handlers):
 
 ```python
     def on_session_switched(self, msg: SessionSwitched) -> None:
@@ -718,7 +718,7 @@ Concrete `StatusFooter._bind_store`:
 
 - [ ] **Step 6: Call `_bind_store` from the App after mount**
 
-In `DeepAgentTUI.on_mount`, after the store exists and widgets are mounted, bind them:
+In `ZiroTUI.on_mount`, after the store exists and widgets are mounted, bind them:
 
 ```python
         for w in (self.query_one(SidePane), self.query_one(StatusFooter),

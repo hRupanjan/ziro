@@ -88,7 +88,7 @@ and `CommandSuggestions` matching/windowing.
 
 ### `app/tui/demo.py` — scripted harness
 
-Builds `DeepAgentTUI` with a `ScriptedRunner` (extends the test fake runner) that emits
+Builds `ZiroTUI` with a `ScriptedRunner` (extends the test fake runner) that emits
 canned tokens, todos, active-tools, usage, and an approval modal on a timeline.
 Deterministic — no keys, no network, no torch (must not import the graph stack).
 

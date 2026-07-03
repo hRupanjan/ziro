@@ -1,5 +1,28 @@
 # Capability TUI Panel + Commands Plan
 
+> **⚠ Replan 2026-07-03 — rescoped.** Full audit:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> (crevice C10). Corrections that override this document:
+> 1. **Footer flavour indicator goes through the reactive store**, not direct
+>    `set_session` calls. Five coordinated edits: `messages.py`
+>    (`SessionSwitched.flavour`), `store.py` (reactive field), `app.py`
+>    (`on_session_switched` fold), `widgets.py` (`_bind_store` watch), then the
+>    `set_session(flavour=)` param. `set_session` already has an `effort`
+>    param this plan's quoted signature misses (`widgets.py:505`).
+> 2. **Panel stays modal-local** (matches `mcp_panel.py` — `self._busy`,
+>    direct table repaint; modals are exempt from the store rule). But the
+>    capability manager is SYNC → actions run via `asyncio.to_thread(...)`;
+>    drop the copied async `submit` seam (dead).
+> 3. **`/flavour` belongs to F22** — this plan's `_flavour` handler and its
+>    `apply_flavour`/`all_flavours` names are dropped; read
+>    `session.active_flavour` only (API: `use_flavour`/`list_flavours`).
+> 4. **`runner.capabilities` / `runner.active_flavour` don't exist** — F20/F21
+>    wiring defines them; this plan consumes, never defines.
+> 5. Facts: F17's binding is **Ctrl+O** (not Ctrl+M); Ctrl+B remains free.
+>    `chat_once` needs the dedicated pre-branch for headless
+>    `/capability` (commands registered without it fall through to a model
+>    turn — register `interactive_only` consistently or add the branch).
+
 > Plan **23** · Track **H** · **Wave 7** · Hard deps: **F21**, **F20**, **F12**, **F14** · Size: **M**
 > Design spec (authoritative):
 > [`../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md)
@@ -13,14 +36,14 @@
 > not redesign it. Soft (rendered, never blocking): F12 TUI shipped
 > ([`12-cli-revamp.md`](12-cli-revamp.md) — the panel is a new `ModalScreen` mirroring
 > [`app/tui/modals.py`](../../app/tui/modals.py) `ApprovalModal`, opened from
-> `DeepAgentTUI`), F14 Commands shipped ([`14-command-system.md`](14-command-system.md)
+> `ZiroTUI`), F14 Commands shipped ([`14-command-system.md`](14-command-system.md)
 > — `/capability` + `/flavour` register into the same `CommandRegistry` both surfaces
 > share), F20 SDK ([`20-sdk-facade.md`] — gives the session a reachable manager handle).
 > Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F23** (Track H, Wave 7).
 
 ## Context
 
-After **F21** ships, DeepAgent has a *live* capability manager
+After **F21** ships, Ziro has a *live* capability manager
 ([`app/capabilities/manager.py`](../../app/capabilities/manager.py), spec §5.3) but
 **no way for a human to see or drive it from the terminal**. The backbone holds a
 `CapabilityRegistry` (the four built-ins: `voice-local`, `guardrails-local`, `shell`,
@@ -100,7 +123,7 @@ surface over a core it does not own.
   (spec §5.5 `CapabilityContext`, §4.2 "the CLI re-points to construct via the SDK").
   F23 only *reads* `session.capabilities` / `runner.capabilities`.
 - **F12 TUI (soft).** The panel is a new `ModalScreen` opened by a keybinding + action
-  on [`DeepAgentTUI`](../../app/tui/app.py), styled by adding tokens to
+  on [`ZiroTUI`](../../app/tui/app.py), styled by adding tokens to
   [`app/tui/styles.tcss`](../../app/tui/styles.tcss). No change to the turn loop.
 - **F14 Commands (soft).** `/capability` + `/flavour` are registered `Command`s; the
   REPL handler prints a table, the TUI handler opens the panel (or prints). Both reach
@@ -178,7 +201,7 @@ its construction). F23 depends on that handle and threads it to the UI:
   same way `voice_session` is set today, [`session.py:69`](../../app/commands/session.py)).
   The `/capability` + `/flavour` handlers read `session.capabilities`.
 - **TUI:** the manager hangs off [`TurnRunner`](../../app/cli/runner.py) as
-  `runner.capabilities`. `DeepAgentTUI` reaches it via `self.runner.capabilities`.
+  `runner.capabilities`. `ZiroTUI` reaches it via `self.runner.capabilities`.
 
 `status()`/`add()`/`remove()` are **synchronous** in the spec (§5.3 — they are not
 `async def`); the per-session lock is `threading`-style, not an `asyncio.Lock`. So,
@@ -215,7 +238,7 @@ tree; the commands are leaves on the F14 registry.
    └───────────┬──────────────────────────────────────────────┬──────────────┘
                │ TUI                                            │ REPL / chat_once
                ▼                                                ▼
-  /capability ─► DeepAgentTUI.action_open_capabilities()   /capability ─► _capability() handler
+  /capability ─► ZiroTUI.action_open_capabilities()   /capability ─► _capability() handler
                  push_screen(CapabilityPanel(manager))                    prints status() table
                        │                                                  (chat_once add = AUTO mode,
                        ▼                                                   prints AddResult JSON)
@@ -280,7 +303,7 @@ worker pattern. Colors come from the active palette
 [`widgets.py`](../../app/tui/widgets.py).
 
 ```python
-"""The Capability Control Panel for the DeepAgent TUI (F23).
+"""The Capability Control Panel for the Ziro TUI (F23).
 
 A :class:`textual.screen.ModalScreen` that renders the live capability plane from
 :meth:`CapabilityManager.status` (F21) and maps Add / Remove buttons to the
@@ -520,13 +543,13 @@ Notes:
 
 ### `app/tui/app.py` (changed) — open the panel + `/capability` + `/flavour` arms
 
-Three additions to [`DeepAgentTUI`](../../app/tui/app.py): a keybinding/action that
+Three additions to [`ZiroTUI`](../../app/tui/app.py): a keybinding/action that
 pushes the panel, and `/capability` + `/flavour` arms in the existing `_handle_command`
 ([`app/tui/app.py:228-291`](../../app/tui/app.py), beside the `/agent`, `/model`,
 `/voice`, `/theme` arms).
 
 ```python
-# in DeepAgentTUI.BINDINGS (app/tui/app.py:42-52)
+# in ZiroTUI.BINDINGS (app/tui/app.py:42-52)
 Binding("ctrl+b", "open_capabilities", "Capabilities", show=False),
 
 # new action
@@ -595,7 +618,7 @@ def set_session(self, *, agent: str, thread: str, model: str,
     self._set(self._session_line)
 ```
 
-[`DeepAgentTUI._refresh_footer`](../../app/tui/app.py:166-174) passes it through:
+[`ZiroTUI._refresh_footer`](../../app/tui/app.py:166-174) passes it through:
 
 ```python
 self.query_one(StatusFooter).set_session(
@@ -785,7 +808,7 @@ async def _run_capability_cli(cmd_name: str, rest: str, agent: str | None) -> di
 
 > `build_capability_manager(agent=...)` is the F21/F20 SDK helper that constructs a
 > manager from a resolved profile (spec §5.5 `CapabilityContext`). If F21 exposes it
-> under another name (e.g. via `DeepAgent(...).capabilities`), F23 adapts the one call.
+> under another name (e.g. via `Ziro(...).capabilities`), F23 adapts the one call.
 > `/flavour use` is rejected headless (it mutates the live session, which a single-shot
 > has none of) — consistent with how `chat_once` already rejects interactive-only ops.
 
@@ -931,7 +954,7 @@ drives the app with a `_FakeRunner` through `app.run_test()` and `pilot.pause()`
   and a `registry.get(id)` returning a stub `Capability` (`summary`, `extras`). An
   "auto-ok" variant flips `deps/models/enabled` true and returns
   `AddResult(env.can_pip=True, state.ready=True)`; a "locked" variant returns
-  `AddResult(env.can_pip=False, steps=[guided("pip install deepagent[voice-local]")])`.
+  `AddResult(env.can_pip=False, steps=[guided("pip install ziro[voice-local]")])`.
   Asserts the panel only ever calls `status`/`add`/`remove`/`registry.get` (no
   `app.capabilities.builtins` / pip / `subprocess` import in `capability_panel.py` —
   grep assertion).

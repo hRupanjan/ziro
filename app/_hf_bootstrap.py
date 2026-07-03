@@ -57,13 +57,13 @@ def configure_hf_offline() -> bool:
     offline is in effect. MUST run before any ``huggingface_hub`` import.
 
     Precedence: an explicit operator ``HF_HUB_OFFLINE`` is never overridden;
-    ``DEEPAGENT_EMBEDDINGS_OFFLINE=1`` forces offline regardless of cache; otherwise
+    ``ZIRO_EMBEDDINGS_OFFLINE=1`` forces offline regardless of cache; otherwise
     we go offline only when the embeddings model is already cached.
     """
     explicit = os.environ.get("HF_HUB_OFFLINE")
     if explicit is not None:  # respect an operator's explicit choice, either way
         return explicit not in ("0", "", "false", "False")
-    forced = os.environ.get("DEEPAGENT_EMBEDDINGS_OFFLINE", "") in ("1", "true", "True")
+    forced = os.environ.get("ZIRO_EMBEDDINGS_OFFLINE", "") in ("1", "true", "True")
     if forced or _embeddings_cached():
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"

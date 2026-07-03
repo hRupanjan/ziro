@@ -1,7 +1,7 @@
 """Pilot tests: posting a message mutates the store AND repaints the bound widget."""
 from __future__ import annotations
 
-from app.tui.app import DeepAgentTUI
+from app.tui.app import ZiroTUI
 from app.tui.messages import SessionSwitched, StateChanged
 from app.tui.widgets import SidePane, StatusFooter
 # Reuse the fake runner from the main TUI test module.
@@ -9,7 +9,7 @@ from tests.test_tui import _FakeRunner
 
 
 async def test_state_changed_message_updates_sidepane_via_store():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         app.post_message(StateChanged(
@@ -25,7 +25,7 @@ async def test_state_changed_message_updates_sidepane_via_store():
 
 
 async def test_session_switched_message_updates_footer_via_store():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         app.post_message(SessionSwitched(

@@ -74,11 +74,11 @@ launcher template is split with the host's convention.
 A ready sandbox agent ships in [`app/agents/researcher_docker/`](../app/agents/researcher_docker/):
 the same persona as `researcher` but `run_shell` runs inside a Docker container.
 
-1. Build the image (one-time): `docker build -t deepagent-pdf:latest docker/pdf-sandbox`
+1. Build the image (one-time): `docker build -t ziro-pdf:latest docker/pdf-sandbox`
    (bakes `pypdf` + `reportlab` so the container can run `--network none`).
 2. Its [`shell_policy.yaml`](../app/agents/researcher_docker/shell_policy.yaml) uses:
    `sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"`,
-   `sandbox_image: deepagent-pdf:latest`, `confine: true`. The project root mounts
+   `sandbox_image: ziro-pdf:latest`, `confine: true`. The project root mounts
    at `/work`, so relative paths like `tmp/doc.txt` resolve inside the container and
    files written there land back on the host.
 3. Run it like any agent:

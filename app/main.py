@@ -34,13 +34,13 @@ def render_banner(
     agent_id: str, model: str, user_id: str, thread_id: str,
     effort: str | None = None, name: str | None = None,
 ) -> Group:
-    """The REPL startup banner: amber rule, DEEPAGENT wordmark, dim session lines.
+    """The REPL startup banner: amber rule, ZIRO wordmark, dim session lines.
 
     ``name`` (the meta.yaml display name) is shown as the agent's identity; the
     machine ``agent_id`` is still used for the copy-paste resume command. ``effort``
     (F15) appends the live reasoning effort to the head line when set."""
     head = Text()
-    head.append("DEEPAGENT", style="wordmark")
+    head.append("ZIRO", style="wordmark")
     head.append("    ")
     head.append(f"{name or agent_id} / {model or 'env default'}", style="agent")
     if effort:
@@ -489,7 +489,7 @@ def _launch_tui(args) -> bool:
     OFF the UI loop, so the interface never freezes (and never gets Ctrl+C'd into a
     terminal stuck in mouse-reporting mode)."""
     try:
-        from app.tui.app import DeepAgentTUI  # F26: torch-free import → shell paints fast
+        from app.tui.app import ZiroTUI  # F26: torch-free import → shell paints fast
     except ImportError:
         return False
     import threading
@@ -511,7 +511,7 @@ def _launch_tui(args) -> bool:
 
     # F26: the app boots WITHOUT a runner — it paints a usable shell immediately and
     # accepts (queues) input; the background build hands it the engine via attach_runner.
-    app = DeepAgentTUI(
+    app = ZiroTUI(
         graph_loop=graph_loop,
         initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
     )
@@ -546,7 +546,7 @@ def _launch_tui(args) -> bool:
         finally:
             graph_loop.close()
 
-    thread = threading.Thread(target=_bg, name="deepagent-graph", daemon=True)
+    thread = threading.Thread(target=_bg, name="ziro-graph", daemon=True)
     thread.start()
     try:
         app.run()  # paints the shell immediately; the engine attaches when built
@@ -561,7 +561,7 @@ def main() -> None:
     import json
     import sys
 
-    parser = argparse.ArgumentParser(description="DeepAgent — LangGraph conversational agent")
+    parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
     parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
     parser.add_argument(

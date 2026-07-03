@@ -18,7 +18,7 @@ from typing import Any
 
 from app.cli.runner import TurnResult
 from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
-from app.tui.app import DeepAgentTUI
+from app.tui.app import ZiroTUI
 from app.tui.modals import ApprovalModal
 from app.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
 
@@ -59,7 +59,7 @@ class _FakeHuman:
 
 @dataclass
 class _FakeRunner:
-    """Minimal stand-in exposing the surface ``DeepAgentTUI`` reads."""
+    """Minimal stand-in exposing the surface ``ZiroTUI`` reads."""
 
     profile: _FakeProfile = field(default_factory=_FakeProfile)
     thread_id: str = "t1"
@@ -120,7 +120,7 @@ class _FakeRunner:
 
 
 async def test_app_mounts_core_widgets():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         # all core widgets present
@@ -140,7 +140,7 @@ async def test_footer_and_header_show_meta_name():
     """The agent's display name (meta.yaml) is the source of truth in the header +
     footer; the id is not shown when a name is present."""
     runner = _FakeRunner(profile=_FakeProfile(agent_id="researcher", name="Researcher"))
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import HeaderBar
@@ -176,7 +176,7 @@ def test_sidepane_glyphs_match_todo_status_vocabulary():
 
 async def test_submitting_input_runs_turn_and_paints_reply():
     runner = _FakeRunner(reply="the agent reply", emit_state=True)
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import ChatInput
@@ -200,7 +200,7 @@ async def test_shift_enter_and_ctrl_j_insert_newline_enter_submits():
     """Multiline input: Shift+Enter / Ctrl+J add a newline (never submit); a plain
     Enter sends the whole buffer and clears the box."""
     runner = _FakeRunner(reply="ok")
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         inp = app.query_one(ChatInput)
@@ -226,7 +226,7 @@ async def test_up_arrow_moves_cursor_between_lines_when_no_popup():
     """With the suggestion popup hidden, Up/Down navigate the input's lines instead
     of being swallowed by the (priority) suggestion bindings."""
     runner = _FakeRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         inp = app.query_one(ChatInput)
@@ -242,7 +242,7 @@ async def test_transcript_follows_bottom_but_not_when_scrolled_up():
     """Smart follow: a write sticks to the bottom only when the reader is already
     there. After the user scrolls up, a late write must NOT yank them down — the
     'lost control of scroll' bug."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         log = app.query_one(TranscriptLog)
@@ -275,7 +275,7 @@ async def test_transcript_follows_bottom_but_not_when_scrolled_up():
 
 async def test_add_user_always_jumps_to_bottom():
     """A new user turn returns to the bottom even if the user had scrolled up."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         log = app.query_one(TranscriptLog)
@@ -295,7 +295,7 @@ async def test_pageup_scrolls_transcript_even_while_busy():
     the input holds focus, so the RichLog's own scroll keys never fire. Repro of
     'during a long task I lost scroll/up-down control'."""
     runner = _BlockingRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         log = app.query_one(TranscriptLog)
@@ -336,7 +336,7 @@ async def test_pageup_scrolls_transcript_even_while_busy():
 async def test_up_down_scroll_transcript_when_input_empty():
     """With the input empty and no popup, Up/Down scroll the transcript (the keys a
     user instinctively reaches for) instead of doing nothing in the empty input."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         log = app.query_one(TranscriptLog)
@@ -359,7 +359,7 @@ async def test_up_down_scroll_with_single_line_input():
     """Up/Down scroll the transcript even with a single-line draft in the input (no
     newline = no cursor job for the arrows) — fixes 'leftover command text blocks
     scroll after a modal'."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         log = app.query_one(TranscriptLog)
@@ -379,7 +379,7 @@ async def test_popup_open_then_modal_keeps_control():
     """The user's exact repro: slash-popup open, then a modal opens automatically.
     The popup must hide (so it can't capture Up/Down after), the modal must be
     arrow-navigable + Esc-deniable, and focus returns to the input afterward."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import CommandSuggestions
@@ -427,7 +427,7 @@ async def test_popup_open_then_modal_keeps_control():
 async def test_up_down_still_move_cursor_when_typing():
     """When the input has text, Up/Down move the editing cursor (not scroll) — the
     empty-input scroll must not break multiline editing."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         inp = app.query_one(ChatInput)
@@ -443,7 +443,7 @@ async def test_input_typed_while_busy_is_queued_not_dropped():
     """Typing + Enter during a turn must be QUEUED (captured + cleared + acknowledged),
     not silently dropped — the 'can't type while the agent works' bug."""
     runner = _BlockingRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         inp = app.query_one(ChatInput)
@@ -474,7 +474,7 @@ async def test_input_typed_while_busy_is_queued_not_dropped():
 async def test_queued_input_drains_after_turn():
     """A message queued during a turn runs once the turn finishes (drain on idle)."""
     runner = _FakeRunner(reply="ok")
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         app._pending_input.append("queued msg")  # as if typed mid-turn
@@ -494,7 +494,7 @@ async def test_queued_input_drains_after_turn():
 async def test_scroll_binding_disabled_under_modal():
     """When a modal is on top, the transcript-scroll bindings step aside so PageUp/
     PageDown scroll the modal's own content."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         # No modal → scroll binding active.
@@ -508,7 +508,7 @@ async def test_scroll_binding_disabled_under_modal():
 
 
 async def test_approval_modal_button_dismisses_with_response():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         req = InterruptRequest(
@@ -547,7 +547,7 @@ async def test_approval_modal_arrow_keys_reach_other_options():
     """The modal must be fully keyboard-operable: arrows move between options so the
     user can reach deny / allow_always without a mouse, and Enter confirms it.
     (Repro: mouse clicks didn't register; only the auto-focused 'allow' was reachable.)"""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         req = InterruptRequest(
@@ -582,7 +582,7 @@ async def test_approval_modal_arrow_keys_reach_other_options():
 
 async def test_approval_modal_escape_denies():
     """Esc is the safe way out of a permission modal (dismisses with 'deny')."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         req = InterruptRequest(
@@ -604,7 +604,7 @@ async def test_approval_modal_escape_denies():
 
 
 async def test_working_indicator_toggles_display():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import WorkingIndicator
@@ -619,7 +619,7 @@ async def test_working_indicator_toggles_display():
 
 
 async def test_slash_suggestions_show_and_tab_completes():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import ChatInput
@@ -652,7 +652,7 @@ async def test_slash_suggestions_show_and_tab_completes():
 
 
 async def test_suggestions_arg_mode_and_arrow_navigation():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import CommandSuggestions
@@ -685,7 +685,7 @@ async def test_suggestions_arg_mode_and_arrow_navigation():
 async def test_agent_suggestions_show_names_insert_ids():
     """The /agent dropdown displays the meta.yaml names but inserts the stable id;
     typing either the id or the name still finds the agent."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import CommandSuggestions
@@ -707,7 +707,7 @@ async def test_agent_suggestions_show_names_insert_ids():
 
 
 async def test_down_arrow_key_moves_selection():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import CommandSuggestions
@@ -725,9 +725,9 @@ async def test_long_arg_list_scrolls_past_window(monkeypatch):
     # rendered window must slide so the selection stays visible.
     models = [f"vendor/model-{i:02d}" for i in range(30)]
     monkeypatch.setattr(
-        DeepAgentTUI, "_model_ids", staticmethod(lambda: list(models))
+        ZiroTUI, "_model_ids", staticmethod(lambda: list(models))
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import CommandSuggestions
@@ -754,10 +754,10 @@ async def test_long_arg_list_scrolls_past_window(monkeypatch):
 async def test_model_arg_mode_uses_catalog(monkeypatch):
     # Offline catalog → stub the provider so the picker is deterministic.
     monkeypatch.setattr(
-        DeepAgentTUI, "_model_ids",
+        ZiroTUI, "_model_ids",
         staticmethod(lambda: ["anthropic/claude-x", "openai/gpt-z", "google/gemini-q"]),
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import CommandSuggestions
@@ -769,7 +769,7 @@ async def test_model_arg_mode_uses_catalog(monkeypatch):
 
 async def test_help_command_lists_without_running_a_turn():
     runner = _FakeRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import ChatInput
@@ -792,7 +792,7 @@ async def test_skills_command_opens_popup(monkeypatch):
     ]
     monkeypatch.setattr("app.core.skills_catalog.list_skills", lambda **kw: fake)
     runner = _FakeRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/skills")
@@ -812,7 +812,7 @@ async def test_skills_modal_close_button_dismisses(monkeypatch):
         "app.core.skills_catalog.list_skills",
         lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         app.action_open_skills()
@@ -831,7 +831,7 @@ async def test_skills_modal_close_button_dismisses(monkeypatch):
 
 async def test_handoff_send_button_dismisses_with_text():
     """The handoff modal exposes a Send button (not just Enter) for discoverability."""
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         req = InterruptRequest(
@@ -860,7 +860,7 @@ async def test_handoff_send_button_dismisses_with_text():
 
 async def test_agent_switch_executes_in_tui():
     runner = _FakeRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/agent researcher")
@@ -882,7 +882,7 @@ async def test_turn_runs_on_background_graph_loop_and_paints():
     t.start()
     try:
         runner = _FakeRunner(reply="cross-loop reply", emit_state=True)
-        app = DeepAgentTUI(runner, graph_loop=loop)
+        app = ZiroTUI(runner, graph_loop=loop)
         async with app.run_test() as pilot:
             await pilot.pause()
             from app.tui.widgets import ChatInput
@@ -934,7 +934,7 @@ async def test_cross_loop_approval_modal_shows_and_resolves():
                                   reply=f"approved={resp.action}")
 
         runner = _ApprovingRunner()
-        app = DeepAgentTUI(runner, graph_loop=loop)
+        app = ZiroTUI(runner, graph_loop=loop)
         async with app.run_test() as pilot:
             await pilot.pause()
             app.query_one(ChatInput).value = "use the shell"
@@ -972,7 +972,7 @@ async def test_voice_command_reports_disabled():
     # Default voice_policy is OFF → /voice tells the user how to enable it and does
     # NOT say "Unknown command".
     runner = _FakeRunner()  # profile.voice_enabled = False
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/voice on")
@@ -982,7 +982,7 @@ async def test_voice_command_reports_disabled():
 
 async def test_voice_command_toggles_when_enabled():
     runner = _FakeRunner(profile=_FakeProfile(voice_enabled=True))
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         await app._handle_command("/voice on")
@@ -1033,7 +1033,7 @@ class _FakeVoice:
 
 async def test_record_toggle_does_not_block_ui_then_runs_turn():
     runner = _FakeRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         rec = _FakeRecorder()
@@ -1058,7 +1058,7 @@ async def test_record_toggle_does_not_block_ui_then_runs_turn():
 
 async def test_escape_cancels_recording_without_a_turn():
     runner = _FakeRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         rec = _FakeRecorder()
@@ -1095,7 +1095,7 @@ class _BlockingRunner(_FakeRunner):
 
 async def test_ctrl_s_stops_an_inflight_turn():
     runner = _BlockingRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import ChatInput
@@ -1122,7 +1122,7 @@ async def test_ctrl_s_stops_an_inflight_turn():
 
 async def test_slash_stop_works_while_busy():
     runner = _BlockingRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import ChatInput
@@ -1157,7 +1157,7 @@ async def test_popup_command_opens_while_busy(monkeypatch):
         lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
     )
     runner = _BlockingRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         from app.tui.widgets import ChatInput
@@ -1196,7 +1196,7 @@ async def test_popup_command_opens_while_busy(monkeypatch):
 
 
 async def test_stop_is_a_noop_when_idle():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         app.action_stop_turn()  # nothing running → must not raise
@@ -1206,7 +1206,7 @@ async def test_stop_is_a_noop_when_idle():
 
 async def test_clear_command_starts_fresh_thread():
     runner = _FakeRunner()
-    app = DeepAgentTUI(runner)
+    app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/clear")
@@ -1215,7 +1215,7 @@ async def test_clear_command_starts_fresh_thread():
 
 
 async def test_approval_modal_handoff_input_dismisses_with_text():
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         req = InterruptRequest(
@@ -1276,7 +1276,7 @@ async def test_ctrl_s_recovers_a_turn_stuck_on_an_approval_modal():
     t = threading.Thread(target=loop.run_forever, daemon=True)
     t.start()
     try:
-        app = DeepAgentTUI(_HangingApprovalRunner(), graph_loop=loop)
+        app = ZiroTUI(_HangingApprovalRunner(), graph_loop=loop)
         async with app.run_test() as pilot:
             await pilot.pause()
             app.query_one(ChatInput).value = "use the shell"
@@ -1337,7 +1337,7 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
     t = threading.Thread(target=loop.run_forever, daemon=True)
     t.start()
     try:
-        app = DeepAgentTUI(_ErroringWhileModalOpenRunner(), graph_loop=loop)
+        app = ZiroTUI(_ErroringWhileModalOpenRunner(), graph_loop=loop)
         async with app.run_test() as pilot:
             await pilot.pause()
             app.query_one(ChatInput).value = "use the shell"
@@ -1384,7 +1384,7 @@ async def test_question_modal_single_select_submit_dismisses_with_answer():
             ]
         },
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         result: dict = {}
@@ -1436,7 +1436,7 @@ async def test_question_modal_single_select_toggling_second_option_deselects_fir
             ]
         },
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
 
@@ -1478,7 +1478,7 @@ async def test_question_modal_escape_answers_with_first_options():
             ]
         },
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         result: dict = {}

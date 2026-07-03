@@ -25,7 +25,7 @@ from app.core.embeddings import EmbState, EmbeddingsProvider
 def _clean_env(monkeypatch):
     """Start every bootstrap test from a known-empty env."""
     for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
-                "DEEPAGENT_EMBEDDINGS_OFFLINE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"):
+                "ZIRO_EMBEDDINGS_OFFLINE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -83,7 +83,7 @@ def test_configure_offline_respects_explicit_user_off(tmp_path, monkeypatch, _cl
 
 def test_configure_offline_forced_even_when_uncached(tmp_path, monkeypatch, _clean_env):
     monkeypatch.setenv("HF_HOME", str(tmp_path))  # not cached
-    monkeypatch.setenv("DEEPAGENT_EMBEDDINGS_OFFLINE", "1")
+    monkeypatch.setenv("ZIRO_EMBEDDINGS_OFFLINE", "1")
     assert boot.configure_hf_offline() is True
     assert os.environ["HF_HUB_OFFLINE"] == "1"
 

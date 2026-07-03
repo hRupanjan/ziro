@@ -7,7 +7,7 @@ discovery roots and it appears in `/theme` automatically — no code change.
 
 1. `app/tui/themes/` — bundled with the app (this folder)
 2. `./themes/` — project-local, share by committing to the repo
-3. `~/.deepagent/themes/` — personal, applies across projects
+3. `~/.ziro/themes/` — personal, applies across projects
 
 ## Authoring a theme
 

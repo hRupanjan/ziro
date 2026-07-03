@@ -9,7 +9,7 @@
 
 ## Context
 
-DeepAgent already speaks to OpenRouter's reasoning surface — it just does so
+Ziro already speaks to OpenRouter's reasoning surface — it just does so
 **once, at startup, from an environment variable, and never again**. The reasoning
 effort is read into a module constant at import time
 ([`app/core/config.py:13`](../../app/core/config.py)):

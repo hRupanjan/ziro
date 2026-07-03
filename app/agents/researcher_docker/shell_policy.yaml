@@ -24,4 +24,4 @@ use_shell: true         # ignored in sandbox mode (exec path), kept for parity
 # /work, working dir /work. {workdir}/{cwd}/{image} are interpolated; here only
 # {workdir} and {image} are used (container path is the fixed POSIX /work).
 sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"
-sandbox_image: "deepagent-pdf:latest"
+sandbox_image: "ziro-pdf:latest"

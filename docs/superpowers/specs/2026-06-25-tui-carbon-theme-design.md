@@ -1,4 +1,4 @@
-# DeepAgent UI Redesign — "Carbon" theme
+# Ziro UI Redesign — "Carbon" theme
 
 **Date:** 2026-06-25
 **Status:** Draft (awaiting user review)
@@ -48,7 +48,7 @@ literals.
 
 ### `app/tui/theme.py` (new)
 
-- Defines `CARBON = Theme("deepagent-carbon", primary=AMBER, secondary=STEEL,
+- Defines `CARBON = Theme("ziro-carbon", primary=AMBER, secondary=STEEL,
   background="#0E0F13", surface="#15171C", panel="#1B1E25", foreground="#D7D3CA",
   …, dark=True)` using `textual.theme.Theme` (Textual 8.2.7 — full Theme API).
 - Exports the two accent constants `AMBER = "#E8A33D"` and `STEEL = "#6FA8C7"` (plus
@@ -70,7 +70,7 @@ Each unit below has one clear job, a small surface, and is independently testabl
 
 ### `HeaderBar(Static)` — new widget (`app/tui/widgets.py`)
 
-- Renders `DEEPAGENT` wordmark (bold, foreground) on the left and `<agent> / <model>`
+- Renders `ZIRO` wordmark (bold, foreground) on the left and `<agent> / <model>`
   (steel, dim) on the right, with a thin **amber** rule beneath.
 - `set_session(agent, model)` updates it; called from `app.on_mount` and the existing
   `_refresh_footer` path.
@@ -133,7 +133,7 @@ Each unit below has one clear job, a small surface, and is independently testabl
 - Replace the plain `print(...)` startup block with a themed banner rendered through a
   small Rich `Theme` (`console = Console(theme=Theme({"you": AMBER, "agent": STEEL,
   "meta": "dim", ...}))`):
-  - a thin amber rule, `DEEPAGENT`, then the existing session/resume/help lines in
+  - a thin amber rule, `ZIRO`, then the existing session/resume/help lines in
     `meta` (dim).
 - Colorize the speaker prompts: `You:` → amber, `Agent:` → steel (the existing
   `[bold green]You:[/bold green]` / `[bold cyan]Agent:[/bold cyan]` markup is swapped
@@ -171,11 +171,11 @@ line — all preserved by the additive/where-color-wraps-marks approach above. C
   (e.g. `You:` → `you`), if a test pins it. (Current tests pin marks and ids, not the
   speaker words, so likely no change.)
 - **Add** `tests/test_tui_theme.py`:
-  - `apply_theme` registers `deepagent-carbon` and sets it active on a mounted app.
+  - `apply_theme` registers `ziro-carbon` and sets it active on a mounted app.
   - `HeaderBar.set_session` renders the wordmark + `<agent> / <model>`.
   - `SidePane` colored marks still contain the canonical mark substrings.
   - Fallback: `apply_theme` does not raise if theme registration fails (monkeypatched).
-- **Add** a REPL banner smoke test: the banner renderer returns/contains `DEEPAGENT`
+- **Add** a REPL banner smoke test: the banner renderer returns/contains `ZIRO`
   and does not raise under a non-truecolor console.
 - `mypy .` clean.
 - **Manual:** launch the TUI (`python -m app.main --user dev`) and the REPL

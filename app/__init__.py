@@ -1,4 +1,4 @@
-"""DeepAgent package.
+"""Ziro package.
 
 F24: configure HuggingFace offline mode **first** — before any submodule import can
 pull in ``transformers``/``huggingface_hub`` (whose offline flag is frozen at import).

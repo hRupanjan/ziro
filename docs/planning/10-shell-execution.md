@@ -20,7 +20,7 @@
 
 ## Context
 
-DeepAgent today has **no ability to execute shell commands**. Every tool is a
+Ziro today has **no ability to execute shell commands**. Every tool is a
 Python callable or an MCP tool dispatched through the single choke point
 `make_dynamic_tool_node` ([`app/graph/nodes.py:279-`](../../app/graph/nodes.py)).
 A `run_shell` tool lets the LLM author a command string that runs on the host —

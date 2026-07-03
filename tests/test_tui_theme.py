@@ -23,7 +23,7 @@ def test_palette_constants_are_the_two_accents_plus_neutrals():
 
 
 def test_carbon_theme_identity_and_palette():
-    assert CARBON.name == "deepagent-carbon"
+    assert CARBON.name == "ziro-carbon"
     assert CARBON.dark is True
     assert CARBON.primary == AMBER
     assert CARBON.secondary == STEEL
@@ -53,7 +53,7 @@ def test_apply_theme_registers_and_activates_on_a_stub_app():
     app = _StubApp()
     assert apply_theme(app) is True
     assert app.registered is CARBON
-    assert app.theme == "deepagent-carbon"
+    assert app.theme == "ziro-carbon"
 
 
 # ---------------------------------------------------------------------------
@@ -66,23 +66,23 @@ async def test_header_bar_renders_wordmark_and_session():
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="gpt-4o")
-    assert "DEEPAGENT" in hb.last_text
+    assert "ZIRO" in hb.last_text
     assert "researcher" in hb.last_text
     assert "gpt-4o" in hb.last_text
 
 
 async def test_app_mounts_header_and_activates_carbon_theme():
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from app.tui.widgets import HeaderBar
     from tests.test_tui import _FakeRunner
 
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         header = app.query_one(HeaderBar)
-        assert "DEEPAGENT" in header.last_text
+        assert "ZIRO" in header.last_text
         assert "fake" in header.last_text          # agent id from the fake profile
-        assert app.theme == "deepagent-carbon"     # theme activated on mount
+        assert app.theme == "ziro-carbon"     # theme activated on mount
 
 
 # ---------------------------------------------------------------------------
@@ -116,36 +116,36 @@ def test_sidepane_marks_are_colored_but_vocabulary_preserved():
 async def test_tui_theme_command_switches_and_persists(monkeypatch):
     import app.core.ui_prefs as ui_prefs
     import app.tui.theme as theme_mod
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
     saved: dict = {}
     monkeypatch.setattr(ui_prefs, "set_theme_pref", lambda n: saved.update(theme=n))
 
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/theme nord")
         assert handled is True
         await pilot.pause()
-        assert app.theme == "deepagent-nord"
+        assert app.theme == "ziro-nord"
         assert theme_mod.active().name == "nord"
         assert saved.get("theme") == "nord"
         # unknown theme: lists, no switch
         await app._handle_command("/theme bogus")
-        assert app.theme == "deepagent-nord"
+        assert app.theme == "ziro-nord"
     theme_mod.set_active("carbon")
 
 
 async def test_tui_initial_theme_applied_on_mount():
     import app.tui.theme as theme_mod
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
-    app = DeepAgentTUI(_FakeRunner(), initial_theme="gruvbox")
+    app = ZiroTUI(_FakeRunner(), initial_theme="gruvbox")
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert app.theme == "deepagent-gruvbox"
+        assert app.theme == "ziro-gruvbox"
     theme_mod.set_active("carbon")
 
 

@@ -1,10 +1,30 @@
 # Flavours — Preset Capability Bundles Plan
 
+> **⚠ Replan 2026-07-03 — rescoped.** Full audit:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> (crevice C9). Corrections that override this document:
+> 1. **`model:` is currently dead** — `apply_flavour` never applies it
+>    (`rebuild_for_agent` takes the model from the *agent's* meta,
+>    `session.py:164`). Apply chain becomes: agent swap →
+>    `rebuild_for_model` / `rebuild_for_effort` when the manifest sets them.
+> 2. **Manifest gains `provider:` + `reasoning_effort:`** (post-plan
+>    `meta.yaml`/`AgentProfile` fields this plan predates).
+> 3. **`/flavour use` semantics**: `rebuild_for_agent` starts a FRESH thread and
+>    tears down/reconnects MCP (`session.py:158-179`). Document this in the
+>    command help (or add a thread-preserving option) — it is not a light
+>    preset swap.
+> 4. **F22 OWNS the flavour surface**: session API is `use_flavour` /
+>    `list_flavours` / `active_flavour` and the `/flavour` command registration
+>    lives here. Plan 23's divergent `_flavour` handler is dropped; F23 only
+>    reads `active_flavour`.
+> 5. Hard-gated on F19b (layer chain + `init` scaffolding) and F21 (manager) —
+>    neither exists yet; the `[PROJECT_ROOT]` shim is dev-only.
+
 > Plan **22** · Track **H** · **Wave 7** · Hard deps:
 > [`21-capability-registry`](.) (the `CapabilityManager`), [`19-installable-package.md`](19-installable-package.md)
-> (the layered config resolver + `deepagent init`) · Soft deps:
+> (the layered config resolver + `ziro init`) · Soft deps:
 > [F14 commands](.) (the `/flavour` slash-command surface),
-> [F20 SDK](.) (`DeepAgent(flavour=...)`) · Size: **M**.
+> [F20 SDK](.) (`Ziro(flavour=...)`) · Size: **M**.
 > New track **H — Embeddability & Extensibility**. A flavour is a *capability preset
 > bundle*: a named manifest of agents + enabled capabilities + policy overrides,
 > scaffoldable (`init --flavour`) and runtime-switchable (`/flavour use`). It adds a
@@ -15,7 +35,7 @@
 
 ## Context
 
-DeepAgent today has **no preset-bundle concept**. A "configuration" is whatever the
+Ziro today has **no preset-bundle concept**. A "configuration" is whatever the
 F19 layer chain resolves for a single named agent — there is no object that says
 "give me research mode: the researcher persona, webfetch + shell on, lighter
 guardrails." A user gets close to that only by hand-editing per-agent policy YAMLs
@@ -72,7 +92,7 @@ File-level changes).
 | 2 | Storage + resolution | `<layer>/flavours/<name>.yaml`, resolved through the **F19 layer chain**, most-specific wins — identical to how agents resolve. |
 | 3 | Capability application | A flavour **never** flips a policy directly; it calls `CapabilityManager.add(id)` per listed capability (`mode="auto"` in a venv, `"guided"` when locked). Unavailable capability → guided steps, **no hard-fail**. |
 | 4 | Agent swap | Selecting a flavour sets the active profile to its `default_agent` and rebuilds via `ChatSession.rebuild_for_agent` (the F14 path). |
-| 5 | Scaffold | `deepagent init --flavour <name>` seeds `./.deepagent/` from F19's `init_project`, then runs a managed `add` per capability. |
+| 5 | Scaffold | `ziro init --flavour <name>` seeds `./.ziro/` from F19's `init_project`, then runs a managed `add` per capability. |
 
 ## Key abstractions
 
@@ -114,7 +134,7 @@ list_flavour_names()      sorted names for /flavour list and the picker
 ```
 
 The bundled flavours ship in `<bundled>/flavours/*.yaml` (the last layer in the
-chain), so they are always resolvable; a project `./.deepagent/flavours/research.yaml`
+chain), so they are always resolvable; a project `./.ziro/flavours/research.yaml`
 *shadows* the bundled `research`, a project `flavours/myflavour.yaml` *adds* one —
 identical semantics to the agent-folder merge (F19 "Discovery becomes a merged,
 layered view").
@@ -141,7 +161,7 @@ control flow. Given a resolved `FlavourManifest`, a `ChatSession`, and a
 ## Architecture
 
 ```
-   deepagent --flavour research        DeepAgent(flavour="research")        /flavour use research
+   ziro --flavour research        Ziro(flavour="research")        /flavour use research
    (CLI, F19 main_cli router)          (SDK, F20 facade)                    (F14 command, runtime)
             │                                   │                                    │
             └───────────────────────────────────┴────────────────────────────────────┘
@@ -468,7 +488,7 @@ async def apply_flavour(
 > constructs a `PolicyPatch` (design §5.1) and calls the manager's documented entry
 > instead — a one-line adapter, decided at integration with F21.
 
-### `app/cli/init.py` (changed) — `deepagent init --flavour <name>`
+### `app/cli/init.py` (changed) — `ziro init --flavour <name>`
 
 F19 creates `init.py` with `init_project(target, *, agent_id, force)` (the file does
 **not** exist in the tree today; this changeset extends F19's version, keeping its
@@ -514,10 +534,10 @@ def init_project(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Scaffold a project-local .deepagent/")
+    p = argparse.ArgumentParser(description="Scaffold a project-local .ziro/")
     p.add_argument("--agent", default="assistant", help="Starter agent id.")
     p.add_argument("--flavour", default=None, help="Seed from a bundled/project flavour.")
-    p.add_argument("--force", action="store_true", help="Overwrite an existing .deepagent/.")
+    p.add_argument("--force", action="store_true", help="Overwrite an existing .ziro/.")
     args = p.parse_args()
     root = init_project(Path.cwd(), agent_id=args.agent, flavour=args.flavour, force=args.force)
 
@@ -530,7 +550,7 @@ def main() -> None:
             add = manager.add(cap_id, mode="auto")                      # auto; guided fallback inside
             if not add.state.ready:
                 print(f"  capability '{cap_id}': pending — {add.guided_hint()}")
-    print(f"Initialized {root}. Run `deepagent --user you` in this directory.")
+    print(f"Initialized {root}. Run `ziro --user you` in this directory.")
 ```
 
 > `build_capability_manager()` / `AddResult.guided_hint()` are F21's surface
@@ -635,7 +655,7 @@ manifests survive the build and form the always-present bottom layer.
 "flavours"   = "flavours"       # (F22) bundled flavour manifests
 ```
 
-(`packages` stays `["app", "skills"]` — F20 appends `"deepagent"`; `flavours/` is
+(`packages` stays `["app", "skills"]` — F20 appends `"ziro"`; `flavours/` is
 data, force-included, not an importable package.)
 
 ## Integration points
@@ -665,7 +685,7 @@ data, force-included, not an importable package.)
   that resolves to a project agent shadowing a bundled agent. *Mitigation:*
   most-specific-wins is the documented, intentional behaviour (matches F19 agent
   shadowing); `all_flavours` carries `source_layer`, and `/flavour list` annotates
-  each flavour with its layer (`(.deepagent)` / `(~)` / `(bundled)`), so a shadow is
+  each flavour with its layer (`(.ziro)` / `(~)` / `(bundled)`), so a shadow is
   visible, never silent. `get_flavour` raises `Available: …` on a true miss.
 - **Flavour switch mid-turn.** `/flavour use` could fire while a turn (or an open
   HITL approval) is in flight, and a capability `add` is a heavier op than `/agent`.
@@ -687,14 +707,14 @@ From the design spec §10 item 9, expanded:
 
 1. **Layered resolution.** Bundled flavours (`minimal`, `research`, `coder`,
    `voice-assistant`, `guarded`) resolve through the F19 layer chain; a project
-   `./.deepagent/flavours/research.yaml` shadows the bundled `research`, and a
+   `./.ziro/flavours/research.yaml` shadows the bundled `research`, and a
    project-only `flavours/myflavour.yaml` is added. `get_flavour("nope")` raises an
    `Available: …` error.
-2. **`init --flavour` scaffolds a runnable project.** `deepagent init --flavour
-   coder` creates `./.deepagent/` seeded from the `coder` flavour's `default_agent`
+2. **`init --flavour` scaffolds a runnable project.** `ziro init --flavour
+   coder` creates `./.ziro/` seeded from the `coder` flavour's `default_agent`
    (`researcher`), writes its policy overrides into the scaffolded agent folder,
    runs a managed `add` for `shell` + `webfetch`, and the project then launches
-   (`deepagent --user u`) using that agent + those capabilities.
+   (`ziro --user u`) using that agent + those capabilities.
 3. **Runtime switch.** `/flavour use research` at runtime applies the capability set
    (`webfetch`, `shell`), writes the lighter-guardrails override, swaps the active
    agent to `researcher` via `rebuild_for_agent`, and the next turn runs under the
@@ -704,7 +724,7 @@ From the design spec §10 item 9, expanded:
    models + policy handled, the exact `pip` command returned in
    `ApplyFlavourResult.pending`, the agent swap still completes, and the session is
    usable.
-5. **SDK + CLI parity.** `DeepAgent(flavour="research")` (F20) and `deepagent
+5. **SDK + CLI parity.** `Ziro(flavour="research")` (F20) and `ziro
    --flavour research` (F19 router) resolve and apply the same manifest as
    `/flavour use research` — one resolver, one apply path.
 6. **No regression.** `mypy .` clean; `build_graph`, `AgentState`, `TurnRunner`, and
@@ -714,7 +734,7 @@ From the design spec §10 item 9, expanded:
 ## Testing
 
 Flavour resolution is pure path/parse math — test with `tmp_path` +
-`monkeypatch.setenv("DEEPAGENT_PROJECT"/"DEEPAGENT_HOME")` +
+`monkeypatch.setenv("ZIRO_PROJECT"/"ZIRO_HOME")` +
 `resolve_config_layers.cache_clear()` (F19's test seam), no graph or LLM. Apply and
 init are tested with the `CapabilityManager` mocked.
 
@@ -737,10 +757,10 @@ init are tested with the `CapabilityManager` mocked.
   `ApplyFlavourResult.pending`, the guided command is carried through, **and**
   `rebuild_for_agent` still runs (no exception) — the switch completes degraded.
 - **`init --flavour` scaffolds a runnable project.** Run `init_project(tmp,
-  flavour="coder")` with the manager mocked; assert `./.deepagent/agents/researcher/`
+  flavour="coder")` with the manager mocked; assert `./.ziro/agents/researcher/`
   exists (seeded), `registry.yaml` default = `researcher`, the shell/guardrails
   overrides are merged into the scaffolded policy files, and `manager.add` was
-  called for `shell` + `webfetch`. With `DEEPAGENT_PROJECT` set to `tmp`,
+  called for `shell` + `webfetch`. With `ZIRO_PROJECT` set to `tmp`,
   `all_agent_profiles()` lists the seeded agent.
 - **`/flavour` command dispatch.** Through the shared `CommandRegistry.dispatch`:
   bare `/flavour` and `/flavour list` print without queuing; `/flavour use research`
@@ -788,7 +808,7 @@ init are tested with the `CapabilityManager` mocked.
         folder, run a managed `add` per capability (auto mode, print pending hints).
   - [ ] `tests/test_flavours.py` — `init --flavour coder` scaffolds a runnable
         project (seeded agent, registry default, merged overrides, `add` called per
-        capability); `all_agent_profiles()` under `DEEPAGENT_PROJECT` lists it.
+        capability); `all_agent_profiles()` under `ZIRO_PROJECT` lists it.
   - [ ] **Verification gate** — `mypy .` clean; `pytest tests/` green; assert every
         bundled flavour's `default_agent` + capability ids are real.
 ```

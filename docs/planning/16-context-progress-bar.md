@@ -8,7 +8,7 @@
 
 ## Context
 
-DeepAgent already knows, with precision, *when* it is going to compact a thread. The
+Ziro already knows, with precision, *when* it is going to compact a thread. The
 compaction node runs once per turn at a clean boundary and fires when the whole
 request crosses a model-aware high-water mark computed in
 [`app/compaction/window.py`](../../app/compaction/window.py): the request is

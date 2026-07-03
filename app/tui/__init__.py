@@ -1,4 +1,4 @@
-"""DeepAgent Textual TUI front-end (F12).
+"""Ziro Textual TUI front-end (F12).
 
 A thin, long-lived front-end over :class:`app.cli.runner.TurnRunner`: read input
 → ``run_turn`` with an async approval-modal renderer + an event sink → paint the
@@ -33,9 +33,9 @@ async def run_app(runner: "TurnRunner") -> None:
     Raises :class:`ImportError` (cleanly) if Textual cannot be imported, so the
     caller can degrade.
     """
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
 
-    await DeepAgentTUI(runner).run_async()
+    await ZiroTUI(runner).run_async()
 
 
 def run_tui(runner: "TurnRunner") -> None:
@@ -44,6 +44,6 @@ def run_tui(runner: "TurnRunner") -> None:
     NOTE: like :func:`run_app`, this assumes ``runner.session()`` is already
     entered by the caller. Raises :class:`ImportError` if Textual is absent.
     """
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
 
-    DeepAgentTUI(runner).run()
+    ZiroTUI(runner).run()

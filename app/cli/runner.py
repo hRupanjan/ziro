@@ -1,4 +1,4 @@
-"""Shared run-one-turn core for every DeepAgent front-end (TUI, ``-p`` headless,
+"""Shared run-one-turn core for every Ziro front-end (TUI, ``-p`` headless,
 the ``chat_once`` single-shot).
 
 Owns the single copy of: profile resolve → build llm/registry/graph → the
@@ -65,7 +65,7 @@ _DEFAULT_FOREGROUND_RECURSION_LIMIT = 80
 def _foreground_recursion_limit() -> int:
     import os
 
-    raw = os.environ.get("DEEPAGENT_RECURSION_LIMIT")
+    raw = os.environ.get("ZIRO_RECURSION_LIMIT")
     if raw:
         try:
             return max(1, int(raw))
@@ -147,7 +147,7 @@ class TurnRunner:
             # F27: hard bound on graph super-steps for the FOREGROUND run (the queue
             # worker and subagents already set their own). Without this a runaway
             # tool loop runs until a human kills it (Langfuse session test-92).
-            # Override with DEEPAGENT_RECURSION_LIMIT.
+            # Override with ZIRO_RECURSION_LIMIT.
             "recursion_limit": _foreground_recursion_limit(),
             "configurable": {
                 "thread_id": self.thread_id,

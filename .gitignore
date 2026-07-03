@@ -12,6 +12,9 @@ tmp/
 # Virtual environments
 .venv
 
+# Local git worktrees
+.worktrees/
+
 # Environment variables
 .env
 .mcp.json

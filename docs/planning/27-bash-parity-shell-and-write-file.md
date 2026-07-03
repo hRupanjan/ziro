@@ -76,13 +76,13 @@ Both standardize the *execution contract* instead of inheriting the host's:
   and `source .venv/bin/activate` survive across calls.
 - **Normalize the whole environment — run in Linux.** Claude Desktop / Cowork
   executes its bash inside a sandboxed Ubuntu VM regardless of host, with host
-  folders bind-mounted in. Host OS becomes irrelevant. DeepAgent's `mode: sandbox`
+  folders bind-mounted in. Host OS becomes irrelevant. Ziro's `mode: sandbox`
   + `sandbox_launcher` is exactly this lever.
 - **A first-class Write/Edit file tool**, so file creation never touches shell
   quoting at all — the single biggest reason the `python -c` pattern never appears
   in a Claude Code transcript.
 
-This plan brings all three to DeepAgent.
+This plan brings all three to Ziro.
 
 ### Design decisions (locked)
 
@@ -237,7 +237,7 @@ return await asyncio.create_subprocess_exec(*launcher, "bash", "-lc", command, *
 
 This makes `mode: sandbox` the **most** platform-agnostic option (identical Linux
 userland regardless of host) *and* a real isolation boundary — the natural target
-for the `researcher_docker` agent (`deepagent-pdf:latest`).
+for the `researcher_docker` agent (`ziro-pdf:latest`).
 
 ### Persistent bash session (Phase 4, optional)
 

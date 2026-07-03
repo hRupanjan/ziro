@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Give the deepagent LLM a Claude-Code-style `ask_user_question` core tool: 1-4 structured clarifying questions (2-4 options each, optional multi-select, free-text "Other"), pausing the turn via the existing F02 interrupt system and resuming with the user's answers folded back as a plain-text `ToolMessage`.
+**Goal:** Give the ziro LLM a Claude-Code-style `ask_user_question` core tool: 1-4 structured clarifying questions (2-4 options each, optional multi-select, free-text "Other"), pausing the turn via the existing F02 interrupt system and resuming with the user's answers folded back as a plain-text `ToolMessage`.
 
 **Architecture:** New `app/clarify/` package (models + tool), a new `InterruptKind.ASK_USER_QUESTION` + builder in `app/graph/interrupts.py`, a new branch in `render_interactive` (REPL), a new `QuestionModal` in the TUI, and registration as a core tool on all three shipped agents. No changes to `render_non_interactive`, `TurnRunner`, or any resume-loop code — all three are already kind-agnostic.
 
@@ -888,7 +888,7 @@ async def test_question_modal_single_select_submit_dismisses_with_answer():
             ]
         },
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         result: dict = {}
@@ -936,7 +936,7 @@ async def test_question_modal_escape_answers_with_first_options():
             ]
         },
     )
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         result: dict = {}

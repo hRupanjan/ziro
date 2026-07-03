@@ -1,5 +1,36 @@
 # Capability Registry & Manager Plan
 
+> **⚠ Replan 2026-07-03 — rescoped.** Full audit:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> (crevices C6/C8). Corrections that override this document:
+> 1. **Hard-gated on F19b + F19c.** The `./.ziro/agents/<id>/…` write path is
+>    inert until the layered `_resolve` exists — and this plan's own `detect()`
+>    reads via `profile._resolve` while `add()` writes the layer path:
+>    **different files, so `enabled` never flips and hot-load misfires**. Use
+>    ONE shared path-resolution function for policy read AND write.
+> 2. **Installer probe chain, not bare pip.** This repo is uv-managed: a uv
+>    venv has no `pip` module, and `voice-local` is a PEP 735 dependency-group
+>    `pip install ziro[voice-local]` cannot install. Probe:
+>    `find_spec("pip")` → pip; `uv` on PATH → `uv pip install --python
+>    {sys.executable}`; pipx → `pipx inject`. Needs F19c's real extras.
+> 3. **Windows locked-DLL rule**: install that would upgrade a native package
+>    already in `sys.modules` (torch) → force `requires_restart=True`.
+> 4. **Policy scope**: `PolicyPatch.scope` gains `agent | project-default`; a
+>    flip names its target instead of silently hitting only the bound agent.
+> 5. **Seam drift**: `build_local_registry` now gates SIX namespaces (fs,
+>    fs_write, handoff, webfetch, clarify, shell —
+>    `bootstrap.py:50-100`), not two. Taxonomy: capabilities = voice-local,
+>    guardrails-local, shell, webfetch **+ fs_write**; clarify/handoff/queue
+>    stay plain policy toggles. `unregister_namespace` already exists
+>    (`registry.py:105-114`) — add only `namespaces()`.
+> 6. **Voice `on_enable` must stay lazy**: no
+>    `make_stt_backend`/`make_tts_backend` at add time (pulls
+>    onnxruntime/ctranslate2, contradicts `requires_restart=False`) — policy
+>    flip + registration only; backends lazy-load per turn as today.
+> 7. **Guardrails degrade = fail-closed** (locked decision): guard enabled +
+>    deps missing → refuse the turn naming
+>    `ziro capability add guardrails-local`.
+
 > Plan **21** · Track **H** · **Wave 7** · Hard deps: **F19** (layered config +
 > extras split + `resolve_models_dir`), **F14** (command system), and the four
 > refactored features (**F10 shell**, **F11 voice**, **guardrails**, **F-webfetch**)
@@ -75,8 +106,8 @@ imports of all four are **unchanged**.
 | 1 | Capability install | **Managed, with guard rails.** Auto in-process when env allows (venv/pipx, not frozen, network up); else guided "run this" flow that still does model download + policy flip and auto-completes once deps appear. Never silent-fail. |
 | 2 | Capability scope | **Refactor the existing four** (voice, guardrails, shell, webfetch) into one registry. One uniform add/remove/status surface. |
 | 3 | Architecture | **A — Capability plane** in `app/capabilities/`. Entry-point plugin discovery is a **forward-compatible seam**, not built now. |
-| 4 | Pip safety | `[sys.executable, "-m", "pip", "install", "deepagent[<extra>]"]`; **only registry-declared extras** ever passed; pinned hf/url model refs + sha256. |
-| 5 | Switch mechanism | The capability on/off switch **is** the F19 layered policy flip — the manager writes the same file a user would hand-edit (`./.deepagent/agents/<id>/<policy>.yaml`). No new switch. |
+| 4 | Pip safety | `[sys.executable, "-m", "pip", "install", "ziro[<extra>]"]`; **only registry-declared extras** ever passed; pinned hf/url model refs + sha256. |
+| 5 | Switch mechanism | The capability on/off switch **is** the F19 layered policy flip — the manager writes the same file a user would hand-edit (`./.ziro/agents/<id>/<policy>.yaml`). No new switch. |
 
 ### How it relates to existing work
 
@@ -118,7 +149,7 @@ always.
 A dict of `id → Capability`, seeded from `BUILTIN_CAPABILITIES` (the four
 descriptors). `build_capability_registry()` also calls
 `_load_entrypoint_capabilities(reg)` — an `importlib.metadata.entry_points(group=
-"deepagent.capabilities")` walk that is a **no-op today** (no third-party package
+"ziro.capabilities")` walk that is a **no-op today** (no third-party package
 ships one), the forward-compat seam to the plugin model (spec §2 decision, arch B).
 
 ### 3. `CapabilityManager` — managed, with guard rails (spec §5.3)
@@ -154,7 +185,7 @@ can_pip     = (not frozen) and in_venv and pip_writable and network
 
 When `can_pip` is false (frozen binary, system Python, read-only site-packages, or
 offline), `add` **still** downloads models and flips the policy, returns the exact
-`deepagent[<extra>]` pip command in the `AddResult`, and marks the capability
+`ziro[<extra>]` pip command in the `AddResult`, and marks the capability
 *deps-pending*. The next `status` / `add` re-detects, so once the user runs the
 printed command the capability auto-completes — never a silent failure.
 
@@ -175,7 +206,7 @@ existing loaders read) and re-registers tools/backends through existing seams.
               ┌────────────────────────────┴─────────────────────────────┐
         can_pip & auto                                             else (guided)
               ▼                                                          ▼
-   1. pip install deepagent[<extra>]                     1. Step.guided(self._pip_command(extras))
+   1. pip install ziro[<extra>]                     1. Step.guided(self._pip_command(extras))
       [sys.executable, -m, pip, ...]                        (NO pip call; record the command)
       ONLY registry-declared extras                              │
               │                                                  │
@@ -185,7 +216,7 @@ existing loaders read) and re-registers tools/backends through existing seams.
                                              │   (always — works in guided mode too)
                                              ▼
    3. for patch in cap.policy_targets: self._apply_policy(patch, on=True)
-        read-modify-write ./.deepagent/agents/<id>/<file>.yaml  (project layer)  (always — cheap)
+        read-modify-write ./.ziro/agents/<id>/<file>.yaml  (project layer)  (always — cheap)
                                              ▼
    4. state = cap.detect(ctx)
       if state.deps_present and not cap.requires_restart:
@@ -285,7 +316,7 @@ class CapabilityState:
 class Capability:
     id: str                        # "voice-local" | "guardrails-local" | "shell" | "webfetch"
     summary: str
-    extras: tuple[str, ...] = ()           # pip extras → deepagent[<extra>]; empty = no pip
+    extras: tuple[str, ...] = ()           # pip extras → ziro[<extra>]; empty = no pip
     probe_imports: tuple[str, ...] = ()    # modules whose importability = deps_present
     model_artifacts: tuple[ModelArtifact, ...] = ()
     policy_targets: tuple[PolicyPatch, ...] = ()
@@ -420,13 +451,13 @@ def build_capability_registry() -> CapabilityRegistry:
 
 def _load_entrypoint_capabilities(reg: CapabilityRegistry) -> None:
     """SEAM (no-op today): third-party packages may publish capabilities under the
-    ``deepagent.capabilities`` entry-point group. Forward-compat to the plugin model
+    ``ziro.capabilities`` entry-point group. Forward-compat to the plugin model
     (spec arch B); nothing ships one yet, so this is a guarded walk that registers
     whatever is found and swallows a bad plugin rather than failing startup."""
     from importlib.metadata import entry_points
 
     try:
-        eps = entry_points(group="deepagent.capabilities")
+        eps = entry_points(group="ziro.capabilities")
     except Exception:
         return
     for ep in eps:
@@ -461,7 +492,7 @@ class CapabilityContext:
     registry: "ToolRegistry"         # the LIVE tool registry (shell/webfetch re-register into it)
     store: "BaseStore"               # so on_enable can rebuild memory/rag tools like bootstrap does
     models_dir: Path                 # resolve_models_dir() (F19) — artifact root + presence check
-    layer_root: Path                 # project layer to write policy into (./.deepagent or override)
+    layer_root: Path                 # project layer to write policy into (./.ziro or override)
     rebuild: Callable[[], None] | None = None   # refresh session bound-tools/graph; None = headless
 ```
 
@@ -578,11 +609,11 @@ class CapabilityManager:
 
     # ---- pip (spec §5.3, §9 — only declared extras) -----------------------
     def _pip_command(self, extras: tuple[str, ...]) -> str:
-        return f'{sys.executable} -m pip install "deepagent[{",".join(extras)}]"'
+        return f'{sys.executable} -m pip install "ziro[{",".join(extras)}]"'
 
     def _pip_install(self, extras: tuple[str, ...]) -> Step:
         # ONLY registry-declared extras; never an arbitrary package string.
-        target = f"deepagent[{','.join(extras)}]"
+        target = f"ziro[{','.join(extras)}]"
         cmd = [sys.executable, "-m", "pip", "install", target]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0:
@@ -629,7 +660,7 @@ class CapabilityManager:
         return Step("policy", f"{patch.policy_file}:{patch.key}={'on' if on else 'off'}")
 
     def _policy_path(self, patch: PolicyPatch) -> Path:
-        # Project layer, per agent: ./.deepagent/agents/<id>/<file>.yaml (spec §5.3).
+        # Project layer, per agent: ./.ziro/agents/<id>/<file>.yaml (spec §5.3).
         return (self.ctx.layer_root / "agents" / self.ctx.profile.agent_id
                 / patch.policy_file)
 
@@ -686,7 +717,7 @@ def _write_yaml(path: Path, data: dict) -> None:
         return
     except Exception:
         pass
-    header = "# Managed by deepagent capability manager (F21). Hand-edits are kept.\n"
+    header = "# Managed by ziro capability manager (F21). Hand-edits are kept.\n"
     with path.open("w", encoding="utf-8") as f:
         f.write(header)
         yaml.safe_dump(data, f, sort_keys=False)
@@ -719,7 +750,7 @@ def _download_url(url: str, dest: Path) -> None:
 ```
 
 > **Security (spec §9):** `_pip_install` builds its argument from
-> `cap.extras` only — the format string is `deepagent[<declared extras>]`, never a
+> `cap.extras` only — the format string is `ziro[<declared extras>]`, never a
 > user/LLM-supplied string. `_download_artifact` only ever downloads the descriptor's
 > pinned `ref`; `sha256` is verified at presence-check time (`_artifact_present`).
 > No user-supplied download targets reach either path.
@@ -936,7 +967,7 @@ existing registry store.
   Python. *Mitigation:* `can_pip` requires `not frozen` **and** a detected venv/pipx
   (`sys.prefix != sys.base_prefix or _is_pipx()`) **and** a writable `purelib` **and**
   network; otherwise guided. `_pip_install` uses `sys.executable -m pip` only, and the
-  target string is `deepagent[<registry-declared extras>]` — never an arbitrary or
+  target string is `ziro[<registry-declared extras>]` — never an arbitrary or
   user/LLM-supplied package.
 - **Frozen binary can't pip (spec §9).** `getattr(sys, "frozen", False)` → `can_pip`
   false → always guided. Models + policy are still handled; the binary user adds the
@@ -985,7 +1016,7 @@ existing registry store.
    `ready` — no reinstall, no manual step.
 3. **Guarded fallback (§10.6).** In a frozen binary (or locked/offline env), `add`
    does **not** pip; it still downloads models, flips policy, returns the exact
-   `deepagent[<extra>]` command in `AddResult`, and reports `deps_pending`. A later
+   `ziro[<extra>]` command in `AddResult`, and reports `deps_pending`. A later
    `status`/`add` after the user installs the extra auto-completes to `ready`.
 4. **Refactor parity (§10.7).** Shell/webfetch/voice/guardrails enable **and** disable
    through the manager with the same observable behavior as their current policy flags;
@@ -1015,7 +1046,7 @@ graph or real install needed.
   `probe_imports`.
 - **Manager add (auto) (§11).** Inject a fake `_pip_install` runner + fake
   `_download_artifact` → assert the **step order** is `pip → model → policy → hotload`,
-  that the pip target is exactly `deepagent[voice-local]` (only declared extras), and
+  that the pip target is exactly `ziro[voice-local]` (only declared extras), and
   that `on_enable` fired (registry has the namespace / backend built) and `ctx.rebuild`
   was called.
 - **Manager add (guided) (§11).** Monkeypatch `sys.frozen = True` (or force

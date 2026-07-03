@@ -1,4 +1,4 @@
-# DeepAgent as SDK + CLI — Capability Plane & Flavours
+# Ziro as SDK + CLI — Capability Plane & Flavours
 
 > **Spec** · 2026-06-26 · Architecture **A** (Core/SDK/CLI + Capability plane)
 > Extends **F19** (Installable Package + Project Config). Introduces a new
@@ -9,7 +9,7 @@
 
 ## 1. Problem
 
-DeepAgent today is a **repo-anchored runtime terminal**. F19 makes it an
+Ziro today is a **repo-anchored runtime terminal**. F19 makes it an
 installable, project-based CLI. The remaining gap, from the goal:
 
 1. **Library shape.** It must be consumable as an **importable Python SDK** *and*
@@ -41,13 +41,13 @@ no programmatic API — `app.*` is an application, not a published library.
 ## 3. Architecture
 
 ```
-        Consumer codebase                       deepagent CLI (F19 main_cli)
-        import deepagent                          TUI / REPL / -p
+        Consumer codebase                       ziro CLI (F19 main_cli)
+        import ziro                          TUI / REPL / -p
               │                                          │
               ▼                                          ▼
         ┌──────────────────────────────────────────────────────────┐
-        │  SDK FACADE  (public `deepagent/` package, semver'd)       │
-        │    DeepAgent · CapabilitiesHandle · types re-export        │
+        │  SDK FACADE  (public `ziro/` package, semver'd)       │
+        │    Ziro · CapabilitiesHandle · types re-export        │
         └───────────────┬───────────────────────┬───────────────────┘
                         │                        │
                         ▼                        ▼
@@ -78,22 +78,22 @@ loaders already read) and re-registers tools/backends through existing seams.
 
 ## 4. Layering — Core / SDK / CLI (F20)
 
-### 4.1 SDK facade — public `deepagent/` package
+### 4.1 SDK facade — public `ziro/` package
 
-A new top-level package `deepagent/` (distinct from the private `app/`) is the
+A new top-level package `ziro/` (distinct from the private `app/`) is the
 **only** stable, documented, semver'd surface. Internals stay in `app.*`.
 
 ```python
-# deepagent/__init__.py  (public API)
-from deepagent.agent import DeepAgent
-from deepagent.capabilities import CapabilitiesHandle
-from deepagent.types import TurnResult, CapabilityState, FlavourInfo
+# ziro/__init__.py  (public API)
+from ziro.agent import Ziro
+from ziro.capabilities import CapabilitiesHandle
+from ziro.types import TurnResult, CapabilityState, FlavourInfo
 
-__all__ = ["DeepAgent", "CapabilitiesHandle", "TurnResult",
+__all__ = ["Ziro", "CapabilitiesHandle", "TurnResult",
            "CapabilityState", "FlavourInfo"]
 ```
 
-`DeepAgent` wraps the same path the CLI uses: resolve an `AgentProfile`
+`Ziro` wraps the same path the CLI uses: resolve an `AgentProfile`
 (by `agent=` or `flavour=`), build the graph, drive turns through the **F12
 `TurnRunner`** (already the shared turn core). No new turn logic.
 
@@ -110,7 +110,7 @@ __all__ = ["DeepAgent", "CapabilitiesHandle", "TurnResult",
 > `__aenter__`/`__aexit__` are also provided.
 
 ```python
-class DeepAgent:
+class Ziro:
     def __init__(self, *, user: str, agent: str | None = None,
                  flavour: str | None = None, thread: str | None = None,
                  model: str | None = None):
@@ -133,7 +133,7 @@ class DeepAgent:
     def graph(self): ...                               # the compiled graph
     def as_runnable(self): ...                          # a Runnable for composition
 
-    def __enter__(self) -> "DeepAgent": ...            # opens store/checkpointer
+    def __enter__(self) -> "Ziro": ...            # opens store/checkpointer
     def __exit__(self, *exc) -> None: ...              # closes them
 ```
 
@@ -147,17 +147,17 @@ The SDK and the CLI share **one core**: `TurnRunner` + `print_once` in
 `app/cli/runner.py`. The SDK *wraps* that core; the front-ends (the `ChatSession`
 REPL, the background-loop TUI) keep their existing rendering and drive the **same**
 core. So "CLI rides the SDK" is satisfied via the **shared core**, not by literally
-constructing a `DeepAgent` in every front-end — which keeps the `-p`/`--json` byte
+constructing a `Ziro` in every front-end — which keeps the `-p`/`--json` byte
 contract (§9, §10.2) untouched. This is a **re-wire, not a rewrite**: the SDK owns
 "profile → graph → TurnRunner" for embedders; the CLI owns rendering. (F20 plan
 divergence #5, confirmed acceptable.)
 
 ### 4.3 Packaging
 
-`pyproject.toml` exposes `deepagent` as the importable package alongside the
-console script. The wheel ships `app/`, `deepagent/`, bundled `app/agents/`,
-`skills/`, and bundled `flavours/`. Public import = `deepagent`; the entry point
-stays `deepagent = "app.main:main_cli"` (F19).
+`pyproject.toml` exposes `ziro` as the importable package alongside the
+console script. The wheel ships `app/`, `ziro/`, bundled `app/agents/`,
+`skills/`, and bundled `flavours/`. Public import = `ziro`; the entry point
+stays `ziro = "app.main:main_cli"` (F19).
 
 ## 5. Capability plane (F21)
 
@@ -194,7 +194,7 @@ class CapabilityState:
 class Capability:
     id: str                        # "voice-local", "guardrails-local", "shell", "webfetch"
     summary: str
-    extras: tuple[str, ...]        # pip extras, e.g. ("voice-local",) → deepagent[voice-local]
+    extras: tuple[str, ...]        # pip extras, e.g. ("voice-local",) → ziro[voice-local]
     probe_imports: tuple[str, ...] # modules whose import-availability = deps_present
     model_artifacts: tuple[ModelArtifact, ...] = ()
     policy_targets: tuple[PolicyPatch, ...] = ()
@@ -226,7 +226,7 @@ def build_capability_registry() -> CapabilityRegistry:
     for cap in BUILTIN_CAPABILITIES:          # voice, guardrails, shell, webfetch
         reg.register(cap)
     _load_entrypoint_capabilities(reg)        # SEAM: importlib.metadata
-                                              # group "deepagent.capabilities" — no-op until
+                                              # group "ziro.capabilities" — no-op until
                                               # a third-party package ships one (forward-compat to B)
     return reg
 ```
@@ -271,13 +271,13 @@ class CapabilityManager:
   the active interpreter's site-packages is writable; `network` = a cheap reach
   check. `can_pip = (not frozen) and in_venv and pip_writable and network`.
 - **`_pip_install`**: `subprocess` `[sys.executable, "-m", "pip", "install",
-  f"deepagent[{','.join(extras)}]"]`, output captured and surfaced; failures
+  f"ziro[{','.join(extras)}]"]`, output captured and surfaced; failures
   raise a typed `CapabilityInstallError` (never silent). **Only** registry-declared
   extras are ever passed — no arbitrary package string.
 - **`_download_artifact`**: reuse the `startup.py` downloader, targeting
   `resolve_models_dir()` (F19); checksum when `sha256` set.
 - **`_apply_policy`**: read-modify-write the target policy YAML in the chosen
-  layer (default project `./.deepagent/agents/<id>/<file>` or layer root),
+  layer (default project `./.ziro/agents/<id>/<file>` or layer root),
   preserving comments where practical (ruamel if available, else stdlib + a
   generated-marker).
 - **Guided fallback**: when `can_pip` is false, `add` still downloads models and
@@ -367,10 +367,10 @@ webfetch, on `researcher`), `voice-assistant` (voice-local, on `default`),
 - `FlavourManifest` loader added to `agent_profiles.py`, walking
   `resolve_config_layers()` (F19), most-specific wins — identical to how agents
   resolve.
-- `DeepAgent(flavour=...)` and `deepagent --flavour ...` pick a flavour: its
+- `Ziro(flavour=...)` and `ziro --flavour ...` pick a flavour: its
   `default_agent` becomes the active profile; its `capabilities` are ensured via
   the manager (auto/guided); its `policies` apply as overrides.
-- `deepagent init --flavour coder` scaffolds `./.deepagent/` seeded from the
+- `ziro init --flavour coder` scaffolds `./.ziro/` seeded from the
   flavour (agents + policy stubs), recording the selected capabilities and running
   a managed `add` for each.
 - `/flavour use <name>` at runtime: apply the capability set + swap default agent,
@@ -413,7 +413,7 @@ F-webfetch**).
 | **F22** | Flavours (manifest + init + runtime switch) | F21, F19 | M |
 | **F23** | Capability TUI panel + commands | F21, F20, F12, F14 | M |
 
-Sequencing within Track H: **F20 ∥ F21** (independent; F20 owns `deepagent/` +
+Sequencing within Track H: **F20 ∥ F21** (independent; F20 owns `ziro/` +
 the CLI re-wire, F21 owns `app/capabilities/`), then **F22** (needs the manager),
 then **F23** (needs the manager + the SDK-backed session). Track H is fully
 parallel with Tracks A–G — it adds packages and re-points front doors; it changes
@@ -437,7 +437,7 @@ parallel with Tracks A–G — it adds packages and re-points front doors; it ch
   into the project layer so bundled defaults stay pristine.
 - **Security of model sources.** *Mitigation:* pinned hf repo ids / URLs in the
   descriptor, `sha256` verified when set; no user-supplied download targets.
-- **SDK surface drift.** *Mitigation:* `deepagent/` is the only public package,
+- **SDK surface drift.** *Mitigation:* `ziro/` is the only public package,
   semver'd; `app.*` documented as internal; a surface test pins `__all__`.
 - **CLI re-wire regressions.** *Mitigation:* `TurnRunner` already the shared core;
   the re-wire keeps `-p`/JSON output byte-identical (F12 contract); snapshot tests.
@@ -445,11 +445,11 @@ parallel with Tracks A–G — it adds packages and re-points front doors; it ch
 ## 10. Acceptance criteria
 
 1. **SDK works standalone.** In a fresh venv with the wheel installed,
-   `from deepagent import DeepAgent; DeepAgent(user="u").chat("hi")` returns a
+   `from ziro import Ziro; Ziro(user="u").chat("hi")` returns a
    reply — no terminal, no repo checkout.
-2. **CLI rides the SDK.** `deepagent`, the TUI, and `chat_once` all construct via
+2. **CLI rides the SDK.** `ziro`, the TUI, and `chat_once` all construct via
    the SDK path; `-p "msg"` / `--json` output is byte-identical to F12.
-3. **Embeddable.** `DeepAgent(...).graph` / `.as_runnable()` mounts in a host
+3. **Embeddable.** `Ziro(...).graph` / `.as_runnable()` mounts in a host
    LangGraph and runs a turn.
 4. **Capability status.** `/capability list` (and `agent.capabilities.status()`)
    reports deps/models/enabled/ready for all four built-ins.
@@ -482,7 +482,7 @@ parallel with Tracks A–G — it adds packages and re-points front doors; it ch
   appears in the live registry exactly as the bootstrap path produces.
 - **Flavour resolve/switch** — layered manifest resolution; `use_flavour` swaps
   agent + applies capabilities (manager mocked).
-- **SDK smoke** — `DeepAgent(...).chat()` one turn against a stub LLM; `.graph`
+- **SDK smoke** — `Ziro(...).chat()` one turn against a stub LLM; `.graph`
   is a compiled Runnable.
 - **CLI parity** — `-p`/JSON output matches the F12 golden.
 - **Verification gate** — `mypy .` clean; full suite green.

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from app.tui.app import DeepAgentTUI
+from app.tui.app import ZiroTUI
 
 if TYPE_CHECKING:
     from app.cli.runner import TurnResult
@@ -89,8 +89,8 @@ class ScriptedRunner:
     def reset_langfuse(self) -> None: ...
 
 
-def build_demo_app() -> DeepAgentTUI:
-    return DeepAgentTUI(ScriptedRunner(), initial_theme="carbon")  # type: ignore[arg-type]
+def build_demo_app() -> ZiroTUI:
+    return ZiroTUI(ScriptedRunner(), initial_theme="carbon")  # type: ignore[arg-type]
 
 
 def main() -> None:
