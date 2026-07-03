@@ -41,6 +41,7 @@ class ModelSpec:
     max_completion_tokens: int | None
     supported_parameters: frozenset[str]
     input_modalities: frozenset[str] = frozenset()
+    provider: str = ""
 
 
 # Process-wide catalog cache. ``None`` = not yet fetched; ``{}`` = fetch ran but
@@ -84,12 +85,15 @@ def _parse_entry(entry: dict) -> ModelSpec | None:
         else frozenset()
     )
 
+    provider = model_id.split("/", 1)[0] if "/" in model_id else ""
+
     return ModelSpec(
         id=model_id,
         context_length=context_length,
         max_completion_tokens=max_completion,
         supported_parameters=supported,
         input_modalities=input_modalities,
+        provider=provider,
     )
 
 
@@ -122,16 +126,22 @@ def _spec_to_dict(spec: ModelSpec) -> dict:
         "max_completion_tokens": spec.max_completion_tokens,
         "supported_parameters": sorted(spec.supported_parameters),
         "input_modalities": sorted(spec.input_modalities),
+        "provider": spec.provider,
     }
 
 
 def _spec_from_dict(d: dict) -> ModelSpec:
+    model_id = d["id"]
+    provider = d.get("provider")
+    if not provider:
+        provider = model_id.split("/", 1)[0] if "/" in model_id else ""
     return ModelSpec(
-        id=d["id"],
+        id=model_id,
         context_length=d.get("context_length"),
         max_completion_tokens=d.get("max_completion_tokens"),
         supported_parameters=frozenset(d.get("supported_parameters") or []),
         input_modalities=frozenset(d.get("input_modalities") or []),
+        provider=provider,
     )
 
 
