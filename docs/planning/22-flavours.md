@@ -1,5 +1,25 @@
 # Flavours — Preset Capability Bundles Plan
 
+> **⚠ Replan 2026-07-03 — rescoped.** Full audit:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> (crevice C9). Corrections that override this document:
+> 1. **`model:` is currently dead** — `apply_flavour` never applies it
+>    (`rebuild_for_agent` takes the model from the *agent's* meta,
+>    `session.py:164`). Apply chain becomes: agent swap →
+>    `rebuild_for_model` / `rebuild_for_effort` when the manifest sets them.
+> 2. **Manifest gains `provider:` + `reasoning_effort:`** (post-plan
+>    `meta.yaml`/`AgentProfile` fields this plan predates).
+> 3. **`/flavour use` semantics**: `rebuild_for_agent` starts a FRESH thread and
+>    tears down/reconnects MCP (`session.py:158-179`). Document this in the
+>    command help (or add a thread-preserving option) — it is not a light
+>    preset swap.
+> 4. **F22 OWNS the flavour surface**: session API is `use_flavour` /
+>    `list_flavours` / `active_flavour` and the `/flavour` command registration
+>    lives here. Plan 23's divergent `_flavour` handler is dropped; F23 only
+>    reads `active_flavour`.
+> 5. Hard-gated on F19b (layer chain + `init` scaffolding) and F21 (manager) —
+>    neither exists yet; the `[PROJECT_ROOT]` shim is dev-only.
+
 > Plan **22** · Track **H** · **Wave 7** · Hard deps:
 > [`21-capability-registry`](.) (the `CapabilityManager`), [`19-installable-package.md`](19-installable-package.md)
 > (the layered config resolver + `ziro init`) · Soft deps:

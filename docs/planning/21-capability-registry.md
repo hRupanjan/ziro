@@ -1,5 +1,36 @@
 # Capability Registry & Manager Plan
 
+> **⚠ Replan 2026-07-03 — rescoped.** Full audit:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> (crevices C6/C8). Corrections that override this document:
+> 1. **Hard-gated on F19b + F19c.** The `./.ziro/agents/<id>/…` write path is
+>    inert until the layered `_resolve` exists — and this plan's own `detect()`
+>    reads via `profile._resolve` while `add()` writes the layer path:
+>    **different files, so `enabled` never flips and hot-load misfires**. Use
+>    ONE shared path-resolution function for policy read AND write.
+> 2. **Installer probe chain, not bare pip.** This repo is uv-managed: a uv
+>    venv has no `pip` module, and `voice-local` is a PEP 735 dependency-group
+>    `pip install ziro[voice-local]` cannot install. Probe:
+>    `find_spec("pip")` → pip; `uv` on PATH → `uv pip install --python
+>    {sys.executable}`; pipx → `pipx inject`. Needs F19c's real extras.
+> 3. **Windows locked-DLL rule**: install that would upgrade a native package
+>    already in `sys.modules` (torch) → force `requires_restart=True`.
+> 4. **Policy scope**: `PolicyPatch.scope` gains `agent | project-default`; a
+>    flip names its target instead of silently hitting only the bound agent.
+> 5. **Seam drift**: `build_local_registry` now gates SIX namespaces (fs,
+>    fs_write, handoff, webfetch, clarify, shell —
+>    `bootstrap.py:50-100`), not two. Taxonomy: capabilities = voice-local,
+>    guardrails-local, shell, webfetch **+ fs_write**; clarify/handoff/queue
+>    stay plain policy toggles. `unregister_namespace` already exists
+>    (`registry.py:105-114`) — add only `namespaces()`.
+> 6. **Voice `on_enable` must stay lazy**: no
+>    `make_stt_backend`/`make_tts_backend` at add time (pulls
+>    onnxruntime/ctranslate2, contradicts `requires_restart=False`) — policy
+>    flip + registration only; backends lazy-load per turn as today.
+> 7. **Guardrails degrade = fail-closed** (locked decision): guard enabled +
+>    deps missing → refuse the turn naming
+>    `ziro capability add guardrails-local`.
+
 > Plan **21** · Track **H** · **Wave 7** · Hard deps: **F19** (layered config +
 > extras split + `resolve_models_dir`), **F14** (command system), and the four
 > refactored features (**F10 shell**, **F11 voice**, **guardrails**, **F-webfetch**)

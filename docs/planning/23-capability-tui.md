@@ -1,5 +1,28 @@
 # Capability TUI Panel + Commands Plan
 
+> **⚠ Replan 2026-07-03 — rescoped.** Full audit:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> (crevice C10). Corrections that override this document:
+> 1. **Footer flavour indicator goes through the reactive store**, not direct
+>    `set_session` calls. Five coordinated edits: `messages.py`
+>    (`SessionSwitched.flavour`), `store.py` (reactive field), `app.py`
+>    (`on_session_switched` fold), `widgets.py` (`_bind_store` watch), then the
+>    `set_session(flavour=)` param. `set_session` already has an `effort`
+>    param this plan's quoted signature misses (`widgets.py:505`).
+> 2. **Panel stays modal-local** (matches `mcp_panel.py` — `self._busy`,
+>    direct table repaint; modals are exempt from the store rule). But the
+>    capability manager is SYNC → actions run via `asyncio.to_thread(...)`;
+>    drop the copied async `submit` seam (dead).
+> 3. **`/flavour` belongs to F22** — this plan's `_flavour` handler and its
+>    `apply_flavour`/`all_flavours` names are dropped; read
+>    `session.active_flavour` only (API: `use_flavour`/`list_flavours`).
+> 4. **`runner.capabilities` / `runner.active_flavour` don't exist** — F20/F21
+>    wiring defines them; this plan consumes, never defines.
+> 5. Facts: F17's binding is **Ctrl+O** (not Ctrl+M); Ctrl+B remains free.
+>    `chat_once` needs the dedicated pre-branch for headless
+>    `/capability` (commands registered without it fall through to a model
+>    turn — register `interactive_only` consistently or add the branch).
+
 > Plan **23** · Track **H** · **Wave 7** · Hard deps: **F21**, **F20**, **F12**, **F14** · Size: **M**
 > Design spec (authoritative):
 > [`../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md)

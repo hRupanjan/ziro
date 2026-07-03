@@ -9,6 +9,14 @@ existing design notes ([`../guardrails.md`](../guardrails.md),
 file-level changes with code, config examples, integration points, risks,
 acceptance criteria, testing, and a phased task checklist.
 
+> **Replan 2026-07-03** — plans 01–18 + 24–27 are **SHIPPED** (25 included).
+> Pending = **19 + 20–23 only**, replanned against the current code: **19 splits
+> into 19a Roots & Data → 19b Layering + Trust → 19c Packaging** (binaries
+> deferred); 20–23 carry rescope banners. Locked decisions: binaries → backlog;
+> project-layer trust = prompt + narrow-only; guardrails degrade = fail-closed.
+> Audit + decisions:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md).
+
 ## Decisions locked
 
 - **Sequencing:** dependency-driven order (not business-priority reordered).
@@ -43,13 +51,13 @@ acceptance criteria, testing, and a phased task checklist.
 | 16 | [Context Progress Bar](16-context-progress-bar.md) | E | 5 | — (soft: 12) | S/M |
 | 17 | [MCP Control Panel](17-mcp-control-panel.md) | E + F | 6 | 18 | L |
 | 18 | [Universal MCP Connectors + OAuth](18-universal-mcp-oauth.md) | F | 5 | — | L |
-| 19 | [Installable Package + Project Config](19-installable-package.md) | G | 5 | — | XL |
-| 20 | SDK Facade & Core/CLI Split *(plan pending)* | H | 7 | 12, 19 | L |
-| 21 | Capability Registry & Manager *(plan pending)* | H | 7 | 19, 14, 10/11/guardrails/webfetch | XL |
-| 22 | Flavours *(plan pending)* | H | 7 | 21, 19 | M |
-| 23 | Capability TUI Panel + Commands *(plan pending)* | H | 7 | 21, 20, 12, 14 | M |
+| 19 | [Installable Package + Project Config](19-installable-package.md) — **replanned: 19a/19b/19c, binaries deferred** | G | 8 | — | M+L+M |
+| 20 | [SDK Facade & Core/CLI Split](20-sdk-facade.md) — rescoped (lifecycle/interrupt API) | H | 9 | 12, 19a | L |
+| 21 | [Capability Registry & Manager](21-capability-registry.md) — rescoped (uv-aware, scoped writes) | H | 9 | 19b, 19c, 14 | XL |
+| 22 | [Flavours](22-flavours.md) — rescoped (owns flavour API) | H | 10 | 21 | M |
+| 23 | [Capability TUI Panel + Commands](23-capability-tui.md) — rescoped (store-plumbed footer) | H | 10 | 21, 20 | M |
 | 24 | [Fast Startup & Background Model Warmup](24-fast-startup.md) | I | — (indep.) | — | L |
-| 25 | [Background MCP Connect + Startup Indicator](25-background-mcp-connect.md) | I | — | 24 | M |
+| 25 | [Background MCP Connect + Startup Indicator](25-background-mcp-connect.md) — **SHIPPED** | I | — | 24 | M |
 | 26 | [Instant Usable TUI](26-instant-usable-tui.md) | I | — | 25 | M/L |
 | 27 | [Bash-Parity Shell + `write_file`](27-bash-parity-shell-and-write-file.md) | B | — (post-incident) | 10 (shipped) | M/L |
 
@@ -79,9 +87,11 @@ Wave 1:  03 Retry · 04 Multimodal · 05 Self-Improving Memory · 14 Command Sys
 Wave 2:  06 Tool Permission · 07 Human Handoff · 08 Task/Todo · 11 Voice · 13 Chat Queue
 Wave 3:  09 Subagents · 12 CLI Revamp (TUI + -p)
 Wave 4:  10 Shell Execution   (deps 06/01/02 shipped)
-Wave 5:  15 Thinking Switch · 16 Context Bar · 18 Universal MCP+OAuth · 19 Installable Package   (parallel, no deps)
-Wave 6:  17 MCP Control Panel   (deps 18)
-Wave 7:  20 SDK Facade · 21 Capability Registry+Manager ──▶ 22 Flavours · 23 Capability TUI+Cmds   (Track H)
+Wave 5:  15 Thinking Switch ✓ · 16 Context Bar ✓ · 18 Universal MCP+OAuth ✓   (SHIPPED)
+Wave 6:  17 MCP Control Panel ✓   (SHIPPED)
+Wave 8:  19a Roots & Data ──▶ 19b Layering + Trust   (19c Packaging ∥ after 19a; 19d Binaries DEFERRED)
+Wave 9:  20 SDK Facade (needs 19a) ∥ 21 Capability Registry+Manager (needs 19b+19c)
+Wave 10: 22 Flavours ──▶ 23 Capability TUI+Cmds
 ```
 
 Day-one parallel starts: 01, 02 (Track B) · 03, 04 (Track A) · 05 (Track C) ·

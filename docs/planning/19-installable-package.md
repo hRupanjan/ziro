@@ -1,5 +1,40 @@
 # Installable Package + Project-Based Config Plan
 
+> **⚠ Replan 2026-07-03 — this plan is SPLIT into F19a/b/c; binaries deferred.**
+> See [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> for the full audit. Corrections that override this document:
+> 1. **Entry point already exists**: `ziro = "app.main:main"` (`pyproject.toml:83-86`).
+>    There is no `main_cli`; the "add the console script" premise is stale.
+> 2. **F19a Roots & Data comes first**: split `PROJECT_ROOT` into `PACKAGE_ROOT`
+>    / `WORKSPACE_ROOT` / `USER_ROOT`. `PROJECT_ROOT` is also the **confinement
+>    root** for `app/fs/tools.py:29` and `ShellGate` (`app/tools/shell.py:263`)
+>    — installed mode would confine to site-packages; both files join the change
+>    set. Repoint the CWD literals this plan misses: `./data/memories.db`
+>    (`store.py:93,101`), `./data/checkpoints.db` (`checkpointer.py:19`),
+>    `./data/faiss_*` (`retriever.py:36`, `indexer.py:10`), `./skills`
+>    (`retriever.py:14`, `skills/loader.py:11`), `models/…` (`startup.py:7,34`),
+>    TUI logs (`main.py:436-438`).
+> 3. **Data partition**: checkpoints/FAISS/audit/logs → per-project;
+>    memories/OAuth tokens (secrets — never in a repo)/`model_catalog.json`/
+>    `ui_prefs.json`/`models/` → `~/.ziro`; HF hub cache stays at
+>    `~/.cache/huggingface` (`ensure_embeddings`, `startup.py:38-58`). No bulk
+>    `migrate-data` copy (checkpoints.db ≈ 378 MB) — dev repo stays in place.
+> 4. **F19b adds the folder-trust gate** (locked decision: prompt +
+>    narrow-only). Untrusted project layer: MCP stdio commands
+>    (`mcp_client.py:72-88`), `hooks.yaml` shell hooks (`callables.py:57`),
+>    repo `.env` (`config.py:12` `load_dotenv()`), and permission **widening**
+>    are ignored; project config may only narrow.
+> 5. **F19c extras**: `voice-local` is a PEP 735 `[dependency-groups]` entry —
+>    NOT a pip extra; `guardrails-local` doesn't exist (presidio/llama-cpp/torch
+>    are base deps). Create real `[project.optional-dependencies]`; guardrails
+>    enabled-with-deps-missing = **fail-closed**. Wheel needs an explicit
+>    force-include (none exists) and hatchling **skips dot-dirs** — cover
+>    `.subagents/*.agent.md`, YAML, `SKILL.md`.
+> 6. **F19d (PyInstaller binaries) DEFERRED**: the spec's
+>    `excludes=["torch","transformers"]` breaks base RAG
+>    (`embeddings.py:51-55`); `_defer_transformers` (`main.py:459-480`) assumes
+>    the package exists. Needs its own design later.
+
 > Plan **19** · Track **G** · **Wave 5** · Hard deps: none · Size: **XL**
 > New track **G — Distribution & Packaging**. Soft coordination only:
 > [`07-tool-permissions`](.), [`17-mcp-status-panel.md`](17-mcp-status-panel.md),

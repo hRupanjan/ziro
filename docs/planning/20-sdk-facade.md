@@ -1,5 +1,34 @@
 # SDK Facade & Core/CLI Split Plan
 
+> **⚠ Replan 2026-07-03 — rescoped.** Full audit:
+> [`../superpowers/specs/2026-07-03-pending-features-replan-design.md`](../superpowers/specs/2026-07-03-pending-features-replan-design.md)
+> (crevice C5). Corrections that override this document:
+> 1. **No module-top `TurnRunner` import.** `import ziro` must stay torch-free:
+>    `app.cli.runner` pulls the full graph stack; only `main.py`'s
+>    `_defer_transformers` (process-global, thread-unsafe in a host) avoids the
+>    ~5.7 s torch import today. SDK uses lazy imports inside methods.
+> 2. **Import side effects**: `app/__init__` mutates host env via
+>    `configure_hf_offline` (`_hf_bootstrap.py:68-69`). Add
+>    `ZIRO_NO_ENV_MUTATION=1` opt-out + document.
+> 3. **One-loop rule**: sync `.open()` on a private loop + `await achat()` on
+>    the caller's loop = cross-loop `AsyncSqliteSaver` error
+>    (`runner.py:375-376`). Async-first API; sync wrappers route open/turn/close
+>    through the same private loop; no mixed-loop session use.
+> 4. **`as_runnable()`**: the graph compiles WITH its own checkpointer
+>    (`graph.py:377`) → nested-checkpointer conflict in a host LangGraph. Add a
+>    `checkpointer=None` compile variant + document the `configurable` contract
+>    (`thread_id`/`user_id`/`agent_id`, `runner.py:152-156`).
+> 5. **Interrupt API missing**: add `on_interrupt: Callable[[InterruptRequest],
+>    InterruptResponse]` ctor arg; default fail-closed deny (the `chat_once`
+>    posture). Raw `__interrupt__` on the embed path must be documented.
+> 6. **New ctor params**: `provider=`, `reasoning_effort=` (post-plan
+>    `meta.yaml` fields; `AgentProfile.provider`).
+> 7. **Stale**: `main_cli` never existed (`ziro = "app.main:main"` shipped);
+>    the `chat_once` edit shipped in F12 (drop it); `get_llm`/`get_agent_llm`
+>    now return `LLMAdapter`, not `ChatOpenAI` — test fakes must satisfy the
+>    adapter interface; `_launch_tui` is now the F26 late-bound
+>    `attach_runner` flow (`main.py:483-557`).
+
 > Plan **20** · Track **H** · **Wave 7** · Hard deps: **F12** (`TurnRunner`),
 > **F19** (installable package + layered config) · Size: **L**
 > New track **H — Embeddability & Extensibility**. This card lands the public,

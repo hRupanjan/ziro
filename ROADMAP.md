@@ -6,6 +6,18 @@ architecture. It is grounded in the existing code (`app/graph/`, `app/tools/`,
 that each feature names the exact modules it touches, the features it depends on,
 and whether it can be built in parallel with others.
 
+> **Replan 2026-07-03** — pending scope re-audited against the shipped code
+> (F24–F27, LLM adapter, reactive TUI). **F25 is SHIPPED** (`runner.py`
+> `_mcp_task`/`startup_status` + footer indicator). **F19 is PARTIAL** (the
+> `ziro` console script already exists in `pyproject.toml`; layering/init/
+> extras/trust do not) and is **split into F19a Roots & Data → F19b
+> Layering + Trust → F19c Packaging**, with **standalone binaries (F19d)
+> deferred to backlog**. Track H (F20–F23) is rescoped (SDK lifecycle/interrupt
+> API, uv-aware capability installs, fail-closed guardrails degrade, flavour
+> model/provider application, reactive-store footer). Decisions + full crevice
+> audit: [`docs/superpowers/specs/2026-07-03-pending-features-replan-design.md`](docs/superpowers/specs/2026-07-03-pending-features-replan-design.md).
+> New waves: **8** (F19a→F19b ∥ F19c) → **9** (F20 ∥ F21) → **10** (F22 → F23).
+
 > **Batch 2 (F15–F19)** adds runtime control + connectivity + distribution:
 > a live **thinking-effort switch** and a **context-usage meter** in the TUI, a
 > **universal MCP connector layer** (all transports incl. **OAuth**) with a live
@@ -211,12 +223,18 @@ Wave 1:  [Retry] [Multimodal] [Self-Improving Memory]   (parallel, no deps)
 Wave 2:                 [Tool Permission] [Human Handoff] [Task/Todo]
 Wave 3:                          [Subagents]
 Wave 4:                                   [Shell Execution]   (deps shipped)
-Wave 5:  [Thinking Switch] [Context Bar] [Universal MCP+OAuth] [Installable Package]  (parallel, no deps)
-Wave 6:                          [MCP Control Panel]   (deps: F18)
-Wave 7:  [SDK Facade] [Capability Registry+Manager] ──▶ [Flavours] [Capability TUI+Cmds]  (Track H)
+Wave 5:  [Thinking Switch ✓] [Context Bar ✓] [Universal MCP+OAuth ✓]   (SHIPPED; F19 moved to Wave 8)
+Wave 6:                          [MCP Control Panel ✓]   (SHIPPED)
+Wave 8:  [F19a Roots & Data] ──▶ [F19b Layering + Trust]      (F19c Packaging ∥ after F19a;
+                                                               F19d Binaries DEFERRED)
+Wave 9:  [F20 SDK Facade ∥ F21 Capability Registry+Manager]   (F20 needs F19a; F21 needs F19b+F19c)
+Wave 10: [F22 Flavours] ──▶ [F23 Capability TUI+Cmds]
 ```
 
 ### Wave 7 — Embeddability & Extensibility (Track H, after F19/F14/F12)
+
+> **Replan 2026-07-03: superseded by Waves 9–10** (F20 ∥ F21, then F22 → F23)
+> with the rescopes in the replan spec. Kept below for the original framing.
 Ziro becomes a **library + CLI over one core**, gains a **unified capability
 plane** (add voice/guardrails/shell/webfetch after install via command or button,
 managed with guided fallback), and **flavours** (preset bundles). F20 (SDK) and
@@ -225,6 +243,10 @@ F21 (capability registry) start together; F22 (flavours) follows F21; F23
 [`docs/superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](docs/superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md).
 
 ### Wave 5 — Runtime Control + Connectivity + Distribution (fully parallel)
+
+> **Replan 2026-07-03:** F15/F16/F18 shipped. F19 did **not** ship here — it is
+> split into F19a/b/c and moved to Wave 8 (binaries deferred).
+
 All four start immediately; none depend on each other. They ride the shipped TUI
 (F12), MCP client (`mcp_client.py`), and config-loader pattern.
 - **Thinking Effort Switch** (F15, Track E) — runtime `reasoning.effort` control.
@@ -891,7 +913,31 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F19 — Installable Package + Project-Based Config  *(Track G · Wave 5)*
+### F19 — Installable Package + Project-Based Config  *(Track G · Wave 8, replanned)*
+
+> **Replan 2026-07-03 — split into F19a/b/c; binaries (F19d) deferred.**
+> Already PARTIAL: `[project.scripts] ziro = "app.main:main"` exists
+> (`pyproject.toml:83-86`) — the `main_cli` premise below is stale.
+> - **F19a Roots & Data (M):** split `PROJECT_ROOT` into `PACKAGE_ROOT` /
+>   `WORKSPACE_ROOT` (cwd project; the **confinement anchor** for
+>   `app/fs/tools.py`, `ShellGate`, rag) / `USER_ROOT` (`~/.ziro`); repoint the
+>   CWD literals (`./data/memories.db`, `./data/checkpoints.db`,
+>   `./data/faiss_*`, `./skills`, `models/…`, TUI logs); data partition:
+>   checkpoints/FAISS/audit/logs per-project, memories/OAuth-tokens/
+>   model-catalog/ui-prefs/models per-user (secrets never inside a repo).
+> - **F19b Layering + Trust (L):** `resolve_config_layers()` + layered
+>   discovery (agents, `.subagents/*.agent.md`, skills) + **folder-trust gate**
+>   (prompt + `~/.ziro/trusted.json`; untrusted project layer: MCP stdio,
+>   shell hooks, repo `.env`, permission **widening** all ignored — project
+>   config may narrow, never widen) + `ziro init`.
+> - **F19c Packaging (M):** real `[project.optional-dependencies]` extras
+>   (`voice-local`, `guardrails-local`; today they're PEP 735 dependency-groups
+>   pip can't install), **fail-closed** guardrails degrade when enabled with
+>   deps missing, wheel force-include for bundled YAML/`SKILL.md`/dot-dir
+>   `.subagents`, pipx smoke.
+> - **F19d Binaries: DEFERRED** — the planned PyInstaller `excludes` strip
+>   torch/transformers that base RAG hard-requires.
+> Full audit: [`docs/superpowers/specs/2026-07-03-pending-features-replan-design.md`](docs/superpowers/specs/2026-07-03-pending-features-replan-design.md).
 
 - **Goal:** Make Ziro an **installable, OS-wide CLI** (`ziro`) that runs
   from **any directory** with **per-directory settings, policies, agents, skills,
@@ -1184,7 +1230,10 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F25 — Background MCP Connect + Startup Indicator  *(Track I · dep: F24)*
+### F25 — Background MCP Connect + Startup Indicator  *(Track I · dep: F24 · **SHIPPED**)*
+
+> **Status: shipped** (`app/cli/runner.py` `_mcp_task`/`_connect_mcp`/
+> `startup_status`; footer `connecting MCP (n)` in `app/tui/widgets.py`).
 
 - **Goal:** Paint the interactive UI before MCP servers finish connecting (~24-30s in
   a real config), so the TUI appears at ~build time (~9.5s) instead of after MCP
@@ -1310,6 +1359,20 @@ Parallel-safe · Risks · Acceptance · Size.**
 ---
 
 ## 7. Sequencing Summary
+
+> **Replan 2026-07-03:** rows 1–6 below (F1–F18) plus F24/F25/F26/F27 are
+> **SHIPPED**. Remaining work only:
+>
+> | Order | Feature | Track | Wave | Hard deps | Size |
+> |-------|---------|-------|------|-----------|------|
+> | 8 | F19a Roots & Data | G | 8 | — | M |
+> | 8 | F19b Layering + Trust | G | 8 | F19a | L |
+> | 8 | F19c Packaging (extras/wheel/pipx) | G | 8 | F19a | M |
+> | — | F19d Binaries | G | backlog | deferred | — |
+> | 9 | F20 SDK Facade (rescoped: lifecycle, interrupts, lazy import) | H | 9 | F19a | L |
+> | 9 | F21 Capability Registry+Manager (rescoped: uv-aware, scoped policy writes) | H | 9 | F19b, F19c | XL |
+> | 10 | F22 Flavours (owns flavour API + `/flavour`) | H | 10 | F21 | M |
+> | 10 | F23 Capability TUI+Cmds (store-plumbed footer) | H | 10 | F21, F20 | M |
 
 | Order | Feature | Track | Wave | Hard deps | Size |
 |-------|---------|-------|------|-----------|------|
