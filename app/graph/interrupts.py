@@ -33,6 +33,7 @@ class InterruptKind(str, Enum):
     TOOL_PERMISSION = "tool_permission"  # plan 06
     HANDOFF = "handoff"                   # plan 07
     VALIDATION = "validation"             # generic re-prompt / collect-missing-data
+    ASK_USER_QUESTION = "ask_user_question"  # LLM-initiated clarifying questions
 
 
 class InterruptRequest(BaseModel):
@@ -101,6 +102,23 @@ def request_handoff(reason: str, context: Optional[dict[str, Any]] = None) -> In
             payload=context or {},
             options=[],                  # free-text reply, no fixed options
             default_action="__queue__",  # non-interactive: park for an operator
+        )
+    )
+
+
+def request_ask_user_question(
+    questions: list[dict[str, Any]], *, default: str = "__best_effort__"
+) -> InterruptResponse:
+    """Ask-user-question entry point. Returns the human's structured answers
+    (``resp.payload["answers"]``) or the best-effort sentinel when no human
+    is present (headless drivers)."""
+    return raise_interrupt(
+        InterruptRequest(
+            kind=InterruptKind.ASK_USER_QUESTION,
+            reason="Agent needs clarification",
+            payload={"questions": questions},
+            options=[],                 # structured per-question answers, not a flat option list
+            default_action=default,
         )
     )
 

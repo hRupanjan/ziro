@@ -420,3 +420,30 @@ def test_non_interactive_loop_is_bounded():
     # in both cases no __interrupt__ leaks past the loop into a hung state.
     if rounds < MAX_INTERRUPT_ROUNDS:
         assert "__interrupt__" not in last_result
+
+
+# --------------------------------------------------------------------------- #
+# Ask-user-question (Task 3)
+# --------------------------------------------------------------------------- #
+def test_request_ask_user_question_builds_correct_request(monkeypatch):
+    from app.graph.interrupts import request_ask_user_question
+
+    captured = {}
+    monkeypatch.setattr(
+        "app.graph.interrupts.interrupt",
+        lambda payload: captured.update(payload) or {"action": "answered", "payload": {"answers": {}}},
+    )
+    questions = [{"header": "Auth", "question": "Which?", "options": [{"label": "OAuth", "description": ""}], "multi_select": False}]
+    out = request_ask_user_question(questions)
+    assert captured["kind"] == "ask_user_question"
+    assert captured["payload"] == {"questions": questions}
+    assert captured["options"] == []
+    assert captured["default_action"] == "__best_effort__"
+    assert out.action == "answered"
+
+
+def test_ask_user_question_kind_serializes():
+    req = InterruptRequest(kind=InterruptKind.ASK_USER_QUESTION, reason="clarify", payload={"questions": []})
+    dump = req.model_dump()
+    assert dump["kind"] == "ask_user_question"
+    assert InterruptRequest(**dump).kind == InterruptKind.ASK_USER_QUESTION
