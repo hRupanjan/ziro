@@ -26,7 +26,7 @@ from typing import Literal
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, RadioSet, Static
 
@@ -140,6 +140,22 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
         self.dismiss(InterruptResponse(action=event.value, source="human"))
 
 
+_LABEL_COLUMN = 28  # padding width so descriptions line up into a quiet second column
+
+
+def _option_label(opt: dict) -> str:
+    """An option's on-screen label: the choice, plus its description (if any)
+    rendered as a trailing dim aside on the same line — a description is
+    context for the choice, not a second list item. Labels are padded to a
+    shared column so descriptions line up down the list instead of staggering
+    with each label's length (ljust is a no-op past the column width, so a
+    long label just loses the alignment for its own row, not the others)."""
+    desc = (opt.get("description") or "").strip()
+    if not desc:
+        return opt["label"]
+    return f"{opt['label'].ljust(_LABEL_COLUMN)}[dim]{desc}[/dim]"
+
+
 def _slug(text: str) -> str:
     """Turn arbitrary question/option text into a valid Textual widget id
     (``[a-zA-Z_][a-zA-Z0-9_-]*``) — headers/labels are free text (e.g. "Auth
@@ -173,19 +189,31 @@ class QuestionModal(ModalScreen[InterruptResponse]):
         self.questions: list[dict] = list(req.payload.get("questions", []))
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="modal"):
-            yield Static("⏸  clarifying question(s)", id="title", classes="modal-title")
+        with VerticalScroll(id="modal", classes="question-modal"):
+            yield Static("⏸  Clarifying question(s)", id="title", classes="modal-title")
             for q in self.questions:
                 header_slug = _slug(q["header"])
-                yield Static(q["question"], classes="question-text")
-                if q.get("multi_select"):
-                    for opt in q["options"]:
-                        yield Checkbox(opt["label"], id=f"q-{header_slug}-opt-{_slug(opt['label'])}")
-                else:
-                    with RadioSet(id=f"radioset-{header_slug}"):
+                with Vertical(classes="question-block"):
+                    yield Static(q["header"].upper(), classes="question-chip")
+                    yield Static(q["question"], classes="question-text")
+                    if q.get("multi_select"):
                         for opt in q["options"]:
-                            yield RadioButton(opt["label"], id=f"q-{header_slug}-opt-{_slug(opt['label'])}")
-                yield Input(placeholder="Other (free text)…", id=f"other-{header_slug}")
+                            yield Checkbox(
+                                _option_label(opt),
+                                id=f"q-{header_slug}-opt-{_slug(opt['label'])}",
+                            )
+                    else:
+                        with RadioSet(id=f"radioset-{header_slug}"):
+                            for opt in q["options"]:
+                                yield RadioButton(
+                                    _option_label(opt),
+                                    id=f"q-{header_slug}-opt-{_slug(opt['label'])}",
+                                )
+                    yield Input(
+                        placeholder="Other (free text)…",
+                        id=f"other-{header_slug}",
+                        classes="other-input",
+                    )
             yield Static("Enter/click Submit · Esc uses recommended defaults", classes="modal-hint")
             with Horizontal(classes="modal-actions"):
                 yield Button("Submit", id="question-submit", variant="primary")

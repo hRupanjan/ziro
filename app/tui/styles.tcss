@@ -139,6 +139,68 @@ ModalScreen Button:focus { text-style: bold reverse; }
 
 #modal Input { margin-top: 1; }
 
+/* QuestionModal (F-ask-user-question) — wider + scrollable, since N questions x
+   M options can outgrow a fixed-height popup. Textual's stock RadioSet/Checkbox
+   each carry their own `border: tall` box (see textual/widgets/_radio_set.py,
+   _toggle_button.py) — flattened here so the ONE outer #modal border reads as
+   the frame, not a stack of nested boxes. */
+.question-modal {
+    width: 78;
+    max-height: 90%;
+}
+.question-block {
+    height: auto;
+    margin-bottom: 1;
+    padding-bottom: 1;
+    border-bottom: solid $secondary;
+}
+.question-block:last-of-type {
+    border-bottom: none;
+    padding-bottom: 0;
+    margin-bottom: 0;
+}
+/* Short chip label (e.g. "AUTH METHOD") anchors the question — quiet, not competing
+   with the amber title rule. */
+.question-chip {
+    color: $secondary;
+    text-style: bold;
+}
+.question-text {
+    color: $foreground;
+    padding-bottom: 1;
+}
+.question-modal RadioSet {
+    border: none;
+    background: transparent;
+    padding: 0;
+    height: auto;
+}
+.question-modal RadioSet:focus { border: none; background-tint: transparent; }
+.question-modal Checkbox {
+    border: none;
+    background: transparent;
+    padding: 0;
+    width: 1fr;
+}
+.question-modal RadioButton:focus-within,
+.question-modal Checkbox:focus {
+    text-style: bold;
+    background: $panel;
+}
+/* "Other" is the escape hatch, not a peer option — smaller footprint, quieter
+   border, so the real choices keep visual priority. */
+.other-input {
+    margin-top: 1;
+    height: 3;
+    border: round $secondary;
+    background: $surface;
+    color: $text-muted;
+}
+.other-input:focus {
+    border: round $primary;
+    color: $foreground;
+}
+
 /* F17 MCP control panel — same token discipline as #modal. */
 #mcp-panel {
     align: center middle;
