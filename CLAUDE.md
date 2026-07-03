@@ -109,7 +109,7 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
 - **HF offline bootstrap** — `app/_hf_bootstrap.py` (called first from `app/__init__.py`,
   before any `huggingface_hub` import, whose offline flag is frozen at import) sets
   `HF_HUB_OFFLINE` **only when the embeddings model is already cached** (filesystem
-  check) or when `DEEPAGENT_EMBEDDINGS_OFFLINE=1` forces it — removing ~9s of Hub
+  check) or when `ZIRO_EMBEDDINGS_OFFLINE=1` forces it — removing ~9s of Hub
   metadata checks (9242ms→447ms construct). A fresh machine stays online and
   downloads once; `python -m app.cli.startup` (`ensure_embeddings`) pre-caches it.
 - **`EmbeddingsProvider`** (`app/core/embeddings.py`) — process-wide singleton owning
