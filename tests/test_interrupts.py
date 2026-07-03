@@ -447,3 +447,51 @@ def test_ask_user_question_kind_serializes():
     dump = req.model_dump()
     assert dump["kind"] == "ask_user_question"
     assert InterruptRequest(**dump).kind == InterruptKind.ASK_USER_QUESTION
+
+
+# --------------------------------------------------------------------------- #
+# render_interactive for ASK_USER_QUESTION (Task 7)
+# --------------------------------------------------------------------------- #
+def _clarify_request(multi_select=False):
+    return InterruptRequest(
+        kind=InterruptKind.ASK_USER_QUESTION,
+        reason="clarify",
+        payload={
+            "questions": [
+                {
+                    "header": "Auth method",
+                    "question": "Which auth method?",
+                    "options": [
+                        {"label": "OAuth", "description": ""},
+                        {"label": "API key", "description": ""},
+                    ],
+                    "multi_select": multi_select,
+                }
+            ]
+        },
+    )
+
+
+def test_render_interactive_ask_user_question_single_select(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *a: "1")
+    resp = render_interactive(_clarify_request())
+    assert resp.action == "answered"
+    assert resp.payload["answers"]["Auth method"] == ["OAuth"]
+
+
+def test_render_interactive_ask_user_question_multi_select(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *a: "1,2")
+    resp = render_interactive(_clarify_request(multi_select=True))
+    assert resp.payload["answers"]["Auth method"] == ["OAuth", "API key"]
+
+
+def test_render_interactive_ask_user_question_blank_defaults_to_first_option(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *a: "")
+    resp = render_interactive(_clarify_request())
+    assert resp.payload["answers"]["Auth method"] == ["OAuth"]
+
+
+def test_render_interactive_ask_user_question_freetext_is_other(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *a: "SAML please")
+    resp = render_interactive(_clarify_request())
+    assert resp.payload["answers"]["Auth method"] == "Other: SAML please"
