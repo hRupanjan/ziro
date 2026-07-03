@@ -83,3 +83,104 @@ def test_profile_load_clarify_config():
     profile = get_agent_profile("researcher")
     cfg = profile.load_clarify_config()
     assert isinstance(cfg, ClarifyConfig)
+
+
+# ---- ask_user_question tool tests (Task 4) ----
+
+
+def _questions_payload():
+    return [
+        {
+            "header": "Auth method",
+            "question": "Which auth method should this use?",
+            "options": [
+                {"label": "OAuth", "description": "Redirect-based, no password storage"},
+                {"label": "API key", "description": "Simple, stored server-side"},
+            ],
+            "multi_select": False,
+        }
+    ]
+
+
+def _get_clarify_tool(cfg=None):
+    from app.clarify.tools import make_clarify_tools
+
+    tools = make_clarify_tools(cfg or ClarifyConfig())
+    assert len(tools) == 1
+    tool = tools[0]
+    assert tool.name == "ask_user_question"
+    return tool
+
+
+def test_ask_user_question_raises_interrupt_and_formats_human_answer(monkeypatch):
+    captured = {}
+
+    def fake_interrupt(payload):
+        captured.update(payload)
+        return {"action": "answered", "payload": {"answers": {"Auth method": ["OAuth"]}}}
+
+    monkeypatch.setattr("app.graph.interrupts.interrupt", fake_interrupt)
+    tool = _get_clarify_tool()
+    out = tool.invoke({"questions": _questions_payload()})
+    assert captured["kind"] == "ask_user_question"
+    assert out == "- Auth method: OAuth"
+
+
+def test_ask_user_question_formats_multi_select_answer(monkeypatch):
+    monkeypatch.setattr(
+        "app.graph.interrupts.interrupt",
+        lambda payload: {"action": "answered", "payload": {"answers": {"Auth method": ["OAuth", "API key"]}}},
+    )
+    tool = _get_clarify_tool()
+    out = tool.invoke({"questions": _questions_payload()})
+    assert out == "- Auth method: OAuth, API key"
+
+
+def test_ask_user_question_formats_other_freetext_answer(monkeypatch):
+    monkeypatch.setattr(
+        "app.graph.interrupts.interrupt",
+        lambda payload: {"action": "answered", "payload": {"answers": {"Auth method": "Other: SAML"}}},
+    )
+    tool = _get_clarify_tool()
+    out = tool.invoke({"questions": _questions_payload()})
+    assert out == "- Auth method: Other: SAML"
+
+
+def test_ask_user_question_headless_best_effort_default(monkeypatch):
+    monkeypatch.setattr(
+        "app.graph.interrupts.interrupt",
+        lambda payload: {"action": "__best_effort__", "source": "policy"},
+    )
+    tool = _get_clarify_tool()
+    out = tool.invoke({"questions": _questions_payload()})
+    assert out.startswith("No human responded — proceeding with recommended defaults:")
+    assert "- Auth method: OAuth" in out  # first option of the question
+
+
+def test_ask_user_question_headless_blank_action_treated_as_best_effort(monkeypatch):
+    monkeypatch.setattr(
+        "app.graph.interrupts.interrupt",
+        lambda payload: {"action": "", "source": "policy"},
+    )
+    tool = _get_clarify_tool()
+    out = tool.invoke({"questions": _questions_payload()})
+    assert out.startswith("No human responded — proceeding with recommended defaults:")
+
+
+def test_ask_user_question_rejects_too_many_questions_per_config():
+    cfg = ClarifyConfig(max_questions=1)
+    tool = _get_clarify_tool(cfg)
+    two_questions = _questions_payload() * 2
+    two_questions[1] = dict(two_questions[1], header="Deploy target")
+    out = tool.invoke({"questions": two_questions})
+    assert "1" in out and "question" in out.lower()
+
+
+def test_ask_user_question_rejects_too_many_options_per_config(monkeypatch):
+    monkeypatch.setattr("app.graph.interrupts.interrupt", lambda payload: {"action": "answered", "payload": {"answers": {}}})
+    cfg = ClarifyConfig(max_options=2)
+    tool = _get_clarify_tool(cfg)
+    questions = _questions_payload()
+    questions[0]["options"].append({"label": "SAML", "description": ""})
+    out = tool.invoke({"questions": questions})
+    assert "2" in out and "option" in out.lower()
