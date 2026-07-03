@@ -166,6 +166,26 @@ def test_update_todo_unknown_id_errors_no_todos_update():
     assert msg.tool_call_id == "c3"
 
 
+def test_update_todo_unknown_id_lists_valid_ids():
+    """Regression: a model that guesses/hallucinates a stale id must see the
+    REAL current ids in the error so it can self-correct next call, instead of
+    being told only to re-run write_todos (observed looping on the same wrong
+    id until the graph recursion limit killed the turn)."""
+    _, update_todo = _get_tools()
+    state = {"todos": [{"id": "t1-abcd", "content": "a"}, {"id": "t2-wxyz", "content": "b"}]}
+    cmd = _invoke(update_todo, {"id": "t1-e82b", "status": "done"}, state=state)
+    text = cmd.update["messages"][0].content
+    assert "t1-abcd" in text
+    assert "t2-wxyz" in text
+
+
+def test_update_todo_unknown_id_no_plan_yet_says_so():
+    _, update_todo = _get_tools()
+    cmd = _invoke(update_todo, {"id": "t1", "status": "done"}, state={"todos": []})
+    text = cmd.update["messages"][0].content
+    assert "write_todos" in text
+
+
 def test_update_todo_normalizes_bad_status():
     _, update_todo = _get_tools()
     state = {"todos": [{"id": "t1", "content": "a"}]}

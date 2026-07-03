@@ -288,6 +288,25 @@ def cmd_set_model(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_set_provider(args: argparse.Namespace) -> int:
+    agent_dir = AGENTS_DIR / args.agent_id
+    if not agent_dir.exists():
+        print(f"Agent '{args.agent_id}' not found.", file=sys.stderr)
+        return 1
+    meta = _read_meta(agent_dir)
+    meta.setdefault("name", args.agent_id)
+    # An empty/"none" value clears the override so the agent uses the default provider.
+    if not args.provider or args.provider.lower() in ("none", "null", "default"):
+        meta.pop("provider", None)
+        _write_meta(agent_dir, meta)
+        print(f"Agent '{args.agent_id}' now uses the default provider (openrouter).")
+    else:
+        meta["provider"] = args.provider
+        _write_meta(agent_dir, meta)
+        print(f"Agent '{args.agent_id}' provider set to '{args.provider}'.")
+    return 0
+
+
 def cmd_set_default(args: argparse.Namespace) -> int:
     ids = {p.agent_id for p in all_agent_profiles()}
     if args.agent_id not in ids:
@@ -378,6 +397,14 @@ def main() -> None:
     p_model.add_argument("agent_id")
     p_model.add_argument("model", help="OpenRouter model id, or 'none' to clear the override")
     p_model.set_defaults(func=cmd_set_model)
+
+    p_provider = sub.add_parser("set-provider", help="Set (or clear) an agent's LLM provider")
+    p_provider.add_argument("agent_id")
+    p_provider.add_argument(
+        "provider",
+        help="LLM provider id (e.g. 'openrouter'), or 'none' to clear the override",
+    )
+    p_provider.set_defaults(func=cmd_set_provider)
 
     sub.add_parser(
         "sync-launch",

@@ -190,7 +190,7 @@ class DeepAgentTUI(App):
 
     @staticmethod
     def _model_ids() -> list[str]:
-        from app.core.model_specs import list_model_ids
+        from app.llm.openrouter_catalog import list_model_ids
 
         return list_model_ids()
 

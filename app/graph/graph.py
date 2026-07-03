@@ -60,7 +60,12 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
 
     summarizer = None
     if cfg.strategy == "hybrid":
-        summarizer = make_summarizer(get_summary_llm(cfg, model), cfg)
+        summarizer = make_summarizer(
+            get_summary_llm(
+                cfg, model, retry_cfg=profile.load_retry_config(), provider=profile.provider
+            ),
+            cfg,
+        )
 
     already_bound = {t.name for t in core_tools + meta_tools}
 
@@ -115,7 +120,12 @@ def _build_reflect_node(profile, store):
     from app.memory.reflection import make_reflector
 
     model = profile.model or OPENROUTER_MODEL
-    reflector = make_reflector(get_reflection_llm(cfg, model), cfg)
+    reflector = make_reflector(
+        get_reflection_llm(
+            cfg, model, retry_cfg=profile.load_retry_config(), provider=profile.provider
+        ),
+        cfg,
+    )
     return make_reflect_memory_node(reflector, cfg, store)
 
 

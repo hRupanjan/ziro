@@ -76,6 +76,7 @@ class AgentProfile:
     config_dir: Path | None
     enabled: bool = True
     model: str | None = None  # OpenRouter model id; None → OPENROUTER_MODEL env default
+    provider: str | None = None  # LLM provider id (app.llm.factory registry); None → "openrouter"
     # Optional per-agent reasoning effort default (high|medium|low|off). None ⇒ the
     # OPENROUTER_REASONING_EFFORT env default. The runtime /think switch overrides it (F15).
     reasoning_effort: str | None = None
@@ -243,6 +244,7 @@ def _load_profile_dir(agent_dir: Path) -> AgentProfile:
         config_dir=agent_dir,
         enabled=bool(meta.get("enabled", True)),
         model=(meta.get("model") or None),
+        provider=(meta.get("provider") or None),
         reasoning_effort=(meta.get("reasoning_effort") or None),
     )
 
@@ -318,6 +320,7 @@ def _load_subagent_md(md_path: Path) -> AgentProfile:
         config_dir=None,
         enabled=bool(frontmatter.get("enabled", True)),
         model=(frontmatter.get("model") or None),
+        provider=(frontmatter.get("provider") or None),
         reasoning_effort=(frontmatter.get("reasoning_effort") or None),
         agent_md_path=md_path,
         skills=list(frontmatter.get("skills", []) or []),

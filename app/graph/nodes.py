@@ -89,12 +89,6 @@ def make_agent_node(
 
         runner = HookRunner(HookRegistry({}))
 
-    # Transport retry policy, resolved once at build. Applied as the outermost
-    # layer on the tool-bound model below (RunnableRetry has no bind_tools).
-    from app.core.retry import apply_retry
-
-    _retry_cfg = profile.load_retry_config()
-
     # Compute once at build; registry is stable after graph construction.
     try:
         _all_deferred = registry.get(
@@ -145,10 +139,10 @@ def make_agent_node(
         except Exception:
             pass
 
-        # Bind tools, then wrap in bounded exponential-backoff retry so a transient
-        # timeout/429/5xx on the invoke below is retried transparently. Retry is the
-        # outermost layer (no-op when disabled/max_attempts<=1).
-        llm_with_tools = apply_retry(llm.bind_tools(tools), _retry_cfg)
+        # ``llm`` is an LLMAdapter — already retry-wrapped at construction (see
+        # app.llm.openrouter_adapter.OpenrouterAdapter.build). bind_tools re-applies
+        # that same retry policy to the tool-bound runnable.
+        llm_with_tools = llm.bind_tools(tools)
 
         user_id = config["configurable"].get("user_id", "default")
         agent_id = config["configurable"].get("agent_id", profile.agent_id)

@@ -89,13 +89,19 @@ def make_todo_tools() -> list:
         - "done"        — finished successfully
         - "cancelled"   — abandoned / no longer needed
         Leave status="" to keep the current status unchanged."""
-        existing_ids = {t.get("id") for t in state.get("todos", [])}
+        existing = state.get("todos", [])
+        existing_ids = {t.get("id") for t in existing}
         if id not in existing_ids:
+            if existing:
+                valid = ", ".join(f"'{t.get('id')}'" for t in existing)
+                hint = f"Valid ids are: {valid}. Retry with one of these."
+            else:
+                hint = "There is no current plan. Call write_todos to create one."
             return Command(
                 update={
                     "messages": [
                         ToolMessage(
-                            f"No task with id '{id}'. Use write_todos to (re)create the plan.",
+                            f"No task with id '{id}'. {hint}",
                             tool_call_id=tool_call_id,
                             status="error",
                         )

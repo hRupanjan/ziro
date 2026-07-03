@@ -20,8 +20,8 @@ from app.compaction.window import (
     trigger_tokens,
     usable_input_budget,
 )
-from app.core import model_specs as model_specs_mod
-from app.core.model_specs import ModelSpec
+from app.llm import openrouter_catalog as model_specs_mod
+from app.llm.openrouter_catalog import ModelSpec
 
 
 # --------------------------------------------------------------------------- #

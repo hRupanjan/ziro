@@ -130,15 +130,15 @@ def test_to_image_block_exactly_at_cap_ok(png_file: Path):
 # ----------------------------------------------------------------------------
 
 def test_supports_multimodal_unknown_is_none(monkeypatch):
-    from app.core import model_specs
+    from app.llm import openrouter_catalog as model_specs
 
     monkeypatch.setattr(model_specs, "get_model_spec", lambda m: None)
     assert model_specs.supports_multimodal("whatever") is None
 
 
 def test_supports_multimodal_true_via_param(monkeypatch):
-    from app.core import model_specs
-    from app.core.model_specs import ModelSpec
+    from app.llm import openrouter_catalog as model_specs
+    from app.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
@@ -152,8 +152,8 @@ def test_supports_multimodal_true_via_param(monkeypatch):
 
 
 def test_supports_multimodal_true_via_modality(monkeypatch):
-    from app.core import model_specs
-    from app.core.model_specs import ModelSpec
+    from app.llm import openrouter_catalog as model_specs
+    from app.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
@@ -167,8 +167,8 @@ def test_supports_multimodal_true_via_modality(monkeypatch):
 
 
 def test_supports_multimodal_false_for_text_only(monkeypatch):
-    from app.core import model_specs
-    from app.core.model_specs import ModelSpec
+    from app.llm import openrouter_catalog as model_specs
+    from app.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
@@ -182,8 +182,8 @@ def test_supports_multimodal_false_for_text_only(monkeypatch):
 
 
 def test_supports_multimodal_unknown_when_no_signal(monkeypatch):
-    from app.core import model_specs
-    from app.core.model_specs import ModelSpec
+    from app.llm import openrouter_catalog as model_specs
+    from app.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
