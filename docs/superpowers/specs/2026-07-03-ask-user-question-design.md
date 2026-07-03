@@ -26,7 +26,7 @@ not by inventing a new pause/resume mechanism.
 | Core vs deferred | **Core tool** — added to `core_tools` in all three shipped agents (`default`, `researcher`, `researcher_docker`), mirroring `handoff:request_handoff` |
 | Config gate | `app/agents/<id>/clarify_policy.yaml` → `ClarifyConfig(enabled: bool = True, non_interactive_default: Literal["first_option"] = "first_option", max_questions: int = 4, max_options: int = 4)`. Missing file → defaults (feature on). `enabled: false` → tool never registered (invisible to discovery), same as webfetch/handoff |
 | Headless default (`chat_once`/queue, no human) | Auto-pick each question's first option; tool returns a synthesized `ToolMessage` prefixed `"No human responded — proceeding with recommended defaults:"`. No change needed to `render_non_interactive` — logic lives entirely in the tool function, mirroring `request_handoff`'s `__queue__` fallback |
-| Subagents (F09) | **Denied.** `clarify:*` added to the denylist in each parent's `subagent_policy.yaml` (or a repo-wide default deny if the policy model supports it) so rights-intersection strips it from every child. Rationale: `orchestrator.py` awaits `child_graph.ainvoke` directly, not through `TurnRunner`'s interrupt-resume loop, so a child's interrupt would not reach the real user cleanly — subagents fold back one compact result and have no live user channel by design |
+| Subagents (F09) | **Denied — by omission, no code/config change.** `resolve_child_allowed` (`app/subagents/orchestrator.py:102-115`) is an intersection of the child's *requested* tools (from its own `.agent.md` frontmatter) and the parent's rights: a tool the child never requests is never inherited, regardless of parent rights. `clarify:ask_user_question` is simply never added to `scout.agent.md` / `reflector.agent.md` / `solver.agent.md`'s `tools:`/`namespaces:` lists, so it's excluded automatically and fails safe if a future subagent's namespace list is widened carelessly (unlike an allow/deny list, omission needs no maintenance). Rationale: `orchestrator.py` awaits `child_graph.ainvoke` directly, not through `TurnRunner`'s interrupt-resume loop, so a child's interrupt would not reach the real user cleanly — subagents fold back one compact result and have no live user channel by design |
 | Answer format returned to the agent | Plain-text summary (e.g. `"- Auth method: OAuth"`), not JSON — becomes the `ToolMessage` content directly, same as `request_handoff` returning the human's reply verbatim |
 
 ## Architecture
@@ -141,11 +141,12 @@ Added to `core_tools` in `app/agents/default/tool_policy.yaml`,
 
 ### Subagent exclusion
 
-Each shipped agent's `app/agents/<id>/subagent_policy.yaml` gets `"clarify:*"`
-added to its `denylist`. `orchestrator.py:resolve_child_allowed`'s
-rights-intersection already drops anything on the denylist regardless of what
-the child's own tool policy declares, so no change to the orchestrator itself
-is needed — this is a config-only exclusion.
+No file changes needed. `clarify:ask_user_question` is simply never added to
+any `.subagents/*.agent.md`'s `tools:`/`namespaces:` frontmatter, so
+`resolve_child_allowed`'s intersection (child-requested ∩ parent-rights) never
+includes it for `scout`, `reflector`, or `solver` — confirmed by inspecting
+all three files, none use a namespace wildcard that would pull it in
+implicitly.
 
 ## Testing
 
@@ -164,9 +165,11 @@ is needed — this is a config-only exclusion.
   comma-separated multi-select parsing, blank-input default.
 - **Registration**: `enabled: false` → tool absent from `ToolRegistry`
   (mirrors existing webfetch/handoff registration tests).
-- **Subagent denial**: rights-intersection test confirming `clarify:*` is
-  stripped from a child's resolved tool view even when the child's own
-  `.agent.md` requests it.
+- **Subagent exclusion (regression)**: a test asserting
+  `resolve_child_allowed(registry, get_subagent_profile("scout").load_tool_policy(), parent_rights)`
+  excludes `clarify:ask_user_question` even when `parent_rights` includes it
+  (i.e. the child's own policy must never gain it without an explicit,
+  reviewed frontmatter change).
 
 ## Out of scope
 
