@@ -22,13 +22,16 @@ from app.capabilities.models import Capability, ModelArtifact, PolicyPatch
 
 # --- shell -----------------------------------------------------------------
 def _enable_shell(ctx: CapabilityContext) -> None:
+    if ctx.registry is None:  # headless / init: no live registry to register into
+        return
     from app.tools.bootstrap import register_optional_tool
 
     register_optional_tool(ctx.registry, ctx.profile, "shell")
 
 
 def _disable_shell(ctx: CapabilityContext) -> None:
-    ctx.registry.unregister_namespace("shell")
+    if ctx.registry is not None:
+        ctx.registry.unregister_namespace("shell")
 
 
 SHELL = Capability(
@@ -44,13 +47,16 @@ SHELL = Capability(
 
 # --- webfetch --------------------------------------------------------------
 def _enable_webfetch(ctx: CapabilityContext) -> None:
+    if ctx.registry is None:
+        return
     from app.tools.bootstrap import register_optional_tool
 
     register_optional_tool(ctx.registry, ctx.profile, "webfetch")
 
 
 def _disable_webfetch(ctx: CapabilityContext) -> None:
-    ctx.registry.unregister_namespace("webfetch")
+    if ctx.registry is not None:
+        ctx.registry.unregister_namespace("webfetch")
 
 
 WEBFETCH = Capability(
@@ -66,13 +72,16 @@ WEBFETCH = Capability(
 
 # --- fs_write (F27 mutating file tools) ------------------------------------
 def _enable_fs_write(ctx: CapabilityContext) -> None:
+    if ctx.registry is None:
+        return
     from app.tools.bootstrap import register_optional_tool
 
     register_optional_tool(ctx.registry, ctx.profile, "fs_write")
 
 
 def _disable_fs_write(ctx: CapabilityContext) -> None:
-    ctx.registry.unregister_namespace("fs_write")
+    if ctx.registry is not None:
+        ctx.registry.unregister_namespace("fs_write")
 
 
 FS_WRITE = Capability(

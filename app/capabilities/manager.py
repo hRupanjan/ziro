@@ -183,6 +183,17 @@ class CapabilityManager:
         _write_yaml(path, data)
         return Step("policy", f"{patch.policy_file}:{patch.key}={'on' if on else 'off'}")
 
+    # ---- flavour policy override (F22 public entry over _apply_policy) -----
+    def apply_policy_override(self, agent_id: str, policy_file: str, key: str, value: Any) -> Step:
+        """Write a single policy override into the project layer for ``agent_id``
+        (F22 flavours + hand-edits produce the identical file). Targets a named
+        agent's file, not necessarily the bound one."""
+        path = self.ctx.layer_root / "agents" / agent_id / policy_file
+        data = _read_yaml(path)
+        _set_dotted(data, key, value)
+        _write_yaml(path, data)
+        return Step("policy", f"{agent_id}/{policy_file}:{key}={value!r}")
+
     # ---- audit ------------------------------------------------------------
     def _audit(self, op: str, result: Any) -> None:
         try:
@@ -191,6 +202,32 @@ class CapabilityManager:
             log_capability_op(op, result, profile_id=self.ctx.profile.agent_id)
         except Exception:  # noqa: BLE001 — audit never breaks a capability op
             pass
+
+
+def build_session_manager(
+    profile: Any,
+    registry: Any,
+    store: Any = None,
+    *,
+    rebuild: Optional[Any] = None,
+) -> CapabilityManager:
+    """Build a manager bound to a live session/agent (F22/F23). The write layer is
+    the project ``.ziro`` if present, else the user root (``~/.ziro``) — both are
+    read back through the layer chain, so a flip is observed. Models land under
+    ``resolve_models_dir()``."""
+    from app.capabilities.registry import build_capability_registry
+    from app.core.paths import project_config_dir, resolve_models_dir, resolve_user_root
+
+    layer_root = project_config_dir() or resolve_user_root()
+    ctx = CapabilityContext(
+        profile=profile,
+        registry=registry,
+        store=store,
+        models_dir=resolve_models_dir(),
+        layer_root=layer_root,
+        rebuild=rebuild,
+    )
+    return CapabilityManager(build_capability_registry(), ctx)
 
 
 # --- module helpers (shared read/write path is C8's fix) -------------------

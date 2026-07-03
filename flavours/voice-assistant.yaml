@@ -1,0 +1,10 @@
+# Push-to-talk voice assistant — local STT/TTS enabled.
+name: voice-assistant
+description: Push-to-talk voice assistant — local STT/TTS enabled.
+default_agent: default
+agents: [default]
+capabilities: [voice-local]
+policies:
+  default/voice_policy.yaml:
+    enabled: true
+model: null

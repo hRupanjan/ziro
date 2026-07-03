@@ -39,6 +39,7 @@ from app.core.config import (
 if TYPE_CHECKING:
     from app.clarify.models import ClarifyConfig
     from app.compaction.models import CompactionConfig
+    from app.core.flavours import FlavourManifest
     from app.core.retry import RetryConfig
     from app.fs.models import FsConfig
     from app.handoff.models import HandoffConfig
@@ -475,6 +476,48 @@ def get_subagent_profile(agent_id: str) -> AgentProfile:
             return profile
     available = ", ".join(p.agent_id for p in all_subagent_profiles()) or "(none)"
     raise ValueError(f"Unknown subagent '{agent_id}'. Available: {available}")
+
+
+# ---------------------------------------------------------------------------
+# Flavours — preset capability bundles (F22), resolved over the same layer chain
+# ---------------------------------------------------------------------------
+
+
+def _flavours_root(layer: Path) -> Path:
+    """The flavours dir for a config layer (``<layer>/flavours``). The bundled
+    layer is PACKAGE_ROOT, so its flavours live at the repo/package root."""
+    return layer / "flavours"
+
+
+def all_flavours() -> list["FlavourManifest"]:
+    """Every flavour across all layers; a higher layer's ``<name>`` shadows a lower
+    one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins."""
+    from app.core.flavours import load_flavour
+
+    seen: dict[str, "FlavourManifest"] = {}
+    for layer in resolve_config_layers():
+        root = _flavours_root(layer)
+        if not root.is_dir():
+            continue
+        for child in sorted(root.glob("*.yaml")):
+            man = load_flavour(child, source_layer=layer)
+            if man.name not in seen:  # first (most-specific) wins
+                seen[man.name] = man
+    return list(seen.values())
+
+
+def get_flavour(name: str) -> "FlavourManifest":
+    """Resolve a flavour by name across the layer chain. Raises on a miss."""
+    flavours = all_flavours()
+    for man in flavours:
+        if man.name == name:
+            return man
+    available = ", ".join(m.name for m in flavours) or "(none)"
+    raise ValueError(f"Unknown flavour '{name}'. Available: {available}")
+
+
+def list_flavour_names() -> list[str]:
+    return sorted(m.name for m in all_flavours())
 
 
 def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:

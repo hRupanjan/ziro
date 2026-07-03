@@ -29,6 +29,8 @@ if TYPE_CHECKING:
 
     from app.commands.registry import CommandRegistry
     from app.core.agent_profiles import AgentProfile
+    from app.core.flavour_apply import ApplyFlavourResult
+    from app.core.flavours import FlavourManifest
     from app.io.attachments import AttachmentConfig
     from app.tools.mcp_manager import McpManager
     from app.tools.registry import ToolRegistry
@@ -86,6 +88,10 @@ class ChatSession:
     # `voice_on` each iteration to decide capture (mic vs console) and playback.
     voice_session: "VoiceSession | None" = None
     voice_on: bool = False
+
+    # F22: the last-applied flavour (its capability results + pending notices). The
+    # driver loop / TUI footer read `active_flavour` after an apply.
+    _last_flavour: "ApplyFlavourResult | None" = None
 
     # ---- turn control ----
 
@@ -246,6 +252,33 @@ class ChatSession:
             registry=self.tool_registry, profile=self.profile,
         )
         self.config = self._make_config()
+
+    # ---- flavours (F22 — this feature OWNS the flavour session API) ----
+
+    def list_flavours(self) -> list["FlavourManifest"]:
+        """All flavours across the config layers (most-specific first)."""
+        from app.core.agent_profiles import all_flavours
+
+        return all_flavours()
+
+    @property
+    def active_flavour(self) -> str | None:
+        """The name of the last-applied flavour (F23 footer reads this), or None."""
+        return self._last_flavour.flavour.name if self._last_flavour else None
+
+    async def use_flavour(self, manifest: "FlavourManifest") -> "ApplyFlavourResult":
+        """/flavour use <name>: apply a flavour to this live session — write its policy
+        overrides into the project layer, ensure its capabilities via the F21 manager
+        (guided fallback, never hard-fails), then swap the agent via rebuild_for_agent
+        (+ model / effort when the manifest sets them). NOTE: like /agent, this starts
+        a FRESH thread and reconnects MCP (rebuild_for_agent)."""
+        from app.capabilities.manager import build_session_manager
+        from app.core.flavour_apply import apply_flavour
+
+        assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
+        manager = build_session_manager(self.profile, self.tool_registry, self.store)
+        self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
+        return self._last_flavour
 
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread. The checkpointer already persists
