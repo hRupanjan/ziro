@@ -1,4 +1,4 @@
-"""The Skills panel for the DeepAgent TUI — a read-only popup over the skills library.
+"""The Skills panel for the Ziro TUI — a read-only popup over the skills library.
 
 Opened by ``/skills`` (or :meth:`ZiroTUI.action_open_skills`). A
 :class:`textual.screen.ModalScreen` that lists every skill the agent can reach

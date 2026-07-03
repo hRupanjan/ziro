@@ -1,4 +1,4 @@
-"""The MCP Control Panel for the DeepAgent TUI (F17).
+"""The MCP Control Panel for the Ziro TUI (F17).
 
 A :class:`textual.screen.ModalScreen` that renders the live MCP server topology
 from :meth:`McpManager.status` (F18) and maps Connect / Disconnect / Reconnect

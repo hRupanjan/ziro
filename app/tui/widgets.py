@@ -1,4 +1,4 @@
-"""Read-only render widgets for the DeepAgent TUI (F12).
+"""Read-only render widgets for the Ziro TUI (F12).
 
 None of these mutate ``AgentState`` — they only *paint* what the stream/result
 already produced:

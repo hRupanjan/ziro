@@ -1,4 +1,4 @@
-"""Themes for the DeepAgent UI (TUI + REPL).
+"""Themes for the Ziro UI (TUI + REPL).
 
 A theme is **data** — a YAML file of eight semantic color slots (roles, not literal
 color names). This module owns the palette model, a loader, three-root discovery,

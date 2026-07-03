@@ -1,4 +1,4 @@
-"""The HITL approval modal for the DeepAgent TUI (F12).
+"""The HITL approval modal for the Ziro TUI (F12).
 
 :class:`ApprovalModal` renders the *same* :class:`InterruptRequest` the console
 prompt renders (``render_interactive`` in ``app/graph/interrupts.py``), but as a

@@ -1,4 +1,4 @@
-/* DeepAgent TUI — Carbon theme. Colors come from app/tui/theme.py (deepagent-carbon);
+/* Ziro TUI — Carbon theme. Colors come from app/tui/theme.py (ziro-carbon);
    this sheet only references design tokens so the palette stays single-sourced. */
 
 Screen {
