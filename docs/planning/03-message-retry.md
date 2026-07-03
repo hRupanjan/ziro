@@ -214,7 +214,7 @@ def get_llm(model=None, max_tokens=None, retry_cfg=None):
         model=resolved_model,
         api_key=SecretStr(OPENROUTER_API_KEY),
         base_url=OPENROUTER_BASE_URL,
-        default_headers={"HTTP-Referer": "DeepAgent", "X-Title": "DeepAgent"},
+        default_headers={"HTTP-Referer": "Ziro", "X-Title": "Ziro"},
         reasoning=reasoning,
         **kwargs,
     )

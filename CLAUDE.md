@@ -37,7 +37,7 @@ python -m app.tui.demo                    # scripted TUI demo (torch-free fake r
 mypy .                                    # type check
 pytest tests/test_tui_snapshots.py --snapshot-update  # regenerate TUI SVG snapshot baselines after a UI change
 docker compose up -d                      # start PostgreSQL + pgvector (prod mode)
-docker compose build pdf-sandbox          # build the F10 sandbox image (deepagent-pdf:latest) for researcher_docker
+docker compose build pdf-sandbox          # build the F10 sandbox image (ziro-pdf:latest) for researcher_docker
 ```
 
 ## Architecture
@@ -178,7 +178,7 @@ the engine is ready is **queued** and runs, in order, once it is.
   (lazy) and into `app/tui/app.py`'s `TYPE_CHECKING` / `_register_commands`. The
   no-`--agent` picker resolves on the main thread (torch-free); `TurnRunner` builds on
   the bg thread.
-- **Late-bound runner** — `_launch_tui` constructs `DeepAgentTUI(runner=None)` and
+- **Late-bound runner** — `_launch_tui` constructs `ZiroTUI(runner=None)` and
   starts `app.run()` immediately; the bg build hands over the engine via
   `app.call_from_thread(app.attach_runner, runner)` (or `boot_failed` on error).
 - **Input queue** — `on_input_submitted` queues engine-bound input while `_build_ready`
@@ -381,7 +381,7 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   persona bakes a map-reduce flow for summarizing large PDFs) and `researcher_docker`
   (same persona, `mode:sandbox`, launcher
   `docker run --rm --network none -v {workdir}:/work -w /work {image}`,
-  `confine:true`, image `deepagent-pdf:latest`). Build the image:
+  `confine:true`, image `ziro-pdf:latest`). Build the image:
   `docker compose build pdf-sandbox` (Dockerfile at `docker/pdf-sandbox/`).
 - Windows note (historical, fixed by F27 bash parity): pinning a non-cmd
   `shell_executable` via `create_subprocess_shell` was unreliable — Windows
@@ -620,7 +620,7 @@ graph/`AgentState` change.
 - **Themes** — `app/tui/theme.py` maps semantic color slots (8-slot `Palette`, not
   literal hex) to Textual + Rich. Carbon (amber + steel on carbon black) is the
   built-in default; `nord` + `gruvbox` ship in `app/tui/themes/`. Three-root
-  discovery (bundled / project `./themes/` / home `~/.deepagent/themes/`; later wins
+  discovery (bundled / project `./themes/` / home `~/.ziro/themes/`; later wins
   by name). `/theme [name]` swaps live (`set_active` + Rich `push_theme`) and persists
   via `app/core/ui_prefs.py` (`data/ui_prefs.json`).
 
@@ -681,7 +681,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/commands/` | F14: `registry.py` (`Command`/`CommandRegistry`), `session.py` (`ChatSession`), `builtins.py` (`register_builtins`) — the user slash-command surface |
 | `app/queue/` | F13: `inflight.py` (`InflightBuffer`), `worker.py` (`JobRegistry` store-mirrored + `WorkerPool`), `models.py` (`QueuedJob`/`QueueConfig`) |
 | `app/voice/` | F11: `models.py` (`VoiceConfig`, default OFF), `backends.py` (`STTBackend`/`TTSBackend` protocols + local/cloud impls + factories), `pipeline.py` (`VoiceSession`, capture/playback) — audio imports all function-local |
-| `app/tui/` | F12: `app.py` (`DeepAgentTUI`), `widgets.py` (transcript/footer/side pane), `modals.py` (`ApprovalModal`, `QuestionModal`), `styles.tcss` — Textual front-end over `TurnRunner`, import-guarded |
+| `app/tui/` | F12: `app.py` (`ZiroTUI`), `widgets.py` (transcript/footer/side pane), `modals.py` (`ApprovalModal`, `QuestionModal`), `styles.tcss` — Textual front-end over `TurnRunner`, import-guarded |
 | `app/tui/store.py` | `UIStore` — single non-visual reactive state holder (identity/lifecycle/content/chrome) mounted on the App; single source of truth for session state |
 | `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
 | `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek: `python -m app.tui.demo` / `textual serve "python -m app.tui.demo"` / `--real` |

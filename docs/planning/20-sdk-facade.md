@@ -3,7 +3,7 @@
 > Plan **20** · Track **H** · **Wave 7** · Hard deps: **F12** (`TurnRunner`),
 > **F19** (installable package + layered config) · Size: **L**
 > New track **H — Embeddability & Extensibility**. This card lands the public,
-> semver'd `deepagent/` SDK package over the F12 shared turn core and re-points the
+> semver'd `ziro/` SDK package over the F12 shared turn core and re-points the
 > CLI / TUI / `chat_once` to construct through it. Runs **in parallel with F21**
 > (the capability registry, `app/capabilities/`); F22/F23 build on both. Full
 > design:
@@ -12,8 +12,8 @@
 
 ## Context
 
-DeepAgent today is a **runtime terminal with two entry points and no importable
-API**. There is no way to `import deepagent` and drive a turn from another
+Ziro today is a **runtime terminal with two entry points and no importable
+API**. There is no way to `import ziro` and drive a turn from another
 codebase — `app.*` is an application package, not a published library
 (design §1, §3).
 
@@ -48,15 +48,15 @@ sites:
      build_graph` sequence that `TurnRunner._rebuild`
      ([`runner.py:136-156`](../../app/cli/runner.py)) runs.
 
-The gap: a consumer cannot reach any of this. There is no `deepagent` package, no
-`DeepAgent(...).chat("hi")`, no way to mount the compiled graph as a sub-graph in a
+The gap: a consumer cannot reach any of this. There is no `ziro` package, no
+`Ziro(...).chat("hi")`, no way to mount the compiled graph as a sub-graph in a
 host LangGraph or FastAPI app. The graph itself is already a LangGraph `Runnable`
 (`build_graph` returns a compiled `StateGraph`,
 [`app/graph/graph.py:201-207`](../../app/graph/graph.py)), so embedding needs only
 an *accessor*, not new turn logic.
 
-F20 closes the gap by publishing **one public, semver'd package `deepagent/`**
-(distinct from the private `app/`) — a thin `DeepAgent` facade over
+F20 closes the gap by publishing **one public, semver'd package `ziro/`**
+(distinct from the private `app/`) — a thin `Ziro` facade over
 "profile → `build_graph` → `TurnRunner`" — and re-pointing every CLI front-end to
 construct through it. The F12 `-p`/`--json` byte contract must survive
 unchanged (design §10 item 2).
@@ -66,20 +66,20 @@ unchanged (design §10 item 2).
 | # | Decision | Choice | Source |
 |---|---|---|---|
 | 1 | Library shape | **Both SDK + CLI** over one core; the CLI is a thin client of the SDK. | design §2 row 1 |
-| 2 | Public surface | **`deepagent/` is the only semver'd package**; `app.*` stays internal; `__all__` pinned by a surface test. | design §4.1, §9 |
+| 2 | Public surface | **`ziro/` is the only semver'd package**; `app.*` stays internal; `__all__` pinned by a surface test. | design §4.1, §9 |
 | 3 | No turn rewrite | The SDK **wraps the existing `TurnRunner`** — no new resume loop, no graph topology change, no `AgentState` change. | design §3, §4.1, §10 item 10 |
 | 4 | Capabilities / flavours are stubs here | `capabilities` and `use_flavour` ship as **stub interfaces** in F20; real impls are F21 / F22. | design §8 sequencing (F20 ∥ F21) |
 | 5 | Embedding | Served by `.graph` / `.as_runnable()` — no separate abstraction (the compiled graph is already a `Runnable`). | design §4.1 |
-| 6 | Name reservation | The console **script** `deepagent` (F19) and the import **package** `deepagent` (F20) coexist; F19 reserved the `packages` slot. | F19 plan §pyproject note; design §4.3 |
+| 6 | Name reservation | The console **script** `ziro` (F19) and the import **package** `ziro` (F20) coexist; F19 reserved the `packages` slot. | F19 plan §pyproject note; design §4.3 |
 
 ### How it relates to existing work
 
 - **F19 reserved the seam.** F19's pyproject note already documents that
-  `packages = ["app", "skills"]` becomes `["app", "deepagent", "skills"]` in F20
+  `packages = ["app", "skills"]` becomes `["app", "ziro", "skills"]` in F20
   ([`19-installable-package.md`](19-installable-package.md) §pyproject) and that
   the script name vs. import name coexist. F20 is purely additive on that base.
 - **`TurnRunner` is the single shared core — the SDK wraps it, does not fork it.**
-  Every method on `DeepAgent` delegates to a `TurnRunner` method that already
+  Every method on `Ziro` delegates to a `TurnRunner` method that already
   exists (`session`, `run_turn`, `make_human`, `switch_agent`, `switch_model`,
   `switch_thread`). No turn logic is reimplemented.
 - **No graph / `AgentState` / TUI-widget change.** Like F19, this is an
@@ -90,9 +90,9 @@ unchanged (design §10 item 2).
 
 Three pieces; only the first is genuinely new logic.
 
-### 1. `DeepAgent` — the public facade over `TurnRunner`
+### 1. `Ziro` — the public facade over `TurnRunner`
 
-A small class in `deepagent/agent.py` that **owns a `TurnRunner`** and exposes a
+A small class in `ziro/agent.py` that **owns a `TurnRunner`** and exposes a
 clean sync+async turn API plus embedding accessors. It re-uses, verbatim:
 
 - `select_profile(agent, interactive=False)` for `agent=`,
@@ -113,7 +113,7 @@ touching `app.memory.*`.
 
 ### 2. `CapabilitiesHandle` — stub interface (real impl F21)
 
-A `deepagent/capabilities.py` placeholder returned by `DeepAgent.capabilities`.
+A `ziro/capabilities.py` placeholder returned by `Ziro.capabilities`.
 In F20 it exposes the **shape** the spec locks (`status()`, `add()`, `remove()`,
 `list()`) but raises `NotImplementedError("capability management lands in F21")`,
 so the public method names are stable now and F21 fills the bodies without an
@@ -122,7 +122,7 @@ so the public method names are stable now and F21 fills the bodies without an
 
 ### 3. The `TurnRunner`-wrapping pattern (no second core)
 
-`DeepAgent` holds an **open** `TurnRunner` session for its lifetime (the same way
+`Ziro` holds an **open** `TurnRunner` session for its lifetime (the same way
 the TUI holds one open across a whole session, `main.py:411-431`). Sync methods
 (`chat`, `stream`) bridge to the async core with a private event loop; async
 methods (`achat`, `astream`) await it directly. There is exactly one resume loop
@@ -132,16 +132,16 @@ methods (`achat`, `astream`) await it directly. There is exactly one resume loop
 ## Architecture
 
 ```
-   Consumer codebase                         deepagent CLI (app.main:main_cli, F19)
-   import deepagent                            TUI / rich REPL / -p / --json
+   Consumer codebase                         ziro CLI (app.main:main_cli, F19)
+   import ziro                            TUI / rich REPL / -p / --json
         │                                              │
-        │  DeepAgent(user=…).chat("hi")                ├── _launch_tui  (main.py)
-        │  with DeepAgent(...) as a: a.stream(…)       ├── print path   (-p)
+        │  Ziro(user=…).chat("hi")                ├── _launch_tui  (main.py)
+        │  with Ziro(...) as a: a.stream(…)       ├── print path   (-p)
         │  a.graph / a.as_runnable()                   └── chat_once.run (single-shot)
         ▼                                              ▼
  ┌──────────────────────────────────────────────────────────────────────────┐
- │  SDK FACADE — public `deepagent/` package (semver'd, __all__ pinned)       │
- │     DeepAgent · CapabilitiesHandle(stub) · TurnResult/StreamEvent re-export │
+ │  SDK FACADE — public `ziro/` package (semver'd, __all__ pinned)       │
+ │     Ziro · CapabilitiesHandle(stub) · TurnResult/StreamEvent re-export │
  └───────────────────────────────┬───────────────────────────────────────────┘
                                  │  owns a TurnRunner; delegates every method
                                  ▼
@@ -160,30 +160,30 @@ changes — exactly F19's discipline (dispatch upstream, shared core untouched).
 ## File-level changes
 
 ```
-deepagent/__init__.py            # NEW — public surface; re-exports + __all__
-deepagent/agent.py               # NEW — DeepAgent facade over TurnRunner
-deepagent/capabilities.py        # NEW — CapabilitiesHandle stub (F21 fills it)
-deepagent/types.py               # NEW — public re-exports (TurnResult, StreamEvent, …)
-deepagent/py.typed               # NEW — PEP 561 marker (typed public API)
-app/main.py                      # CHANGED — _launch_tui + -p path construct via DeepAgent internals
+ziro/__init__.py            # NEW — public surface; re-exports + __all__
+ziro/agent.py               # NEW — Ziro facade over TurnRunner
+ziro/capabilities.py        # NEW — CapabilitiesHandle stub (F21 fills it)
+ziro/types.py               # NEW — public re-exports (TurnResult, StreamEvent, …)
+ziro/py.typed               # NEW — PEP 561 marker (typed public API)
+app/main.py                      # CHANGED — _launch_tui + -p path construct via Ziro internals
 app/cli/chat_once.py             # CHANGED — run() delegates through the SDK (contract unchanged)
-pyproject.toml                   # CHANGED — packages=["app","deepagent","skills"]; py.typed package-data
-tests/test_sdk_surface.py        # NEW — pins deepagent.__all__
-tests/test_sdk_smoke.py          # NEW — DeepAgent one-turn vs a stub LLM; .graph is a Runnable
+pyproject.toml                   # CHANGED — packages=["app","ziro","skills"]; py.typed package-data
+tests/test_sdk_surface.py        # NEW — pins ziro.__all__
+tests/test_sdk_smoke.py          # NEW — Ziro one-turn vs a stub LLM; .graph is a Runnable
 tests/test_cli_parity.py         # NEW — -p / --json golden parity after re-wire
 ```
 
 > `app/cli/runner.py` (`TurnRunner`) is **not** edited — it is wrapped, not
 > changed. The TUI launcher `_launch_tui` keeps building a `TurnRunner` (the SDK
-> exposes that same object via `DeepAgent._runner` for advanced/TUI use), so the
+> exposes that same object via `Ziro._runner` for advanced/TUI use), so the
 > background-loop choreography in `main.py:406-445` is preserved verbatim.
 
-### `deepagent/__init__.py` (new) — the public surface
+### `ziro/__init__.py` (new) — the public surface
 
 ```python
-"""DeepAgent — the public, semver'd Python SDK.
+"""Ziro — the public, semver'd Python SDK.
 
-`import deepagent` is the ONLY supported, documented surface. Everything under
+`import ziro` is the ONLY supported, documented surface. Everything under
 `app.*` is internal and may change without a major-version bump. The SDK is a thin
 facade over the F12 `TurnRunner` shared turn core: it resolves a profile, builds
 the graph, and drives turns through the one resume loop the CLI also uses.
@@ -191,12 +191,12 @@ the graph, and drives turns through the one resume loop the CLI also uses.
 
 from __future__ import annotations
 
-from deepagent.agent import DeepAgent
-from deepagent.capabilities import CapabilitiesHandle
-from deepagent.types import StreamEvent, TurnResult
+from ziro.agent import Ziro
+from ziro.capabilities import CapabilitiesHandle
+from ziro.types import StreamEvent, TurnResult
 
 __all__ = [
-    "DeepAgent",
+    "Ziro",
     "CapabilitiesHandle",
     "TurnResult",
     "StreamEvent",
@@ -205,7 +205,7 @@ __all__ = [
 __version__ = "0.1.0"  # SDK semver; tracks the wheel until the surface stabilizes
 ```
 
-### `deepagent/types.py` (new) — public type re-exports
+### `ziro/types.py` (new) — public type re-exports
 
 The SDK's public types are the core ones, re-exported so consumers never import
 from `app.*`. `TurnResult` is re-exported as-is (its `to_json()` is the CLI
@@ -215,7 +215,7 @@ dict the `EventSink` already emits in `TurnRunner._invoke`
 
 ```python
 """Public types re-exported from the private core. Consumers import these from
-`deepagent`, never from `app.*`."""
+`ziro`, never from `app.*`."""
 
 from __future__ import annotations
 
@@ -231,7 +231,7 @@ StreamEvent = Dict[str, Any]
 __all__ = ["TurnResult", "StreamEvent"]
 ```
 
-### `deepagent/agent.py` (new) — the `DeepAgent` facade
+### `ziro/agent.py` (new) — the `Ziro` facade
 
 Every method delegates to a real `TurnRunner` method. The facade holds the
 `TurnRunner.session()` open via an `AsyncExitStack` for the object's lifetime, and
@@ -240,7 +240,7 @@ same pattern the TUI uses to keep blocking graph work off a foreign loop —
 `main.py:406`).
 
 ```python
-"""`DeepAgent` — the public facade over the F12 `TurnRunner` shared turn core.
+"""`Ziro` — the public facade over the F12 `TurnRunner` shared turn core.
 
 No new turn logic: resolve a profile (by `agent=`), open the store/checkpointer,
 build the graph, and drive turns through `TurnRunner.run_turn` — the same path the
@@ -257,11 +257,11 @@ from typing import Any, AsyncIterator, Iterator
 
 from app.cli.runner import TurnRunner, TurnResult
 from app.graph.interrupts import render_non_interactive
-from deepagent.capabilities import CapabilitiesHandle
-from deepagent.types import StreamEvent
+from ziro.capabilities import CapabilitiesHandle
+from ziro.types import StreamEvent
 
 
-class DeepAgent:
+class Ziro:
     """A reusable agent session. Open it (context manager or `.open()`), then
     `chat` / `achat` / `stream` / `astream`. Mount the compiled graph in a host
     LangGraph via `.graph` / `.as_runnable()`."""
@@ -289,7 +289,7 @@ class DeepAgent:
         # without requiring the caller to be on an event loop (TUI pattern).
         self._loop = asyncio.new_event_loop()
         self._loop_thread = threading.Thread(
-            target=self._loop.run_forever, name="deepagent-sdk", daemon=True
+            target=self._loop.run_forever, name="ziro-sdk", daemon=True
         )
         self._loop_thread.start()
         self._opened = False
@@ -300,7 +300,7 @@ class DeepAgent:
         """Run a coroutine on the private loop from a sync caller and block."""
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
 
-    async def _aopen(self) -> "DeepAgent":
+    async def _aopen(self) -> "Ziro":
         if not self._opened:
             self._stack = AsyncExitStack()
             await self._stack.enter_async_context(self._runner.session())
@@ -313,7 +313,7 @@ class DeepAgent:
             self._stack = None
         self._opened = False
 
-    def open(self) -> "DeepAgent":
+    def open(self) -> "Ziro":
         """Sync open: build the graph + open store/checkpointer."""
         self._submit(self._aopen())
         return self
@@ -323,13 +323,13 @@ class DeepAgent:
             self._submit(self._aclose())
         self._loop.call_soon_threadsafe(self._loop.stop)
 
-    def __enter__(self) -> "DeepAgent":
+    def __enter__(self) -> "Ziro":
         return self.open()
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
 
-    async def __aenter__(self) -> "DeepAgent":
+    async def __aenter__(self) -> "Ziro":
         return await self._aopen()
 
     async def __aexit__(self, *exc: Any) -> None:
@@ -458,14 +458,14 @@ class DeepAgent:
 > every sync call — cross-thread access to the async checkpointer is what the TUI
 > already does safely.
 
-### `deepagent/capabilities.py` (new) — `CapabilitiesHandle` stub
+### `ziro/capabilities.py` (new) — `CapabilitiesHandle` stub
 
 ```python
 """`CapabilitiesHandle` — STUB interface for F20.
 
 The public method NAMES are locked here so F21 (the capability registry + manager)
-can fill the bodies without changing `deepagent.__all__`. Until F21 ships, every
-method raises NotImplementedError — `DeepAgent.capabilities` is reachable, but
+can fill the bodies without changing `ziro.__all__`. Until F21 ships, every
+method raises NotImplementedError — `Ziro.capabilities` is reachable, but
 managing capabilities is not yet wired.
 """
 
@@ -504,7 +504,7 @@ The headless `-p` path keeps calling `print_once` (the SDK does not replace it �
 `print_once` already wraps `TurnRunner` and emits the exact contract), so the
 byte-identical `-p`/`--json` output is preserved. The TUI launcher keeps building a
 `TurnRunner` directly because it needs the *open* runner object on its background
-loop; the SDK exposes that same `TurnRunner` (`DeepAgent._runner`) for advanced
+loop; the SDK exposes that same `TurnRunner` (`Ziro._runner`) for advanced
 embedders but does not change the TUI's loop choreography.
 
 The only `main.py` change is a **docstring/comment** acknowledgement plus an
@@ -535,9 +535,9 @@ if args.print_msg is not None:
 ```
 
 > **Deliberate minimalism.** F20 does **not** rewrite `_launch_tui` or the REPL
-> onto `DeepAgent` — the REPL's `ChatSession` and the TUI's background-loop
+> onto `Ziro` — the REPL's `ChatSession` and the TUI's background-loop
 > `TurnRunner` are battle-tested and own rendering, which the SDK does not. The
-> re-wire is: (1) ship `deepagent/` over the same `TurnRunner`; (2) make
+> re-wire is: (1) ship `ziro/` over the same `TurnRunner`; (2) make
 > `print_once` the single documented headless entry; (3) leave the proven CLI
 > loops intact. This keeps the F12 contract byte-stable (the primary risk) while
 > still delivering "the CLI rides the SDK" — every path now resolves through one
@@ -555,9 +555,9 @@ key/order change.
 ```python
 # app/cli/chat_once.py — end of run(), was chat_once.py:70-79.
 # F12 + F20: the turn + the JSON contract live in the shared core (TurnRunner via
-# print_once), which the public `deepagent` SDK also wraps. chat_once keeps ONLY its
+# print_once), which the public `ziro` SDK also wraps. chat_once keeps ONLY its
 # prefix preprocessing + submit/status surface and delegates the turn, so the JSON
-# (TurnResult.to_json) is identical across chat_once, -p, and DeepAgent.aturn().
+# (TurnResult.to_json) is identical across chat_once, -p, and Ziro.aturn().
 from app.cli.runner import print_once
 
 return await print_once(
@@ -566,42 +566,42 @@ return await print_once(
 )
 ```
 
-### `pyproject.toml` (changed) — ship `deepagent` as the importable package
+### `pyproject.toml` (changed) — ship `ziro` as the importable package
 
 ```toml
 [tool.hatch.build.targets.wheel]
-packages = ["app", "deepagent", "skills"]   # F20: add the public SDK package
+packages = ["app", "ziro", "skills"]   # F20: add the public SDK package
 
-# Ship the PEP 561 typed marker so `import deepagent` is fully typed for consumers.
+# Ship the PEP 561 typed marker so `import ziro` is fully typed for consumers.
 [tool.hatch.build.targets.wheel.force-include]
-"deepagent/py.typed" = "deepagent/py.typed"
+"ziro/py.typed" = "ziro/py.typed"
 ```
 
-> The console script stays `deepagent = "app.main:main"` today; F19 retargets it to
-> `app.main:main_cli`. The import package `deepagent` and the script `deepagent`
+> The console script stays `ziro = "app.main:main"` today; F19 retargets it to
+> `app.main:main_cli`. The import package `ziro` and the script `ziro`
 > coexist (a script is an installed executable; the package is what `import
-> deepagent` resolves) — exactly as F19's pyproject note reserved.
+> ziro` resolves) — exactly as F19's pyproject note reserved.
 
 ## Integration points
 
 | Where today | Change |
 |---|---|
-| [`app/cli/runner.py`](../../app/cli/runner.py) `TurnRunner` / `print_once` / `TurnResult` | **Unchanged.** The SDK wraps these; `TurnResult` is re-exported as the public `deepagent.TurnResult`. |
+| [`app/cli/runner.py`](../../app/cli/runner.py) `TurnRunner` / `print_once` / `TurnResult` | **Unchanged.** The SDK wraps these; `TurnResult` is re-exported as the public `ziro.TurnResult`. |
 | [`app/main.py:493-506`](../../app/main.py) `-p` block | Comment-document that `print_once` is the one headless entry (also re-exported by the SDK); output byte-identical. |
-| [`app/main.py:402-404`](../../app/main.py) `_launch_tui` `TurnRunner(...)` | Unchanged construction; the SDK exposes the same `TurnRunner` as `DeepAgent._runner` for embedders. |
+| [`app/main.py:402-404`](../../app/main.py) `_launch_tui` `TurnRunner(...)` | Unchanged construction; the SDK exposes the same `TurnRunner` as `Ziro._runner` for embedders. |
 | [`app/cli/chat_once.py:74-79`](../../app/cli/chat_once.py) `run()` | Unchanged delegation to `print_once`; comment names the SDK as the shared core. |
-| [`app/core/agent_profiles.py:329`](../../app/core/agent_profiles.py) `select_profile` | Re-used by `TurnRunner.__init__`; `DeepAgent(agent=…)` flows through it. No change. |
-| [`app/graph/graph.py:201`](../../app/graph/graph.py) `build_graph` | Called by `TurnRunner._rebuild`; `DeepAgent.graph` returns its compiled output. No change. |
+| [`app/core/agent_profiles.py:329`](../../app/core/agent_profiles.py) `select_profile` | Re-used by `TurnRunner.__init__`; `Ziro(agent=…)` flows through it. No change. |
+| [`app/graph/graph.py:201`](../../app/graph/graph.py) `build_graph` | Called by `TurnRunner._rebuild`; `Ziro.graph` returns its compiled output. No change. |
 | [`app/commands/session.py:93-161`](../../app/commands/session.py) `ChatSession` rebuild* | Unchanged; the REPL keeps using it. The SDK uses the parallel `TurnRunner.switch_*` (already the same rebuild). |
-| [`pyproject.toml:74-75`](../../pyproject.toml) `packages` | Add `"deepagent"`; force-include `py.typed`. |
-| [`app/memory/store.py`](../../app/memory/store.py) / [`checkpointer.py`](../../app/memory/checkpointer.py) | Opened by `TurnRunner.session()`; `DeepAgent` lifecycle wraps it. No change (sqlite dev / postgres prod by `DATABASE_URL`, unchanged). |
+| [`pyproject.toml:74-75`](../../pyproject.toml) `packages` | Add `"ziro"`; force-include `py.typed`. |
+| [`app/memory/store.py`](../../app/memory/store.py) / [`checkpointer.py`](../../app/memory/checkpointer.py) | Opened by `TurnRunner.session()`; `Ziro` lifecycle wraps it. No change (sqlite dev / postgres prod by `DATABASE_URL`, unchanged). |
 
 ## Risks
 
 - **Public-surface drift.** The whole point of the package is a stable `__all__`;
   an accidental new export (or a renamed method) silently widens the contract.
-  *Mitigation:* `tests/test_sdk_surface.py` pins `deepagent.__all__` to an exact
-  list and asserts `dir(deepagent)` exposes no extra public names; `app.*` stays
+  *Mitigation:* `tests/test_sdk_surface.py` pins `ziro.__all__` to an exact
+  list and asserts `dir(ziro)` exposes no extra public names; `app.*` stays
   undocumented. Bump SDK `__version__` deliberately. (design §9 "SDK surface
   drift".)
 - **CLI re-wire regressions — the `-p`/JSON byte contract.** `TurnRunner` is the
@@ -610,23 +610,23 @@ packages = ["app", "deepagent", "skills"]   # F20: add the public SDK package
   minimal (both paths still funnel through `print_once` → `TurnResult.to_json`,
   which is **not edited**); `tests/test_cli_parity.py` is a golden snapshot of
   `-p` plain text and `-p --json` against a stub LLM (design §9, §10 item 2).
-- **Import cycles between `deepagent/` and `app/`.** `deepagent` imports `app.*`
-  (the core); `app.*` must **never** import `deepagent` (the facade), or a cycle
-  forms at module load. *Mitigation:* a one-way dependency rule (deepagent → app,
-  never the reverse), enforced by a surface test that imports `deepagent` fresh and
-  asserts no `app.*` module imported `deepagent`. The CLI re-wire keeps `app.main`
-  importing `app.cli.runner` (not `deepagent`).
+- **Import cycles between `ziro/` and `app/`.** `ziro` imports `app.*`
+  (the core); `app.*` must **never** import `ziro` (the facade), or a cycle
+  forms at module load. *Mitigation:* a one-way dependency rule (ziro → app,
+  never the reverse), enforced by a surface test that imports `ziro` fresh and
+  asserts no `app.*` module imported `ziro`. The CLI re-wire keeps `app.main`
+  importing `app.cli.runner` (not `ziro`).
 - **Sync API + foreign event loop.** A consumer already inside an event loop who
   calls the *sync* `chat()` would deadlock if it ran on the calling loop.
-  *Mitigation:* `DeepAgent` owns a **private** daemon loop (`main.py:406` TUI
+  *Mitigation:* `Ziro` owns a **private** daemon loop (`main.py:406` TUI
   pattern); sync calls `run_coroutine_threadsafe` onto it, never the caller's loop.
   Async-native consumers use `achat`/`astream` and stay on their own loop.
-- **Lifecycle leaks.** A `DeepAgent` constructed but never closed leaks an open
+- **Lifecycle leaks.** A `Ziro` constructed but never closed leaks an open
   checkpointer + a running loop thread. *Mitigation:* the context-manager form is
   the documented path; `close()` is idempotent; the loop thread is `daemon=True`
   so it never blocks interpreter exit.
 - **No graph/`AgentState`/TUI change must hold.** *Mitigation:* F20 edits only
-  `deepagent/`, two `main`/`chat_once` comments, `pyproject.toml`, and tests;
+  `ziro/`, two `main`/`chat_once` comments, `pyproject.toml`, and tests;
   `mypy .` clean; the existing suite green (design §10 item 10).
 
 ## Acceptance criteria
@@ -634,34 +634,34 @@ packages = ["app", "deepagent", "skills"]   # F20: add the public SDK package
 (from design §10 items 1, 2, 3, 10)
 
 1. **SDK works standalone (§10.1).** In a fresh venv with the wheel installed,
-   `from deepagent import DeepAgent` succeeds and
-   `DeepAgent(user="u").chat("hi")` returns a non-empty reply string — no terminal,
+   `from ziro import Ziro` succeeds and
+   `Ziro(user="u").chat("hi")` returns a non-empty reply string — no terminal,
    no repo checkout.
-2. **CLI rides the SDK (§10.2).** `deepagent`/`app.main` (`-p`), the TUI, and
+2. **CLI rides the SDK (§10.2).** `ziro`/`app.main` (`-p`), the TUI, and
    `chat_once` all resolve their turn through the one `TurnRunner` core the SDK
-   wraps; `deepagent --user U -p "msg"` plain text and `-p "msg" --json` JSON are
+   wraps; `ziro --user U -p "msg"` plain text and `-p "msg" --json` JSON are
    **byte-identical** to the F12 contract (same keys, same order via
    `TurnResult.to_json`).
-3. **Embeddable (§10.3).** `DeepAgent(...).graph` / `.as_runnable()` returns a
+3. **Embeddable (§10.3).** `Ziro(...).graph` / `.as_runnable()` returns a
    compiled LangGraph `Runnable` that mounts into a host `StateGraph` and runs a
    turn (drives `build_graph`'s compiled output unchanged).
 4. **No regression (§10.10).** `mypy .` clean; `build_graph`, `AgentState`, and the
    Textual TUI widgets are byte-identical; the existing test suite passes; `app.*`
-   never imports `deepagent` (no cycle).
+   never imports `ziro` (no cycle).
 
 ## Testing
 
 Pure SDK plumbing — test against a **stub LLM**, no network, no real model.
 
-- **Surface pin (`tests/test_sdk_surface.py`).** `import deepagent`; assert
-  `deepagent.__all__ == ["DeepAgent", "CapabilitiesHandle", "TurnResult",
+- **Surface pin (`tests/test_sdk_surface.py`).** `import ziro`; assert
+  `ziro.__all__ == ["Ziro", "CapabilitiesHandle", "TurnResult",
   "StreamEvent"]`; assert every name in `__all__` is importable and that no extra
-  non-dunder public attribute leaks. Assert `app.*` does not import `deepagent`
+  non-dunder public attribute leaks. Assert `app.*` does not import `ziro`
   (walk `sys.modules` after a fresh import).
 - **SDK one-turn smoke (`tests/test_sdk_smoke.py`).** Monkeypatch
   `get_agent_llm`/`get_llm` to a fake chat model (returns a fixed `AIMessage`),
-  `DEEPAGENT_HOME`/`DEEPAGENT_PROJECT` to a tmp dir (sqlite dev store);
-  `with DeepAgent(user="t") as a: assert a.chat("hi") == "<stub reply>"`. Assert
+  `ZIRO_HOME`/`ZIRO_PROJECT` to a tmp dir (sqlite dev store);
+  `with Ziro(user="t") as a: assert a.chat("hi") == "<stub reply>"`. Assert
   `a.graph` is a compiled Runnable (has `ainvoke`) and `a.turn("hi").to_json()`
   carries the exact contract keys. Drive `a.stream("hi")` and assert it yields
   `{"type": ...}` events then terminates.
@@ -669,36 +669,36 @@ Pure SDK plumbing — test against a **stub LLM**, no network, no real model.
   the `-p` path (`print_once`) and `chat_once.run` and assert: (a) `-p` plain text
   == `result["reply"]`; (b) `-p --json` dict == `chat_once.run(...)` dict == the
   pre-F20 golden snapshot (exact keys + order). This is the byte-contract guard.
-- **Lifecycle.** Assert `close()` is idempotent; an unclosed `DeepAgent` does not
-  hang interpreter exit (daemon loop); `async with DeepAgent(...)` opens/closes the
+- **Lifecycle.** Assert `close()` is idempotent; an unclosed `Ziro` does not
+  hang interpreter exit (daemon loop); `async with Ziro(...)` opens/closes the
   store exactly once.
 - **Stubs raise (capabilities/flavour).** `a.capabilities.status()` and
   `a.use_flavour("x")` raise `NotImplementedError` with the F21/F22 marker
   (locks the names without faking behavior).
 - **Verification gate.** `mypy .` clean; `pytest tests/` green; manual smoke:
-  `uv run python -c "from deepagent import DeepAgent; print(DeepAgent(user='u').chat('hi'))"`.
+  `uv run python -c "from ziro import Ziro; print(Ziro(user='u').chat('hi'))"`.
 
 ## Phased task checklist
 
-- [ ] **Phase 1 — `deepagent/` package + `DeepAgent` over `TurnRunner` + tests
+- [ ] **Phase 1 — `ziro/` package + `Ziro` over `TurnRunner` + tests
       (no CLI change yet).**
-  - [ ] `deepagent/__init__.py` — re-export `DeepAgent`, `CapabilitiesHandle`,
+  - [ ] `ziro/__init__.py` — re-export `Ziro`, `CapabilitiesHandle`,
         `TurnResult`, `StreamEvent`; pin `__all__`; `__version__`.
-  - [ ] `deepagent/types.py` — re-export `TurnResult` from `app.cli.runner`;
+  - [ ] `ziro/types.py` — re-export `TurnResult` from `app.cli.runner`;
         define `StreamEvent` alias.
-  - [ ] `deepagent/capabilities.py` — `CapabilitiesHandle` stub
+  - [ ] `ziro/capabilities.py` — `CapabilitiesHandle` stub
         (`list/status/add/remove` raise the F21 marker).
-  - [ ] `deepagent/agent.py` — `DeepAgent` with the private-loop bridge,
+  - [ ] `ziro/agent.py` — `Ziro` with the private-loop bridge,
         `__enter__`/`__exit__` + `__aenter__`/`__aexit__` over
         `TurnRunner.session()`, `chat`/`achat`/`turn`/`aturn`/`stream`/`astream`
         delegating to `make_human` + `run_turn`, `use_agent`/`use_model`/
         `use_thread` over `switch_*`, `use_flavour` stub, `.graph`/`.as_runnable()`,
         `.capabilities`.
-  - [ ] `deepagent/py.typed` — empty PEP 561 marker.
+  - [ ] `ziro/py.typed` — empty PEP 561 marker.
   - [ ] `tests/test_sdk_smoke.py` — stub-LLM one turn, `.graph` Runnable,
         `.turn().to_json()` keys, stream yields then stops, lifecycle idempotent,
         capability/flavour stubs raise.
-  - [ ] Gate: `mypy .` clean; new tests green; `app.*` does not import `deepagent`.
+  - [ ] Gate: `mypy .` clean; new tests green; `app.*` does not import `ziro`.
 
 - [ ] **Phase 2 — CLI / TUI / `chat_once` re-wire keeping the `-p` contract.**
   - [ ] `app/main.py` — document `print_once` as the single headless entry in the
@@ -709,19 +709,19 @@ Pure SDK plumbing — test against a **stub LLM**, no network, no real model.
   - [ ] `tests/test_cli_parity.py` — golden snapshot: `-p` plain text, `-p --json`
         dict, and `chat_once.run` dict all match the pre-F20 contract against the
         stub LLM (exact keys + order).
-  - [ ] Gate: `mypy .` clean; parity tests green; manual `deepagent --user u -p "hi"`
+  - [ ] Gate: `mypy .` clean; parity tests green; manual `ziro --user u -p "hi"`
         and `-p "hi" --json` diff-clean vs. a saved baseline.
 
 - [ ] **Phase 3 — `.graph`/`.as_runnable()` embedding + packaging + surface test.**
-  - [ ] Embedding test — mount `DeepAgent(...).as_runnable()` as a node in a tiny
+  - [ ] Embedding test — mount `Ziro(...).as_runnable()` as a node in a tiny
         host `StateGraph`, run one turn, assert the reply flows through.
-  - [ ] `pyproject.toml` — `packages = ["app", "deepagent", "skills"]`; force-include
-        `deepagent/py.typed`.
-  - [ ] `tests/test_sdk_surface.py` — pin `deepagent.__all__`; assert no extra public
-        names leak; assert the one-way `deepagent → app` import rule
-        (no `app.*` imports `deepagent`).
+  - [ ] `pyproject.toml` — `packages = ["app", "ziro", "skills"]`; force-include
+        `ziro/py.typed`.
+  - [ ] `tests/test_sdk_surface.py` — pin `ziro.__all__`; assert no extra public
+        names leak; assert the one-way `ziro → app` import rule
+        (no `app.*` imports `ziro`).
   - [ ] Packaging smoke — build the wheel, install into a clean venv (base extras
-        only), `python -c "from deepagent import DeepAgent; DeepAgent(user='ci').chat('hi')"`
+        only), `python -c "from ziro import Ziro; Ziro(user='ci').chat('hi')"`
         returns a reply (acceptance §10.1).
   - [ ] Gate: `mypy .` clean; full `pytest tests/` green; `build_graph`/`AgentState`/
         TUI widgets byte-identical.

@@ -6,14 +6,14 @@
 > **consumes** that API verbatim (it does not redesign it).
 > Soft (rendered, never blocking): F12 TUI shipped
 > ([`12-cli-revamp.md`](12-cli-revamp.md) — the panel is a new `ModalScreen`
-> mirroring `ApprovalModal`, opened from `DeepAgentTUI`), F14 Commands shipped
+> mirroring `ApprovalModal`, opened from `ZiroTUI`), F14 Commands shipped
 > ([`14-command-system.md`](14-command-system.md) — `/mcp` registers into the same
 > `CommandRegistry` both surfaces share).
 > Roadmap card: [`../../ROADMAP.md`](../../ROADMAP.md) **F17** (Track E + F, Wave 6).
 
 ## Context
 
-After F18 ships, DeepAgent has a *live* MCP connection manager but **no way for a
+After F18 ships, Ziro has a *live* MCP connection manager but **no way for a
 human to see or drive it**. The backbone (`McpManager` in
 [`app/tools/mcp_manager.py`](../../app/tools/mcp_manager.py), per F18) holds a
 `MultiServerMCPClient`, a `dict[str, ServerStatus]`, and exposes async
@@ -74,7 +74,7 @@ surface over a core it does not own.
   the `ToolRegistry`, never runs an OAuth flow — F18 owns all of that. If F18 is not
   yet merged, F17 cannot ship; the panel has nothing to drive.
 - **F12 TUI (soft).** The panel is a new `ModalScreen` opened by a keybinding +
-  action on [`DeepAgentTUI`](../../app/tui/app.py), styled by adding tokens to
+  action on [`ZiroTUI`](../../app/tui/app.py), styled by adding tokens to
   [`app/tui/styles.tcss`](../../app/tui/styles.tcss). No change to the turn loop.
 - **F14 Commands (soft).** `/mcp` is a registered `Command`; the REPL handler prints
   a table, the TUI handler opens the panel. Both reach the manager via the session/
@@ -133,7 +133,7 @@ threads it to the UI:
   [`ChatSession`](../../app/commands/session.py) as `session.mcp_manager` (F18
   edits `session.py` to set it). The `/mcp` handler reads `session.mcp_manager`.
 - **TUI:** the manager hangs off [`TurnRunner`](../../app/cli/runner.py) as
-  `runner.mcp_manager` (F18 edits `runner.py`). `DeepAgentTUI` reaches it via
+  `runner.mcp_manager` (F18 edits `runner.py`). `ZiroTUI` reaches it via
   `self.runner.mcp_manager`.
 
 Because the manager mutates the *shared* registry that `build_graph` already wired,
@@ -157,7 +157,7 @@ tree; the command is a leaf on the F14 registry.
         └───────────┬──────────────────────────────────────────┬──────────────┘
                     │ TUI                                        │ REPL
                     ▼                                            ▼
-   /mcp  ──►  DeepAgentTUI.action_open_mcp()            /mcp  ──►  _mcp() handler
+   /mcp  ──►  ZiroTUI.action_open_mcp()            /mcp  ──►  _mcp() handler
               push_screen(McpPanel(manager))                       prints status() table
                     │                                              (no panel, no loop)
                     ▼
@@ -185,7 +185,7 @@ Cross-loop note (TUI only): the F12 launcher
 dedicated background event loop** while Textual owns the main loop, so the
 `McpManager` (built inside `runner.session()` on the graph loop) lives on the graph
 loop. The panel therefore awaits manager calls **on the graph loop** via the same
-`run_coroutine_threadsafe` marshalling `DeepAgentTUI` already uses for turns
+`run_coroutine_threadsafe` marshalling `ZiroTUI` already uses for turns
 ([`app/tui/app.py:134-152`](../../app/tui/app.py) `_submit` / `_submit_turn`).
 Re-using `app._submit` is the clean path — the panel hands the coroutine back to the
 app, which marshals it. (When `graph_loop is None` — tests / degraded — `_submit`
@@ -215,7 +215,7 @@ active palette ([`app/tui/theme.py`](../../app/tui/theme.py) `active()`), exactl
 like [`widgets.py`](../../app/tui/widgets.py).
 
 ```python
-"""The MCP Control Panel for the DeepAgent TUI (F17).
+"""The MCP Control Panel for the Ziro TUI (F17).
 
 A :class:`textual.screen.ModalScreen` that renders the live MCP server topology
 from :meth:`McpManager.status` (F18) and maps Connect / Disconnect / Reconnect
@@ -242,7 +242,7 @@ if TYPE_CHECKING:
     from app.tools.mcp_models import ServerStatus
 
 # A "submit" maps a coroutine onto the loop the manager lives on. The app passes
-# DeepAgentTUI._submit (graph-loop marshalling); tests pass an inline awaiter.
+# ZiroTUI._submit (graph-loop marshalling); tests pass an inline awaiter.
 Submit = Callable[[Awaitable[Any]], Awaitable[Any]]
 
 _STATE_GLYPH = {
@@ -448,12 +448,12 @@ nicer path. **No token handling is added here.**
 
 ### `app/tui/app.py` (changed) — open the panel + `/mcp` arm
 
-Two additions to [`DeepAgentTUI`](../../app/tui/app.py): a keybinding/action that
+Two additions to [`ZiroTUI`](../../app/tui/app.py): a keybinding/action that
 pushes the panel, and a `/mcp` arm in the existing `_handle_command`
 ([`app/tui/app.py:228-291`](../../app/tui/app.py)).
 
 ```python
-# in DeepAgentTUI.BINDINGS (app/tui/app.py:42-52)
+# in ZiroTUI.BINDINGS (app/tui/app.py:42-52)
 Binding("ctrl+m", "open_mcp", "MCP panel", show=False),
 
 # new action
@@ -489,7 +489,7 @@ other built-ins ([`builtins.py:169-205`](../../app/commands/builtins.py)).
 def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/mcp: print the live MCP server status table.
 
-    REPL surface (the TUI opens a panel instead — see DeepAgentTUI.action_open_mcp).
+    REPL surface (the TUI opens a panel instead — see ZiroTUI.action_open_mcp).
     status() is synchronous and non-raising (F18), so the handler stays sync. With
     an argument, show that one server's tools."""
     manager = getattr(session, "mcp_manager", None)

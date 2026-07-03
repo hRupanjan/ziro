@@ -114,7 +114,7 @@ is almost always already `ready`, so the wait is usually zero.
    `app/_hf_bootstrap.py` runs from `app/__init__.py` (the guaranteed-first
    chokepoint, before any transformers/hub import) and sets `HF_HUB_OFFLINE=1`
    **only when the embeddings model is already cached** (a pure filesystem check) or
-   when `DEEPAGENT_EMBEDDINGS_OFFLINE=1` forces it. Cached ⇒ offline (fast, no drift
+   when `ZIRO_EMBEDDINGS_OFFLINE=1` forces it. Cached ⇒ offline (fast, no drift
    against the FAISS index, no network); not cached ⇒ stay online so the one-time
    download still works; an explicit user `HF_HUB_OFFLINE` is never overridden. The
    decision is made *before* the load, so no in-process online fallback is needed.
@@ -189,7 +189,7 @@ def configure_hf_offline() -> bool:
     explicit = os.environ.get("HF_HUB_OFFLINE")
     if explicit is not None:  # never override an operator's explicit choice
         return explicit not in ("0", "", "false", "False")
-    forced = os.environ.get("DEEPAGENT_EMBEDDINGS_OFFLINE", "") in ("1", "true", "True")
+    forced = os.environ.get("ZIRO_EMBEDDINGS_OFFLINE", "") in ("1", "true", "True")
     if forced or _embeddings_cached():
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
@@ -617,7 +617,7 @@ A single optional env override (default behaviour needs no config):
 # .env — optional. Force a fully-offline embeddings build (CI / air-gapped). When
 # set, the provider skips even the one-time online fallback and goes straight to
 # FAILED if the model is not cached (substring/keyword fallbacks then apply).
-DEEPAGENT_EMBEDDINGS_OFFLINE=1
+ZIRO_EMBEDDINGS_OFFLINE=1
 ```
 
 Pre-download so the offline pin is always satisfied (extends the existing command):
@@ -648,7 +648,7 @@ python -m app.cli.startup        # now also downloads all-MiniLM-L6-v2 (ensure_e
 | Risk | Mitigation |
 |------|-----------|
 | **Warmup-time query returns a degraded result** (the cardinal sin). | "Defer, don't degrade": every consumer routes through `provider.get()`/`wait_ready()`, which **block until `READY`**. Keyword/substring fallbacks are gated behind `state is FAILED`, so they are unreachable during warmup. A test asserts that with the provider `WARMING`, `registry.search` blocks and returns the **semantic** result, never the keyword list. |
-| **Offline pin breaks a never-downloaded machine.** | The bootstrap only sets `HF_HUB_OFFLINE` when the model is **already cached** (filesystem check) — a fresh machine stays online and downloads once, then is offline-fast forever after; `app/cli/startup.py:ensure_embeddings` pre-caches it. Only `DEEPAGENT_EMBEDDINGS_OFFLINE=1` (opt-in) forces offline regardless, and then a missing model yields the **documented** substring/keyword mode — still never *wrong*, just lower precision, exactly as a genuinely offline run today. |
+| **Offline pin breaks a never-downloaded machine.** | The bootstrap only sets `HF_HUB_OFFLINE` when the model is **already cached** (filesystem check) — a fresh machine stays online and downloads once, then is offline-fast forever after; `app/cli/startup.py:ensure_embeddings` pre-caches it. Only `ZIRO_EMBEDDINGS_OFFLINE=1` (opt-in) forces offline regardless, and then a missing model yields the **documented** substring/keyword mode — still never *wrong*, just lower precision, exactly as a genuinely offline run today. |
 | **`local_files_only` kwarg / runtime `HF_HUB_OFFLINE` don't work** (discovered in implementation). | The kwarg leaves the ~9.8 s repo-metadata resolution in place, and the offline constant is frozen at huggingface_hub import. The env var is therefore set in `app/__init__.py` **before** any hub import — the one placement that actually takes effect (verified: 321 ms construct). |
 | **Blocking a coroutine on a `threading.Event`** (the graph loop pausing during a warm-racing turn). | In the TUI the graph runs on a dedicated background loop thread, so the block pauses only that turn, never the UI thread. The wait is bounded (the warm started at launch and overlaps MCP/build) and visible (`● warming…`). An optional refinement threads `await asyncio.to_thread(provider.get)` for the async tool path; noted, not required for correctness. |
 | **Stale disk-cached catalog → wrong token budget.** | 24 h TTL + best-effort background refresh; the conservative catalog-miss fallback (`default_context_window`, permissive `supports_parameter`) means a stale/absent catalog yields a *conservative request size*, never wrong displayed data. A corrupt cache file is caught and refetched. |
@@ -676,7 +676,7 @@ python -m app.cli.startup        # now also downloads all-MiniLM-L6-v2 (ensure_e
 5. **Honest indicator.** The TUI footer / REPL banner shows `● warming…` until the
    provider is `ready`, then clears.
 6. **Offline-safe.** With the model cached, a fully-offline launch
-   (`DEEPAGENT_EMBEDDINGS_OFFLINE=1`, no network) reaches `READY` with no online
+   (`ZIRO_EMBEDDINGS_OFFLINE=1`, no network) reaches `READY` with no online
    call; with the model **absent** and offline, the provider goes `FAILED` and the
    documented substring/keyword fallbacks apply (no crash, no wrong data).
 7. **Pre-download works.** `python -m app.cli.startup` downloads
@@ -769,7 +769,7 @@ directly:
 
 - [ ] **Phase 5 — Pre-download, docs, end-to-end verification.**
   - [ ] `app/cli/startup.py` — `ensure_embeddings()` + wire into `__main__`.
-  - [ ] CLAUDE.md — note the warm/offline behaviour, `DEEPAGENT_EMBEDDINGS_OFFLINE`,
+  - [ ] CLAUDE.md — note the warm/offline behaviour, `ZIRO_EMBEDDINGS_OFFLINE`,
         and the `startup` pre-download.
   - [ ] Manual before/after timing (cold launch ≤ ~6 s to banner), offline-cached
         launch, first-turn parity vs fully-warmed; `mypy .` + full suite green.

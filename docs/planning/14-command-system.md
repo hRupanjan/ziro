@@ -8,7 +8,7 @@
 
 ## Context
 
-DeepAgent's two CLI entry points already do **ad-hoc `/`-token handling** in the
+Ziro's two CLI entry points already do **ad-hoc `/`-token handling** in the
 driver loop, before the graph is ever invoked — but each one does it inline, by
 hand, with no shared surface. There are two existing cases today:
 
@@ -675,7 +675,7 @@ async def chat(
             session.registry = registry_cmds       # handlers reach it via session
             await session.rebuild_for_agent(profile.agent_id)  # builds llm/registry/graph/config
 
-            print(f"DeepAgent | agent={session.profile.agent_id} | "
+            print(f"Ziro | agent={session.profile.agent_id} | "
                   f"model={session.profile.model or 'env default'} | "
                   f"user={user_id} | session={session.thread_id}")
             print("Type /help for commands, /quit to exit.\n")

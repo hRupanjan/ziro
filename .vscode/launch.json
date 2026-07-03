@@ -2,7 +2,7 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "DeepAgent: Run (pick agent)",
+      "name": "Ziro: Run (pick agent)",
       "type": "debugpy",
       "request": "launch",
       "module": "app.main",
@@ -18,7 +18,7 @@
       ]
     },
     {
-      "name": "DeepAgent: Run (interactive picker)",
+      "name": "Ziro: Run (interactive picker)",
       "type": "debugpy",
       "request": "launch",
       "module": "app.main",
@@ -32,7 +32,7 @@
       ]
     },
     {
-      "name": "DeepAgent: Run Life Coach (default)",
+      "name": "Ziro: Run Life Coach (default)",
       "type": "debugpy",
       "request": "launch",
       "module": "app.main",
@@ -48,7 +48,7 @@
       ]
     },
     {
-      "name": "DeepAgent: Run Researcher",
+      "name": "Ziro: Run Researcher",
       "type": "debugpy",
       "request": "launch",
       "module": "app.main",
@@ -64,7 +64,7 @@
       ]
     },
     {
-      "name": "DeepAgent: chat_once (single-shot)",
+      "name": "Ziro: chat_once (single-shot)",
       "type": "debugpy",
       "request": "launch",
       "module": "app.cli.chat_once",
@@ -80,7 +80,7 @@
       ]
     },
     {
-      "name": "DeepAgent: manage agents (list)",
+      "name": "Ziro: manage agents (list)",
       "type": "debugpy",
       "request": "launch",
       "module": "app.cli.manage_agents",

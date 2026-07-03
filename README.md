@@ -1,4 +1,4 @@
-# DeepAgent
+# Ziro
 
 LangGraph conversational agent with persistent memory, RAG, progressive tool loading, MCP support, skills library, configurable guardrails, and automatic context compaction. Backed by OpenRouter (any LLM) and Langfuse (observability). Two runtime modes: SQLite/FAISS for local dev, PostgreSQL/pgvector for production.
 
@@ -116,7 +116,7 @@ python -m app.tui.demo                                               # scripted 
 mypy .                                                               # type check
 pytest tests/test_tui_snapshots.py --snapshot-update                 # regenerate TUI SVG snapshot baselines after a UI change
 docker compose up -d                                                 # start PostgreSQL + pgvector (prod)
-docker compose build pdf-sandbox                                     # build F10 sandbox image (deepagent-pdf:latest) for researcher_docker
+docker compose build pdf-sandbox                                     # build F10 sandbox image (ziro-pdf:latest) for researcher_docker
 ```
 
 ### Visualize the graph
@@ -223,7 +223,7 @@ An optional `run_shell(command, cwd?)` deferred tool (namespace `shell`) runs re
 - **Loop guards** — `pre_tool` hooks (`app/hooks/guards.py`) flag repeated near-identical `run_shell` commands (`shell_loop_guard`) and repeated *identical failure signatures* across different commands (`verification_loop_guard` — pytest/mypy/tsc/panic tracebacks recurring while the fix isn't landing).
 - **Audit** — `pre_tool` / `post_tool` hooks log every invocation (intent + outcome, including blocked/timeout) to `data/audit/shell-audit.jsonl` (dev) or a `tool_audit` table (prod). See [`docs/audit-log.md`](docs/audit-log.md).
 
-Two agents ship the opt-in: `researcher` (host mode; its persona bakes a map-reduce flow for summarizing large PDFs without overflowing context) and `researcher_docker` (`mode: sandbox`, launcher `docker run --rm --network none -v {workdir}:/work -w /work {image}`, image `deepagent-pdf:latest` — build with `docker compose build pdf-sandbox`).
+Two agents ship the opt-in: `researcher` (host mode; its persona bakes a map-reduce flow for summarizing large PDFs without overflowing context) and `researcher_docker` (`mode: sandbox`, launcher `docker run --rm --network none -v {workdir}:/work -w /work {image}`, image `ziro-pdf:latest` — build with `docker compose build pdf-sandbox`).
 
 ### Local Voice
 
@@ -274,7 +274,7 @@ Images attach via the `/img <path>` directive or the CLI `--attach` flag (`app/i
 
 `app/tui/` is a Textual front-end over the shared `TurnRunner`: a transcript, a todo/active-tools side pane, a status footer, and an `ApprovalModal` rendering the shared HITL interrupt. It paints in ~1.6s and is usable immediately while the engine builds on a background thread — any turn typed early is queued and runs in order (F26). Extras:
 
-- **Themes** — `app/tui/theme.py` maps semantic color slots (not literal hex) to Textual + Rich widgets. Carbon (amber + steel on carbon black) is the default; `nord` and `gruvbox` also ship. Palettes are discovered from three roots (bundled `app/tui/themes/`, project `./themes/`, home `~/.deepagent/themes/`); `/theme [name]` swaps live and persists to `data/ui_prefs.json`.
+- **Themes** — `app/tui/theme.py` maps semantic color slots (not literal hex) to Textual + Rich widgets. Carbon (amber + steel on carbon black) is the default; `nord` and `gruvbox` also ship. Palettes are discovered from three roots (bundled `app/tui/themes/`, project `./themes/`, home `~/.ziro/themes/`); `/theme [name]` swaps live and persists to `data/ui_prefs.json`.
 - **Context meter (F16)** — a `ContextMeter` widget reveals at ≥50% of the usable input budget and shades muted → amber → red as the request approaches the compaction trigger, with a trip-line marker at the trigger line.
 - **MCP control panel (F17)** — `Ctrl+O` (or `/mcp` in the TUI) opens a modal `McpPanel`: a live table of servers (state, transport, auth, tool count) with Connect / Disconnect / Reconnect, tool peek, and an OAuth device-code prompt.
 - **Reactive state + UI peek** — session state (identity/lifecycle/content/chrome) lives in one reactive `UIStore` (`app/tui/store.py`) mutated only through typed messages (`app/tui/messages.py`); widgets bind via `watch()` instead of imperative `update_*()` calls. `python -m app.tui.demo` (or `textual serve "python -m app.tui.demo"` for a browser demo) drives a scripted fake runner for visual review; SVG snapshot regression tests live in `tests/test_tui_snapshots.py` (`pytest --snapshot-update` to refresh baselines). See [`docs/tui-peek.md`](docs/tui-peek.md).

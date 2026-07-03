@@ -8,7 +8,7 @@
 
 ## Context
 
-DeepAgent is text-only at both entry points. The interactive driver reads a line
+Ziro is text-only at both entry points. The interactive driver reads a line
 of text, builds a `HumanMessage`, invokes the graph, and renders the reply as
 Markdown — all in one loop:
 

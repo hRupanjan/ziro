@@ -11,12 +11,12 @@
 ## Global Constraints
 
 - Themes are **YAML** files with eight slots: `background`, `surface`, `panel`, `foreground`, `primary`, `secondary`, `muted`, `error`, plus `name` + `label`.
-- Discovery roots in precedence order (later overrides earlier by `name`): `app/tui/themes/` (bundled) → `./themes/` (project) → `~/.deepagent/themes/` (personal).
+- Discovery roots in precedence order (later overrides earlier by `name`): `app/tui/themes/` (bundled) → `./themes/` (project) → `~/.ziro/themes/` (personal).
 - The chosen theme **persists** in `./data/ui_prefs.json` (`{"theme": "<name>"}`); startup precedence: `--theme` flag > persisted pref > `"carbon"`.
 - Carbon is synthesized in code (`BUILTIN_CARBON`) so the app is never themeless.
-- Textual themes are named `f"deepagent-{palette.name}"`; the TUI changes theme **only** via `apply_theme(app, name)` (never sets `app.theme` directly).
+- Textual themes are named `f"ziro-{palette.name}"`; the TUI changes theme **only** via `apply_theme(app, name)` (never sets `app.theme` directly).
 - No `AgentState`/graph change — presentation + a tiny prefs file only.
-- **Back-compat (existing tests must stay green):** `app/tui/theme.py` keeps the constants `AMBER="#E8A33D"`, `STEEL="#6FA8C7"`, `MUTED="#6B7280"`, `ERROR="#C5524A"`, and a `CARBON` Textual `Theme` whose `.name == "deepagent-carbon"`, `.primary == AMBER`, `.secondary == STEEL`, `.background == "#0E0F13"`, `.surface == "#15171C"`, `.panel == "#1B1E25"`, `.foreground == "#D7D3CA"`. `apply_theme(stub_app)` with no name registers exactly the `CARBON` object and sets `stub_app.theme == "deepagent-carbon"`.
+- **Back-compat (existing tests must stay green):** `app/tui/theme.py` keeps the constants `AMBER="#E8A33D"`, `STEEL="#6FA8C7"`, `MUTED="#6B7280"`, `ERROR="#C5524A"`, and a `CARBON` Textual `Theme` whose `.name == "ziro-carbon"`, `.primary == AMBER`, `.secondary == STEEL`, `.background == "#0E0F13"`, `.surface == "#15171C"`, `.panel == "#1B1E25"`, `.foreground == "#D7D3CA"`. `apply_theme(stub_app)` with no name registers exactly the `CARBON` object and sets `stub_app.theme == "ziro-carbon"`.
 - `Palette` color slot values are validated present at load; a missing slot raises `ValueError`.
 
 ---
@@ -33,7 +33,7 @@
   - `Palette` — frozen dataclass: `name: str`, `label: str`, `background/surface/panel/foreground/primary/secondary/muted/error: str`.
   - `BUILTIN_CARBON: Palette` (name `"carbon"`, label `"Carbon"`, the shipped hexes).
   - `load_palette(path: Path) -> Palette` — parse one YAML file; `ValueError` on a missing slot.
-  - `to_textual_theme(p: Palette) -> textual.theme.Theme` — named `f"deepagent-{p.name}"`; cached per palette name (carbon → the `CARBON` object).
+  - `to_textual_theme(p: Palette) -> textual.theme.Theme` — named `f"ziro-{p.name}"`; cached per palette name (carbon → the `CARBON` object).
   - `to_rich_theme(p: Palette) -> rich.theme.Theme` — styles `you`/`agent`/`meta`/`wordmark`/`rule.line`.
   - Constants `AMBER`/`STEEL`/`MUTED`/`ERROR` and `CARBON` (back-compat) retained.
 
@@ -68,7 +68,7 @@ def test_builtin_carbon_matches_the_shipped_palette():
 
 def test_carbon_textual_theme_backcompat():
     # The legacy CARBON object is preserved and is what to_textual_theme returns.
-    assert CARBON.name == "deepagent-carbon"
+    assert CARBON.name == "ziro-carbon"
     assert CARBON.primary == AMBER
     assert to_textual_theme(BUILTIN_CARBON) is CARBON
 
@@ -80,7 +80,7 @@ def test_to_textual_theme_names_and_colors_a_palette():
         secondary="#81A1C1", muted="#6B7280", error="#BF616A",
     )
     t = to_textual_theme(p)
-    assert t.name == "deepagent-nord"
+    assert t.name == "ziro-nord"
     assert t.primary == "#88C0D0"
     assert t.background == "#2E3440"
 
@@ -204,7 +204,7 @@ def to_textual_theme(p: Palette) -> Theme:
     if cached is not None:
         return cached
     theme = Theme(
-        name=f"deepagent-{p.name}",
+        name=f"ziro-{p.name}",
         primary=p.primary, secondary=p.secondary, accent=p.primary,
         warning=p.primary, error=p.error, success=p.secondary,
         foreground=p.foreground, background=p.background,
@@ -365,7 +365,7 @@ def test_apply_theme_backcompat_registers_carbon():
     app = _StubApp()
     assert theme_mod.apply_theme(app) is True
     assert app.registered is theme_mod.CARBON
-    assert app.theme == "deepagent-carbon"
+    assert app.theme == "ziro-carbon"
 
 
 def test_apply_theme_named_switches_active():
@@ -380,7 +380,7 @@ def test_apply_theme_named_switches_active():
 
     app = _StubApp()
     assert theme_mod.apply_theme(app, "gruvbox") is True
-    assert app.theme == "deepagent-gruvbox"
+    assert app.theme == "ziro-gruvbox"
     assert theme_mod.active().name == "gruvbox"
     theme_mod.set_active("carbon")
 ```
@@ -397,7 +397,7 @@ from app.core.paths import APP_DIR, PROJECT_ROOT  # add near the top imports
 
 # Discovery roots (module-level so tests can monkeypatch them).
 BUNDLED_THEMES = APP_DIR / "tui" / "themes"
-HOME_THEMES = Path.home() / ".deepagent" / "themes"
+HOME_THEMES = Path.home() / ".ziro" / "themes"
 
 
 def _scan(root: Path, out: dict[str, Palette]) -> None:
@@ -603,7 +603,7 @@ Change the import `from app.tui.theme import STEEL` to `from app.tui.theme impor
     def set_session(self, *, agent: str, model: str) -> None:
         steel = active().secondary
         text = (
-            f"[b]DEEPAGENT[/b]    "
+            f"[b]ZIRO[/b]    "
             f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]"
         )
         self.last_text = text
@@ -725,7 +725,7 @@ git commit -m "feat(themes): widgets read the active palette so a switch recolor
 
 **Interfaces:**
 - Consumes: `apply_theme`, `discover_palettes`, `active` (theme); `get_theme_pref`, `set_theme_pref` (ui_prefs).
-- Produces: `DeepAgentTUI(runner, graph_loop=None, initial_theme: str | None = None)`; `/theme` in `_handle_command`; arg-provider `"theme"`.
+- Produces: `ZiroTUI(runner, graph_loop=None, initial_theme: str | None = None)`; `/theme` in `_handle_command`; arg-provider `"theme"`.
 
 - [ ] **Step 1: Write the failing test** (append to `tests/test_tui_theme.py`)
 
@@ -733,36 +733,36 @@ git commit -m "feat(themes): widgets read the active palette so a switch recolor
 async def test_tui_theme_command_switches_and_persists(monkeypatch):
     import app.core.ui_prefs as ui_prefs
     import app.tui.theme as theme_mod
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
     saved: dict = {}
     monkeypatch.setattr(ui_prefs, "set_theme_pref", lambda n: saved.update(theme=n))
 
-    app = DeepAgentTUI(_FakeRunner())
+    app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/theme nord")
         assert handled is True
         await pilot.pause()
-        assert app.theme == "deepagent-nord"
+        assert app.theme == "ziro-nord"
         assert theme_mod.active().name == "nord"
         assert saved.get("theme") == "nord"
         # unknown theme: lists, no switch
         await app._handle_command("/theme bogus")
-        assert app.theme == "deepagent-nord"
+        assert app.theme == "ziro-nord"
     theme_mod.set_active("carbon")
 
 
 async def test_tui_initial_theme_applied_on_mount():
-    from app.tui.app import DeepAgentTUI
+    from app.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
     import app.tui.theme as theme_mod
 
-    app = DeepAgentTUI(_FakeRunner(), initial_theme="gruvbox")
+    app = ZiroTUI(_FakeRunner(), initial_theme="gruvbox")
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert app.theme == "deepagent-gruvbox"
+        assert app.theme == "ziro-gruvbox"
     theme_mod.set_active("carbon")
 ```
 
@@ -771,7 +771,7 @@ async def test_tui_initial_theme_applied_on_mount():
 Run: `python -m pytest tests/test_tui_theme.py -k "theme_command or initial_theme" -q`
 Expected: FAIL — `__init__` has no `initial_theme`; `/theme` falls into the "Unknown command" branch.
 
-- [ ] **Step 3a: Add `initial_theme` to `DeepAgentTUI.__init__`**
+- [ ] **Step 3a: Add `initial_theme` to `ZiroTUI.__init__`**
 
 In `app/tui/app.py`, change the signature + store it:
 
@@ -851,7 +851,7 @@ Insert before the final "unknown command" return:
 and a tiny module-level helper at the bottom of `app/tui/app.py`:
 
 ```python
-def _current_theme_name(app: DeepAgentTUI) -> str:
+def _current_theme_name(app: ZiroTUI) -> str:
     from app.tui.theme import active
 
     return active().name
@@ -1025,7 +1025,7 @@ Thread it from `main()`:
 In `_launch_tui(args)`, resolve + pass it:
 
 ```python
-    app = DeepAgentTUI(
+    app = ZiroTUI(
         runner, graph_loop=graph_loop,
         initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
     )
@@ -1088,7 +1088,7 @@ git commit -m "chore(themes): smoke fixups"
 - Three-root discovery + precedence + skip malformed → Task 2 (`discover_palettes`). ✓
 - Converters (Textual + Rich) → Task 1. ✓
 - Active-palette pointer → Task 2 (`active`/`set_active`). ✓
-- `apply_theme(app, name)` + `deepagent-` naming + back-compat → Task 2. ✓
+- `apply_theme(app, name)` + `ziro-` naming + back-compat → Task 2. ✓
 - Persistence (`ui_prefs.json`) → Task 3. ✓
 - Widgets read active palette → Task 4. ✓
 - TUI `/theme` + on-mount apply + suggestion provider → Task 5. ✓
@@ -1098,4 +1098,4 @@ git commit -m "chore(themes): smoke fixups"
 
 **Placeholder scan:** No TBD/TODO/"handle edge cases". Task 6 Step 3d is an explicit "no change needed, here's why" verification, not a placeholder. The `__import__` line in 6.3b is flagged with a cleaner alternative right beneath it — implementer uses the `from app.tui.theme import active` form. ✓
 
-**Type consistency:** `Palette` slots, `load_palette(path)->Palette`, `discover_palettes()->dict[str,Palette]`, `active()->Palette`, `set_active(str|Palette)->Palette`, `apply_theme(app, name=None)->bool`, `to_rich_theme(p)->RichTheme`, `to_textual_theme(p)->Theme` (named `deepagent-<name>`), `get_theme_pref()->str|None`, `set_theme_pref(name)`, `DeepAgentTUI(runner, graph_loop, initial_theme)` — all consistent across tasks. The carbon back-compat (`CARBON`, `AMBER`/`STEEL`) is preserved in Task 1 and asserted in Task 2's `test_apply_theme_backcompat_registers_carbon`. ✓
+**Type consistency:** `Palette` slots, `load_palette(path)->Palette`, `discover_palettes()->dict[str,Palette]`, `active()->Palette`, `set_active(str|Palette)->Palette`, `apply_theme(app, name=None)->bool`, `to_rich_theme(p)->RichTheme`, `to_textual_theme(p)->Theme` (named `ziro-<name>`), `get_theme_pref()->str|None`, `set_theme_pref(name)`, `ZiroTUI(runner, graph_loop, initial_theme)` — all consistent across tasks. The carbon back-compat (`CARBON`, `AMBER`/`STEEL`) is preserved in Task 1 and asserted in Task 2's `test_apply_theme_backcompat_registers_carbon`. ✓

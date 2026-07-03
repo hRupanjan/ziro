@@ -457,7 +457,7 @@ hooks:
   - name: shell_audit_pre
     event: pre_tool
     matcher: "shell:*"
-    shell: "/usr/bin/logger -t deepagent-hook 'pre {tool} {args_json}'"
+    shell: "/usr/bin/logger -t ziro-hook 'pre {tool} {args_json}'"
     on_error: allow
 
   - name: shell_audit_post

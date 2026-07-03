@@ -1,4 +1,4 @@
-# DeepAgent Feature Roadmap
+# Ziro Feature Roadmap
 
 This roadmap sequences nineteen planned capabilities against the current LangGraph
 architecture. It is grounded in the existing code (`app/graph/`, `app/tools/`,
@@ -11,8 +11,8 @@ and whether it can be built in parallel with others.
 > **universal MCP connector layer** (all transports incl. **OAuth**) with a live
 > connection manager, an **MCP control panel** in the TUI (list / connect /
 > reconnect, Claude-Code-style), and an **installable, project-based package**
-> (pipx/PyPI primary + standalone binaries; layered `./.deepagent/` →
-> `~/.deepagent/` → bundled-defaults config discovery so the tool runs from any
+> (pipx/PyPI primary + standalone binaries; layered `./.ziro/` →
+> `~/.ziro/` → bundled-defaults config discovery so the tool runs from any
 > directory with its own agents, skills, subagents, and policies). These ride
 > **Track E** (UX), a new **Track F** (MCP & Connectivity), and a new **Track G**
 > (Distribution & Packaging). See Waves 5–6 below.
@@ -122,7 +122,7 @@ Key facts the roadmap builds on:
 
    ┌──────────────────────────────────────────┐
    │ INSTALLABLE PACKAGE + PROJECT CONFIG       │  (Track G: pipx/PyPI + binaries;
-   │ (layered ./.deepagent → ~/.deepagent →     │   layered config discovery so the
+   │ (layered ./.ziro → ~/.ziro →     │   layered config discovery so the
    │  bundled defaults; runs from any dir)      │   tool is project-based, OS-wide)
    └──────────────────────────────────────────┘
 ```
@@ -143,7 +143,7 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **E** | Interface & UX | Voice I/O, CLI Revamp, Chat Queue, Command System, **Thinking Switch (F15)**, **Context Bar (F16)**, **MCP Control Panel (F17)** | `main.py`, `cli/chat_once.py`, `app/tui/`, new `app/voice/` `app/queue/` `app/commands/` | **High on `main.py` / `app/tui/`** (serialize within track) |
 | **F** | MCP & Connectivity | **Universal MCP Connectors + OAuth (F18)** | `app/tools/mcp_client.py`, new `app/tools/mcp_manager.py` `app/tools/oauth.py`, `mcp_servers.yaml` schema, `bootstrap.py` | **Low** — owns the MCP client layer; coordinate re-ingest with `bootstrap.py` |
 | **G** | Distribution & Packaging | **Installable Package + Project Config (F19)** | `pyproject.toml`, `app/core/paths.py`, `app/core/agent_profiles.py`, new `app/cli/init.py`, CI release matrix | **Low** — own track; coordinate config-discovery with `agent_profiles.py` |
-| **H** | Embeddability & Extensibility | **SDK Facade (F20)**, **Capability Registry+Manager (F21)**, **Flavours (F22)**, **Capability TUI+Cmds (F23)** | new `deepagent/`, new `app/capabilities/`, `flavours/`, CLI re-wire (`main.py`/`runner.py`/`chat_once.py`), `app/tui/capability_panel.py`, `agent_profiles.py` (flavour loader) | **Low** — new packages + front-door re-wire; no graph/`AgentState` change. Coordinate `agent_profiles.py` (flavour loader) + `app/tui/app.py` (panel) |
+| **H** | Embeddability & Extensibility | **SDK Facade (F20)**, **Capability Registry+Manager (F21)**, **Flavours (F22)**, **Capability TUI+Cmds (F23)** | new `ziro/`, new `app/capabilities/`, `flavours/`, CLI re-wire (`main.py`/`runner.py`/`chat_once.py`), `app/tui/capability_panel.py`, `agent_profiles.py` (flavour loader) | **Low** — new packages + front-door re-wire; no graph/`AgentState` change. Coordinate `agent_profiles.py` (flavour loader) + `app/tui/app.py` (panel) |
 | **I** | Performance & Startup | **Fast Startup & Background Model Warmup (F24)**, **Background MCP Connect + Startup Indicator (F25)**, **Instant Usable TUI (F26)** | `app/core/embeddings.py` (new), `config.py`, `store.py`, `graph.py`, `registry.py`, `retriever.py`, `model_specs.py`, `runner.py`, `main.py`, `app/tui/` | **Low** — no graph/`AgentState` change; "defer, don't degrade" overlays existing seams. Coordinate the `get_embeddings()` callers (memory/tools/rag) through the new provider |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
@@ -217,7 +217,7 @@ Wave 7:  [SDK Facade] [Capability Registry+Manager] ──▶ [Flavours] [Capabi
 ```
 
 ### Wave 7 — Embeddability & Extensibility (Track H, after F19/F14/F12)
-DeepAgent becomes a **library + CLI over one core**, gains a **unified capability
+Ziro becomes a **library + CLI over one core**, gains a **unified capability
 plane** (add voice/guardrails/shell/webfetch after install via command or button,
 managed with guided fallback), and **flavours** (preset bundles). F20 (SDK) and
 F21 (capability registry) start together; F22 (flavours) follows F21; F23
@@ -232,7 +232,7 @@ All four start immediately; none depend on each other. They ride the shipped TUI
 - **Universal MCP Connectors + OAuth** (F18, Track F) — all transports incl.
   OAuth, plus a live connection manager (connect/disconnect/reconnect).
 - **Installable Package + Project Config** (F19, Track G) — pipx/PyPI + binaries;
-  layered `./.deepagent/` → `~/.deepagent/` → bundled-defaults discovery.
+  layered `./.ziro/` → `~/.ziro/` → bundled-defaults discovery.
 
 ### Wave 6 — Composed UI over the new connectivity layer
 - **MCP Control Panel** (F17, Track E + F) — depends on F18's live manager; F12
@@ -893,11 +893,11 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ### F19 — Installable Package + Project-Based Config  *(Track G · Wave 5)*
 
-- **Goal:** Make DeepAgent an **installable, OS-wide CLI** (`deepagent`) that runs
+- **Goal:** Make Ziro an **installable, OS-wide CLI** (`ziro`) that runs
   from **any directory** with **per-directory settings, policies, agents, skills,
   and subagents** — Claude-Code-style. Distributed **pipx/PyPI first, standalone
   binaries (Linux/Windows/macOS) as a second artifact**. Config resolves by
-  **layered discovery**: `./.deepagent/` (project) → `~/.deepagent/` (user) →
+  **layered discovery**: `./.ziro/` (project) → `~/.ziro/` (user) →
   bundled package defaults.
 - **Codebase impact:** Two parts. (1) **Packaging** — add a console entry point +
   build config; bundle the default agents/skills as package data. (2)
@@ -906,14 +906,14 @@ Parallel-safe · Risks · Acceptance · Size.**
   `DATA_DIR`) and `AgentProfile` resolves `app/agents/<id>/`
   ([agent_profiles.py](app/core/agent_profiles.py)). F19 generalizes both into a
   precedence chain so the *current working directory* can own config.
-- **Files:** [pyproject.toml](pyproject.toml) (`[project.scripts] deepagent =
+- **Files:** [pyproject.toml](pyproject.toml) (`[project.scripts] ziro =
   "app.main:main_cli"`, build backend, package-data for bundled
   `app/agents/`+`skills/`), [paths.py](app/core/paths.py) (resolve layered roots:
-  cwd `.deepagent/` → `~/.deepagent/` → installed package dir; `DATA_DIR` →
-  project-local `.deepagent/data/`), [agent_profiles.py](app/core/agent_profiles.py)
+  cwd `.ziro/` → `~/.ziro/` → installed package dir; `DATA_DIR` →
+  project-local `.ziro/data/`), [agent_profiles.py](app/core/agent_profiles.py)
   (search agents/subagents/skills across the layer chain, most-specific wins;
   per-file fallback already exists — extend it across layers), new
-  `app/cli/init.py` (`deepagent init` scaffolds `./.deepagent/` with starter
+  `app/cli/init.py` (`ziro init` scaffolds `./.ziro/` with starter
   agents/policies in the cwd), packaging CI (PyInstaller/Nuitka spec +
   GitHub Actions release matrix for the three OSes), [startup.py](app/cli/startup.py)
   (model downloads land under the resolved data dir).
@@ -921,8 +921,8 @@ Parallel-safe · Risks · Acceptance · Size.**
   search roots; every existing `load_*`/profile lookup walks it (cwd project dir
   shadows user dir shadows bundled defaults), so a project folder can ship its own
   `agents/`, `.subagents/`, `skills/`, and policy YAMLs while still inheriting
-  unset files from the user/bundled layers. `deepagent init` writes a minimal
-  `./.deepagent/`. Packaging: a `[project.scripts]` entry for pipx/PyPI first;
+  unset files from the user/bundled layers. `ziro init` writes a minimal
+  `./.ziro/`. Packaging: a `[project.scripts]` entry for pipx/PyPI first;
   then a frozen-binary build (lazy/optional audio + ML deps so the base binary
   stays sane). Keep the repo-root layout working in dev (it becomes the "bundled
   defaults" layer).
@@ -936,9 +936,9 @@ Parallel-safe · Risks · Acceptance · Size.**
   (faster-whisper/torch/spaCy) bloat/break — keep them optional extras, binary
   ships the text core; Windows/macOS path + permission quirks; data-dir migration
   for existing `./data/` users (back-compat shim).
-- **Acceptance:** `pipx install` yields a working `deepagent` on all three OSes;
-  running it in a folder with `./.deepagent/` uses that folder's agents/policies/
-  skills/subagents, falling back to user then bundled defaults; `deepagent init`
+- **Acceptance:** `pipx install` yields a working `ziro` on all three OSes;
+  running it in a folder with `./.ziro/` uses that folder's agents/policies/
+  skills/subagents, falling back to user then bundled defaults; `ziro init`
   scaffolds a project; standalone binary launches the text core without a host
   Python; dev repo-root run still works.
 - **Size:** XL.
@@ -947,7 +947,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ## 5b. Batch 3 (F20–F23) — Track H: Embeddability & Extensibility
 
-> **Batch 3** turns DeepAgent from a runtime terminal into a **library + CLI over
+> **Batch 3** turns Ziro from a runtime terminal into a **library + CLI over
 > one core**, adds a **unified capability plane** (add voice/guardrails/shell/
 > webfetch *after* install via a command or a TUI button — pip extra + model
 > download + policy flip, managed with a guided fallback for frozen/locked envs),
@@ -962,7 +962,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 ```
    ┌──────────────────────┐     ┌──────────────────────────────┐
    │ SDK FACADE (F20)      │     │ CAPABILITY REGISTRY+MGR (F21) │  (F20 ∥ F21;
-   │ deepagent/ public pkg │     │ app/capabilities/ + refactor  │   independent
+   │ ziro/ public pkg │     │ app/capabilities/ + refactor  │   independent
    │ CLI = thin SDK client │     │ voice/guardrails/shell/webfetch│  packages)
    └──────────┬───────────┘     └───────────────┬──────────────┘
               │                                  │
@@ -977,35 +977,35 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ### F20 — SDK Facade & Core/CLI Split  *(Track H · Wave 7)*
 
-- **Goal:** Publish a stable, semver'd **importable Python SDK** (`deepagent`
+- **Goal:** Publish a stable, semver'd **importable Python SDK** (`ziro`
   package) so anyone embeds the agent loop in their own codebase, with the CLI
   (F19 `main_cli` + TUI + `chat_once`) re-pointed to be a **thin client of the
   same SDK** — one core, two faces.
 - **Codebase impact:** Additive package + a driver-loop re-wire. The seam already
   exists: the F12 `TurnRunner` is the shared turn core both faces use, so the SDK
   owns "profile → `build_graph` → `TurnRunner`" and the front-ends own rendering.
-- **Files:** new `deepagent/` package (`__init__.py` public exports, `agent.py`
-  `DeepAgent`, `capabilities.py` `CapabilitiesHandle`, `types.py`),
+- **Files:** new `ziro/` package (`__init__.py` public exports, `agent.py`
+  `Ziro`, `capabilities.py` `CapabilitiesHandle`, `types.py`),
   [main.py](app/main.py) + [cli/runner.py](app/cli/runner.py) +
   [cli/chat_once.py](app/cli/chat_once.py) (construct via the SDK path),
-  [pyproject.toml](pyproject.toml) (expose `deepagent` as an importable package;
+  [pyproject.toml](pyproject.toml) (expose `ziro` as an importable package;
   console entry stays `main_cli`).
-- **Approach:** `DeepAgent(user=, agent=|flavour=, thread=, model=)` resolves an
+- **Approach:** `Ziro(user=, agent=|flavour=, thread=, model=)` resolves an
   `AgentProfile`, builds the registry + graph, and drives turns through
   `TurnRunner` — `chat`/`achat`/`stream`/`astream`, `capabilities`,
   `use_flavour`, a context manager opening/closing store + checkpointer. Advanced
-  users get `.graph` / `.as_runnable()` to mount DeepAgent as a **sub-graph** in
+  users get `.graph` / `.as_runnable()` to mount Ziro as a **sub-graph** in
   their own LangGraph (the embeddable-component path; the compiled graph is
   already a `Runnable`). The CLI re-wire keeps the `-p`/`--json` output
   byte-identical to F12.
 - **Depends on:** F12 (`TurnRunner`), F19 (packaging). Soft: F21 (capabilities
   handle), F22 (flavour arg).
-- **Parallel-safe:** Yes — owns `deepagent/`; the CLI re-wire is serialized within
+- **Parallel-safe:** Yes — owns `ziro/`; the CLI re-wire is serialized within
   Track H but parallel with Tracks A–G.
-- **Risks:** Public-surface drift (semver `deepagent` only; `app.*` internal;
+- **Risks:** Public-surface drift (semver `ziro` only; `app.*` internal;
   pin `__all__` with a surface test); CLI re-wire regressions (TurnRunner is the
   shared core — snapshot-test the `-p` contract).
-- **Acceptance:** `from deepagent import DeepAgent; DeepAgent(user="u").chat("hi")`
+- **Acceptance:** `from ziro import Ziro; Ziro(user="u").chat("hi")`
   works in a fresh venv with no repo checkout; CLI/`chat_once` ride the SDK with
   identical `-p`/JSON output; `.graph` mounts in a host LangGraph.
 - **Size:** L.
@@ -1035,7 +1035,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   `policy_targets`, `requires_restart`, and `on_enable`/`on_disable`/`detect`
   hooks. `CapabilityManager.add` detects the install env
   (`frozen`/`in_venv`/`pip_writable`/`network` → `can_pip`); when auto-capable it
-  runs `python -m pip install deepagent[<extra>]` (**only registry-declared
+  runs `python -m pip install ziro[<extra>]` (**only registry-declared
   extras**), downloads models, flips the policy in the project layer, and
   hot-loads; otherwise it does the model-download + policy-flip it can and returns
   the exact pip command, marking "deps pending" so a re-check auto-completes. One
@@ -1077,7 +1077,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   `policies`, `model`. Selecting a flavour (SDK `flavour=`, CLI `--flavour`, or
   `/flavour use`) sets the active profile to its default agent, ensures its
   capabilities via the F21 manager (auto/guided), and applies policy overrides.
-  `deepagent init --flavour coder` scaffolds `./.deepagent/` seeded from the
+  `ziro init --flavour coder` scaffolds `./.ziro/` seeded from the
   flavour. Flavours resolve through the same layer chain as agents, so a project
   can ship or override one.
 - **Depends on:** F21 (capability manager), F19 (layered config + `init`). Soft:
@@ -1281,7 +1281,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   symmetry.
 - **Config discovery becomes layered (F19):** the per-file fallback in
   [agent_profiles.py](app/core/agent_profiles.py) generalizes from "agent folder →
-  root default" to a **layer chain** (`./.deepagent/` → `~/.deepagent/` → bundled
+  root default" to a **layer chain** (`./.ziro/` → `~/.ziro/` → bundled
   package defaults). Land it as an additive `resolve_config_layers()` so every
   existing `load_*` keeps working unchanged; the repo root becomes the "bundled
   defaults" layer in dev. Audit all [paths.py](app/core/paths.py) consumers before

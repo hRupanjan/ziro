@@ -40,7 +40,7 @@
 
 ## Context
 
-DeepAgent runs **one** LangGraph loop per session: a single `AgentState`
+Ziro runs **one** LangGraph loop per session: a single `AgentState`
 (`messages`, `active_tools`, guardrail + compaction fields — see
 [`app/graph/state.py`](../../app/graph/state.py)), one persona, one progressively-loaded
 toolset. Three context-pressure valves already exist and are *orthogonal*:

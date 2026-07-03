@@ -60,7 +60,7 @@ So the screen is empty for imports + build.
    module-level imports in [`app/tui/app.py`](../../app/tui/app.py) pull torch:
    `from app.cli.runner import TurnRunner` (line 22, used **only** as a type
    annotation) and `from app.commands.builtins import register_builtins` (line 34).
-   Defer those two and `import DeepAgentTUI` costs only Textual (~1.7s the first time,
+   Defer those two and `import ZiroTUI` costs only Textual (~1.7s the first time,
    then cached) — **no torch**.
 2. **The engine already runs on its own thread.** `_launch_tui` builds the session on
    a dedicated `graph_loop` ([`app/main.py:422-446`](../../app/main.py)) and turns are
@@ -83,7 +83,7 @@ work) — but the terminal is **never blank or hung**, which is the actual compl
 
 **Goals**
 
-1. **Shell paints in <1s** (Phase 2) — `DeepAgentTUI` imports torch-free; the heavy
+1. **Shell paints in <1s** (Phase 2) — `ZiroTUI` imports torch-free; the heavy
    imports happen on the background thread.
 2. **The shell is usable immediately** — input box accepts text; transcript, header,
    and footer render; torch-free slash commands (`/help`, `/quit`, `/clear`) work.
@@ -151,7 +151,7 @@ buffers the raw text and shows a queued line; `_drain_pending` replays them in o
 once `build_ready`.
 
 ```python
-# app/tui/app.py — DeepAgentTUI (NEW state + gating)
+# app/tui/app.py — ZiroTUI (NEW state + gating)
 # __init__:
     self._pending_input: list[str] = []   # raw lines typed before the engine is ready
     self._build_ready = False             # flipped by the startup poll
@@ -226,14 +226,14 @@ stack, builds the session, and hands the runner back via `app.call_from_thread`:
 # app/main.py — _launch_tui (Phase 2 shape)
 def _launch_tui(args) -> bool:
     try:
-        from app.tui.app import DeepAgentTUI      # torch-free now → fast
+        from app.tui.app import ZiroTUI      # torch-free now → fast
     except ImportError:
         return False
     import threading, asyncio
     _silence_console_logging(); _make_console_encoding_safe()
 
     graph_loop = asyncio.new_event_loop()
-    app = DeepAgentTUI(graph_loop=graph_loop,
+    app = ZiroTUI(graph_loop=graph_loop,
                        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)))
     stop = threading.Event(); err: dict = {}
 
@@ -256,7 +256,7 @@ def _launch_tui(args) -> bool:
         finally:
             graph_loop.close()
 
-    thread = threading.Thread(target=_bg, name="deepagent-graph", daemon=True)
+    thread = threading.Thread(target=_bg, name="ziro-graph", daemon=True)
     thread.start()
     try:
         app.run()                                             # paints the shell immediately
@@ -351,7 +351,7 @@ tests/test_instant_tui.py  # NEW
    `torch` **absent** from `sys.modules` (Phase 2).
 2. **Paint before build.** Launching the TUI, the shell (input + footer) is responsive
    while `runner` is still `None`; `attach_runner` later wires it up. (Asserted by a
-   headless harness that drives `DeepAgentTUI` with a fake late-bound runner.)
+   headless harness that drives `ZiroTUI` with a fake late-bound runner.)
 3. **Input queued, not lost.** Submitting two lines while `_build_ready` is False
    buffers them (no turn starts); after `attach_runner`, both run in order through
    `_start_turn_from_text`.
@@ -367,14 +367,14 @@ tests/test_instant_tui.py  # NEW
 
 ## Testing
 
-`tests/test_instant_tui.py` — offline; drive `DeepAgentTUI` via Textual's
+`tests/test_instant_tui.py` — offline; drive `ZiroTUI` via Textual's
 `run_test()` pilot harness (already used by `tests/test_tui.py`) with a **fake runner**
 (a light object exposing `profile`, `active_model`, `thread_id`, `reasoning_effort`,
 `startup_status()`, and a recording `run_turn`), so no real graph/model is built:
 
 - **Torch-free import** — `subprocess` runs `python -c "import app.tui.app, sys;
   assert 'torch' not in sys.modules"`; exit 0.
-- **Boots without a runner** — `DeepAgentTUI(graph_loop=None)` mounts; footer renders a
+- **Boots without a runner** — `ZiroTUI(graph_loop=None)` mounts; footer renders a
   "starting…" line; `self.runner is None`, `self._build_ready is False`.
 - **Queue while booting** — submit "hello" then "world" via the pilot; assert
   `_pending_input == ["hello", "world"]` and the fake runner's `run_turn` was **not**

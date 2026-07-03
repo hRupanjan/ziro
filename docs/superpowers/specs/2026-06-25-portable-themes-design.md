@@ -9,7 +9,7 @@ command and portable, so anyone can author a theme file and use it.
 
 - **Format:** themes are **YAML** files (matches the repo's config style).
 - **Discovery:** bundled (`app/tui/themes/`) + project (`./themes/`) + personal
-  (`~/.deepagent/themes/`); later roots override earlier by name.
+  (`~/.ziro/themes/`); later roots override earlier by name.
 - **Persistence:** the chosen theme **persists** across restarts (a small prefs
   file), plus a `--theme <name>` launch flag overrides for one launch.
 
@@ -57,7 +57,7 @@ One module owns palettes; small, focused responsibilities:
 - `BUILTIN_CARBON: Palette` — the carbon palette synthesized in code, so the app is
   never themeless even if `carbon.yaml` is absent.
 - `discover_palettes() -> dict[str, Palette]` — scan the three roots in order
-  (`app/tui/themes/` → `./themes/` → `~/.deepagent/themes/`); later roots override
+  (`app/tui/themes/` → `./themes/` → `~/.ziro/themes/`); later roots override
   earlier by `name`; always include `BUILTIN_CARBON` (a `carbon.yaml` may override
   it). A malformed/unreadable file is skipped with a logged warning, never crashes.
 - `to_textual_theme(p) -> textual.theme.Theme` — build a Textual `Theme` from a
@@ -67,14 +67,14 @@ One module owns palettes; small, focused responsibilities:
 - Active-palette pointer: module-level `_ACTIVE: Palette` with `active() -> Palette`
   and `set_active(name_or_palette)`; `set_active` resolves a name through
   `discover_palettes()` and raises `KeyError` on an unknown name (caller lists).
-- `to_textual_theme(p)` names the Textual theme `f"deepagent-{p.name}"` (Textual
+- `to_textual_theme(p)` names the Textual theme `f"ziro-{p.name}"` (Textual
   keys themes by this registered name, **not** the palette name).
 - `apply_theme(app, name: str | None = None) -> bool` — resolve the palette (named,
   else `active()`), register its Textual theme on `app` (idempotent re-register is
-  fine), set `app.theme = f"deepagent-{p.name}"`, update `_ACTIVE`; wrapped so
+  fine), set `app.theme = f"ziro-{p.name}"`, update `_ACTIVE`; wrapped so
   failure returns `False` without raising. This is the **only** way the TUI changes
   theme — callers never set `app.theme` directly (they'd have to know the
-  `deepagent-` prefix and pre-register).
+  `ziro-` prefix and pre-register).
 
 Back-compat: `AMBER`/`STEEL`/`MUTED`/`ERROR` remain as the carbon literals (used by
 `carbon.yaml`'s in-code synthesis and any test that pins them), but **widgets stop
@@ -142,7 +142,7 @@ No `AgentState`/graph change. Presentation + a tiny prefs file only.
 
 - Unknown `/theme x` → print "unknown theme" + the list; no switch.
 - Malformed/partial theme YAML → skipped in discovery with a warning; others load.
-- Missing `~/.deepagent/themes/` → ignored.
+- Missing `~/.ziro/themes/` → ignored.
 - Corrupt `ui_prefs.json` → read as `{}`; the app starts in carbon.
 - `carbon` always resolvable (synthesized in code); `apply_theme` failure → `False`,
   Textual falls back to its built-in dark theme.
@@ -161,7 +161,7 @@ No `AgentState`/graph change. Presentation + a tiny prefs file only.
   re-render then contains the nord color.
 - `ui_prefs` round-trips; a corrupt file reads as `{}`.
 - TUI: `/theme nord` switches `app.theme` and persists; `/theme bogus` lists without
-  changing; `apply_theme(app, "carbon")` sets `app.theme == "deepagent-carbon"` or
+  changing; `apply_theme(app, "carbon")` sets `app.theme == "ziro-carbon"` or
   the carbon theme name.
 - REPL: `_theme` switches the console theme and persists; bare lists.
 - `--theme` flag beats the persisted pref at startup.

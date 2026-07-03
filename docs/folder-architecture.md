@@ -6,7 +6,7 @@ by `migrate_to_app.sh` (run it from the repo root in a normal shell).
 ## Target layout
 
 ```
-deepagent/                      # repo root
+ziro/                      # repo root
 ├── app/                        # ALL Python source — one importable package
 │   ├── __init__.py
 │   ├── main.py             # interactive entry point  (python -m app.main)
@@ -77,7 +77,7 @@ python -m skills.loader            # skills/ stays at the repo root
 ```
 
 Optionally declare `console_scripts` in `pyproject.toml`
-(`deepagent = "app.main:main"`, …) to run `deepagent --user X --agent default`.
+(`ziro = "app.main:main"`, …) to run `ziro --user X --agent default`.
 
 ## Import namespaces after migration
 

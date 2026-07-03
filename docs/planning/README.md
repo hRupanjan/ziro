@@ -57,9 +57,9 @@ acceptance criteria, testing, and a phased task checklist.
 > and **G** (Distribution & Packaging, plan 19) — plus three Track-E TUI add-ons
 > (15, 16, 17). Decisions locked for this batch: **packaging = pipx/PyPI primary +
 > standalone binaries later**; **project config = layered discovery**
-> (`./.deepagent/` → `~/.deepagent/` → bundled package defaults).
+> (`./.ziro/` → `~/.ziro/` → bundled package defaults).
 
-> **Batch 3 (20–23)** adds **Track H — Embeddability & Extensibility**: DeepAgent
+> **Batch 3 (20–23)** adds **Track H — Embeddability & Extensibility**: Ziro
 > becomes a **library + CLI over one core** (F20 SDK facade), gains a **unified
 > capability plane** (F21 — add voice/guardrails/shell/webfetch *after* install via
 > command or TUI button: pip extra + model download + policy flip, managed with a
@@ -92,7 +92,7 @@ Batch-2 parallel starts (after F12 TUI shipped): 15, 16 (Track E TUI add-ons) ·
 18 (Track F, MCP client layer) · 19 (Track G, packaging + layered config) — four
 workstreams, three tracks, no cross-deps. 17 follows 18 (Wave 6).
 
-Batch-3 starts (after 19/14/12 shipped): 20 (SDK facade, owns new `deepagent/`)
+Batch-3 starts (after 19/14/12 shipped): 20 (SDK facade, owns new `ziro/`)
 and 21 (capability plane, owns new `app/capabilities/`) run in parallel; 22
 (flavours) follows 21; 23 (capability TUI/commands) follows 21 + 20. Track H adds
 packages and re-points front doors — no graph topology or `AgentState` change.
@@ -128,16 +128,16 @@ voice state, queue depth, the command palette).
   manager API, never the client directly. Coordinate the `reingest_mcp_server`
   addition with `app/tools/bootstrap.py`.
 - **`app/core/agent_profiles.py` config resolution generalizes (plan 19)** — the
-  per-file fallback becomes a **layer chain** (`./.deepagent/` → `~/.deepagent/` →
+  per-file fallback becomes a **layer chain** (`./.ziro/` → `~/.ziro/` →
   bundled defaults) via an additive `resolve_config_layers()`. Land it so every
   existing `load_*` keeps working unchanged; audit `app/core/paths.py` consumers
   before repointing `PROJECT_ROOT` / `DATA_DIR`. Plans 17/18 read MCP config via
   the profile, so keep the resolver backward-compatible.
-- **`deepagent/` SDK is the public seam (plan 20)** — the importable package is
+- **`ziro/` SDK is the public seam (plan 20)** — the importable package is
   the only semver'd surface; `app.*` stays internal. The CLI / TUI / `chat_once`
   re-point to construct via the SDK, which owns "profile → `build_graph` →
   `TurnRunner`" (the F12 shared core), so the re-wire keeps the `-p`/JSON contract
-  byte-identical. Pin `deepagent.__all__` with a surface test.
+  byte-identical. Pin `ziro.__all__` with a surface test.
 - **`app/capabilities/` is a new front door over existing switches (plan 21)** —
   the `CapabilityManager` only flips existing policy YAML (loaders already read it)
   and re-registers tools/backends through existing seams (`build_local_registry`,
