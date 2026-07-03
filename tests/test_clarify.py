@@ -210,3 +210,30 @@ def test_bootstrap_skips_clarify_tool_when_disabled(monkeypatch):
     registry = bootstrap.build_local_registry(InMemoryStore())
     names = [d.qualified_name for d in registry.all_descriptors()]
     assert "clarify:ask_user_question" not in names
+
+
+# ---- core-tool wiring tests (Task 6) ----
+
+
+def test_clarify_tool_is_core_for_all_shipped_agents():
+    from app.core.agent_profiles import get_agent_profile
+
+    for agent_id in ("default", "researcher", "researcher_docker"):
+        policy = get_agent_profile(agent_id).load_tool_policy()
+        assert "clarify:ask_user_question" in policy["core_tools"], agent_id
+
+
+def test_clarify_tool_excluded_from_subagents_by_rights_intersection():
+    from app.core.agent_profiles import get_subagent_profile
+    from app.subagents.orchestrator import resolve_child_allowed
+    from app.tools.bootstrap import build_local_registry
+    from langgraph.store.memory import InMemoryStore
+
+    registry = build_local_registry(InMemoryStore())
+    # Even if the parent's rights include the tool, a child that never
+    # requests it in its own .agent.md must not inherit it.
+    parent_rights = {"clarify:ask_user_question", "rag:search_rag"}
+    for subagent_id in ("scout", "reflector", "solver"):
+        child_policy = get_subagent_profile(subagent_id).load_tool_policy()
+        allowed = resolve_child_allowed(registry, child_policy, parent_rights)
+        assert "clarify:ask_user_question" not in allowed, subagent_id
