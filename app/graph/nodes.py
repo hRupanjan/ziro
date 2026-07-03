@@ -7,6 +7,7 @@ from typing import Annotated
 from langchain_core.messages import SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
+from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 from app.graph.state import AgentState
@@ -529,6 +530,14 @@ def make_dynamic_tool_node(
                     },
                     config,
                 )
+            except GraphBubbleUp:
+                # GraphInterrupt (raised by interrupt() inside a tool — F02/F07/F-ask)
+                # must propagate uncaught so the graph pauses and returns
+                # __interrupt__; swallowing it here would silently convert every
+                # in-tool interrupt() call into an error ToolMessage instead of a
+                # real pause. Mirrors langgraph.prebuilt.tool_node.ToolNode's own
+                # `except GraphBubbleUp: raise` guard.
+                raise
             except Exception as exc:
                 logger.warning("Tool '{}' raised {}: {}", name, type(exc).__name__, exc)
                 out_messages.append(
