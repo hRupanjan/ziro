@@ -190,7 +190,8 @@ def list_model_ids(provider: str | None = None) -> list[str]:
     ``provider`` optionally filters to one vendor (the ``vendor/slug`` prefix
     of the model id, e.g. ``"anthropic"``) — see ``list_providers()`` to
     discover valid values. ``None`` (default) returns every id, unchanged
-    from prior behavior.
+    from prior behavior. Note ``provider=""`` is a filter, not "no filter" —
+    it selects only ids with no ``/`` prefix.
     """
     specs = _catalog().values()
     if provider is not None:
