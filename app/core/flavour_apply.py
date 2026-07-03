@@ -12,14 +12,23 @@ An unavailable capability NEVER hard-fails the switch: its guided steps surface 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from app.core.flavours import FlavourManifest
 
 if TYPE_CHECKING:
     from app.capabilities.manager import CapabilityManager
     from app.capabilities.models import AddResult
-    from app.commands.session import ChatSession
+
+
+class FlavourSession(Protocol):
+    """The session surface apply_flavour drives — the F14/F15 rebuild seams. Both the
+    REPL's ChatSession and the TUI's TurnRunner satisfy it structurally, so a flavour
+    applies identically through either front-end without a concrete import."""
+
+    async def rebuild_for_agent(self, agent_id: str) -> None: ...
+    async def rebuild_for_model(self, model: str) -> None: ...
+    async def rebuild_for_effort(self, effort: str) -> None: ...
 
 
 @dataclass
@@ -32,7 +41,7 @@ class ApplyFlavourResult:
 
 async def apply_flavour(
     manifest: FlavourManifest,
-    session: "ChatSession",
+    session: "FlavourSession",
     manager: "CapabilityManager",
     *,
     mode: Literal["auto", "guided"] = "auto",

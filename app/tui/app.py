@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from textual.timer import Timer
 
     from app.cli.runner import TurnResult, TurnRunner
-    from app.commands.registry import CommandRegistry
+    from app.commands.registry import Command, CommandRegistry
     from app.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
@@ -57,6 +57,23 @@ from app.tui.widgets import (
     WorkingIndicator,
     read_total_tokens,
 )
+
+
+class _LogConsole:
+    """A minimal Rich-``Console`` stand-in that redirects ``print`` into the TUI
+    transcript. The shared CommandRegistry handlers print to a Rich Console in the
+    REPL; passing one of these lets the TUI reuse them verbatim — markup strings and
+    Rich renderables (e.g. the /capability table) both render through ``RichLog``."""
+
+    def __init__(self, log: "TranscriptLog") -> None:
+        self._log = log
+
+    def print(self, *renderables: Any, **_: Any) -> None:
+        if not renderables:
+            self._log.write("")
+            return
+        for renderable in renderables:
+            self._log.write(renderable)
 
 
 class ZiroTUI(App):
@@ -765,9 +782,40 @@ class ZiroTUI(App):
         if name == "theme":
             self._switch_theme(arg, log)
             return True
-        # A recognised command with no TUI behaviour, or an unknown one.
+        # F22/F23: any command without a bespoke TUI branch above (e.g. /capability,
+        # /flavour) is delegated to the shared CommandRegistry — the same source /help
+        # already renders from. This kills the drift where a REPL command silently 404s
+        # in the TUI because nobody added it to this hardcoded chain.
+        cmd = self.commands.get(name) if self.commands else None
+        if cmd is not None:
+            self._run_registry_command(cmd, arg, log)
+            return True
+        # Genuinely unknown.
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
         return True
+
+    def _run_registry_command(self, cmd: "Command", arg: str, log: TranscriptLog) -> None:
+        """Run a shared CommandRegistry command against the live runner (which
+        duck-types as the ChatSession the handlers expect), rendering its output into
+        the transcript. A handler that queues an async apply on ``runner.pending_coro``
+        (e.g. /flavour use) is run through the standard _switch loader path."""
+        assert self.runner is not None  # only reached when build_ready
+        console = _LogConsole(log)
+        try:
+            cmd.handler(self.runner, arg, console)  # type: ignore[arg-type]
+        except Exception as exc:  # noqa: BLE001 — a bad command must not wedge the UI
+            log.write(f"[bold red]/{cmd.name} failed:[/bold red] {exc}")
+            return
+        coro = self.runner.pending_coro
+        if coro is not None:
+            self.runner.pending_coro = None
+            # A queued apply is always a real coroutine (an ``async def``); _switch
+            # marshals it onto the graph loop via run_coroutine_threadsafe.
+            self._switch(
+                cast("Coroutine[Any, Any, None]", coro),
+                f"/{cmd.name} {arg}".strip(),
+                clear=True,
+            )
 
     def _switch_theme(self, arg: str, log: TranscriptLog) -> None:
         """/theme [name]: switch the UI theme live + persist. Bare lists; unknown lists."""

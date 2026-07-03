@@ -69,6 +69,9 @@ class _FakeRunner:
     emit_state: bool = False
     runs: list = field(default_factory=list)
     switches: list = field(default_factory=list)
+    # F22/F23: the flavour/capability surface the shared CommandRegistry handlers read.
+    pending_coro: Any = None
+    active_flavour: str | None = None
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []
@@ -978,6 +981,23 @@ async def test_voice_command_reports_disabled():
         handled = await app._handle_command("/voice on")
         assert handled is True
         assert app._voice_on is False  # stayed off (policy disabled)
+
+
+async def test_flavour_and_capability_route_through_registry():
+    # Regression: /flavour and /capability have no bespoke branch in _handle_command;
+    # they must be delegated to the shared CommandRegistry, NOT reported as "Unknown
+    # command" (the drift bug where a REPL command silently 404s in the TUI).
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        for line in ("/flavour", "/capability", "/cap"):
+            handled = await app._handle_command(line)
+            assert handled is True, line
+        text = _transcript_text(app)
+        assert "Unknown command" not in text
+        # /flavour list rendered its header through the Console→transcript bridge.
+        assert "Flavours:" in text
 
 
 async def test_voice_command_toggles_when_enabled():
