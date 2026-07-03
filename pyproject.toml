@@ -1,5 +1,5 @@
 [project]
-name = "deepagent-test"
+name = "ziro"
 version = "0.1.0"
 description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and Langfuse"
 readme = "README.md"
@@ -81,6 +81,6 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project.scripts]
-deepagent      = "app.main:main"
-deepagent-once = "app.cli.chat_once:main"
+ziro      = "app.main:main"
+ziro-once = "app.cli.chat_once:main"
 manage-agents  = "app.cli.manage_agents:main"

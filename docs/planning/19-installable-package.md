@@ -540,7 +540,7 @@ manage-agents  = "app.cli.manage_agents:main" # kept
 guardrails-local = ["presidio-analyzer>=2.2", "llama-cpp-python>=0.3",
                     "en_core_web_lg @ https://github.com/explosion/spacy-models/..."]
 voice-local      = ["faster-whisper>=1.0", "piper-tts>=1.2", "sounddevice>=0.4"]
-all              = ["deepagent-test[guardrails-local,voice-local]"]
+all              = ["ziro[guardrails-local,voice-local]"]
 
 # Ship the bundled defaults layer INSIDE the wheel: agents (incl. .subagents, all
 # YAML/MD) and the skills tree. hatchling already packages the `app` + `skills`
