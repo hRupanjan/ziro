@@ -27,7 +27,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from loguru import logger
 
-from app.core.paths import PROJECT_ROOT
+from app.core.paths import WORKSPACE_ROOT
 from app.tools.shell_models import GateDecision, ShellConfig
 
 # F27: Git Bash install locations probed on Windows when interpreter=="bash" and no
@@ -260,7 +260,7 @@ class ShellGate:
 
     def __init__(self, cfg: ShellConfig):
         self._cfg = cfg
-        root = Path(cfg.workdir) if cfg.workdir else PROJECT_ROOT
+        root = Path(cfg.workdir) if cfg.workdir else WORKSPACE_ROOT
         self._root = root.resolve()
         self._allow = [re.compile(p) for p in cfg.allow]
         self._deny = [re.compile(p) for p in cfg.effective_deny]

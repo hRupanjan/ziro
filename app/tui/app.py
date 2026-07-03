@@ -961,12 +961,13 @@ class ZiroTUI(App):
         from pathlib import Path
 
         from app.graph.state import extract_text
+        from app.core.paths import resolve_workspace_data_dir
 
         assert self.runner is not None  # /save command handler — reached when build_ready
         log = self.query_one(TranscriptLog)
         target = (
             Path(arg) if arg
-            else Path(f"./data/transcripts/{self.runner.thread_id}.json")
+            else resolve_workspace_data_dir() / "transcripts" / f"{self.runner.thread_id}.json"
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         msgs = await self._submit(self.runner.get_state_messages())

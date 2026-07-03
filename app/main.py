@@ -423,24 +423,28 @@ def _silence_console_logging() -> None:
     """Redirect loguru + stdlib logging off the console to a file.
 
     The Textual TUI owns the terminal (alt-screen); any stray log line corrupts the
-    rendered UI. Route everything to ./data/logs/tui.log, silence ML-library output
-    (:func:`_silence_ml_output`), and log uncaught thread exceptions (a silent thread
-    death otherwise wedges the UI with no trace). Runs before the runner is built."""
+    rendered UI. Route everything to the per-project logs dir, silence ML-library
+    output (:func:`_silence_ml_output`), and log uncaught thread exceptions (a silent
+    thread death otherwise wedges the UI with no trace). Runs before the runner is
+    built."""
     import logging
-    import os
 
     from loguru import logger
 
+    from app.core.paths import resolve_workspace_data_dir
+
     _silence_ml_output()
 
-    os.makedirs("./data/logs", exist_ok=True)
+    log_dir = resolve_workspace_data_dir() / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = str(log_dir / "tui.log")
     logger.remove()  # drop loguru's default stderr sink
-    logger.add("./data/logs/tui.log", level="INFO", enqueue=True)
+    logger.add(log_file, level="INFO", enqueue=True)
     # stdlib logging (httpx, langchain, mcp, …) → same file, off the console.
     root = logging.getLogger()
     for h in list(root.handlers):
         root.removeHandler(h)
-    root.addHandler(logging.FileHandler("./data/logs/tui.log", encoding="utf-8"))
+    root.addHandler(logging.FileHandler(log_file, encoding="utf-8"))
     root.setLevel(logging.WARNING)
 
     import threading

@@ -12,7 +12,6 @@ over ``MemoryStore`` so existing callers keep working.
 
 from __future__ import annotations
 
-import os
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -87,10 +86,15 @@ def get_store():
             yield store
     else:
         from langgraph.store.sqlite import SqliteStore
+        from app.core.paths import resolve_user_data_dir
 
-        os.makedirs("./data", exist_ok=True)
+        # Memories are per-user — keyed by user_id, they follow the user across
+        # projects, so they live under ~/.ziro (never inside a repo).
+        user_dir = resolve_user_data_dir()
+        user_dir.mkdir(parents=True, exist_ok=True)
+        db_path = str(user_dir / "memories.db")
         try:
-            with SqliteStore.from_conn_string("./data/memories.db", index=index) as store:
+            with SqliteStore.from_conn_string(db_path, index=index) as store:
                 store.setup()
                 yield store
                 return
@@ -98,7 +102,7 @@ def get_store():
             if index is None:
                 raise
             logger.warning("sqlite index setup failed; retrying without index: {}", exc)
-        with SqliteStore.from_conn_string("./data/memories.db") as store:
+        with SqliteStore.from_conn_string(db_path) as store:
             store.setup()
             yield store
 

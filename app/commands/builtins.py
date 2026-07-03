@@ -61,10 +61,12 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
     Reads the checkpointed messages via the graph state. No store schema change;
     an empty/locked thread writes an empty list rather than raising."""
+    from app.core.paths import resolve_workspace_data_dir
+
     target = (
         Path(arg.strip())
         if arg.strip()
-        else Path(f"./data/transcripts/{session.thread_id}.json")
+        else resolve_workspace_data_dir() / "transcripts" / f"{session.thread_id}.json"
     )
     target.parent.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []

@@ -8,10 +8,12 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
 from app.core.config import USE_PRODUCTION, DATABASE_URL, get_embeddings
+from app.core.paths import BUNDLED_SKILLS_DIR, resolve_workspace_data_dir
 
 _CACHE: dict[str, Optional[VectorStore]] = {}
 
-_SKILLS_DIR = "./skills"
+# Bundled skills (layered project/user skill discovery is F19b).
+_SKILLS_DIR = str(BUNDLED_SKILLS_DIR)
 
 
 def _load_vectorstore(collection: str):
@@ -33,7 +35,7 @@ def _load_vectorstore(collection: str):
         except Exception as e:
             print(f"Warning: could not connect to PGVector collection '{collection}': {e}")
     else:
-        faiss_path = os.path.join("./data", f"faiss_{collection}")
+        faiss_path = os.path.join(str(resolve_workspace_data_dir()), f"faiss_{collection}")
         if os.path.isdir(faiss_path):
             try:
                 from langchain_community.vectorstores import FAISS

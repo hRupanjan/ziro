@@ -6,8 +6,8 @@ from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from app.core.config import USE_PRODUCTION, DATABASE_URL, get_embeddings
+from app.core.paths import resolve_workspace_data_dir
 
-FAISS_BASE = "./data"
 CHUNK_SIZE = 1000
 CHUNK_OVERLAP = 200
 
@@ -36,9 +36,10 @@ def index_documents(sources: list[str], collection: str = "docs") -> int:
     else:
         from langchain_community.vectorstores import FAISS
 
-        os.makedirs(FAISS_BASE, exist_ok=True)
+        faiss_base = str(resolve_workspace_data_dir())
+        os.makedirs(faiss_base, exist_ok=True)
         vs = FAISS.from_documents(splits, embeddings)
-        vs.save_local(os.path.join(FAISS_BASE, f"faiss_{collection}"))
+        vs.save_local(os.path.join(faiss_base, f"faiss_{collection}"))
 
     print(f"Indexed {len(splits)} chunks into '{collection}'")
     return len(splits)
@@ -66,9 +67,10 @@ def index_raw_documents(docs: list[Document], collection: str = "docs") -> int:
     else:
         from langchain_community.vectorstores import FAISS
 
-        os.makedirs(FAISS_BASE, exist_ok=True)
+        faiss_base = str(resolve_workspace_data_dir())
+        os.makedirs(faiss_base, exist_ok=True)
         vs = FAISS.from_documents(splits, embeddings)
-        vs.save_local(os.path.join(FAISS_BASE, f"faiss_{collection}"))
+        vs.save_local(os.path.join(faiss_base, f"faiss_{collection}"))
 
     return len(splits)
 
