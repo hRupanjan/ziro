@@ -11,6 +11,13 @@ link-local targets (``block_private_hosts``) plus an explicit ``denylist_hosts``
 only ``allowed_schemes`` (http/https by default) are permitted. HTML is reduced to
 text with the stdlib parser (no extra dependency) and truncated to
 ``max_content_chars``.
+
+Response cache (F-cache): successful payloads are memoized in an in-memory
+:class:`CacheService` keyed by the *final* URL (the post-redirect URL the
+server actually served). Refusals, transport errors, and empty responses
+bypass the cache so transient failures are not pinned. The cache is opt-out
+via ``WebFetchConfig.cache_enabled=False`` and is shared between every tool
+built by ``make_webfetch_tools(cfg)`` — one process, one cache per config.
 """
 
 from __future__ import annotations
@@ -22,6 +29,7 @@ from urllib.parse import urlparse
 
 from langchain_core.tools import tool
 
+from app.core.cache import CacheConfig, CacheService
 from app.webfetch.models import WebFetchConfig
 
 # Tags whose textual content is noise, not page content.
@@ -115,6 +123,17 @@ def _validate(url: str, cfg: WebFetchConfig) -> str | None:
 def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
     """Build the ``web_fetch`` deferred tool bound to ``cfg``."""
     wcfg = cfg or WebFetchConfig()
+    # One cache per tool factory call. Shared across invocations of the tool
+    # itself, but isolated from any other tool built elsewhere with a
+    # different config — process-local and bounded by ``cache_max_size``.
+    cache = CacheService(
+        CacheConfig(
+            enabled=wcfg.cache_enabled,
+            max_size=wcfg.cache_max_size,
+            default_ttl_seconds=wcfg.cache_ttl_seconds,
+            key_prefix="webfetch:",
+        )
+    )
 
     @tool
     def web_fetch(url: str) -> str:
@@ -122,7 +141,10 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
 
         Use to read documentation, articles, or any public http/https page the user
         references. Returns plain text (HTML stripped) truncated to a fixed length.
-        Private, loopback, and denylisted hosts are refused for safety."""
+        Private, loopback, and denylisted hosts are refused for safety. Successful
+        responses are cached in-memory for ``cache_ttl_seconds`` (default 5 min) so
+        repeated reads of the same URL do not re-hit the network; set
+        ``cache_enabled=False`` on the policy to disable."""
         reason = _validate(url, wcfg)
         if reason:
             return f"web_fetch refused: {reason}."
@@ -130,6 +152,15 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
         # Imported lazily so the dependency only loads when the tool actually runs
         # (it is deferred — most threads never activate it).
         import httpx
+
+        # Fast path: a previous call to this exact URL already produced a
+        # success payload — return it without touching the network. We do this
+        # BEFORE the redirect walk because most calls are direct (no redirect)
+        # and a hit here is the cheapest possible outcome.
+        if cache.enabled:
+            hit = cache.get(url)
+            if hit is not None:
+                return hit
 
         # Walk redirects manually with follow_redirects=False so EVERY hop is
         # validated *before* the request fires. Auto-follow would connect to an
@@ -159,6 +190,17 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
         except httpx.HTTPError as e:
             return f"web_fetch error: {type(e).__name__} fetching {url}: {e}."
 
+        final_url = str(resp.url)
+        # Slow-path cache check: if a *previous* call to a redirector landed on
+        # this same final URL, we can short-circuit. (We still incurred one
+        # redirect-hop's network cost to discover that — that's the trade-off
+        # for keying under the final URL: a redirector can map to many final
+        # URLs and the user wants each final response cached independently.)
+        if cache.enabled and final_url != url:
+            hit = cache.get(final_url)
+            if hit is not None:
+                return hit
+
         content_type = resp.headers.get("content-type", "").lower()
         body = resp.text
         text = _html_to_text(body) if "html" in content_type else body
@@ -168,6 +210,20 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
             text = text[: wcfg.max_content_chars] + "\n…[truncated]"
         if not text:
             return f"web_fetch: {url} returned no extractable text (content-type: {content_type})."
-        return f"Fetched {resp.url}:\n\n{text}"
+        result = f"Fetched {resp.url}:\n\n{text}"
+
+        # Only cache successful, non-empty payloads. Errors and empty responses
+        # are deliberately NOT cached so a transient 503 or a page that loads
+        # later stays reachable. We store under BOTH the final URL (the
+        # post-redirect URL the server actually served) AND the user-supplied
+        # URL so a repeat call to a redirector short-circuits before even
+        # touching httpx. Both entries share the same TTL, so a redirector
+        # that changes its destination invalidates both at the same time.
+        if cache.enabled:
+            cache.set(final_url, result)
+            if final_url != url:
+                cache.set(url, result)
+
+        return result
 
     return [web_fetch]

@@ -49,6 +49,7 @@ dependencies = [
     "llama-cpp-python>=0.3",
     "loguru>=0.7.3",
     "textual>=8.2.7",
+    "cachetools>=5.3", # TTL/LRU cache backend (F-cache)
 ]
 
 [dependency-groups]

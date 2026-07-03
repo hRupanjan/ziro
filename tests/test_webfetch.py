@@ -183,6 +183,259 @@ def test_redirect_to_private_host_is_refused(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# F-cache — successful payloads are memoized, errors/refusals are not
+# --------------------------------------------------------------------------- #
+class _CountingResp:
+    """Stand-in for httpx.Response that records when it was instantiated."""
+
+    instances = 0  # class-level counter for "how many responses were built"
+
+    def __init__(self, *, status_code: int = 200, text: str = "", url: str,
+                 headers: dict | None = None, is_redirect: bool = False,
+                 next_url: str | None = None) -> None:
+        _CountingResp.instances += 1
+        self.status_code = status_code
+        self.text = text
+        self.url = url
+        self.headers = headers or {"content-type": "text/plain"}
+        self.is_redirect = is_redirect
+
+        class _NextReq:
+            def __init__(self, u: str) -> None:
+                self.url = u
+
+        self.next_request = _NextReq(next_url) if next_url else None
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            import httpx
+            request = httpx.Request("GET", self.url)
+            response = httpx.Response(self.status_code, request=request)
+            raise httpx.HTTPStatusError(
+                f"{self.status_code}", request=request, response=response
+            )
+
+
+class _CountingClient:
+    """httpx.Client stand-in that records the call sequence and serves canned
+    responses from a per-URL queue."""
+
+    def __init__(self, *a, **k) -> None:
+        self.calls: list[str] = []
+        self._responses: dict[str, list] = {}
+
+    def add_response(self, url: str, resp) -> None:
+        self._responses.setdefault(url, []).append(resp)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get(self, url: str):
+        self.calls.append(url)
+        queue = self._responses.get(url, [])
+        assert queue, f"no canned response for {url}"
+        return queue.pop(0)
+
+
+def test_web_fetch_second_call_returns_cached_body_without_network(monkeypatch):
+    """A repeat fetch of the same URL should be served from the in-memory cache
+    and must not construct a second httpx.Response (the network call site)."""
+    from app.webfetch import tool as webtool
+
+    # Reset the class-level counter so other tests don't bleed in.
+    _CountingResp.instances = 0
+    client = _CountingClient()
+    client.add_response(
+        "https://example.com/page",
+        _CountingResp(
+            url="https://example.com/page",
+            text="Hello cached world",
+            headers={"content-type": "text/plain"},
+        ),
+    )
+    # httpx is imported lazily inside the tool, so patch the real module
+    # globally — the tool's `import httpx` binds the same (patched)
+    # module object.
+    monkeypatch.setattr("httpx.Client", lambda *a, **k: client)
+
+    tool = _get_tool(WebFetchConfig(cache_enabled=True, cache_ttl_seconds=60.0))
+
+    out1 = tool.invoke({"url": "https://example.com/page"})
+    out2 = tool.invoke({"url": "https://example.com/page"})
+
+    assert "Hello cached world" in out1
+    assert out1 == out2  # the cached payload is byte-for-byte the same
+    # The network was hit exactly ONCE — the second call was served from cache.
+    assert _CountingResp.instances == 1, (
+        f"expected 1 response built, got {_CountingResp.instances}"
+    )
+    assert client.calls == ["https://example.com/page"]
+
+
+def test_web_fetch_cache_disabled_hits_network_each_time(monkeypatch):
+    """With ``cache_enabled=False`` the second fetch must reach httpx again."""
+    from app.webfetch import tool as webtool
+
+    _CountingResp.instances = 0
+    client = _CountingClient()
+    client.add_response(
+        "https://example.com/no-cache",
+        _CountingResp(
+            url="https://example.com/no-cache",
+            text="hi",
+            headers={"content-type": "text/plain"},
+        ),
+    )
+    client.add_response(
+        "https://example.com/no-cache",
+        _CountingResp(
+            url="https://example.com/no-cache",
+            text="hi",
+            headers={"content-type": "text/plain"},
+        ),
+    )
+    # httpx is imported lazily inside the tool, so patch the real module
+    # globally — the tool's `import httpx` binds the same (patched)
+    # module object.
+    monkeypatch.setattr("httpx.Client", lambda *a, **k: client)
+
+    tool = _get_tool(WebFetchConfig(cache_enabled=False))
+    out1 = tool.invoke({"url": "https://example.com/no-cache"})
+    out2 = tool.invoke({"url": "https://example.com/no-cache"})
+    assert "hi" in out1
+    assert "hi" in out2
+    assert client.calls == [
+        "https://example.com/no-cache",
+        "https://example.com/no-cache",
+    ]
+
+
+def test_web_fetch_cache_keyed_by_final_url_after_redirect(monkeypatch):
+    """A redirector → final URL pattern should populate the cache under the
+    final URL (the post-redirect URL the server actually served)."""
+    from app.webfetch import tool as webtool
+
+    # Use literal public IPs so the SSRF guard (which calls getaddrinfo) does
+    # not trip before we ever reach the redirect walk.
+    REDIR = "http://93.184.216.34/jump"
+    FINAL = "http://93.184.216.35/landed"
+
+    _CountingResp.instances = 0
+    client = _CountingClient()
+    client.add_response(
+        REDIR,
+        _CountingResp(
+            url=REDIR,
+            is_redirect=True,
+            next_url=FINAL,
+        ),
+    )
+    client.add_response(
+        FINAL,
+        _CountingResp(
+            url=FINAL,
+            text="landed content",
+            headers={"content-type": "text/plain"},
+        ),
+    )
+    # httpx is imported lazily inside the tool, so patch the real module
+    # globally — the tool's `import httpx` binds the same (patched)
+    # module object.
+    monkeypatch.setattr("httpx.Client", lambda *a, **k: client)
+
+    tool = _get_tool(WebFetchConfig(cache_enabled=True))
+    out1 = tool.invoke({"url": REDIR})
+    out2 = tool.invoke({"url": REDIR})
+
+    assert "landed content" in out1
+    assert out1 == out2
+    # First call: 2 network hits (redir + final). Second call: 0 (cached under
+    # the final URL, so the second invocation short-circuits before even
+    # opening an httpx.Client).
+    assert client.calls == [REDIR, FINAL]
+    assert _CountingResp.instances == 2  # only the first pass built responses
+
+
+def test_web_fetch_does_not_cache_http_error(monkeypatch):
+    """An HTTP 500 should NOT be cached — a retry should reach the network."""
+    from app.webfetch import tool as webtool
+
+    _CountingResp.instances = 0
+    client = _CountingClient()
+    bad = _CountingResp(
+        url="http://93.184.216.34/x",
+        text="",
+        headers={"content-type": "text/plain"},
+    )
+    bad.status_code = 500
+    client.add_response("http://93.184.216.34/x", bad)
+    # Second call: succeed. If the first 500 had been cached, we would see
+    # the cached error message instead of the new success body.
+    client.add_response(
+        "http://93.184.216.34/x",
+        _CountingResp(
+            url="http://93.184.216.34/x",
+            text="now ok",
+            headers={"content-type": "text/plain"},
+        ),
+    )
+    # httpx is imported lazily inside the tool, so patch the real module
+    # globally — the tool's `import httpx` binds the same (patched)
+    # module object.
+    monkeypatch.setattr("httpx.Client", lambda *a, **k: client)
+
+    tool = _get_tool(WebFetchConfig(cache_enabled=True))
+    out1 = tool.invoke({"url": "http://93.184.216.34/x"})
+    out2 = tool.invoke({"url": "http://93.184.216.34/x"})
+
+    assert "error" in out1.lower()  # first call saw the 500
+    assert "now ok" in out2  # second call reached the network again
+    assert client.calls == ["http://93.184.216.34/x", "http://93.184.216.34/x"]
+
+
+def test_web_fetch_does_not_cache_empty_content(monkeypatch):
+    """A page that returns no extractable text should not be cached — it may
+    load later, and caching the empty result would pin a stale empty answer."""
+    from app.webfetch import tool as webtool
+
+    URL = "http://93.184.216.34/y"  # literal public IP avoids DNS lookup
+
+    _CountingResp.instances = 0
+    client = _CountingClient()
+    client.add_response(
+        URL,
+        _CountingResp(
+            url=URL,
+            text="",
+            headers={"content-type": "text/plain"},
+        ),
+    )
+    client.add_response(
+        URL,
+        _CountingResp(
+            url=URL,
+            text="real content",
+            headers={"content-type": "text/plain"},
+        ),
+    )
+    # httpx is imported lazily inside the tool, so patch the real module
+    # globally — the tool's `import httpx` binds the same (patched)
+    # module object.
+    monkeypatch.setattr("httpx.Client", lambda *a, **k: client)
+
+    tool = _get_tool(WebFetchConfig(cache_enabled=True))
+    out1 = tool.invoke({"url": URL})
+    out2 = tool.invoke({"url": URL})
+
+    assert "no extractable text" in out1.lower()
+    assert "real content" in out2
+    assert client.calls == [URL, URL]
+
+
+# --------------------------------------------------------------------------- #
 # bootstrap registration — gated by enabled (mirrors handoff)
 # --------------------------------------------------------------------------- #
 def test_bootstrap_registers_webfetch_tool():
