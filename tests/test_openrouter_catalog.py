@@ -114,3 +114,58 @@ def test_spec_from_dict_derives_provider_when_key_absent():
     }
     restored = ms._spec_from_dict(d)
     assert restored.provider == "openai"
+
+
+# --------------------------------------------------------------------------- #
+# list_model_ids / list_providers
+# --------------------------------------------------------------------------- #
+def _spec(model_id, provider):
+    return ModelSpec(model_id, None, None, frozenset(), provider=provider)
+
+
+def test_list_model_ids_no_filter_returns_all_sorted(monkeypatch):
+    _seed(
+        monkeypatch,
+        {
+            "openai/gpt-4o": _spec("openai/gpt-4o", "openai"),
+            "anthropic/claude-3.5-sonnet": _spec("anthropic/claude-3.5-sonnet", "anthropic"),
+        },
+    )
+    assert ms.list_model_ids() == ["anthropic/claude-3.5-sonnet", "openai/gpt-4o"]
+
+
+def test_list_model_ids_filters_by_provider(monkeypatch):
+    _seed(
+        monkeypatch,
+        {
+            "openai/gpt-4o": _spec("openai/gpt-4o", "openai"),
+            "anthropic/claude-3.5-sonnet": _spec("anthropic/claude-3.5-sonnet", "anthropic"),
+            "anthropic/claude-3-opus": _spec("anthropic/claude-3-opus", "anthropic"),
+        },
+    )
+    assert ms.list_model_ids(provider="anthropic") == [
+        "anthropic/claude-3-opus",
+        "anthropic/claude-3.5-sonnet",
+    ]
+
+
+def test_list_model_ids_unknown_provider_returns_empty(monkeypatch):
+    _seed(monkeypatch, {"openai/gpt-4o": _spec("openai/gpt-4o", "openai")})
+    assert ms.list_model_ids(provider="ghost-vendor") == []
+
+
+def test_list_providers_returns_sorted_distinct(monkeypatch):
+    _seed(
+        monkeypatch,
+        {
+            "openai/gpt-4o": _spec("openai/gpt-4o", "openai"),
+            "anthropic/claude-3.5-sonnet": _spec("anthropic/claude-3.5-sonnet", "anthropic"),
+            "anthropic/claude-3-opus": _spec("anthropic/claude-3-opus", "anthropic"),
+        },
+    )
+    assert ms.list_providers() == ["anthropic", "openai"]
+
+
+def test_list_providers_excludes_empty_provider(monkeypatch):
+    _seed(monkeypatch, {"no-vendor-prefix": _spec("no-vendor-prefix", "")})
+    assert ms.list_providers() == []

@@ -184,9 +184,23 @@ def _catalog() -> dict[str, ModelSpec]:
     return _CATALOG
 
 
-def list_model_ids() -> list[str]:
-    """Sorted OpenRouter model ids from the cached catalog (empty if offline)."""
-    return sorted(_catalog().keys())
+def list_model_ids(provider: str | None = None) -> list[str]:
+    """Sorted OpenRouter model ids from the cached catalog (empty if offline).
+
+    ``provider`` optionally filters to one vendor (the ``vendor/slug`` prefix
+    of the model id, e.g. ``"anthropic"``) — see ``list_providers()`` to
+    discover valid values. ``None`` (default) returns every id, unchanged
+    from prior behavior.
+    """
+    specs = _catalog().values()
+    if provider is not None:
+        return sorted(s.id for s in specs if s.provider == provider)
+    return sorted(s.id for s in specs)
+
+
+def list_providers() -> list[str]:
+    """Sorted distinct vendor prefixes currently in the cached catalog."""
+    return sorted({s.provider for s in _catalog().values() if s.provider})
 
 
 def get_model_spec(model: str | None) -> ModelSpec | None:
