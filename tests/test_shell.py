@@ -240,6 +240,11 @@ def _registry_with_shell(enabled: bool):
 
             return WebFetchConfig(enabled=False)
 
+        def load_clarify_config(self):
+            from app.clarify.models import ClarifyConfig
+
+            return ClarifyConfig(enabled=False)
+
     from langgraph.store.memory import InMemoryStore
 
     return build_local_registry(InMemoryStore(), profile=_Profile())
