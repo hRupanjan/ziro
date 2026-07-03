@@ -495,3 +495,9 @@ def test_render_interactive_ask_user_question_freetext_is_other(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda *a: "SAML please")
     resp = render_interactive(_clarify_request())
     assert resp.payload["answers"]["Auth method"] == "Other: SAML please"
+
+
+def test_render_interactive_ask_user_question_out_of_range_number_is_other(monkeypatch):
+    monkeypatch.setattr("builtins.input", lambda *a: "5")
+    resp = render_interactive(_clarify_request())
+    assert resp.payload["answers"]["Auth method"] == "Other: 5"
