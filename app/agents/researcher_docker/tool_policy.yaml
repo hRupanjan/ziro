@@ -8,6 +8,7 @@ core_tools:
   - "tasks:write_todos"
   - "tasks:update_todo"
   - "handoff:request_handoff"
+  - "clarify:ask_user_question"
   - "fs:read_file"
   - "fs:grep"
   - "fs:glob_files"

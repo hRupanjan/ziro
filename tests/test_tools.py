@@ -262,6 +262,72 @@ def test_dynamic_tool_node_rejects_unactivated_tool():
     assert "not active" in msgs[0].content
 
 
+def test_dynamic_tool_node_propagates_graph_interrupt():
+    """A tool that calls interrupt() from inside its own body (F02/F07/F-ask
+    pattern) must pause the whole graph, not have its GraphInterrupt swallowed
+    into an error ToolMessage. GraphInterrupt < GraphBubbleUp < Exception, so a
+    bare `except Exception` around tool.ainvoke(...) silently breaks every
+    in-tool interrupt() call — this guards the `except GraphBubbleUp: raise` fix.
+
+    interrupt() requires a real Pregel execution context (checkpointer-backed
+    scratchpad), so this drives make_dynamic_tool_node through an actual
+    compiled graph — calling the node function directly, outside a graph
+    invocation, does not reproduce the bug this guards against. Uses the real
+    AgentState schema (not a custom TypedDict): add_node infers the node's
+    input schema from its `state: AgentState` type hint, so a differently
+    shaped custom schema collides with AgentState's own channel definitions
+    (e.g. active_tools' ReplaceActiveTools reducer) as soon as both are
+    registered against the same StateGraph.
+    """
+    from langchain_core.messages import HumanMessage, AIMessage
+    from langchain_core.messages.tool import tool_call
+    from langgraph.checkpoint.memory import InMemorySaver
+    from langgraph.graph import END, StateGraph
+    from langgraph.types import interrupt
+    from app.graph.nodes import make_dynamic_tool_node
+    from app.graph.state import AgentState
+
+    def _pausing_fn(query: str) -> str:
+        interrupt({"reason": "needs clarification"})
+        return "unreachable"
+
+    pausing_tool = StructuredTool.from_function(
+        _pausing_fn, name="pause_me", description="Pauses via interrupt()."
+    )
+    reg = ToolRegistry()
+    reg.register(pausing_tool, "demo")
+    node = make_dynamic_tool_node(core_tools=[], meta_tools=[], registry=reg)
+
+    builder = StateGraph(AgentState)
+    builder.add_node("tools", node)
+    builder.set_entry_point("tools")
+    builder.add_edge("tools", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+
+    tc = tool_call(name="pause_me", args={"query": "x"}, id="tc3")
+    ai_msg = AIMessage(content="", tool_calls=[tc])
+    config = {"configurable": {"thread_id": "interrupt-guard", "user_id": "tester"}}
+    result = asyncio.run(
+        graph.ainvoke(
+            {
+                "messages": [HumanMessage(content="hi"), ai_msg],
+                "active_tools": ["demo:pause_me"],
+                "guardrail_blocked": False,
+                "guardrail_reason": "",
+                "guardrail_category": "",
+            },
+            config=config,
+        )
+    )
+    # Before the fix: the bare `except Exception` swallowed GraphInterrupt into
+    # an error ToolMessage — no __interrupt__ surfaced. After the fix: the
+    # graph genuinely pauses.
+    assert result.get("__interrupt__"), (
+        "GraphInterrupt must propagate and pause the graph, not be swallowed "
+        "into an error ToolMessage"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Phase 2 — index_descriptions + semantic search
 # ---------------------------------------------------------------------------

@@ -33,6 +33,7 @@ class InterruptKind(str, Enum):
     TOOL_PERMISSION = "tool_permission"  # plan 06
     HANDOFF = "handoff"                   # plan 07
     VALIDATION = "validation"             # generic re-prompt / collect-missing-data
+    ASK_USER_QUESTION = "ask_user_question"  # LLM-initiated clarifying questions
 
 
 class InterruptRequest(BaseModel):
@@ -105,6 +106,23 @@ def request_handoff(reason: str, context: Optional[dict[str, Any]] = None) -> In
     )
 
 
+def request_ask_user_question(
+    questions: list[dict[str, Any]], *, default: str = "__best_effort__"
+) -> InterruptResponse:
+    """Ask-user-question entry point. Returns the human's structured answers
+    (``resp.payload["answers"]``) or the best-effort sentinel when no human
+    is present (headless drivers)."""
+    return raise_interrupt(
+        InterruptRequest(
+            kind=InterruptKind.ASK_USER_QUESTION,
+            reason="Agent needs clarification",
+            payload={"questions": questions},
+            options=[],                 # structured per-question answers, not a flat option list
+            default_action=default,
+        )
+    )
+
+
 # ---- Driver-side rendering (used by main.py / chat_once.py) ----
 
 def render_interactive(req: InterruptRequest, console: "Console | None" = None) -> InterruptResponse:
@@ -112,6 +130,9 @@ def render_interactive(req: InterruptRequest, console: "Console | None" = None) 
 
     ``console`` is a ``rich.Console`` (optional); falls back to builtin ``input()``.
     """
+    if req.kind == InterruptKind.ASK_USER_QUESTION:
+        return _render_ask_user_question(req, console)
+
     prompt = _format_prompt(req)
     if console is not None:
         console.print(prompt)
@@ -129,6 +150,37 @@ def render_interactive(req: InterruptRequest, console: "Console | None" = None) 
     if req.options and choice not in req.options:
         choice = req.default_action or req.options[-1]
     return InterruptResponse(action=choice, source="human")
+
+
+def _render_ask_user_question(
+    req: InterruptRequest, console: "Console | None" = None
+) -> InterruptResponse:
+    """One question at a time: numbered options, comma-separated for multi-select,
+    blank defaults to the first option, any non-numeric line is free-text "Other"."""
+    say = console.print if console is not None else print
+    ask = (lambda p: console.input(p)) if console is not None else input
+
+    answers: dict[str, list[str] | str] = {}
+    for q in req.payload.get("questions", []):
+        header = q["header"]
+        options = q["options"]
+        say(f"\n[bold yellow]?[/bold yellow] {q['question']}" if console else f"\n? {q['question']}")
+        for i, opt in enumerate(options, 1):
+            desc = f" — {opt['description']}" if opt.get("description") else ""
+            say(f"  {i}. {opt['label']}{desc}")
+        raw = ask(f"{header} [1-{len(options)}, blank=1, or type free text]: ").strip()
+
+        if not raw:
+            answers[header] = [options[0]["label"]]
+            continue
+
+        tokens = [t.strip() for t in raw.split(",")]
+        if all(t.isdigit() and 1 <= int(t) <= len(options) for t in tokens):
+            answers[header] = [options[int(t) - 1]["label"] for t in tokens]
+        else:
+            answers[header] = f"Other: {raw}"
+
+    return InterruptResponse(action="answered", payload={"answers": answers}, source="human")
 
 
 def render_non_interactive(req: InterruptRequest) -> InterruptResponse:

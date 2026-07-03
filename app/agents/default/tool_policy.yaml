@@ -15,6 +15,7 @@ core_tools:
   - "tasks:update_todo"
   - "handoff:request_handoff"
   - "webfetch:web_fetch"
+  - "clarify:ask_user_question"
   - "subagent:spawn_subagent"
   - "subagent:dispatch_subagents"
   - "fs:read_file"

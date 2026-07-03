@@ -111,6 +111,48 @@ def test_approval_modal(snap_compare):
                         run_before=run_before)
 
 
+def test_question_modal(snap_compare):
+    from app.graph.interrupts import InterruptKind, InterruptRequest
+
+    async def run_before(pilot):
+        req = InterruptRequest(
+            kind=InterruptKind.ASK_USER_QUESTION,
+            reason="clarify",
+            payload={
+                "questions": [
+                    {
+                        "header": "Auth method",
+                        "question": "Which auth method should this use?",
+                        "options": [
+                            {"label": "OAuth", "description": "Redirect-based, no password storage."},
+                            {"label": "API key", "description": "Simple, stored server-side."},
+                        ],
+                        "multi_select": False,
+                    },
+                    {
+                        "header": "Deploy targets",
+                        "question": "Which environments should this ship to?",
+                        "options": [
+                            {"label": "Staging", "description": "Safe to break."},
+                            {"label": "Production", "description": "Customer-facing."},
+                        ],
+                        "multi_select": True,
+                    },
+                ]
+            },
+        )
+        pilot.app.run_worker(pilot.app._approve(req))
+        for _ in range(20):
+            from app.tui.modals import QuestionModal
+            if isinstance(pilot.app.screen, QuestionModal):
+                break
+            await pilot.pause()
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 40),
+                        run_before=run_before)
+
+
 def test_demo_app_builds_torch_free():
     """Building the demo app must not pull torch — it serves the torch-free shell.
     Run in a fresh subprocess so torch already imported by this test session can't

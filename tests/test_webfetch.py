@@ -1,6 +1,23 @@
 """Tests for F-webfetch — the ``web_fetch`` deferred tool, its policy model,
 per-file config fallback, SSRF/scheme guards, truncation, and the bootstrap
 registration gate (mirrors ``test_handoff.py``).
+
+Two gotchas that have already been rediscovered the hard way in a past session
+(langfuse ``test-104``) when adding new tests to this file — read this before
+writing another one instead of re-deriving them from scratch:
+
+1. ``httpx`` is imported LAZILY inside ``web_fetch`` (``app/webfetch/tool.py``),
+   not at module scope. ``monkeypatch.setattr(webtool.httpx, "Client", ...)``
+   fails with ``AttributeError: module 'app.webfetch.tool' has no attribute
+   'httpx'``. Patch the real module globally instead — the lazy ``import httpx``
+   binds the same object: ``monkeypatch.setattr("httpx.Client", ...)`` (see
+   ``test_redirect_to_private_host_is_refused`` below).
+2. The SSRF guard (``_host_is_blocked``) does a REAL ``socket.getaddrinfo`` DNS
+   lookup. Fictional test domains (``example.test``, ``redir.test``, ...) get
+   refused with "could not be resolved" instead of exercising the logic under
+   test. Use literal public IPs, or monkeypatch
+   ``webtool.socket.getaddrinfo`` when you need a specific resolved address
+   (see ``test_host_block_unwraps_ipv4_mapped_ipv6`` below).
 """
 
 from __future__ import annotations

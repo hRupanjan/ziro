@@ -10,17 +10,26 @@ prompt renders (``render_interactive`` in ``app/graph/interrupts.py``), but as a
   ``InterruptResponse(action=<opt>, source="human")``.
 - ``HANDOFF`` → an :class:`Input` whose submitted text becomes the free-text
   reply (``InterruptResponse(action=<text>, source="human")``).
+
+:class:`QuestionModal` renders an ``ASK_USER_QUESTION`` :class:`InterruptRequest`
+(LLM-initiated clarifying questions, F-ask-user-question) as one
+:class:`RadioSet`/:class:`Checkbox` group per question, dismissing with
+``InterruptResponse(action="answered", payload={"answers": {...}})`` — the same
+contract the REPL's ``render_interactive`` produces, so ``app/clarify/tools.py``
+consumes both identically.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Static
+from textual.widgets import Button, Checkbox, Input, RadioButton, Static
 
 from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 
@@ -130,3 +139,169 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         self.dismiss(InterruptResponse(action=event.value, source="human"))
+
+
+_MD_CODE = re.compile(r"`([^`]+)`")
+_MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
+_MD_ITALIC = re.compile(r"\*([^*]+)\*")
+
+
+def _render_description_markdown(desc: str) -> str:
+    """Lightweight inline Markdown for option descriptions — `code`, **bold**,
+    and *italic* — converted to Textual markup tags.
+
+    ``_italic_`` (underscore-delimited) is deliberately NOT supported: this
+    codebase's own descriptions are full of identifiers like ``search_tools``
+    / ``web_fetch``, and a naive underscore-emphasis regex has no notion of
+    "intraword" the way CommonMark does — it would misread half of every
+    snake_case name as italics. Asterisks don't collide with that.
+
+    The raw text is escaped FIRST (``textual.markup.escape``), so any literal
+    ``[...]`` in LLM-authored description text can never be read back as a
+    markup tag; every substitution below only ever adds tags this function
+    controls, never raw input, so escaping happens exactly once.
+    """
+    text = markup_escape(desc)
+    text = _MD_CODE.sub(lambda m: f"[reverse] {m.group(1)} [/reverse]", text)
+    text = _MD_BOLD.sub(lambda m: f"[b]{m.group(1)}[/b]", text)
+    text = _MD_ITALIC.sub(lambda m: f"[i]{m.group(1)}[/i]", text)
+    return text
+
+
+def _option_label(opt: dict) -> str:
+    """An option's own line: just the escaped label. The description (if any)
+    renders as a separate, independently-wrapped ``Static`` line below it
+    (see ``QuestionModal.compose``) — a single toggle-button line can't wrap
+    or grow the way free text needs to, so cramming both onto one line either
+    glues them together (long label) or truncates the description outright
+    at the modal's edge (reported against a live TUI run: readable neither
+    way)."""
+    return markup_escape(opt["label"])
+
+
+def _slug(text: str) -> str:
+    """Turn arbitrary question/option text into a valid Textual widget id
+    (``[a-zA-Z_][a-zA-Z0-9_-]*``) — headers/labels are free text (e.g. "Auth
+    method") and Textual's id grammar rejects spaces, so widget ids are built
+    from this slug while the original text stays the dict key in ``answers``."""
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", text).strip("_") or "q"
+    if slug[0].isdigit():
+        slug = f"q_{slug}"
+    return slug
+
+
+class QuestionModal(ModalScreen[InterruptResponse]):
+    """Render an ``ASK_USER_QUESTION`` :class:`InterruptRequest` as N questions,
+    each option as its own toggle (:class:`RadioButton` for single-select,
+    :class:`Checkbox` for multi-select) with its description — if any — as a
+    separate, independently word-wrapped line below it, plus a free-text
+    "Other" input. Dismisses with ``InterruptResponse(action="answered",
+    payload={"answers": {...}})`` — the same contract ``render_interactive``'s
+    ``_render_ask_user_question`` produces for the REPL, so
+    ``app/clarify/tools.py`` handles both identically.
+
+    Single-select exclusivity is enforced by hand (``on_radio_button_changed``)
+    rather than via :class:`RadioSet`: ``RadioSet`` only supports plain
+    ``RadioButton`` children (its selection/keyboard-nav logic indexes its
+    child list expecting every entry to be one), so a description line
+    injected between options would corrupt that indexing. Each single-select
+    question's ``RadioButton``s instead share a ``rg-<slug>`` class as their
+    group marker.
+
+    Esc answers every question with its first (recommended) option rather than
+    blocking — mirrors the tool's own headless best-effort fallback.
+    """
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Use defaults", show=False),
+    ]
+
+    def __init__(self, req: InterruptRequest) -> None:
+        super().__init__()
+        self.req = req
+        self.questions: list[dict] = list(req.payload.get("questions", []))
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="modal", classes="question-modal"):
+            yield Static("⏸  Clarifying question(s)", id="title", classes="modal-title")
+            for q in self.questions:
+                header_slug = _slug(q["header"])
+                with Vertical(classes="question-block"):
+                    yield Static(markup_escape(q["header"].upper()), classes="question-chip")
+                    yield Static(markup_escape(q["question"]), classes="question-text")
+                    for opt in q["options"]:
+                        opt_id = f"q-{header_slug}-opt-{_slug(opt['label'])}"
+                        with Vertical(classes="option-row"):
+                            if q.get("multi_select"):
+                                yield Checkbox(_option_label(opt), id=opt_id, classes="option-toggle")
+                            else:
+                                yield RadioButton(
+                                    _option_label(opt),
+                                    id=opt_id,
+                                    classes=f"option-toggle rg-{header_slug}",
+                                )
+                            desc = (opt.get("description") or "").strip()
+                            if desc:
+                                yield Static(_render_description_markdown(desc), classes="option-desc")
+                    yield Input(
+                        placeholder="Other (free text)…",
+                        id=f"other-{header_slug}",
+                        classes="other-input",
+                    )
+            yield Static("Enter/click Submit · Esc uses recommended defaults", classes="modal-hint")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Submit", id="question-submit", variant="primary")
+
+    def on_mount(self) -> None:
+        toggles = self.query("RadioButton, Checkbox")
+        if toggles:
+            toggles.first().focus()
+
+    def on_radio_button_changed(self, event: RadioButton.Changed) -> None:
+        """Enforce single-select exclusivity by hand (no RadioSet — see the
+        class docstring): turning one RadioButton on turns every other
+        RadioButton sharing its ``rg-<slug>`` group class off."""
+        event.stop()
+        if not event.radio_button.value:
+            return
+        group = next((c for c in event.radio_button.classes if c.startswith("rg-")), None)
+        if group is None:
+            return
+        for rb in self.query(RadioButton):
+            if rb is not event.radio_button and group in rb.classes:
+                rb.value = False
+
+    def _collect_answers(self) -> dict[str, list[str] | str]:
+        answers: dict[str, list[str] | str] = {}
+        for q in self.questions:
+            header = q["header"]
+            header_slug = _slug(header)
+            other = self.query_one(f"#other-{header_slug}", Input).value.strip()
+            if other:
+                answers[header] = f"Other: {other}"
+                continue
+            if q.get("multi_select"):
+                selected = [
+                    opt["label"]
+                    for opt in q["options"]
+                    if self.query_one(f"#q-{header_slug}-opt-{_slug(opt['label'])}", Checkbox).value
+                ]
+                answers[header] = selected or [q["options"][0]["label"]]
+            else:
+                checked = [
+                    opt["label"]
+                    for opt in q["options"]
+                    if self.query_one(f"#q-{header_slug}-opt-{_slug(opt['label'])}", RadioButton).value
+                ]
+                answers[header] = [checked[0]] if checked else [q["options"][0]["label"]]
+        return answers
+
+    def action_cancel(self) -> None:
+        answers = {q["header"]: [q["options"][0]["label"]] for q in self.questions}
+        self.dismiss(InterruptResponse(action="answered", payload={"answers": answers}, source="human"))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if (event.button.id or "") == "question-submit":
+            self.dismiss(
+                InterruptResponse(action="answered", payload={"answers": self._collect_answers()}, source="human")
+            )

@@ -186,6 +186,23 @@ def load_webfetch_config(path: str | Path | None = None):
     return WebFetchConfig(**data)
 
 
+def load_clarify_config(path: str | Path | None = None):
+    """Load ``clarify_policy.yaml`` → ``ClarifyConfig`` (ask_user_question tool).
+
+    Mirrors ``load_webfetch_config()``: a missing file yields library defaults
+    (feature on). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_clarify_config``.
+    """
+    from app.clarify.models import ClarifyConfig
+
+    path = Path(path) if path is not None else Path("clarify_policy.yaml")
+    if not path.exists():
+        return ClarifyConfig()
+    with path.open() as f:
+        data = yaml.safe_load(f) or {}
+    return ClarifyConfig(**data)
+
+
 def load_fs_config(path: str | Path | None = None):
     """Load ``fs_policy.yaml`` → ``FsConfig`` (read_file / grep / glob_files).
 

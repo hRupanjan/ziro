@@ -1362,3 +1362,134 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
     finally:
         loop.call_soon_threadsafe(loop.stop)
         t.join(timeout=5)
+
+
+async def test_question_modal_single_select_submit_dismisses_with_answer():
+    from app.tui.modals import QuestionModal
+
+    req = InterruptRequest(
+        kind=InterruptKind.ASK_USER_QUESTION,
+        reason="clarify",
+        payload={
+            "questions": [
+                {
+                    "header": "Auth method",
+                    "question": "Which auth method?",
+                    "options": [
+                        {"label": "OAuth", "description": ""},
+                        {"label": "API key", "description": ""},
+                    ],
+                    "multi_select": False,
+                }
+            ]
+        },
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(QuestionModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+
+        from textual.widgets import Button, RadioButton
+
+        radio_button = app.screen.query_one(RadioButton)
+        radio_button.toggle()  # select the first (focused) RadioButton
+        await pilot.pause()
+        submit = app.screen.query_one("#question-submit", Button)
+        for _ in range(10):
+            if submit.region:
+                break
+            await pilot.pause()
+        submit.press()
+        await pilot.pause()
+
+        assert result["value"].action == "answered"
+        assert result["value"].payload["answers"]["Auth method"] == ["OAuth"]
+
+
+async def test_question_modal_single_select_toggling_second_option_deselects_first():
+    """No RadioSet anymore (see QuestionModal's docstring) — exclusivity is
+    now hand-rolled in on_radio_button_changed. Lock in that turning on the
+    second option in a single-select question turns the first back off."""
+    from app.tui.modals import QuestionModal
+    from textual.widgets import RadioButton
+
+    req = InterruptRequest(
+        kind=InterruptKind.ASK_USER_QUESTION,
+        reason="clarify",
+        payload={
+            "questions": [
+                {
+                    "header": "Auth method",
+                    "question": "Which auth method?",
+                    "options": [
+                        {"label": "OAuth", "description": ""},
+                        {"label": "API key", "description": ""},
+                    ],
+                    "multi_select": False,
+                }
+            ]
+        },
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        async def push_and_wait():
+            await app.push_screen_wait(QuestionModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+
+        first, second = app.screen.query(RadioButton)
+        first.toggle()
+        await pilot.pause()
+        assert first.value is True
+        assert second.value is False
+
+        second.toggle()
+        await pilot.pause()
+        assert second.value is True
+        assert first.value is False, "selecting the second option must deselect the first"
+
+
+async def test_question_modal_escape_answers_with_first_options():
+    from app.tui.modals import QuestionModal
+
+    req = InterruptRequest(
+        kind=InterruptKind.ASK_USER_QUESTION,
+        reason="clarify",
+        payload={
+            "questions": [
+                {
+                    "header": "Auth method",
+                    "question": "Which auth method?",
+                    "options": [
+                        {"label": "OAuth", "description": ""},
+                        {"label": "API key", "description": ""},
+                    ],
+                    "multi_select": False,
+                }
+            ]
+        },
+    )
+    app = DeepAgentTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        result: dict = {}
+
+        async def push_and_wait():
+            result["value"] = await app.push_screen_wait(QuestionModal(req))
+
+        app.run_worker(push_and_wait())
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+
+        assert result["value"].action == "answered"
+        assert result["value"].payload["answers"]["Auth method"] == ["OAuth"]
