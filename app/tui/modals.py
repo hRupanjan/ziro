@@ -27,6 +27,7 @@ from typing import Literal
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, RadioSet, Static
 
@@ -142,18 +143,49 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
 
 _LABEL_COLUMN = 28  # padding width so descriptions line up into a quiet second column
 
+_MD_CODE = re.compile(r"`([^`]+)`")
+_MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
+_MD_ITALIC = re.compile(r"\*([^*]+)\*")
+
+
+def _render_description_markdown(desc: str) -> str:
+    """Lightweight inline Markdown for option descriptions — `code`, **bold**,
+    and *italic* — converted to Textual markup tags.
+
+    ``_italic_`` (underscore-delimited) is deliberately NOT supported: this
+    codebase's own descriptions are full of identifiers like ``search_tools``
+    / ``web_fetch``, and a naive underscore-emphasis regex has no notion of
+    "intraword" the way CommonMark does — it would misread half of every
+    snake_case name as italics. Asterisks don't collide with that.
+
+    The raw text is escaped FIRST (``textual.markup.escape``), so any literal
+    ``[...]`` in LLM-authored description text can never be read back as a
+    markup tag; every substitution below only ever adds tags this function
+    controls, never raw input, so escaping happens exactly once.
+    """
+    text = markup_escape(desc)
+    text = _MD_CODE.sub(lambda m: f"[reverse] {m.group(1)} [/reverse]", text)
+    text = _MD_BOLD.sub(lambda m: f"[b]{m.group(1)}[/b]", text)
+    text = _MD_ITALIC.sub(lambda m: f"[i]{m.group(1)}[/i]", text)
+    return text
+
 
 def _option_label(opt: dict) -> str:
-    """An option's on-screen label: the choice, plus its description (if any)
-    rendered as a trailing dim aside on the same line — a description is
-    context for the choice, not a second list item. Labels are padded to a
-    shared column so descriptions line up down the list instead of staggering
-    with each label's length (ljust is a no-op past the column width, so a
-    long label just loses the alignment for its own row, not the others)."""
+    """An option's on-screen label: the choice, plus its Markdown-rendered
+    description (if any) as a trailing dim aside on the same line — a
+    description is context for the choice, not a second list item.
+
+    Labels are padded to a shared column so descriptions line up down the
+    list, but the gap is never less than 2 spaces even past that column — a
+    plain ``ljust`` would glue the description directly onto any label longer
+    than the column, making both unreadable.
+    """
+    label = opt["label"]
     desc = (opt.get("description") or "").strip()
     if not desc:
-        return opt["label"]
-    return f"{opt['label'].ljust(_LABEL_COLUMN)}[dim]{desc}[/dim]"
+        return markup_escape(label)
+    gap = " " * max(2, _LABEL_COLUMN - len(label))
+    return f"{markup_escape(label)}{gap}[dim]{_render_description_markdown(desc)}[/dim]"
 
 
 def _slug(text: str) -> str:
@@ -194,8 +226,8 @@ class QuestionModal(ModalScreen[InterruptResponse]):
             for q in self.questions:
                 header_slug = _slug(q["header"])
                 with Vertical(classes="question-block"):
-                    yield Static(q["header"].upper(), classes="question-chip")
-                    yield Static(q["question"], classes="question-text")
+                    yield Static(markup_escape(q["header"].upper()), classes="question-chip")
+                    yield Static(markup_escape(q["question"]), classes="question-text")
                     if q.get("multi_select"):
                         for opt in q["options"]:
                             yield Checkbox(
