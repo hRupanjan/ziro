@@ -87,7 +87,7 @@ def to_textual_theme(p: Palette) -> Theme:
     if cached is not None:
         return cached
     theme = Theme(
-        name=f"deepagent-{p.name}",
+        name=f"ziro-{p.name}",
         primary=p.primary, secondary=p.secondary, accent=p.primary,
         warning=p.primary, error=p.error, success=p.secondary,
         foreground=p.foreground, background=p.background,
@@ -114,7 +114,7 @@ CARBON = to_textual_theme(BUILTIN_CARBON)
 
 # Discovery roots (module-level so tests can monkeypatch them).
 BUNDLED_THEMES = APP_DIR / "tui" / "themes"
-HOME_THEMES = Path.home() / ".deepagent" / "themes"
+HOME_THEMES = Path.home() / ".ziro" / "themes"
 
 
 def _scan(root: Path, out: dict[str, Palette]) -> None:

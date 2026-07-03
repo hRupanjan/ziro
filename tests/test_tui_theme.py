@@ -23,7 +23,7 @@ def test_palette_constants_are_the_two_accents_plus_neutrals():
 
 
 def test_carbon_theme_identity_and_palette():
-    assert CARBON.name == "deepagent-carbon"
+    assert CARBON.name == "ziro-carbon"
     assert CARBON.dark is True
     assert CARBON.primary == AMBER
     assert CARBON.secondary == STEEL
@@ -53,7 +53,7 @@ def test_apply_theme_registers_and_activates_on_a_stub_app():
     app = _StubApp()
     assert apply_theme(app) is True
     assert app.registered is CARBON
-    assert app.theme == "deepagent-carbon"
+    assert app.theme == "ziro-carbon"
 
 
 # ---------------------------------------------------------------------------
@@ -82,7 +82,7 @@ async def test_app_mounts_header_and_activates_carbon_theme():
         header = app.query_one(HeaderBar)
         assert "ZIRO" in header.last_text
         assert "fake" in header.last_text          # agent id from the fake profile
-        assert app.theme == "deepagent-carbon"     # theme activated on mount
+        assert app.theme == "ziro-carbon"     # theme activated on mount
 
 
 # ---------------------------------------------------------------------------
@@ -128,12 +128,12 @@ async def test_tui_theme_command_switches_and_persists(monkeypatch):
         handled = await app._handle_command("/theme nord")
         assert handled is True
         await pilot.pause()
-        assert app.theme == "deepagent-nord"
+        assert app.theme == "ziro-nord"
         assert theme_mod.active().name == "nord"
         assert saved.get("theme") == "nord"
         # unknown theme: lists, no switch
         await app._handle_command("/theme bogus")
-        assert app.theme == "deepagent-nord"
+        assert app.theme == "ziro-nord"
     theme_mod.set_active("carbon")
 
 
@@ -145,7 +145,7 @@ async def test_tui_initial_theme_applied_on_mount():
     app = ZiroTUI(_FakeRunner(), initial_theme="gruvbox")
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert app.theme == "deepagent-gruvbox"
+        assert app.theme == "ziro-gruvbox"
     theme_mod.set_active("carbon")
 
 

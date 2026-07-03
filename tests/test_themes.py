@@ -31,7 +31,7 @@ def test_builtin_carbon_matches_the_shipped_palette():
 
 
 def test_carbon_textual_theme_backcompat():
-    assert CARBON.name == "deepagent-carbon"
+    assert CARBON.name == "ziro-carbon"
     assert CARBON.primary == AMBER
     assert to_textual_theme(BUILTIN_CARBON) is CARBON
 
@@ -43,7 +43,7 @@ def test_to_textual_theme_names_and_colors_a_palette():
         secondary="#81A1C1", muted="#6B7280", error="#BF616A",
     )
     t = to_textual_theme(p)
-    assert t.name == "deepagent-nordtest"
+    assert t.name == "ziro-nordtest"
     assert t.primary == "#88C0D0"
     assert t.background == "#2E3440"
 
@@ -149,7 +149,7 @@ def test_apply_theme_backcompat_registers_carbon():
     app = _StubApp()
     assert theme_mod.apply_theme(app) is True
     assert app.registered is theme_mod.CARBON
-    assert app.theme == "deepagent-carbon"
+    assert app.theme == "ziro-carbon"
 
 
 def test_apply_theme_named_switches_active():
@@ -164,7 +164,7 @@ def test_apply_theme_named_switches_active():
 
     app = _StubApp()
     assert theme_mod.apply_theme(app, "gruvbox") is True
-    assert app.theme == "deepagent-gruvbox"
+    assert app.theme == "ziro-gruvbox"
     assert theme_mod.active().name == "gruvbox"
     theme_mod.set_active("carbon")
 
