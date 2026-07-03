@@ -99,8 +99,14 @@ allow-direct-references = true
 # `packages` ships every file under app/ and skills/ — including agent YAML,
 # registry.yaml, SKILL.md + references, AND the dot-dir .subagents/*.agent.md
 # (verified in the built wheel). No force-include is needed for this hatchling
-# version. F20 appends "ziro" (the importable SDK) here.
-packages = ["app", "skills"]
+# version. F20 adds "ziro" — the public, importable SDK package (the console
+# SCRIPT `ziro` and the import PACKAGE `ziro` coexist).
+packages = ["app", "ziro", "skills"]
+
+# Ship the PEP 561 marker so `import ziro` is fully typed for consumers (py.typed
+# is not a .py file, so force-include it).
+[tool.hatch.build.targets.wheel.force-include]
+"ziro/py.typed" = "ziro/py.typed"
 
 [build-system]
 requires = ["hatchling"]

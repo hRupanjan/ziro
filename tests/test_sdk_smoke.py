@@ -1,0 +1,149 @@
+"""F20 — `Ziro` facade smoke tests against a fake runner (no LLM / graph / torch).
+
+`Ziro.__init__` does `from app.cli.runner import TurnRunner`, so patching
+`app.cli.runner.TurnRunner` swaps in a fake the facade drives deterministically.
+"""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+import pytest
+
+import app.cli.runner as runner_mod
+from app.cli.runner import TurnResult
+
+
+class _Profile:
+    agent_id = "fake"
+
+
+class _FakeRunner:
+    """Minimal stand-in for TurnRunner exercising every method Ziro calls."""
+
+    def __init__(self, user, *, agent=None, thread_id=None, interactive=False,
+                 model=None, reasoning_effort=None):
+        self.user_id = user
+        self.profile = _Profile()
+        self.thread_id = thread_id or "t-fake"
+        self.model = model
+        self.reasoning_effort = reasoning_effort
+        self.graph = object()  # sentinel "compiled graph"
+        self.opened = 0
+        self.closed = 0
+        self._store = object()
+        self._registry = object()
+
+    @asynccontextmanager
+    async def session(self):
+        self.opened += 1
+        try:
+            yield self
+        finally:
+            self.closed += 1
+
+    def make_human(self, text, attach):
+        return (("human", text), attach or [])
+
+    async def run_turn(self, human, *, renderer, on_event=None):
+        if on_event is not None:
+            on_event({"type": "token", "chunk": "hi"})
+            on_event({"type": "state", "values": {}})
+        return TurnResult(
+            thread_id=self.thread_id, agent_id=self.profile.agent_id,
+            reply="stub reply", guardrail_blocked=False, guardrail_reason=None,
+            guardrail_category=None, interrupted=False, interrupts=[], raw={},
+        )
+
+    async def switch_agent(self, agent_id):
+        self.profile = _Profile()
+
+    async def switch_model(self, model):
+        self.model = model
+
+    def switch_thread(self, thread_id):
+        self.thread_id = thread_id
+
+    def _build_llm(self):
+        return object()
+
+
+@pytest.fixture
+def Z(monkeypatch):
+    monkeypatch.setattr(runner_mod, "TurnRunner", _FakeRunner)
+    from ziro import Ziro
+    return Ziro
+
+
+def test_sync_chat(Z) -> None:
+    with Z(user="t") as a:
+        assert a.chat("hi") == "stub reply"
+        assert a.agent_id == "fake"
+        assert a.thread_id == "t-fake"
+
+
+def test_sync_turn_contract(Z) -> None:
+    with Z(user="t") as a:
+        result = a.turn("hi")
+        j = result.to_json()
+        assert j["reply"] == "stub reply"
+        assert set(j) == {
+            "thread_id", "agent_id", "reply", "guardrail_blocked",
+            "guardrail_reason", "guardrail_category", "interrupted", "interrupts",
+        }
+
+
+def test_sync_stream_yields_then_stops(Z) -> None:
+    with Z(user="t") as a:
+        events = list(a.stream("hi"))
+    assert events == [{"type": "token", "chunk": "hi"}, {"type": "state", "values": {}}]
+
+
+def test_async_chat(Z) -> None:
+    import asyncio
+
+    async def _run():
+        async with Z(user="t") as a:
+            assert await a.achat("hi") == "stub reply"
+            return [e async for e in a.astream("hi")]
+
+    got = asyncio.run(_run())
+    assert got[0]["type"] == "token"
+
+
+def test_graph_property_opens_and_returns(Z) -> None:
+    a = Z(user="t")
+    try:
+        g = a.graph  # auto-opens
+        assert g is a._runner.graph
+    finally:
+        a.close()
+
+
+def test_close_is_idempotent(Z) -> None:
+    a = Z(user="t").open()
+    a.close()
+    a.close()  # no raise
+
+
+def test_capabilities_and_flavour_are_stubs(Z) -> None:
+    with Z(user="t") as a:
+        with pytest.raises(NotImplementedError):
+            a.capabilities.status()
+        with pytest.raises(NotImplementedError):
+            a.use_flavour("x")
+
+
+def test_flavour_and_provider_ctor_stubs(Z) -> None:
+    with pytest.raises(NotImplementedError):
+        Z(user="t", flavour="research")
+    with pytest.raises(NotImplementedError):
+        Z(user="t", provider="anthropic")
+
+
+def test_session_opens_once(Z) -> None:
+    a = Z(user="t").open()
+    a.open()  # second open is a no-op
+    runner = a._runner
+    a.close()
+    assert runner.opened == 1
+    assert runner.closed == 1
