@@ -381,6 +381,14 @@ class TurnRunner:
         except Exception:  # noqa: BLE001 — never let a transcript export crash the UI
             return []
 
+    @property
+    def capabilities(self):
+        """F23: a CapabilityManager bound to this session (live registry + profile).
+        The TUI capability panel and the SDK CapabilitiesHandle drive it."""
+        from app.capabilities.manager import build_session_manager
+
+        return build_session_manager(self.profile, self._registry, self._store)
+
     def make_human(self, raw_text: str, attach: list[str] | None):
         """F04 multimodal turn — the same parse/build both front-ends used."""
         clean_text, inline_paths = parse_attachments(raw_text)

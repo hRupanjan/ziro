@@ -125,10 +125,16 @@ def test_close_is_idempotent(Z) -> None:
     a.close()  # no raise
 
 
-def test_capabilities_and_flavour_are_stubs(Z) -> None:
+def test_capabilities_handle_lists(Z) -> None:
     with Z(user="t") as a:
-        with pytest.raises(NotImplementedError):
-            a.capabilities.status()
+        # capabilities.list() is registry-declared ids (no session/profile needed).
+        assert set(a.capabilities.list()) == {
+            "guardrails-local", "voice-local", "shell", "webfetch", "fs_write"
+        }
+
+
+def test_flavour_is_stub(Z) -> None:
+    with Z(user="t") as a:
         with pytest.raises(NotImplementedError):
             a.use_flavour("x")
 
