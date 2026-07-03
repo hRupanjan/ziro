@@ -49,11 +49,14 @@ dependencies = [
 # native guardrail + voice backends are opt-in. These extra NAMES are the F21
 # capability-install targets — keep them stable.
 [project.optional-dependencies]
-# Local content-safety + PII backends (Presidio needs the spaCy en_core_web_lg
-# model as a direct URL; Llama Guard needs llama-cpp-python).
+# Local content-safety + PII backends (Presidio pulls spaCy transitively; Llama
+# Guard needs llama-cpp-python). NOTE: the spaCy model en_core_web_lg is a direct
+# URL and CANNOT live in a PUBLISHED extra — PyPI rejects any distribution whose
+# metadata carries a direct-reference dep. It is fetched at runtime instead by
+# `python -m app.cli.startup` / `ziro capability add guardrails-local`. The uv dev
+# group below keeps the URL so a `uv sync` dev checkout still auto-installs it.
 guardrails-local = [
     "presidio-analyzer>=2.2",
-    "en_core_web_lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
     "llama-cpp-python>=0.3", # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
 ]
 # Local speech backends + audio device I/O (F11 Voice).
@@ -91,7 +94,9 @@ voice-local = [
 # pipx/PyPI install honors the extras above instead.
 default-groups = ["dev", "guardrails-local", "voice-local"]
 
-# Required because en_core_web_lg above is a direct URL (PEP 508) dependency.
+# Kept as a safety net. No [project] dep is a direct URL anymore (the spaCy model
+# moved to runtime download / the uv dev group), so the published wheel is
+# PyPI-clean; this just avoids a hard build failure if a URL dep is reintroduced.
 [tool.hatch.metadata]
 allow-direct-references = true
 
