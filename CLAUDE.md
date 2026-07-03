@@ -33,7 +33,9 @@ python -m skills.loader                   # index all SKILL.md files (skills/ st
 python -m app.tools.indexer               # re-index tool descriptions
 python -m app.cli.startup                 # download embeddings + spaCy + Llama Guard models if absent (F24: pre-cache so launches go HF-offline)
 python -m app.cli.show_graph              # visualize the graph (ASCII; --format mermaid|png)
+python -m app.tui.demo                    # scripted TUI demo (torch-free fake runner, UI peek); textual serve "python -m app.tui.demo" for a live browser demo
 mypy .                                    # type check
+pytest tests/test_tui_snapshots.py --snapshot-update  # regenerate TUI SVG snapshot baselines after a UI change
 docker compose up -d                      # start PostgreSQL + pgvector (prod mode)
 docker compose build pdf-sandbox          # build the F10 sandbox image (deepagent-pdf:latest) for researcher_docker
 ```
@@ -92,7 +94,7 @@ External MCP servers declared in `mcp_servers.yaml` are loaded at startup. Their
 
 Automatic conversation compaction keeps a turn's request under a configurable fraction of the model's context window (`app/compaction/`, gated by `compaction_policy.yaml` `enabled`). The `compaction` node runs once per turn at a clean turn boundary (between `input_guard` and `agent`); if the whole request (system + running summary + bound tool schemas + messages) exceeds `trigger_pct` of the *usable input budget*, it picks an orphan-safe split, folds the dropped span into a **running summary**, and emits `RemoveMessage` for the dropped IDs — shrinking both the in-flight request and the persisted checkpoint. Recent messages (`keep_recent_min`) are always kept verbatim.
 
-- **Budget math is model-aware** — `app/core/model_specs.py` fetches the OpenRouter `/models` catalog once per process (`context_length`, `max_completion_tokens`, `supported_parameters`) so triggers, the output reservation, and the `max_tokens` sent to the LLM all stay honest per model. Any catalog miss falls back to `default_context_window`.
+- **Budget math is model-aware** — `app/llm/openrouter_catalog.py` (formerly `app/core/model_specs.py`) fetches the OpenRouter `/models` catalog once per process (`context_length`, `max_completion_tokens`, `supported_parameters`, plus a parsed `provider` field for `list_model_ids(provider=...)` / `list_providers()` filtering) so triggers, the output reservation, and the `max_tokens` sent to the LLM all stay honest per model. Any catalog miss falls back to `default_context_window`.
 - **Strategy** — `hybrid` (summarize dropped span via a clean tool-free summary LLM) or `trim` (drop only). The summary rides in the system prompt via `AgentState.running_summary`, so it survives trimming and `--thread` resume.
 - **Tool-output cap** — `max_tool_message_tokens` / `max_tool_message_pct` cap a single `ToolMessage` at ingestion (`_cap_tool_text` in `nodes.py`); this applies even when the master compaction flag is off.
 - See `docs/chat-compression.md` for the design rationale.
@@ -121,10 +123,46 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
   so `get_store()` never blocks; `build_graph` schedules the tool-description index on
   the warm thread (`_schedule_tool_index`). The keyword/substring fallbacks fire
   **only** on permanent `FAILED`, never during warmup.
-- **Disk-cached catalog** — `model_specs._catalog()` reads `data/model_catalog.json`
+- **Disk-cached catalog** — `openrouter_catalog._catalog()` reads `data/model_catalog.json`
   (TTL 24h) before any network fetch, taking the OpenRouter `/models` call off the
   path; a miss stays conservative (permissive gating), never wrong sizing.
 - See `docs/planning/24-fast-startup.md`. (MCP connect backgrounding is F25.)
+
+### LLM Adapter & Provider Abstraction
+
+`app/llm/` decouples the graph from OpenRouter specifically — step one toward
+multi-provider support (only `openrouter` ships today; unknown providers fail
+fast rather than silently falling back).
+
+- **`LLMAdapter`** (`app/llm/adapter.py`) — an ABC wrapping a LangChain `Runnable`:
+  `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools(tools) -> LLMAdapter` (returns
+  a new immutable instance, never mutates in place), `model` property,
+  `context_window()` / `max_output_tokens()` / `supports(parameter)`, and
+  classmethod `build(*, model, api_key, base_url, headers=None, max_tokens=None,
+  reasoning_effort=None, temperature=None, retry_cfg=None)`.
+- **`app/llm/factory.py`** — `build_adapter(provider, *, model, ...)` is a thin
+  registry (`_ADAPTERS = {"openrouter": OpenrouterAdapter}`) dispatching to
+  `cls.build(...)`; unknown provider raises `ValueError`. Provider is selected
+  per agent via `meta.yaml`'s `provider:` field (`AgentProfile.provider`, default
+  `None` → `openrouter`).
+- **`app/llm/openrouter_adapter.py`** — the only shipped adapter; owns all the
+  OpenRouter-specific kwargs-gating logic (`max_completion_tokens`, `reasoning`
+  via `extra_body`, gated by `supports_parameter`) that used to live inline in
+  `app/core/config.py`.
+- **`app/core/config.py` is now a thin wrapper** — `get_llm()` / `get_agent_llm()`
+  / `get_summary_llm()` / `get_reflection_llm()` keep identical signatures and
+  call sites, resolve env-fallback precedence (model, reasoning effort), thread
+  `profile.load_retry_config()` and `profile.provider` through, then delegate to
+  `app.llm.factory.build_adapter(...)` — returning an `OpenrouterAdapter` instead
+  of a raw `ChatOpenAI`.
+- **`app/llm/openrouter_catalog.py`** — the renamed `app/core/model_specs.py`
+  (same `ModelSpec` / disk-cached `/models` fetch / `get_context_length` /
+  `get_max_completion_tokens` / `supports_parameter` / `supports_multimodal`),
+  plus a `provider` field on `ModelSpec` (parsed from the `id` vendor prefix) and
+  `list_model_ids(provider=None)` / `list_providers()` filtering. Old disk caches
+  without a `provider` key still load — `_spec_from_dict` derives it from `id`.
+- See `docs/superpowers/specs/2026-07-02-llm-adapter-design.md` and
+  `docs/superpowers/specs/2026-07-03-catalog-provider-filter-design.md`.
 
 ### Instant Usable TUI (F26)
 
@@ -156,6 +194,35 @@ the engine is ready is **queued** and runs, in order, once it is.
   `"transformers" in sys.modules`) or it would block the paint.
 - See `docs/planning/26-instant-usable-tui.md`.
 
+### Reactive TUI State + UI Peek
+
+The TUI's session state was refactored from scattered imperative `widget.update_*()`
+calls into a single reactive store — a **refactor of `app/tui/app.py`/`widgets.py`
+in place**, not a new architecture; no `AgentState`/graph change (explicitly
+out of scope per the design doc).
+
+- **`UIStore`** (`app/tui/store.py`) — a single non-visual (`display=False`)
+  `Static` mounted on the App, holding all session state as `textual.reactive`
+  fields: identity (`agent_name`/`agent_id`/`model`/`thread`/`effort`), lifecycle
+  (`busy`/`turn_active`/`build_ready`/`startup`), content (`todos`/`active_tools`/
+  `used_tokens`), chrome (`theme`). It is the single source of truth the old
+  scattered-state design lacked.
+- **`app/tui/messages.py`** — the only vocabulary allowed to mutate the store:
+  `SessionSwitched`, `BusyChanged`, `StartupTicked`, `StateChanged`,
+  `UsageChanged`, `ThemeChanged` (`textual.message.Message` subclasses). The
+  App's `on_<message>` handlers fold each into `self.store`; widgets bind via
+  `_bind_store(store)` → `self.watch(store, field, cb, init=False)` and never
+  mutate the store directly.
+- **UI peek** — SVG snapshot regression tests (`pytest-textual-snapshot`,
+  `tests/test_tui_snapshots.py`, baselines in `tests/__snapshots__/`; update via
+  `pytest tests/test_tui_snapshots.py --snapshot-update`) plus a live-browser
+  demo: `app/tui/demo.py`'s `ScriptedRunner` (a torch-free fake `TurnRunner`
+  scripting canned tokens/todos/active_tools/usage) + `build_demo_app()`.
+  `python -m app.tui.demo` runs it locally; `textual serve "python -m
+  app.tui.demo"` serves it in a browser (for Playwright/manual peek);
+  `--real` lazy-imports the real engine. See `docs/tui-peek.md` and
+  `docs/superpowers/specs/2026-06-30-reactive-tui-design.md`.
+
 ### Tools available to the LLM
 
 | Tool | Tier | Purpose |
@@ -167,6 +234,7 @@ the engine is ready is **queued** and runs, in order, once it is.
 | `write_todos(todos)` | Core (`tasks`) | F08: rewrite the turn's todo list; returns a `Command` (state merge); renders in the TUI side pane |
 | `update_todo(id, …)` | Core (`tasks`) | F08: update one todo's `status`/`content`/`result` |
 | `request_handoff(reason)` | Core (`handoff`) | F07: pause the turn for a human operator, inject their reply as the next message. Gated by `handoff_policy.yaml` `enabled` |
+| `ask_user_question(questions)` | Core (`clarify`) | Pause the turn to ask 1-4 structured clarifying questions (2-4 options each, optional multi-select) via the shared HITL interrupt; TUI `QuestionModal` / REPL numbered prompt. Gated by `clarify_policy.yaml` `enabled` |
 | `search_tools(query)` | Meta | Find available deferred tools by keyword |
 | `load_tools(names)` | Meta | Activate deferred tools for this thread |
 | `list_tools(namespace)` | Meta | Browse all tools by namespace |
@@ -179,6 +247,7 @@ the engine is ready is **queued** and runs, in order, once it is.
 | `read_file(path, offset?, limit?)` | Core (`fs`) | Read a project text file as numbered lines; byte/line capped, binary-safe, path-confined |
 | `grep(pattern, path, glob?, output_mode?, case_insensitive?)` | Core (`fs`) | Regex search over file contents (content/files/count); skips ignored dirs + binaries |
 | `glob_files(pattern, path?)` | Core (`fs`) | Find files by glob, mtime-sorted, repo-relative, path-confined |
+| `write_file(path, content)` / `edit_file(path, …)` | Deferred (`fs_write`) | F27: mutating file writes, byte-capped (`max_write_bytes`), path-confined. Separate namespace from read-only `fs` so F06 can `ask` on writes while reads stay `allow`. Gated by `fs_policy.yaml` `allow_write` |
 
 ### Subagents (F09)
 
@@ -286,6 +355,19 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   per-agent `sandbox_launcher` template (`{workdir}`/`{cwd}`/`{image}`). Sandbox
   argv is parsed POSIX (Linux container) regardless of host; the launcher splits
   with the host convention. Validator: `mode:sandbox`+`enabled` requires a launcher.
+- **Bash parity (F27)** — `ShellConfig.interpreter: "bash" | "host"` (default
+  `"bash"`). When `"bash"`, `make_shell_tool` bypasses `create_subprocess_shell`
+  entirely and does `create_subprocess_exec(*_resolve_bash(cfg), command)` — the
+  command is one argv element so bash itself tokenizes pipes/quoting/heredocs
+  identically on every OS. `_resolve_bash()` picks: explicit `bash_path` override
+  → POSIX `bash` on `PATH` → Windows Git Bash candidates → `bash` on `PATH` →
+  `wsl bash` fallback → `RuntimeError`. Sandbox mode runs `launcher ... bash -lc
+  command` (not argv-split) so pipes/heredocs work in containers too.
+  `interpreter="host"` preserves the old cmd.exe/`/bin/sh` behavior. Optional
+  `ShellConfig.session: "oneshot" | "persistent"` — `"persistent"` spins up a
+  long-lived `bash -l` per thread_id (`PersistentBashSession`, sentinel-based
+  read protocol) so `cd`/env vars/venv activation persist across calls
+  (bash/host mode only). See `docs/planning/27-bash-parity-shell-and-write-file.md`.
 - **Safety always-on** — `timeout_s` + process-tree kill (`taskkill /T` Windows /
   `killpg` POSIX); output capped twice (`_cap_shell_output` at source +
   `_cap_tool_text` at ingestion); env scrubbed to `env_passthrough` only (secrets
@@ -301,9 +383,12 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   `docker run --rm --network none -v {workdir}:/work -w /work {image}`,
   `confine:true`, image `deepagent-pdf:latest`). Build the image:
   `docker compose build pdf-sandbox` (Dockerfile at `docker/pdf-sandbox/`).
-- Windows note: pinning a non-cmd `shell_executable` via `create_subprocess_shell`
-  is unreliable (Windows appends cmd-style `/c`); host flows use cmd.exe + single-
-  line `python -c`. The sandbox launcher mounts to a fixed POSIX `/work` (a Windows
+- Windows note (historical, fixed by F27 bash parity): pinning a non-cmd
+  `shell_executable` via `create_subprocess_shell` was unreliable — Windows
+  always runs `{executable or COMSPEC} /c {command}` regardless of `executable`,
+  so `bash.exe /c "command"` was malformed. `interpreter="bash"` sidesteps this by
+  using `create_subprocess_exec` (no shell-launcher involved) with Git Bash/WSL
+  probing. The sandbox launcher still mounts to a fixed POSIX `/work` (a Windows
   drive-colon breaks `-v {workdir}:{cwd}`).
 
 ### Filesystem Tools (read_file / grep / glob_files)
@@ -324,8 +409,15 @@ defaults). Registered in `build_local_registry` and added to each shipped agent'
   `content`/`files`/`count`; skips binaries; capped at `max_grep_matches`.
 - **`glob_files(pattern, path?)`** — `Path.glob` (incl. `**`), files only,
   mtime-descending, repo-relative, capped at `max_glob_results`.
+- **`write_file(path, content)` / `edit_file(path, …)`** (F27) — mutating
+  counterparts, byte-capped at `max_write_bytes` (512KB, larger than reads for
+  generated scripts/reports), registered under a **separate `fs_write` namespace**
+  (`make_fs_write_tools`) so F06 permissions can `ask` on writes while `fs:*` reads
+  stay `allow`. Gated by `FsConfig.allow_write` (default on) — off ⇒ not
+  registered (read-only fs).
 - Modules: `app/fs/models.py` (`FsConfig`), `app/fs/tools.py` (`make_fs_tools`,
-  `_resolve` confinement helper). Loaded via `AgentProfile.load_fs_config()`.
+  `make_fs_write_tools`, `_resolve` confinement helper). Loaded via
+  `AgentProfile.load_fs_config()`.
 
 ### Hooks (F01)
 
@@ -345,6 +437,12 @@ for permission gating, shell audit, memory reflection, retry telemetry. Events:
   `post_tool` (e.g. `"playwright:*"`, `"*run_shell"`); non-tool events ignore it.
 - **Cost** — hooks are ordered once at startup; a no-hook registry is zero
   per-turn cost. Loaded via `AgentProfile.load_hooks_config()`.
+- **Loop guards** (`app/hooks/guards.py`) — two `pre_tool` guards wired for
+  `*run_shell`: `shell_loop_guard` (F27, flags textually-similar repeated
+  commands) and `verification_loop_guard` (flags the same failure signature —
+  pytest/go test/jest/mypy/tsc/rustc/panic/traceback — recurring across
+  textually *different* commands, i.e. thrashing on a fix that isn't working).
+  Wired in `hooks.yaml` for all three shipped agents.
 
 ### Tool Permissions (F06)
 
@@ -373,6 +471,38 @@ message. `handoff_policy.yaml` (`HandoffConfig`): `enabled`, `operator_prompt`,
 (assistant|tool). Modules: `models.py`, `tools.py` (`make_handoff_tools`). Loaded
 via `AgentProfile.load_handoff_config()` (missing file → defaults, feature ON).
 
+### Clarifying Questions (`ask_user_question`)
+
+`app/clarify/` — a **core** `ask_user_question(questions)` tool (namespace
+`clarify`) mirroring Claude Code's `AskUserQuestion`: pauses mid-turn to ask
+1-4 structured clarifying questions (2-4 options each, optional multi-select,
+implicit free-text "Other") when the task is ambiguous, then folds the human's
+answers back into the `ToolMessage`.
+
+- **Shares the F06/F07 interrupt module, doesn't replace it** — `app/graph/
+  interrupts.py` gained `InterruptKind.ASK_USER_QUESTION`, a
+  `request_ask_user_question()` builder, and a `_render_ask_user_question()`
+  branch, all going through the same `raise_interrupt()`/`InterruptRequest`/
+  `InterruptResponse` chokepoint used by `request_permission` (F06) and
+  `request_handoff` (F07). TUI: `QuestionModal` (`app/tui/modals.py`), dispatched
+  instead of `ApprovalModal` when `req.kind == InterruptKind.ASK_USER_QUESTION`.
+  REPL: numbered options, comma-separated multi-select or free text, blank →
+  first option.
+- **Bug fix riding along** — `make_dynamic_tool_node`'s tool-call handler had a
+  bare `except Exception` swallowing `GraphInterrupt` (a subclass of
+  `Exception`) around `tool.ainvoke`; an `except GraphBubbleUp: raise` was added
+  before it (mirroring LangGraph's own `ToolNode`) so *any* in-tool
+  `interrupt()` — old or new — actually pauses the graph instead of becoming an
+  error message.
+- **Config** — `app/clarify/models.py` `ClarifyConfig(enabled=True,
+  non_interactive_default="first_option", max_questions=4, max_options=4)`,
+  loaded via `AgentProfile.load_clarify_config()`; no per-agent
+  `clarify_policy.yaml` files are shipped yet — a missing file falls back to
+  these defaults (feature on), `enabled: false` deregisters it. In `core_tools`
+  for all three shipped agents; excluded from subagents by omission (never in
+  any `.agent.md` tools list).
+- See `docs/superpowers/specs/2026-07-03-ask-user-question-design.md`.
+
 ### Task / Todo List (F08)
 
 `app/tasks/` — state-based todo persistence. Tools `write_todos(todos)` (full
@@ -387,7 +517,7 @@ tools (namespace `tasks`).
 
 `app/io/attachments.py` — images attach via the `/img <path>` directive or CLI
 `--attach`. `build_human_message(text, paths, model, cfg)` checks
-`supports_multimodal(model)` (`app/core/model_specs.py`): vision models get base64
+`supports_multimodal(model)` (`app/llm/openrouter_catalog.py`): vision models get base64
 data-URI image blocks in a multimodal `HumanMessage`; text-only models get a
 graceful notice. `AttachmentConfig` (`attachment_policy.yaml`): `enabled`,
 `max_image_bytes` (4MB default), `allowed_image_types`, notice strings. Loaded via
@@ -504,10 +634,13 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/graph/graph.py` | Builds the LangGraph state machine; wires nodes + conditional routing (guardrails, compaction, empty-reply reprompt/fallback) |
 | `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()`; `_cap_tool_text()` tool-output cap |
 | `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_*`, `active_tools` (+`ReplaceActiveTools` LRU), `running_summary`, `last_compaction_index`; `extract_text()` for reasoning-block content |
-| `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` (OpenRouter, model-aware `max_tokens`), embeddings, Langfuse handler; `load_agent_config` / `load_mcp_config` / `load_tool_policy` / `load_compaction_config` |
-| `app/core/agent_profiles.py` | `AgentProfile` — per-agent config resolution + selection (`select_profile`, `list_agent_profiles`, `all_agent_profiles`, `get_agent_profile`); single-file subagent resolution (`SUBAGENTS_DIR`, `all_subagent_profiles`, `list_subagent_profiles`, `get_subagent_profile`); `agent_md_path` / `skills` fields |
+| `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` / `get_reflection_llm()` — now thin wrappers resolving env-fallback/precedence then delegating to `app.llm.factory.build_adapter()`; embeddings, Langfuse handler; `load_agent_config` / `load_mcp_config` / `load_tool_policy` / `load_compaction_config` |
+| `app/core/agent_profiles.py` | `AgentProfile` — per-agent config resolution + selection (`select_profile`, `list_agent_profiles`, `all_agent_profiles`, `get_agent_profile`); single-file subagent resolution (`SUBAGENTS_DIR`, `all_subagent_profiles`, `list_subagent_profiles`, `get_subagent_profile`); `agent_md_path` / `skills` / `provider` fields |
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (`find_agent_mds`, `subagent_id_from_path`, `parse_agent_md` → frontmatter dict + Markdown body) |
-| `app/core/model_specs.py` | OpenRouter `/models` catalog cache: `context_length`, `max_completion_tokens`, `supported_parameters`; `supports_parameter()` gating |
+| `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()` (returns new instance), `context_window()`/`max_output_tokens()`/`supports()`, classmethod `build()` |
+| `app/llm/factory.py` | `build_adapter(provider, *, model, ...)` — provider registry (`_ADAPTERS`, `DEFAULT_PROVIDER = "openrouter"`); unknown provider raises `ValueError` |
+| `app/llm/openrouter_adapter.py` | `OpenrouterAdapter` — the shipped `LLMAdapter`; owns OpenRouter kwargs-gating (`max_completion_tokens`, `reasoning` via `extra_body`) |
+| `app/llm/openrouter_catalog.py` | OpenRouter `/models` catalog cache (renamed from `app/core/model_specs.py`): `context_length`, `max_completion_tokens`, `supported_parameters`, `provider`; `supports_parameter()` gating, `list_model_ids(provider=)`/`list_providers()` |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/node.py` | `make_compaction_node()`, `pick_split()` — orphan-safe boundary split + `RemoveMessage` emission |
 | `app/compaction/window.py` | `resolve_context_window` / `resolve_output_budget` / `usable_input_budget` / `trigger_tokens` / `target_tokens` |
@@ -527,10 +660,12 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
 | `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, child resolved via `get_subagent_profile`, rights intersection + namespace expansion, skill-scope threading, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`, children enumerated from `.subagents/`) |
 | `app/webfetch/` | F-webfetch: `models.py` (`WebFetchConfig`), `tool.py` (`make_webfetch_tools` — `web_fetch`, SSRF guard, HTML→text). Gated by `webfetch_policy.yaml` `enabled` |
-| `app/fs/` | Cross-platform core file tools: `models.py` (`FsConfig`), `tools.py` (`make_fs_tools` — `read_file`/`grep`/`glob_files`, `_resolve` path confinement). Pure stdlib. Gated by `fs_policy.yaml` `enabled` (on by default) |
-| `app/hooks/` | F01: `models.py` (`HookEvent`/`HookSpec`/`HookContext`/`HookDecision`/`HookOutcome`), `registry.py` (`HookRegistry`), `runner.py` (`HookRunner`), `callables.py` (Python/shell callables). Loaded via `hooks.yaml` |
+| `app/fs/` | Cross-platform file tools: `models.py` (`FsConfig` — `allow_write`/`max_write_bytes`), `tools.py` (`make_fs_tools` — `read_file`/`grep`/`glob_files`; `make_fs_write_tools` (F27) — `write_file`/`edit_file` under the separate `fs_write` namespace, `_resolve` path confinement). Pure stdlib. Gated by `fs_policy.yaml` `enabled` (on by default) |
+| `app/hooks/` | F01: `models.py` (`HookEvent`/`HookSpec`/`HookContext`/`HookDecision`/`HookOutcome`), `registry.py` (`HookRegistry`), `runner.py` (`HookRunner`), `callables.py` (Python/shell callables), `guards.py` (`shell_loop_guard`, `verification_loop_guard` — repeated-failure-signature detection). Loaded via `hooks.yaml` |
 | `app/permissions/` | F06: `models.py` (`PermissionPolicy`/`PermissionDecision`/`PermissionRequest`/`PermissionResume`), `policy.py` (`evaluate`), `gate.py` (`check_permission`/`redact_args`), `hook.py` (pre_tool wiring), `store.py` (durable grants) |
+| `app/graph/interrupts.py` | Shared HITL interrupt module for F06 (`request_permission`)/F07 (`request_handoff`)/clarify (`request_ask_user_question`): `InterruptKind`, `raise_interrupt()`, `InterruptRequest`/`InterruptResponse`, `render_interactive()` |
 | `app/handoff/` | F07: `models.py` (`HandoffConfig`), `tools.py` (`make_handoff_tools` — `request_handoff`). Gated by `handoff_policy.yaml` `enabled` |
+| `app/clarify/` | `ask_user_question` core tool: `models.py` (`ClarifyConfig`), `tools.py` (`make_clarify_tools`). Gated by `clarify_policy.yaml` `enabled` (default on) |
 | `app/tasks/` | F08: `models.py` (`Todo`/`TodoStatus`), `tools.py` (`make_todo_tools` — `write_todos`/`update_todo`, return `Command`), `reducer.py` (`ReplaceTodos`), `render.py` |
 | `app/io/attachments.py` | F02: `AttachmentConfig`, `parse_attachments`, `to_image_block`, `build_human_message` (multimodal vs text-only via `supports_multimodal`) |
 | `app/tools/mcp_manager.py` | F18: `McpManager` — live connect/disconnect/reconnect, persistent per-server sessions, tool re-ingest into the shared registry |
@@ -538,16 +673,19 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/theme.py` + `app/tui/themes/` | Theme palettes (`Palette`, carbon/nord/gruvbox, `discover_palettes`, live `set_active`, `to_textual_theme`/`to_rich_theme`); `app/core/ui_prefs.py` persists the pick |
 | `app/tui/mcp_panel.py` | F17: `McpPanel` modal + `OAuthPromptModal` (device-code) — live MCP control over `McpManager` |
 | `app/tui/widgets.py` | F12/F16: transcript, footer, todo/active-tools side pane, `ContextMeter` (context-usage gauge), `HeaderBar` |
-| `app/tools/shell_models.py` | F10: `ShellConfig` (off by default; `DEFAULT_DENY` + `effective_deny`; sandbox validator), `GateDecision`, `ExecMode` |
-| `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors) |
+| `app/tools/shell_models.py` | F10: `ShellConfig` (off by default; `DEFAULT_DENY` + `effective_deny`; sandbox validator; F27: `interpreter`/`bash_path`/`session`), `GateDecision`, `ExecMode` |
+| `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors); F27: `_resolve_bash()` (Git Bash/WSL probing), `PersistentBashSession` (long-lived per-thread `bash -l`) |
 | `app/tools/shell_audit.py` | F10: `log_intent`/`log_outcome` audit hooks → `data/audit/shell-audit.jsonl` (dev) + `tool_audit` table (prod) |
 | `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab) for `researcher_docker`; built via the `pdf-sandbox` compose service |
 | `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check`; `runner.py` (F12 `TurnRunner` shared turn core + `print_once`) |
 | `app/commands/` | F14: `registry.py` (`Command`/`CommandRegistry`), `session.py` (`ChatSession`), `builtins.py` (`register_builtins`) — the user slash-command surface |
 | `app/queue/` | F13: `inflight.py` (`InflightBuffer`), `worker.py` (`JobRegistry` store-mirrored + `WorkerPool`), `models.py` (`QueuedJob`/`QueueConfig`) |
 | `app/voice/` | F11: `models.py` (`VoiceConfig`, default OFF), `backends.py` (`STTBackend`/`TTSBackend` protocols + local/cloud impls + factories), `pipeline.py` (`VoiceSession`, capture/playback) — audio imports all function-local |
-| `app/tui/` | F12: `app.py` (`DeepAgentTUI`), `widgets.py` (transcript/footer/side pane), `modals.py` (`ApprovalModal`), `styles.tcss` — Textual front-end over `TurnRunner`, import-guarded |
+| `app/tui/` | F12: `app.py` (`DeepAgentTUI`), `widgets.py` (transcript/footer/side pane), `modals.py` (`ApprovalModal`, `QuestionModal`), `styles.tcss` — Textual front-end over `TurnRunner`, import-guarded |
+| `app/tui/store.py` | `UIStore` — single non-visual reactive state holder (identity/lifecycle/content/chrome) mounted on the App; single source of truth for session state |
+| `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
+| `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek: `python -m app.tui.demo` / `textual serve "python -m app.tui.demo"` / `--real` |
 
 ### Planning docs
 
-`docs/planning/` holds detailed implementation plans for the features (multimodal input, self-improving memory, subagents, hooks, message retry, human handoff, task/todo execution, tool permissions, shell execution). Shell execution (F10) has **shipped** — host + sandbox `run_shell`. See `ROADMAP.md` for sequencing, `docs/planning/README.md` for the index, and `docs/audit-log.md` for the shell audit sink + sandbox launcher templates.
+`docs/planning/` holds detailed implementation plans for the features (multimodal input, self-improving memory, subagents, hooks, message retry, human handoff, task/todo execution, tool permissions, shell execution, bash-parity shell + write_file). Shell execution (F10) and bash-parity/`write_file` (F27) have **shipped** — host + sandbox `run_shell`, cross-platform bash interpreter, mutating `fs_write` tools. See `ROADMAP.md` for sequencing, `docs/planning/README.md` for the index, `docs/audit-log.md` for the shell audit sink + sandbox launcher templates, and `docs/superpowers/` for the reactive-TUI, LLM-adapter, and `ask_user_question` design docs.
