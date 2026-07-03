@@ -184,3 +184,29 @@ def test_ask_user_question_rejects_too_many_options_per_config(monkeypatch):
     questions[0]["options"].append({"label": "SAML", "description": ""})
     out = tool.invoke({"questions": questions})
     assert "2" in out and "option" in out.lower()
+
+
+# ---- bootstrap registration tests (Task 5) ----
+
+
+def test_bootstrap_registers_clarify_tool():
+    from langgraph.store.memory import InMemoryStore
+
+    from app.tools.bootstrap import build_local_registry
+
+    registry = build_local_registry(InMemoryStore())
+    names = [d.qualified_name for d in registry.all_descriptors()]
+    assert "clarify:ask_user_question" in names
+
+
+def test_bootstrap_skips_clarify_tool_when_disabled(monkeypatch):
+    from langgraph.store.memory import InMemoryStore
+
+    from app.tools import bootstrap
+
+    monkeypatch.setattr(
+        bootstrap, "load_clarify_config", lambda: ClarifyConfig(enabled=False)
+    )
+    registry = bootstrap.build_local_registry(InMemoryStore())
+    names = [d.qualified_name for d in registry.all_descriptors()]
+    assert "clarify:ask_user_question" not in names

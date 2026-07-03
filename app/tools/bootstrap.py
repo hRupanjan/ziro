@@ -17,6 +17,7 @@ from langchain_core.tools import BaseTool
 from langgraph.store.base import BaseStore
 
 from app.core.config import (
+    load_clarify_config,
     load_fs_config,
     load_handoff_config,
     load_shell_config,
@@ -72,6 +73,14 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
 
         for t in make_webfetch_tools(wcfg):
             registry.register(t, "webfetch")
+    # ask_user_question: register under "clarify" (core tool), gated by the
+    # per-agent clarify_policy.yaml `enabled` flag (off → tool unregistered).
+    ccfg = profile.load_clarify_config() if profile is not None else load_clarify_config()
+    if ccfg.enabled:
+        from app.clarify.tools import make_clarify_tools
+
+        for t in make_clarify_tools(ccfg):
+            registry.register(t, "clarify")
     # F10 Shell: registered ONLY when the agent's policy enables it. Off by default,
     # so the tool is not even discoverable (search_tools won't surface it). Under the
     # "shell" namespace → qualified name "shell:run_shell" (F06 default-deny key).
