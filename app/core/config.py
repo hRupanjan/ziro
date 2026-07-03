@@ -9,7 +9,29 @@ from pydantic import SecretStr
 if TYPE_CHECKING:
     from app.core.retry import RetryConfig
 
-load_dotenv()
+
+def _load_env() -> None:
+    """Load ``.env`` — but never trust a random directory's secrets (F19b).
+
+    A dev checkout loads its own repo ``.env`` as before. When installed and run
+    inside a project, the project's ``.env`` loads only if that directory has been
+    trusted; an untrusted (or headless-default) directory's ``.env`` is ignored.
+    Real environment variables always apply regardless."""
+    from app.core.paths import _is_dev_checkout, find_project_root
+
+    if _is_dev_checkout():
+        load_dotenv()
+        return
+    proj = find_project_root()
+    if proj is None:
+        return
+    from app.core import trust
+
+    if trust.is_trusted(proj):
+        load_dotenv(proj / ".env")
+
+
+_load_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")

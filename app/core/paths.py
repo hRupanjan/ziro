@@ -39,6 +39,7 @@ APP_DIR = PACKAGE_ROOT / "app"
 
 # Bundled defaults (always inside the package).
 AGENTS_DIR = APP_DIR / "agents"
+BUNDLED_AGENTS_DIR = AGENTS_DIR  # explicit "bundled" name for the layered resolver
 BUNDLED_SKILLS_DIR = PACKAGE_ROOT / "skills"
 SKILLS_DIR = BUNDLED_SKILLS_DIR  # layered skill discovery is F19b; this is the base
 
@@ -55,26 +56,75 @@ def resolve_user_root() -> Path:
     return Path(override).resolve() if override else (Path.home() / CONFIG_DIRNAME)
 
 
+def find_project_root(start: Path | None = None) -> Path | None:
+    """Nearest ancestor of ``start`` (default cwd) that contains a ``.ziro/``
+    directory — a git-style walk-up, so running in a subdirectory of a project
+    still finds it. ``ZIRO_WORKSPACE`` / ``ZIRO_PROJECT`` force an explicit root.
+    Returns ``None`` when no project layer exists anywhere up the tree."""
+    override = os.environ.get("ZIRO_WORKSPACE") or os.environ.get("ZIRO_PROJECT")
+    if override:
+        return Path(override).resolve()
+    cur = (start or Path.cwd()).resolve()
+    for d in (cur, *cur.parents):
+        if (d / CONFIG_DIRNAME).is_dir():
+            return d
+    return None
+
+
+def project_config_dir() -> Path | None:
+    """The project ``.ziro/`` directory (``find_project_root()/.ziro``) or None."""
+    root = find_project_root()
+    return (root / CONFIG_DIRNAME) if root is not None else None
+
+
 def resolve_workspace_root() -> Path:
     """The project / working directory — the confinement anchor for fs, shell,
-    and RAG. ``ZIRO_WORKSPACE`` wins; a dev checkout collapses to PACKAGE_ROOT;
-    otherwise it is the current directory."""
+    and RAG. Precedence: an explicit ``ZIRO_WORKSPACE`` / a discovered project
+    root (``.ziro`` walk-up) → a dev checkout's PACKAGE_ROOT → the cwd."""
     override = os.environ.get("ZIRO_WORKSPACE")
     if override:
         return Path(override).resolve()
+    proj = find_project_root()
+    if proj is not None:
+        return proj
     if _is_dev_checkout():
         return PACKAGE_ROOT
     return Path.cwd().resolve()
 
 
+def resolve_config_layers() -> list[Path]:
+    """Ordered config roots, **most-specific first**:
+
+        [ <project>/.ziro , <user>/.ziro (~/.ziro) , PACKAGE_ROOT ]
+
+    Non-existent project/user layers are dropped; ``PACKAGE_ROOT`` (the bundled
+    defaults) is **always** last, so there is always a complete config. A file /
+    agent / skill lookup walks this list and takes the first hit; discovery
+    merges across it with the most-specific layer shadowing lower ones."""
+    layers: list[Path] = []
+    proj = project_config_dir()
+    if proj is not None and proj.is_dir():
+        layers.append(proj)
+    user = resolve_user_root()
+    if user.is_dir():
+        layers.append(user)
+    layers.append(PACKAGE_ROOT)
+    return layers
+
+
 def resolve_workspace_data_dir() -> Path:
     """Per-project data (checkpoints, FAISS, audit, logs, transcripts).
 
-    Dev checkout → repo ``./data`` (zero change). Otherwise
-    ``<workspace>/.ziro/data``."""
-    if _is_dev_checkout() and not os.environ.get("ZIRO_WORKSPACE"):
+    - explicit ``ZIRO_WORKSPACE`` or a discovered project ``.ziro`` →
+      ``<workspace>/.ziro/data``;
+    - dev checkout (no project) → repo ``./data`` (zero change);
+    - installed with no project → per-user ``~/.ziro/data`` (a global run keeps
+      its threads under the user root, not the launch directory)."""
+    if os.environ.get("ZIRO_WORKSPACE") or find_project_root() is not None:
+        return resolve_workspace_root() / CONFIG_DIRNAME / "data"
+    if _is_dev_checkout():
         return PACKAGE_ROOT / "data"
-    return resolve_workspace_root() / CONFIG_DIRNAME / "data"
+    return resolve_user_root() / "data"
 
 
 def resolve_user_data_dir() -> Path:

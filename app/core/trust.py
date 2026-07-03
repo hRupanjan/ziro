@@ -1,0 +1,127 @@
+"""Folder-trust gate for project-layer config (F19b, replan decision #2).
+
+Running ``ziro`` in a directory with a ``./.ziro/`` layer means executing
+config that directory's author wrote. An untrusted directory must not be able
+to launch subprocesses or widen permissions just because you ``cd``'d into it.
+
+The rule is **prompt + narrow-only**: the first interactive run in a new project
+directory prompts to trust it; the decision is recorded in
+``<USER_ROOT>/trusted.json`` (path + a hash of the ``.ziro`` config so a later
+edit can be re-confirmed). Until a directory is trusted, the *dangerous* project
+config files — ``permissions.yaml`` (permission widening), ``mcp_servers.yaml``
+(stdio subprocess launch), ``hooks.yaml`` (shell hooks) — and the repo ``.env``
+are ignored (they fall through to the user / bundled layers). Safe overrides
+(personas, tool policy, guardrails that only narrow) still load. Headless runs
+default to **untrusted** (never prompt, never widen).
+
+This module is pure state (read/record/hash); the interactive prompt lives in
+the driver loop (``app/main.py``), which calls :func:`ensure_trust_decision`.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+
+from app.core.paths import CONFIG_DIRNAME, resolve_user_root
+
+# Project-layer files whose contents can cause a side effect or widen authority.
+# These are skipped from an untrusted project ``.ziro`` layer (see
+# ``AgentProfile._resolve``). Conservative: an untrusted project cannot ship any
+# of these at all (so it can neither widen nor even narrow through them).
+DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
+    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml"}
+)
+
+_TRUST_VERSION = 1
+
+
+def _trust_path() -> Path:
+    return resolve_user_root() / "trusted.json"
+
+
+def _load() -> dict:
+    try:
+        data = json.loads(_trust_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 — missing / corrupt → empty (nothing trusted)
+        return {"version": _TRUST_VERSION, "trusted": {}}
+    if not isinstance(data, dict) or "trusted" not in data:
+        return {"version": _TRUST_VERSION, "trusted": {}}
+    return data
+
+
+def _save(data: dict) -> None:
+    path = _trust_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def _key(project_dir: Path) -> str:
+    return str(Path(project_dir).resolve())
+
+
+def config_hash(project_dir: Path) -> str:
+    """Stable hash of the project's ``.ziro`` config files (sorted, content-based).
+
+    Used to detect that a trusted directory's config changed since it was
+    trusted, so the driver can re-confirm. Directory contents only — data/ and
+    dot-files are skipped."""
+    ziro = Path(project_dir).resolve() / CONFIG_DIRNAME
+    h = hashlib.sha256()
+    if ziro.is_dir():
+        for f in sorted(ziro.rglob("*")):
+            if not f.is_file():
+                continue
+            rel = f.relative_to(ziro).as_posix()
+            if rel.startswith("data/"):
+                continue  # runtime data isn't config
+            h.update(rel.encode("utf-8"))
+            h.update(b"\0")
+            try:
+                h.update(f.read_bytes())
+            except OSError:
+                continue
+            h.update(b"\0")
+    return h.hexdigest()
+
+
+def is_trusted(project_dir: Path | None) -> bool:
+    """True only if ``project_dir`` was explicitly trusted **and** its config
+    hash still matches what was trusted (an edit since then → untrusted until
+    re-confirmed). ``None`` (no project layer) is trivially not-untrusted, but
+    callers should treat "no project" separately."""
+    if project_dir is None:
+        return False
+    if os.environ.get("ZIRO_TRUST_ALL") == "1":  # test / power-user escape hatch
+        return True
+    # A dev checkout owns its own source tree — never gate the developer's repo.
+    from app.core.paths import PACKAGE_ROOT, _is_dev_checkout
+
+    if _is_dev_checkout() and Path(project_dir).resolve() == PACKAGE_ROOT.resolve():
+        return True
+    entry = _load()["trusted"].get(_key(project_dir))
+    if not isinstance(entry, dict):
+        return False
+    return entry.get("hash") == config_hash(project_dir)
+
+
+def is_recorded(project_dir: Path | None) -> bool:
+    """True if the directory has *any* recorded trust decision (hash may be
+    stale). Distinguishes "never seen" from "seen but changed"."""
+    if project_dir is None:
+        return False
+    return _key(project_dir) in _load()["trusted"]
+
+
+def record_trust(project_dir: Path) -> None:
+    """Trust ``project_dir`` at its current config hash."""
+    data = _load()
+    data["trusted"][_key(project_dir)] = {"hash": config_hash(project_dir)}
+    _save(data)
+
+
+def revoke_trust(project_dir: Path) -> None:
+    data = _load()
+    data["trusted"].pop(_key(project_dir), None)
+    _save(data)
