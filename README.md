@@ -40,6 +40,19 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 ## Quickstart
 
 ```bash
+pipx install ziro
+ziro
+```
+
+`ziro` with no arguments walks you through first-run setup in the TUI: an
+API-key wizard (get one at [openrouter.ai/keys](https://openrouter.ai/keys)),
+then model/theme/advanced sections (all skippable but the key), then user /
+thread / agent pickers — then straight into chat. Re-run the wizard any time
+with `ziro setup`.
+
+Running from a source checkout instead of a published package:
+
+```bash
 # 1. Install dependencies — includes the local guardrail backends
 #    (Presidio PII + Llama Guard content safety).
 uv sync
@@ -52,14 +65,10 @@ uv sync --group voice-local
 # Fetches just what's missing.
 python -m app.cli.startup
 
-# 3. Configure environment
-cp .env.example .env
-# Set OPENROUTER_API_KEY in .env
-
-# 4. (Production only) start PostgreSQL + pgvector
+# 3. (Production only) start PostgreSQL + pgvector
 docker compose up -d
 
-# 5. Run
+# 4. Run — same first-run wizard as above
 python -m app.main --user alice
 ```
 

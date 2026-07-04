@@ -1,0 +1,60 @@
+"""F28 — SVG baselines for the onboarding screens (pytest-textual-snapshot).
+Update deliberately: uv run pytest tests/test_onboarding_snapshots.py --snapshot-update"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from textual.app import App
+
+# Computed relative to "now" (not a hardcoded past timestamp) so the rendered
+# "Xh ago" age stays "3h ago" — and the SVG baseline stable — on every future run.
+_LAST_AT = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+_ROWS = [("u_default_aaaa0001", {"title": "Plan my week", "agent": "default",
+                                 "last_at": _LAST_AT})]
+
+
+class _ScreenApp(App):
+    def __init__(self, factory):
+        super().__init__()
+        self._factory = factory
+
+    def on_mount(self) -> None:
+        self.push_screen(self._factory())
+
+
+@pytest.fixture(autouse=True)
+def iso(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    (tmp_path / "ws").mkdir()
+    # Dev-checkout `.env` discovery walks up from the CWD (app/onboarding/env_store.py
+    # load_env_layers -> find_dotenv(usecwd=True)) — chdir so it never picks up the
+    # repo's real .env, keeping the wizard's key-present section deterministic.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+
+def test_wizard_snapshot(snap_compare):
+    from app.tui.screens.wizard import WizardScreen
+
+    assert snap_compare(_ScreenApp(WizardScreen), terminal_size=(100, 32))
+
+
+def test_thread_picker_snapshot(snap_compare):
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    assert snap_compare(_ScreenApp(lambda: ThreadPickerScreen(_ROWS)),
+                        terminal_size=(100, 32))
+
+
+def test_user_picker_snapshot(snap_compare):
+    from app.tui.screens.pickers import UserPickerScreen
+
+    assert snap_compare(_ScreenApp(UserPickerScreen), terminal_size=(100, 32))
+
+
+def test_agent_picker_snapshot(snap_compare):
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    assert snap_compare(_ScreenApp(AgentPickerScreen), terminal_size=(100, 32))

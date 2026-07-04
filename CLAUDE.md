@@ -7,6 +7,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 uv sync                                    # install dependencies (incl. local guardrail backends)
 uv sync --group voice-local                # + faster-whisper STT + Piper TTS (optional F11 local voice)
+ziro                                       # first run: in-TUI setup wizard (API key) → user/thread/agent pickers → chat
+ziro setup                                 # re-run the setup wizard (prefilled)
 python -m app.main --user <USER_ID>            # start chat session (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>    # start with a specific agent
 python -m app.main --user <USER_ID> --thread <THREAD_ID>  # resume session
@@ -193,6 +195,56 @@ the engine is ready is **queued** and runs, in order, once it is.
   Also: `_silence_console_logging` must not import `transformers` (it's gated on
   `"transformers" in sys.modules`) or it would block the paint.
 - See `docs/planning/26-instant-usable-tui.md`.
+
+### First-Run Onboarding & Session Pickers (F28)
+
+`ziro` (bare) walks a first-run setup wizard, then user/thread/agent pickers,
+before handing off to the normal chat loop — as full-screen Textual `Screen`s
+that paint on the same instant shell as F26 (the engine build starts only once
+the flow hands back the resolved `(user, agent, thread)` trio). `ziro setup`
+re-opens the wizard even when a key is already configured (re-key, switch
+model/theme, …).
+
+- **`app/onboarding/`** — torch-free and **config-free**: nothing here may
+  import `app.core.config` (it freezes env vars into module constants at
+  import; the wizard must be able to run before that happens — `AgentProfile`'s
+  `load_*` accessors are all function-local imports for the same reason).
+  `env_store.py` (layered `.env` read/write + `load_env_layers()`), `users.py`
+  (MRU users registry), `threads_index.py` (per-workspace thread metadata +
+  one-time checkpoint backfill), `flow.py` (`FlowState` + `compute_steps()` —
+  the pure decision function both renderers drive), `prompts.py` (console
+  renderer for the REPL / no-Textual path), `validate.py`
+  (`check_openrouter_key`).
+- **`app/tui/screens/`** — `wizard.py` (`WizardScreen`: key → model → theme →
+  advanced sections; Esc skips an optional section; Ctrl+A skips the rest once
+  the key is saved; `SettingsScreen`: the same sections as an on-demand
+  `/settings` menu) and `pickers.py` (`UserPickerScreen` / `ThreadPickerScreen`
+  / `AgentPickerScreen` — same centered-box `OptionList` family, reused by both
+  the launch flow and the in-chat commands below).
+- **Three state files** — `~/.ziro/.env` (API key, model, Langfuse,
+  `DATABASE_URL`), `~/.ziro/users.json` (MRU users + `last_user`),
+  `<DATA_DIR>/threads.json` (per-workspace thread metadata: user, agent, title,
+  timestamps — checkpoints remain the source of truth for content).
+- **Launch flow order** — `build_initial_state()` gathers flags + env +
+  registry cheaply; `compute_steps()` then yields the remaining steps:
+  `wizard` (missing key, or `setup_forced`) → `user` (no `--user` / no last
+  user) → `thread` (only if that user has any) → `agent` (only when starting a
+  new thread and ≥2 agents are enabled). Both renderers — Textual screens
+  (`_launch_tui`) and console prompts (`run_flow_console`) — drive the
+  identical loop, so they can never disagree on *what* is asked, only *how*.
+- **Headless contracts unchanged** — `-p`/`--json` and `chat_once` never run
+  the wizard or pickers: they resolve `--user` or `last_user()` and fail fast
+  to stderr (pointing at `ziro` / `ziro setup`) when no user or no
+  `OPENROUTER_API_KEY` is configured.
+- **In-chat commands** — `/settings` (TUI: pushes `SettingsScreen`; REPL:
+  numbered section prompts over `input()`) edits the same sections as the
+  wizard and queues a live rebind only for the section actually persisted this
+  time (`WizardScreen.sections_changed` — a mere look must not trigger a
+  spurious LLM rebuild / Langfuse reset). `/user [id]` lists/switches users
+  (TUI: `UserPickerScreen`) — a fresh thread, its own memory scope. `/threads
+  [n|id]` lists/resumes this user's threads (TUI: `ThreadPickerScreen`),
+  rebuilding the agent first if the thread belongs to a different one.
+- See `docs/superpowers/specs/2026-07-04-first-run-onboarding-design.md`.
 
 ### Reactive TUI State + UI Peek
 
@@ -685,6 +737,8 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/store.py` | `UIStore` — single non-visual reactive state holder (identity/lifecycle/content/chrome) mounted on the App; single source of truth for session state |
 | `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
 | `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek: `python -m app.tui.demo` / `textual serve "python -m app.tui.demo"` / `--real` |
+| `app/onboarding/` | F28: `env_store.py` (layered `.env` read/write, `load_env_layers()`), `users.py` (MRU users registry), `threads_index.py` (per-workspace thread metadata + one-time checkpoint backfill), `flow.py` (`FlowState`/`compute_steps()`/`finalize()`), `prompts.py` (console renderer), `validate.py` (`check_openrouter_key`) — torch-free, **config-free** (never imports `app.core.config`) |
+| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — the same sections as `/settings`), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`) — the first-run flow and the in-chat `/user`/`/threads`/`/settings` commands |
 
 ### Planning docs
 
