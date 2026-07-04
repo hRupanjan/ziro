@@ -521,10 +521,63 @@ def test_reset_langfuse_swaps_handler_and_rebuilds_config(monkeypatch):
     assert s.config["callbacks"] == [fresh]
 
 
-def test_reset_langfuse_is_noop_without_langfuse():
+def test_reset_langfuse_is_noop_without_langfuse(monkeypatch):
+    # Force the CURRENT env to be unconfigured regardless of what a real dev
+    # checkout's .env happens to hold — reset_langfuse_handler() now resolves
+    # creds dynamically (that's the fix), so this must pin the env, not rely
+    # on frozen import-time constants being empty.
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
     s = make_session(langfuse_handler=None)
-    s.reset_langfuse()  # must not raise / not touch config
+    s.reset_langfuse()  # must not raise
     assert s.langfuse_handler is None
+
+
+def test_reset_langfuse_turns_on_when_keys_added_mid_session(monkeypatch):
+    """Regression: ChatSession.reset_langfuse used to early-return when
+    self.langfuse_handler was None, so adding Langfuse keys mid-session via
+    /settings silently did nothing ("tracer reset" printed, nothing changed).
+    With dynamic creds resolution + the early-return removed, the very next
+    reset must actually attach a handler."""
+    import sys
+    import types
+
+    class _FakeHandler:
+        def __init__(self, **kw: Any) -> None:
+            self.kwargs = kw
+
+    fake_langfuse = types.ModuleType("langfuse")
+    fake_langfuse.Langfuse = lambda **kw: None  # type: ignore[attr-defined]
+    fake_langfuse.get_client = lambda: types.SimpleNamespace(flush=lambda: None)  # type: ignore[attr-defined]
+    fake_langchain = types.ModuleType("langfuse.langchain")
+    fake_langchain.CallbackHandler = _FakeHandler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "langfuse", fake_langfuse)
+    monkeypatch.setitem(sys.modules, "langfuse.langchain", fake_langchain)
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+    s = make_session(langfuse_handler=None)
+    assert "callbacks" not in s.config
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-live")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-live")
+    s.reset_langfuse()
+
+    assert isinstance(s.langfuse_handler, _FakeHandler)
+    assert s.config["callbacks"] == [s.langfuse_handler]
+
+
+def test_reset_langfuse_turns_off_when_keys_removed_mid_session(monkeypatch):
+    """The honest-assignment half of the same fix: if the keys are cleared
+    mid-session, reset_langfuse must actually drop the stale handler instead
+    of falling back to it (the old ``... or self.langfuse_handler``)."""
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+    stale = object()
+    s = make_session(langfuse_handler=stale)
+    s.reset_langfuse()
+    assert s.langfuse_handler is None
+    assert "callbacks" not in s.config
 
 
 def test_voice_command_toggles_session_state():

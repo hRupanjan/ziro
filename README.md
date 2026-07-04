@@ -48,7 +48,9 @@ ziro
 API-key wizard (get one at [openrouter.ai/keys](https://openrouter.ai/keys)),
 then model/theme/advanced sections (all skippable but the key), then user /
 thread / agent pickers — then straight into chat. Re-run the wizard any time
-with `ziro setup`.
+with `ziro setup`. User ids are 1-64 chars of `[A-Za-z0-9_-]`; a legacy pre-F28
+id with other characters still works with the headless `-p` / `chat_once`
+paths, but `--user` on the interactive TUI/REPL rejects it with a clear error.
 
 Running from a source checkout instead of a published package:
 

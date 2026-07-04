@@ -95,6 +95,7 @@ def test_onboarding_imports_are_torch_and_config_free():
         "os.environ['ZIRO_WORKSPACE'] = tempfile.mkdtemp()\n"
         "from app.onboarding.flow import build_initial_state, finalize\n"
         "import app.tui.screens.wizard, app.tui.screens.pickers\n"
+        "import app.tui.app\n"
         "s = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)\n"
         "s.user_id = 'u'\n"
         "finalize(s)  # flow completion itself must also stay config-free\n"

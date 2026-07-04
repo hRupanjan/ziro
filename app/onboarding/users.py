@@ -6,10 +6,9 @@ from __future__ import annotations
 
 import getpass
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 
-from app.onboarding.fileio import atomic_write_json, load_json
+from app.onboarding.fileio import atomic_write_json, load_json, monotonic_now
 
 USER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -18,10 +17,6 @@ def users_path() -> Path:
     from app.core.paths import resolve_user_root
 
     return resolve_user_root() / "users.json"
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
 def load_registry() -> dict:
@@ -56,8 +51,8 @@ def touch_user(user_id: str) -> None:
             f"Invalid user id {user_id!r} — use 1-64 chars of [A-Za-z0-9_-]."
         )
     reg = load_registry()
-    entry = reg["users"].setdefault(user_id, {"created_at": _now()})
-    entry["last_used_at"] = _now()
+    entry = reg["users"].setdefault(user_id, {"created_at": monotonic_now()})
+    entry["last_used_at"] = monotonic_now()
     reg["last_user"] = user_id
     atomic_write_json(users_path(), reg)
 

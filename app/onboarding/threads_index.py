@@ -8,38 +8,20 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app.onboarding.fileio import atomic_write_json, load_json
+from app.onboarding.fileio import atomic_write_json, load_json, monotonic_now
 
 _TITLE_MAX = 60
 # {user}_{agent}_{8 hex} — user/agent may themselves contain '_', so backfill
 # matches the agent segment against the KNOWN agent ids instead of guessing.
 _SUFFIX_RE = re.compile(r"^(?P<base>.+)_(?P<hex>[0-9a-f]{8})$")
 
-_last_stamp = ""
-
 
 def index_path() -> Path:
     from app.core.paths import resolve_workspace_data_dir
 
     return resolve_workspace_data_dir() / "threads.json"
-
-
-def _now() -> str:
-    """UTC ISO timestamp, strictly increasing within this process. ``threads_for``
-    MRU-sorts on ``last_at``, so consecutive ``record_turn`` calls need distinct
-    stamps — the OS clock tick can be coarser than a microsecond (Windows), so a
-    tie with the previous stamp is bumped by 1µs."""
-    global _last_stamp
-    stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-    if stamp <= _last_stamp:
-        stamp = (
-            datetime.fromisoformat(_last_stamp) + timedelta(microseconds=1)
-        ).isoformat(timespec="microseconds")
-    _last_stamp = stamp
-    return stamp
 
 
 def load_index() -> dict[str, dict]:
@@ -75,12 +57,12 @@ def record_turn(thread_id: str, user_id: str, agent_id: str, content: object) ->
         return
     idx = load_index()
     entry = idx.setdefault(thread_id, {
-        "user": user_id, "agent": agent_id, "title": "", "created_at": _now(),
+        "user": user_id, "agent": agent_id, "title": "", "created_at": monotonic_now(),
     })
     if not entry.get("title"):
         entry["title"] = title_from_content(content)
     entry["user"], entry["agent"] = user_id, agent_id
-    entry["last_at"] = _now()
+    entry["last_at"] = monotonic_now()
     atomic_write_json(index_path(), idx)
 
 
@@ -137,7 +119,7 @@ def backfill_if_missing() -> None:
 
         agent_ids = [p.agent_id for p in all_agent_profiles()]
         idx: dict[str, dict] = {}
-        stamp = _now()
+        stamp = monotonic_now()
         for tid in thread_ids:
             if "::" in tid:
                 continue

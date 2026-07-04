@@ -9,7 +9,28 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+_last_stamp = ""
+
+
+def monotonic_now() -> str:
+    """UTC ISO timestamp, strictly increasing within this process. Callers that
+    MRU-sort on a stamp column (``threads_index.threads_for``, ``users.list_users``)
+    need distinct stamps across consecutive calls — the OS clock tick can be
+    coarser than a microsecond (Windows), so a tie with the previous stamp is
+    bumped by 1µs. Shared (not per-module) so any two call sites in the same
+    process — even across ``users.py`` and ``threads_index.py`` — still order
+    strictly relative to each other."""
+    global _last_stamp
+    stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    if stamp <= _last_stamp:
+        stamp = (
+            datetime.fromisoformat(_last_stamp) + timedelta(microseconds=1)
+        ).isoformat(timespec="microseconds")
+    _last_stamp = stamp
+    return stamp
 
 
 def load_json(path: Path) -> dict:

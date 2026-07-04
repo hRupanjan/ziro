@@ -91,9 +91,26 @@ def build_initial_state(
     setup_forced: bool = False,
 ) -> FlowState:
     """Gather everything cheap + torch-free: env layers, registry, agent count.
-    Flags pre-resolve their steps; last_user auto-applies (spec: remember last)."""
+    Flags pre-resolve their steps; last_user auto-applies (spec: remember last).
+
+    An explicit ``--user`` is validated BEFORE it is applied: ``touch_user``
+    raises ``ValueError`` on a legacy pre-F28 id (e.g. dotted usernames), which
+    would otherwise surface as a raw traceback on the two interactive call
+    sites (TUI launch, REPL fallback). ``last_user()`` never needs this check —
+    only ``touch_user`` ever writes it, and that write is already validated."""
     from app.onboarding.env_store import api_key_present
-    from app.onboarding.users import last_user
+    from app.onboarding.users import last_user, validate_user_id
+
+    if user_flag is not None and not validate_user_id(user_flag):
+        import sys
+
+        print(
+            f"error: invalid user id {user_flag!r} — use 1-64 chars of "
+            "[A-Za-z0-9_-] (pre-F28 ids with other characters still work with "
+            "the headless -p/ziro-once paths)",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
 
     state = FlowState(
         user_flag=user_flag, agent_flag=agent_flag, thread_flag=thread_flag,

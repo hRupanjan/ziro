@@ -41,11 +41,16 @@ def _age(iso_ts: str) -> str:
     return f"{secs // 86400}d ago"
 
 
-class UserPickerScreen(Screen[str]):
-    """List existing users (MRU first) + a create row; dismisses the user id."""
+class UserPickerScreen(Screen[str | None]):
+    """List existing users (MRU first) + a create row; dismisses the user id
+    (or ``None`` on Esc/cancel)."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="UserPickerScreen")
     _NEW = "__new__"
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
     def compose(self) -> ComposeResult:
         from app.onboarding.users import list_users, suggest_user_id
@@ -113,11 +118,16 @@ class ThreadPickerScreen(Screen[str | None]):
             # markup=False: titles are user-authored first-message text — render
             # any Rich-markup-looking brackets literally instead of parsing them.
             yield OptionList(*options, id="thread-list", markup=False)
-            yield Static("Enter to choose · Esc for new thread", id="pick-hint")
+            hint = "Enter to choose · Esc for new thread" if self._allow_new \
+                else "Enter to choose · Esc to cancel"
+            yield Static(hint, id="pick-hint")
 
     def action_new_thread(self) -> None:
-        if self._allow_new:
-            self.dismiss(None)
+        # allow_new=True: Esc picks "+ New thread" (the default highlighted row).
+        # allow_new=False (in-chat /threads browser, no such row offered): Esc
+        # cancels — both dismiss None, and the consumer already treats None as
+        # "nothing to do" either way (see app.py's _picked_thread / _thread_done).
+        self.dismiss(None)
 
     def on_mount(self) -> None:
         self.query_one("#thread-list", OptionList).focus()

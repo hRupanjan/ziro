@@ -535,23 +535,37 @@ def get_embeddings():
     return get_provider().get()
 
 
+def _resolve_langfuse_creds() -> tuple[str, str, str]:
+    """The CURRENT langfuse creds — re-read from os.environ so an in-session key
+    change (/settings, F28) takes effect on the next handler build. Falls back to
+    the import-time constants (mirrors ``get_api_key()``)."""
+    return (
+        os.getenv("LANGFUSE_PUBLIC_KEY", LANGFUSE_PUBLIC_KEY),
+        os.getenv("LANGFUSE_SECRET_KEY", LANGFUSE_SECRET_KEY),
+        os.getenv("LANGFUSE_HOST", LANGFUSE_HOST),
+    )
+
+
 def get_langfuse_handler():
-    if not (LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY):
+    public_key, secret_key, host = _resolve_langfuse_creds()
+    if not (public_key and secret_key):
         return None
     import langfuse
     from langfuse.langchain import CallbackHandler
 
     langfuse.Langfuse(
-        public_key=LANGFUSE_PUBLIC_KEY,
-        secret_key=LANGFUSE_SECRET_KEY,
-        host=LANGFUSE_HOST,
+        public_key=public_key,
+        secret_key=secret_key,
+        host=host,
     )
-    return CallbackHandler(public_key=LANGFUSE_PUBLIC_KEY)
+    return CallbackHandler(public_key=public_key)
 
 
 def reset_langfuse_handler():
     """Flush the langfuse client and return a FRESH callback handler (or None if
-    langfuse is unconfigured).
+    langfuse is unconfigured — checked against the CURRENT env, same as
+    ``get_langfuse_handler``, so this also turns tracing on/off if the keys
+    were added/removed mid-session).
 
     A turn cancelled mid-flight (the /stop command) never runs langchain's error
     callbacks — CancelledError is a BaseException, so ``on_llm_error`` /
@@ -559,7 +573,8 @@ def reset_langfuse_handler():
     unended and permanently leaks its run-state maps and an un-detached OTEL context
     token. That corruption rides the shared handler into every later turn, so after a
     stop we flush any completed spans and hand subsequent turns a clean handler."""
-    if not (LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY):
+    public_key, secret_key, _host = _resolve_langfuse_creds()
+    if not (public_key and secret_key):
         return None
     try:
         import langfuse

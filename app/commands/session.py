@@ -105,14 +105,20 @@ class ChatSession:
         return False
 
     def reset_langfuse(self) -> None:
-        """Recover the tracer after a stopped turn: a cancelled run leaves the langfuse
-        handler's spans unended + its state leaked, so flush and swap in a fresh handler
-        and rebuild the config so the next turn traces cleanly. No-op without langfuse."""
-        if self.langfuse_handler is None:
-            return
+        """Recover the tracer after a stopped turn, and/or pick up a Langfuse
+        key change made mid-session (/settings, F28): flush any old client and
+        resolve a FRESH handler from the CURRENT env, then rebuild the config.
+
+        ``reset_langfuse_handler()`` reads creds dynamically, so this is a
+        plain (not ``or``-guarded) assignment: ``None`` now genuinely means
+        "Langfuse is unconfigured" rather than "the fresh build happened to
+        fail transiently" — the old ``or self.langfuse_handler`` fallback
+        would have kept a stale handler alive and silently defeated turning
+        tracing off (or on, since the old code short-circuited entirely when
+        no handler was attached yet — see the removed early-return above)."""
         from app.core.config import reset_langfuse_handler
 
-        self.langfuse_handler = reset_langfuse_handler() or self.langfuse_handler
+        self.langfuse_handler = reset_langfuse_handler()
         self.config = self._make_config()
 
     # ---- config ----

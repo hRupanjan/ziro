@@ -173,6 +173,14 @@ class WizardScreen(Screen[bool]):
                 "Enter the API key first, then you can skip the rest."
             )
             return
+        if self._section() == "theme" and self._theme_before is not None:
+            try:  # same "Esc reverts" contract as action_skip_section: ctrl+a
+                # from the theme section must not leave an un-persisted preview live.
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block skip-all
+                pass
         self.dismiss(True)
 
     # ---- events ---------------------------------------------------------------

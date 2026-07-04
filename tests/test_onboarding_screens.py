@@ -137,6 +137,39 @@ async def test_wizard_theme_esc_reverts_preview(iso, monkeypatch):
         assert active().name == before
 
 
+async def test_wizard_skip_all_from_theme_reverts_preview(iso, monkeypatch):
+    """Regression: Ctrl+A ("skip all") from the theme section used to keep
+    whatever palette was last highlight-previewed instead of reverting it like
+    Esc does — an un-persisted preview would then leak into the live session."""
+    from app.tui.screens import wizard as wz
+    from app.tui.theme import active, set_active
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    set_active("carbon")  # pin the global singleton — deterministic across the suite
+    before = active().name
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        await pilot.press("escape")         # model → theme
+        await pilot.pause()
+        await pilot.press("down")           # highlight another palette → previews it
+        await pilot.pause()
+        assert active().name != before      # the preview really did switch
+        await pilot.press("ctrl+a")         # "skip all" from the theme section
+        await pilot.pause()
+    assert active().name == before          # reverted, same as Esc
+    assert app.result is True
+
+
 async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
     from app.tui.screens import wizard as wz
 
@@ -179,6 +212,19 @@ async def test_user_picker_create_and_pick(iso):
     assert isinstance(app.result, str) and users.validate_user_id(app.result)
 
 
+async def test_user_picker_esc_cancels(iso):
+    """Regression: UserPickerScreen had no Esc binding at all — dead end for a
+    user who opened /user or the launch picker by mistake."""
+    from app.tui.screens.pickers import UserPickerScreen
+
+    app = _Host(lambda: UserPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
+
+
 async def test_thread_picker_new_default_and_resume(iso):
     from app.tui.screens.pickers import ThreadPickerScreen
 
@@ -197,6 +243,21 @@ async def test_thread_picker_new_default_and_resume(iso):
         await pilot.press("down", "enter")
         await pilot.pause()
     assert app2.result == "u_default_aaaa0001"
+
+
+async def test_thread_picker_esc_cancels_when_new_not_allowed(iso):
+    """Regression: allow_new=False (the in-chat /threads browser) made Esc a
+    no-op with no way out of the picker; it must now dismiss None (cancel)."""
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows, allow_new=False))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
 
 
 async def test_agent_picker_lists_enabled_agents(iso):

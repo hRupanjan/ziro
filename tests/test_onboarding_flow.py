@@ -81,3 +81,18 @@ def test_finalize_defaults_agent(iso):
     user, agent, thread = finalize(_state(user_id="u"))
     assert user == "u" and thread is None
     assert isinstance(agent, str) and agent  # manifest default resolves
+
+
+def test_build_initial_state_rejects_invalid_user_flag(iso, capsys):
+    """Regression: an invalid --user (e.g. a legacy dotted pre-F28 id) used to
+    propagate touch_user's raw ValueError as a traceback on both interactive
+    call sites. build_initial_state must validate BEFORE applying and fail
+    fast with a clean stderr message + exit code 1."""
+    from app.onboarding.flow import build_initial_state
+
+    with pytest.raises(SystemExit) as exc:
+        build_initial_state(user_flag="john.doe", agent_flag=None, thread_flag=None)
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "invalid user id 'john.doe'" in err
+    assert "A-Za-z0-9_-" in err
