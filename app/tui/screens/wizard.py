@@ -68,6 +68,11 @@ class WizardScreen(Screen[bool]):
         self._key_saved = bool(read_env_file().get("OPENROUTER_API_KEY"))
         self._network_soft_fail = False  # validation unreachable → allow save-anyway
         self._theme_before: str | None = None  # palette to restore on theme-skip
+        # Sections that REALLY persisted something this run — populated only at the
+        # actual persist points, never on a visit/Esc-skip. SettingsScreen reads it
+        # to decide whether an edit warrants a live rebind (a mere look must not
+        # trigger a spurious llm rebuild / langfuse reset).
+        self.sections_changed: set[str] = set()
 
     # ---- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -186,6 +191,7 @@ class WizardScreen(Screen[bool]):
             model = event.value.strip()
             if model:
                 persist_env({"OPENROUTER_MODEL": model})
+                self.sections_changed.add("model")
             self._advance()
 
     @work(exclusive=True)
@@ -196,6 +202,7 @@ class WizardScreen(Screen[bool]):
         if verdict == "ok" or (verdict == "network" and self._network_soft_fail):
             persist_env({"OPENROUTER_API_KEY": key})
             self._key_saved = True
+            self.sections_changed.add("key")
             note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
             status.update(f"key saved{note}")
             self._advance()
@@ -209,11 +216,13 @@ class WizardScreen(Screen[bool]):
         sec = self._section()
         if sec == "model" and event.option_list.id == "wizard-model-list":
             persist_env({"OPENROUTER_MODEL": str(event.option.id)})
+            self.sections_changed.add("model")
             self._advance()
         elif sec == "theme" and event.option_list.id == "wizard-theme-list":
             from app.core.ui_prefs import set_theme_pref
 
             set_theme_pref(str(event.option.id))
+            self.sections_changed.add("theme")
             self._advance()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
@@ -233,7 +242,10 @@ class WizardScreen(Screen[bool]):
                 "LANGFUSE_HOST": self.query_one("#wizard-lf-host", Input).value.strip(),
                 "DATABASE_URL": self.query_one("#wizard-db-url", Input).value.strip(),
             }
-            persist_env({k: v for k, v in updates.items() if v})
+            filled = {k: v for k, v in updates.items() if v}
+            persist_env(filled)
+            if filled:
+                self.sections_changed.add("advanced")
             self._advance()
 
 
@@ -273,8 +285,13 @@ class SettingsScreen(Screen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         section = str(event.option.id)
+        screen = WizardScreen(sections=(section,))
 
         def _done(_ok: bool | None) -> None:
-            self._edited = section
+            # Visited ≠ edited: an Esc-skipped section also dismisses True, so gate
+            # on the wizard's real-persist ledger — otherwise merely opening a
+            # section would trigger a spurious rebind (llm rebuild / langfuse reset).
+            if section in screen.sections_changed:
+                self._edited = section
 
-        self.app.push_screen(WizardScreen(sections=(section,)), _done)
+        self.app.push_screen(screen, _done)

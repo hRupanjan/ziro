@@ -897,13 +897,21 @@ class ZiroTUI(App):
                 if section == "key":
                     self._switch(self.runner.switch_model(self.runner.active_model),
                                  "rebinding with the new key", clear=False)
-                elif section == "model" and self.runner.profile.model is None:
+                elif section == "model":
                     import os as _os
 
                     new_default = _os.getenv("OPENROUTER_MODEL")
-                    if new_default:
+                    if new_default and self.runner.profile.model is None:
                         self._switch(self.runner.switch_model(new_default),
                                      f"model → {new_default}", clear=False)
+                    elif new_default:
+                        # Pinned agent: the new default doesn't apply here — say
+                        # so instead of silently doing nothing (mirrors the REPL).
+                        self.query_one(TranscriptLog).write(
+                            f"[dim]default model → {new_default} (this agent pins "
+                            f"{self.runner.profile.model}; default applies "
+                            f"elsewhere)[/dim]"
+                        )
                 elif section == "advanced":
                     self.runner.reset_langfuse()
                     self.query_one(TranscriptLog).write(

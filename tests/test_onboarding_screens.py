@@ -227,6 +227,8 @@ def test_age_relative_formatting(make_ts, want):
 
 
 async def test_settings_screen_menu_opens_section(iso, monkeypatch):
+    """Opening a section and Esc-backing out of it is a VISIT, not an edit —
+    the settings screen must dismiss None so the caller runs no rebind."""
     from app.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.SettingsScreen())
@@ -235,11 +237,31 @@ async def test_settings_screen_menu_opens_section(iso, monkeypatch):
         await pilot.press("down", "enter")  # 2nd row = "model"
         await pilot.pause()
         assert isinstance(app.screen, wz.WizardScreen)
-        await pilot.press("escape")          # skip the section → back to menu
+        await pilot.press("escape")          # skip the section (no edit) → back to menu
         await pilot.pause()
         await pilot.press("escape")          # close settings
         await pilot.pause()
-    assert app.result is None or isinstance(app.result, str)
+    assert app.result is None  # visited-but-not-edited → no spurious rebind
+
+
+async def test_settings_screen_edit_dismisses_section_name(iso, monkeypatch):
+    """A REAL edit (model picked from the wizard's list) must dismiss the edited
+    section's name so the caller applies the matching live rebind."""
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "enter")   # open the "model" section
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        await pilot.press("down", "enter")   # pick the 2nd model → persists + closes
+        await pilot.pause()
+        await pilot.press("escape")          # close settings
+        await pilot.pause()
+    assert app.result == "model"
+    assert env_store.read_env_file()["OPENROUTER_MODEL"] == wz.WIZARD_MODELS[1]
 
 
 async def test_thread_picker_handles_markup_like_titles(iso):
