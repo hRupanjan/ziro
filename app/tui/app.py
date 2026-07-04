@@ -849,6 +849,46 @@ class ZiroTUI(App):
         if name == "theme":
             self._switch_theme(arg, log)
             return True
+        if name == "user":
+            if arg:
+                self._switch(self.runner.rebuild_for_user(arg),
+                             f"user → {arg}", clear=True)
+                return True
+            from app.tui.screens.pickers import UserPickerScreen
+
+            def _picked_user(uid: str | None) -> None:
+                assert self.runner is not None
+                if uid and uid != self.runner.user_id:
+                    self._switch(self.runner.rebuild_for_user(uid),
+                                 f"user → {uid}", clear=True)
+
+            self.push_screen(UserPickerScreen(), _picked_user)
+            return True
+        if name in ("threads", "resume"):
+            from app.onboarding.threads_index import threads_for
+            from app.tui.screens.pickers import ThreadPickerScreen
+
+            rows = threads_for(self.runner.user_id)
+            if not rows:
+                log.write("[dim]No indexed threads yet for this user.[/dim]")
+                return True
+
+            def _picked_thread(tid: str | None) -> None:
+                if tid is None:
+                    return
+                entry = dict(rows).get(tid, {})
+                agent = entry.get("agent")
+
+                async def _go() -> None:
+                    assert self.runner is not None
+                    if agent and agent != self.runner.profile.agent_id:
+                        await self.runner.switch_agent(agent)
+                    self.runner.switch_thread(tid)
+
+                self._switch(_go(), f"thread → {tid}", clear=True)
+
+            self.push_screen(ThreadPickerScreen(rows, allow_new=False), _picked_thread)
+            return True
         # F22/F23: any command without a bespoke TUI branch above (e.g. /capability,
         # /flavour) is delegated to the shared CommandRegistry — the same source /help
         # already renders from. This kills the drift where a REPL command silently 404s

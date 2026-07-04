@@ -376,6 +376,14 @@ class TurnRunner:
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
         self._config = self._build_config()
 
+    def switch_user(self, user_id: str) -> None:
+        """/user <id>: swap the memory scope — fresh thread, remade config."""
+        from app.onboarding.users import touch_user
+
+        touch_user(user_id)
+        self.user_id = user_id
+        self.new_thread()
+
     async def get_state_messages(self) -> list:
         """/save: read the live thread's checkpointed messages (empty on miss).
 
@@ -437,6 +445,10 @@ class TurnRunner:
 
     async def rebuild_for_effort(self, effort: str) -> None:
         await self.switch_effort(effort)
+
+    async def rebuild_for_user(self, user_id: str) -> None:
+        """ChatSession-duck-typed delegate (shared /user handler)."""
+        self.switch_user(user_id)
 
     def make_human(self, raw_text: str, attach: list[str] | None):
         """F04 multimodal turn — the same parse/build both front-ends used."""

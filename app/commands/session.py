@@ -295,6 +295,18 @@ class ChatSession:
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
         self.config = self._make_config()
 
+    async def rebuild_for_user(self, user_id: str) -> None:
+        """/user <id>: switch the memory scope. Always a FRESH thread — another
+        user's thread is never implicitly resumed. Graph/llm/registry are
+        untouched (user flows through the RunnableConfig, not the build)."""
+        from app.onboarding.users import touch_user
+
+        touch_user(user_id)  # validates + stamps + sets last_user
+        self._close_bash_session()
+        self.user_id = user_id
+        self.thread_id = f"{user_id}_{self.profile.agent_id}_{_short_uuid()}"
+        self.config = self._make_config()
+
     def _close_bash_session(self) -> None:
         """F27: tear down any persistent bash session bound to the CURRENT thread
         before we leave it, so a poisoned env / stray `cd` never leaks into the next

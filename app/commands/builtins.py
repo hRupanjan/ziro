@@ -256,6 +256,62 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    from app.onboarding.users import list_users, validate_user_id
+
+    if not arg:
+        console.print("[bold]Users:[/bold]")
+        for uid in list_users():
+            marker = " [dim](current)[/dim]" if uid == session.user_id else ""
+            console.print(f"  {uid}{marker}")
+        console.print("[dim]/user <id> switches (fresh thread, own memories).[/dim]")
+        return CommandResult(handled=True)
+    if not validate_user_id(arg):
+        console.print("[red]Invalid user id — 1-64 chars of [A-Za-z0-9_-].[/red]")
+        return CommandResult(handled=True)
+    session.pending_coro = session.rebuild_for_user(arg)
+    console.print(f"[dim]user → {arg} (fresh thread)[/dim]")
+    return CommandResult(handled=True)
+
+
+async def _resume_thread(session: ChatSession, thread_id: str, agent_id: str | None) -> None:
+    """Resume a thread; if it belongs to a different agent, rebuild first."""
+    if agent_id and agent_id != session.profile.agent_id:
+        await session.rebuild_for_agent(agent_id)
+    session.switch_thread(thread_id)
+
+
+def _threads(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    from app.onboarding.threads_index import threads_for
+
+    rows = threads_for(session.user_id)
+    if not rows:
+        console.print("[dim]No indexed threads yet for this user.[/dim]")
+        return CommandResult(handled=True)
+    if not arg:
+        console.print("[bold]Threads:[/bold]")
+        for i, (t, e) in enumerate(rows, start=1):
+            console.print(f"  {i}. {e.get('title') or t}  ·  {e.get('agent', '?')}")
+        console.print("[dim]/threads <n|id> resumes one.[/dim]")
+        return CommandResult(handled=True)
+    tid: str | None = None
+    agent: str | None = None
+    if arg.isdigit() and 1 <= int(arg) <= len(rows):
+        tid, entry = rows[int(arg) - 1]
+        agent = entry.get("agent")
+    else:
+        for t, e in rows:
+            if t == arg:
+                tid, agent = t, e.get("agent")
+                break
+    if tid is None:
+        console.print(f"[yellow]No such thread: {arg}[/yellow]")
+        return CommandResult(handled=True)
+    session.pending_coro = _resume_thread(session, tid, agent)
+    console.print(f"[dim]thread → {tid}[/dim]")
+    return CommandResult(handled=True)
+
+
 def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/voice [on|off]: toggle push-to-talk voice I/O for the live session.
 
@@ -443,6 +499,14 @@ def register_builtins(registry: CommandRegistry) -> None:
     )
     registry.register(
         Command("thread", "Switch / resume a thread.", _thread, usage="/thread [id]")
+    )
+    registry.register(
+        Command("user", "List users / switch user (fresh thread).", _user,
+                usage="/user [id]")
+    )
+    registry.register(
+        Command("threads", "Browse / resume this user's threads.", _threads,
+                usage="/threads [n|id]", aliases=("resume",))
     )
     registry.register(
         Command("model", "Switch the model (rebuilds the llm).", _model,

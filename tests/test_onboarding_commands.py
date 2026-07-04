@@ -1,0 +1,73 @@
+"""F28 — /user and /threads in-chat commands (session-level semantics)."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+
+@pytest.fixture()
+def iso(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    (tmp_path / "ws").mkdir()
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _session():
+    """A ChatSession with only the fields rebuild_for_user touches."""
+    from app.commands.session import ChatSession
+    from tests.test_tui_snapshots import _FakeProfile
+
+    return ChatSession(
+        user_id="old", profile=_FakeProfile(agent_id="default"),  # type: ignore[arg-type]
+        thread_id="old_default_aaaa0001", store=None, checkpointer=None,  # type: ignore[arg-type]
+    )
+
+
+def test_rebuild_for_user_swaps_scope_and_thread(iso):
+    from app.onboarding import users
+
+    s = _session()
+    asyncio.run(s.rebuild_for_user("newbie"))
+    assert s.user_id == "newbie"
+    assert s.thread_id.startswith("newbie_default_")      # fresh thread, new scope
+    assert s.config["configurable"]["user_id"] == "newbie"
+    assert users.last_user() == "newbie"
+
+
+def test_user_command_lists_and_switches(iso, capsys):
+    from rich.console import Console
+
+    from app.commands.builtins import _user
+    from app.onboarding import users
+
+    users.touch_user("alpha")
+    s = _session()
+    res = _user(s, "", Console())
+    assert res.handled
+    res = _user(s, "beta", Console())
+    assert res.handled and s.pending_coro is not None
+    asyncio.run(s.pending_coro)
+    assert s.user_id == "beta"
+
+
+def test_threads_command_resumes_and_switches_agent(iso):
+    from rich.console import Console
+
+    from app.commands.builtins import _threads
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("old_researcher_bbbb0002", "old", "researcher", "res chat")
+    s = _session()
+
+    async def fake_rebuild(agent_id):
+        s.profile.agent_id = agent_id  # stand-in for the real heavy rebuild
+
+    s.rebuild_for_agent = fake_rebuild  # type: ignore[method-assign]
+    res = _threads(s, "1", Console())
+    assert res.handled and s.pending_coro is not None
+    asyncio.run(s.pending_coro)
+    assert s.thread_id == "old_researcher_bbbb0002"
+    assert s.profile.agent_id == "researcher"
