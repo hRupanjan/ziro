@@ -7,8 +7,9 @@ from __future__ import annotations
 
 import asyncio
 import getpass
+import sys
 
-from app.onboarding.env_store import persist_env
+from app.onboarding.env_store import persist_env, read_env_file
 from app.onboarding.flow import (
     FlowState, Step, apply_thread_choice, apply_user, compute_steps, finalize,
 )
@@ -17,10 +18,21 @@ from app.onboarding.validate import check_openrouter_key
 
 def _wizard_console(state: FlowState) -> None:
     print("\n-- Ziro setup --")
+    current = read_env_file().get("OPENROUTER_API_KEY", "")
+    prompt = (
+        f"OpenRouter API key (Enter keeps ····{current[-4:]}): " if current
+        else "OpenRouter API key (input hidden): "
+    )
     saved_anyway = False
     while True:
-        key = getpass.getpass("OpenRouter API key (input hidden): ").strip()
+        key = getpass.getpass(prompt).strip()
         if not key:
+            if current:
+                # Parity with the TUI wizard: blank Enter keeps the saved key
+                # (no re-validation of a key that already worked).
+                state.key_present = True
+                state.setup_forced = False
+                return
             print("The API key is required — get one at openrouter.ai/keys.")
             continue
         verdict = asyncio.run(check_openrouter_key(key))
@@ -94,6 +106,14 @@ def run_flow_console(state: FlowState) -> tuple[str, str, str | None]:
         Step.THREAD: _thread_console,
         Step.AGENT: _agent_console,
     }
-    while steps := compute_steps(state):
-        handlers[steps[0]](state)
+    try:
+        while steps := compute_steps(state):
+            handlers[steps[0]](state)
+    except EOFError:
+        # No-TTY / exhausted stdin on this fallback path: exit cleanly, never
+        # a raw traceback. (KeyboardInterrupt keeps propagating — main()
+        # already handles it.)
+        print("\nerror: input ended before setup finished - run 'ziro' on an "
+              "interactive terminal, or pass --user/--agent flags.", file=sys.stderr)
+        raise SystemExit(1)
     return finalize(state)
