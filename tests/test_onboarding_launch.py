@@ -50,6 +50,53 @@ async def test_tui_flow_pushes_user_picker_on_first_run(iso, monkeypatch):
         assert isinstance(app.screen, UserPickerScreen)
 
 
+async def test_tui_down_arrow_moves_selection_on_user_picker(iso, monkeypatch):
+    """Defect A1 (F28): Up/Down are dead on the launch-flow screens.
+
+    ZiroTUI.check_action gated the priority suggest_move binding on
+    ``isinstance(self.screen, ModalScreen)`` — but UserPickerScreen (like the
+    other F28 screens) is a plain full ``Screen``, not a ``ModalScreen``. So
+    with the picker pushed, check_action's "no modal" branch ran instead: it
+    falls through to querying the base chat screen's CommandSuggestions/
+    ChatInput (still mounted beneath the pushed screen), decides nothing should
+    intercept, and returns True — which lets the app-level suggest_move action
+    fire and scroll the (hidden) transcript instead of the key ever reaching
+    the picker's focused OptionList. This must FAIL before the check_action fix
+    (the highlighted index never changes) and pass after."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    from textual.widgets import OptionList
+
+    from app.onboarding import users
+    from app.onboarding.fileio import atomic_write_json
+    from app.onboarding.flow import build_initial_state
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.pickers import UserPickerScreen
+
+    # Two known users so the OptionList has more than one selectable row (the
+    # "+ New user" row plus both), while last_user stays unset so the USER step
+    # (and therefore the picker) is still presented by compute_steps.
+    users.touch_user("alice")
+    users.touch_user("bob")
+    reg = users.load_registry()
+    reg["last_user"] = None
+    atomic_write_json(users.users_path(), reg)
+
+    state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: None)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, UserPickerScreen)
+        ol = app.screen.query_one("#user-list", OptionList)
+        before = ol.highlighted
+        assert before is not None
+        await pilot.press("down")
+        await pilot.pause()
+        assert ol.highlighted == before + 1, (
+            "Down arrow did not move the picker's highlighted option — "
+            "the priority app-level binding swallowed it (A1)."
+        )
+
+
 def test_headless_requires_user_and_key(iso):
     """-p with no resolvable user (fresh HOME) errors cleanly, exit 1."""
     import os

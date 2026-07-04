@@ -557,22 +557,44 @@ class ZiroTUI(App):
         self._hide_suggestions()
         self.push_screen(SkillsModal(list_skills(scope=scope)))
 
+    def _has_pushed_screen(self) -> bool:
+        """True whenever ANY screen sits above the base chat screen — a modal
+        (McpPanel, ApprovalModal, …) OR a plain full ``Screen`` (the F28 wizard/
+        picker/settings screens under ``app/tui/screens/``).
+
+        The base chat screen (index 0 of ``self.screen_stack``) stays mounted
+        underneath a pushed screen for the lifetime of the push, so its widgets
+        (``CommandSuggestions``, ``ChatInput``, ``TranscriptLog``) remain
+        resolvable via ``query_one`` even while a F28 screen is on top — that is
+        exactly the trap this guard used to fall into (see A1 below)."""
+        return self.screen is not self.screen_stack[0]
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        """Disable the input-bound priority bindings (Tab/Up/Down) while a modal
-        screen is on top, so those keys fall through to the modal's focused widget.
+        """Disable the input-bound priority bindings (Tab/Up/Down) while ANY
+        screen — modal or not — is pushed above the base chat screen, so those
+        keys fall through to the pushed screen's focused widget instead.
 
-        Without this, the ``priority=True`` suggestion bindings would swallow Up/Down
-        even when an MCP panel (or any modal) holds focus — breaking row traversal."""
-        from textual.screen import ModalScreen
-
+        Originally this only checked ``isinstance(self.screen, ModalScreen)``.
+        That is correct for the approval/MCP/skills modals, but the F28 launch-flow
+        screens (``WizardScreen``, ``UserPickerScreen``, ``ThreadPickerScreen``,
+        ``AgentPickerScreen``, ``SettingsScreen``) are plain full ``Screen``s, not
+        ``ModalScreen``s — so with one of them pushed, the old check returned False
+        for "is a modal" and fell into the "no modal" branch below, which resolves
+        the STILL-MOUNTED base screen's ``CommandSuggestions``/``ChatInput``
+        (they remain in the DOM underneath the pushed screen) and decided Up/Down
+        should scroll the (hidden) transcript — so the priority app-level binding
+        swallowed Up/Down before the picker's ``OptionList`` ever saw the key
+        (defect A1: arrow keys dead on the onboarding/settings screens). Broadening
+        the gate to "any screen is pushed" fixes the picker/wizard/settings case
+        while a modal push still satisfies this same check — no regression there."""
         if action == "scroll_transcript":
-            # A modal on top → let PageUp/PageDown/Home/End scroll the modal's own
-            # content instead of the transcript hidden behind it.
-            return not isinstance(self.screen, ModalScreen)
+            # Any screen pushed on top → let PageUp/PageDown/Home/End scroll ITS
+            # own content instead of the transcript hidden behind it.
+            return not self._has_pushed_screen()
 
         if action in ("suggest_move", "complete_command"):
-            # A modal on top → let Up/Down/Tab reach its focused widget.
-            if isinstance(self.screen, ModalScreen):
+            # Any screen pushed on top → let Up/Down/Tab reach its focused widget.
+            if self._has_pushed_screen():
                 return False
             try:
                 popup_shown = self.query_one(CommandSuggestions).display
