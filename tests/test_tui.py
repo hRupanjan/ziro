@@ -107,6 +107,10 @@ class _FakeRunner:
     active_flavour: str | None = None
     # B4: the capability-manager surface _toggle_voice's guided-setup path reads.
     capabilities: Any = field(default_factory=_FakeCapabilityManager)
+    # Command consolidation: call-recording so a test can assert /thread new
+    # actually triggered a fresh thread exactly once (vs. the retired /clear
+    # merely falling through to a no-op hint).
+    new_thread_calls: int = 0
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []
@@ -143,6 +147,7 @@ class _FakeRunner:
         self.thread_id = thread_id
 
     def new_thread(self) -> None:
+        self.new_thread_calls += 1
         self.thread_id = "fresh-thread"
 
     async def get_state_messages(self) -> list:
@@ -1150,10 +1155,12 @@ async def test_voice_setup_install_error_reports_and_does_not_crash():
     assert "pip failed" in text
 
 
-async def test_flavour_and_capability_route_through_registry():
-    # Regression: /flavour and /capability have no bespoke branch in _handle_command;
-    # they must be delegated to the shared CommandRegistry, NOT reported as "Unknown
-    # command" (the drift bug where a REPL command silently 404s in the TUI).
+async def test_capability_routes_through_registry_and_flavour_is_retired():
+    # Regression: /capability (+ its /cap alias) has no bespoke branch in
+    # _handle_command; it must be delegated to the shared CommandRegistry, NOT
+    # reported as "Unknown command" (the drift bug where a REPL command
+    # silently 404s in the TUI). /flavour is retired by the command
+    # consolidation — it must show its redirect hint, not "Unknown command".
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1163,8 +1170,7 @@ async def test_flavour_and_capability_route_through_registry():
             assert handled is True, line
         text = _transcript_text(app)
         assert "Unknown command" not in text
-        # /flavour list rendered its header through the Console→transcript bridge.
-        assert "Flavours:" in text
+        assert "capability bundles return" in text  # /flavour's retired hint
 
 
 async def test_voice_command_toggles_when_enabled():
@@ -1391,14 +1397,32 @@ async def test_stop_is_a_noop_when_idle():
         assert app._turn_active is False
 
 
-async def test_clear_command_starts_fresh_thread():
+async def test_tui_thread_new_and_retired_hints():
+    """/thread new absorbs the retired /clear's body (fresh thread); /clear,
+    /theme, and /flavour are consumed with a one-line redirect hint instead of
+    falling through to "Unknown command"."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
+
+        handled = await app._handle_command("/thread new")
+        assert handled is True
+        assert runner.new_thread_calls == 1
+        assert "fresh thread" in _transcript_text(app).lower()
+
         handled = await app._handle_command("/clear")
         assert handled is True
-        assert runner.thread_id == "fresh-thread"
+        assert runner.new_thread_calls == 1  # retired — not called again
+        assert "merged into /thread new" in _transcript_text(app)
+
+        handled = await app._handle_command("/theme")
+        assert handled is True
+        assert "moved into /settings" in _transcript_text(app)
+
+        handled = await app._handle_command("/flavour")
+        assert handled is True
+        assert "capability bundles return" in _transcript_text(app)
 
 
 async def test_approval_modal_handoff_input_dismisses_with_text():

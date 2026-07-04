@@ -321,22 +321,12 @@ class ZiroTUI(App):
 
         return list_model_ids()
 
-    @staticmethod
-    def _theme_names() -> list[str]:
-        from app.tui.theme import discover_palettes
-
-        try:
-            return list(discover_palettes().keys())
-        except Exception:  # noqa: BLE001
-            return ["carbon"]
-
     def compose(self) -> ComposeResult:
         # Argument providers power the context-aware suggestion list (/agent <id>,
         # /model <id>): agents from the codebase, models from the OpenRouter catalog.
         arg_providers = {
             "agent": lambda: self._agent_choices,
             "model": self._model_ids,
-            "theme": lambda: sorted(self._theme_names()),
         }
         yield self.store
         with Horizontal():
@@ -885,24 +875,66 @@ class ZiroTUI(App):
         # Past here every command touches the engine; _handle_command is only reached
         # via _dispatch_line when build_ready, so the runner is set.
         assert self.runner is not None
-        if name == "clear":
-            self.runner.new_thread()
-            log.clear()
-            self._refresh_footer()
-            await self._refresh_usage()  # fresh thread → reset tokens + hide meter
-            log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
-            return True
         if name == "img":
             return False  # fall through — make_human extracts the /img attachment
-        if name == "thread":
-            if not arg:
-                log.write(f"[dim]Current thread: {self.runner.thread_id}[/dim]")
+        if name in ("thread", "threads", "resume"):
+            from app.onboarding.threads_index import threads_for
+
+            if arg == "new":
+                # Absorbs the retired /clear: start a fresh thread, same agent/model.
+                self.runner.new_thread()
+                log.clear()
+                self._refresh_footer()
+                await self._refresh_usage()  # fresh thread → reset tokens + hide meter
+                log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
                 return True
-            self.runner.switch_thread(arg)
+            if not arg:
+                from app.tui.screens.pickers import ThreadPickerScreen
+
+                rows = threads_for(self.runner.user_id)
+                if not rows:
+                    log.write("[dim]No indexed threads yet for this user.[/dim]")
+                    return True
+
+                def _picked_thread(tid: str | None) -> None:
+                    if tid is None:
+                        return
+                    entry = dict(rows).get(tid, {})
+                    agent = entry.get("agent")
+
+                    async def _go() -> None:
+                        assert self.runner is not None
+                        if agent and agent != self.runner.profile.agent_id:
+                            await self.runner.switch_agent(agent)
+                        self.runner.switch_thread(tid)
+
+                    self._switch(_go(), f"thread → {tid}", clear=True, replay_history=True)
+
+                self.push_screen(ThreadPickerScreen(rows, allow_new=False), _picked_thread)
+                return True
+            # <n|id> — resolve like the REPL: an indexed n/id resumes (rebuilding the
+            # agent first if it differs); an unindexed id falls back to a raw switch
+            # (the pre-consolidation /thread <id> behavior).
+            rows = threads_for(self.runner.user_id)
+            tid: str | None = None
+            agent: str | None = None
+            if arg.isdigit() and 1 <= int(arg) <= len(rows):
+                tid, entry = rows[int(arg) - 1]
+                agent = entry.get("agent")
+            else:
+                for t, e in rows:
+                    if t == arg:
+                        tid, agent = t, e.get("agent")
+                        break
+            if tid is None:
+                tid = arg  # unindexed → raw switch
+            if agent and agent != self.runner.profile.agent_id:
+                await self.runner.switch_agent(agent)
+            self.runner.switch_thread(tid)
             log.clear()
             self._refresh_footer()
             await self._refresh_usage()  # resumed thread → show its current usage
-            log.write(f"[dim]Resumed thread: {arg}[/dim]")
+            log.write(f"[dim]Resumed thread: {tid}[/dim]")
             await self._replay_history()  # A3: show its prior chat history
             return True
         if name == "save":
@@ -960,9 +992,6 @@ class ZiroTUI(App):
         if name == "skills":
             self.action_open_skills()
             return True
-        if name == "theme":
-            self._switch_theme(arg, log)
-            return True
         if name == "user":
             if arg:
                 self._switch(self.runner.rebuild_for_user(arg),
@@ -977,31 +1006,6 @@ class ZiroTUI(App):
                                  f"user → {uid}", clear=True)
 
             self.push_screen(UserPickerScreen(), _picked_user)
-            return True
-        if name in ("threads", "resume"):
-            from app.onboarding.threads_index import threads_for
-            from app.tui.screens.pickers import ThreadPickerScreen
-
-            rows = threads_for(self.runner.user_id)
-            if not rows:
-                log.write("[dim]No indexed threads yet for this user.[/dim]")
-                return True
-
-            def _picked_thread(tid: str | None) -> None:
-                if tid is None:
-                    return
-                entry = dict(rows).get(tid, {})
-                agent = entry.get("agent")
-
-                async def _go() -> None:
-                    assert self.runner is not None
-                    if agent and agent != self.runner.profile.agent_id:
-                        await self.runner.switch_agent(agent)
-                    self.runner.switch_thread(tid)
-
-                self._switch(_go(), f"thread → {tid}", clear=True, replay_history=True)
-
-            self.push_screen(ThreadPickerScreen(rows, allow_new=False), _picked_thread)
             return True
         if name == "settings":
             from app.tui.screens.wizard import SettingsScreen
@@ -1035,13 +1039,19 @@ class ZiroTUI(App):
 
             self.push_screen(SettingsScreen(), _settings_done)
             return True
-        # F22/F23: any command without a bespoke TUI branch above (e.g. /capability,
-        # /flavour) is delegated to the shared CommandRegistry — the same source /help
-        # already renders from. This kills the drift where a REPL command silently 404s
-        # in the TUI because nobody added it to this hardcoded chain.
+        # F22/F23: any command without a bespoke TUI branch above (e.g. /capability)
+        # is delegated to the shared CommandRegistry — the same source /help already
+        # renders from. This kills the drift where a REPL command silently 404s in
+        # the TUI because nobody added it to this hardcoded chain.
         cmd = self.commands.get(name) if self.commands else None
         if cmd is not None:
             self._run_registry_command(cmd, arg, log)
+            return True
+        from app.commands.registry import RETIRED_COMMANDS
+
+        hint = RETIRED_COMMANDS.get(name)
+        if hint is not None:
+            log.write(f"[dim]/{name} was {hint}.[/dim]")
             return True
         # Genuinely unknown.
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
@@ -1069,32 +1079,6 @@ class ZiroTUI(App):
                 f"/{cmd.name} {arg}".strip(),
                 clear=True,
             )
-
-    def _switch_theme(self, arg: str, log: TranscriptLog) -> None:
-        """/theme [name]: switch the UI theme live + persist. Bare lists; unknown lists."""
-        from app.core.ui_prefs import set_theme_pref
-        from app.tui.theme import active, apply_theme as _apply, discover_palettes
-
-        palettes = discover_palettes()
-        if not arg:
-            log.write("[bold]Themes:[/bold]")
-            current = active().name
-            for n, p in sorted(palettes.items()):
-                mark = "→" if n == current else " "
-                log.write(f"  {mark} [cyan]{n}[/cyan] — {p.label}")
-            return
-        if arg not in palettes:
-            log.write(f"[yellow]Unknown theme: {arg}. Type /theme to list.[/yellow]")
-            return
-        if _apply(self, arg):
-            self._refresh_footer()
-            # Post ThemeChanged so the reactive store watcher (store.theme) triggers
-            # all bound widget theme-watchers to repaint in the new palette.
-            self.post_message(ThemeChanged(theme=arg))
-            set_theme_pref(arg)
-            log.write(f"[green]theme → {arg}[/green]")
-        else:
-            log.write(f"[red]could not apply theme {arg}[/red]")
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
@@ -1384,11 +1368,22 @@ class ZiroTUI(App):
         self.run_worker(self._drive(human), exclusive=True)
 
     def _show_help(self) -> None:
+        """/help: list commands grouped under HELP_CATEGORIES sections (mirrors
+        the REPL's grouped _help renderer)."""
+        from app.commands.registry import HELP_CATEGORIES
+
         log = self.query_one(TranscriptLog)
-        log.write("[bold]Commands:[/bold]")
-        for cmd in (self.commands.all() if self.commands else []):
-            usage = cmd.usage or f"/{cmd.name}"
-            log.write(f"  [cyan]{usage:<18}[/cyan] {cmd.help}")
+        cmds = self.commands.all() if self.commands else []
+        order = {c: i for i, c in enumerate(HELP_CATEGORIES)}
+        by_cat: dict[str, list] = {}
+        for cmd in cmds:
+            by_cat.setdefault(cmd.category, []).append(cmd)
+        for cat in sorted(by_cat, key=lambda c: order.get(c, len(order))):
+            log.write(f"[bold]{cat.capitalize()}[/bold]")
+            for cmd in by_cat[cat]:
+                usage = cmd.usage or f"/{cmd.name}"
+                alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
+                log.write(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")
 
     async def _drive(self, human: "HumanMessage") -> None:
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path
