@@ -1,6 +1,8 @@
 """F28 — wizard + picker screens (Textual Pilot)."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from textual.app import App
 
@@ -206,3 +208,43 @@ async def test_agent_picker_lists_enabled_agents(iso):
         await pilot.press("enter")
         await pilot.pause()
     assert isinstance(app.result, str) and app.result  # a real agent id
+
+
+@pytest.mark.parametrize("make_ts, want", [
+    # aware ISO stamp → a real relative age
+    (lambda: (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(), "3h ago"),
+    # NAIVE ISO stamp → treated as UTC, must not crash (regression: the
+    # aware-minus-naive subtraction used to raise TypeError out of compose())
+    (lambda: (datetime.now(timezone.utc) - timedelta(hours=3))
+     .replace(tzinfo=None).isoformat(), "3h ago"),
+    (lambda: "", ""),
+    (lambda: "garbage", ""),
+])
+def test_age_relative_formatting(make_ts, want):
+    from app.tui.screens.pickers import _age
+
+    assert _age(make_ts()) == want
+
+
+async def test_thread_picker_handles_markup_like_titles(iso):
+    """Regression: thread titles are user-authored first-message text; a title
+    containing Rich-markup brackets must render literally, not raise
+    MarkupError / silently eat text under OptionList's default markup=True."""
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "[bug] fix [login]", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#thread-list", OptionList)
+        rendered = "\n".join(
+            "".join(seg.text for seg in ol.render_line(y))
+            for y in range(ol.size.height)
+        )
+        assert "[bug] fix [login]" in rendered  # brackets survive verbatim
+        await pilot.press("down", "enter")  # past "+ New thread" → the row
+        await pilot.pause()
+    assert app.result == "t1"

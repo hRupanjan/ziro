@@ -27,6 +27,8 @@ def _age(iso_ts: str) -> str:
     """'3h ago' style relative age from an ISO timestamp ('' on garbage)."""
     try:
         then = datetime.fromisoformat(iso_ts)
+        if then.tzinfo is None:  # naive stamp → assume UTC (aware − naive raises)
+            then = then.replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return ""
     delta = datetime.now(timezone.utc) - then
@@ -53,7 +55,7 @@ class UserPickerScreen(Screen[str]):
         options += [Option(uid, id=uid) for uid in existing]
         with Vertical(id="pick-box"):
             yield Static("Who is chatting?", id="pick-title")
-            yield OptionList(*options, id="user-list")
+            yield OptionList(*options, id="user-list", markup=False)
             yield Input(placeholder="new user id (letters, digits, - _)",
                         id="user-new-input")
             yield Static("Enter to choose · type to create", id="pick-hint")
@@ -108,7 +110,9 @@ class ThreadPickerScreen(Screen[str | None]):
             options.append(Option(label, id=tid))
         with Vertical(id="pick-box"):
             yield Static("Pick a thread", id="pick-title")
-            yield OptionList(*options, id="thread-list")
+            # markup=False: titles are user-authored first-message text — render
+            # any Rich-markup-looking brackets literally instead of parsing them.
+            yield OptionList(*options, id="thread-list", markup=False)
             yield Static("Enter to choose · Esc for new thread", id="pick-hint")
 
     def action_new_thread(self) -> None:
@@ -137,7 +141,8 @@ class AgentPickerScreen(Screen[str]):
                                   id=p.agent_id))
         with Vertical(id="pick-box"):
             yield Static("Pick an agent", id="pick-title")
-            yield OptionList(*options, id="agent-list")
+            # markup=False: names/descriptions come from meta.yaml — plain text.
+            yield OptionList(*options, id="agent-list", markup=False)
             yield Static("Enter to choose", id="pick-hint")
 
     def on_mount(self) -> None:
