@@ -1,0 +1,84 @@
+"""F28 — threads index: upsert, title-once, ordering, backfill."""
+from __future__ import annotations
+
+import sqlite3
+
+import pytest
+
+
+@pytest.fixture()
+def ws(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+def test_record_turn_upserts_and_titles_once(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "  Plan   my week please, it is a long one truly  ")
+    entry = ti.load_index()["u1_default_aaaa0001"]
+    assert entry["user"] == "u1" and entry["agent"] == "default"
+    assert entry["title"] == "Plan my week please, it is a long one truly"
+    first_created = entry["created_at"]
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "second turn text")
+    entry2 = ti.load_index()["u1_default_aaaa0001"]
+    assert entry2["title"] == entry["title"]  # title set once
+    assert entry2["created_at"] == first_created
+
+
+def test_namespaced_threads_never_indexed(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("t1::sub::scout::1", "u1", "scout", "child run")
+    assert ti.load_index() == {}
+
+
+def test_threads_for_filters_and_sorts(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
+    ti.record_turn("u2_default_bbbb0002", "u2", "default", "two")
+    ti.record_turn("u1_researcher_cccc0003", "u1", "researcher", "three")
+    rows = ti.threads_for("u1")
+    assert [tid for tid, _ in rows] == ["u1_researcher_cccc0003", "u1_default_aaaa0001"]
+
+
+def test_title_from_multimodal_content(ws):
+    from app.onboarding.threads_index import title_from_content
+
+    blocks = [{"type": "text", "text": "look at this"}, {"type": "image_url", "image_url": {}}]
+    assert title_from_content(blocks) == "look at this"
+    assert title_from_content("x" * 100) == "x" * 60
+
+
+def test_backfill_from_sqlite_checkpoints(ws):
+    from app.core.paths import resolve_workspace_data_dir
+    from app.onboarding import threads_index as ti
+
+    db_dir = resolve_workspace_data_dir()
+    db_dir.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db_dir / "checkpoints.db")
+    con.execute("CREATE TABLE checkpoints (thread_id TEXT, checkpoint_id TEXT)")
+    con.executemany(
+        "INSERT INTO checkpoints VALUES (?, ?)",
+        [
+            ("ribhu_default_aaaa0001", "c1"),
+            ("ribhu_default_aaaa0001", "c2"),          # dup thread → one entry
+            ("t1::sub::scout::1", "c3"),               # namespaced → skipped
+            ("weird-no-agent-match", "c4"),            # unparseable → skipped
+        ],
+    )
+    con.commit()
+    con.close()
+
+    ti.backfill_if_missing()
+    idx = ti.load_index()
+    assert list(idx) == ["ribhu_default_aaaa0001"]
+    assert idx["ribhu_default_aaaa0001"]["user"] == "ribhu"
+    assert idx["ribhu_default_aaaa0001"]["agent"] == "default"
+    assert idx["ribhu_default_aaaa0001"]["title"] == ""  # untitled backfill
+
+    # second call is a no-op (index exists now)
+    ti.backfill_if_missing()
+    assert list(ti.load_index()) == ["ribhu_default_aaaa0001"]
