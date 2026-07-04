@@ -37,6 +37,13 @@ class FakeProfile:
     description: str = "a research aide"
     model: str | None = None
     enabled: bool = True
+    # B4: /voice's lazy-build + guided-setup path reads this.
+    voice_enabled: bool = False
+
+    def load_voice_config(self):
+        from app.voice.models import VoiceConfig
+
+        return VoiceConfig(enabled=self.voice_enabled)
 
 
 def make_session(**kw: Any) -> ChatSession:
@@ -596,6 +603,100 @@ def test_voice_command_no_session_warns():
     s.commands.get("voice").handler(s, "on", con)
     assert s.voice_on is False
     assert "unavailable" in con.text.lower()
+
+
+def test_voice_command_no_tool_registry_warns_without_offering_setup():
+    """B4: with no live tool_registry (e.g. a not-yet-ready session), /voice
+    can't build a CapabilityManager either — same message as before, no crash."""
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=None,
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert s.voice_on is False
+    assert "unavailable" in con.text.lower()
+
+
+def test_voice_offer_setup_accept_runs_capability_add_and_turns_on(monkeypatch):
+    """B4: policy disabled → /voice prints what's missing and offers to run the
+    F21 capability add; accepting queues it on pending_coro (manager.add is a
+    slow, potentially-blocking call), and once it flips the policy the retried
+    VoiceSession.build succeeds → voice_on True."""
+    from app.capabilities import manager as cap_mgr
+    from app.capabilities.models import AddResult, CapabilityState, InstallEnv
+    import app.voice.pipeline as voice_pipeline
+
+    add_calls: list[str] = []
+
+    class _FakeManager:
+        def __init__(self, profile):
+            self.profile = profile
+
+        def describe_missing(self, cap_id):
+            return ["voice_policy.yaml disabled"]
+
+        def add(self, cap_id, *, mode="auto"):
+            add_calls.append(cap_id)
+            self.profile.voice_enabled = True  # simulate the real policy flip
+            state = CapabilityState(True, True, True, False)
+            env = InstallEnv(False, True, True, True, "pip")
+            return AddResult(cap_id, state, [], env)
+
+    monkeypatch.setattr(
+        cap_mgr, "build_session_manager",
+        lambda profile, registry, store=None, **kw: _FakeManager(profile),
+    )
+
+    class _FakeVoiceSession:
+        pass
+
+    monkeypatch.setattr(
+        voice_pipeline.VoiceSession, "build", staticmethod(lambda cfg: _FakeVoiceSession())
+    )
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=object(),
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert "voice_policy.yaml disabled" in con.text
+    assert s.pending_coro is not None  # the (potentially slow) add is queued
+    asyncio.run(s.pending_coro)
+    assert add_calls == ["voice-local"]
+    assert s.voice_on is True
+    assert isinstance(s.voice_session, _FakeVoiceSession)
+
+
+def test_voice_offer_setup_declined_prints_hint_and_skips_add(monkeypatch):
+    """B4: "leave it" — declining never runs the capability add."""
+    from app.capabilities import manager as cap_mgr
+
+    add_calls: list[str] = []
+
+    class _FakeManager:
+        def describe_missing(self, cap_id):
+            return ["voice_policy.yaml disabled"]
+
+        def add(self, cap_id, *, mode="auto"):
+            add_calls.append(cap_id)
+            raise AssertionError("must not run when the user declines")
+
+    monkeypatch.setattr(cap_mgr, "build_session_manager", lambda *a, **k: _FakeManager())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=object(),
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert add_calls == []
+    assert s.voice_on is False
+    assert s.pending_coro is None
+    assert "capability add voice-local" in con.text
 
 
 def test_extension_command_registers_and_dispatches():

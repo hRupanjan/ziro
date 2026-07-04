@@ -58,6 +58,33 @@ class _FakeHuman:
 
 
 @dataclass
+class _FakeAddResult:
+    """Stand-in for ``app.capabilities.models.AddResult`` — only the fields
+    ``_toggle_voice``'s setup worker reads (B4)."""
+
+    deps_pending: bool = False
+    steps: list = field(default_factory=list)
+
+
+@dataclass
+class _FakeCapabilityManager:
+    """Stand-in for the F21 ``CapabilityManager`` surface the B4 voice-setup
+    path reads: ``describe_missing`` (what to show on the setup screen) and
+    ``add`` (what "Download & enable" runs)."""
+
+    missing: list = field(default_factory=lambda: ["voice_policy.yaml disabled"])
+    add_result: Any = None
+    add_calls: list = field(default_factory=list)
+
+    def describe_missing(self, cap_id: str) -> list:
+        return list(self.missing)
+
+    def add(self, cap_id: str, *, mode: str = "auto") -> _FakeAddResult:
+        self.add_calls.append(cap_id)
+        return self.add_result if self.add_result is not None else _FakeAddResult()
+
+
+@dataclass
 class _FakeRunner:
     """Minimal stand-in exposing the surface ``ZiroTUI`` reads."""
 
@@ -73,6 +100,8 @@ class _FakeRunner:
     # F22/F23: the flavour/capability surface the shared CommandRegistry handlers read.
     pending_coro: Any = None
     active_flavour: str | None = None
+    # B4: the capability-manager surface _toggle_voice's guided-setup path reads.
+    capabilities: Any = field(default_factory=_FakeCapabilityManager)
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []
@@ -984,15 +1013,109 @@ async def test_cross_loop_approval_modal_shows_and_resolves():
 
 
 async def test_voice_command_reports_disabled():
-    # Default voice_policy is OFF → /voice tells the user how to enable it and does
-    # NOT say "Unknown command".
+    # Default voice_policy is OFF → /voice now offers the B4 guided setup screen
+    # instead of a dead-end message; voice stays off until the user opts in.
     runner = _FakeRunner()  # profile.voice_enabled = False
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         handled = await app._handle_command("/voice on")
         assert handled is True
+        # the pushed VoiceSetupScreen needs a beat to mount (push_screen schedules
+        # it) before the test's `async with` block tears the app down.
+        await pilot.pause()
         assert app._voice_on is False  # stayed off (policy disabled)
+
+
+async def test_voice_disabled_offers_setup_screen():
+    """B4: cfg.enabled False → VoiceSetupScreen (not a dead-end message),
+    listing what the F21 capability manager reports as missing."""
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    runner = _FakeRunner()  # profile.voice_enabled = False
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")
+        await pilot.pause()
+        assert isinstance(app.screen, VoiceSetupScreen)
+        assert "voice_policy.yaml disabled" in app.screen._missing
+
+
+async def test_voice_setup_accept_installs_and_turns_voice_on(monkeypatch):
+    """B4: policy already enabled but the first VoiceSession.build fails (deps/
+    model missing) → setup screen appears; accepting runs the capability add
+    (exactly once) and, once the retried build succeeds, turns voice ON."""
+    import app.voice.pipeline as voice_pipeline
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    calls = {"n": 0}
+    real_build = voice_pipeline.VoiceSession.build
+
+    def _flaky_build(cfg):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("faster_whisper missing")
+        return real_build(cfg)
+
+    monkeypatch.setattr(voice_pipeline.VoiceSession, "build", staticmethod(_flaky_build))
+
+    runner = _FakeRunner(profile=_FakeProfile(voice_enabled=True))
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")
+        await pilot.pause()
+        assert isinstance(app.screen, VoiceSetupScreen)
+        await pilot.press("enter")  # "Download & enable" is default-focused
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+    assert runner.capabilities.add_calls == ["voice-local"]
+    assert app._voice_on is True
+    assert app._voice_session is not None
+    assert calls["n"] == 2  # first attempt failed, retry after add() succeeded
+
+
+async def test_voice_setup_not_now_leaves_voice_off_and_skips_add():
+    """B4: declining the setup screen never calls capability add and leaves
+    voice off — "leave it" per the user report."""
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    runner = _FakeRunner()  # profile.voice_enabled = False
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")
+        await pilot.pause()
+        assert isinstance(app.screen, VoiceSetupScreen)
+        await pilot.press("escape")  # "Not now"
+        await pilot.pause()
+    assert runner.capabilities.add_calls == []
+    assert app._voice_on is False
+    assert app._voice_session is None
+
+
+async def test_voice_setup_deps_pending_does_not_turn_voice_on():
+    """B4: when add() reports deps still pending (e.g. no pip / offline), the
+    setup worker must not claim success — voice stays off."""
+    from app.capabilities.models import Step
+
+    runner = _FakeRunner()
+    runner.capabilities.add_result = _FakeAddResult(
+        deps_pending=True, steps=[Step.guided("pip install ziro[voice-local]")],
+    )
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")
+        await pilot.pause()
+        await pilot.press("enter")  # "Download & enable"
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        text = _transcript_text(app)
+    assert runner.capabilities.add_calls == ["voice-local"]
+    assert app._voice_on is False
+    assert "pip install ziro[voice-local]" in text
 
 
 async def test_flavour_and_capability_route_through_registry():

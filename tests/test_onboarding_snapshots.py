@@ -61,3 +61,17 @@ def test_agent_picker_snapshot(snap_compare):
     from app.tui.screens.pickers import AgentPickerScreen
 
     assert snap_compare(_ScreenApp(AgentPickerScreen), terminal_size=(100, 32))
+
+
+def test_voice_setup_snapshot(snap_compare):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    # A fixed, deterministic missing-list — real callers pass whatever the F21
+    # capability manager's describe_missing() currently reports.
+    missing = [
+        "voice_policy.yaml disabled",
+        "faster_whisper not installed",
+        "model missing: voices/en_US-amy-medium.onnx",
+    ]
+    assert snap_compare(_ScreenApp(lambda: VoiceSetupScreen(missing)),
+                        terminal_size=(100, 32))

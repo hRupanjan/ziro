@@ -8,6 +8,7 @@ loop to await (rebuilds are async); `/img` queues a built turn on
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -350,14 +351,23 @@ def _threads(session: ChatSession, arg: str, console: Console) -> CommandResult:
 def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/voice [on|off]: toggle push-to-talk voice I/O for the live session.
 
-    No-op (with a notice) when no VoiceSession was built — i.e. --voice was not
-    passed or voice_policy.yaml is disabled. Bare /voice flips the current state."""
+    B4: no session yet (``--voice`` wasn't passed, or voice_policy.yaml is
+    disabled, or deps/model are missing) → try a lazy build; if THAT still
+    fails, offer the guided F21 capability setup right here instead of a
+    dead-end notice ("give him an option ... download it ... or leave it",
+    per the user report). Bare /voice flips the current state."""
     if session.voice_session is None:
-        console.print(
-            "[yellow]Voice is unavailable. Start with --voice and enable "
-            "voice_policy.yaml.[/yellow]"
-        )
-        return CommandResult()
+        cfg = session.profile.load_voice_config()
+        if cfg.enabled:
+            try:
+                from app.voice.pipeline import VoiceSession
+
+                session.voice_session = VoiceSession.build(cfg)
+            except Exception:  # noqa: BLE001 — fall through to the setup offer
+                session.voice_session = None
+        if session.voice_session is None:
+            _offer_voice_setup(session, console)
+            return CommandResult()
     want = arg.strip().lower()
     if want == "on":
         session.voice_on = True
@@ -367,6 +377,69 @@ def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
         session.voice_on = not session.voice_on
     console.print(f"[dim]voice {'on' if session.voice_on else 'off'}[/dim]")
     return CommandResult()
+
+
+def _offer_voice_setup(session: ChatSession, console: Console) -> None:
+    """B4: print what's blocking voice (the F21 capability manager's own probe,
+    not a reimplementation of it) and offer to run the guided add right here.
+    ``manager.add`` can be slow (pip install / model download), so a 'y' queues
+    it on ``pending_coro`` for the driver loop to await rather than blocking
+    the y/N prompt itself."""
+    if session.tool_registry is None:
+        console.print(
+            "[yellow]Voice is unavailable. Start with --voice and enable "
+            "voice_policy.yaml.[/yellow]"
+        )
+        return
+    from app.capabilities.manager import build_session_manager
+
+    manager = build_session_manager(session.profile, session.tool_registry, session.store)
+    missing = manager.describe_missing("voice-local") or ["voice needs setup"]
+    console.print("[yellow]Voice needs setup:[/yellow]")
+    for line in missing:
+        console.print(f"  - {line}")
+    try:
+        answer = input("Download & enable voice now? [y/N] ").strip().lower()
+    except EOFError:
+        answer = "n"
+    if answer != "y":
+        console.print(
+            "[dim]Skipped. Run `ziro capability add voice-local` (or "
+            "/capability add voice-local) any time to try again.[/dim]"
+        )
+        return
+
+    async def _do_add() -> None:
+        # off the event loop: manager.add() can pip-install + download a model,
+        # both blocking, synchronous calls (mirrors the F11 STT/TTS to_thread
+        # pattern already used for slow calls elsewhere in the driver loop).
+        add = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        console.print(f"[green]add voice-local:[/green] " + _fmt_steps(add.steps))
+        if add.deps_pending:
+            guided = [s.detail for s in add.steps if s.kind == "guided"]
+            if guided:
+                console.print(f"[yellow]pending - run:[/yellow] {guided[0]}")
+            return
+        # The policy flip just wrote voice_policy.yaml — re-read (load_voice_config
+        # re-parses the file every call), never assume enabled from add() alone.
+        cfg = session.profile.load_voice_config()
+        if not cfg.enabled:
+            console.print(
+                "[yellow]voice-local installed, but the policy flip needs a "
+                "restart to take effect here.[/yellow]"
+            )
+            return
+        try:
+            from app.voice.pipeline import VoiceSession
+
+            session.voice_session = VoiceSession.build(cfg)
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]Voice still unavailable: {exc}[/red]")
+            return
+        session.voice_on = True
+        console.print("[green]Voice ON.[/green] [dim]/voice off to stop.[/dim]")
+
+    session.pending_coro = _do_add()
 
 
 def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:

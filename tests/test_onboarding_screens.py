@@ -427,3 +427,55 @@ async def test_thread_picker_handles_markup_like_titles(iso):
         await pilot.press("down", "enter")  # past "+ New thread" → the row
         await pilot.pause()
     assert app.result == "t1"
+
+
+# --------------------------------------------------------------------------- #
+# VoiceSetupScreen (B4) — same visual family, Button-driven True/False dismiss.
+# --------------------------------------------------------------------------- #
+
+async def test_voice_setup_screen_renders_missing_list(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    missing = ["voice_policy.yaml disabled", "faster_whisper not installed"]
+    app = _Host(lambda: VoiceSetupScreen(missing))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        rendered = "\n".join(
+            str(w.render()) for w in app.screen.query("Static")
+        )
+        assert "voice_policy.yaml disabled" in rendered
+        assert "faster_whisper not installed" in rendered
+
+
+async def test_voice_setup_screen_download_button_dismisses_true(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    app = _Host(lambda: VoiceSetupScreen(["x"]))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # "Download & enable" is default-focused
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_voice_setup_screen_not_now_button_dismisses_false(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    app = _Host(lambda: VoiceSetupScreen(["x"]))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("tab")    # move focus to "Not now"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is False
+
+
+async def test_voice_setup_screen_esc_dismisses_false(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    app = _Host(lambda: VoiceSetupScreen(["x"]))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is False

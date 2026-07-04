@@ -36,6 +36,8 @@ if TYPE_CHECKING:
     from app.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
+from textual.markup import escape as markup_escape
+
 from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
@@ -1094,17 +1096,25 @@ class ZiroTUI(App):
         else:
             log.write(f"[red]could not apply theme {arg}[/red]")
 
+    _VOICE_ON_MSG = (
+        "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
+        "(Esc cancels); the reply is read aloud. /voice off to stop.[/dim]"
+    )
+
     def _toggle_voice(self, arg: str) -> None:
         """/voice [on|off]: push-to-talk voice for the TUI. Requires the agent's
-        voice_policy.yaml enabled + the voice-local deps."""
+        voice_policy.yaml enabled + the voice-local deps + the Piper voice model.
+
+        B4: either failure — policy disabled, or a live build error (deps/model
+        missing) — now offers a guided VoiceSetupScreen instead of a dead-end
+        message ("give him an option ... download it ... or leave it", per the
+        user report), driving the SAME F21 capability-add machinery the
+        /capability command uses."""
         assert self.runner is not None  # command handler — only reached when build_ready
         log = self.query_one(TranscriptLog)
         cfg = self.runner.profile.load_voice_config()
         if not cfg.enabled:
-            log.write(
-                "[yellow]Voice is disabled. Set enabled:true in this agent's "
-                "voice_policy.yaml and install:  uv sync --group voice-local[/yellow]"
-            )
+            self._offer_voice_setup(arg, log)
             return
         if self._voice_session is None:
             try:
@@ -1112,8 +1122,14 @@ class ZiroTUI(App):
 
                 self._voice_session = VoiceSession.build(cfg)
             except Exception as exc:  # noqa: BLE001
-                log.write(f"[red]Voice unavailable: {exc}[/red]")
+                self._offer_voice_setup(arg, log, extra=[str(exc)])
                 return
+        self._apply_voice_toggle(arg)
+
+    def _apply_voice_toggle(self, arg: str) -> None:
+        """The on/off/bare-toggle switch, shared by a normal /voice call and a
+        successful post-setup retry (B4)."""
+        log = self.query_one(TranscriptLog)
         want = arg.strip().lower()
         if want == "on":
             self._voice_on = True
@@ -1122,13 +1138,77 @@ class ZiroTUI(App):
         else:
             self._voice_on = not self._voice_on
         if self._voice_on:
-            log.write(
-                "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
-                "(Esc cancels); the reply is read aloud. /voice off to stop.[/dim]"
-            )
+            log.write(self._VOICE_ON_MSG)
         else:
             self._cancel_active_recording()
             log.write("[dim]Voice off.[/dim]")
+
+    def _offer_voice_setup(
+        self, arg: str, log: TranscriptLog, extra: "list[str] | None" = None,
+    ) -> None:
+        """B4: push a VoiceSetupScreen listing what's blocking voice — reusing
+        the F21 CapabilityManager's own probe (``describe_missing``) rather than
+        reimplementing the policy/deps/model checks. ``extra`` folds in a live
+        build exception's text when that's what triggered this (e.g. a
+        misconfigured cloud backend that slipped past the capability probe)."""
+        from app.tui.screens.voice_setup import VoiceSetupScreen
+
+        assert self.runner is not None
+        manager = self.runner.capabilities
+        missing = manager.describe_missing("voice-local")
+        if extra:
+            missing = missing + extra
+        if not missing:
+            missing = ["voice needs setup"]
+
+        def _done(want_setup: bool | None) -> None:
+            if want_setup:
+                self.run_worker(
+                    self._voice_setup_worker(arg), exclusive=True, group="voice-setup",
+                )
+            else:
+                log.write("[dim]voice setup skipped[/dim]")
+
+        self.push_screen(VoiceSetupScreen(missing), _done)
+
+    async def _voice_setup_worker(self, arg: str) -> None:
+        """B4: runs the F21 capability add off the UI thread (pip install / model
+        download can be slow), then retries the voice build on success."""
+        assert self.runner is not None
+        log = self.query_one(TranscriptLog)
+        log.write("[dim]installing voice-local…[/dim]")
+        manager = self.runner.capabilities
+        res = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        if res.deps_pending:
+            # escape: a guided command like "pip install ziro[voice-local]" has a
+            # literal '[...]' that Rich markup would otherwise try to parse as a
+            # style tag (TranscriptLog renders with markup=True).
+            guided = [s.detail for s in res.steps if s.kind == "guided"]
+            for g in guided:
+                log.write(f"[yellow]run: {markup_escape(g)}[/yellow]")
+            log.write(
+                "[yellow]voice-local isn't fully installed yet — rerun /voice "
+                "once the step above completes.[/yellow]"
+            )
+            return
+        # The policy flip just wrote voice_policy.yaml — re-read (load_voice_config
+        # re-parses the file every call), never assume enabled from the add() alone.
+        cfg = self.runner.profile.load_voice_config()
+        if not cfg.enabled:
+            log.write(
+                "[yellow]voice-local installed, but the policy flip needs a "
+                "restart to take effect here — restart ziro to turn voice on.[/yellow]"
+            )
+            return
+        try:
+            from app.voice.pipeline import VoiceSession
+
+            self._voice_session = VoiceSession.build(cfg)
+        except Exception as exc:  # noqa: BLE001
+            log.write(f"[red]Voice still unavailable: {markup_escape(str(exc))}[/red]")
+            return
+        self._voice_on = True
+        log.write(self._VOICE_ON_MSG)
 
     def _cancel_active_recording(self) -> None:
         self._clear_record_timer()

@@ -29,6 +29,7 @@ from app.capabilities.models import (
     PolicyPatch,
     RemoveResult,
     Step,
+    _artifact_present,
 )
 from app.capabilities.registry import CapabilityRegistry
 
@@ -43,6 +44,27 @@ class CapabilityManager:
     def status(self, id: Optional[str] = None) -> dict[str, CapabilityState]:
         caps = [self.registry.get(id)] if id else self.registry.all()
         return {c.id: c.detect(self.ctx) for c in caps}
+
+    # ---- describe_missing (B4 — /voice's guided setup reads this) ---------
+    def describe_missing(self, id: str) -> list[str]:
+        """Human-readable reasons ``id`` isn't ``ready`` — reuses the EXACT
+        primitives ``detect()``/``add()`` already check (``read_policy_value``,
+        ``importlib.util.find_spec``, ``_artifact_present``) so this can never
+        drift from what a real add() would actually find. Empty list ⇒ ready."""
+        cap = self.registry.get(id)
+        missing: list[str] = []
+        for patch in cap.policy_targets:
+            if read_policy_value(self.ctx, patch) != patch.on_value:
+                missing.append(f"{patch.policy_file} disabled")
+        for mod in cap.probe_imports:
+            if importlib.util.find_spec(mod) is None:
+                missing.append(f"{mod} not installed")
+        for art in cap.model_artifacts:
+            if art.probe_only:
+                continue
+            if not _artifact_present(self.ctx.models_dir / art.dest, art.sha256):
+                missing.append(f"model missing: {art.dest}")
+        return missing
 
     # ---- add --------------------------------------------------------------
     def add(self, id: str, *, mode: str = "auto") -> AddResult:
