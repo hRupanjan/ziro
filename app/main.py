@@ -730,21 +730,20 @@ def main() -> None:
         if sys.stdout.isatty() and not args.no_tui and not args.voice:
             if _launch_tui(args, setup_forced):
                 return
-        # 3) PLAIN FALLBACK — the feature-rich rich REPL (commands, voice, queue).
-        # F28 Task 11 replaces this stopgap with the console onboarding flow; for now
-        # this path (no TTY / --no-tui / --voice) just needs SOME resolved user.
-        from app.onboarding.users import last_user
+        # 3) PLAIN FALLBACK — the rich REPL, fronted by the console launch flow (F28).
+        from app.onboarding.flow import build_initial_state
+        from app.onboarding.prompts import run_flow_console
 
-        user_id = args.user or last_user()
-        if not user_id:
-            print("error: no user configured — run 'ziro' once interactively "
-                  "or pass --user", file=sys.stderr)
-            sys.exit(1)
+        state = build_initial_state(
+            user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
+            setup_forced=setup_forced,
+        )
+        user_id, agent_id, thread_id = run_flow_console(state)
         asyncio.run(
             chat(
                 user_id=user_id,
-                thread_id=args.thread,
-                agent=args.agent,
+                thread_id=thread_id,
+                agent=agent_id,
                 attach=args.attach,
                 voice=args.voice,
                 theme=args.theme,
