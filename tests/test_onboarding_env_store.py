@@ -75,3 +75,13 @@ def test_load_json_tolerates_corrupt(tmp_path):
     assert load_json(p) == {}
     atomic_write_json(p, {"a": 1})
     assert load_json(p) == {"a": 1}
+
+
+def test_config_get_api_key_reads_environ_dynamically(monkeypatch):
+    from app.core import config
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-live-rotated")
+    assert config.get_api_key() == "sk-live-rotated"
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # falls back to the import-time constant when unset
+    assert config.get_api_key() == config.OPENROUTER_API_KEY

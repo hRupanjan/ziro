@@ -3,7 +3,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
-from dotenv import load_dotenv
 from pydantic import SecretStr
 
 if TYPE_CHECKING:
@@ -11,29 +10,26 @@ if TYPE_CHECKING:
 
 
 def _load_env() -> None:
-    """Load ``.env`` — but never trust a random directory's secrets (F19b).
+    """Load env layers (F19b trust + F28 user layer): real env vars > trusted
+    project ``.env`` > ``~/.ziro/.env``; dev checkout loads the repo ``.env``
+    first, unchanged. Single source of truth: app.onboarding.env_store."""
+    from app.onboarding.env_store import load_env_layers
 
-    A dev checkout loads its own repo ``.env`` as before. When installed and run
-    inside a project, the project's ``.env`` loads only if that directory has been
-    trusted; an untrusted (or headless-default) directory's ``.env`` is ignored.
-    Real environment variables always apply regardless."""
-    from app.core.paths import _is_dev_checkout, find_project_root
-
-    if _is_dev_checkout():
-        load_dotenv()
-        return
-    proj = find_project_root()
-    if proj is None:
-        return
-    from app.core import trust
-
-    if trust.is_trusted(proj):
-        load_dotenv(proj / ".env")
+    load_env_layers()
 
 
 _load_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+
+
+def get_api_key() -> str:
+    """The CURRENT key — re-read from os.environ so an in-session key change
+    (/settings, F28) takes effect on the next LLM (re)build. Falls back to the
+    import-time constant."""
+    return os.getenv("OPENROUTER_API_KEY", OPENROUTER_API_KEY)
+
+
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
@@ -380,7 +376,7 @@ def get_reflection_llm(
     return build_adapter(
         provider,
         model=cfg.reflect_model or model or OPENROUTER_MODEL,
-        api_key=OPENROUTER_API_KEY,
+        api_key=get_api_key(),
         base_url=OPENROUTER_BASE_URL,
         headers=OPENROUTER_HEADERS,
         max_tokens=cfg.reflect_max_tokens,
@@ -432,7 +428,7 @@ def get_summary_llm(
     return build_adapter(
         provider,
         model=cfg.summary_model or model or OPENROUTER_MODEL,
-        api_key=OPENROUTER_API_KEY,
+        api_key=get_api_key(),
         base_url=OPENROUTER_BASE_URL,
         headers=OPENROUTER_HEADERS,
         max_tokens=cfg.summary_max_tokens,
@@ -485,7 +481,7 @@ def get_llm(
     return build_adapter(
         provider,
         model=resolved_model,
-        api_key=OPENROUTER_API_KEY,
+        api_key=get_api_key(),
         base_url=OPENROUTER_BASE_URL,
         headers=OPENROUTER_HEADERS,
         max_tokens=max_tokens,
