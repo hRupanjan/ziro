@@ -284,6 +284,16 @@ async def chat(
                     reply_text = extract_text(result["messages"][-1].content)
                 else:
                     reply_text = collect_turn_reply(result["messages"])
+
+                # F28: index this thread for the pickers (best-effort metadata).
+                try:
+                    from app.onboarding.threads_index import record_turn
+
+                    record_turn(session.thread_id, session.user_id,
+                                session.profile.agent_id, human.content)
+                except Exception:  # noqa: BLE001
+                    pass
+
                 console.print("\n[agent]Agent:[/agent]")
                 console.print(Markdown(reply_text))
                 console.print()

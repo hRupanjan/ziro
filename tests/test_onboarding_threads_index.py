@@ -104,3 +104,35 @@ def test_backfill_never_imports_config(ws):
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, f"backfill pulled in app.core.config or failed:\n{proc.stderr[:800]}"
+
+
+def test_run_turn_records_thread(ws, monkeypatch):
+    """run_turn upserts the index with the human text as title."""
+    import asyncio
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.cli.runner import TurnRunner
+    from app.onboarding import threads_index as ti
+
+    runner = TurnRunner.__new__(TurnRunner)  # no engine build — stub what run_turn touches
+    runner.user_id = "u1"
+    runner.thread_id = "u1_default_deadbeef"
+    from tests.test_tui_snapshots import _FakeProfile
+
+    runner.profile = _FakeProfile(agent_id="default")
+    runner._config = {}
+
+    async def fake_invoke(self, _input, _sink):  # class-level patch → bound: self first
+        return {"messages": [AIMessage(content="hi")]}
+
+    monkeypatch.setattr(TurnRunner, "_invoke", fake_invoke, raising=True)
+
+    from app.graph.interrupts import InterruptResponse
+
+    res = asyncio.run(runner.run_turn(
+        HumanMessage(content="hello world"),
+        renderer=lambda req: InterruptResponse(action="deny", source="auto"),
+    ))
+    assert res.reply == "hi"
+    assert ti.load_index()["u1_default_deadbeef"]["title"] == "hello world"

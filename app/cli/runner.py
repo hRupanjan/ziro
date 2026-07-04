@@ -494,6 +494,13 @@ class TurnRunner:
         # answer text the model bundled with tool calls is not dropped (the
         # "content was missing" bug). See collect_turn_reply.
         reply = extract_text(messages[-1].content) if blocked else collect_turn_reply(messages)
+        # F28: index this thread for the launch/threads pickers (never namespaced ids).
+        try:
+            from app.onboarding.threads_index import record_turn
+
+            record_turn(self.thread_id, self.user_id, self.profile.agent_id, human.content)
+        except Exception:  # noqa: BLE001 — metadata write must never break a turn
+            pass
         return TurnResult(
             thread_id=self.thread_id,
             agent_id=self.profile.agent_id,
