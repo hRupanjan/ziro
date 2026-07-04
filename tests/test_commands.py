@@ -746,3 +746,40 @@ def test_extension_command_registers_and_dispatches():
     assert any(c.name == "voice" for c in r.all())
     res = r.dispatch("/voice on", s, FakeConsole())
     assert res.handled is True and fired.get("voice") is True
+
+
+# --------------------------------------------------------------------------- #
+# Command consolidation — category field + retired-command hints
+# --------------------------------------------------------------------------- #
+
+def test_retired_commands_hint_and_consume():
+    """A retired name is handled (never reaches the model) and prints its hint."""
+    from rich.console import Console
+
+    from app.commands.registry import RETIRED_COMMANDS, CommandRegistry
+
+    registry = CommandRegistry()
+    console = Console(record=True, width=100)
+    for name, hint in RETIRED_COMMANDS.items():
+        res = registry.dispatch(f"/{name}", session=None, console=console)  # type: ignore[arg-type]
+        assert res.handled and not res.quit
+    out = console.export_text()
+    assert "merged into /thread new" in out
+    assert "moved into /settings" in out
+    assert "capability bundles return" in out
+
+
+def test_unknown_command_still_falls_through():
+    from rich.console import Console
+
+    from app.commands.registry import CommandRegistry
+
+    res = CommandRegistry().dispatch("/nosuchcmd", session=None, console=Console())  # type: ignore[arg-type]
+    assert res.handled is False
+
+
+def test_command_category_default():
+    from app.commands.registry import Command
+
+    cmd = Command("x", "help", lambda s, a, c: None)  # type: ignore[arg-type]
+    assert cmd.category == "general"

@@ -43,6 +43,19 @@ class Command:
     usage: str = ""                 # e.g. "/agent <id>"
     aliases: tuple[str, ...] = ()   # e.g. ("quit",) -> /q, /exit
     interactive_only: bool = False  # excluded from chat_once's recognised set
+    category: str = "general"       # /help grouping (see HELP_CATEGORIES)
+
+
+# /help renders sections in this order; unknown categories sort last.
+HELP_CATEGORIES: tuple[str, ...] = ("session", "config", "tools", "transcript", "control")
+
+# Names retired by the 2026-07 consolidation: consumed with a one-line redirect
+# hint instead of falling through as plain text. Removable in a later release.
+RETIRED_COMMANDS: dict[str, str] = {
+    "clear": "merged into /thread new",
+    "theme": "moved into /settings",
+    "flavour": "removed — capability bundles return in a future release",
+}
 
 
 class CommandRegistry:
@@ -85,5 +98,9 @@ class CommandRegistry:
         name, _, arg = line[1:].partition(" ")
         cmd = self.get(name.strip().lower())
         if cmd is None:
+            hint = RETIRED_COMMANDS.get(name.strip().lower())
+            if hint is not None:
+                console.print(f"[dim]/{name.strip().lower()} was {hint}.[/dim]")
+                return CommandResult(handled=True)
             return CommandResult(handled=False)  # caller decides: unknown vs. plain text
         return cmd.handler(session, arg.strip(), console)
