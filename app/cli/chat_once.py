@@ -168,6 +168,15 @@ def main() -> None:
               "or pass --user", file=sys.stderr)
         raise SystemExit(1)
 
+    # F28 headless contract (same as main.py's -p branch): a missing key fails
+    # fast and clean — no wizard, no half-built engine, no raw traceback.
+    import os
+
+    if not os.getenv("OPENROUTER_API_KEY"):
+        print("error: OPENROUTER_API_KEY is not configured — run 'ziro' "
+              "(or 'ziro setup') to set it", file=sys.stderr)
+        raise SystemExit(1)
+
     try:
         if args.status is not None:
             output = asyncio.run(status(user_id=user_id, job_id=args.status))

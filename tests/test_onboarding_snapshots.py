@@ -33,6 +33,9 @@ def iso(tmp_path, monkeypatch):
     # repo's real .env, keeping the wizard's key-present section deterministic.
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # The user picker's "+ New user (<id>)" row comes from suggest_user_id() →
+    # getpass.getuser() — pin it so the baseline never embeds the OS username.
+    monkeypatch.setattr("getpass.getuser", lambda: "you")
 
 
 def test_wizard_snapshot(snap_compare):

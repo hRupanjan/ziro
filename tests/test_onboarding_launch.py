@@ -64,6 +64,30 @@ def test_headless_requires_user_and_key(iso):
     assert "--user" in proc.stderr or "OPENROUTER_API_KEY" in proc.stderr
 
 
+def test_chat_once_requires_user_and_key(iso):
+    """chat_once (ziro-once) shares the -p headless contract: fresh HOME with no
+    resolvable user errors cleanly; a user but no key errors cleanly — exit 1,
+    clean stderr, no wizard (and no raw traceback from a half-built engine)."""
+    import os
+
+    env = dict(os.environ)
+    env.pop("OPENROUTER_API_KEY", None)
+    proc = subprocess.run(
+        [sys.executable, "-m", "app.cli.chat_once", "--message", "hi"],
+        capture_output=True, text=True, env=env, timeout=120,
+    )
+    assert proc.returncode == 1
+    assert "--user" in proc.stderr or "OPENROUTER_API_KEY" in proc.stderr
+
+    # With a user resolved, the missing key must be the fail-fast (key check).
+    proc = subprocess.run(
+        [sys.executable, "-m", "app.cli.chat_once", "--user", "u", "--message", "hi"],
+        capture_output=True, text=True, env=env, timeout=120,
+    )
+    assert proc.returncode == 1
+    assert "OPENROUTER_API_KEY" in proc.stderr
+
+
 def test_onboarding_imports_are_torch_and_config_free():
     code = (
         "import os, sys, tempfile\n"
