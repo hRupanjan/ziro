@@ -33,6 +33,16 @@ from app.graph.interrupts import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _sandbox_state_files(tmp_path, monkeypatch):
+    """F28: run_turn records into the threads index at turn end; point the
+    workspace/user roots at a tmp dir so test runs never write the dev
+    checkout's real data/threads.json."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    (tmp_path / "ws").mkdir()
+
+
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
