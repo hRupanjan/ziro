@@ -75,6 +75,66 @@ async def test_wizard_invalid_key_blocks(iso, monkeypatch):
     assert app.result == "UNSET"  # never dismissed
 
 
+async def test_wizard_ctrl_a_works_while_input_focused(iso, monkeypatch):
+    """Regression: the Advanced section default-focuses an Input, whose own
+    ``ctrl+a`` (home) binding would swallow the screen's "skip all" without
+    ``priority=True`` — exactly where skip-all is most wanted."""
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        await pilot.press("escape")         # model → theme
+        await pilot.press("escape")         # theme → advanced
+        await pilot.pause()
+        assert app.screen.query_one("#wizard-lf-pub").has_focus
+        await pilot.press("ctrl+a")         # must reach skip_all, not Input.home
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_wizard_theme_esc_reverts_preview(iso, monkeypatch):
+    """The theme section's copy promises "Esc reverts": arrowing through
+    palettes live-previews them, but skipping the section must restore the
+    palette that was active before the preview."""
+    from app.tui.screens import wizard as wz
+    from app.tui.theme import active, set_active
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    set_active("carbon")  # pin the global singleton — deterministic across the suite
+    before = active().name
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        await pilot.press("escape")         # model → theme
+        await pilot.pause()
+        await pilot.press("down")           # highlight another palette → previews it
+        await pilot.pause()
+        assert active().name != before      # the preview really did switch
+        await pilot.press("escape")         # Esc skips theme AND reverts the preview
+        await pilot.pause()
+        assert active().name == before
+
+
 async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
     from app.tui.screens import wizard as wz
 

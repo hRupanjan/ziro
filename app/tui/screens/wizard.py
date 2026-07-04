@@ -41,7 +41,10 @@ class WizardScreen(Screen[bool]):
 
     BINDINGS = [
         Binding("escape", "skip_section", "Skip", show=True),
-        Binding("ctrl+a", "skip_all", "Skip all & start", show=True),
+        # priority=True: the advanced section default-focuses an Input, whose own
+        # ctrl+a (home) binding would otherwise swallow "skip all" exactly where
+        # it is most wanted (same fix as ZiroTUI's ctrl+s stop binding).
+        Binding("ctrl+a", "skip_all", "Skip all & start", show=True, priority=True),
     ]
 
     DEFAULT_CSS = """
@@ -62,6 +65,7 @@ class WizardScreen(Screen[bool]):
         self._idx = 0
         self._key_saved = bool(read_env_file().get("OPENROUTER_API_KEY"))
         self._network_soft_fail = False  # validation unreachable → allow save-anyway
+        self._theme_before: str | None = None  # palette to restore on theme-skip
 
     # ---- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -109,8 +113,10 @@ class WizardScreen(Screen[bool]):
                               id="wizard-model-input"))
             ol.focus()
         elif sec == "theme":
-            from app.tui.theme import discover_palettes
+            from app.tui.theme import active, discover_palettes
 
+            # Captured BEFORE any highlight fires, so Esc can honor "Esc reverts".
+            self._theme_before = active().name
             names = sorted(discover_palettes().keys())
             ol = OptionList(*[Option(n, id=n) for n in names], id="wizard-theme-list")
             body.mount(Static("Highlight previews live; Enter keeps it, Esc reverts:"))
@@ -145,6 +151,13 @@ class WizardScreen(Screen[bool]):
                 "The API key is required — Ziro cannot run without it."
             )
             return
+        if self._section() == "theme" and self._theme_before is not None:
+            try:  # "Esc reverts": undo the live preview (a selection keeps it)
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block the skip
+                pass
         self._advance()
 
     def action_skip_all(self) -> None:
