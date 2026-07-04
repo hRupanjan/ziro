@@ -5050,7 +5050,6 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
-    { name = "en-core-web-lg" },
     { name = "faster-whisper" },
     { name = "llama-cpp-python" },
     { name = "piper-tts" },
@@ -5058,7 +5057,6 @@ all = [
     { name = "sounddevice" },
 ]
 guardrails-local = [
-    { name = "en-core-web-lg" },
     { name = "llama-cpp-python" },
     { name = "presidio-analyzer" },
 ]
@@ -5091,8 +5089,6 @@ voice-local = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite" },
-    { name = "en-core-web-lg", marker = "extra == 'all'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" },
-    { name = "en-core-web-lg", marker = "extra == 'guardrails-local'", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" },
     { name = "faiss-cpu" },
     { name = "faster-whisper", marker = "extra == 'all'", specifier = ">=1.0" },
     { name = "faster-whisper", marker = "extra == 'voice-local'", specifier = ">=1.0" },
