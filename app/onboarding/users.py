@@ -11,7 +11,7 @@ from pathlib import Path
 
 from app.onboarding.fileio import atomic_write_json, load_json
 
-USER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+USER_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def users_path() -> Path:
@@ -35,7 +35,8 @@ def load_registry() -> dict:
 
 
 def validate_user_id(user_id: str) -> bool:
-    return bool(USER_ID_RE.match(user_id or ""))
+    # fullmatch, not match: ``$`` would accept a trailing newline.
+    return bool(USER_ID_RE.fullmatch(user_id or ""))
 
 
 def list_users() -> list[str]:

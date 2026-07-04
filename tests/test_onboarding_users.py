@@ -31,7 +31,7 @@ def test_touch_creates_stamps_and_sets_last(user_home):
 def test_touch_rejects_invalid_id(user_home):
     from app.onboarding import users
 
-    for bad in ("", "a b", "x" * 65, "sp/ash", "dot.dot"):
+    for bad in ("", "a b", "x" * 65, "sp/ash", "dot.dot", "ribhu\n", "a\n"):
         with pytest.raises(ValueError):
             users.touch_user(bad)
 
