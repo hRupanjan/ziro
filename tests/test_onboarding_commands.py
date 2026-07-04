@@ -165,14 +165,24 @@ def test_thread_new_starts_fresh(iso):
 
 
 def test_thread_raw_id_fallback(iso):
-    """An id not in the index still switches (old /thread <id> behavior)."""
+    """An id not in the index still switches (old /thread <id> behavior) AND
+    replays its history the same way the indexed path does (spec: "Raw
+    fallback replays history the same way")."""
+    from langchain_core.messages import AIMessage, HumanMessage
     from rich.console import Console
 
     from app.commands.builtins import _thread
 
     s = _session()
-    res = _thread(s, "some_unindexed_thread", Console())
+    s.graph = _FakeGraph([HumanMessage(content="h"), AIMessage(content="a")])
+    console = Console(record=True, width=200)
+    res = _thread(s, "some_unindexed_thread", console)
     assert res.handled and s.thread_id == "some_unindexed_thread"
+    assert s.pending_coro is not None  # the replay is queued for the loop
+    asyncio.run(s.pending_coro)
+    out = console.export_text()
+    assert "You: h" in out  # both canned messages replayed, same renderer
+    assert "Agent: a" in out
 
 
 def test_thread_noarg_lists(iso):

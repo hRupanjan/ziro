@@ -1425,6 +1425,31 @@ async def test_tui_thread_new_and_retired_hints():
         assert "capability bundles return" in _transcript_text(app)
 
 
+async def test_settings_theme_edit_posts_theme_changed():
+    """A /settings → theme edit must repaint the store-bound widgets
+    (HeaderBar/SidePane re-bake literal hex on store.theme): the dismiss
+    callback posts ThemeChanged with the now-active palette. The retired
+    /theme branch was the only prior poster, so without this a settings
+    theme change leaves them stale."""
+    import app.tui.theme as theme_mod
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.store.theme == "carbon"  # store default
+        try:
+            handled = await app._handle_command("/settings")
+            assert handled is True
+            theme_mod.set_active("nord")  # as if the wizard theme section applied it
+            app.screen.dismiss("theme")   # SettingsScreen dismisses the edited section
+            await pilot.pause()
+            await pilot.pause()
+            assert app.store.theme == "nord"
+        finally:
+            theme_mod.set_active("carbon")
+
+
 async def test_approval_modal_handoff_input_dismisses_with_text():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

@@ -242,8 +242,11 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
                 break
     if tid is None:
         # Unindexed id → raw switch (pre-consolidation /thread <id> behavior).
+        # Spec: "Raw fallback replays history the same way" — queue the same
+        # history-print step the indexed path (_resume_thread) ends with.
         session.switch_thread(arg)
         console.print(f"[green]Resumed thread '{arg}'.[/green]")
+        session.pending_coro = _print_resume_history(session, console)
         return CommandResult()
     session.pending_coro = _resume_thread(session, tid, agent, console)
     console.print(f"[dim]thread → {tid}[/dim]")

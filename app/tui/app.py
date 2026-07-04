@@ -1030,6 +1030,16 @@ class ZiroTUI(App):
                             f"{self.runner.profile.model}; default applies "
                             f"elsewhere)[/dim]"
                         )
+                elif section == "theme":
+                    # The wizard theme section already applied the palette live
+                    # (apply_theme) and persisted it (set_theme_pref) — but the
+                    # store-bound widgets (HeaderBar/SidePane) re-bake their
+                    # literal hex colors off store.theme, and the retired /theme
+                    # branch was the only ThemeChanged poster. Post it here so a
+                    # settings theme change repaints them too.
+                    from app.tui.theme import active
+
+                    self.post_message(ThemeChanged(theme=active().name))
                 elif section == "advanced":
                     self.runner.reset_langfuse()
                     self.query_one(TranscriptLog).write(
@@ -1058,10 +1068,11 @@ class ZiroTUI(App):
         return True
 
     def _run_registry_command(self, cmd: "Command", arg: str, log: TranscriptLog) -> None:
-        """Run a shared CommandRegistry command against the live runner (which
-        duck-types as the ChatSession the handlers expect), rendering its output into
-        the transcript. A handler that queues an async apply on ``runner.pending_coro``
-        (e.g. /flavour use) is run through the standard _switch loader path."""
+        """Run a shared CommandRegistry command (e.g. /capability add) against the
+        live runner (which duck-types as the ChatSession the handlers expect),
+        rendering its output into the transcript. A handler that queues an async
+        apply on ``runner.pending_coro`` is run through the standard _switch
+        loader path."""
         assert self.runner is not None  # only reached when build_ready
         console = _LogConsole(log)
         try:
