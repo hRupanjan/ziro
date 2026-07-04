@@ -407,6 +407,53 @@ def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """REPL /settings: numbered sections over input(); persists via env_store,
+    then queues the safe live rebinds (key/model → llm rebuild; langfuse →
+    reset handler; DATABASE_URL → next-launch notice)."""
+    import getpass as _getpass
+
+    from app.onboarding.env_store import persist_env, read_env_file
+
+    console.print("[bold]Settings[/bold]  1. api key  2. default model  "
+                  "3. langfuse  4. database url  (Enter = done)")
+    picked = (arg or input("Section [done]: ")).strip()
+    if picked == "1":
+        key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
+        if key:
+            persist_env({"OPENROUTER_API_KEY": key})
+            model = session.active_model or session.profile.model or \
+                read_env_file().get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
+            session.pending_coro = session.rebuild_for_model(model)
+            console.print("[dim]key saved — rebinding the model with it[/dim]")
+    elif picked == "2":
+        model = input("Default model id (Enter keeps): ").strip()
+        if model:
+            persist_env({"OPENROUTER_MODEL": model})
+            if session.profile.model is None:
+                session.pending_coro = session.rebuild_for_model(model)
+                console.print(f"[dim]default model → {model} (rebinding)[/dim]")
+            else:
+                console.print(f"[dim]default model → {model} (this agent pins "
+                              f"{session.profile.model}; default applies elsewhere)[/dim]")
+    elif picked == "3":
+        pub = input("LANGFUSE_PUBLIC_KEY (blank clears): ").strip()
+        sec = _getpass.getpass("LANGFUSE_SECRET_KEY (hidden, blank clears): ").strip()
+        host = input("LANGFUSE_HOST (blank keeps): ").strip()
+        updates = {"LANGFUSE_PUBLIC_KEY": pub, "LANGFUSE_SECRET_KEY": sec}
+        if host:
+            updates["LANGFUSE_HOST"] = host
+        persist_env(updates)
+        session.reset_langfuse()
+        console.print("[dim]langfuse updated — tracer reset[/dim]")
+    elif picked == "4":
+        url = input("DATABASE_URL (blank clears): ").strip()
+        persist_env({"DATABASE_URL": url})
+        console.print("[yellow]DATABASE_URL saved — applies on the next launch "
+                      "(the persistence backend cannot hot-swap).[/yellow]")
+    return CommandResult(handled=True)
+
+
 def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/mcp: print the live MCP server status table.
 
@@ -515,6 +562,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("theme", "Switch the UI theme (live + persisted).", _theme,
                 usage="/theme [name]")
+    )
+    registry.register(
+        Command("settings", "Edit API key / model / langfuse / database.", _settings,
+                usage="/settings")
     )
     registry.register(
         Command("think", "Set reasoning effort (high|medium|low|off).", _think,

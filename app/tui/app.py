@@ -889,6 +889,30 @@ class ZiroTUI(App):
 
             self.push_screen(ThreadPickerScreen(rows, allow_new=False), _picked_thread)
             return True
+        if name == "settings":
+            from app.tui.screens.wizard import SettingsScreen
+
+            def _settings_done(section: str | None) -> None:
+                assert self.runner is not None
+                if section == "key":
+                    self._switch(self.runner.switch_model(self.runner.active_model),
+                                 "rebinding with the new key", clear=False)
+                elif section == "model" and self.runner.profile.model is None:
+                    import os as _os
+
+                    new_default = _os.getenv("OPENROUTER_MODEL")
+                    if new_default:
+                        self._switch(self.runner.switch_model(new_default),
+                                     f"model → {new_default}", clear=False)
+                elif section == "advanced":
+                    self.runner.reset_langfuse()
+                    self.query_one(TranscriptLog).write(
+                        "[dim]langfuse reset — DATABASE_URL (if changed) applies "
+                        "next launch[/dim]"
+                    )
+
+            self.push_screen(SettingsScreen(), _settings_done)
+            return True
         # F22/F23: any command without a bespoke TUI branch above (e.g. /capability,
         # /flavour) is delegated to the shared CommandRegistry — the same source /help
         # already renders from. This kills the drift where a REPL command silently 404s

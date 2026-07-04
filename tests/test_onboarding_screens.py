@@ -226,6 +226,22 @@ def test_age_relative_formatting(make_ts, want):
     assert _age(make_ts()) == want
 
 
+async def test_settings_screen_menu_opens_section(iso, monkeypatch):
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "enter")  # 2nd row = "model"
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        await pilot.press("escape")          # skip the section → back to menu
+        await pilot.pause()
+        await pilot.press("escape")          # close settings
+        await pilot.pause()
+    assert app.result is None or isinstance(app.result, str)
+
+
 async def test_thread_picker_handles_markup_like_titles(iso):
     """Regression: thread titles are user-authored first-message text; a title
     containing Rich-markup brackets must render literally, not raise

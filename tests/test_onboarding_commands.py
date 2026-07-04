@@ -53,6 +53,23 @@ def test_user_command_lists_and_switches(iso, capsys):
     assert s.user_id == "beta"
 
 
+def test_settings_command_repl_persists_and_queues_rebuild(iso, monkeypatch):
+    from rich.console import Console
+
+    from app.commands.builtins import _settings
+    from app.onboarding.env_store import read_env_file
+
+    s = _session()
+    s.active_model = "google/gemini-2.5-flash-lite"
+    answers = iter(["2", "anthropic/claude-sonnet-4.5", ""])  # section 2 = model; then done
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    res = _settings(s, "", Console())
+    assert res.handled
+    assert read_env_file()["OPENROUTER_MODEL"] == "anthropic/claude-sonnet-4.5"
+    assert s.pending_coro is not None  # profile has no model pin → live rebind queued
+    s.pending_coro.close()  # not awaited in this unit test — avoid the RuntimeWarning
+
+
 def test_threads_command_resumes_and_switches_agent(iso):
     from rich.console import Console
 

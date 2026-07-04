@@ -6,6 +6,8 @@ Each section persists atomically the moment it completes, so quitting
 mid-wizard loses nothing already entered."""
 from __future__ import annotations
 
+from typing import ClassVar
+
 from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -233,3 +235,46 @@ class WizardScreen(Screen[bool]):
             }
             persist_env({k: v for k, v in updates.items() if v})
             self._advance()
+
+
+_SETTINGS_ROWS = [
+    ("key", "API key — OpenRouter credential (validated)"),
+    ("model", "Default model — used by agents without a pinned model"),
+    ("theme", "Theme — live preview + persisted"),
+    ("advanced", "Langfuse & database — DATABASE_URL applies next launch"),
+]
+
+
+class SettingsScreen(Screen[str | None]):
+    """/settings — the wizard's sections as an on-demand menu. Dismisses the
+    LAST edited section name (the caller decides which live rebind applies),
+    or None if nothing was edited."""
+
+    BINDINGS: ClassVar = [Binding("escape", "close", "Close", show=True)]
+    DEFAULT_CSS = WizardScreen.DEFAULT_CSS.replace("WizardScreen", "SettingsScreen")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._edited: str | None = None
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets.option_list import Option
+
+        with Vertical(id="wizard-box"):
+            yield Static("ZIRO — settings", id="wizard-wordmark")
+            yield OptionList(
+                *[Option(f"{name}  ·  {desc}", id=name) for name, desc in _SETTINGS_ROWS],
+                id="settings-menu",
+            )
+            yield Static("Enter edits a section · Esc closes", id="wizard-status")
+
+    def action_close(self) -> None:
+        self.dismiss(self._edited)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        section = str(event.option.id)
+
+        def _done(_ok: bool | None) -> None:
+            self._edited = section
+
+        self.app.push_screen(WizardScreen(sections=(section,)), _done)
