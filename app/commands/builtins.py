@@ -413,7 +413,18 @@ def _offer_voice_setup(session: ChatSession, console: Console) -> None:
         # off the event loop: manager.add() can pip-install + download a model,
         # both blocking, synchronous calls (mirrors the F11 STT/TTS to_thread
         # pattern already used for slow calls elsewhere in the driver loop).
-        add = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        try:
+            add = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        except Exception as exc:  # noqa: BLE001 — CapabilityInstallError from a
+            # failed pip install, but also e.g. OSError from an artifact
+            # download. The driver loop only guards pending_coro with a
+            # ValueError handler, so an uncaught raise here would break the
+            # REPL loop — the exact dead-end this feature exists to prevent.
+            console.print(
+                f"[red]voice setup failed: {exc}[/red] [dim]- you can retry "
+                "with /voice or run `ziro capability add voice-local`.[/dim]"
+            )
+            return
         console.print(f"[green]add voice-local:[/green] " + _fmt_steps(add.steps))
         if add.deps_pending:
             guided = [s.detail for s in add.steps if s.kind == "guided"]

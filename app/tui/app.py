@@ -1178,7 +1178,20 @@ class ZiroTUI(App):
         log = self.query_one(TranscriptLog)
         log.write("[dim]installing voice-local…[/dim]")
         manager = self.runner.capabilities
-        res = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        try:
+            res = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        except Exception as exc:  # noqa: BLE001 — CapabilityInstallError from a
+            # failed pip install (network drop, resolver failure), but also e.g.
+            # OSError from a disk-full artifact download. An uncaught raise here
+            # would crash the whole app (Textual worker, default
+            # exit_on_error=True) — the exact dead-end this feature exists to
+            # prevent. Report + leave voice off instead.
+            log.write(
+                f"[red]voice setup failed: {markup_escape(str(exc))}[/red] "
+                "[dim]— you can retry with /voice or run the guided install "
+                "manually (ziro capability add voice-local)[/dim]"
+            )
+            return
         if res.deps_pending:
             # escape: a guided command like "pip install ziro[voice-local]" has a
             # literal '[...]' that Rich markup would otherwise try to parse as a

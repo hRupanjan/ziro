@@ -70,10 +70,13 @@ class _FakeAddResult:
 class _FakeCapabilityManager:
     """Stand-in for the F21 ``CapabilityManager`` surface the B4 voice-setup
     path reads: ``describe_missing`` (what to show on the setup screen) and
-    ``add`` (what "Download & enable" runs)."""
+    ``add`` (what "Download & enable" runs). Set ``add_raises`` to an exception
+    instance to simulate a mid-install failure (the real manager RAISES
+    ``CapabilityInstallError`` from ``_install`` when e.g. pip fails)."""
 
     missing: list = field(default_factory=lambda: ["voice_policy.yaml disabled"])
     add_result: Any = None
+    add_raises: Exception | None = None
     add_calls: list = field(default_factory=list)
 
     def describe_missing(self, cap_id: str) -> list:
@@ -81,6 +84,8 @@ class _FakeCapabilityManager:
 
     def add(self, cap_id: str, *, mode: str = "auto") -> _FakeAddResult:
         self.add_calls.append(cap_id)
+        if self.add_raises is not None:
+            raise self.add_raises
         return self.add_result if self.add_result is not None else _FakeAddResult()
 
 
@@ -1116,6 +1121,33 @@ async def test_voice_setup_deps_pending_does_not_turn_voice_on():
     assert runner.capabilities.add_calls == ["voice-local"]
     assert app._voice_on is False
     assert "pip install ziro[voice-local]" in text
+
+
+async def test_voice_setup_install_error_reports_and_does_not_crash():
+    """B4 review fix: a mid-install failure (network drop, resolver error)
+    RAISES CapabilityInstallError out of manager.add(); the setup worker must
+    catch it and report in the transcript — an uncaught raise in a Textual
+    worker (default exit_on_error=True) would crash the whole app, exactly the
+    dead-end this feature exists to prevent."""
+    from app.capabilities import CapabilityInstallError
+
+    runner = _FakeRunner()
+    runner.capabilities.add_raises = CapabilityInstallError("pip failed")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")
+        await pilot.pause()
+        await pilot.press("enter")  # "Download & enable"
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        # the app is still alive: its widgets are queryable and no exception
+        # escaped the worker (run_test re-raises any app crash on exit).
+        text = _transcript_text(app)
+    assert runner.capabilities.add_calls == ["voice-local"]
+    assert app._voice_on is False
+    assert "voice setup failed" in text
+    assert "pip failed" in text
 
 
 async def test_flavour_and_capability_route_through_registry():

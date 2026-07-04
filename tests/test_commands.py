@@ -699,6 +699,38 @@ def test_voice_offer_setup_declined_prints_hint_and_skips_add(monkeypatch):
     assert "capability add voice-local" in con.text
 
 
+def test_voice_offer_setup_install_error_reports_and_survives(monkeypatch):
+    """B4 review fix: manager.add() RAISES CapabilityInstallError when e.g. the
+    pip install fails mid-way. The queued _do_add coroutine must catch it and
+    print a failure line — the driver loop only guards pending_coro with a
+    ValueError handler, so an uncaught CapabilityInstallError would break the
+    REPL loop (the dead-end this feature exists to prevent)."""
+    from app.capabilities import CapabilityInstallError
+    from app.capabilities import manager as cap_mgr
+
+    class _FakeManager:
+        def describe_missing(self, cap_id):
+            return ["faster_whisper not installed"]
+
+        def add(self, cap_id, *, mode="auto"):
+            raise CapabilityInstallError("pip failed")
+
+    monkeypatch.setattr(cap_mgr, "build_session_manager", lambda *a, **k: _FakeManager())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=object(),
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert s.pending_coro is not None
+    asyncio.run(s.pending_coro)  # must complete, not raise
+    assert s.voice_on is False
+    assert "voice setup failed" in con.text
+    assert "pip failed" in con.text
+
+
 def test_extension_command_registers_and_dispatches():
     # proves the F11/F13/F12 plug-in path: one register call -> appears + dispatches.
     r = CommandRegistry()
