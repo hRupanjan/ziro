@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import dataclasses
 from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
 
 from textual.app import App, ComposeResult
@@ -121,6 +122,10 @@ class ZiroTUI(App):
         # F28: pending launch-flow (wizard/pickers). None ⇒ nothing to run.
         self._flow_state = flow_state
         self._on_flow_complete = on_flow_complete
+        # B2: one snapshot per step actually ANSWERED (pushed right before folding
+        # the answer in, so popping restores exactly the state that led to showing
+        # that step again) — see _advance_flow / _flow_back.
+        self._flow_history: "list[FlowState]" = []
         self.store = UIStore(id="store")
         self.runner = runner
         self._initial_theme = initial_theme
@@ -207,9 +212,16 @@ class ZiroTUI(App):
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
         steps remain, hand the resolved (user, agent, thread) trio to the launcher
-        (which starts the bg engine build). Each screen's dismiss-callback folds
-        the answer into the FlowState and recurses."""
-        from app.onboarding.flow import Step, apply_thread_choice, apply_user, compute_steps, finalize
+        (which starts the bg engine build). Each screen's dismiss-callback either
+        folds the answer into the FlowState and recurses, or — on the B2 BACK
+        sentinel — hands off to ``_flow_back`` instead.
+
+        B2 back-navigation: right before folding a REAL answer in (never on a
+        BACK dismissal), the CURRENT (pre-fold) state is snapshotted onto
+        ``_flow_history``. That snapshot is exactly the state that led to
+        showing the step just answered, so popping it and recomputing
+        ``compute_steps`` reproduces that same step — i.e. "go back one step"."""
+        from app.onboarding.flow import BACK, Step, apply_thread_choice, apply_user, compute_steps, finalize
 
         state = self._flow_state
         if state is None:
@@ -217,6 +229,7 @@ class ZiroTUI(App):
         steps = compute_steps(state)
         if not steps:
             self._flow_state = None
+            self._flow_history = []  # a completed flow never needs to be re-entered
             user, agent, thread = finalize(state)
             if self._on_flow_complete is not None:
                 self._on_flow_complete(user, agent, thread)
@@ -225,7 +238,11 @@ class ZiroTUI(App):
         if step is Step.WIZARD:
             from app.tui.screens.wizard import WizardScreen
 
-            def _wizard_done(_ok: bool | None) -> None:
+            def _wizard_done(result: bool | str | None) -> None:
+                if result == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
                 from app.onboarding.env_store import api_key_present
 
                 state.key_present = api_key_present()
@@ -237,6 +254,10 @@ class ZiroTUI(App):
             from app.tui.screens.pickers import UserPickerScreen
 
             def _user_done(uid: str | None) -> None:
+                if uid == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
                 if uid:
                     apply_user(state, uid)
                 self._advance_flow()
@@ -247,6 +268,10 @@ class ZiroTUI(App):
             from app.tui.screens.pickers import ThreadPickerScreen
 
             def _thread_done(tid: str | None) -> None:
+                if tid == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
                 apply_thread_choice(state, tid)
                 self._advance_flow()
 
@@ -256,11 +281,24 @@ class ZiroTUI(App):
             from app.tui.screens.pickers import AgentPickerScreen
 
             def _agent_done(aid: str | None) -> None:
+                if aid == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
                 if aid:
                     state.agent_id = aid
                 self._advance_flow()
 
             self.push_screen(AgentPickerScreen(), _agent_done)
+
+    def _flow_back(self) -> None:
+        """B2 Ctrl+B from any launch-flow screen: pop the last snapshot and
+        re-present it (steps back one step). Empty history — Ctrl+B on the very
+        first presented step — is a silent no-op: nothing to pop, so the SAME
+        state (and therefore the same step) is simply re-presented."""
+        if self._flow_history:
+            self._flow_state = self._flow_history.pop()
+        self._advance_flow()
 
     def boot_failed(self, message: str) -> None:
         """F26: surface a background-build failure in the transcript instead of a blank

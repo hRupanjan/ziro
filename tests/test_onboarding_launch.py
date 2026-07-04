@@ -97,6 +97,53 @@ async def test_tui_down_arrow_moves_selection_on_user_picker(iso, monkeypatch):
         )
 
 
+async def test_tui_ctrl_b_on_agent_picker_returns_to_thread_picker(iso, monkeypatch):
+    """B2: pressing Ctrl+B on the AGENT picker returns to the THREAD picker that
+    preceded it. Constructed so THREAD is genuinely the first presented step
+    (a thread recorded for the user, so compute_steps doesn't skip straight to
+    AGENT), then "+ New thread" advances to AGENT (3 bundled agents ship
+    enabled) — Ctrl+B there must pop back to the thread picker."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    from app.onboarding import threads_index as ti, users
+    from app.onboarding.flow import build_initial_state
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen
+
+    users.touch_user("ribhu")
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi")
+    state = build_initial_state(user_flag="ribhu", agent_flag=None, thread_flag=None)
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: None)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        await pilot.press("enter")  # "+ New thread" (highlighted default)
+        await pilot.pause()
+        assert isinstance(app.screen, AgentPickerScreen)
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+
+
+async def test_tui_ctrl_b_on_first_step_is_silent_no_op(iso, monkeypatch):
+    """B2: Ctrl+B on the very FIRST presented step (empty history) just
+    re-presents the same step — no crash, no completion callback fired."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    from app.onboarding.flow import build_initial_state
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.pickers import UserPickerScreen
+
+    state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    got: list = []
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: got.append((u, a, t)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, UserPickerScreen)
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert isinstance(app.screen, UserPickerScreen)
+    assert got == []  # flow never completed
+
+
 def test_headless_requires_user_and_key(iso):
     """-p with no resolvable user (fresh HOME) errors cleanly, exit 1."""
     import os

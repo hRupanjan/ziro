@@ -72,6 +72,47 @@ def test_console_flow_eof_exits_cleanly(iso, monkeypatch):
     assert exc_info.value.code == 1
 
 
+def test_console_flow_back_then_forward_again(iso, monkeypatch):
+    """B2: walk forward past the USER step, 'b' at the AGENT step returns to the
+    USER prompt, then walking forward again reaches a well-defined final trio.
+    (0 threads for a fresh user + 3 bundled agents ⇒ USER then AGENT, no THREAD
+    step in between — the simplest 2-step sequence to exercise back+forward.)"""
+    from app.core.agent_profiles import list_agent_profiles
+    from app.onboarding import prompts
+    from app.onboarding.flow import build_initial_state
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")  # skip the wizard step
+    # USER prompt "alice" (forward) → AGENT prompt "b" (back to USER) →
+    # USER prompt "alice" again (forward) → AGENT prompt "2" (forward, done).
+    answers = iter(["alice", "b", "alice", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+
+    state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    user, agent, thread = prompts.run_flow_console(state)
+
+    profiles = list_agent_profiles()
+    assert user == "alice" and thread is None
+    assert agent == profiles[1].agent_id
+
+
+def test_console_flow_back_at_first_step_is_noop(iso, monkeypatch):
+    """B2: 'b' at the very first prompt (empty history) re-presents the SAME
+    prompt instead of erroring or looping forever."""
+    from app.onboarding import prompts
+    from app.onboarding.flow import build_initial_state
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    answers = iter(["b", "alice"])  # "b" is a no-op, then a real user id
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+
+    state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    # 1 bundled agent registered is enough to skip the AGENT step here — pin
+    # agent_flag so only the USER step (the one under test) is exercised.
+    state.agent_id = "default"
+    user, agent, thread = prompts.run_flow_console(state)
+    assert user == "alice" and agent == "default" and thread is None
+
+
 def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
     """`ziro setup` re-run parity with the TUI wizard: a key already saved in the
     user env file → blank Enter keeps it, skipping validation entirely (the

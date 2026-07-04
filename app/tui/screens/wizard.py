@@ -17,6 +17,7 @@ from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
 from app.onboarding.env_store import persist_env, read_env_file
+from app.onboarding.flow import BACK
 from app.onboarding.validate import check_openrouter_key
 
 WIZARD_SECTIONS: tuple[str, ...] = ("key", "model", "theme", "advanced")
@@ -38,8 +39,11 @@ _TITLES = {
 }
 
 
-class WizardScreen(Screen[bool]):
-    """Dismisses ``True`` when the flow may proceed (key saved or was present)."""
+class WizardScreen(Screen[bool | str]):
+    """Dismisses ``True`` when the flow may proceed (key saved or was present),
+    or the B2 ``BACK`` sentinel (see ``app/onboarding/flow.py``) when Ctrl+B is
+    pressed on the very first section — the flow controller decides what
+    precedes the wizard."""
 
     BINDINGS = [
         Binding("escape", "skip_section", "Skip", show=True),
@@ -47,6 +51,10 @@ class WizardScreen(Screen[bool]):
         # ctrl+a (home) binding would otherwise swallow "skip all" exactly where
         # it is most wanted (same fix as ZiroTUI's ctrl+s stop binding).
         Binding("ctrl+a", "skip_all", "Skip all & start", show=True, priority=True),
+        # B2: same priority rationale — the key section default-focuses an Input,
+        # and no Input binding in this Textual version claims ctrl+b (verified
+        # against textual==8.2.7's Input.BINDINGS), so priority is belt-and-braces.
+        Binding("ctrl+b", "back", "◀ Back", show=True, priority=True),
     ]
 
     DEFAULT_CSS = """
@@ -183,6 +191,24 @@ class WizardScreen(Screen[bool]):
                 pass
         self.dismiss(True)
 
+    def action_back(self) -> None:
+        """B2 Ctrl+B: step back one section, or — on the FIRST section — dismiss
+        the shared BACK sentinel so the flow controller decides what precedes
+        the wizard (e.g. return to a launch-flow step shown before it)."""
+        if self._idx == 0:
+            self.dismiss(BACK)
+            return
+        if self._section() == "theme" and self._theme_before is not None:
+            try:  # leaving the theme section without selecting: revert the
+                # preview, mirroring the "Esc reverts" / skip-all contract above.
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block back
+                pass
+        self._idx -= 1
+        self._show_section()  # re-entering "theme" re-captures _theme_before
+
     # ---- events ---------------------------------------------------------------
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         sec = self._section()
@@ -295,10 +321,12 @@ class SettingsScreen(Screen[str | None]):
         section = str(event.option.id)
         screen = WizardScreen(sections=(section,))
 
-        def _done(_ok: bool | None) -> None:
-            # Visited ≠ edited: an Esc-skipped section also dismisses True, so gate
-            # on the wizard's real-persist ledger — otherwise merely opening a
-            # section would trigger a spurious rebind (llm rebuild / langfuse reset).
+        def _done(_ok: bool | str | None) -> None:
+            # Visited ≠ edited: an Esc-skipped section also dismisses True, and a
+            # B2 Ctrl+B (BACK) from a single-section wizard behaves the same way —
+            # both gate on the wizard's real-persist ledger, so merely opening or
+            # backing out of a section never triggers a spurious rebind (llm
+            # rebuild / langfuse reset).
             if section in screen.sections_changed:
                 self._edited = section
 

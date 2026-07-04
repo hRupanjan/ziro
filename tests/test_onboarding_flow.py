@@ -83,6 +83,14 @@ def test_finalize_defaults_agent(iso):
     assert isinstance(agent, str) and agent  # manifest default resolves
 
 
+def test_back_sentinel_is_a_stable_string():
+    """B2: pin the exact value — screens/console prompts and the flow
+    controller/console loop must all agree on this literal."""
+    from app.onboarding.flow import BACK
+
+    assert BACK == "__back__"
+
+
 def test_build_initial_state_rejects_invalid_user_flag(iso, capsys):
     """Regression: an invalid --user (e.g. a legacy dotted pre-F28 id) used to
     propagate touch_user's raw ValueError as a traceback on both interactive

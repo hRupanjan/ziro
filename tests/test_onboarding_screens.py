@@ -196,6 +196,86 @@ async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
     assert app.result is True
 
 
+async def test_wizard_ctrl_b_goes_back_one_section(iso, monkeypatch):
+    """B2: Ctrl+B on section N>0 steps back one section (re-shows it) instead
+    of dismissing."""
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section (idx=1)
+        await pilot.pause()
+        assert app.screen._section() == "model"
+        await pilot.press("escape")         # model → theme (idx=2)
+        await pilot.pause()
+        assert app.screen._section() == "theme"
+        await pilot.press("ctrl+b")         # back to model (idx=1)
+        await pilot.pause()
+        assert app.screen._section() == "model"
+    assert app.result == "UNSET"            # never dismissed
+
+
+async def test_wizard_ctrl_b_on_first_section_dismisses_back(iso, monkeypatch):
+    """B2: Ctrl+B on the FIRST section (key) dismisses the BACK sentinel — the
+    flow controller (not the wizard) decides what precedes it."""
+    from app.onboarding.flow import BACK
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_user_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import UserPickerScreen
+
+    app = _Host(lambda: UserPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_thread_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_agent_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
 async def test_user_picker_create_and_pick(iso):
     from app.onboarding import users
     from app.tui.screens.pickers import UserPickerScreen

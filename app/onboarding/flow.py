@@ -10,6 +10,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Final
+
+# B2: the shared "go back one step" sentinel. Screens/console prompts dismiss/
+# return this; renderers (ZiroTUI._advance_flow, run_flow_console) interpret it
+# to pop the last snapshot off their own history stack and re-present. Chosen as
+# a str (not a distinct type) so it slots into the SAME `str | None` dismiss
+# channel the pickers already use — user ids are charset-validated
+# ([A-Za-z0-9_-]) and thread/agent ids come from real registries, so neither can
+# ever collide with this sentinel.
+BACK: Final[str] = "__back__"
 
 
 class Step(str, Enum):

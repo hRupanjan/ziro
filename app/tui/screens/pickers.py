@@ -13,6 +13,16 @@ from textual.screen import Screen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
+from app.onboarding.flow import BACK
+
+# B2: every picker gets the same Ctrl+B "go back one step" binding, dismissing
+# the shared BACK sentinel (a plain str, so it fits the existing `str | None`
+# dismiss type with no widening — see app/onboarding/flow.py). priority=True
+# mirrors the wizard's ctrl+a fix: no Input/OptionList binding in this Textual
+# version (8.2.7) claims ctrl+b, but priority is belt-and-braces should a
+# future version add one.
+_BACK_BINDING = Binding("ctrl+b", "back", "◀ Back", show=True, priority=True)
+
 _BOX_CSS = """
 {cls} {{ align: center middle; }}
 #pick-box {{ width: 76; max-width: 96%; height: auto; padding: 1 3;
@@ -47,10 +57,13 @@ class UserPickerScreen(Screen[str | None]):
 
     DEFAULT_CSS = _BOX_CSS.format(cls="UserPickerScreen")
     _NEW = "__new__"
-    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False)]
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False), _BACK_BINDING]
 
     def action_cancel(self) -> None:
         self.dismiss(None)
+
+    def action_back(self) -> None:
+        self.dismiss(BACK)
 
     def compose(self) -> ComposeResult:
         from app.onboarding.users import list_users, suggest_user_id
@@ -98,12 +111,15 @@ class ThreadPickerScreen(Screen[str | None]):
     DEFAULT_CSS = _BOX_CSS.format(cls="ThreadPickerScreen")
     _NEW = "__new__"
 
-    BINDINGS = [Binding("escape", "new_thread", "New thread", show=False)]
+    BINDINGS = [Binding("escape", "new_thread", "New thread", show=False), _BACK_BINDING]
 
     def __init__(self, rows: list[tuple[str, dict]], allow_new: bool = True) -> None:
         super().__init__()
         self._rows = rows
         self._allow_new = allow_new
+
+    def action_back(self) -> None:
+        self.dismiss(BACK)
 
     def compose(self) -> ComposeResult:
         options: list[Option] = []
@@ -137,9 +153,15 @@ class ThreadPickerScreen(Screen[str | None]):
 
 
 class AgentPickerScreen(Screen[str]):
-    """One row per enabled agent (name · model · description); dismisses id."""
+    """One row per enabled agent (name · model · description); dismisses id
+    (or the B2 BACK sentinel on Ctrl+B — still a plain ``str``, so no widening
+    of the ``Screen[str]`` result type is needed)."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="AgentPickerScreen")
+    BINDINGS = [_BACK_BINDING]
+
+    def action_back(self) -> None:
+        self.dismiss(BACK)
 
     def compose(self) -> ComposeResult:
         from app.core.agent_profiles import list_agent_profiles
