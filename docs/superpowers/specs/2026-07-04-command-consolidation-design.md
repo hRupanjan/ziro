@@ -1,8 +1,8 @@
-# Chat Command Consolidation — 19 → 15 Commands
+# Chat Command Consolidation (19 → 15) + AI Thread Titles
 
 **Date:** 2026-07-04
 **Status:** Approved design, pre-implementation
-**Depends on:** F28 (first-run onboarding — introduced the `/thread`/`/threads` overlap this removes)
+**Depends on:** F28 (first-run onboarding — introduced the `/thread`/`/threads` overlap this removes, and the threads index the titles live in)
 
 ## Problem
 
@@ -20,6 +20,9 @@ flat list that makes the surface feel larger than it is.
   (the feature returns later in a different form).
 - **`/help` grouped by category** in both faces.
 - Retired names give a one-line redirect hint instead of "Unknown command".
+- **AI-generated thread titles** — new threads get a concise LLM-written
+  name (like Claude/ChatGPT) instead of a truncated first message; the
+  truncation remains the always-available fallback.
 
 ## Non-Goals
 
@@ -90,6 +93,37 @@ A `RETIRED_COMMANDS: dict[str, str]` map in `app/commands/registry.py`:
 check it and print `/clear was merged into /thread new` style one-liners
 (handled=True, no model turn). Removable in a later release.
 
+### 6. AI-generated thread titles
+
+Threads are currently titled with the first user message truncated to 60
+chars — functional, but not the human-readable names Claude/ChatGPT users
+expect. New behavior:
+
+- **When:** after a thread's FIRST completed turn on the interactive paths
+  (TUI + REPL). Headless `-p`/`chat_once` threads keep the fallback title
+  (the process exits immediately; a background call would be killed).
+- **How:** a fire-and-forget async task (never blocks or breaks the turn;
+  `try/except Exception` throughout) calls the existing summary LLM
+  (`get_summary_llm()` — the clean tool-free model compaction already uses)
+  with the first user message + first assistant reply (each truncated to
+  ~500 chars) and the prompt: *"Give this conversation a short title
+  (3–6 words, no quotes, no trailing punctuation). Reply with the title
+  only."*
+- **Storage:** `threads_index` entries gain `title_source:
+  "fallback" | "llm"`. `record_turn` keeps writing the truncated
+  first-message title with `title_source="fallback"` (unchanged fallback).
+  A new `threads_index.set_title(thread_id, title, source="llm")` upgrades
+  it; an `"llm"` title is never overwritten, and generation is attempted
+  only while `title_source == "fallback"` (so a failed attempt retries on
+  the next turn of that thread, and old fallback-titled threads upgrade
+  organically when revisited).
+- **Sanitization:** LLM output is whitespace-collapsed, stripped of
+  surrounding quotes, capped at 60 chars; empty/failed output → keep
+  fallback. Pickers already render titles with `markup=False`, so no
+  injection surface.
+- **No new config**; rides the existing summary-LLM env/policy. Cost: one
+  small LLM call per new interactive thread.
+
 ## Command Surface After
 
 `/help /agent /user /thread /model /think /settings /voice /img /mcp
@@ -112,8 +146,12 @@ aliases: `h`, `threads`, `resume`, `cap`, `halt`, `exit`, `q`.
   command tests in `tests/test_flavours.py` (keep core apply tests),
   `/clear` handler tests.
 - TUI snapshot baselines unaffected (no visual change to existing screens).
+- Titles: `set_title` upgrades fallback→llm and never downgrades/overwrites
+  llm; sanitization (quotes stripped, 60-char cap, empty → fallback kept);
+  generation task failure leaves the turn + fallback title intact (stubbed
+  summary LLM — no network in tests); headless path generates nothing.
 
 ## Branch
 
-Stacked on `feature/first-run-onboarding` (depends on the F28 `/threads`
-merge target); new branch `feature/command-consolidation`.
+Lands directly on `feature/first-run-onboarding` (user decision — this work
+ships together with F28).
