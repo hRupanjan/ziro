@@ -12,7 +12,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from dotenv import dotenv_values, load_dotenv
+from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 from app.onboarding.fileio import atomic_write_text
 
@@ -63,14 +63,19 @@ def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
 def load_env_layers() -> None:
     """The single layered env load (F19b trust rules + the F28 user layer).
 
-    Dev checkout → repo ``.env`` first (unchanged behavior); installed → the
-    trusted project's ``.env`` if any; then ALWAYS the user ``~/.ziro/.env``
+    Dev checkout → the nearest ``.env`` walking up from the CWD (so dev runs
+    from repo subdirectories still find the repo ``.env``; a chdir'd tmp dir
+    with no ``.env`` up its tree loads nothing — test isolation); installed →
+    the trusted project's ``.env`` if any; then ALWAYS the user ``~/.ziro/.env``
     as the lowest file layer. Real env vars beat every file (no-override)."""
     from app.core.paths import _is_dev_checkout, find_project_root
 
     if _is_dev_checkout():
-        # Explicitly load from .env in cwd to avoid find_dotenv() walking parents
-        load_dotenv(Path.cwd() / ".env")
+        # Walk up from the CWD (not the module location) so tests that chdir
+        # into a tmp dir stay isolated while repo-subdir runs still find .env.
+        found = find_dotenv(usecwd=True)
+        if found:
+            load_dotenv(found)
     else:
         proj = find_project_root()
         if proj is not None:
