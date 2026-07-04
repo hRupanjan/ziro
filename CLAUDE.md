@@ -217,10 +217,10 @@ model/theme, …).
   (`check_openrouter_key`).
 - **`app/tui/screens/`** — `wizard.py` (`WizardScreen`: key → model → theme →
   advanced sections; Esc skips an optional section; Ctrl+A skips the rest once
-  the key is saved; `SettingsScreen`: the same sections as an on-demand
-  `/settings` menu) and `pickers.py` (`UserPickerScreen` / `ThreadPickerScreen`
+  the key is saved; `SettingsScreen`: theme + other settings, live-swappable via
+  `/settings`) and `pickers.py` (`UserPickerScreen` / `ThreadPickerScreen`
   / `AgentPickerScreen` — same centered-box `OptionList` family, reused by both
-  the launch flow and the in-chat commands below).
+  the launch flow and the in-chat `/user` / `/thread` / `/agent` commands).
 - **Three state files** — `~/.ziro/.env` (API key, model, Langfuse,
   `DATABASE_URL`), `~/.ziro/users.json` (MRU users + `last_user`),
   `<DATA_DIR>/threads.json` (per-workspace thread metadata: user, agent, title,
@@ -237,13 +237,18 @@ model/theme, …).
   to stderr (pointing at `ziro` / `ziro setup`) when no user or no
   `OPENROUTER_API_KEY` is configured.
 - **In-chat commands** — `/settings` (TUI: pushes `SettingsScreen`; REPL:
-  numbered section prompts over `input()`) edits the same sections as the
-  wizard and queues a live rebind only for the section actually persisted this
-  time (`WizardScreen.sections_changed` — a mere look must not trigger a
-  spurious LLM rebuild / Langfuse reset). `/user [id]` lists/switches users
-  (TUI: `UserPickerScreen`) — a fresh thread, its own memory scope. `/threads
-  [n|id]` lists/resumes this user's threads (TUI: `ThreadPickerScreen`),
-  rebuilding the agent first if the thread belongs to a different one.
+  numbered section prompts over `input()`) edits API key / model / Langfuse /
+  database and persists changes, queuing a live rebind only for the section
+  actually changed (live rebind skipped on a mere look). `/user [id]` lists/switches
+  users (TUI: `UserPickerScreen`); switching creates a fresh thread with separate
+  memories. `/thread [n|id|new]` (aliases `threads`, `resume`) lists this user's
+  threads, resumes by index or id, or starts fresh with `new` (absorbs the old
+  `/clear`); indexed resume rebuilds the agent first if the thread belongs to
+  a different one. **AI thread titles** — after a thread's first interactive turn,
+  a background LLM call (via `app/core/thread_titles.py`) generates a short name
+  ("Product Launch Planning"-style); truncated-first-message is the permanent
+  fallback (`title_source` fallback→llm in `<DATA_DIR>/threads.json`); headless
+  turns don't generate titles.
 - See `docs/superpowers/specs/2026-07-04-first-run-onboarding-design.md`.
 
 ### Reactive TUI State + UI Peek
@@ -592,8 +597,10 @@ reply. Build order was **Commands → Voice/Queue → CLI Revamp** (serialized o
 - **Command System (F14)** — a user **slash-command** surface dispatched in the
   driver loop *before* the LLM (no model call, no transcript pollution).
   `app/commands/registry.py` (`Command`, `CommandRegistry.dispatch` — exact-match-
-  or-text), `app/commands/builtins.py` (`/help /agent /thread /model /clear /img
-  /save /quit /voice /theme /think /mcp /stop`), and `app/commands/session.py`
+  or-text), `app/commands/builtins.py` (built-in commands grouped by category:
+  control `/help /stop /quit`, session `/user /agent /thread`, config `/settings
+  /model /think`, tools `/voice /img /mcp /capability /skills`, transcript `/save`),
+  and `app/commands/session.py`
   (`ChatSession` — the mutable session object whose `rebuild_for_agent` /
   `rebuild_for_model` / `switch_thread` / `clear_thread` power session control, plus
   `request_stop` / `current_turn` for mid-turn cancellation). The flat `chat()` became
@@ -673,7 +680,7 @@ graph/`AgentState` change.
   literal hex) to Textual + Rich. Carbon (amber + steel on carbon black) is the
   built-in default; `nord` + `gruvbox` ship in `app/tui/themes/`. Three-root
   discovery (bundled / project `./themes/` / home `~/.ziro/themes/`; later wins
-  by name). `/theme [name]` swaps live (`set_active` + Rich `push_theme`) and persists
+  by name). Theme is selected in the setup wizard and switched via `/settings` (or
   via `app/core/ui_prefs.py` (`data/ui_prefs.json`).
 
 ### Key Modules
@@ -738,7 +745,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
 | `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek: `python -m app.tui.demo` / `textual serve "python -m app.tui.demo"` / `--real` |
 | `app/onboarding/` | F28: `env_store.py` (layered `.env` read/write, `load_env_layers()`), `users.py` (MRU users registry), `threads_index.py` (per-workspace thread metadata + one-time checkpoint backfill), `flow.py` (`FlowState`/`compute_steps()`/`finalize()`), `prompts.py` (console renderer), `validate.py` (`check_openrouter_key`) — torch-free, **config-free** (never imports `app.core.config`) |
-| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — the same sections as `/settings`), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`) — the first-run flow and the in-chat `/user`/`/threads`/`/settings` commands |
+| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — theme + settings, live-swappable), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`) — the first-run flow and the in-chat `/user`/`/thread`/`/settings` commands |
 
 ### Planning docs
 
