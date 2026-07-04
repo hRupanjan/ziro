@@ -1,0 +1,83 @@
+"""F28 — compute_steps decision matrix + state transitions (the feature's heart)."""
+from __future__ import annotations
+
+import pytest
+
+
+@pytest.fixture()
+def iso(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    (tmp_path / "ws").mkdir()
+    monkeypatch.chdir(tmp_path)  # dev-checkout load_dotenv() reads .env from CWD
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    return tmp_path
+
+
+def _state(**kw):
+    from app.onboarding.flow import FlowState
+
+    base = dict(user_flag=None, agent_flag=None, thread_flag=None,
+                setup_forced=False, key_present=True, user_id=None,
+                thread_id=None, new_thread=False, agent_id=None,
+                thread_count=0, agent_count=1)
+    base.update(kw)
+    return FlowState(**base)
+
+
+def test_matrix():
+    from app.onboarding.flow import Step, compute_steps
+
+    # first run, nothing anywhere → wizard then user (thread/agent wait on user)
+    assert compute_steps(_state(key_present=False)) == [Step.WIZARD, Step.USER]
+    # key ok, no user resolved → user only
+    assert compute_steps(_state()) == [Step.USER]
+    # user resolved, no threads, one agent → done
+    assert compute_steps(_state(user_id="u")) == []
+    # user resolved, threads exist → thread step
+    assert compute_steps(_state(user_id="u", thread_count=3)) == [Step.THREAD]
+    # new thread chosen + 2 agents → agent step
+    assert compute_steps(_state(user_id="u", new_thread=True, agent_count=2)) == [Step.AGENT]
+    # no threads at all + 2 agents → agent step (a new thread is implied)
+    assert compute_steps(_state(user_id="u", agent_count=2)) == [Step.AGENT]
+    # resumed thread → no agent step even with many agents
+    assert compute_steps(_state(user_id="u", thread_id="t", agent_count=5)) == []
+    # agent flag pre-resolved → no agent step
+    assert compute_steps(_state(user_id="u", new_thread=True, agent_id="default",
+                                agent_count=5)) == []
+    # setup forced → wizard even with a key present
+    assert compute_steps(_state(setup_forced=True, user_id="u")) == [Step.WIZARD]
+
+
+def test_build_initial_state_resolves_flags_and_last_user(iso):
+    from app.onboarding import users
+    from app.onboarding.flow import build_initial_state
+
+    s = build_initial_state(user_flag="cli-user", agent_flag=None, thread_flag=None)
+    assert s.user_id == "cli-user"          # flag applied + registry touched
+    assert users.last_user() == "cli-user"
+
+    s2 = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    assert s2.user_id == "cli-user"         # last_user auto-applies
+
+
+def test_apply_thread_choice_resolves_agent_from_index(iso):
+    from app.onboarding import threads_index as ti
+    from app.onboarding.flow import apply_thread_choice
+
+    ti.record_turn("u_researcher_aaaa0001", "u", "researcher", "hi")
+    s = _state(user_id="u", thread_count=1)
+    apply_thread_choice(s, "u_researcher_aaaa0001")
+    assert s.thread_id == "u_researcher_aaaa0001"
+    assert s.agent_id == "researcher"
+    s2 = _state(user_id="u", thread_count=1)
+    apply_thread_choice(s2, None)
+    assert s2.new_thread is True and s2.thread_id is None
+
+
+def test_finalize_defaults_agent(iso):
+    from app.onboarding.flow import finalize
+
+    user, agent, thread = finalize(_state(user_id="u"))
+    assert user == "u" and thread is None
+    assert isinstance(agent, str) and agent  # manifest default resolves
