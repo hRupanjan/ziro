@@ -47,10 +47,15 @@ from app.graph.state import collect_turn_reply, extract_text
 from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
 from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
+from app.core.thread_titles import maybe_title_thread
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 from app.tools.bootstrap import build_local_registry
 from app.tools.mcp_manager import McpManager
+
+# Consolidation §6: fire-and-forget LLM titling tasks, held so they aren't GC'd
+# mid-flight (a bare create_task() ref can be collected before it completes).
+_TITLE_TASKS: set = set()
 
 # An interrupt renderer maps a request → a response. Sync (render_interactive /
 # render_non_interactive) or async (the TUI modal awaits a human button press).
@@ -513,6 +518,19 @@ class TurnRunner:
             record_turn(self.thread_id, self.user_id, self.profile.agent_id, human.content)
         except Exception:  # noqa: BLE001 — metadata write must never break a turn
             pass
+        # Consolidation §6: upgrade the fallback title to an LLM name in the
+        # background — never blocks the turn, never raises (see thread_titles).
+        if self.interactive:
+            try:
+                from app.onboarding.threads_index import title_from_content
+
+                task = asyncio.get_running_loop().create_task(maybe_title_thread(
+                    self.thread_id, self.profile, title_from_content(human.content), reply,
+                ))
+                _TITLE_TASKS.add(task)
+                task.add_done_callback(_TITLE_TASKS.discard)
+            except Exception:  # noqa: BLE001 — titling must never break a turn
+                pass
         return TurnResult(
             thread_id=self.thread_id,
             agent_id=self.profile.agent_id,

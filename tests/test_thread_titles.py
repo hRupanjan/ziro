@@ -80,3 +80,43 @@ def test_llm_failure_keeps_fallback(ws, monkeypatch):
     tid = _seed()
     asyncio.run(tt.maybe_title_thread(tid, _P(), "h", "r"))  # must not raise
     assert ti.load_index()[tid]["title_source"] == "fallback"
+
+
+def test_run_turn_spawns_titling_interactive_only(ws, monkeypatch):
+    """Interactive run_turn schedules titling; headless doesn't."""
+    import asyncio
+
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.cli import runner as runner_mod
+    from app.cli.runner import TurnRunner
+    from app.graph.interrupts import InterruptResponse
+    from tests.test_tui_snapshots import _FakeProfile
+
+    spawned: list[str] = []
+
+    async def fake_title(thread_id, profile, human_text, reply_text):
+        spawned.append(thread_id)
+
+    monkeypatch.setattr(runner_mod, "maybe_title_thread", fake_title, raising=False)
+
+    async def fake_invoke(self, _input, _sink):
+        return {"messages": [AIMessage(content="hi")]}
+
+    monkeypatch.setattr(TurnRunner, "_invoke", fake_invoke, raising=True)
+
+    async def drive(interactive):
+        r = TurnRunner.__new__(TurnRunner)
+        r.user_id, r.thread_id = "u1", "u1_default_deadbeef"
+        r.profile = _FakeProfile(agent_id="default")
+        r.interactive = interactive
+        r._config = {}
+        await r.run_turn(HumanMessage(content="hello"),
+                         renderer=lambda req: InterruptResponse(action="deny", source="auto"))
+        await asyncio.sleep(0)  # let the fire-and-forget task run
+
+    asyncio.run(drive(True))
+    assert spawned == ["u1_default_deadbeef"]
+    spawned.clear()
+    asyncio.run(drive(False))
+    assert spawned == []

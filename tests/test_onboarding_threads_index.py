@@ -122,6 +122,7 @@ def test_run_turn_records_thread(ws, monkeypatch):
 
     runner.profile = _FakeProfile(agent_id="default")
     runner._config = {}
+    runner.interactive = False  # this test only checks record_turn, not §6 titling
 
     async def fake_invoke(self, _input, _sink):  # class-level patch → bound: self first
         return {"messages": [AIMessage(content="hi")]}

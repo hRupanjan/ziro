@@ -17,6 +17,10 @@ from app.tui.theme import AMBER, MUTED, STEEL
 # ``import app.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
 # before torch loads — the engine builds on the background thread.
 
+# Consolidation §6: fire-and-forget LLM titling tasks, held so they aren't GC'd
+# mid-flight (a bare create_task() ref can be collected before it completes).
+_TITLE_TASKS: set = set()
+
 
 # Centralized REPL palette — mirrors the carbon TUI theme so the two faces match.
 REPL_THEME = RichTheme(
@@ -300,6 +304,22 @@ async def chat(
                     record_turn(session.thread_id, session.user_id,
                                 session.profile.agent_id, human.content)
                 except Exception:  # noqa: BLE001
+                    pass
+
+                # Consolidation §6: upgrade the fallback title to an LLM name in the
+                # background — the REPL is always interactive. Import stays
+                # function-local so `import app.main` stays config-free/torch-free.
+                try:
+                    from app.core.thread_titles import maybe_title_thread
+                    from app.onboarding.threads_index import title_from_content
+
+                    task = asyncio.get_running_loop().create_task(maybe_title_thread(
+                        session.thread_id, session.profile,
+                        title_from_content(human.content), reply_text,
+                    ))
+                    _TITLE_TASKS.add(task)
+                    task.add_done_callback(_TITLE_TASKS.discard)
+                except Exception:  # noqa: BLE001 — titling must never break a turn
                     pass
 
                 console.print("\n[agent]Agent:[/agent]")
