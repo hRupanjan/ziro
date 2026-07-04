@@ -1,0 +1,222 @@
+"""F28 — the first-run setup wizard as a full-screen Textual screen.
+
+Sections: key (mandatory) → model → theme → advanced. Esc skips the current
+OPTIONAL section; Ctrl+A finishes early once the key is saved ("skip all").
+Each section persists atomically the moment it completes, so quitting
+mid-wizard loses nothing already entered."""
+from __future__ import annotations
+
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical
+from textual.screen import Screen
+from textual.widgets import Button, Input, OptionList, Static
+from textual.widgets.option_list import Option
+
+from app.onboarding.env_store import persist_env, read_env_file
+from app.onboarding.validate import check_openrouter_key
+
+WIZARD_SECTIONS: tuple[str, ...] = ("key", "model", "theme", "advanced")
+
+# Curated, key-less shortlist (the OpenRouter catalog needs a working key).
+WIZARD_MODELS: list[str] = [
+    "google/gemini-2.5-flash-lite",
+    "google/gemini-2.5-flash",
+    "anthropic/claude-sonnet-4.5",
+    "openai/gpt-5-mini",
+    "deepseek/deepseek-chat-v3.1",
+]
+
+_TITLES = {
+    "key": "OpenRouter API key  ·  required",
+    "model": "Default model  ·  Esc to skip",
+    "theme": "Theme  ·  Esc to skip",
+    "advanced": "Langfuse & database  ·  Esc to skip",
+}
+
+
+class WizardScreen(Screen[bool]):
+    """Dismisses ``True`` when the flow may proceed (key saved or was present)."""
+
+    BINDINGS = [
+        Binding("escape", "skip_section", "Skip", show=True),
+        Binding("ctrl+a", "skip_all", "Skip all & start", show=True),
+    ]
+
+    DEFAULT_CSS = """
+    WizardScreen { align: center middle; }
+    #wizard-box { width: 76; max-width: 96%; height: auto; padding: 1 3;
+                  border: round $primary; }
+    #wizard-wordmark { text-style: bold; color: $primary; }
+    #wizard-dots { color: $text-muted; margin-bottom: 1; }
+    #wizard-title { text-style: bold; margin-bottom: 1; }
+    #wizard-status { height: 2; color: $text-muted; }
+    WizardScreen Input { margin-bottom: 1; }
+    WizardScreen OptionList { max-height: 8; margin-bottom: 1; }
+    """
+
+    def __init__(self, sections: tuple[str, ...] = WIZARD_SECTIONS) -> None:
+        super().__init__()
+        self._sections = list(sections)
+        self._idx = 0
+        self._key_saved = bool(read_env_file().get("OPENROUTER_API_KEY"))
+        self._network_soft_fail = False  # validation unreachable → allow save-anyway
+
+    # ---- layout -----------------------------------------------------------
+    def compose(self) -> ComposeResult:
+        with Vertical(id="wizard-box"):
+            yield Static("ZIRO — setup", id="wizard-wordmark")
+            yield Static("", id="wizard-dots")
+            yield Static("", id="wizard-title")
+            yield Vertical(id="wizard-body")
+            yield Static("", id="wizard-status")
+
+    def on_mount(self) -> None:
+        self._show_section()
+
+    # ---- section machinery --------------------------------------------------
+    def _section(self) -> str:
+        return self._sections[self._idx]
+
+    def _show_section(self) -> None:
+        body = self.query_one("#wizard-body", Vertical)
+        body.remove_children()
+        sec = self._section()
+        dots = "  ".join(
+            ("●" if i == self._idx else "○") + " " + name
+            for i, name in enumerate(self._sections)
+        )
+        self.query_one("#wizard-dots", Static).update(dots)
+        self.query_one("#wizard-title", Static).update(_TITLES[sec])
+        self.query_one("#wizard-status", Static).update("")
+        if sec == "key":
+            current = read_env_file().get("OPENROUTER_API_KEY", "")
+            hint = (
+                f"current: ····{current[-4:]}  (Enter keeps it)"
+                if current
+                else "Get one at openrouter.ai/keys — pasted input is hidden."
+            )
+            body.mount(Static(hint))
+            body.mount(Input(password=True, placeholder="sk-or-…",
+                              id="wizard-key-input"))
+        elif sec == "model":
+            ol = OptionList(*[Option(m, id=m) for m in WIZARD_MODELS],
+                             id="wizard-model-list")
+            body.mount(Static("Pick a default model, type a custom id, or Esc:"))
+            body.mount(ol)
+            body.mount(Input(placeholder="custom model id (optional) — Enter to set",
+                              id="wizard-model-input"))
+            ol.focus()
+        elif sec == "theme":
+            from app.tui.theme import discover_palettes
+
+            names = sorted(discover_palettes().keys())
+            ol = OptionList(*[Option(n, id=n) for n in names], id="wizard-theme-list")
+            body.mount(Static("Highlight previews live; Enter keeps it, Esc reverts:"))
+            body.mount(ol)
+            ol.focus()
+        else:  # advanced
+            body.mount(Static("All optional — leave blank to skip a field."))
+            body.mount(Input(placeholder="LANGFUSE_PUBLIC_KEY", id="wizard-lf-pub"))
+            body.mount(Input(placeholder="LANGFUSE_SECRET_KEY", password=True,
+                              id="wizard-lf-sec"))
+            body.mount(Input(placeholder="LANGFUSE_HOST (default cloud.langfuse.com)",
+                              id="wizard-lf-host"))
+            body.mount(Input(placeholder="DATABASE_URL (Postgres/pgvector — advanced)",
+                              id="wizard-db-url"))
+            body.mount(Button("Save & continue", id="wizard-adv-save",
+                               variant="primary"))
+            self.query_one("#wizard-lf-pub", Input).focus()
+        if sec == "key":
+            self.query_one("#wizard-key-input", Input).focus()
+
+    def _advance(self) -> None:
+        self._idx += 1
+        if self._idx >= len(self._sections):
+            self.dismiss(True)
+            return
+        self._show_section()
+
+    # ---- actions ------------------------------------------------------------
+    def action_skip_section(self) -> None:
+        if self._section() == "key" and not self._key_saved:
+            self.query_one("#wizard-status", Static).update(
+                "The API key is required — Ziro cannot run without it."
+            )
+            return
+        self._advance()
+
+    def action_skip_all(self) -> None:
+        if not self._key_saved:
+            self.query_one("#wizard-status", Static).update(
+                "Enter the API key first, then you can skip the rest."
+            )
+            return
+        self.dismiss(True)
+
+    # ---- events ---------------------------------------------------------------
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        sec = self._section()
+        if event.input.id == "wizard-key-input":
+            key = event.value.strip()
+            if not key and self._key_saved:
+                self._advance()  # keeping the existing key
+                return
+            if not key:
+                self.query_one("#wizard-status", Static).update("Paste a key first.")
+                return
+            self._validate_key(key)
+        elif event.input.id == "wizard-model-input" and sec == "model":
+            model = event.value.strip()
+            if model:
+                persist_env({"OPENROUTER_MODEL": model})
+            self._advance()
+
+    @work(exclusive=True)
+    async def _validate_key(self, key: str) -> None:
+        status = self.query_one("#wizard-status", Static)
+        status.update("validating…")
+        verdict = await check_openrouter_key(key)
+        if verdict == "ok" or (verdict == "network" and self._network_soft_fail):
+            persist_env({"OPENROUTER_API_KEY": key})
+            self._key_saved = True
+            note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
+            status.update(f"key saved{note}")
+            self._advance()
+        elif verdict == "network":
+            self._network_soft_fail = True
+            status.update("Could not reach openrouter.ai — press Enter again to save anyway.")
+        else:
+            status.update("That key looks invalid (401 from OpenRouter) — check and retry.")
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        sec = self._section()
+        if sec == "model" and event.option_list.id == "wizard-model-list":
+            persist_env({"OPENROUTER_MODEL": str(event.option.id)})
+            self._advance()
+        elif sec == "theme" and event.option_list.id == "wizard-theme-list":
+            from app.core.ui_prefs import set_theme_pref
+
+            set_theme_pref(str(event.option.id))
+            self._advance()
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if self._section() == "theme" and event.option_list.id == "wizard-theme-list":
+            try:  # live preview — the same apply-theme helper /theme uses
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, str(event.option.id))
+            except Exception:  # noqa: BLE001 — preview must never crash the wizard
+                pass
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "wizard-adv-save":
+            updates = {
+                "LANGFUSE_PUBLIC_KEY": self.query_one("#wizard-lf-pub", Input).value.strip(),
+                "LANGFUSE_SECRET_KEY": self.query_one("#wizard-lf-sec", Input).value.strip(),
+                "LANGFUSE_HOST": self.query_one("#wizard-lf-host", Input).value.strip(),
+                "DATABASE_URL": self.query_one("#wizard-db-url", Input).value.strip(),
+            }
+            persist_env({k: v for k, v in updates.items() if v})
+            self._advance()
