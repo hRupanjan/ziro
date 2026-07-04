@@ -167,36 +167,3 @@ def test_init_flavour_seeds_and_overrides(monkeypatch, tmp_path) -> None:
     shell = yaml.safe_load((root / "agents" / "researcher" / "shell_policy.yaml").read_text())
     assert shell["enabled"] is True
     assert shell["mode"] == "host"
-
-
-# --- /flavour + /capability dispatch ---------------------------------------
-
-
-def test_flavour_command_dispatch(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))
-    monkeypatch.delenv("ZIRO_PROJECT", raising=False)
-    from rich.console import Console
-
-    from app.commands.builtins import register_builtins
-    from app.commands.registry import CommandRegistry
-
-    reg = CommandRegistry()
-    register_builtins(reg)
-
-    class _Sess:
-        pending_coro = None
-        active_flavour = None
-
-        async def use_flavour(self, man):
-            return None
-
-    import io
-
-    console = Console(file=io.StringIO())
-    sess = _Sess()
-    reg.dispatch("/flavour", sess, console)          # list — no queue
-    assert sess.pending_coro is None
-    reg.dispatch("/flavour use research", sess, console)
-    assert sess.pending_coro is not None             # queued the apply
-    # clean up the un-awaited coroutine
-    sess.pending_coro.close()

@@ -193,26 +193,33 @@ def test_help_lists_all_commands_no_llm():
         assert f"/{cmd.name}" in con.text
 
 
-def test_clear_starts_fresh_thread():
+def test_thread_new_starts_fresh_thread():
+    # /clear is retired; /thread new absorbs its "start a fresh thread" body.
     s = make_session()
     old = s.thread_id
-    s.commands.get("clear").handler(s, "", FakeConsole())
+    s.commands.get("thread").handler(s, "new", FakeConsole())
     assert s.thread_id != old
     assert s.config["configurable"]["thread_id"] == s.thread_id
 
 
-def test_thread_switch_swaps_id_only():
+def test_thread_switch_swaps_id_only(monkeypatch, tmp_path):
+    # Isolate from any real threads.json on disk — an unindexed id must still
+    # raw-switch (pre-consolidation /thread <id> behavior).
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     s = make_session()
     s.commands.get("thread").handler(s, "u1_researcher_OLD", FakeConsole())
     assert s.thread_id == "u1_researcher_OLD"
     assert s.config["configurable"]["thread_id"] == "u1_researcher_OLD"
 
 
-def test_thread_no_arg_prints_current():
+def test_thread_no_arg_lists_or_hints_when_empty(monkeypatch, tmp_path):
+    # Bare /thread now lists indexed threads (or hints when there are none),
+    # rather than printing the current thread id.
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     s = make_session()
     con = FakeConsole()
     s.commands.get("thread").handler(s, "", con)
-    assert s.thread_id in con.text
+    assert "No indexed threads yet" in con.text
 
 
 def test_quit_returns_quit_true():
@@ -447,11 +454,12 @@ def test_both_entry_points_use_register_builtins():
     r2 = CommandRegistry()
     register_builtins(r2)
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
-    # the shipped set is stable
+    # the shipped set is stable (19 -> 15: /clear /theme /flavour retired,
+    # /threads collapsed into /thread as an alias)
     assert {c.name for c in r1.all()} == {
-        "help", "agent", "thread", "model", "clear", "img", "save", "quit",
-        "voice", "theme", "think", "mcp", "skills", "stop",
-        "flavour", "capability", "user", "threads", "settings",
+        "help", "agent", "thread", "model", "img", "save", "quit",
+        "voice", "think", "mcp", "skills", "stop",
+        "capability", "user", "settings",
     }
 
 

@@ -73,7 +73,7 @@ def test_settings_command_repl_persists_and_queues_rebuild(iso, monkeypatch):
 def test_threads_command_resumes_and_switches_agent(iso):
     from rich.console import Console
 
-    from app.commands.builtins import _threads
+    from app.commands.builtins import _thread
     from app.onboarding import threads_index as ti
 
     ti.record_turn("old_researcher_bbbb0002", "old", "researcher", "res chat")
@@ -83,7 +83,7 @@ def test_threads_command_resumes_and_switches_agent(iso):
         s.profile.agent_id = agent_id  # stand-in for the real heavy rebuild
 
     s.rebuild_for_agent = fake_rebuild  # type: ignore[method-assign]
-    res = _threads(s, "1", Console())
+    res = _thread(s, "1", Console())
     assert res.handled and s.pending_coro is not None
     asyncio.run(s.pending_coro)
     assert s.thread_id == "old_researcher_bbbb0002"
@@ -125,12 +125,12 @@ def test_get_state_messages_empty_on_no_graph(iso):
 
 
 def test_threads_command_resume_replays_history_to_console(iso):
-    """Defect A3: resuming a thread via /threads must show the user their prior
+    """Defect A3: resuming a thread via /thread must show the user their prior
     chat history — currently _resume_thread only swaps the thread id and prints
     nothing, so a resumed thread looks exactly like a brand-new empty one."""
     from rich.console import Console
 
-    from app.commands.builtins import _threads
+    from app.commands.builtins import _thread
     from app.onboarding import threads_index as ti
     from langchain_core.messages import AIMessage, HumanMessage
 
@@ -139,10 +139,68 @@ def test_threads_command_resume_replays_history_to_console(iso):
     s.graph = _FakeGraph([HumanMessage(content="hello"), AIMessage(content="world")])
 
     console = Console(record=True, width=200)
-    res = _threads(s, "1", console)
+    res = _thread(s, "1", console)
     assert res.handled and s.pending_coro is not None
     asyncio.run(s.pending_coro)
 
     out = console.export_text()
     assert "hello" in out
     assert "world" in out
+
+
+# --------------------------------------------------------------------------- #
+# Command consolidation — the merged /thread command + grouped /help
+# --------------------------------------------------------------------------- #
+
+def test_thread_new_starts_fresh(iso):
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+
+    s = _session()
+    old = s.thread_id
+    res = _thread(s, "new", Console())
+    assert res.handled
+    assert s.thread_id != old and s.thread_id.startswith("old_default_")
+
+
+def test_thread_raw_id_fallback(iso):
+    """An id not in the index still switches (old /thread <id> behavior)."""
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+
+    s = _session()
+    res = _thread(s, "some_unindexed_thread", Console())
+    assert res.handled and s.thread_id == "some_unindexed_thread"
+
+
+def test_thread_noarg_lists(iso):
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("old_default_aaaa0001", "old", "default", "chat one")
+    s = _session()
+    console = Console(record=True, width=100)
+    res = _thread(s, "", console)
+    assert res.handled
+    assert "chat one" in console.export_text()
+
+
+def test_help_grouped(iso):
+    from rich.console import Console
+
+    from app.commands.builtins import _help, register_builtins
+    from app.commands.registry import CommandRegistry
+
+    s = _session()
+    s.commands = CommandRegistry()
+    register_builtins(s.commands)
+    console = Console(record=True, width=100)
+    _help(s, "", console)
+    out = console.export_text()
+    for section in ("session", "config", "tools", "transcript", "control"):
+        assert out.count(section.capitalize()) == 1
+    assert "/thread" in out and "/theme" not in out and "/flavour" not in out

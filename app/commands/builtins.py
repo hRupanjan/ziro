@@ -24,18 +24,21 @@ from app.io.attachments import build_human_message, parse_attachments
 # ----- non-mutating utilities -----
 
 def _help(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    console.print("[bold]Commands:[/bold]")
+    """/help: list commands grouped under HELP_CATEGORIES sections."""
+    from app.commands.registry import HELP_CATEGORIES
+
     registry = session.commands
     cmds = registry.all() if registry is not None else []
+    order = {c: i for i, c in enumerate(HELP_CATEGORIES)}
+    by_cat: dict[str, list] = {}
     for cmd in cmds:
-        usage = cmd.usage or f"/{cmd.name}"
-        console.print(f"  [cyan]{usage:<20}[/cyan] {cmd.help}")
-    return CommandResult()
-
-
-def _clear(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    session.clear_thread()
-    console.print(f"[dim]Started a fresh thread: {session.thread_id}[/dim]")
+        by_cat.setdefault(cmd.category, []).append(cmd)
+    for cat in sorted(by_cat, key=lambda c: order.get(c, len(order))):
+        console.print(f"[bold]{cat.capitalize()}[/bold]")
+        for cmd in by_cat[cat]:
+            usage = cmd.usage or f"/{cmd.name}"
+            alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
+            console.print(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")
     return CommandResult()
 
 
@@ -151,47 +154,6 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-def _flavour(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/flavour [list] | /flavour use <name>: list or apply a preset capability bundle.
-
-    ``use`` queues the apply on ``pending_coro`` (rebuilds are async). Like /agent it
-    starts a FRESH thread and reconnects MCP (rebuild_for_agent)."""
-    from app.core.agent_profiles import all_flavours, get_flavour
-
-    sub, _, rest = arg.partition(" ")
-    sub = sub.strip().lower()
-    if not sub or sub == "list":
-        console.print("[bold]Flavours:[/bold]")
-        for man in all_flavours():
-            layer = man.source_layer.name if man.source_layer else "?"
-            console.print(f"  [cyan]{man.name}[/cyan] — {man.description} [dim]({layer})[/dim]")
-        active = session.active_flavour
-        if active:
-            console.print(f"[dim]Active: {active}[/dim]")
-        return CommandResult()
-    if sub == "use":
-        name = rest.strip()
-        if not name:
-            console.print("[yellow]Usage: /flavour use <name>[/yellow]")
-            return CommandResult()
-        try:
-            man = get_flavour(name)
-        except ValueError as exc:
-            console.print(f"[yellow]{exc}[/yellow]")
-            return CommandResult()
-        async def _apply() -> None:
-            await session.use_flavour(man)
-
-        session.pending_coro = _apply()
-        console.print(
-            f"[green]Applying flavour '{name}' (agent -> {man.default_agent}, "
-            f"fresh thread)...[/green]"
-        )
-        return CommandResult()
-    console.print("[yellow]Usage: /flavour [list] | /flavour use <name>[/yellow]")
-    return CommandResult()
-
-
 def _capability(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/capability [list|status] | /capability add|remove <id>: manage capabilities (F23).
 
@@ -249,12 +211,43 @@ def _fmt_steps(steps) -> str:
 
 
 def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    if not arg:
-        console.print(f"[dim]Current thread: {session.thread_id}[/dim]")
+    """/thread [n|id|new] — the one thread command: no arg lists, `new` starts
+    fresh (absorbs the old /clear), a digit or indexed id resumes, and an
+    UNindexed id falls back to a raw switch (the old /thread behavior)."""
+    from app.onboarding.threads_index import threads_for
+
+    if arg == "new":
+        session.clear_thread()
+        console.print(f"[dim]Started a fresh thread: {session.thread_id}[/dim]")
         return CommandResult()
-    session.switch_thread(arg)
-    console.print(f"[green]Resumed thread '{arg}'.[/green]")
-    return CommandResult()
+    rows = threads_for(session.user_id)
+    if not arg:
+        if not rows:
+            console.print("[dim]No indexed threads yet. /thread new starts one.[/dim]")
+            return CommandResult()
+        console.print("[bold]Threads:[/bold]")
+        for i, (t, e) in enumerate(rows, start=1):
+            console.print(f"  {i}. {e.get('title') or t}  ·  {e.get('agent', '?')}")
+        console.print("[dim]/thread <n|id> resumes one; /thread new starts fresh.[/dim]")
+        return CommandResult()
+    tid: str | None = None
+    agent: str | None = None
+    if arg.isdigit() and 1 <= int(arg) <= len(rows):
+        tid, entry = rows[int(arg) - 1]
+        agent = entry.get("agent")
+    else:
+        for t, e in rows:
+            if t == arg:
+                tid, agent = t, e.get("agent")
+                break
+    if tid is None:
+        # Unindexed id → raw switch (pre-consolidation /thread <id> behavior).
+        session.switch_thread(arg)
+        console.print(f"[green]Resumed thread '{arg}'.[/green]")
+        return CommandResult()
+    session.pending_coro = _resume_thread(session, tid, agent, console)
+    console.print(f"[dim]thread → {tid}[/dim]")
+    return CommandResult(handled=True)
 
 
 def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -315,37 +308,6 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
     )
     for role, text in tail:
         console.print(f"[dim]{role}:[/dim] {text}")
-
-
-def _threads(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    from app.onboarding.threads_index import threads_for
-
-    rows = threads_for(session.user_id)
-    if not rows:
-        console.print("[dim]No indexed threads yet for this user.[/dim]")
-        return CommandResult(handled=True)
-    if not arg:
-        console.print("[bold]Threads:[/bold]")
-        for i, (t, e) in enumerate(rows, start=1):
-            console.print(f"  {i}. {e.get('title') or t}  ·  {e.get('agent', '?')}")
-        console.print("[dim]/threads <n|id> resumes one.[/dim]")
-        return CommandResult(handled=True)
-    tid: str | None = None
-    agent: str | None = None
-    if arg.isdigit() and 1 <= int(arg) <= len(rows):
-        tid, entry = rows[int(arg) - 1]
-        agent = entry.get("agent")
-    else:
-        for t, e in rows:
-            if t == arg:
-                tid, agent = t, e.get("agent")
-                break
-    if tid is None:
-        console.print(f"[yellow]No such thread: {arg}[/yellow]")
-        return CommandResult(handled=True)
-    session.pending_coro = _resume_thread(session, tid, agent, console)
-    console.print(f"[dim]thread → {tid}[/dim]")
-    return CommandResult(handled=True)
 
 
 def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -498,34 +460,6 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/theme [name]: switch the UI theme live (and persist the choice).
-
-    Bare lists the discovered themes; an unknown name lists without switching.
-    The live swap uses Rich's stackable push_theme so the next prompt + reply
-    render in the new palette."""
-    from app.core.ui_prefs import set_theme_pref
-    from app.tui.theme import active, discover_palettes, set_active, to_rich_theme
-
-    palettes = discover_palettes()
-    if not arg:
-        console.print("[bold]Themes:[/bold]")
-        current = active().name
-        for n, p in sorted(palettes.items()):
-            mark = "→" if n == current else " "
-            console.print(f"  {mark} [cyan]{n}[/cyan] — {p.label}")
-        return CommandResult()
-    name = arg.strip()
-    if name not in palettes:
-        console.print(f"[yellow]Unknown theme: {name}. Type /theme to list.[/yellow]")
-        return CommandResult()
-    set_active(name)
-    console.push_theme(to_rich_theme(active()))
-    set_theme_pref(name)
-    console.print(f"[green]theme → {name}[/green]")
-    return CommandResult()
-
-
 def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """REPL /settings: numbered sections over input(); persists via env_store,
     then queues the safe live rebinds (key/model → llm rebuild; langfuse →
@@ -657,74 +591,64 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
-        Command("help", "List commands.", _help, usage="/help", aliases=("h",))
+        Command("help", "List commands.", _help, usage="/help", aliases=("h",),
+                category="control")
     )
     registry.register(
         Command("agent", "Switch agent (rebuilds the session).", _agent,
-                usage="/agent [id]")
+                usage="/agent [id]", category="session")
     )
     registry.register(
-        Command("thread", "Switch / resume a thread.", _thread, usage="/thread [id]")
+        Command("thread", "Browse / resume / start threads.", _thread,
+                usage="/thread [n|id|new]", aliases=("threads", "resume"),
+                category="session")
     )
     registry.register(
         Command("user", "List users / switch user (fresh thread).", _user,
-                usage="/user [id]")
-    )
-    registry.register(
-        Command("threads", "Browse / resume this user's threads.", _threads,
-                usage="/threads [n|id]", aliases=("resume",))
+                usage="/user [id]", category="session")
     )
     registry.register(
         Command("model", "Switch the model (rebuilds the llm).", _model,
-                usage="/model [id]")
-    )
-    registry.register(
-        Command("theme", "Switch the UI theme (live + persisted).", _theme,
-                usage="/theme [name]")
+                usage="/model [id]", category="config")
     )
     registry.register(
         Command("settings", "Edit API key / model / langfuse / database.", _settings,
-                usage="/settings")
+                usage="/settings", category="config")
     )
     registry.register(
         Command("think", "Set reasoning effort (high|medium|low|off).", _think,
-                usage="/think <high|medium|low|off>")
-    )
-    registry.register(
-        Command("clear", "Start a fresh thread (same agent).", _clear, usage="/clear")
+                usage="/think <high|medium|low|off>", category="config")
     )
     registry.register(
         Command("voice", "Toggle push-to-talk voice I/O.", _voice,
-                usage="/voice [on|off]", interactive_only=True)
+                usage="/voice [on|off]", interactive_only=True, category="tools")
     )
     registry.register(
         Command("img", "Attach an image to this turn.", _img,
-                usage="/img <path> [text]", interactive_only=True)
+                usage="/img <path> [text]", interactive_only=True, category="tools")
     )
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
-                usage="/mcp [server]", interactive_only=True)
-    )
-    registry.register(
-        Command("flavour", "List or apply a preset capability bundle.", _flavour,
-                usage="/flavour [list|use <name>]")
+                usage="/mcp [server]", interactive_only=True, category="tools")
     )
     registry.register(
         Command("capability", "List / add / remove a capability.", _capability,
-                usage="/capability [list|add <id>|remove <id>]", aliases=("cap",))
+                usage="/capability [list|add <id>|remove <id>]", aliases=("cap",),
+                category="tools")
     )
     registry.register(
         Command("skills", "Show the skills the agent can use (TUI: popup).", _skills,
-                usage="/skills", interactive_only=True)
+                usage="/skills", interactive_only=True, category="tools")
     )
     registry.register(
         Command("stop", "Stop the turn that is currently running.", _stop,
-                usage="/stop", aliases=("halt",))
+                usage="/stop", aliases=("halt",), category="control")
     )
     registry.register(
-        Command("save", "Save the transcript to a file.", _save, usage="/save [path]")
+        Command("save", "Save the transcript to a file.", _save, usage="/save [path]",
+                category="transcript")
     )
     registry.register(
         Command("quit", "Exit the session.", _quit, usage="/quit",
-                aliases=("exit", "q"))
+                aliases=("exit", "q"), category="control")
     )
