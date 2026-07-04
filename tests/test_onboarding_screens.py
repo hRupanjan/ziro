@@ -159,3 +159,50 @@ async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
         await pilot.press("escape")
         await pilot.pause()
     assert app.result is True
+
+
+async def test_user_picker_create_and_pick(iso):
+    from app.onboarding import users
+    from app.tui.screens.pickers import UserPickerScreen
+
+    users.touch_user("existing")
+    app = _Host(lambda: UserPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # first option = suggested/new-user input flow
+        await pilot.pause()
+        # the create-input is prefilled with the OS suggestion; Enter accepts
+        await pilot.press("enter")
+        await pilot.pause()
+    assert isinstance(app.result, str) and users.validate_user_id(app.result)
+
+
+async def test_thread_picker_new_default_and_resume(iso):
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # highlighted default = "+ New thread"
+        await pilot.pause()
+    assert app.result is None
+
+    app2 = _Host(lambda: ThreadPickerScreen(rows))
+    async with app2.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "enter")
+        await pilot.pause()
+    assert app2.result == "u_default_aaaa0001"
+
+
+async def test_agent_picker_lists_enabled_agents(iso):
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert isinstance(app.result, str) and app.result  # a real agent id
