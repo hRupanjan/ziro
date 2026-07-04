@@ -136,3 +136,32 @@ def test_run_turn_records_thread(ws, monkeypatch):
     ))
     assert res.reply == "hi"
     assert ti.load_index()["u1_default_deadbeef"]["title"] == "hello world"
+
+
+def test_set_title_upgrades_fallback_only(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u_default_aaaa0001", "u", "default", "raw first message text")
+    assert ti.load_index()["u_default_aaaa0001"]["title_source"] == "fallback"
+    assert ti.set_title("u_default_aaaa0001", '  "Plan the  launch"  ')
+    entry = ti.load_index()["u_default_aaaa0001"]
+    assert entry["title"] == "Plan the launch" and entry["title_source"] == "llm"
+    assert not ti.set_title("u_default_aaaa0001", "Another Title")  # llm never overwritten
+    assert ti.load_index()["u_default_aaaa0001"]["title"] == "Plan the launch"
+
+
+def test_set_title_rejects_empty_and_missing(ws):
+    from app.onboarding import threads_index as ti
+
+    assert not ti.set_title("nope", "Title")
+    ti.record_turn("u_default_bbbb0002", "u", "default", "hello")
+    assert not ti.set_title("u_default_bbbb0002", '  ""  ')
+    assert ti.load_index()["u_default_bbbb0002"]["title_source"] == "fallback"
+
+
+def test_set_title_caps_sixty(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u_default_cccc0003", "u", "default", "hi")
+    assert ti.set_title("u_default_cccc0003", "x" * 100)
+    assert len(ti.load_index()["u_default_cccc0003"]["title"]) == 60

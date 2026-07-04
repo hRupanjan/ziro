@@ -58,12 +58,30 @@ def record_turn(thread_id: str, user_id: str, agent_id: str, content: object) ->
     idx = load_index()
     entry = idx.setdefault(thread_id, {
         "user": user_id, "agent": agent_id, "title": "", "created_at": monotonic_now(),
+        "title_source": "fallback",
     })
     if not entry.get("title"):
         entry["title"] = title_from_content(content)
+        entry["title_source"] = "fallback"
     entry["user"], entry["agent"] = user_id, agent_id
     entry["last_at"] = monotonic_now()
     atomic_write_json(index_path(), idx)
+
+
+def set_title(thread_id: str, title: str, *, source: str = "llm") -> bool:
+    """Upgrade a fallback title (LLM-generated names, spec §6). Never overwrites
+    an existing "llm" title; empty/unknown → no write. Returns True if applied."""
+    clean = " ".join(title.split()).strip("'\"").strip()[:_TITLE_MAX]
+    if not clean:
+        return False
+    idx = load_index()
+    entry = idx.get(thread_id)
+    if not isinstance(entry, dict) or entry.get("title_source") == "llm":
+        return False
+    entry["title"] = clean
+    entry["title_source"] = source
+    atomic_write_json(index_path(), idx)
+    return True
 
 
 def _parse_thread_id(thread_id: str, agent_ids: list[str]) -> tuple[str, str] | None:
@@ -128,7 +146,8 @@ def backfill_if_missing() -> None:
                 continue
             user, agent = parsed
             idx[tid] = {"user": user, "agent": agent, "title": "",
-                        "created_at": stamp, "last_at": stamp}
+                        "created_at": stamp, "last_at": stamp,
+                        "title_source": "fallback"}
         atomic_write_json(index_path(), idx)
     except Exception:  # noqa: BLE001
         return
