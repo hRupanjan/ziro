@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
     from app.cli.runner import TurnResult, TurnRunner
     from app.commands.registry import Command, CommandRegistry
+    from app.onboarding.flow import FlowState
     from app.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
@@ -113,8 +114,13 @@ class ZiroTUI(App):
 
     def __init__(self, runner: "TurnRunner | None" = None,
                  graph_loop: "asyncio.AbstractEventLoop | None" = None,
-                 initial_theme: str | None = None) -> None:
+                 initial_theme: str | None = None,
+                 flow_state: "FlowState | None" = None,
+                 on_flow_complete: "Callable[[str, str, str | None], None] | None" = None) -> None:
         super().__init__()
+        # F28: pending launch-flow (wizard/pickers). None ⇒ nothing to run.
+        self._flow_state = flow_state
+        self._on_flow_complete = on_flow_complete
         self.store = UIStore(id="store")
         self.runner = runner
         self._initial_theme = initial_theme
@@ -191,6 +197,64 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 — widgets may not be mounted yet
             pass
         self._drain_pending()
+
+    def _advance_flow(self) -> None:
+        """F28: present the next launch-flow step as a full-screen Screen; when no
+        steps remain, hand the resolved (user, agent, thread) trio to the launcher
+        (which starts the bg engine build). Each screen's dismiss-callback folds
+        the answer into the FlowState and recurses."""
+        from app.onboarding.flow import Step, apply_thread_choice, apply_user, compute_steps, finalize
+
+        state = self._flow_state
+        if state is None:
+            return
+        steps = compute_steps(state)
+        if not steps:
+            self._flow_state = None
+            user, agent, thread = finalize(state)
+            if self._on_flow_complete is not None:
+                self._on_flow_complete(user, agent, thread)
+            return
+        step = steps[0]
+        if step is Step.WIZARD:
+            from app.tui.screens.wizard import WizardScreen
+
+            def _wizard_done(_ok: bool | None) -> None:
+                from app.onboarding.env_store import api_key_present
+
+                state.key_present = api_key_present()
+                state.setup_forced = False
+                self._advance_flow()
+
+            self.push_screen(WizardScreen(), _wizard_done)
+        elif step is Step.USER:
+            from app.tui.screens.pickers import UserPickerScreen
+
+            def _user_done(uid: str | None) -> None:
+                if uid:
+                    apply_user(state, uid)
+                self._advance_flow()
+
+            self.push_screen(UserPickerScreen(), _user_done)
+        elif step is Step.THREAD:
+            from app.onboarding.threads_index import threads_for
+            from app.tui.screens.pickers import ThreadPickerScreen
+
+            def _thread_done(tid: str | None) -> None:
+                apply_thread_choice(state, tid)
+                self._advance_flow()
+
+            self.push_screen(ThreadPickerScreen(threads_for(state.user_id or "")),
+                             _thread_done)
+        else:  # Step.AGENT
+            from app.tui.screens.pickers import AgentPickerScreen
+
+            def _agent_done(aid: str | None) -> None:
+                if aid:
+                    state.agent_id = aid
+                self._advance_flow()
+
+            self.push_screen(AgentPickerScreen(), _agent_done)
 
     def boot_failed(self, message: str) -> None:
         """F26: surface a background-build failure in the transcript instead of a blank
@@ -277,6 +341,9 @@ class ZiroTUI(App):
             self.query_one(WorkingIndicator),
         ):
             w._bind_store(self.store)
+        # F28: run the launch flow (wizard/pickers) before the engine build starts.
+        if self._flow_state is not None:
+            self._advance_flow()
 
     # ---- reactive store message handlers ----
 

@@ -130,7 +130,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Ziro — single-shot LLM-operable invocation"
     )
-    parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
+    parser.add_argument("--user", default=None,
+                        help="User ID (scopes long-term memory). Omit: last-used user.")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
     parser.add_argument("--message", default=None, help="Message to send to the agent")
     parser.add_argument(
@@ -157,15 +158,25 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    from app.onboarding.env_store import load_env_layers
+    from app.onboarding.users import last_user
+
+    load_env_layers()
+    user_id = args.user or last_user()
+    if not user_id:
+        print("error: no user configured — run 'ziro' once interactively "
+              "or pass --user", file=sys.stderr)
+        raise SystemExit(1)
+
     try:
         if args.status is not None:
-            output = asyncio.run(status(user_id=args.user, job_id=args.status))
+            output = asyncio.run(status(user_id=user_id, job_id=args.status))
         elif args.submit:
             if not args.message:
                 raise ValueError("--submit requires --message")
             output = asyncio.run(
                 submit(
-                    user_id=args.user,
+                    user_id=user_id,
                     message=args.message,
                     agent=args.agent,
                     thread_id=args.thread,
@@ -176,7 +187,7 @@ def main() -> None:
                 raise ValueError("--message is required (or use --submit / --status)")
             output = asyncio.run(
                 run(
-                    user_id=args.user,
+                    user_id=user_id,
                     message=args.message,
                     thread_id=args.thread,
                     agent=args.agent,
