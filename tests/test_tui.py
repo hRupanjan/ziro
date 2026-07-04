@@ -63,6 +63,7 @@ class _FakeRunner:
 
     profile: _FakeProfile = field(default_factory=_FakeProfile)
     thread_id: str = "t1"
+    user_id: str = "u1"
     active_model: str = "fake-model"
     reasoning_effort: str | None = None
     reply: str = "hi there"
@@ -115,6 +116,17 @@ class _FakeRunner:
 
     def reset_langfuse(self) -> None:
         self.switches.append(("reset_langfuse", None))
+
+
+@dataclass
+class _HistoryRunner(_FakeRunner):
+    """A ``_FakeRunner`` whose thread carries checkpointed history — for the
+    A3 resumed-thread replay tests (attach / /thread / /threads)."""
+
+    history: list = field(default_factory=list)
+
+    async def get_state_messages(self) -> list:
+        return self.history
 
 
 # ---------------------------------------------------------------------------
@@ -1513,3 +1525,96 @@ async def test_question_modal_escape_answers_with_first_options():
 
         assert result["value"].action == "answered"
         assert result["value"].payload["answers"]["Auth method"] == ["OAuth"]
+
+
+# ---------------------------------------------------------------------------
+# A3 — resuming a thread must replay its checkpointed history into the
+# transcript (currently nothing does; a resumed thread looks brand-new empty).
+# ---------------------------------------------------------------------------
+
+
+async def test_attach_runner_replays_resumed_thread_history():
+    """attach_runner (launch-flow resume / --thread) must replay whatever
+    history the attached runner's thread already carries."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    runner = _HistoryRunner(
+        thread_id="resumed-thread",
+        history=[HumanMessage(content="hello"), AIMessage(content="world")],
+    )
+    app = ZiroTUI()  # boot mode — no runner yet
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.attach_runner(runner)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        text = _transcript_text(app)
+        assert "hello" in text
+        assert "world" in text
+
+
+async def test_attach_runner_with_empty_thread_writes_nothing():
+    """A brand-new thread (no history) must NOT print a replay header — only
+    non-empty history triggers it (keeps the SVG snapshot baselines stable)."""
+    runner = _HistoryRunner(thread_id="fresh-thread", history=[])
+    app = ZiroTUI()
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.attach_runner(runner)
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert _transcript_text(app).strip() == ""
+
+
+async def test_thread_command_replays_history():
+    """/thread <id> must replay the resumed thread's history, not just print a
+    bare 'Resumed thread' line."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    runner = _HistoryRunner(
+        history=[HumanMessage(content="hello"), AIMessage(content="world")],
+    )
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/thread other-thread")
+        assert handled is True
+        await pilot.pause()
+
+        text = _transcript_text(app)
+        assert "hello" in text
+        assert "world" in text
+
+
+async def test_threads_picker_resume_replays_history(monkeypatch):
+    """The /threads picker's resume callback (_go) must replay history too."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    runner = _HistoryRunner(
+        history=[HumanMessage(content="hello"), AIMessage(content="world")],
+    )
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [("other-thread", {"title": "old chat", "agent": "fake"})],
+    )
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/threads")
+        assert handled is True
+        await pilot.pause()
+
+        from app.tui.screens.pickers import ThreadPickerScreen
+
+        assert isinstance(app.screen, ThreadPickerScreen)
+        await pilot.press("enter")  # the only row (allow_new=False)
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        text = _transcript_text(app)
+        assert "hello" in text
+        assert "world" in text

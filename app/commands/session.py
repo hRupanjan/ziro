@@ -313,6 +313,19 @@ class ChatSession:
         self.thread_id = f"{user_id}_{self.profile.agent_id}_{_short_uuid()}"
         self.config = self._make_config()
 
+    async def get_state_messages(self) -> list:
+        """Read the live thread's checkpointed messages (empty list on any miss).
+
+        Mirrors ``TurnRunner.get_state_messages`` — the REPL's ``/threads`` resume
+        (A3 history replay) and any future transcript export need the same ASYNC
+        state read (the checkpointer is async; a sync ``get_state`` would raise)."""
+        try:
+            assert self.graph is not None
+            snapshot = await self.graph.aget_state(self.config)
+            return list(snapshot.values.get("messages", [])) if snapshot else []
+        except Exception:  # noqa: BLE001 — never let a transcript read crash the caller
+            return []
+
     def _close_bash_session(self) -> None:
         """F27: tear down any persistent bash session bound to the CURRENT thread
         before we leave it, so a poisoned env / stray `cd` never leaks into the next

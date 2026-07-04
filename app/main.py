@@ -72,7 +72,7 @@ async def chat(
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
-    from app.commands.builtins import is_stop_command, register_builtins
+    from app.commands.builtins import _print_resume_history, is_stop_command, register_builtins
     from app.commands.registry import CommandRegistry
     from app.commands.session import ChatSession
     from app.core.agent_profiles import select_profile
@@ -85,6 +85,9 @@ async def chat(
     from app.queue.inflight import InflightBuffer
 
     profile = select_profile(agent, interactive=True)
+    # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
+    # (vs. minting a fresh one below) — used after the banner to replay its history.
+    resumed = thread_id is not None
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > carbon) before building the console.
@@ -141,6 +144,11 @@ async def chat(
                     "(e.g. /img C:\\screenshot.png what's this?)[/meta]"
                 )
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
+            # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
+            # show its prior chat history so resuming isn't indistinguishable from
+            # starting over. A no-op on an empty/unknown thread.
+            if resumed:
+                await _print_resume_history(session, console)
 
             # ---- F13 level (a): inflight buffer ----
             # A producer task reads the console WITHOUT blocking the event loop and

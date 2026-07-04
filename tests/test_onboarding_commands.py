@@ -88,3 +88,61 @@ def test_threads_command_resumes_and_switches_agent(iso):
     asyncio.run(s.pending_coro)
     assert s.thread_id == "old_researcher_bbbb0002"
     assert s.profile.agent_id == "researcher"
+
+
+class _FakeSnapshot:
+    def __init__(self, messages: list) -> None:
+        self.values = {"messages": messages}
+
+
+class _FakeGraph:
+    """Stand-in for the compiled graph's ``aget_state`` — the ASYNC state API
+    ``ChatSession.get_state_messages`` (mirroring ``TurnRunner``) must use."""
+
+    def __init__(self, messages: list) -> None:
+        self._messages = messages
+
+    async def aget_state(self, config):
+        return _FakeSnapshot(self._messages)
+
+
+def test_get_state_messages_reads_checkpointed_messages(iso):
+    """Defect A3: ChatSession has no ``get_state_messages`` at all yet — the
+    REPL /threads resume path (and any future /save-style export) needs the
+    same checkpoint read TurnRunner already exposes."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    s = _session()
+    s.graph = _FakeGraph([HumanMessage(content="hello"), AIMessage(content="world")])
+    msgs = asyncio.run(s.get_state_messages())
+    assert [m.content for m in msgs] == ["hello", "world"]
+
+
+def test_get_state_messages_empty_on_no_graph(iso):
+    """No graph yet (never built) → empty list, never a crash."""
+    s = _session()
+    assert asyncio.run(s.get_state_messages()) == []
+
+
+def test_threads_command_resume_replays_history_to_console(iso):
+    """Defect A3: resuming a thread via /threads must show the user their prior
+    chat history — currently _resume_thread only swaps the thread id and prints
+    nothing, so a resumed thread looks exactly like a brand-new empty one."""
+    from rich.console import Console
+
+    from app.commands.builtins import _threads
+    from app.onboarding import threads_index as ti
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    ti.record_turn("old_default_ccccdddd", "old", "default", "hi there")
+    s = _session()
+    s.graph = _FakeGraph([HumanMessage(content="hello"), AIMessage(content="world")])
+
+    console = Console(record=True, width=200)
+    res = _threads(s, "1", console)
+    assert res.handled and s.pending_coro is not None
+    asyncio.run(s.pending_coro)
+
+    out = console.export_text()
+    assert "hello" in out
+    assert "world" in out

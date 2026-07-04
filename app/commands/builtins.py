@@ -274,11 +274,46 @@ def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult(handled=True)
 
 
-async def _resume_thread(session: ChatSession, thread_id: str, agent_id: str | None) -> None:
-    """Resume a thread; if it belongs to a different agent, rebuild first."""
+async def _resume_thread(
+    session: ChatSession, thread_id: str, agent_id: str | None, console: Console,
+) -> None:
+    """Resume a thread; if it belongs to a different agent, rebuild first.
+
+    A3: also replay the resumed thread's history — without this a resumed
+    thread looked exactly like a brand-new, empty one."""
     if agent_id and agent_id != session.profile.agent_id:
         await session.rebuild_for_agent(agent_id)
     session.switch_thread(thread_id)
+    await _print_resume_history(session, console)
+
+
+async def _print_resume_history(session: ChatSession, console: Console) -> None:
+    """Print the last ~10 non-empty human/agent messages of the CURRENT thread
+    as dim ``You:``/``Agent:`` lines — the REPL counterpart of the TUI's
+    ``ZiroTUI._replay_history``. A silent no-op on an empty/new thread."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    msgs = await session.get_state_messages()
+    lines: list[tuple[str, str]] = []
+    for m in msgs:
+        if isinstance(m, HumanMessage):
+            role = "You"
+        elif isinstance(m, AIMessage):
+            role = "Agent"
+        else:
+            continue  # skip ToolMessage / SystemMessage / etc.
+        text = extract_text(m.content)
+        if text:
+            lines.append((role, text))
+    if not lines:
+        return
+    tail = lines[-10:]
+    console.print(
+        f"[dim]— resumed thread {session.thread_id}: replaying last "
+        f"{len(tail)} message(s) —[/dim]"
+    )
+    for role, text in tail:
+        console.print(f"[dim]{role}:[/dim] {text}")
 
 
 def _threads(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -307,7 +342,7 @@ def _threads(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if tid is None:
         console.print(f"[yellow]No such thread: {arg}[/yellow]")
         return CommandResult(handled=True)
-    session.pending_coro = _resume_thread(session, tid, agent)
+    session.pending_coro = _resume_thread(session, tid, agent, console)
     console.print(f"[dim]thread → {tid}[/dim]")
     return CommandResult(handled=True)
 

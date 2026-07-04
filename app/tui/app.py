@@ -185,7 +185,12 @@ class ZiroTUI(App):
         """F26: hand the built engine to the booted shell (called via
         ``call_from_thread`` from the background build). Registers commands, marks the
         build ready, fills in the footer, refreshes the suggestion list, and replays
-        any input queued while booting — in order."""
+        any input queued while booting — in order.
+
+        A3: also replay the (possibly resumed — launch-flow resume or --thread)
+        thread's checkpointed history into the transcript, in a separate worker
+        group so it never blocks the attach itself. An empty/new thread's replay
+        is a no-op (nothing is written)."""
         self.runner = runner
         if self.commands is None:
             self._register_commands()
@@ -197,6 +202,7 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 — widgets may not be mounted yet
             pass
         self._drain_pending()
+        self.run_worker(self._replay_history(), group="history-replay")
 
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
@@ -478,6 +484,51 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
             msgs = []
         self.post_message(UsageChanged(used_tokens=read_total_tokens({"messages": msgs})))
+
+    async def _replay_history(self) -> None:
+        """A3: replay a resumed thread's checkpointed messages into the transcript.
+
+        Nothing painted the history of a thread you resumed (launch-flow resume,
+        --thread, or the in-chat /thread and /threads pickers) — a resumed thread
+        looked exactly like a brand-new, empty one. Reuses the SAME rendering
+        ``add_user``/``add_agent`` already give a live turn (see ``TranscriptLog``
+        in ``app/tui/widgets.py`` and ``_drive`` above) — no new rendering path.
+        Skips tool/system messages and empty (tool-call-only) AIMessages. Caps at
+        the most recent 100 messages. A no-op on an empty/new thread (writes
+        nothing) and fail-open on any read error (never wedges the caller)."""
+        if self.runner is None:  # F26: boot mode — no session yet
+            return
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        from app.graph.state import extract_text
+
+        try:
+            msgs = await self._submit(self.runner.get_state_messages())
+        except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
+            return
+        if not msgs:
+            return
+        total = len(msgs)
+        capped = msgs[-100:]
+        log = self.query_one(TranscriptLog)
+        if len(capped) < total:
+            log.write(
+                f"[dim]— resumed thread {self.runner.thread_id}: replaying "
+                f"last {len(capped)} of {total} earlier messages —[/dim]"
+            )
+        else:
+            log.write(
+                f"[dim]— resumed thread {self.runner.thread_id}: replaying "
+                f"{len(capped)} earlier messages —[/dim]"
+            )
+        for m in capped:
+            if isinstance(m, HumanMessage):
+                log.add_user(extract_text(m.content))
+            elif isinstance(m, AIMessage):
+                text = extract_text(m.content)
+                if text:  # skip tool-call-only AIMessages (no text)
+                    log.add_agent(text)
+            # ToolMessage / SystemMessage / anything else: skipped.
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
@@ -812,6 +863,7 @@ class ZiroTUI(App):
             self._refresh_footer()
             await self._refresh_usage()  # resumed thread → show its current usage
             log.write(f"[dim]Resumed thread: {arg}[/dim]")
+            await self._replay_history()  # A3: show its prior chat history
             return True
         if name == "save":
             await self._save_transcript(arg)
@@ -907,7 +959,7 @@ class ZiroTUI(App):
                         await self.runner.switch_agent(agent)
                     self.runner.switch_thread(tid)
 
-                self._switch(_go(), f"thread → {tid}", clear=True)
+                self._switch(_go(), f"thread → {tid}", clear=True, replay_history=True)
 
             self.push_screen(ThreadPickerScreen(rows, allow_new=False), _picked_thread)
             return True
@@ -1135,9 +1187,18 @@ class ZiroTUI(App):
 
         self.run_worker(run(), exclusive=True)
 
-    def _switch(self, coro: "Coroutine[Any, Any, None]", notice: str, *, clear: bool) -> None:
-        """Run an async session switch (/agent, /model) in a worker, with the loader,
-        then refresh the footer and (optionally) clear the transcript."""
+    def _switch(
+        self, coro: "Coroutine[Any, Any, None]", notice: str, *,
+        clear: bool, replay_history: bool = False,
+    ) -> None:
+        """Run an async session switch (/agent, /model, /threads resume) in a
+        worker, with the loader, then refresh the footer and (optionally) clear
+        the transcript.
+
+        ``replay_history=True`` (the /threads picker's resume) replays the
+        NEW thread's history AFTER the clear/notice — /model and /think reuse
+        this same helper on the SAME thread with ``clear=False``, so they must
+        never replay (it would duplicate messages already on screen)."""
         assert self.runner is not None  # only invoked from command handlers (build_ready)
         if self._busy:
             return
@@ -1155,6 +1216,8 @@ class ZiroTUI(App):
                 #                              new model's budget (denominator changed)
                 assert self.runner is not None  # _switch is command-only (build_ready)
                 log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
+                if replay_history:
+                    await self._replay_history()  # A3: show the resumed thread's history
             except ValueError as exc:
                 log.write(f"[red]{exc}[/red]")
             except Exception as exc:  # noqa: BLE001 — never wedge the UI
