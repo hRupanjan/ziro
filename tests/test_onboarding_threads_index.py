@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
@@ -82,3 +84,23 @@ def test_backfill_from_sqlite_checkpoints(ws):
     # second call is a no-op (index exists now)
     ti.backfill_if_missing()
     assert list(ti.load_index()) == ["ribhu_default_aaaa0001"]
+
+
+def test_backfill_never_imports_config(ws):
+    code = (
+        "import os, sys, sqlite3, tempfile\n"
+        "os.environ['ZIRO_WORKSPACE'] = tempfile.mkdtemp()\n"
+        "os.environ['ZIRO_HOME'] = tempfile.mkdtemp()\n"
+        "from app.core.paths import resolve_workspace_data_dir\n"
+        "d = resolve_workspace_data_dir(); d.mkdir(parents=True, exist_ok=True)\n"
+        "con = sqlite3.connect(str(d / 'checkpoints.db'))\n"
+        "con.execute('CREATE TABLE checkpoints (thread_id TEXT)')\n"
+        "con.execute(\"INSERT INTO checkpoints VALUES ('u_default_aaaa0001')\")\n"
+        "con.commit(); con.close()\n"
+        "from app.onboarding.threads_index import backfill_if_missing, load_index\n"
+        "backfill_if_missing()\n"
+        "assert 'u_default_aaaa0001' in load_index(), 'backfill produced no entry'\n"
+        "sys.exit(1 if 'app.core.config' in sys.modules else 0)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, f"backfill pulled in app.core.config or failed:\n{proc.stderr[:800]}"

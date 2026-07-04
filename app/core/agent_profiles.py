@@ -28,14 +28,6 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from app.core.config import (
-    load_agent_config,
-    load_compaction_config,
-    load_hooks_config,
-    load_mcp_config,
-    load_tool_policy,
-)
-
 if TYPE_CHECKING:
     from app.clarify.models import ClarifyConfig
     from app.compaction.models import CompactionConfig
@@ -180,6 +172,8 @@ class AgentProfile:
             if frontmatter.get("fallback_messages"):
                 cfg["fallback_messages"] = frontmatter["fallback_messages"]
             return cfg
+        from app.core.config import load_agent_config
+
         return load_agent_config(self._resolve("agent_config.yaml"))
 
     def load_tool_policy(self) -> dict:
@@ -199,9 +193,13 @@ class AgentProfile:
                 "max_active": int(frontmatter.get("max_active", 20)),
                 "denylist": list(frontmatter.get("denylist", []) or []),
             }
+        from app.core.config import load_tool_policy
+
         return load_tool_policy(self._resolve("tool_policy.yaml"))
 
     def load_mcp_config(self) -> dict:
+        from app.core.config import load_mcp_config
+
         return load_mcp_config(self._resolve("mcp_servers.yaml"))
 
     def load_policies(self) -> "PolicyConfig":
@@ -210,6 +208,8 @@ class AgentProfile:
         return load_policies(self._resolve("guardrails_policy.yaml"))
 
     def load_compaction_config(self) -> "CompactionConfig":
+        from app.core.config import load_compaction_config
+
         return load_compaction_config(self._resolve("compaction_policy.yaml"))
 
     def load_attachment_config(self) -> "AttachmentConfig":
@@ -218,6 +218,8 @@ class AgentProfile:
         return load_attachment_config(self._resolve("attachment_policy.yaml"))
 
     def load_hooks_config(self) -> "HooksConfig":
+        from app.core.config import load_hooks_config
+
         return load_hooks_config(self._resolve("hooks.yaml"))
 
     def load_permissions(self) -> "PermissionPolicy":

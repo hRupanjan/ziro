@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.onboarding.fileio import atomic_write_json, load_json
@@ -18,6 +18,8 @@ _TITLE_MAX = 60
 # matches the agent segment against the KNOWN agent ids instead of guessing.
 _SUFFIX_RE = re.compile(r"^(?P<base>.+)_(?P<hex>[0-9a-f]{8})$")
 
+_last_stamp = ""
+
 
 def index_path() -> Path:
     from app.core.paths import resolve_workspace_data_dir
@@ -26,7 +28,18 @@ def index_path() -> Path:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    """UTC ISO timestamp, strictly increasing within this process. ``threads_for``
+    MRU-sorts on ``last_at``, so consecutive ``record_turn`` calls need distinct
+    stamps — the OS clock tick can be coarser than a microsecond (Windows), so a
+    tie with the previous stamp is bumped by 1µs."""
+    global _last_stamp
+    stamp = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    if stamp <= _last_stamp:
+        stamp = (
+            datetime.fromisoformat(_last_stamp) + timedelta(microseconds=1)
+        ).isoformat(timespec="microseconds")
+    _last_stamp = stamp
+    return stamp
 
 
 def load_index() -> dict[str, dict]:
@@ -99,36 +112,41 @@ def backfill_if_missing() -> None:
     if db.is_file():
         try:
             con = sqlite3.connect(db)
-            thread_ids = [r[0] for r in con.execute(
-                "SELECT DISTINCT thread_id FROM checkpoints"
-            )]
-            con.close()
+            try:
+                thread_ids = [r[0] for r in con.execute(
+                    "SELECT DISTINCT thread_id FROM checkpoints"
+                )]
+            finally:
+                con.close()
         except sqlite3.Error:
             return
     elif os.getenv("DATABASE_URL"):
         try:  # prod: best-effort, never fatal, no hard psycopg dependency here
             import psycopg
 
-            with psycopg.connect(os.environ["DATABASE_URL"]) as con:
-                thread_ids = [r[0] for r in con.execute(
+            with psycopg.connect(os.environ["DATABASE_URL"]) as pg_con:
+                thread_ids = [r[0] for r in pg_con.execute(
                     "SELECT DISTINCT thread_id FROM checkpoints"
                 )]
         except Exception:  # noqa: BLE001
             return
     if not thread_ids:
         return
-    from app.core.agent_profiles import all_agent_profiles
+    try:  # never raise: a failure here leaves the index absent (index-forward)
+        from app.core.agent_profiles import all_agent_profiles
 
-    agent_ids = [p.agent_id for p in all_agent_profiles()]
-    idx: dict[str, dict] = {}
-    stamp = _now()
-    for tid in thread_ids:
-        if "::" in tid:
-            continue
-        parsed = _parse_thread_id(tid, agent_ids)
-        if parsed is None:
-            continue
-        user, agent = parsed
-        idx[tid] = {"user": user, "agent": agent, "title": "",
-                    "created_at": stamp, "last_at": stamp}
-    atomic_write_json(index_path(), idx)
+        agent_ids = [p.agent_id for p in all_agent_profiles()]
+        idx: dict[str, dict] = {}
+        stamp = _now()
+        for tid in thread_ids:
+            if "::" in tid:
+                continue
+            parsed = _parse_thread_id(tid, agent_ids)
+            if parsed is None:
+                continue
+            user, agent = parsed
+            idx[tid] = {"user": user, "agent": agent, "title": "",
+                        "created_at": stamp, "last_at": stamp}
+        atomic_write_json(index_path(), idx)
+    except Exception:  # noqa: BLE001
+        return
