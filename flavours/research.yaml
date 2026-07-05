@@ -12,3 +12,9 @@ shared_policies:
     mode: host
   webfetch_policy.yaml:
     enabled: true
+# Per-agent overrides win over shared_policies on a key clash. researcher_docker's
+# whole point is Docker-sandbox isolation (--network none), so restore mode:sandbox
+# for it — the shared `mode: host` above must NOT strip its sandbox.
+policies:
+  researcher_docker/shell_policy.yaml:
+    mode: sandbox
