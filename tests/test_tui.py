@@ -930,6 +930,45 @@ async def test_ctrl_c_quits_from_a_pushed_screen():
         assert exited["n"] == 1
 
 
+async def test_ctrl_c_with_selection_copies_instead_of_quitting():
+    """Critical (popup-polish review): Textual's base Screen binds ctrl+c
+    (NON-priority) to ``screen.copy_text`` — our ``priority=True`` quit binding
+    would win unconditionally, so selecting text anywhere and pressing Ctrl+C
+    to COPY instantly quit the app. With a selection active, quit must step
+    aside (``check_action`` → False, so the key falls through the binding
+    chain) and the screen's own copy binding fires instead."""
+    app = ZiroTUI(_FakeRunner())
+    exited = {"n": 0}
+    app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
+    copied: list[str] = []
+    app.copy_to_clipboard = lambda text: copied.append(text)  # type: ignore[method-assign]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # Cheapest honest selection: report selected text exactly as the screen
+        # would after a real mouse drag (instance-level override) — the REAL
+        # binding chain, check_action gate, and copy action all still run.
+        app.screen.get_selected_text = lambda: "hello world"  # type: ignore[method-assign]
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert exited["n"] == 0                 # still running — NOT quit
+        assert copied == ["hello world"]        # the screen copy binding fired
+
+
+async def test_ctrl_c_without_selection_still_quits_from_base_screen():
+    """The selection gate must not cost the normal quit: no selection anywhere
+    → ctrl+c exits, exactly as before (the pushed-screen case is pinned by
+    test_ctrl_c_quits_from_a_pushed_screen above)."""
+    app = ZiroTUI(_FakeRunner())
+    exited = {"n": 0}
+    app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.screen.get_selected_text() is None  # sanity: nothing selected
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert exited["n"] == 1
+
+
 async def test_handoff_send_button_dismisses_with_text():
     """The handoff modal exposes a Send button (not just Enter) for discoverability."""
     app = ZiroTUI(_FakeRunner())
@@ -2481,3 +2520,119 @@ async def test_threads_picker_resume_replays_history(monkeypatch):
         text = _transcript_text(app)
         assert "hello" in text
         assert "world" in text
+
+
+# ---------------------------------------------------------------------------
+# Popup-polish review fixes: picker Esc/BACK gaps in the in-chat wiring
+# ---------------------------------------------------------------------------
+
+
+async def test_agent_picker_esc_closes_without_switching():
+    """In-chat /agent → Esc must close the picker with NO agent switch:
+    AgentPickerScreen needs its own escape binding (the other pickers have
+    one; it had none, so Esc was dead there)."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import AgentPickerScreen
+
+        assert await app._handle_command("/agent") is True
+        await pilot.pause()
+        assert isinstance(app.screen, AgentPickerScreen)
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, AgentPickerScreen)   # closed
+        assert not any(s[0] == "agent" for s in runner.switches)
+        assert app._deferred_actions == []
+
+
+async def test_agent_picker_ctrl_b_closes_without_switching():
+    """In-chat /agent → Ctrl+B used to leak the BACK sentinel straight into
+    switch_agent("__back__") — the callback must ignore it (BACK only means
+    something to the launch flow's controller)."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import AgentPickerScreen
+
+        assert await app._handle_command("/agent") is True
+        await pilot.pause()
+        assert isinstance(app.screen, AgentPickerScreen)
+
+        await pilot.press("ctrl+b")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not isinstance(app.screen, AgentPickerScreen)   # closed
+        assert not any(s[0] == "agent" for s in runner.switches)
+        assert "__back__" not in _transcript_text(app)          # no error/notice line
+        assert app._deferred_actions == []
+
+
+async def test_user_picker_esc_closes_without_switching():
+    """In-chat /user → Esc: the picker already binds escape → None; pin that
+    the callback treats None as 'do nothing' (no rebuild, no notice)."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import UserPickerScreen
+
+        assert await app._handle_command("/user") is True
+        await pilot.pause()
+        assert isinstance(app.screen, UserPickerScreen)
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, UserPickerScreen)    # closed
+        assert not any(s[0] == "user" for s in runner.switches)
+        assert app._deferred_actions == []
+
+
+async def test_user_picker_ctrl_b_closes_without_switching():
+    """In-chat /user → Ctrl+B used to leak BACK into rebuild_for_user("__back__")."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import UserPickerScreen
+
+        assert await app._handle_command("/user") is True
+        await pilot.pause()
+        assert isinstance(app.screen, UserPickerScreen)
+
+        await pilot.press("ctrl+b")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not isinstance(app.screen, UserPickerScreen)    # closed
+        assert not any(s[0] == "user" for s in runner.switches)
+        assert "__back__" not in _transcript_text(app)          # no error/notice line
+        assert app._deferred_actions == []
+
+
+async def test_thread_picker_ctrl_b_closes_without_switching(monkeypatch):
+    """Same sentinel leak, third picker: in-chat /thread → Ctrl+B used to fall
+    into the raw-switch path and resume a thread literally named "__back__"."""
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+    )
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import ThreadPickerScreen
+
+        assert await app._handle_command("/thread") is True
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+
+        await pilot.press("ctrl+b")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert not isinstance(app.screen, ThreadPickerScreen)  # closed
+        assert not any(s[0] == "thread" for s in runner.switches)
+        assert "__back__" not in _transcript_text(app)          # no error/notice line
+        assert app._deferred_actions == []

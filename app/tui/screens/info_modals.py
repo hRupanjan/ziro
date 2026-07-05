@@ -46,18 +46,16 @@ class HelpModal(ModalScreen[None]):
         self._commands = commands
 
     def compose(self) -> ComposeResult:
-        from app.commands.registry import HELP_CATEGORIES
+        # The SAME grouping the REPL's transcript renderer (builtins._help)
+        # consumes — one shared helper, so the two surfaces can never drift.
+        from app.commands.registry import group_commands_by_category
 
-        order = {c: i for i, c in enumerate(HELP_CATEGORIES)}
-        by_cat: dict[str, list] = {}
-        for cmd in self._commands:
-            by_cat.setdefault(cmd.category, []).append(cmd)
         with Vertical(id="help-box"):
             yield Static("Help", id="help-title", classes="modal-title")
             with VerticalScroll(id="help-list"):
-                for cat in sorted(by_cat, key=lambda c: order.get(c, len(order))):
+                for cat, cmds in group_commands_by_category(self._commands):
                     yield Static(cat.capitalize(), classes="help-category")
-                    for cmd in by_cat[cat]:
+                    for cmd in cmds:
                         usage = cmd.usage or f"/{cmd.name}"
                         alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
                         yield Static(

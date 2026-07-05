@@ -24,18 +24,16 @@ from app.io.attachments import build_human_message, parse_attachments
 # ----- non-mutating utilities -----
 
 def _help(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/help: list commands grouped under HELP_CATEGORIES sections."""
-    from app.commands.registry import HELP_CATEGORIES
+    """/help: list commands grouped under HELP_CATEGORIES sections. The
+    grouping itself is the shared ``group_commands_by_category`` (also
+    consumed by the TUI's HelpModal) so the two surfaces can never drift."""
+    from app.commands.registry import group_commands_by_category
 
     registry = session.commands
     cmds = registry.all() if registry is not None else []
-    order = {c: i for i, c in enumerate(HELP_CATEGORIES)}
-    by_cat: dict[str, list] = {}
-    for cmd in cmds:
-        by_cat.setdefault(cmd.category, []).append(cmd)
-    for cat in sorted(by_cat, key=lambda c: order.get(c, len(order))):
+    for cat, cat_cmds in group_commands_by_category(cmds):
         console.print(f"[bold]{cat.capitalize()}[/bold]")
-        for cmd in by_cat[cat]:
+        for cmd in cat_cmds:
             usage = cmd.usage or f"/{cmd.name}"
             alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
             console.print(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")

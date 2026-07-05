@@ -806,3 +806,38 @@ def test_command_category_default():
 
     cmd = Command("x", "help", lambda s, a, c: None)  # type: ignore[arg-type]
     assert cmd.category == "general"
+
+
+def test_group_commands_by_category_orders_sections_per_help_categories():
+    """The ONE shared grouping both /help renderers consume (REPL `_help` and
+    the TUI HelpModal): sections follow HELP_CATEGORIES order, unknown
+    categories sort last (first-seen order), and commands keep their
+    registration order within a section."""
+    from app.commands.registry import (
+        HELP_CATEGORIES,
+        Command,
+        group_commands_by_category,
+    )
+
+    def _cmd(name: str, category: str) -> Command:
+        return Command(name, f"help for {name}", lambda s, a, c: None,  # type: ignore[arg-type]
+                       category=category)
+
+    cmds = [
+        _cmd("z-custom", "mystery"),       # unknown category → last
+        _cmd("save", "transcript"),
+        _cmd("quit", "control"),
+        _cmd("agent", "session"),
+        _cmd("thread", "session"),         # same section — keeps this order
+        _cmd("model", "config"),
+    ]
+    grouped = group_commands_by_category(cmds)
+    assert [cat for cat, _ in grouped] == [
+        "session", "config", "transcript", "control", "mystery"
+    ]
+    # Known sections really do follow HELP_CATEGORIES' relative order.
+    known = [cat for cat, _ in grouped if cat in HELP_CATEGORIES]
+    assert known == sorted(known, key=HELP_CATEGORIES.index)
+    by_cat = dict(grouped)
+    assert [c.name for c in by_cat["session"]] == ["agent", "thread"]
+    assert [c.name for c in by_cat["mystery"]] == ["z-custom"]

@@ -157,15 +157,18 @@ class ThreadPickerScreen(ModalScreen[str | None]):
         self.dismiss(None if event.option.id == self._NEW else str(event.option.id))
 
 
-class AgentPickerScreen(ModalScreen[str]):
-    """One row per enabled agent (name · model · description); dismisses id
-    (or the B2 BACK sentinel on Ctrl+B — still a plain ``str``, so no widening
-    of the ``Screen[str]`` result type is needed).
+class AgentPickerScreen(ModalScreen[str | None]):
+    """One row per enabled agent (name · model · description); dismisses id,
+    ``None`` on Esc/cancel (both consumers already treat a falsy result as
+    "keep the current agent"), or the B2 BACK sentinel on Ctrl+B.
 
     A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="AgentPickerScreen")
-    BINDINGS = [_BACK_BINDING]
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False), _BACK_BINDING]
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
 
     def action_back(self) -> None:
         self.dismiss(BACK)

@@ -681,6 +681,22 @@ class ZiroTUI(App):
         (defect A1: arrow keys dead on the onboarding/settings screens). Broadening
         the gate to "any screen is pushed" fixes the picker/wizard/settings case
         while a modal push still satisfies this same check — no regression there."""
+        if action == "quit":
+            # Textual's base Screen binds ctrl+c (NON-priority) to
+            # screen.copy_text, and our quit binding is priority=True (it must
+            # reach the App from ANY pushed screen — see BINDINGS above).
+            # Unconditional, priority-quit would also beat copy: selecting text
+            # anywhere and pressing Ctrl+C to COPY would instantly quit the
+            # app. With an active selection, step aside — returning False skips
+            # this binding and lets the key fall through the chain (the same
+            # mechanism the suggest_move gate below relies on) to the active
+            # screen's own copy binding. No selection ⇒ quit fires as before.
+            try:
+                if self.screen.get_selected_text() is not None:
+                    return False
+            except Exception:  # noqa: BLE001 — no screen yet: quit must stay live
+                pass
+            return True
         if action == "scroll_transcript":
             # Any screen pushed on top → let PageUp/PageDown/Home/End scroll ITS
             # own content instead of the transcript hidden behind it.
@@ -911,6 +927,7 @@ class ZiroTUI(App):
                 await _apply_new()
                 return True
             if not arg:
+                from app.onboarding.flow import BACK
                 from app.tui.screens.pickers import ThreadPickerScreen
 
                 rows = threads_for(self.runner.user_id)
@@ -919,7 +936,11 @@ class ZiroTUI(App):
                     return True
 
                 def _picked_thread(tid: str | None) -> None:
-                    if tid is None:
+                    # None = Esc/cancel; BACK = Ctrl+B — only the LAUNCH flow's
+                    # controller can "go back a step"; in-chat it just closes.
+                    # Without the BACK guard the raw-switch fallback below would
+                    # resume a thread literally named "__back__".
+                    if tid is None or tid == BACK:
                         return
                     entry = dict(rows).get(tid, {})
                     agent = entry.get("agent")
@@ -985,11 +1006,15 @@ class ZiroTUI(App):
             return True
         if name == "agent":
             if not arg:
+                from app.onboarding.flow import BACK
                 from app.tui.screens.pickers import AgentPickerScreen
 
                 def _picked_agent(aid: str | None) -> None:
                     assert self.runner is not None
-                    if not aid or aid == self.runner.profile.agent_id:
+                    # None = Esc/cancel; BACK = Ctrl+B (a launch-flow sentinel —
+                    # in-chat there is no "previous step", so it just closes;
+                    # unguarded it would attempt switch_agent("__back__")).
+                    if not aid or aid == BACK or aid == self.runner.profile.agent_id:
                         return
                     notice = f"agent → {aid}"
 
@@ -1104,11 +1129,14 @@ class ZiroTUI(App):
                     return True
                 self._switch(_apply_user_arg(), notice, clear=True)
                 return True
+            from app.onboarding.flow import BACK
             from app.tui.screens.pickers import UserPickerScreen
 
             def _picked_user(uid: str | None) -> None:
                 assert self.runner is not None
-                if uid and uid != self.runner.user_id:
+                # None = Esc/cancel; BACK = Ctrl+B (launch-flow sentinel — in-chat
+                # it just closes; unguarded it would rebuild for user "__back__").
+                if uid and uid != BACK and uid != self.runner.user_id:
                     notice = f"user → {uid}"
 
                     async def _apply_user_pick() -> None:
