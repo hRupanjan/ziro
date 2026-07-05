@@ -277,7 +277,7 @@ class FlavourPickerScreen(ModalScreen[str | None]):
             options.append(Option(f"{m.name}  ·  {m.description}", id=m.name))
         with Vertical(id="pick-box"):
             yield Static("Pick a flavour", id="pick-title")
-            # markup=False: names/descriptions come from flavours/*.yaml — plain text.
+            # markup=False: names/descriptions come from flavours/<name>/flavour.yaml — plain text.
             yield OptionList(*options, id="flavour-list", markup=False)
             yield Static("Enter to choose", id="pick-hint")
 

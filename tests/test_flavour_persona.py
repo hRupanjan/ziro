@@ -38,3 +38,25 @@ def test_bundled_flavours_resolve_from_folders(monkeypatch, tmp_path):
     from app.core.agent_profiles import all_flavours
 
     assert {f.name for f in all_flavours()} >= {"chat", "research", "safe"}
+
+
+def test_persona_with_invalid_utf8_bytes_degrades(tmp_path):
+    """A hand-edited persona.md saved in a non-UTF-8 codepage (common on
+    Windows) must NOT raise — the module's contract is "parsing degrades,
+    never raises". read_text(encoding='utf-8') raises UnicodeDecodeError
+    (a ValueError subclass, not OSError) on such bytes."""
+    from app.core.flavours import load_flavour
+
+    d = tmp_path / "x"
+    d.mkdir()
+    (d / "flavour.yaml").write_text(
+        "name: x\ndescription: d\ndefault_agent: default\nagents: [default]\n",
+        encoding="utf-8",
+    )
+    (d / "persona.md").write_bytes(b"\xff\xfe bad")
+    m = load_flavour(d / "flavour.yaml")  # must not raise
+    assert isinstance(m.persona, str)
+    assert m.persona == ""
+    # the manifest's other fields still loaded from flavour.yaml
+    assert m.name == "x"
+    assert m.default_agent == "default"

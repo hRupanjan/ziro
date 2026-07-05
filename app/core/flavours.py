@@ -1,9 +1,10 @@
 """FlavourManifest — a preset capability bundle (agents + capabilities + policies).
 
-A flavour is parsed from a single ``flavours/<name>.yaml`` file. The layer walk
-that picks WHICH file lives in ``agent_profiles.py`` (``all_flavours`` /
-``get_flavour``), mirroring ``_load_profile_dir`` (builder) vs
-``all_agent_profiles`` (walker). Parsing degrades, never raises, like
+A flavour is a folder ``flavours/<name>/`` containing ``flavour.yaml`` (the
+manifest) and an optional sibling ``persona.md`` (the flavour-wide voice). The
+layer walk that picks WHICH folder lives in ``agent_profiles.py``
+(``all_flavours`` / ``get_flavour``), mirroring ``_load_profile_dir`` (builder)
+vs ``all_agent_profiles`` (walker). Parsing degrades, never raises, like
 ``parse_agent_md``.
 """
 from __future__ import annotations
@@ -54,7 +55,9 @@ def load_flavour(path: Path, *, source_layer: Optional[Path] = None) -> FlavourM
         persona_path = path.parent / "persona.md"
         if persona_path.is_file():
             persona = persona_path.read_text(encoding="utf-8").strip()
-    except OSError:
+    except Exception:  # noqa: BLE001 — "parsing degrades, never raises": a persona.md
+        # saved in a non-UTF-8 codepage raises UnicodeDecodeError (a ValueError, NOT
+        # OSError), which would otherwise escape to the picker / /flavour / init.
         persona = ""
     return FlavourManifest(
         name=name,
