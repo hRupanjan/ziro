@@ -306,6 +306,7 @@ class ZiroTUI(App):
                     self._flow_back()
                     return
                 self._flow_history.append(dataclasses.replace(state))
+                state.flavour_forced = False  # `ziro flavour` satisfied — don't re-ask
                 if name:
                     apply_flavour_choice(state, name)
                 self._advance_flow()

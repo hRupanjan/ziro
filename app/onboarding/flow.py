@@ -37,6 +37,7 @@ class FlowState:
     agent_flag: str | None
     thread_flag: str | None
     setup_forced: bool = False  # `ziro setup` — cleared by the wizard on completion
+    flavour_forced: bool = False  # `ziro flavour` — cleared by the flavour step on completion
     # environment
     key_present: bool = False
     # progressively resolved
@@ -61,7 +62,9 @@ def compute_steps(state: FlowState) -> list[Step]:
     if state.user_id is None:
         steps.append(Step.USER)
         return steps  # thread/agent depend on WHO the user is
-    if state.flavour is None and state.flavour_count >= 2:
+    # Shown when unresolved, OR forced by `ziro flavour` (re-scope a returning user
+    # who already has a remembered flavour). Either way needs ≥2 to be a real choice.
+    if (state.flavour_forced or state.flavour is None) and state.flavour_count >= 2:
         steps.append(Step.FLAVOUR)
         return steps  # thread/agent counts are flavour-scoped, like USER above
     if state.thread_id is None and not state.new_thread and state.thread_count > 0:
@@ -132,6 +135,7 @@ def apply_thread_choice(state: FlowState, thread_id: str | None) -> None:
 def build_initial_state(
     *, user_flag: str | None, agent_flag: str | None, thread_flag: str | None,
     setup_forced: bool = False, flavour_flag: str | None = None,
+    flavour_forced: bool = False,
 ) -> FlowState:
     """Gather everything cheap + torch-free: env layers, registry, agent count.
     Flags pre-resolve their steps; last_user auto-applies (spec: remember last).
@@ -157,7 +161,8 @@ def build_initial_state(
 
     state = FlowState(
         user_flag=user_flag, agent_flag=agent_flag, thread_flag=thread_flag,
-        setup_forced=setup_forced, key_present=api_key_present(),
+        setup_forced=setup_forced, flavour_forced=flavour_forced,
+        key_present=api_key_present(),
     )
     if agent_flag:
         state.agent_id = agent_flag

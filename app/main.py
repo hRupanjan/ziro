@@ -546,7 +546,7 @@ def _defer_transformers():
             sys.modules.pop("transformers", None)  # restore: real import works again
 
 
-def _launch_tui(args, setup_forced: bool = False) -> bool:
+def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) -> bool:
     """Launch the Textual TUI. Returns False (caller degrades) if Textual is absent.
 
     F28: the launch flow (wizard/pickers) runs INSIDE the app as full-screen
@@ -565,6 +565,7 @@ def _launch_tui(args, setup_forced: bool = False) -> bool:
     state = build_initial_state(
         user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
         setup_forced=setup_forced, flavour_flag=getattr(args, "flavour", None),
+        flavour_forced=flavour_forced,
     )
 
     # The TUI takes the alt-screen — keep logging off the console, and make console
@@ -693,6 +694,13 @@ def main() -> None:
     if argv and argv[0] == "setup":
         setup_forced = True
         sys.argv = [sys.argv[0], *argv[1:]]
+    # `ziro flavour` forces the flavour picker open at launch — even for a returning
+    # user with a remembered flavour — so they can re-scope the session. Strip the
+    # subcommand and keep parsing flags normally (mirrors `ziro setup`).
+    flavour_forced = False
+    if argv and argv[0] == "flavour":
+        flavour_forced = True
+        sys.argv = [sys.argv[0], *argv[1:]]
 
     parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
     parser.add_argument("--user", default=None,
@@ -789,7 +797,7 @@ def main() -> None:
         # 2) TUI — default on a real terminal when Textual is importable. Runs the
         # graph on a background loop (sync launcher), so it is NOT under asyncio.run.
         if sys.stdout.isatty() and not args.no_tui and not args.voice:
-            if _launch_tui(args, setup_forced):
+            if _launch_tui(args, setup_forced, flavour_forced):
                 return
         # 3) PLAIN FALLBACK — the rich REPL, fronted by the console launch flow (F28).
         from app.onboarding.flow import build_initial_state
@@ -798,6 +806,7 @@ def main() -> None:
         state = build_initial_state(
             user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
             setup_forced=setup_forced, flavour_flag=getattr(args, "flavour", None),
+            flavour_forced=flavour_forced,
         )
         user_id, flavour_id, agent_id, thread_id = run_flow_console(state)
         asyncio.run(

@@ -113,6 +113,7 @@ def _flavour_console(state: FlowState) -> bool:
         return True
     idx = int(raw) - 1 if raw.isdigit() and 1 <= int(raw) <= len(flavours) else 0
     apply_flavour_choice(state, flavours[idx].name)
+    state.flavour_forced = False  # `ziro flavour` satisfied — don't re-ask
     return False
 
 

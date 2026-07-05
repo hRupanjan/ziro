@@ -98,6 +98,32 @@ def test_flavour_step_inserted_after_user_when_multiple(iso):
     assert Step.FLAVOUR not in compute_steps(s)
 
 
+def test_flavour_forced_shows_step_even_when_resolved(iso):
+    """`ziro flavour` (flavour_forced) re-opens the picker for a returning user
+    who already has a remembered flavour; once answered (flag cleared) it's gone."""
+    from app.onboarding.flow import Step, FlowState, compute_steps
+
+    s = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
+                  key_present=True, user_id="u", flavour="chat", flavour_count=3,
+                  flavour_forced=True)
+    assert compute_steps(s)[0] == Step.FLAVOUR  # forced despite a resolved flavour
+    # a single flavour is still nothing to choose → skipped even when forced
+    s.flavour_count = 1
+    assert Step.FLAVOUR not in compute_steps(s)
+    # the flavour step handler clears the flag once answered → not re-asked
+    s.flavour_count = 3
+    s.flavour_forced = False
+    assert Step.FLAVOUR not in compute_steps(s)
+
+
+def test_build_initial_state_threads_flavour_forced(iso):
+    from app.onboarding.flow import build_initial_state
+
+    s = build_initial_state(user_flag="u", agent_flag=None, thread_flag=None,
+                            flavour_forced=True)
+    assert s.flavour_forced is True
+
+
 def test_finalize_returns_flavour(iso):
     from app.onboarding.flow import FlowState, finalize
 
