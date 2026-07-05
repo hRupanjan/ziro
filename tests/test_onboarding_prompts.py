@@ -81,18 +81,23 @@ def test_console_flow_back_then_forward_again(iso, monkeypatch):
     """B2: walk forward past the USER step, 'b' at the FLAVOUR step returns to
     the USER prompt, then walking forward again reaches a well-defined final
     trio. (0 threads for a fresh user ⇒ USER then FLAVOUR, no THREAD step in
-    between — the simplest 2-step sequence to exercise back+forward.)"""
+    between — the simplest 2-step sequence to exercise back+forward.)
+
+    The agent is pinned so only USER and FLAVOUR — the steps under test — run,
+    keeping this focused on back/forward navigation and robust to a flavour's
+    member-agent count (``chat`` gained a 2nd agent, which would otherwise add an
+    AGENT step). Mirrors ``test_console_flow_back_at_first_step_is_noop``."""
     from app.onboarding import prompts
     from app.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")  # skip the wizard step
     # USER prompt "alice" (forward) → FLAVOUR prompt "b" (back to USER) →
-    # USER prompt "alice" again (forward) → FLAVOUR prompt "1" (forward, done —
-    # "chat" has a single agent, so the agent step is skipped).
+    # USER prompt "alice" again (forward) → FLAVOUR prompt "1" (forward, done).
     answers = iter(["alice", "b", "alice", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
+    state.agent_id = "default"  # pin the agent → AGENT step skipped (see docstring)
     user, flavour, agent, thread = prompts.run_flow_console(state)
 
     assert user == "alice" and thread is None
