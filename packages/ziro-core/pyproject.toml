@@ -4,8 +4,44 @@ dynamic = ["version"]
 description = "Ziro SDK — the agent engine (graph, tools, memory, RAG, guardrails, LLM adapters)"
 readme = "README.md"
 requires-python = ">=3.11.9"
-# Engine dependencies move here from the root pyproject in Task 4.
-dependencies = []
+dependencies = [
+    "langchain~=1.3.8",
+    "langchain-core~=1.4.6",
+    "langgraph~=1.2.4",
+    "langsmith~=0.8.15",
+    "langchain-openai~=1.3.0",
+    "langchain-huggingface~=1.2.2",
+    "sentence-transformers~=5.5.1",
+    "transformers~=5.12.0",
+    "torch~=2.12.0",
+    "langchain-community~=0.4.2",
+    "langchain-postgres~=0.0.17",
+    "faiss-cpu~=1.14.2",
+    "langchain-text-splitters~=1.1.2",
+    "pypdf~=6.13.2",
+    "aiosqlite~=0.22.1",
+    "langgraph-checkpoint-sqlite~=3.1.0",
+    "psycopg[binary]~=3.3.4",
+    "langgraph-checkpoint-postgres~=3.1.0",
+    "langchain-mcp-adapters~=0.3.0",
+    "langfuse~=4.12.0",
+    "httpx~=0.28.1",
+    "python-dotenv~=1.2.2",
+    "loguru~=0.7.3",
+    "rich~=15.0.0",
+]
+
+[project.optional-dependencies]
+guardrails-local = [
+    "presidio-analyzer~=2.2.362",
+    "llama-cpp-python~=0.3.29",
+]
+voice-local = [
+    "faster-whisper~=1.2.1",
+    "piper-tts~=1.4.2",
+    "sounddevice~=0.5.5",
+]
+all = ["ziro-core[guardrails-local,voice-local]"]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

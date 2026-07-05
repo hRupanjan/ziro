@@ -5,68 +5,24 @@ description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and La
 readme = "README.md"
 requires-python = ">=3.11.9"
 dependencies = [
-    # Core LangChain stack
-    "langchain~=1.3.8",
-    "langchain-core~=1.4.6",
-    "langgraph~=1.2.4",
-    "langsmith~=0.8.15",
-    # LLM — OpenRouter uses OpenAI-compatible API
-    "langchain-openai~=1.3.0",
-    # Embeddings — local, no extra API key required
-    "langchain-huggingface~=1.2.2",
-    "sentence-transformers~=5.5.1",
-    # Local CPU classifiers (ProtectAI guardrail models)
-    "transformers~=5.12.0",
-    "torch~=2.12.0", # CPU-only install: pip install torch --index-url https://download.pytorch.org/whl/cpu
-    # Vector stores
-    "langchain-community~=0.4.2", # FAISS dev store — pin minor series in production
-    "langchain-postgres~=0.0.17", # PGVector prod store
-    "faiss-cpu~=1.14.2",
-    # Text processing
-    "langchain-text-splitters~=1.1.2",
-    # Document loaders (optional formats)
-    "pypdf~=6.13.2", # PDF support
-    # Persistence backends
-    "aiosqlite~=0.22.1", # SQLite async driver (dev)
-    "langgraph-checkpoint-sqlite~=3.1.0", # SqliteSaver implementation (dev)
-    "psycopg[binary]~=3.3.4", # PostgreSQL driver (prod)
-    "langgraph-checkpoint-postgres~=3.1.0", # PostgresSaver implementation (prod)
-    # MCP integration — progressive tool loading (Phase 3)
-    "langchain-mcp-adapters~=0.3.0",
-    # Monitoring
-    "langfuse~=4.12.0",
-    # Utilities
-    "httpx~=0.28.1", # web_fetch tool HTTP client (F-webfetch); also a LangChain transitive dep
-    "python-dotenv~=1.2.2",
-    "rich~=15.0.0",
-    "loguru~=0.7.3",
-    "textual~=8.2.7",
     "ziro-core",
+    "textual~=8.2.7",
+    "rich~=15.0.0",
+    "python-dotenv~=1.2.2",
+    "loguru~=0.7.3",
+    "httpx~=0.28.1",
 ]
 
 # F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
 # install is the text core (LangChain/LangGraph + FAISS/sqlite + rich/textual +
 # the RAG embedding stack: torch/transformers/sentence-transformers). Heavy /
 # native guardrail + voice backends are opt-in. These extra NAMES are the F21
-# capability-install targets — keep them stable.
+# capability-install targets — keep them stable. Task 4: engine deps (and thus
+# these extras' actual contents) now live on ziro-core; root just forwards.
 [project.optional-dependencies]
-# Local content-safety + PII backends (Presidio pulls spaCy transitively; Llama
-# Guard needs llama-cpp-python). NOTE: the spaCy model en_core_web_lg is a direct
-# URL and CANNOT live in a PUBLISHED extra — PyPI rejects any distribution whose
-# metadata carries a direct-reference dep. It is fetched at runtime instead by
-# `python -m app.cli.startup` / `ziro capability add guardrails-local`. The uv dev
-# group below keeps the URL so a `uv sync` dev checkout still auto-installs it.
-guardrails-local = [
-    "presidio-analyzer~=2.2.362",
-    "llama-cpp-python~=0.3.29", # Windows prebuilt: https://github.com/abetlen/llama-cpp-python/releases
-]
-# Local speech backends + audio device I/O (F11 Voice).
-voice-local = [
-    "faster-whisper~=1.2.1", # local STT (CPU int8)
-    "piper-tts~=1.4.2",      # local TTS (CPU)
-    "sounddevice~=0.5.5",    # mic capture + speaker playback
-]
-all = ["ziro[guardrails-local,voice-local]"]
+guardrails-local = ["ziro-core[guardrails-local]"]
+voice-local = ["ziro-core[voice-local]"]
+all = ["ziro-core[all]"]
 
 [dependency-groups]
 dev = [
