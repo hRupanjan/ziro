@@ -843,6 +843,25 @@ async def test_help_command_lists_without_running_a_turn():
         assert runner.runs == []
 
 
+async def test_skills_modal_box_is_centered_on_screen():
+    """Bug fix (A): the skills popup — like the other legacy modals — used to
+    render flush top-left. Its CSS (#skills-panel) only centers CONTENT inside
+    the box; nothing ever centered the box itself on the screen. A wide
+    terminal makes an off-center box obvious."""
+    from app.tui.skills_panel import SkillsModal
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test(size=(120, 40)) as pilot:
+        await pilot.pause()
+        app.push_screen(SkillsModal([]))
+        await pilot.pause()
+        box = app.screen.query_one("#skills-panel")
+        region = box.region
+        assert region.x > 0
+        expected_x = (120 - region.width) // 2
+        assert abs(region.x - expected_x) <= 2
+
+
 async def test_skills_command_opens_popup(monkeypatch):
     from app.core.skills_catalog import SkillInfo
 
