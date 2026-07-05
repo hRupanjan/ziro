@@ -636,8 +636,9 @@ async def test_reasoning_then_answer_commits_summary_and_streams():
         log = app.query_one(TranscriptLog)
         live = app.query_one(LiveTurn)
         # reasoning collapsed into the transcript; answer now streaming in the live region
-        assert any("thought for" in str(line) for line in log.lines) or app._reasoning_t0 is None
+        assert any("thought for" in str(line) for line in log.lines)
         assert live.has_answer
+        assert app._reasoning_t0 is None  # span closed when the answer began
 
 
 @pytest.mark.asyncio
