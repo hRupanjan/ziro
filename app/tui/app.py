@@ -426,6 +426,7 @@ class ZiroTUI(App):
     def on_session_switched(self, msg: SessionSwitched) -> None:
         self.store.agent_name = msg.agent_name
         self.store.agent_id = msg.agent_id
+        self.store.flavour = msg.flavour
         self.store.model = msg.model
         self.store.thread = msg.thread
         self.store.effort = msg.effort
@@ -533,7 +534,7 @@ class ZiroTUI(App):
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
             self.post_message(SessionSwitched(
                 agent_name="—", agent_id="—", model="starting…",
-                thread="—", effort="default"))
+                thread="—", effort="default", flavour=""))
             return
         # Display the meta.yaml name (the source of truth); fall back to the id for
         # degraded/fake profiles that carry no name.
@@ -542,7 +543,8 @@ class ZiroTUI(App):
             agent_name=agent, agent_id=self.runner.profile.agent_id,
             model=self.runner.active_model or "env default",
             thread=self._thread_display(self.runner.thread_id),
-            effort=self.runner.reasoning_effort or "default"))
+            effort=self.runner.reasoning_effort or "default",
+            flavour=getattr(self.runner, "flavour", None) or ""))
         # F16: re-bind the meter's denominator to the (possibly new) model + config so
         # the budget tracks the live session. Defensive: a minimal/fake profile may
         # omit load_compaction_config — skip configuring rather than crash the UI.

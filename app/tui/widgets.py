@@ -95,19 +95,24 @@ class HeaderBar(Static):
                 agent=store.agent_name or "—",
                 model=store.model or "—",
                 effort=store.effort or None,
+                flavour=store.flavour or None,
             )
-        for field in ("agent_name", "model", "effort"):
+        for field in ("agent_name", "flavour", "model", "effort"):
             self.watch(store, field, _session, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into the markup, so we must re-run set_session on every change).
         self.watch(store, "theme", _session, init=False)
 
     def set_session(self, *, agent: str, model: str,
-                    effort: str | None = None) -> None:
+                    effort: str | None = None, flavour: str | None = None) -> None:
+        primary = active().primary
         steel = active().secondary
         eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
+        # The flavour is the top-level container — show it as an amber badge before
+        # the agent it scopes (``flavour › agent / model``). Omitted when unset.
+        fl = f"[b][{primary}]{flavour}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
         text = (
-            f"[b]ZIRO[/b]    "
+            f"[b]ZIRO[/b]    {fl}"
             f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{eff}"
         )
         self.last_text = text
