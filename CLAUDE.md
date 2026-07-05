@@ -406,6 +406,22 @@ out of scope per the design doc).
   `--real` lazy-imports the real engine. See `docs/tui-peek.md` and
   `docs/superpowers/specs/2026-06-30-reactive-tui-design.md`.
 
+### Live Turn Streaming (TUI)
+
+The TUI streams a turn as it happens instead of showing a static
+`Agent working…` loader then dumping the whole reply. `app/tui/turn_stream.py`'s
+`TurnStream` (pure, per-turn) translates the runner's raw `token`/`state` astream
+events into high-level display events — reasoning/answer deltas (filtered to the
+`"agent"` node) and `tool_start`/`tool_end` (from diffing `values["messages"]`).
+`app/tui/app.py::_on_event` dispatches them: reasoning + answer stream into the
+mutable `LiveTurn` widget (`app/tui/widgets.py`), while finished spans commit into
+the append-only `TranscriptLog` at each boundary — reasoning collapses to a
+`⏿ thought for Ns` line, tool calls render inline as `⏺ name(args)` / `⎿ preview`
+(persist), and the final answer commits as Markdown. `_finalize_turn` reconciles
+with the authoritative `res.reply` so a guardrail block / non-streaming / empty
+turn is never blank. TUI-only; the REPL + headless paths (`on_event=None`) are
+unchanged. See `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md`.
+
 ### Tools available to the LLM
 
 | Tool | Tier | Purpose |
