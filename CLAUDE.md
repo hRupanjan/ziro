@@ -353,6 +353,30 @@ a policy file (contrast with `ziro init --flavour`, below).
   object + runtime overlay; B: selecting a flavour; C: scoping, `/flavour`,
   fresh start).
 
+**Shared persona.** A flavour is a **folder**, `app/flavours/<name>/`
+(`flavour.yaml` + an optional sibling `persona.md`) — mirroring
+`app/agents/<id>/`. `all_flavours()` walks the subdirectories of the flavours
+root (a subdir counts as a flavour when it contains `flavour.yaml`; name falls
+back to the folder name); `load_flavour()` reads `persona.md` (utf-8,
+stripped) into `FlavourManifest.persona` when present, degrading to `""` —
+never raising — on a missing file or a bad encoding. When a flavour's
+`persona.md` is non-empty, it becomes the **dominant voice** for every member
+agent: `app/graph/nodes.py`'s `compose_soul(agent_soul, flavour,
+has_flavour_ctx)` leads with `flavour.persona` and folds the agent's own
+`soul_prompt` in as a subordinate `"Your role in this <flavour> workspace:
+<soul>"` note (omitted when the agent has no soul of its own) — Composition B:
+persona leads, agent soul narrows the role. This applies **only on top-level
+turns** (`make_agent_node` gates on `cfg.get("flavour")`, which top-level
+`RunnableConfig`s carry and subagent child configs never do — `scout`/
+`reflector` keep their own specialized souls unconditionally). No active
+flavour, or a flavour with no `persona.md` → `compose_soul` returns the
+agent's own soul unchanged, byte-identical to pre-persona behavior. Three
+personas ship: `chat` (warm, concise, everyday), `research` (rigorous, cites
+sources, separates fact from inference), `safe` (measured, privacy-first,
+flags uncertainty). See
+`docs/superpowers/specs/2026-07-05-flavour-persona-design.md` and
+`docs/superpowers/plans/2026-07-05-flavour-persona.md`.
+
 ### Reactive TUI State + UI Peek
 
 The TUI's session state was refactored from scattered imperative `widget.update_*()`
@@ -793,12 +817,12 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 |--------|------|
 | `app/main.py` | Interactive entry point (`python -m app.main`); resolves a profile, builds the registry + graph, runs the chat loop |
 | `app/graph/graph.py` | Builds the LangGraph state machine; wires nodes + conditional routing (guardrails, compaction, empty-reply reprompt/fallback) |
-| `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()`; `_cap_tool_text()` tool-output cap |
+| `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()`; `_cap_tool_text()` tool-output cap; `compose_soul()` — flavour persona vs. agent soul composition (top-level turns only) |
 | `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_*`, `active_tools` (+`ReplaceActiveTools` LRU), `running_summary`, `last_compaction_index`; `extract_text()` for reasoning-block content |
 | `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` / `get_reflection_llm()` — now thin wrappers resolving env-fallback/precedence then delegating to `app.llm.factory.build_adapter()`; embeddings, Langfuse handler; `load_agent_config` / `load_mcp_config` / `load_tool_policy` / `load_compaction_config` |
 | `app/core/agent_profiles.py` | `AgentProfile` — per-agent config resolution + selection (`select_profile`, `list_agent_profiles`, `all_agent_profiles`, `get_agent_profile`); single-file subagent resolution (`SUBAGENTS_DIR`, `all_subagent_profiles`, `list_subagent_profiles`, `get_subagent_profile`); `agent_md_path` / `skills` / `provider` fields; flavour lookup (`all_flavours`, `get_flavour`, `flavour_agents`, `list_flavour_names`) and `list_agent_profiles(flavour=)` filtering |
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (`find_agent_mds`, `subagent_id_from_path`, `parse_agent_md` → frontmatter dict + Markdown body) |
-| `app/core/flavours.py` | `FlavourManifest` (`agents`, `default_agent`, `policies`, `shared_policies`) + `load_flavour()` — the bundled `chat`/`research`/`safe` flavours (`flavours/*.yaml`) and any project/user override |
+| `app/core/flavours.py` | `FlavourManifest` (`agents`, `default_agent`, `policies`, `shared_policies`, `persona`) + `load_flavour()` — the bundled `chat`/`research`/`safe` flavours (folder-per-flavour: `app/flavours/<name>/flavour.yaml` + sibling `persona.md`) and any project/user override |
 | `app/core/flavour_runtime.py` | Flavour-core: the process-level active flavour (`set_active_flavour`/`active_flavour`) + `flavour_overrides(agent_id, filename)` (in-memory `shared_policies`+`policies` merge, scope-only — never writes a file) |
 | `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()` (returns new instance), `context_window()`/`max_output_tokens()`/`supports()`, classmethod `build()` |
 | `app/llm/factory.py` | `build_adapter(provider, *, model, ...)` — provider registry (`_ADAPTERS`, `DEFAULT_PROVIDER = "openrouter"`); unknown provider raises `ValueError` |

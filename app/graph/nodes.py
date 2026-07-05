@@ -67,6 +67,28 @@ Long-term memories about this user:
 """
 
 
+def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
+    """Flavour shared persona (Phase B): decide whose voice leads the system prompt.
+
+    When a flavour with a non-empty ``persona`` is active AND this turn's config
+    carries a flavour (top-level turns only — subagent child configs never do),
+    the flavour's persona becomes the dominant voice and the agent's own soul is
+    kept as a subordinate role note ("Composition B" in the design doc). The role
+    note is omitted when the agent has no soul of its own. In every other case
+    (no active flavour, a flavour with no persona.md, or a subagent turn) the
+    agent's own soul is returned unchanged — byte-identical to pre-flavour-persona
+    behavior.
+    """
+    if flavour and getattr(flavour, "persona", "") and has_flavour_ctx:
+        role = (
+            f"\n\nYour role in this {flavour.name} workspace: {agent_soul.strip()}"
+            if agent_soul.strip()
+            else ""
+        )
+        return flavour.persona.strip() + role
+    return agent_soul
+
+
 def make_agent_node(
     llm,
     registry: ToolRegistry,
@@ -165,7 +187,11 @@ def make_agent_node(
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
 
         agent_cfg = profile.load_agent_config()
-        soul = agent_cfg.get("soul_prompt", "")
+        from app.core.flavour_runtime import active_flavour
+
+        soul = compose_soul(
+            agent_cfg.get("soul_prompt", ""), active_flavour(), bool(cfg.get("flavour"))
+        )
         intro = (agent_cfg.get("intro") or DEFAULT_INTRO).strip()
         prompt = BASE_SYSTEM.format(
             intro=intro,
