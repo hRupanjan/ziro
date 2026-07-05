@@ -203,9 +203,13 @@ class AgentProfile:
         return load_mcp_config(self._resolve("mcp_servers.yaml"))
 
     def load_policies(self) -> "PolicyConfig":
+        from app.core.flavour_runtime import flavour_overrides
         from app.guardrails.policy_loader import load_policies
 
-        return load_policies(self._resolve("guardrails_policy.yaml"))
+        return load_policies(
+            self._resolve("guardrails_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "guardrails_policy.yaml"),
+        )
 
     def load_compaction_config(self) -> "CompactionConfig":
         from app.core.config import load_compaction_config
@@ -249,8 +253,12 @@ class AgentProfile:
 
     def load_webfetch_config(self) -> "WebFetchConfig":
         from app.core.config import load_webfetch_config
+        from app.core.flavour_runtime import flavour_overrides
 
-        return load_webfetch_config(self._resolve("webfetch_policy.yaml"))
+        return load_webfetch_config(
+            self._resolve("webfetch_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "webfetch_policy.yaml"),
+        )
 
     def load_clarify_config(self) -> "ClarifyConfig":
         from app.core.config import load_clarify_config
@@ -264,13 +272,21 @@ class AgentProfile:
 
     def load_shell_config(self) -> "ShellConfig":
         from app.core.config import load_shell_config
+        from app.core.flavour_runtime import flavour_overrides
 
-        return load_shell_config(self._resolve("shell_policy.yaml"))
+        return load_shell_config(
+            self._resolve("shell_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "shell_policy.yaml"),
+        )
 
     def load_voice_config(self) -> "VoiceConfig":
         from app.core.config import load_voice_config
+        from app.core.flavour_runtime import flavour_overrides
 
-        return load_voice_config(self._resolve("voice_policy.yaml"))
+        return load_voice_config(
+            self._resolve("voice_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "voice_policy.yaml"),
+        )
 
     def load_queue_config(self) -> "QueueConfig":
         from app.core.config import load_queue_config
