@@ -574,3 +574,48 @@ async def test_all_six_onboarding_screens_are_modal_screens(iso):
             assert isinstance(app.screen, ModalScreen), factory
             # The base chat screen stays mounted underneath (dimmed, not replaced).
             assert app.screen_stack[0].query_one("#chat-body")
+
+
+# --------------------------------------------------------------------------- #
+# ConfirmModal (thread deletion — Batch 1): reusable destructive-action confirm.
+# --------------------------------------------------------------------------- #
+
+async def test_confirm_modal_delete_button_dismisses_true(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        from textual.widgets import Button
+
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_confirm_modal_cancel_button_dismisses_false(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        from textual.widgets import Button
+
+        app.screen.query_one("#confirm-cancel", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is False
+
+
+async def test_confirm_modal_esc_dismisses_false(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is False

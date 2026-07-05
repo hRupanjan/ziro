@@ -84,6 +84,16 @@ def set_title(thread_id: str, title: str, *, source: str = "llm") -> bool:
     return True
 
 
+def delete_entry(thread_id: str) -> bool:
+    """Drop ``thread_id`` from the index (atomic write). Returns whether it
+    existed. Config-free, no new imports — never raises."""
+    idx = load_index()
+    existed = thread_id in idx
+    idx.pop(thread_id, None)
+    atomic_write_json(index_path(), idx)
+    return existed
+
+
 def _parse_thread_id(thread_id: str, agent_ids: list[str]) -> tuple[str, str] | None:
     """``{user}_{agent}_{hex8}`` → (user, agent), matching agent against the
     known ids (longest first — both segments may contain '_')."""

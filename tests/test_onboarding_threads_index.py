@@ -199,3 +199,27 @@ def test_owner_agent_never_imports_config(ws):
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, f"owner_agent pulled in app.core.config or failed:\n{proc.stderr[:800]}"
+
+
+# --------------------------------------------------------------------------- #
+# delete_entry (thread deletion — Batch 1)
+# --------------------------------------------------------------------------- #
+
+def test_delete_entry_removes_and_reports_existed(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
+    ti.record_turn("u1_default_bbbb0002", "u1", "default", "two")
+
+    assert ti.delete_entry("u1_default_aaaa0001") is True
+    idx = ti.load_index()
+    assert "u1_default_aaaa0001" not in idx
+    assert "u1_default_bbbb0002" in idx  # the other entry survives
+
+
+def test_delete_entry_missing_returns_false_no_raise(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_bbbb0002", "u1", "default", "two")
+    assert ti.delete_entry("missing") is False
+    assert "u1_default_bbbb0002" in ti.load_index()  # untouched

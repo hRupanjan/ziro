@@ -17,6 +17,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
@@ -215,3 +216,39 @@ class ModelPickerModal(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(str(event.option.id))
+
+
+class ConfirmModal(ModalScreen[bool]):
+    """A reusable destructive-action confirm (first use: thread deletion).
+    Same visual family as the read-only modals above: a centered bordered box,
+    the shared ``.modal-title``/``.modal-actions`` chrome. A message ``Static``
+    plus ``[Delete]`` (error variant) / ``[Cancel]`` buttons; Esc = Cancel.
+    Dismisses ``True`` on Delete, ``False`` on Cancel/Esc."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    DEFAULT_CSS = """
+    ConfirmModal { align: center middle; }
+    #confirm-box { width: 60; max-width: 96%; height: auto;
+                   border: round $primary; background: $surface; padding: 1 2; }
+    #confirm-message { padding-top: 1; }
+    """
+
+    def __init__(self, message: str, *, title: str = "Confirm") -> None:
+        super().__init__()
+        self._message = message
+        self._title = title
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-box"):
+            yield Static(self._title, id="confirm-title", classes="modal-title")
+            yield Static(self._message, id="confirm-message")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Cancel", id="confirm-cancel")
+                yield Button("Delete", id="confirm-delete", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "confirm-delete")
+
+    def action_cancel(self) -> None:
+        self.dismiss(False)
