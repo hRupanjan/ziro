@@ -82,3 +82,25 @@ def test_args_secret_is_redacted():
 def test_non_message_state_is_ignored():
     assert TurnStream().on_state({"todos": []}) == []
     assert TurnStream().on_state("nope") == []
+
+
+def test_nested_secret_is_redacted():
+    ai = _Msg(type="ai", id="m1", tool_calls=[
+        {"id": "c1", "name": "call_api",
+         "args": {"config": {"api_key": "sk-live-abcdef1234567890"}}}])
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert "sk-live-abcdef1234567890" not in ev[0].args
+
+
+def test_multi_arg_formatting():
+    ai = _Msg(type="ai", id="m1", tool_calls=[
+        {"id": "c1", "name": "grep", "args": {"pattern": "x", "path": "app"}}])
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert ev[0].args == "pattern=x, path=app"
+
+
+def test_long_single_arg_is_truncated():
+    ai = _Msg(type="ai", id="m1", tool_calls=[
+        {"id": "c1", "name": "read", "args": {"path": "x" * 100}}])
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert ev[0].args.endswith("…")

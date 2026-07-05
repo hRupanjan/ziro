@@ -149,12 +149,10 @@ def _key(msg: Any) -> str:
 def _format_args(args: Any) -> str:
     if not isinstance(args, dict) or not args:
         return ""
-    # Function-local: keeps `import app.tui.turn_stream` torch/config-free.
-    from app.permissions.gate import redact_args
     try:
-        red = redact_args(args)
-    except Exception:  # noqa: BLE001 — display must never raise
-        red = args
+        red = _deep_redact(args)
+    except Exception:  # noqa: BLE001 — display must never raise; fail CLOSED (no args), never leak raw
+        return ""
     items = list(red.items())
     if len(items) == 1:  # e.g. read_file(a.py) — value alone reads cleaner
         s = _stringify(items[0][1])
@@ -164,6 +162,19 @@ def _format_args(args: Any) -> str:
         s = _stringify(v)
         parts.append(f"{k}={s[:40] + ('…' if len(s) > 40 else '')}")
     return ", ".join(parts)
+
+
+def _deep_redact(value: Any) -> Any:
+    """Recursively mask secret-looking keys at every nesting level. redact_args
+    only masks top-level string values, so a nested {"config": {"api_key": ...}}
+    would otherwise reach the transcript verbatim."""
+    # Function-local import keeps `import app.tui.turn_stream` torch/config-free.
+    from app.permissions.gate import redact_args
+    if isinstance(value, dict):
+        return {k: _deep_redact(v) for k, v in redact_args(value).items()}
+    if isinstance(value, list):
+        return [_deep_redact(v) for v in value]
+    return value
 
 
 def _stringify(v: Any) -> str:
