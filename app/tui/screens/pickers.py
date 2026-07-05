@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
-from textual.screen import Screen
+from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
@@ -51,9 +51,12 @@ def _age(iso_ts: str) -> str:
     return f"{secs // 86400}d ago"
 
 
-class UserPickerScreen(Screen[str | None]):
+class UserPickerScreen(ModalScreen[str | None]):
     """List existing users (MRU first) + a create row; dismisses the user id
-    (or ``None`` on Esc/cancel)."""
+    (or ``None`` on Esc/cancel).
+
+    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind — same
+    family as ``ApprovalModal``/``McpPanel``."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="UserPickerScreen")
     _NEW = "__new__"
@@ -105,8 +108,10 @@ class UserPickerScreen(Screen[str | None]):
             )
 
 
-class ThreadPickerScreen(Screen[str | None]):
-    """'+ New thread' (default) above resumable threads; dismisses id or None."""
+class ThreadPickerScreen(ModalScreen[str | None]):
+    """'+ New thread' (default) above resumable threads; dismisses id or None.
+
+    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="ThreadPickerScreen")
     _NEW = "__new__"
@@ -152,10 +157,12 @@ class ThreadPickerScreen(Screen[str | None]):
         self.dismiss(None if event.option.id == self._NEW else str(event.option.id))
 
 
-class AgentPickerScreen(Screen[str]):
+class AgentPickerScreen(ModalScreen[str]):
     """One row per enabled agent (name · model · description); dismisses id
     (or the B2 BACK sentinel on Ctrl+B — still a plain ``str``, so no widening
-    of the ``Screen[str]`` result type is needed)."""
+    of the ``Screen[str]`` result type is needed).
+
+    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="AgentPickerScreen")
     BINDINGS = [_BACK_BINDING]

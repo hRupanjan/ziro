@@ -12,7 +12,7 @@ from textual import work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
-from textual.screen import Screen
+from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
@@ -39,11 +39,18 @@ _TITLES = {
 }
 
 
-class WizardScreen(Screen[bool | str]):
+class WizardScreen(ModalScreen[bool | str]):
     """Dismisses ``True`` when the flow may proceed (key saved or was present),
     or the B2 ``BACK`` sentinel (see ``app/onboarding/flow.py``) when Ctrl+B is
     pressed on the very first section — the flow controller decides what
-    precedes the wizard."""
+    precedes the wizard.
+
+    A ``ModalScreen`` (Batch P1, instant-popups): floats centered over the
+    still-visible, dimmed chat (Textual's stock ``ModalScreen`` backdrop)
+    instead of replacing it outright — same family as ``ApprovalModal`` /
+    ``McpPanel``. Centering is unchanged (the ``align: center middle`` rule
+    below on the screen itself); only the base class + implicit dim backdrop
+    are new."""
 
     BINDINGS = [
         Binding("escape", "skip_section", "Skip", show=True),
@@ -291,10 +298,15 @@ _SETTINGS_ROWS = [
 ]
 
 
-class SettingsScreen(Screen[str | None]):
+class SettingsScreen(ModalScreen[str | None]):
     """/settings — the wizard's sections as an on-demand menu. Dismisses the
     LAST edited section name (the caller decides which live rebind applies),
-    or None if nothing was edited."""
+    or None if nothing was edited.
+
+    A ``ModalScreen`` (Batch P1): floats over the dimmed chat. It in turn
+    pushes single-section ``WizardScreen``s (also a ``ModalScreen``) on top of
+    itself — a modal-over-modal stack, same as ``McpPanel`` pushing
+    ``OAuthPromptModal`` — dismissing the inner one returns to this screen."""
 
     BINDINGS: ClassVar = [Binding("escape", "close", "Close", show=True)]
     DEFAULT_CSS = WizardScreen.DEFAULT_CSS.replace("WizardScreen", "SettingsScreen")

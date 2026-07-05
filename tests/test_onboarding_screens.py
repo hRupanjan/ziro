@@ -479,3 +479,54 @@ async def test_voice_setup_screen_esc_dismisses_false(iso):
         await pilot.press("escape")
         await pilot.pause()
     assert app.result is False
+
+
+# --------------------------------------------------------------------------- #
+# Instant popups (Batch P1) — all six F28-family screens overlay the chat as
+# ModalScreens (dimmed backdrop) instead of replacing it outright.
+# --------------------------------------------------------------------------- #
+
+class _HostWithContent(App):
+    """A host app with VISIBLE content mounted, so pushing one of the six
+    screens over it exercises the ModalScreen overlay (dimmed backdrop)
+    rather than a blank canvas."""
+
+    def compose(self):
+        from textual.widgets import Static
+
+        yield Static("chat content behind the popup", id="chat-body")
+
+
+async def test_all_six_onboarding_screens_are_modal_screens(iso):
+    """Batch P1: WizardScreen, SettingsScreen, UserPickerScreen,
+    ThreadPickerScreen, AgentPickerScreen, VoiceSetupScreen must all be
+    ModalScreen subclasses so they overlay the (still-visible, dimmed) chat
+    instead of replacing it — matching the existing modal family
+    (ApprovalModal/QuestionModal/McpPanel)."""
+    from textual.screen import ModalScreen
+
+    from app.tui.screens import wizard as wz
+    from app.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen, UserPickerScreen
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+
+    factories = [
+        wz.WizardScreen,
+        wz.SettingsScreen,
+        UserPickerScreen,
+        lambda: ThreadPickerScreen(rows),
+        AgentPickerScreen,
+        lambda: VoiceSetupScreen(["x"]),
+    ]
+
+    for factory in factories:
+        app = _HostWithContent()
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            app.push_screen(factory())
+            await pilot.pause()
+            assert isinstance(app.screen, ModalScreen), factory
+            # The base chat screen stays mounted underneath (dimmed, not replaced).
+            assert app.screen_stack[0].query_one("#chat-body")

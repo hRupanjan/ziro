@@ -8,12 +8,15 @@ from __future__ import annotations
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical
-from textual.screen import Screen
+from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
 
-class VoiceSetupScreen(Screen[bool]):
-    """Dismisses ``True`` ("Download & enable") or ``False`` ("Not now" / Esc)."""
+class VoiceSetupScreen(ModalScreen[bool]):
+    """Dismisses ``True`` ("Download & enable") or ``False`` ("Not now" / Esc).
+
+    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind — same
+    family as ``ApprovalModal``/``McpPanel``."""
 
     DEFAULT_CSS = """
     VoiceSetupScreen { align: center middle; }
