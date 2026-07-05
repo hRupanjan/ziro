@@ -521,7 +521,11 @@ def _flavours_root(layer: Path) -> Path:
 
 def all_flavours() -> list["FlavourManifest"]:
     """Every flavour across all layers; a higher layer's ``<name>`` shadows a lower
-    one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins."""
+    one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins.
+
+    A flavour is a **folder** ``<flavours-root>/<name>/`` containing ``flavour.yaml``
+    (mirrors ``app/agents/<id>/``); ``load_flavour`` also reads that folder's sibling
+    ``persona.md`` into ``.persona``, if present."""
     from app.core.flavours import load_flavour
 
     seen: dict[str, "FlavourManifest"] = {}
@@ -529,8 +533,10 @@ def all_flavours() -> list["FlavourManifest"]:
         root = _flavours_root(layer)
         if not root.is_dir():
             continue
-        for child in sorted(root.glob("*.yaml")):
-            man = load_flavour(child, source_layer=layer)
+        for child in sorted(root.iterdir()):
+            if not (child.is_dir() and (child / "flavour.yaml").is_file()):
+                continue
+            man = load_flavour(child / "flavour.yaml", source_layer=layer)
             if man.name not in seen:  # first (most-specific) wins
                 seen[man.name] = man
     return list(seen.values())

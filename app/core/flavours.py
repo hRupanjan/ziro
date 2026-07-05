@@ -26,6 +26,7 @@ class FlavourManifest:
     # Flavour-wide overlay applied to every member agent: "<file>.yaml" -> {key: value}.
     # Per-agent `policies` wins over `shared_policies` on a key clash (flavour_runtime).
     shared_policies: dict = field(default_factory=dict)
+    persona: str = ""                               # flavour-wide voice (sibling persona.md)
     model: Optional[str] = None                    # optional default OpenRouter model id
     provider: Optional[str] = None                 # C9: post-plan meta.yaml field
     reasoning_effort: Optional[str] = None         # C9: post-plan meta.yaml field
@@ -33,8 +34,12 @@ class FlavourManifest:
 
 
 def load_flavour(path: Path, *, source_layer: Optional[Path] = None) -> FlavourManifest:
-    """Parse a single flavour YAML. ``name`` defaults to the file stem so a manifest
-    that omits it (or is malformed) still resolves by filename."""
+    """Parse a single flavour YAML. ``name`` defaults to the parent folder name (the
+    flavour's folder, e.g. ``flavours/chat/flavour.yaml`` -> ``chat``) so a manifest
+    that omits it (or is malformed) still resolves by its containing folder.
+
+    Also loads a sibling ``persona.md`` (same folder as ``flavour.yaml``), if present,
+    into ``persona`` (utf-8, stripped). Missing/unreadable -> ``""``, never raises."""
     data: dict = {}
     try:
         with path.open(encoding="utf-8") as f:
@@ -43,7 +48,14 @@ def load_flavour(path: Path, *, source_layer: Optional[Path] = None) -> FlavourM
             data = loaded
     except (OSError, yaml.YAMLError):
         data = {}
-    name = str(data.get("name") or path.stem)
+    name = str(data.get("name") or path.parent.name)
+    persona = ""
+    try:
+        persona_path = path.parent / "persona.md"
+        if persona_path.is_file():
+            persona = persona_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        persona = ""
     return FlavourManifest(
         name=name,
         description=str(data.get("description", "")),
@@ -52,6 +64,7 @@ def load_flavour(path: Path, *, source_layer: Optional[Path] = None) -> FlavourM
         capabilities=tuple(data.get("capabilities", []) or ()),
         policies=dict(data.get("policies", {}) or {}),
         shared_policies=dict(data.get("shared_policies", {}) or {}),
+        persona=persona,
         model=(data.get("model") or None),
         provider=(data.get("provider") or None),
         reasoning_effort=(data.get("reasoning_effort") or None),

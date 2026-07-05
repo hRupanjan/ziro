@@ -37,11 +37,14 @@ def test_bundled_flavours_reference_real_ids(monkeypatch, tmp_path) -> None:
 def test_project_flavour_shadows_bundled(monkeypatch, tmp_path) -> None:
     proj = tmp_path / "proj"
     fdir = proj / ".ziro" / "flavours"
-    fdir.mkdir(parents=True)
-    (fdir / "research.yaml").write_text(
+    (fdir / "research").mkdir(parents=True)
+    (fdir / "research" / "flavour.yaml").write_text(
         "name: research\ndescription: PROJECT research\ndefault_agent: default\n"
     )
-    (fdir / "myflavour.yaml").write_text("name: myflavour\ndefault_agent: default\n")
+    (fdir / "myflavour").mkdir(parents=True)
+    (fdir / "myflavour" / "flavour.yaml").write_text(
+        "name: myflavour\ndefault_agent: default\n"
+    )
     monkeypatch.setenv("ZIRO_PROJECT", str(proj))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))
     man = ap.get_flavour("research")
@@ -57,16 +60,20 @@ def test_get_flavour_unknown_raises(monkeypatch, tmp_path) -> None:
 
 
 def test_malformed_manifest_degrades(tmp_path) -> None:
-    p = tmp_path / "broken.yaml"
+    d = tmp_path / "broken"
+    d.mkdir()
+    p = d / "flavour.yaml"
     p.write_text(": : not yaml : :\n")
     man = load_flavour(p)
-    assert man.name == "broken"      # stem fallback
+    assert man.name == "broken"      # folder-name fallback
     assert man.default_agent == "default"
     assert man.capabilities == ()
 
 
 def test_manifest_carries_provider_and_effort(tmp_path) -> None:
-    p = tmp_path / "x.yaml"
+    d = tmp_path / "x"
+    d.mkdir()
+    p = d / "flavour.yaml"
     p.write_text(
         "name: x\ndefault_agent: default\nmodel: m\nprovider: openrouter\n"
         "reasoning_effort: low\n"
@@ -157,9 +164,9 @@ def test_init_flavour_seeds_and_overrides(monkeypatch, tmp_path) -> None:
     # `policies`, only `shared_policies`, which init_project does not read).
     home = tmp_path / "nouser"
     proj = tmp_path / "proj"
-    fdir = proj / ".ziro" / "flavours"
+    fdir = proj / ".ziro" / "flavours" / "myflavour"
     fdir.mkdir(parents=True)
-    (fdir / "myflavour.yaml").write_text(
+    (fdir / "flavour.yaml").write_text(
         "name: myflavour\ndefault_agent: researcher\nagents: [researcher]\n"
         "policies:\n  researcher/shell_policy.yaml:\n    enabled: true\n    mode: host\n"
         "    timeout_s: 999\n",
