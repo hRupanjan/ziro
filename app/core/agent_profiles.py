@@ -395,12 +395,22 @@ def all_agent_profiles() -> list[AgentProfile]:
     return [_build_layered_profile(aid) for aid in ordered_ids]
 
 
-def list_agent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
-    """Selectable agents. Disabled agents are excluded unless ``include_disabled``."""
+def list_agent_profiles(
+    include_disabled: bool = False, flavour: str | None = None
+) -> list[AgentProfile]:
+    """Selectable agents. Disabled agents are excluded unless ``include_disabled``.
+
+    ``flavour`` (flavour-core, Task A4), when named, filters the result down to
+    that flavour's ``agents`` — an out-of-flavour agent is never returned. The
+    no-flavour path (``flavour=None``) is unchanged from before this parameter.
+    """
     profiles = all_agent_profiles()
-    if include_disabled:
-        return profiles
-    return [p for p in profiles if p.enabled]
+    if not include_disabled:
+        profiles = [p for p in profiles if p.enabled]
+    if flavour is not None:
+        allowed = set(flavour_agents(flavour))
+        profiles = [p for p in profiles if p.agent_id in allowed]
+    return profiles
 
 
 def get_agent_profile(agent_id: str | None) -> AgentProfile:
@@ -532,6 +542,14 @@ def get_flavour(name: str) -> "FlavourManifest":
             return man
     available = ", ".join(m.name for m in flavours) or "(none)"
     raise ValueError(f"Unknown flavour '{name}'. Available: {available}")
+
+
+def flavour_agents(name: str) -> list[str]:
+    """The agent ids a named flavour scopes to, or ``[]`` if the flavour is unknown."""
+    try:
+        return list(get_flavour(name).agents)
+    except ValueError:
+        return []
 
 
 def list_flavour_names() -> list[str]:

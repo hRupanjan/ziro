@@ -52,3 +52,12 @@ def test_unknown_lists_names_and_ids(monkeypatch):
     monkeypatch.setattr(ap, "all_agent_profiles", _fakes)
     with pytest.raises(ValueError, match=r"Generalist \(default\)"):
         get_agent_profile("nope")
+
+
+def test_list_agent_profiles_filtered_by_flavour():
+    from app.core.agent_profiles import list_agent_profiles
+    ids = {p.agent_id for p in list_agent_profiles(flavour="research")}
+    assert ids == {"researcher", "researcher_docker"}
+    ids_chat = {p.agent_id for p in list_agent_profiles(flavour="chat")}
+    assert ids_chat == {"default"}
+    assert len(list_agent_profiles(flavour=None)) >= 3  # unfiltered
