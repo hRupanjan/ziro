@@ -335,6 +335,12 @@ class WorkingIndicator(Static):
             self._timer.resume()
         self._tick()
 
+    def set_phase(self, label: str) -> None:
+        """Update the spinner's label mid-turn (Thinking… / Using X… / Responding…)."""
+        self._label = label
+        if self.display:
+            self._tick()
+
     def _bind_store(self, store: "UIStore") -> None:
         """Start/stop the spinner when the store's busy flag changes."""
         def _on_busy(_value: object) -> None:

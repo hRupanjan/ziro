@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import dataclasses
+import time
 from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
 
 from textual.app import App, ComposeResult
@@ -50,11 +51,13 @@ from app.tui.messages import (
 from app.tui.modals import ApprovalModal, QuestionModal
 from app.tui.store import UIStore
 from app.tui.theme import apply_theme
+from app.tui.turn_stream import StreamEvent, TurnStream  # torch/config-free
 from app.tui.widgets import (
     ChatInput,
     CommandSuggestions,
     ContextMeter,
     HeaderBar,
+    LiveTurn,
     SidePane,
     StatusFooter,
     TranscriptLog,
@@ -138,6 +141,12 @@ class ZiroTUI(App):
         self.runner = runner
         self._initial_theme = initial_theme
         self._busy = False
+        # Live streaming (per turn): the TurnStream translator, the monotonic start
+        # of the current reasoning span (None when none open), and whether any answer
+        # text was committed this turn (drives the res.reply reconciliation fallback).
+        self._stream: "TurnStream | None" = None
+        self._reasoning_t0: "float | None" = None
+        self._answer_committed: bool = False
         # Stop support: a model turn is in flight (_turn_active) and the graph-loop
         # future running it (_turn_future) so Ctrl+S / /stop can cancel it mid-flight.
         self._turn_active = False
@@ -381,6 +390,7 @@ class ZiroTUI(App):
             with Vertical(id="main"):
                 yield HeaderBar(id="header")
                 yield TranscriptLog(id="transcript")
+                yield LiveTurn(id="live")          # streaming tail
                 # Above the chatbox: suggestions (when typing '/') and the loader.
                 yield CommandSuggestions(
                     self.commands.all() if self.commands else [],
@@ -1799,17 +1809,28 @@ class ZiroTUI(App):
         # manages them too.
         self._busy = True
         self._turn_active = True
+        self._stream = TurnStream()
+        self._reasoning_t0 = None
+        self._answer_committed = False
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
         self.post_message(BusyChanged(busy=True, turn_active=True))
         try:
             res = await self._submit_turn(human)
-            self.query_one(TranscriptLog).add_agent(res.reply)
+            self._finalize_turn(res)
             # F11: read the reply back aloud when voice is on (fail-open).
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
         except asyncio.CancelledError:
-            # /stop or Ctrl+S cancelled the turn — report, don't surface as an error.
-            self.query_one(TranscriptLog).write("[dim]■ stopped[/dim]")
+            # /stop or Ctrl+S cancelled the turn — keep any partial streamed work,
+            # then report. (reset_langfuse as before.)
+            live = self.query_one(LiveTurn)
+            log = self.query_one(TranscriptLog)
+            if live.has_answer:
+                log.add_agent(live.take_answer())
+            else:
+                self._commit_reasoning_if_open(log, live)
+            live.clear()
+            log.write("[dim]■ stopped[/dim]")
             # The cancelled run left the langfuse tracer mid-span; swap in a fresh
             # handler so later turns trace cleanly (see TurnRunner.reset_langfuse).
             if self.runner is not None:
@@ -1825,6 +1846,11 @@ class ZiroTUI(App):
             # active screen is the base again — otherwise every nav/scroll binding stays
             # disabled (check_action) even though the turn is over.
             self._close_approval_modal()
+            try:
+                self.query_one(LiveTurn).clear()   # never leave a stale tail
+            except Exception:  # noqa: BLE001
+                pass
+            self._stream = None
             # Spinner visibility is now owned by the busy watcher (BusyChanged above
             # flips store.busy → WorkingIndicator.stop()), so no direct stop() here.
             # A modal (e.g. an approval prompt) may have taken focus during the turn —
@@ -1856,11 +1882,17 @@ class ZiroTUI(App):
         """Stream sink → incremental paint.
 
         The turn runs in an async worker on the app's event loop, so widget
-        mutation is already on the UI thread — call the widgets directly.
+        mutation is already on the UI thread — call the widgets directly. Raw
+        token/state events are translated by the per-turn TurnStream into
+        high-level display events (reasoning/answer/tool_start/tool_end).
         """
+        stream = self._stream
         kind = ev.get("type")
         if kind == "token":
-            self.query_one(TranscriptLog).stream_token(ev.get("chunk"))
+            if stream is None:
+                return
+            for se in stream.on_token(ev.get("chunk")):
+                self._dispatch_stream_event(se)
         elif kind == "state":
             values = ev.get("values") or {}
             self.post_message(StateChanged(
@@ -1868,6 +1900,65 @@ class ZiroTUI(App):
                 active_tools=values.get("active_tools", []),
                 used_tokens=read_total_tokens(values),
             ))
+            if stream is None:
+                return
+            for se in stream.on_state(values):
+                self._dispatch_stream_event(se)
+
+    def _dispatch_stream_event(self, se: "StreamEvent") -> None:
+        """Apply one high-level display event, honouring commit boundaries so
+        scrollback order matches the true reasoning ↔ tool ↔ answer interleave."""
+        live = self.query_one(LiveTurn)
+        log = self.query_one(TranscriptLog)
+        if se.kind == "reasoning":
+            if self._reasoning_t0 is None:
+                self._reasoning_t0 = time.monotonic()
+            live.push_reasoning(se.text)
+            self._set_phase("Thinking…")
+        elif se.kind == "answer":
+            self._commit_reasoning_if_open(log, live)
+            live.push_answer(se.text)
+            self._set_phase("Responding…")
+        elif se.kind == "tool_start":
+            if live.has_answer:               # close an open answer span first
+                log.add_agent(live.take_answer())
+                self._answer_committed = True
+            self._commit_reasoning_if_open(log, live)
+            log.commit_tool_start(se.name, se.args)
+            self._set_phase(f"Using {se.name}…")
+        elif se.kind == "tool_end":
+            log.commit_tool_end(se.status, se.preview)
+
+    def _commit_reasoning_if_open(self, log: "TranscriptLog", live: "LiveTurn") -> None:
+        if live.has_reasoning:
+            elapsed = 0.0
+            if self._reasoning_t0 is not None:
+                elapsed = time.monotonic() - self._reasoning_t0
+            live.take_reasoning()
+            log.commit_reasoning(elapsed)
+            self._reasoning_t0 = None
+
+    def _finalize_turn(self, res: "TurnResult") -> None:
+        """Commit the streamed turn to scrollback + reconcile with res.reply."""
+        log = self.query_one(TranscriptLog)
+        live = self.query_one(LiveTurn)
+        self._commit_reasoning_if_open(log, live)
+        if live.has_answer:
+            log.add_agent(live.take_answer())
+            self._answer_committed = True
+        live.clear()
+        # If nothing ever streamed as answer text (guardrail block, non-streaming
+        # model, empty-reply fallback), commit the authoritative assembled reply so
+        # the turn is never blank. When answer text DID stream, its committed spans
+        # already equal res.reply — do not double-commit.
+        if not self._answer_committed and res.reply:
+            log.add_agent(res.reply)
+
+    def _set_phase(self, label: str) -> None:
+        try:
+            self.query_one(WorkingIndicator).set_phase(f"{label}  ·  Ctrl+S to stop")
+        except Exception:  # noqa: BLE001 — indicator not mounted / shutting down
+            pass
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
         """The interrupt renderer: push a modal, await the human's choice, then return
