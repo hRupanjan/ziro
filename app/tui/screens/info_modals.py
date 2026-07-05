@@ -1,0 +1,219 @@
+"""Popup polish (C) — read-only informational modals: /help, /capability,
+/model. Same visual family as SkillsModal/McpPanel: a ``ModalScreen`` with a
+centered, bordered box (a screen-class rule, matching the F28 pickers'
+``DEFAULT_CSS`` idiom), the shared ``.modal-title``/``.modal-hint``/
+``.modal-actions`` chrome from ``app/tui/styles.tcss``, and Esc closes.
+
+All three are read-only surfaces — opening one never touches the runner, so
+it is always safe to open even mid-turn. ``ModelPickerModal`` is the one
+exception that can produce a MUTATION (a picked model id): it hands the
+choice back via its dismiss value, and the caller (``ZiroTUI``) is
+responsible for routing that through ``_defer_or_run`` — same pattern
+``/user``'s picker already uses — so a mid-turn pick still waits for the
+clean turn boundary a running turn needs.
+"""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from textual.app import ComposeResult
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, OptionList, Static
+from textual.widgets.option_list import Option
+
+if TYPE_CHECKING:
+    from app.commands.registry import Command
+
+
+class HelpModal(ModalScreen[None]):
+    """/help: the grouped command list (same category grouping the old
+    transcript-text renderer used) as a scrollable popup. Read-only."""
+
+    BINDINGS = [("escape", "dismiss", "Close")]
+
+    DEFAULT_CSS = """
+    HelpModal { align: center middle; }
+    #help-box { width: 84; max-width: 96%; height: auto; max-height: 80%;
+                border: round $primary; background: $surface; padding: 1 2; }
+    #help-list { height: auto; max-height: 24; margin-top: 1; }
+    .help-category { text-style: bold; color: $secondary; margin-top: 1; }
+    .help-category:first-of-type { margin-top: 0; }
+    """
+
+    def __init__(self, commands: "list[Command]") -> None:
+        super().__init__()
+        self._commands = commands
+
+    def compose(self) -> ComposeResult:
+        from app.commands.registry import HELP_CATEGORIES
+
+        order = {c: i for i, c in enumerate(HELP_CATEGORIES)}
+        by_cat: dict[str, list] = {}
+        for cmd in self._commands:
+            by_cat.setdefault(cmd.category, []).append(cmd)
+        with Vertical(id="help-box"):
+            yield Static("Help", id="help-title", classes="modal-title")
+            with VerticalScroll(id="help-list"):
+                for cat in sorted(by_cat, key=lambda c: order.get(c, len(order))):
+                    yield Static(cat.capitalize(), classes="help-category")
+                    for cmd in by_cat[cat]:
+                        usage = cmd.usage or f"/{cmd.name}"
+                        alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
+                        yield Static(
+                            f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]",
+                            classes="help-entry",
+                        )
+            yield Static(
+                "↑↓ · PgUp/PgDn  scroll      Esc  close", classes="modal-hint"
+            )
+            with Horizontal(classes="modal-actions"):
+                yield Button("Close", id="help-close", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+
+class CapabilityListModal(ModalScreen[None]):
+    """/capability (no arg): a read-only popup listing every registered
+    capability (id, summary, on/off state). ``add``/``remove <id>`` still go
+    through the shared CommandRegistry handler unchanged — this modal never
+    mutates anything, so it is always safe to open, even mid-turn."""
+
+    BINDINGS = [("escape", "dismiss", "Close")]
+
+    DEFAULT_CSS = """
+    CapabilityListModal { align: center middle; }
+    #capability-box { width: 84; max-width: 96%; height: auto; max-height: 80%;
+                       border: round $primary; background: $surface; padding: 1 2; }
+    #capability-list { height: auto; max-height: 24; margin-top: 1; }
+    .capability-entry { height: auto; margin-bottom: 1; padding-bottom: 1;
+                         border-bottom: solid $secondary; }
+    .capability-name { color: $foreground; text-style: bold; }
+    .capability-desc { color: $text-muted; }
+    """
+
+    def __init__(self, manager: Any) -> None:
+        super().__init__()
+        self._manager = manager
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="capability-box"):
+            yield Static("Capabilities", id="capability-title", classes="modal-title")
+            with VerticalScroll(id="capability-list"):
+                rows = self._rows()
+                if rows:
+                    for cid, summary, ready, enabled in rows:
+                        if ready:
+                            state = "[green]ready[/green]"
+                        elif enabled:
+                            state = "[yellow]on (not ready)[/yellow]"
+                        else:
+                            state = "[dim]off[/dim]"
+                        with Vertical(classes="capability-entry"):
+                            yield Static(f"[b]{cid}[/b]  {state}", classes="capability-name")
+                            if summary:
+                                yield Static(summary, classes="capability-desc")
+                else:
+                    yield Static("No capabilities registered.")
+            yield Static("Esc  close", classes="modal-hint")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Close", id="capability-close", variant="primary")
+
+    def _rows(self) -> "list[tuple[str, str, bool, bool]]":
+        """(id, summary, ready, enabled) per capability. ``status()`` is the
+        same source the REPL's /capability list path reads; the summary text
+        comes from the registry descriptor — best-effort, since a stand-in
+        manager (e.g. the voice-setup probe fake) may expose neither."""
+        try:
+            statuses = self._manager.status()
+        except Exception:  # noqa: BLE001 — never let an unfamiliar manager crash the popup
+            return []
+        summaries: dict[str, str] = {}
+        try:
+            summaries = {c.id: c.summary for c in self._manager.registry.all()}
+        except Exception:  # noqa: BLE001 — optional enrichment only
+            pass
+        return [
+            (cid, summaries.get(cid, ""), bool(getattr(st, "ready", False)),
+             bool(getattr(st, "enabled", False)))
+            for cid, st in statuses.items()
+        ]
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+
+class ModelPickerModal(ModalScreen[str | None]):
+    """/model (no arg): filter-as-you-type over the OpenRouter catalog.
+
+    ``list_model_ids`` is disk-cached and torch-free, but imported
+    function-locally (in ``on_mount``, not module scope) to keep the catalog
+    read off this module's import path. Enter on a highlighted row OR
+    free-text Enter both dismiss with the chosen model id; Esc cancels
+    (dismisses ``None``). The caller decides how to apply the pick (see the
+    module docstring)."""
+
+    BINDINGS = [("escape", "dismiss", "Cancel")]
+
+    DEFAULT_CSS = """
+    ModelPickerModal { align: center middle; }
+    #model-box { width: 70; max-width: 96%; height: auto; padding: 1 3;
+                 border: round $primary; background: $surface; }
+    #model-list { max-height: 14; margin: 1 0; }
+    """
+
+    def __init__(self, current: str | None = None) -> None:
+        super().__init__()
+        self._current = current
+        self._all_models: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="model-box"):
+            yield Static(
+                f"Model  ·  current: {self._current or 'env default'}",
+                id="model-title", classes="modal-title",
+            )
+            yield Input(
+                placeholder="filter, or type a custom model id — Enter to pick",
+                id="model-filter",
+            )
+            # markup=False: model ids come from the OpenRouter catalog (external
+            # data), not code-authored markup — render literally.
+            yield OptionList(id="model-list", markup=False)
+            yield Static("↑↓ pick · Enter apply · Esc cancel", classes="modal-hint")
+
+    def on_mount(self) -> None:
+        from app.llm.openrouter_catalog import list_model_ids
+
+        try:
+            self._all_models = list_model_ids()
+        except Exception:  # noqa: BLE001 — offline/uncached catalog → empty list
+            self._all_models = []
+        self._refresh_options("")
+        self.query_one("#model-filter", Input).focus()
+
+    def _refresh_options(self, filt: str) -> None:
+        ol = self.query_one("#model-list", OptionList)
+        ol.clear_options()
+        needle = filt.strip().lower()
+        shown = (
+            [m for m in self._all_models if needle in m.lower()]
+            if needle else self._all_models
+        )
+        for m in shown[:200]:
+            ol.add_option(Option(m, id=m))
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id == "model-filter":
+            self._refresh_options(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "model-filter":
+            return
+        value = event.value.strip()
+        if value:
+            self.dismiss(value)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(str(event.option.id))

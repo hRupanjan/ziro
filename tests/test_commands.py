@@ -493,9 +493,16 @@ def test_is_safe_while_busy_recognizes_popup_and_help():
     assert is_safe_while_busy("/user")
     assert is_safe_while_busy("/voice")
     assert is_safe_while_busy("/thread t")      # arg form too — same command name
+    # Popup polish (C): /agent, /model, /capability now open a read-only picker
+    # popup too (a committed pick still defers the actual mutation) — same
+    # instant-open contract as /thread/settings/user above.
+    assert is_safe_while_busy("/agent")
+    assert is_safe_while_busy("/agent researcher")  # arg form too — same command name
+    assert is_safe_while_busy("/model")
+    assert is_safe_while_busy("/model x")
+    assert is_safe_while_busy("/capability")
+    assert is_safe_while_busy("/cap")
     # turn / session-mutating commands with no popup are NOT safe to run mid-turn
-    assert not is_safe_while_busy("/agent researcher")
-    assert not is_safe_while_busy("/model x")
     assert not is_safe_while_busy("/clear")
     assert not is_safe_while_busy("hello")      # plain text
 

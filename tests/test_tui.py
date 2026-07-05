@@ -1817,6 +1817,298 @@ async def test_idle_thread_and_user_picks_apply_immediately_unchanged():
         assert "queued" not in _transcript_text(app).lower()
 
 
+# ---------------------------------------------------------------------------
+# C (popup polish): /help, /agent, /capability, /model open modals instead of
+# dumping transcript text. Opening is always read-only-safe (instant even
+# mid-turn); a committed pick defers via _defer_or_run like /user's picker.
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _FakeCapState:
+    deps_present: bool = True
+    models_present: bool = True
+    enabled: bool = True
+
+    @property
+    def ready(self) -> bool:
+        return self.deps_present and self.models_present and self.enabled
+
+
+@dataclass
+class _FakeCapDescriptor:
+    id: str
+    summary: str
+
+
+class _FakeCapRegistry:
+    def __init__(self, caps: list) -> None:
+        self._caps = caps
+
+    def all(self):
+        return self._caps
+
+
+class _FakeRichCapabilityManager:
+    """A capabilities manager shaped like the real F21 CapabilityManager (has
+    both ``status()`` and ``registry.all()``) — richer than the shared
+    ``_FakeCapabilityManager`` (which only backs the voice-setup probe)."""
+
+    def __init__(self) -> None:
+        self.registry = _FakeCapRegistry(
+            [_FakeCapDescriptor("voice-local", "Local push-to-talk STT/TTS.")]
+        )
+
+    def status(self):
+        return {"voice-local": _FakeCapState(deps_present=False, enabled=False)}
+
+
+async def test_help_agent_model_capability_open_instantly_when_busy(monkeypatch):
+    """All four popup commands must OPEN instantly while a turn is running —
+    only a MUTATION they might commit defers (see the drain tests below).
+    Mirrors test_settings_thread_user_open_instantly_when_busy for the new
+    commands added to SAFE_WHILE_BUSY_COMMANDS in this batch."""
+    monkeypatch.setattr(
+        "app.llm.openrouter_catalog.list_model_ids",
+        lambda: ["anthropic/claude-x", "openai/gpt-z"],
+    )
+    runner = _FakeRunner(capabilities=_FakeRichCapabilityManager())
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        from app.tui.screens.info_modals import (
+            CapabilityListModal,
+            HelpModal,
+            ModelPickerModal,
+        )
+        from app.tui.screens.pickers import AgentPickerScreen
+
+        assert await app._handle_command("/help") is True
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        app.pop_screen()
+        await pilot.pause()
+
+        assert await app._handle_command("/agent") is True
+        await pilot.pause()
+        assert isinstance(app.screen, AgentPickerScreen)
+        app.pop_screen()
+        await pilot.pause()
+
+        assert await app._handle_command("/model") is True
+        await pilot.pause()
+        assert isinstance(app.screen, ModelPickerModal)
+        app.pop_screen()
+        await pilot.pause()
+
+        assert await app._handle_command("/capability") is True
+        await pilot.pause()
+        assert isinstance(app.screen, CapabilityListModal)
+        app.pop_screen()
+        await pilot.pause()
+
+        text = _transcript_text(app).lower()
+        assert "queued (" not in text            # the OLD busy-guard phrasing
+        assert app._deferred_actions == []        # merely opening never defers
+
+
+async def test_help_modal_lists_grouped_commands_and_esc_closes():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.info_modals import HelpModal
+
+        assert await app._handle_command("/help") is True
+        await pilot.pause()
+        assert isinstance(app.screen, HelpModal)
+        from textual.widgets import Static
+
+        joined = "\n".join(str(s.render()) for s in app.screen.query(Static))
+        assert "/agent" in joined
+        assert "/quit" in joined
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, HelpModal)
+
+
+async def test_capability_modal_lists_id_summary_state_and_esc_closes():
+    runner = _FakeRunner(capabilities=_FakeRichCapabilityManager())
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.info_modals import CapabilityListModal
+
+        assert await app._handle_command("/capability") is True
+        await pilot.pause()
+        assert isinstance(app.screen, CapabilityListModal)
+        from textual.widgets import Static
+
+        joined = "\n".join(str(s.render()) for s in app.screen.query(Static))
+        assert "voice-local" in joined
+        assert "push-to-talk" in joined.lower()
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, CapabilityListModal)
+
+
+async def test_capability_modal_opens_even_with_a_bare_status_only_manager():
+    """A manager shaped like the shared voice-setup fake (no ``registry``
+    attribute) must still open the popup — the summary enrichment is best
+    effort, never a hard requirement."""
+    runner = _FakeRunner()  # default .capabilities has no status()/registry
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.info_modals import CapabilityListModal
+
+        assert await app._handle_command("/capability") is True
+        await pilot.pause()
+        assert isinstance(app.screen, CapabilityListModal)
+
+
+async def test_model_picker_filters_and_lists_catalog_ids(monkeypatch):
+    monkeypatch.setattr(
+        "app.llm.openrouter_catalog.list_model_ids",
+        lambda: ["anthropic/claude-x", "openai/gpt-z", "google/gemini-q"],
+    )
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.info_modals import ModelPickerModal
+        from textual.widgets import OptionList
+
+        assert await app._handle_command("/model") is True
+        await pilot.pause()
+        assert isinstance(app.screen, ModelPickerModal)
+        ol = app.screen.query_one("#model-list", OptionList)
+        assert ol.option_count == 3
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, ModelPickerModal)
+
+
+async def test_agent_no_arg_opens_picker_and_pick_switches_when_idle():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import AgentPickerScreen
+
+        assert await app._handle_command("/agent") is True
+        await pilot.pause()
+        assert isinstance(app.screen, AgentPickerScreen)
+        app.screen.dismiss("researcher")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert ("agent", "researcher") in runner.switches   # applied immediately
+        assert app._deferred_actions == []
+        assert "queued" not in _transcript_text(app).lower()
+
+
+async def test_model_no_arg_opens_picker_and_pick_switches_when_idle(monkeypatch):
+    monkeypatch.setattr(
+        "app.llm.openrouter_catalog.list_model_ids",
+        lambda: ["anthropic/claude-x", "openai/gpt-z"],
+    )
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.info_modals import ModelPickerModal
+
+        assert await app._handle_command("/model") is True
+        await pilot.pause()
+        assert isinstance(app.screen, ModelPickerModal)
+        app.screen.dismiss("openai/gpt-z")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert ("model", "openai/gpt-z") in runner.switches  # applied immediately
+        assert app._deferred_actions == []
+        assert "queued" not in _transcript_text(app).lower()
+
+
+async def test_mid_busy_agent_pick_defers_then_applies_on_drain():
+    """An /agent picker pick made WHILE a turn is running must defer, exactly
+    like the /user picker's pick (test_mid_busy_user_pick_defers_then_applies_on_drain)."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        await app._handle_command("/agent")
+        await pilot.pause()
+        from app.tui.screens.pickers import AgentPickerScreen
+
+        assert isinstance(app.screen, AgentPickerScreen)
+        app.screen.dismiss("researcher")
+        await pilot.pause()
+
+        assert not any(s[0] == "agent" for s in runner.switches)  # NOT switched yet
+        text = _transcript_text(app)
+        assert "queued" in text.lower()
+        assert "applies when this turn finishes" in text.lower()
+        assert len(app._deferred_actions) == 1
+
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert ("agent", "researcher") in runner.switches            # applied now
+        assert app._deferred_actions == []
+        assert app._busy is False
+
+
+async def test_mid_busy_model_pick_defers_then_applies_on_drain(monkeypatch):
+    monkeypatch.setattr(
+        "app.llm.openrouter_catalog.list_model_ids",
+        lambda: ["anthropic/claude-x", "openai/gpt-z"],
+    )
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        await app._handle_command("/model")
+        await pilot.pause()
+        from app.tui.screens.info_modals import ModelPickerModal
+
+        assert isinstance(app.screen, ModelPickerModal)
+        app.screen.dismiss("openai/gpt-z")
+        await pilot.pause()
+
+        assert runner.active_model == "fake-model"        # NOT switched yet
+        text = _transcript_text(app)
+        assert "queued" in text.lower()
+        assert "applies when this turn finishes" in text.lower()
+        assert len(app._deferred_actions) == 1
+
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert ("model", "openai/gpt-z") in runner.switches          # applied now
+        assert app._deferred_actions == []
+        assert app._busy is False
+
+
+async def test_capability_and_model_and_agent_are_safe_while_busy():
+    """Direct guard-set assertion: the new commands must join
+    SAFE_WHILE_BUSY_COMMANDS, not just happen to work via some other path."""
+    from app.commands.builtins import is_safe_while_busy
+
+    for cmd in ("/agent", "/model", "/capability", "/cap"):
+        assert is_safe_while_busy(cmd) is True
+
+
 async def test_approval_modal_handoff_input_dismisses_with_text():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

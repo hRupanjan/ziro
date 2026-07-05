@@ -985,15 +985,36 @@ class ZiroTUI(App):
             return True
         if name == "agent":
             if not arg:
-                log.write("[bold]Agents:[/bold]")
-                from app.core.agent_profiles import list_agent_profiles
+                from app.tui.screens.pickers import AgentPickerScreen
 
-                for p in list_agent_profiles():
-                    # meta.yaml name as the label; id (what /agent expects) alongside.
-                    log.write(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
-                cur = self.runner.profile
-                cur_name = getattr(cur, "name", None) or cur.agent_id
-                log.write(f"[dim]Current: {cur_name} ({cur.agent_id})[/dim]")
+                def _picked_agent(aid: str | None) -> None:
+                    assert self.runner is not None
+                    if not aid or aid == self.runner.profile.agent_id:
+                        return
+                    notice = f"agent → {aid}"
+
+                    async def _apply_agent_pick() -> None:
+                        assert self.runner is not None
+                        # A new agent may have a different voice policy — drop the
+                        # old session. Done here (not before the defer check) so a
+                        # DEFERRED pick doesn't kill voice before the switch itself
+                        # actually applies.
+                        self._reset_voice()
+                        await self.runner.switch_agent(aid)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} queued — applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(
+                            _apply_agent_pick(), notice, clear=True,
+                        ),
+                    ):
+                        return
+                    self._switch(_apply_agent_pick(), notice, clear=True)
+
+                self._hide_suggestions()
+                self.push_screen(AgentPickerScreen(), _picked_agent)
                 return True
             # A new agent may have a different voice policy — drop the old session.
             self._reset_voice()
@@ -1001,11 +1022,43 @@ class ZiroTUI(App):
             return True
         if name == "model":
             if not arg:
-                log.write(f"[dim]Current model: {self.runner.active_model}. "
-                          f"Type /model <id> (↑↓ to pick from the list).[/dim]")
+                from app.tui.screens.info_modals import ModelPickerModal
+
+                def _picked_model(model: str | None) -> None:
+                    assert self.runner is not None
+                    if not model or model == self.runner.active_model:
+                        return
+                    notice = f"model → {model}"
+
+                    async def _apply_model_pick() -> None:
+                        assert self.runner is not None
+                        await self.runner.switch_model(model)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} queued — applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(
+                            _apply_model_pick(), notice, clear=False,
+                        ),
+                    ):
+                        return
+                    self._switch(_apply_model_pick(), notice, clear=False)
+
+                self._hide_suggestions()
+                self.push_screen(ModelPickerModal(self.runner.active_model), _picked_model)
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
             return True
+        if name in ("capability", "cap"):
+            if not arg:
+                from app.tui.screens.info_modals import CapabilityListModal
+
+                self._hide_suggestions()
+                self.push_screen(CapabilityListModal(self.runner.capabilities))
+                return True
+            # add/remove <id> — unchanged: falls through to the shared registry
+            # handler (_capability in app/commands/builtins.py) below.
         if name == "think":
             efforts = ("high", "medium", "low", "off")
             if not arg:
@@ -1594,22 +1647,13 @@ class ZiroTUI(App):
         self.run_worker(self._drive(human), exclusive=True)
 
     def _show_help(self) -> None:
-        """/help: list commands grouped under HELP_CATEGORIES sections (mirrors
-        the REPL's grouped _help renderer)."""
-        from app.commands.registry import HELP_CATEGORIES
+        """/help: a scrollable popup listing commands grouped under
+        HELP_CATEGORIES sections (the REPL keeps its grouped transcript-text
+        renderer — this TUI-only surface pushes a popup instead)."""
+        from app.tui.screens.info_modals import HelpModal
 
-        log = self.query_one(TranscriptLog)
-        cmds = self.commands.all() if self.commands else []
-        order = {c: i for i, c in enumerate(HELP_CATEGORIES)}
-        by_cat: dict[str, list] = {}
-        for cmd in cmds:
-            by_cat.setdefault(cmd.category, []).append(cmd)
-        for cat in sorted(by_cat, key=lambda c: order.get(c, len(order))):
-            log.write(f"[bold]{cat.capitalize()}[/bold]")
-            for cmd in by_cat[cat]:
-                usage = cmd.usage or f"/{cmd.name}"
-                alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
-                log.write(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")
+        self._hide_suggestions()
+        self.push_screen(HelpModal(self.commands.all() if self.commands else []))
 
     async def _drive(self, human: "HumanMessage") -> None:
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path
