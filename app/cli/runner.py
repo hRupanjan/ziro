@@ -69,6 +69,20 @@ EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
 _DEFAULT_FOREGROUND_RECURSION_LIMIT = 80
 
 
+def _activate_flavour(flavour: str | None) -> None:
+    """flavour-core (Phase B): resolve ``flavour`` to its manifest and make it
+    the process-wide active flavour (or clear it, on ``None``). Shared by
+    TurnRunner's ``__init__`` and ChatSession's ``__post_init__``."""
+    from app.core.flavour_runtime import set_active_flavour
+
+    manifest = None
+    if flavour:
+        from app.core.agent_profiles import get_flavour
+
+        manifest = get_flavour(flavour)
+    set_active_flavour(manifest)
+
+
 def _foreground_recursion_limit() -> int:
     import os
 
@@ -123,9 +137,17 @@ class TurnRunner:
         interactive: bool,
         model: str | None = None,
         reasoning_effort: str | None = None,
+        flavour: str | None = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
+        # flavour-core (Phase B): the flavour selected at launch. Resolved +
+        # activated ONCE here, before the profile/policy loaders below run, so
+        # every load_*_config() call this build makes sees the right overlay.
+        # Authoritative either way: a None flavour clears any leftover active
+        # flavour rather than silently inheriting one from elsewhere.
+        self.flavour = flavour
+        _activate_flavour(flavour)
         self.profile = select_profile(agent, interactive=interactive)
         self.thread_id = (
             thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
@@ -173,6 +195,9 @@ class TurnRunner:
                 # (byte-identical to pre-N2 behavior). Unparseable id (e.g. a custom
                 # --thread) falls back to the live agent.
                 "memory_scope": owner_agent(self.thread_id) or self.profile.agent_id,
+                # flavour-core (Phase B): carried through so graph nodes can key
+                # memory/threads by flavour once Phase C wires that in.
+                "flavour": self.flavour,
             },
         }
         handler = get_langfuse_handler()
@@ -623,15 +648,18 @@ async def print_once(
     attach: list[str] | None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    flavour: str | None = None,
 ) -> dict:
     """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
     (the bare ``-p`` + pipe path). ``reasoning_effort`` pins the F15 effort for this
-    one turn (used by the optional ``--think`` flag / ``/think`` recognition)."""
+    one turn (used by the optional ``--think`` flag / ``/think`` recognition).
+    ``flavour`` (flavour-core) is resolved by the caller (main.py / chat_once.py) —
+    ``--flavour`` > the user's last_flavour > the sole configured flavour."""
     if message is None:
         message = sys.stdin.read().strip()
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
-        reasoning_effort=reasoning_effort,
+        reasoning_effort=reasoning_effort, flavour=flavour,
     )
     async with runner.session():
         human, _ = runner.make_human(message, attach)

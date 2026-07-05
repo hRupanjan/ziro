@@ -56,6 +56,9 @@ class ChatSession:
     store: "BaseStore"
     checkpointer: "BaseCheckpointSaver"
     langfuse_handler: "BaseCallbackHandler | None" = None
+    # flavour-core (Phase B): the flavour selected at launch (None ⇒ no flavour
+    # scoping — backward-compatible). Activated once in __post_init__.
+    flavour: str | None = None
 
     # the slash-command dispatch table (handlers reach it via session.commands)
     commands: "CommandRegistry | None" = None
@@ -92,6 +95,16 @@ class ChatSession:
     # F22: the last-applied flavour (its capability results + pending notices). The
     # driver loop / TUI footer read `active_flavour` after an apply.
     _last_flavour: "ApplyFlavourResult | None" = None
+
+    def __post_init__(self) -> None:
+        """flavour-core (Phase B): resolve + activate ``flavour`` once, at build —
+        so every load_*_config() call this session makes (starting with the
+        rebuild_for_agent the caller runs right after construction) sees the
+        right overlay from turn one. Authoritative either way — a None flavour
+        clears any leftover active flavour rather than silently inheriting one."""
+        from app.cli.runner import _activate_flavour
+
+        _activate_flavour(self.flavour)
 
     # ---- turn control ----
 
@@ -140,6 +153,9 @@ class ChatSession:
                 # switch. Un-switched thread: owner_agent(thread_id) == agent_id
                 # (byte-identical to pre-N2 behavior).
                 "memory_scope": owner_agent(self.thread_id) or self.profile.agent_id,
+                # flavour-core (Phase B): carried through so graph nodes can key
+                # memory/threads by flavour once Phase C wires that in.
+                "flavour": self.flavour,
             },
         }
         if self.langfuse_handler is not None:

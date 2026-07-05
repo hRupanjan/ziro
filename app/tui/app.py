@@ -125,7 +125,7 @@ class ZiroTUI(App):
                  graph_loop: "asyncio.AbstractEventLoop | None" = None,
                  initial_theme: str | None = None,
                  flow_state: "FlowState | None" = None,
-                 on_flow_complete: "Callable[[str, str, str | None], None] | None" = None) -> None:
+                 on_flow_complete: "Callable[[str, str | None, str, str | None], None] | None" = None) -> None:
         super().__init__()
         # F28: pending launch-flow (wizard/pickers). None ⇒ nothing to run.
         self._flow_state = flow_state
@@ -226,8 +226,8 @@ class ZiroTUI(App):
 
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
-        steps remain, hand the resolved (user, agent, thread) trio to the launcher
-        (which starts the bg engine build). Each screen's dismiss-callback either
+        steps remain, hand the resolved (user, flavour, agent, thread) quartet to
+        the launcher (which starts the bg engine build). Each screen's dismiss-callback either
         folds the answer into the FlowState and recurses, or — on the B2 BACK
         sentinel — hands off to ``_flow_back`` instead.
 
@@ -236,7 +236,10 @@ class ZiroTUI(App):
         ``_flow_history``. That snapshot is exactly the state that led to
         showing the step just answered, so popping it and recomputing
         ``compute_steps`` reproduces that same step — i.e. "go back one step"."""
-        from app.onboarding.flow import BACK, Step, apply_thread_choice, apply_user, compute_steps, finalize
+        from app.onboarding.flow import (
+            BACK, Step, apply_flavour_choice, apply_thread_choice, apply_user,
+            compute_steps, finalize,
+        )
 
         state = self._flow_state
         if state is None:
@@ -245,9 +248,9 @@ class ZiroTUI(App):
         if not steps:
             self._flow_state = None
             self._flow_history = []  # a completed flow never needs to be re-entered
-            user, agent, thread = finalize(state)
+            user, flavour, agent, thread = finalize(state)
             if self._on_flow_complete is not None:
-                self._on_flow_complete(user, agent, thread)
+                self._on_flow_complete(user, flavour, agent, thread)
             return
         step = steps[0]
         if step is Step.WIZARD:
@@ -278,6 +281,19 @@ class ZiroTUI(App):
                 self._advance_flow()
 
             self.push_screen(UserPickerScreen(), _user_done)
+        elif step is Step.FLAVOUR:
+            from app.tui.screens.pickers import FlavourPickerScreen
+
+            def _flavour_done(name: str | None) -> None:
+                if name == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
+                if name:
+                    apply_flavour_choice(state, name)
+                self._advance_flow()
+
+            self.push_screen(FlavourPickerScreen(), _flavour_done)
         elif step is Step.THREAD:
             from app.onboarding.threads_index import threads_for
             from app.tui.screens.pickers import ThreadPickerScreen

@@ -430,6 +430,47 @@ async def test_switch_agent_keeps_thread_id_and_original_memory_scope(monkeypatc
 
 
 # ---------------------------------------------------------------------------
+# flavour-core (Phase B): TurnRunner's flavour param
+# ---------------------------------------------------------------------------
+
+
+def _make_runner_with_flavour(monkeypatch, flavour):
+    """Like _make_runner, but threads a flavour param through the constructor."""
+    import app.core.agent_profiles as ap
+
+    prof = _FakeProfile()
+    monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
+    import app.cli.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: prof)
+
+    from app.cli.runner import TurnRunner
+
+    return TurnRunner("u", agent=None, thread_id="t", interactive=False, flavour=flavour)
+
+
+def test_turn_runner_activates_flavour_and_carries_it_in_config(monkeypatch):
+    from app.core import flavour_runtime as fr
+
+    r = _make_runner_with_flavour(monkeypatch, "research")
+    assert r.flavour == "research"
+    active = fr.active_flavour()
+    assert active is not None and active.name == "research"
+    assert r._build_config()["configurable"]["flavour"] == "research"
+
+
+def test_turn_runner_no_flavour_clears_active_and_config(monkeypatch):
+    from app.core import flavour_runtime as fr
+    from app.core.agent_profiles import get_flavour
+
+    fr.set_active_flavour(get_flavour("chat"))  # simulate a leftover from elsewhere
+    r = _make_runner_with_flavour(monkeypatch, None)
+    assert r.flavour is None
+    assert fr.active_flavour() is None  # a None flavour param clears it — authoritative
+    assert r._build_config()["configurable"]["flavour"] is None
+
+
+# ---------------------------------------------------------------------------
 # Tiny shared helpers
 # ---------------------------------------------------------------------------
 

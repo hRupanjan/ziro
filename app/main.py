@@ -65,6 +65,27 @@ def _resolve_initial_theme(flag: str | None) -> str:
     return flag or get_theme_pref() or "carbon"
 
 
+def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
+    """Headless (-p / chat_once) flavour resolution — never prompts: --flavour
+    flag > the user's remembered last_flavour > the sole configured flavour
+    (if exactly one exists). ``None`` otherwise (no flavour scoping, exactly
+    today's pre-flavour behavior)."""
+    if flag:
+        return flag
+    from app.onboarding.users import last_flavour
+
+    resolved = last_flavour(user_id)
+    if resolved:
+        return resolved
+    try:
+        from app.core.agent_profiles import list_flavour_names
+
+        names = list_flavour_names()
+    except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
+        return None
+    return names[0] if len(names) == 1 else None
+
+
 async def chat(
     user_id: str,
     thread_id: str | None = None,
@@ -73,6 +94,7 @@ async def chat(
     voice: bool = False,
     theme: str | None = None,
     think: str | None = None,
+    flavour: str | None = None,
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
@@ -113,6 +135,7 @@ async def chat(
                 user_id=user_id, profile=profile, thread_id=thread_id,
                 store=store, checkpointer=checkpointer,
                 langfuse_handler=langfuse_handler, commands=commands,
+                flavour=flavour,
             )
             # Build llm / tool-registry / graph / config for the chosen agent.
             # rebuild_for_agent starts a fresh thread; honour an explicit --thread
@@ -527,9 +550,9 @@ def _launch_tui(args, setup_forced: bool = False) -> bool:
 
     F28: the launch flow (wizard/pickers) runs INSIDE the app as full-screen
     Screens; the graph engine build starts only when the flow hands back the
-    resolved (user, agent, thread) trio. F26 semantics unchanged after that:
-    the engine builds on the dedicated background loop and attaches via
-    attach_runner; input typed meanwhile queues."""
+    resolved (user, flavour, agent, thread) quartet. F26 semantics unchanged
+    after that: the engine builds on the dedicated background loop and attaches
+    via attach_runner; input typed meanwhile queues."""
     try:
         from app.tui.app import ZiroTUI  # F26: torch-free import → shell paints fast
     except ImportError:
@@ -540,7 +563,7 @@ def _launch_tui(args, setup_forced: bool = False) -> bool:
 
     state = build_initial_state(
         user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
-        setup_forced=setup_forced,
+        setup_forced=setup_forced, flavour_flag=getattr(args, "flavour", None),
     )
 
     # The TUI takes the alt-screen — keep logging off the console, and make console
@@ -551,7 +574,7 @@ def _launch_tui(args, setup_forced: bool = False) -> bool:
     graph_loop = asyncio.new_event_loop()
     stop = threading.Event()
 
-    def _bg(user_id: str, agent_id: str, thread_id: str | None) -> None:
+    def _bg(user_id: str, flavour_id: str | None, agent_id: str, thread_id: str | None) -> None:
         asyncio.set_event_loop(graph_loop)
 
         async def _hold() -> None:
@@ -564,7 +587,7 @@ def _launch_tui(args, setup_forced: bool = False) -> bool:
             try:
                 runner = TurnRunner(
                     user_id, agent=agent_id, thread_id=thread_id, interactive=True,
-                    reasoning_effort=getattr(args, "think", None),
+                    reasoning_effort=getattr(args, "think", None), flavour=flavour_id,
                 )
                 async with runner.session():  # build graph; keep store/cp open
                     app.call_from_thread(app.attach_runner, runner)
@@ -582,12 +605,14 @@ def _launch_tui(args, setup_forced: bool = False) -> bool:
             graph_loop.close()
 
     # F28: the engine build starts only once the launch flow (wizard/pickers, if
-    # any) hands back the resolved trio — so the flow's screens paint on the SAME
-    # shell as everything else, before the background thread is even created.
+    # any) hands back the resolved quartet — so the flow's screens paint on the
+    # SAME shell as everything else, before the background thread is even created.
     threads: list[threading.Thread] = []
 
-    def _on_flow_complete(user_id: str, agent_id: str, thread_id: str | None) -> None:
-        t = threading.Thread(target=_bg, args=(user_id, agent_id, thread_id),
+    def _on_flow_complete(
+        user_id: str, flavour_id: str | None, agent_id: str, thread_id: str | None
+    ) -> None:
+        t = threading.Thread(target=_bg, args=(user_id, flavour_id, agent_id, thread_id),
                              name="ziro-graph", daemon=True)
         threads.append(t)
         t.start()
@@ -712,6 +737,11 @@ def main() -> None:
         "--think", default=None, choices=["high", "medium", "low", "off"],
         help="Seed the reasoning effort for this session (F15; /think to change live).",
     )
+    parser.add_argument(
+        "--flavour", default=None,
+        help="Flavour to launch (scopes agents/threads/memory). Omit to pick "
+             "interactively when multiple are configured, or resume the last one.",
+    )
     args = parser.parse_args()
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
@@ -737,11 +767,13 @@ def main() -> None:
             sys.exit(1)
 
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
+        flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
         try:
             out = asyncio.run(print_once(
                 user_id=user_id, message=msg, thread_id=args.thread,
                 agent=args.agent, attach=args.attach,
                 reasoning_effort=getattr(args, "think", None),
+                flavour=flavour,
             ))
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
@@ -764,9 +796,9 @@ def main() -> None:
 
         state = build_initial_state(
             user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
-            setup_forced=setup_forced,
+            setup_forced=setup_forced, flavour_flag=getattr(args, "flavour", None),
         )
-        user_id, agent_id, thread_id = run_flow_console(state)
+        user_id, flavour_id, agent_id, thread_id = run_flow_console(state)
         asyncio.run(
             chat(
                 user_id=user_id,
@@ -776,6 +808,7 @@ def main() -> None:
                 voice=args.voice,
                 theme=args.theme,
                 think=args.think,
+                flavour=flavour_id,
             )
         )
     except KeyboardInterrupt:

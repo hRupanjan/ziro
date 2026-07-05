@@ -28,12 +28,33 @@ from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 
 
+def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
+    """Headless flavour resolution — never prompts: --flavour flag > the
+    user's remembered last_flavour > the sole configured flavour (if exactly
+    one exists). ``None`` otherwise (no flavour scoping — today's behavior)."""
+    if flag:
+        return flag
+    from app.onboarding.users import last_flavour
+
+    resolved = last_flavour(user_id)
+    if resolved:
+        return resolved
+    try:
+        from app.core.agent_profiles import list_flavour_names
+
+        names = list_flavour_names()
+    except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
+        return None
+    return names[0] if len(names) == 1 else None
+
+
 async def run(
     user_id: str,
     message: str,
     thread_id: str | None,
     agent: str | None = None,
     attach: list[str] | None = None,
+    flavour: str | None = None,
 ) -> dict:
     # F14: share the SAME command registry the interactive loop uses so the two
     # entry points cannot drift. Single-shot honours the session-control prefixes
@@ -80,7 +101,7 @@ async def run(
     return await print_once(
         user_id=user_id, message=message, thread_id=thread_id,
         agent=agent, attach=attach, model=model_override,
-        reasoning_effort=effort_override,
+        reasoning_effort=effort_override, flavour=flavour,
     )
 
 
@@ -156,6 +177,11 @@ def main() -> None:
         default=None,
         help="Poll a job by id (JSON), or 'all' to list this user's jobs. Store-only.",
     )
+    parser.add_argument(
+        "--flavour", default=None,
+        help="Flavour to scope this turn to. Omit: the user's last_flavour, or "
+             "the sole configured flavour.",
+    )
     args = parser.parse_args()
 
     from app.onboarding.env_store import load_env_layers
@@ -201,6 +227,7 @@ def main() -> None:
                     thread_id=args.thread,
                     agent=args.agent,
                     attach=args.attach,
+                    flavour=_resolve_headless_flavour(args.flavour, user_id),
                 )
             )
         print(json.dumps(output, ensure_ascii=False))

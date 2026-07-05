@@ -149,8 +149,9 @@ def _agent_console(state: FlowState) -> bool:
     return False
 
 
-def run_flow_console(state: FlowState) -> tuple[str, str, str | None]:
-    """Drive the whole flow with console prompts; returns the finalize trio.
+def run_flow_console(state: FlowState) -> tuple[str, str | None, str, str | None]:
+    """Drive the whole flow with console prompts; returns finalize's
+    (user, flavour, agent, thread) quartet.
 
     B2: a pure-python mirror of the TUI's snapshot-stack Back navigation
     (``ZiroTUI._advance_flow`` / ``_flow_back``): each step handler returns

@@ -170,6 +170,8 @@ def test_make_config_shape():
         # fixture's default thread_id ("...abc123", only 6 hex chars) doesn't
         # parse as an owner_agent match → falls back to the live agent_id.
         "memory_scope": "researcher",
+        # flavour-core (Phase B): no flavour was passed to make_session() here.
+        "flavour": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 
