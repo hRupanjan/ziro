@@ -56,6 +56,9 @@ class ChatSession:
     store: "BaseStore"
     checkpointer: "BaseCheckpointSaver"
     langfuse_handler: "BaseCallbackHandler | None" = None
+    # flavour-core (Phase B): the flavour selected at launch (None ⇒ no flavour
+    # scoping — backward-compatible). Activated once in __post_init__.
+    flavour: str | None = None
 
     # the slash-command dispatch table (handlers reach it via session.commands)
     commands: "CommandRegistry | None" = None
@@ -92,6 +95,16 @@ class ChatSession:
     # F22: the last-applied flavour (its capability results + pending notices). The
     # driver loop / TUI footer read `active_flavour` after an apply.
     _last_flavour: "ApplyFlavourResult | None" = None
+
+    def __post_init__(self) -> None:
+        """flavour-core (Phase B): resolve + activate ``flavour`` once, at build —
+        so every load_*_config() call this session makes (starting with the
+        rebuild_for_agent the caller runs right after construction) sees the
+        right overlay from turn one. Authoritative either way — a None flavour
+        clears any leftover active flavour rather than silently inheriting one."""
+        from app.cli.runner import _activate_flavour
+
+        _activate_flavour(self.flavour)
 
     # ---- turn control ----
 
@@ -134,6 +147,12 @@ class ChatSession:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
+                # flavour-core (Phase C): graph nodes key memory/threads by this —
+                # a thread keeps the memory of the flavour it was started under
+                # even after an in-place /agent switch (every agent in a flavour
+                # shares one memory), superseding the retired N2 agent-pinned
+                # memory-key mechanism. None (no flavour) falls back to agent_id.
+                "flavour": self.flavour,
             },
         }
         if self.langfuse_handler is not None:
@@ -150,9 +169,11 @@ class ChatSession:
         """/agent <id>: switch agent -> new profile, llm, tool-registry, graph, config.
 
         Mirrors the flat chat() startup sequence (build_local_registry + MCP ingest
-        + register_subagent_tools + build_graph), now callable on demand. Starts a
-        FRESH thread for the new agent (memory is keyed by agent_id; sharing one
-        thread across agents would cross-contaminate state)."""
+        + register_subagent_tools + build_graph), now callable on demand. KEEPS the
+        current thread + its history (N2's sticky-thread behavior) — memory is
+        keyed by flavour (flavour-core, Phase C), so every agent in the SAME
+        flavour already shares one memory and the new agent never cross-
+        contaminates with (or loses) those memories."""
         from app.core.agent_profiles import get_agent_profile
         from app.core.config import OPENROUTER_MODEL, get_agent_llm
         from app.graph.graph import build_graph
@@ -166,8 +187,16 @@ class ChatSession:
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown
         if not profile.enabled:
             raise ValueError(f"Agent '{agent_id}' is disabled.")
+        # Defense-in-depth (flavour-core invariant): every ChatSession agent build
+        # flows through here (initial + /agent switches), so this is the single
+        # chokepoint that keeps an out-of-flavour agent from ever running under the
+        # active flavour's policy overlay — corrected to the flavour default.
+        from app.cli.runner import _flavour_safe_agent_id
+
+        safe_id = _flavour_safe_agent_id(self.flavour, profile.agent_id)
+        if safe_id != profile.agent_id:
+            profile = get_agent_profile(safe_id)
         self.profile = profile
-        self.thread_id = f"{self.user_id}_{profile.agent_id}_{_short_uuid()}"
 
         # F15: preserve the live effort across an agent swap; get_agent_llm falls
         # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.
@@ -286,6 +315,25 @@ class ChatSession:
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
 
+    async def rebuild_for_flavour(self, name: str) -> None:
+        """/flavour <name> (flavour-core, Phase C): re-scope the WHOLE session to
+        a different flavour — a heavier switch than /agent. Activates the
+        flavour process-wide, rebuilds under its default agent, starts a FRESH
+        thread (a flavour switch is a new memory/thread world, not sticky like
+        an in-flavour /agent switch), and remembers it as the user's last
+        flavour. Distinct from ``use_flavour`` (F22's project-bake capability
+        system) — this is the scope-only runtime overlay (flavour_runtime)."""
+        from app.core.agent_profiles import get_flavour
+        from app.core.flavour_runtime import set_active_flavour
+        from app.onboarding.users import set_last_flavour
+
+        manifest = get_flavour(name)  # raises ValueError if unknown
+        set_active_flavour(manifest)
+        self.flavour = name
+        await self.rebuild_for_agent(manifest.default_agent)
+        self.clear_thread()  # a flavour switch always starts fresh
+        set_last_flavour(self.user_id, name)
+
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread. The checkpointer already persists
         per-thread state; we only swap the id in the RunnableConfig — no rebuild of
@@ -300,6 +348,18 @@ class ChatSession:
         self._close_bash_session()
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
         self.config = self._make_config()
+
+    async def delete_thread(self, thread_id: str) -> bool:
+        """/threads (Del) · REPL ``/thread delete <n|id>``: permanently delete a
+        thread's index entry + checkpointed conversation (never memory), via the
+        live checkpointer. If it was the CURRENT thread, follow with the fresh-
+        thread path — the session can't keep pointing at a purged thread."""
+        from app.memory.checkpointer import delete_thread as _del
+
+        ok = await _del(thread_id, checkpointer=self.checkpointer)
+        if thread_id == self.thread_id:
+            self.clear_thread()
+        return ok
 
     async def rebuild_for_user(self, user_id: str) -> None:
         """/user <id>: switch the memory scope. Always a FRESH thread — another

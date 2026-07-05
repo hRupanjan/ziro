@@ -12,7 +12,8 @@ import sys
 
 from app.onboarding.env_store import persist_env, read_env_file
 from app.onboarding.flow import (
-    FlowState, Step, apply_thread_choice, apply_user, compute_steps, finalize,
+    FlowState, Step, apply_flavour_choice, apply_thread_choice, apply_user,
+    compute_steps, finalize,
 )
 from app.onboarding.validate import check_openrouter_key
 
@@ -100,10 +101,26 @@ def _user_console(state: FlowState) -> bool:
         print("Invalid id — 1-64 chars of letters, digits, - and _.")
 
 
+def _flavour_console(state: FlowState) -> bool:
+    from app.core.agent_profiles import all_flavours
+
+    flavours = all_flavours()
+    print("\nFlavours:")
+    for i, m in enumerate(flavours, start=1):
+        print(f"  {i}. {m.name} — {m.description}")
+    raw = input("Pick [1, b=back]: ").strip()
+    if raw.lower() == _BACK_INPUT:
+        return True
+    idx = int(raw) - 1 if raw.isdigit() and 1 <= int(raw) <= len(flavours) else 0
+    apply_flavour_choice(state, flavours[idx].name)
+    state.flavour_forced = False  # `ziro flavour` satisfied — don't re-ask
+    return False
+
+
 def _thread_console(state: FlowState) -> bool:
     from app.onboarding.threads_index import threads_for
 
-    rows = threads_for(state.user_id or "")
+    rows = threads_for(state.user_id or "", state.flavour)
     print("\nThreads:")
     print("  0. + New thread")
     for i, (tid, e) in enumerate(rows, start=1):
@@ -121,7 +138,10 @@ def _thread_console(state: FlowState) -> bool:
 def _agent_console(state: FlowState) -> bool:
     from app.core.agent_profiles import list_agent_profiles
 
-    profiles = list_agent_profiles()
+    # flavour-core invariant: scope the list to the resolved flavour's members
+    # (an out-of-flavour agent is never offered). `state.flavour` mirrors the
+    # active flavour set by apply_flavour_choice earlier in the same flow.
+    profiles = list_agent_profiles(flavour=state.flavour)
     print("\nAgents:")
     for i, p in enumerate(profiles, start=1):
         print(f"  {i}. {p.name} ({p.agent_id}) — {p.description}")
@@ -133,8 +153,9 @@ def _agent_console(state: FlowState) -> bool:
     return False
 
 
-def run_flow_console(state: FlowState) -> tuple[str, str, str | None]:
-    """Drive the whole flow with console prompts; returns the finalize trio.
+def run_flow_console(state: FlowState) -> tuple[str, str | None, str, str | None]:
+    """Drive the whole flow with console prompts; returns finalize's
+    (user, flavour, agent, thread) quartet.
 
     B2: a pure-python mirror of the TUI's snapshot-stack Back navigation
     (``ZiroTUI._advance_flow`` / ``_flow_back``): each step handler returns
@@ -148,6 +169,7 @@ def run_flow_console(state: FlowState) -> tuple[str, str, str | None]:
     handlers = {
         Step.WIZARD: _wizard_console,
         Step.USER: _user_console,
+        Step.FLAVOUR: _flavour_console,
         Step.THREAD: _thread_console,
         Step.AGENT: _agent_console,
     }

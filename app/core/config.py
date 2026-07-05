@@ -187,20 +187,27 @@ def load_handoff_config(path: str | Path | None = None):
     return HandoffConfig(**data)
 
 
-def load_webfetch_config(path: str | Path | None = None):
+def load_webfetch_config(path: str | Path | None = None, overrides: dict | None = None):
     """Load ``webfetch_policy.yaml`` → ``WebFetchConfig`` (F-webfetch).
 
     Mirrors ``load_handoff_config()``: a missing file yields library defaults
     (feature on). Resolved per-agent (with project-root fallback) by
     ``AgentProfile.load_webfetch_config``.
+
+    ``overrides`` (flavour-core, Task A3) is merged onto the parsed dict before
+    the config is built — ``{**data, **overrides}``, so a flavour can turn the
+    feature on/off or tweak it even with no file on disk. ``None``/``{}`` (no
+    active flavour) leaves behaviour byte-identical to before this parameter.
     """
     from app.webfetch.models import WebFetchConfig
 
     path = Path(path) if path is not None else Path("webfetch_policy.yaml")
-    if not path.exists():
-        return WebFetchConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
     return WebFetchConfig(**data)
 
 
@@ -238,37 +245,47 @@ def load_fs_config(path: str | Path | None = None):
     return FsConfig(**data)
 
 
-def load_shell_config(path: str | Path | None = None):
+def load_shell_config(path: str | Path | None = None, overrides: dict | None = None):
     """Load ``shell_policy.yaml`` → ``ShellConfig`` (F10 Shell Execution).
 
     Mirrors ``load_webfetch_config()`` / ``load_handoff_config()``: a missing file
     yields ``ShellConfig()`` — ``enabled=False``. **No file ⇒ no shell.** Resolved
     per-agent (with project-root fallback) by ``AgentProfile.load_shell_config``.
+
+    ``overrides`` (flavour-core, Task A3) is merged onto the parsed dict before
+    the config is built — see ``load_webfetch_config`` for the exact contract.
     """
     from app.tools.shell_models import ShellConfig
 
     path = Path(path) if path is not None else Path("shell_policy.yaml")
-    if not path.exists():
-        return ShellConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
     return ShellConfig(**data)
 
 
-def load_voice_config(path: str | Path | None = None):
+def load_voice_config(path: str | Path | None = None, overrides: dict | None = None):
     """Load ``voice_policy.yaml`` → ``VoiceConfig`` (F11 Voice I/O).
 
     Mirrors ``load_shell_config()`` / ``load_webfetch_config()``: a missing file
     yields ``VoiceConfig()`` — ``enabled=False``. **No file ⇒ no voice.** Resolved
     per-agent (with project-root fallback) by ``AgentProfile.load_voice_config``.
+
+    ``overrides`` (flavour-core, Task A3) is merged onto the parsed dict before
+    the config is built — see ``load_webfetch_config`` for the exact contract.
     """
     from app.voice.models import VoiceConfig
 
     path = Path(path) if path is not None else Path("voice_policy.yaml")
-    if not path.exists():
-        return VoiceConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
     return VoiceConfig(**data)
 
 

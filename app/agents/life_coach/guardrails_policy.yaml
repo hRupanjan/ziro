@@ -59,7 +59,7 @@ backends:
 
   llama_guard:
     type: llama_guard
-    model_path: ./models/Llama-Guard-3-1B.Q4_K_M.gguf
+    model_path: ./data/models/Llama-Guard-3-1B.Q4_K_M.gguf
     n_ctx: 2048
     n_threads: 4
     max_tokens: 32

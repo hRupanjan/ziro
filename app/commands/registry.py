@@ -73,10 +73,11 @@ def group_commands_by_category(
 
 # Names retired by the 2026-07 consolidation: consumed with a one-line redirect
 # hint instead of falling through as plain text. Removable in a later release.
+# NOTE: "flavour" returned as a real command in flavour-core (Phase C) — it is
+# intentionally NOT in this dict any more.
 RETIRED_COMMANDS: dict[str, str] = {
     "clear": "merged into /thread new",
     "theme": "moved into /settings",
-    "flavour": "removed — capability bundles return in a future release",
 }
 
 

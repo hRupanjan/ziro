@@ -114,6 +114,12 @@ class WorkerPool:
         self._cp = checkpointer
         self._queue: asyncio.Queue[QueuedJob] = asyncio.Queue(maxsize=cfg.max_depth)
         self._workers: list[asyncio.Task] = []
+        # flavour-core: serializes the per-job flavour-sensitive BUILD window (see
+        # _run_one). The active flavour is a process-global; with workers > 1, two
+        # different-flavour jobs would race on it across the build's MCP-connect
+        # await. Only the builds serialize — the RUN stays concurrent (the overlay
+        # is baked into the built graph, so the turn never re-reads the global).
+        self._build_lock = asyncio.Lock()
 
     async def submit(
         self,
@@ -122,6 +128,7 @@ class WorkerPool:
         agent_id: str,
         message: str,
         thread_id: str | None = None,
+        flavour: str | None = None,
     ) -> QueuedJob:
         job = QueuedJob(
             job_id=uuid.uuid4().hex,
@@ -129,6 +136,7 @@ class WorkerPool:
             agent_id=agent_id,
             thread_id=thread_id or f"job::{user_id}::{uuid.uuid4().hex[:8]}",
             message=message,
+            flavour=flavour,
             created_at=_now(),
         )
         await self._reg.create(job)  # persisted BEFORE enqueue → survives a crash here
@@ -140,10 +148,36 @@ class WorkerPool:
             )
         return job
 
-    async def _run_one(self, job: QueuedJob) -> None:
+    def _job_config(self, job: QueuedJob):
+        """The corrected agent id + the per-job RunnableConfig, threaded with the
+        job's flavour. Returns ``(agent_id, config)``.
+
+        Defense-in-depth (flavour-core invariant): an out-of-flavour ``job.agent_id``
+        is corrected to the flavour's default_agent, so the worker never runs an
+        out-of-flavour agent under the flavour's policy overlay. Extracted so it is
+        unit-testable without a real graph build."""
         from langchain_core.runnables import RunnableConfig
+
+        from app.cli.runner import _flavour_safe_agent_id
+
+        agent_id = _flavour_safe_agent_id(job.flavour, job.agent_id)
+        cfg: RunnableConfig = {
+            "configurable": {
+                "thread_id": job.thread_id,
+                "user_id": job.user_id,
+                "agent_id": agent_id,
+                # flavour-core: carried so graph nodes can key memory/threads by
+                # flavour (Phase C), matching the TurnRunner/ChatSession config.
+                "flavour": job.flavour,
+            },
+            "recursion_limit": self._cfg.job_recursion_limit,
+        }
+        return agent_id, cfg
+
+    async def _run_one(self, job: QueuedJob) -> None:
         from langgraph.types import Command
 
+        from app.cli.runner import _activate_flavour
         from app.core.agent_profiles import get_agent_profile
         from app.core.config import get_agent_llm
         from app.graph.graph import build_graph
@@ -160,30 +194,34 @@ class WorkerPool:
         await self._reg.mark(job, JobStatus.RUNNING)
         mcp_manager: McpManager | None = None
         try:
-            profile = get_agent_profile(job.agent_id)
-            llm = get_agent_llm(profile)
-            registry = build_local_registry(self._store, profile=profile)
-            # F18: a per-job McpManager owns sessions and (re)ingests tools
-            # idempotently; connect_all is non-fatal. Torn down in finally so a
-            # long-running worker never leaks stdio subprocesses / sockets.
-            mcp_manager = McpManager(registry, profile.load_mcp_config())
-            await mcp_manager.connect_all()
-            graph = build_graph(
-                llm, self._store, self._cp, registry=registry, profile=profile
-            )
+            # flavour-core: the flavour-sensitive BUILD window. The active flavour is
+            # a process-global that the policy loaders read — build_local_registry
+            # (shell/webfetch/voice/fs overlays) AND build_graph (guardrails via
+            # load_policies) — and there's an ``await`` (MCP connect) between them.
+            # With workers > 1, a concurrent job's _activate_flavour would stomp the
+            # global mid-build, so serialize the whole activate→build span under the
+            # pool's build lock. Once built, the overlay is BAKED into the graph's
+            # config; the RUN below re-reads nothing, so it stays OUTSIDE the lock
+            # and jobs run concurrently — only the builds serialize.
+            async with self._build_lock:
+                _activate_flavour(job.flavour)
+                agent_id, cfg = self._job_config(job)
+                profile = get_agent_profile(agent_id)
+                llm = get_agent_llm(profile)
+                registry = build_local_registry(self._store, profile=profile)
+                # F18: a per-job McpManager owns sessions and (re)ingests tools
+                # idempotently; connect_all is non-fatal. Torn down in finally so a
+                # long-running worker never leaks stdio subprocesses / sockets.
+                mcp_manager = McpManager(registry, profile.load_mcp_config())
+                await mcp_manager.connect_all()
+                graph = build_graph(
+                    llm, self._store, self._cp, registry=registry, profile=profile
+                )
 
             clean, paths = parse_attachments(job.message)
             human = build_human_message(
                 clean, paths, profile.model, profile.load_attachment_config()
             )
-            cfg: RunnableConfig = {
-                "configurable": {
-                    "thread_id": job.thread_id,
-                    "user_id": job.user_id,
-                    "agent_id": job.agent_id,
-                },
-                "recursion_limit": self._cfg.job_recursion_limit,
-            }
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.
             invoke_input: "dict | Command" = {"messages": [human]}

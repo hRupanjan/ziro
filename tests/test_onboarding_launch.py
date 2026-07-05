@@ -18,23 +18,27 @@ def iso(tmp_path, monkeypatch):
 
 
 async def test_tui_flow_completes_with_trio(iso, monkeypatch):
-    """Key present + last_user set + agent pre-resolved + no threads → zero
-    screens; the completion callback fires immediately with the resolved trio.
-    (agent_flag pins the agent: this repo ships 3 enabled agents, so an
-    unresolved agent would legitimately open the agent picker.)"""
+    """Key present + last_user set + flavour pre-resolved + agent pre-resolved +
+    no threads → zero screens; the completion callback fires immediately with
+    the resolved quartet. (agent_flag pins the agent: this repo ships 3 enabled
+    agents, so an unresolved agent would legitimately open the agent picker;
+    flavour_flag likewise pins the flavour — 3 bundled flavours ship, so an
+    unresolved flavour would legitimately open the flavour picker.)"""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     from app.onboarding import users
     from app.onboarding.flow import build_initial_state
     from app.tui.app import ZiroTUI
 
     users.touch_user("ribhu")
-    state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
+    state = build_initial_state(
+        user_flag=None, agent_flag="default", thread_flag=None, flavour_flag="chat",
+    )
     got: list = []
     app = ZiroTUI(flow_state=state,
-                  on_flow_complete=lambda u, a, t: got.append((u, a, t)))
+                  on_flow_complete=lambda u, f, a, t: got.append((u, f, a, t)))
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-    assert got == [("ribhu", "default", None)]
+    assert got == [("ribhu", "chat", "default", None)]
 
 
 async def test_tui_flow_pushes_user_picker_on_first_run(iso, monkeypatch):
@@ -44,7 +48,7 @@ async def test_tui_flow_pushes_user_picker_on_first_run(iso, monkeypatch):
     from app.tui.screens.pickers import UserPickerScreen
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
-    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: None)
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: None)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, UserPickerScreen)
@@ -82,7 +86,7 @@ async def test_tui_down_arrow_moves_selection_on_user_picker(iso, monkeypatch):
     atomic_write_json(users.users_path(), reg)
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
-    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: None)
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: None)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, UserPickerScreen)
@@ -99,10 +103,11 @@ async def test_tui_down_arrow_moves_selection_on_user_picker(iso, monkeypatch):
 
 async def test_tui_ctrl_b_on_agent_picker_returns_to_thread_picker(iso, monkeypatch):
     """B2: pressing Ctrl+B on the AGENT picker returns to the THREAD picker that
-    preceded it. Constructed so THREAD is genuinely the first presented step
-    (a thread recorded for the user, so compute_steps doesn't skip straight to
-    AGENT), then "+ New thread" advances to AGENT (3 bundled agents ship
-    enabled) — Ctrl+B there must pop back to the thread picker."""
+    preceded it. flavour_flag="research" pre-resolves the FLAVOUR step (2
+    agents, so the AGENT step still runs downstream) so THREAD is genuinely the
+    first PRESENTED step (a thread recorded for the user, so compute_steps
+    doesn't skip straight to AGENT); "+ New thread" then advances to AGENT —
+    Ctrl+B there must pop back to the thread picker."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     from app.onboarding import threads_index as ti, users
     from app.onboarding.flow import build_initial_state
@@ -110,9 +115,14 @@ async def test_tui_ctrl_b_on_agent_picker_returns_to_thread_picker(iso, monkeypa
     from app.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen
 
     users.touch_user("ribhu")
-    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi")
-    state = build_initial_state(user_flag="ribhu", agent_flag=None, thread_flag=None)
-    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: None)
+    # flavour-core: threads_for/thread_count are flavour-scoped, so this thread
+    # must carry the SAME flavour ("research") pinned by flavour_flag below, or
+    # it would be filtered out and the THREAD step would be skipped entirely.
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi", flavour="research")
+    state = build_initial_state(
+        user_flag="ribhu", agent_flag=None, thread_flag=None, flavour_flag="research",
+    )
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: None)
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, ThreadPickerScreen)
@@ -122,6 +132,34 @@ async def test_tui_ctrl_b_on_agent_picker_returns_to_thread_picker(iso, monkeypa
         await pilot.press("ctrl+b")
         await pilot.pause()
         assert isinstance(app.screen, ThreadPickerScreen)
+
+
+async def test_tui_ctrl_b_on_thread_picker_returns_to_flavour_picker(iso, monkeypatch):
+    """B4: FLAVOUR now precedes THREAD when both are presented — Ctrl+B on the
+    THREAD picker must pop back to the FLAVOUR picker (not skip past it)."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    from app.onboarding import threads_index as ti, users
+    from app.onboarding.flow import build_initial_state
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.pickers import FlavourPickerScreen, ThreadPickerScreen
+
+    users.touch_user("ribhu")
+    # flavour-core: threads_for/thread_count are flavour-scoped — this thread
+    # must carry the flavour ("chat") that gets picked below (the alphabetically
+    # first bundled flavour, highlighted by default), or the THREAD step would
+    # be filtered to zero rows and skipped entirely.
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi", flavour="chat")
+    state = build_initial_state(user_flag="ribhu", agent_flag=None, thread_flag=None)
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: None)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, FlavourPickerScreen)
+        await pilot.press("enter")  # highlighted default = first flavour ("chat")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert isinstance(app.screen, FlavourPickerScreen)
 
 
 async def test_tui_ctrl_b_on_first_step_is_silent_no_op(iso, monkeypatch):
@@ -134,7 +172,7 @@ async def test_tui_ctrl_b_on_first_step_is_silent_no_op(iso, monkeypatch):
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
     got: list = []
-    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: got.append((u, a, t)))
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: got.append((u, f, a, t)))
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         assert isinstance(app.screen, UserPickerScreen)
@@ -180,6 +218,91 @@ def test_chat_once_requires_user_and_key(iso):
     )
     assert proc.returncode == 1
     assert "OPENROUTER_API_KEY" in proc.stderr
+
+
+async def test_tui_flow_thread_picker_delete_purges_via_checkpointer(iso, monkeypatch):
+    """The launch-time ThreadPickerScreen wires on_delete to the brief-open
+    purge (app.memory.checkpointer.delete_thread, no live engine/session yet)
+    — Del there still removes both the checkpoint (via a freshly-opened
+    checkpointer) and the threads.json entry."""
+    from contextlib import asynccontextmanager
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    from textual.widgets import Button
+
+    from app.onboarding import threads_index as ti, users
+    from app.onboarding.flow import build_initial_state
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.info_modals import ConfirmModal
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    users.touch_user("ribhu")
+    # flavour-core: tag with the SAME flavour pinned by flavour_flag below, or
+    # threads_for's flavour filter would drop this thread and skip THREAD.
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi", flavour="chat")
+
+    class _StubCheckpointer:
+        def __init__(self) -> None:
+            self.deleted: list[str] = []
+
+        async def adelete_thread(self, thread_id: str) -> None:
+            self.deleted.append(thread_id)
+
+    stub = _StubCheckpointer()
+
+    import app.memory.checkpointer as cp_mod
+
+    @asynccontextmanager
+    async def fake_get_checkpointer():
+        yield stub
+
+    monkeypatch.setattr(cp_mod, "get_checkpointer", fake_get_checkpointer)
+
+    # flavour_flag pins the flavour so THREAD is the first PRESENTED step —
+    # this test is about the thread-delete wiring, not the flavour step.
+    state = build_initial_state(
+        user_flag="ribhu", agent_flag=None, thread_flag=None, flavour_flag="chat",
+    )
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: None)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        await pilot.press("down")  # past "+ New thread" onto the recorded row
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+    assert stub.deleted == ["u_default_aaaa0001"]
+    assert "u_default_aaaa0001" not in ti.load_index()
+
+
+async def test_tui_flow_presents_flavour_picker_and_completes_quartet(iso, monkeypatch):
+    """B4: a fresh user with no flavour resolved (3 bundled flavours ship) →
+    FlavourPickerScreen is presented; picking one folds through to
+    on_flow_complete's (user, flavour, agent, thread) quartet."""
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    from app.onboarding import users
+    from app.onboarding.flow import build_initial_state
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    users.touch_user("ribhu")
+    state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
+    got: list = []
+    app = ZiroTUI(flow_state=state,
+                  on_flow_complete=lambda u, f, a, t: got.append((u, f, a, t)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, FlavourPickerScreen)
+        await pilot.press("enter")  # highlighted default = first flavour ("chat")
+        await pilot.pause()
+    assert got == [("ribhu", "chat", "default", None)]
 
 
 def test_onboarding_imports_are_torch_and_config_free():

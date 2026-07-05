@@ -3,8 +3,10 @@
 None of these mutate ``AgentState`` — they only *paint* what the stream/result
 already produced:
 
-- :class:`TranscriptLog` — the scrollback (user lines + assistant markdown + a
-  best-effort token stream).
+- :class:`TranscriptLog` — the append-only scrollback: user lines, the committed
+  reasoning summary / inline tool feed / final assistant markdown.
+- :class:`LiveTurn` — the mutable in-flight tail (the streaming reasoning OR
+  answer span); finished spans commit into the ``TranscriptLog``.
 - :class:`SidePane` — bound to ``AgentState.todos`` + ``AgentState.active_tools``.
 - :class:`StatusFooter` — agent · thread · model · token usage.
 """
@@ -14,7 +16,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from rich.markdown import Markdown
+from rich.text import Text
 from textual import events
+from textual.markup import escape as markup_escape
 from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
@@ -95,19 +99,24 @@ class HeaderBar(Static):
                 agent=store.agent_name or "—",
                 model=store.model or "—",
                 effort=store.effort or None,
+                flavour=store.flavour or None,
             )
-        for field in ("agent_name", "model", "effort"):
+        for field in ("agent_name", "flavour", "model", "effort"):
             self.watch(store, field, _session, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into the markup, so we must re-run set_session on every change).
         self.watch(store, "theme", _session, init=False)
 
     def set_session(self, *, agent: str, model: str,
-                    effort: str | None = None) -> None:
+                    effort: str | None = None, flavour: str | None = None) -> None:
+        primary = active().primary
         steel = active().secondary
         eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
+        # The flavour is the top-level container — show it as an amber badge before
+        # the agent it scopes (``flavour › agent / model``). Omitted when unset.
+        fl = f"[b][{primary}]{flavour}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
         text = (
-            f"[b]ZIRO[/b]    "
+            f"[b]ZIRO[/b]    {fl}"
             f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{eff}"
         )
         self.last_text = text
@@ -115,8 +124,11 @@ class HeaderBar(Static):
 
 
 class TranscriptLog(RichLog):
-    """Scrollback. Assistant turns render as markdown; streamed tokens accumulate
-    into an in-progress buffer that is flushed on turn end (or explicitly).
+    """Append-only scrollback. A turn commits into it at span boundaries: the
+    collapsed reasoning summary (:meth:`commit_reasoning`), the inline tool feed
+    (:meth:`commit_tool_start` / :meth:`commit_tool_end`), and the final assistant
+    reply as markdown (:meth:`add_agent`). The live streaming tail lives in the
+    separate :class:`LiveTurn` widget, not here.
 
     **Follow-the-bottom behaviour (scroll control).** ``RichLog.auto_scroll`` jumps
     to the bottom on *every* write, which yanks the view down out from under a user
@@ -131,7 +143,6 @@ class TranscriptLog(RichLog):
         kwargs.setdefault("markup", True)
         kwargs.setdefault("wrap", True)
         super().__init__(*args, **kwargs)
-        self._stream_buffer: str = ""
 
     def _at_bottom(self) -> bool:
         """True when the view is pinned to (or has never left) the bottom."""
@@ -140,13 +151,29 @@ class TranscriptLog(RichLog):
     def write(self, content: Any, *args: Any, **kwargs: Any) -> "TranscriptLog":
         """Write, but only auto-scroll when the reader is already at the bottom.
 
-        Captures the at-bottom state *before* the write (so growth doesn't fake it),
-        suppresses ``RichLog``'s own auto-scroll, then re-pins only if we were
-        following. An explicit ``scroll_end=`` (rare) is honoured verbatim."""
-        explicit = kwargs.get("scroll_end")
+        Captures the at-bottom state *before* the write (so growth doesn't fake
+        it), suppresses ``RichLog``'s own auto-scroll, then re-pins only if we
+        were following. An explicit ``scroll_end=`` (rare) is honoured verbatim.
+
+        ``scroll_end`` may arrive as a keyword OR — when Textual replays a
+        ``DeferredRender`` queued before the widget was first sized — as the 4th
+        positional after ``content`` (RichLog order: width, expand, shrink,
+        scroll_end, animate). Force it to ``False`` in whichever slot it holds;
+        adding ``scroll_end=False`` as a kwarg *alongside* a positional one
+        raises ``TypeError: got multiple values for 'scroll_end'``.
+        """
+        arglist = list(args)
+        if "scroll_end" in kwargs:
+            explicit = kwargs["scroll_end"]
+            kwargs["scroll_end"] = False  # never let RichLog force the scroll itself
+        elif len(arglist) >= 4:           # scroll_end arrived positionally (deferred replay)
+            explicit = arglist[3]
+            arglist[3] = False
+        else:
+            explicit = None
+            kwargs["scroll_end"] = False
         follow = self._at_bottom() if explicit is None else bool(explicit)
-        kwargs["scroll_end"] = False  # never let RichLog force the scroll itself
-        super().write(content, *args, **kwargs)
+        super().write(content, *arglist, **kwargs)
         if follow:
             self.scroll_end(animate=False)
         return self
@@ -165,10 +192,9 @@ class TranscriptLog(RichLog):
     def add_agent(self, text: str) -> None:
         steel = active().secondary
 
-        # A turn ended: drop any half-streamed buffer and render the final reply.
-        # Decide follow ONCE (were we at the bottom before the reply landed?), write
-        # the rows quietly, then scroll a single time only if we were following.
-        self._stream_buffer = ""
+        # A turn ended: render the final reply. Decide follow ONCE (were we at the
+        # bottom before the reply landed?), write the rows quietly, then scroll a
+        # single time only if we were following.
         follow = self._at_bottom()
         self.write("", scroll_end=False)
         self.write(f"[b][{steel}]agent[/{steel}][/b]", scroll_end=False)
@@ -176,36 +202,84 @@ class TranscriptLog(RichLog):
         if follow:
             self.scroll_end(animate=False)
 
-    def stream_token(self, chunk: object) -> None:
-        """Append a streamed token delta to the in-progress assistant line.
+    def commit_reasoning(self, seconds: float) -> None:
+        """Append the collapsed one-line reasoning summary to scrollback."""
+        secs = max(1, round(seconds))
+        self.write(f"[dim italic]⏿ thought for {secs}s[/dim italic]")
 
-        ``chunk`` is the ``("messages", (msg, metadata))`` payload value — i.e. a
-        ``(message, metadata)`` tuple — or a bare message/str. We extract text
-        defensively and accumulate; the final ``add_agent`` paints the clean reply.
-        """
-        text = self._extract_chunk_text(chunk)
-        if not text:
-            return
-        self._stream_buffer += text
+    def commit_tool_start(self, name: str, args: str) -> None:
+        """Append the inline tool-call line (persists in scrollback), preceded by a
+        blank line so consecutive tool calls read as separate blocks (not a wall)."""
+        steel = active().secondary
+        call = f"{name}({args})" if args else f"{name}()"
+        self.write("", scroll_end=False)  # separator before each tool-call block
+        self.write(f"[{steel}]⏺[/{steel}] {markup_escape(call)}")
 
-    @staticmethod
-    def _extract_chunk_text(chunk: object) -> str:
-        msg: object = chunk
-        # astream "messages" mode yields (message, metadata) tuples.
-        if isinstance(chunk, tuple) and chunk:
-            msg = chunk[0]
-        content = getattr(msg, "content", msg)
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for block in content:
-                if isinstance(block, str):
-                    parts.append(block)
-                elif isinstance(block, dict) and isinstance(block.get("text"), str):
-                    parts.append(block["text"])
-            return "".join(parts)
-        return ""
+    def commit_tool_end(self, status: str, preview: str) -> None:
+        """Append the tool-result line under its call."""
+        color = active().error if status == "error" else "dim"
+        text = preview or ("error" if status == "error" else "done")
+        self.write(f"  [{color}]⎿ {markup_escape(text)}[/{color}]")
+
+
+class LiveTurn(Static):
+    """The mutable in-progress-turn region: shows the single streaming span
+    (reasoning OR answer) currently in flight. Finished spans commit into the
+    TranscriptLog; this widget only ever holds the growing tail. Hidden when idle.
+
+    Rendered as a Rich ``Text`` (not markup) so model/tool text containing '[' is
+    never mis-parsed as console markup."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__("", *args, **kwargs)
+        self._reasoning: str = ""
+        self._answer: str = ""
+
+    def on_mount(self) -> None:
+        self.display = False
+
+    @property
+    def has_reasoning(self) -> bool:
+        return bool(self._reasoning)
+
+    @property
+    def has_answer(self) -> bool:
+        return bool(self._answer)
+
+    def push_reasoning(self, text: str) -> None:
+        self._reasoning += text
+        self._repaint()
+
+    def push_answer(self, text: str) -> None:
+        self._answer += text
+        self._repaint()
+
+    def take_reasoning(self) -> str:
+        r, self._reasoning = self._reasoning, ""
+        self._repaint()
+        return r
+
+    def take_answer(self) -> str:
+        a, self._answer = self._answer, ""
+        self._repaint()
+        return a
+
+    def clear(self) -> None:
+        self._reasoning = ""
+        self._answer = ""
+        self.display = False
+        self.update("")
+
+    def _repaint(self) -> None:
+        if self._answer:
+            self.display = True
+            self.update(Text(self._answer))
+        elif self._reasoning:
+            self.display = True
+            self.update(Text(self._reasoning, style="italic dim"))
+        else:
+            self.display = False
+            self.update("")
 
 
 class SidePane(Static):
@@ -283,6 +357,12 @@ class WorkingIndicator(Static):
         else:
             self._timer.resume()
         self._tick()
+
+    def set_phase(self, label: str) -> None:
+        """Update the spinner's label mid-turn (Thinking… / Using X… / Responding…)."""
+        self._label = label
+        if self.display:
+            self._tick()
 
     def _bind_store(self, store: "UIStore") -> None:
         """Start/stop the spinner when the store's busy flag changes."""

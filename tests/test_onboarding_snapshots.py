@@ -63,6 +63,12 @@ def test_agent_picker_snapshot(snap_compare):
     assert snap_compare(_ScreenApp(AgentPickerScreen), terminal_size=(100, 32))
 
 
+def test_flavour_picker_snapshot(snap_compare):
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    assert snap_compare(_ScreenApp(FlavourPickerScreen), terminal_size=(100, 32))
+
+
 def test_voice_setup_snapshot(snap_compare):
     from app.tui.screens.voice_setup import VoiceSetupScreen
 

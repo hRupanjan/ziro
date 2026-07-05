@@ -153,6 +153,74 @@ def test_question_modal(snap_compare):
                         run_before=run_before)
 
 
+class _StreamChunk:
+    type = "AIMessageChunk"
+    def __init__(self, *, content="", reasoning=""):
+        self.content = content
+        self.additional_kwargs = {"reasoning_content": reasoning} if reasoning else {}
+
+
+class _StreamMsg:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+_AGENT_META = {"langgraph_node": "agent"}
+
+
+def _seed_stream(app):
+    from app.tui.turn_stream import TurnStream
+    app._stream = TurnStream()
+    app._reasoning_t0 = None
+    app._answer_committed = False
+
+
+def test_live_stream_midturn(snap_compare):
+    async def run_before(pilot):
+        app = pilot.app
+        _seed_stream(app)
+        await pilot.pause()
+        app._on_event({"type": "token",
+                       "chunk": (_StreamChunk(reasoning="Deciding which files to read"), _AGENT_META)})
+        ai = _StreamMsg(type="ai", id="m1",
+                        tool_calls=[{"id": "c1", "name": "read_file", "args": {"path": "app/tui/widgets.py"}}])
+        tm = _StreamMsg(type="tool", id="m2", tool_call_id="c1", name="read_file",
+                        status="success", content="728 lines")
+        app._on_event({"type": "state", "values": {"messages": [ai], "todos": [],
+                                                    "active_tools": ["fs:read_file"], "usage": {"total_tokens": 4200}}})
+        app._on_event({"type": "state", "values": {"messages": [ai, tm], "todos": [],
+                                                    "active_tools": ["fs:read_file"], "usage": {"total_tokens": 4600}}})
+        app._on_event({"type": "token",
+                       "chunk": (_StreamChunk(content="Here is what I found in the widget code"), _AGENT_META)})
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
+
+
+def test_live_stream_completed(snap_compare):
+    from app.cli.runner import TurnResult
+
+    async def run_before(pilot):
+        app = pilot.app
+        _seed_stream(app)
+        await pilot.pause()
+        ai = _StreamMsg(type="ai", id="m1",
+                        tool_calls=[{"id": "c1", "name": "grep", "args": {"pattern": "stream_token"}}])
+        tm = _StreamMsg(type="tool", id="m2", tool_call_id="c1", name="grep",
+                        status="success", content="3 matches in 1 file")
+        app._on_event({"type": "state", "values": {"messages": [ai], "todos": [],
+                                                    "active_tools": ["fs:grep"], "usage": {}}})
+        app._on_event({"type": "state", "values": {"messages": [ai, tm], "todos": [],
+                                                    "active_tools": ["fs:grep"], "usage": {}}})
+        app._on_event({"type": "token",
+                       "chunk": (_StreamChunk(content="The buffer was never painted."), _AGENT_META)})
+        app._finalize_turn(TurnResult(thread_id="t1", agent_id="researcher",
+                                      reply="The buffer was never painted."))
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
+
+
 def test_demo_app_builds_torch_free():
     """Building the demo app must not pull torch — it serves the torch-free shell.
     Run in a fresh subprocess so torch already imported by this test session can't

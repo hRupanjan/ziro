@@ -395,6 +395,83 @@ async def test_agent_picker_lists_enabled_agents(iso):
     assert isinstance(app.result, str) and app.result  # a real agent id
 
 
+async def test_agent_picker_filters_to_active_flavour(iso):
+    """flavour-core invariant: with a flavour active, the agent picker lists ONLY
+    that flavour's member agents — an out-of-flavour agent is never selectable."""
+    from textual.widgets import OptionList
+
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    set_active_flavour(get_flavour("research"))
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#agent-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+    assert ids == {"researcher", "researcher_docker"}
+
+
+async def test_agent_picker_chat_flavour_lists_its_members(iso):
+    """The chat flavour ships [default, life_coach]; the picker lists exactly
+    those — never an out-of-flavour agent (researcher/researcher_docker)."""
+    from textual.widgets import OptionList
+
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    set_active_flavour(get_flavour("chat"))
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#agent-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+    assert ids == {"default", "life_coach"}
+
+
+async def test_flavour_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_flavour_picker_esc_cancels(iso):
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
+
+
+async def test_flavour_picker_lists_bundled_flavours(iso):
+    """The 3 bundled flavours (chat/research/safe) all show up, and Enter
+    dismisses the highlighted one's name."""
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#flavour-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+        assert ids == {"chat", "research", "safe"}
+        await pilot.press("enter")  # highlighted default = first row
+        await pilot.pause()
+    assert app.result in ids
+
+
 @pytest.mark.parametrize("make_ts, want", [
     # aware ISO stamp → a real relative age
     (lambda: (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(), "3h ago"),
@@ -574,3 +651,162 @@ async def test_all_six_onboarding_screens_are_modal_screens(iso):
             assert isinstance(app.screen, ModalScreen), factory
             # The base chat screen stays mounted underneath (dimmed, not replaced).
             assert app.screen_stack[0].query_one("#chat-body")
+
+
+# --------------------------------------------------------------------------- #
+# ConfirmModal (thread deletion — Batch 1): reusable destructive-action confirm.
+# --------------------------------------------------------------------------- #
+
+async def test_confirm_modal_delete_button_dismisses_true(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        from textual.widgets import Button
+
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_confirm_modal_cancel_button_dismisses_false(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        from textual.widgets import Button
+
+        app.screen.query_one("#confirm-cancel", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is False
+
+
+async def test_confirm_modal_esc_dismisses_false(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is False
+
+
+# --------------------------------------------------------------------------- #
+# ThreadPickerScreen delete wiring (Batch 2): Del on a real row confirms via
+# ConfirmModal, then runs on_delete and drops the row in place — the picker
+# stays open (delete several, then pick one).
+# --------------------------------------------------------------------------- #
+
+async def test_thread_picker_delete_confirms_and_removes_row(iso):
+    from textual.widgets import Button, OptionList
+
+    from app.tui.screens.info_modals import ConfirmModal
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [
+        ("t1", {"title": "Plan week", "agent": "default",
+                "last_at": "2026-07-04T10:00:00+00:00"}),
+        ("t2", {"title": "Second chat", "agent": "default",
+                "last_at": "2026-07-04T09:00:00+00:00"}),
+    ]
+    deleted: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        deleted.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")   # past "+ New thread" onto t1
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert deleted == ["t1"]
+        assert isinstance(app.screen, ThreadPickerScreen)  # stayed open
+        ol = app.screen.query_one("#thread-list", OptionList)
+        assert ol.option_count == 2  # "+ New thread" + t2
+        remaining = [ol.get_option_at_index(i).id for i in range(ol.option_count)]
+        assert "t1" not in remaining
+        assert "t2" in remaining
+    assert app.result == "UNSET"  # never dismissed
+
+
+async def test_thread_picker_delete_on_new_row_is_noop(iso):
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    calls: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        calls.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        # highlighted default = "+ New thread"
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)  # no modal pushed
+    assert calls == []
+
+
+async def test_thread_picker_delete_cancel_keeps_row(iso):
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    calls: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        calls.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        await pilot.press("escape")  # Esc = Cancel on ConfirmModal
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        ol = app.screen.query_one("#thread-list", OptionList)
+        assert ol.option_count == 2  # "+ New thread" + t1 (unchanged)
+    assert calls == []
+
+
+async def test_thread_picker_delete_without_on_delete_is_noop(iso):
+    """No ``on_delete`` wired (e.g. a bare ThreadPickerScreen(rows)) → Del is a
+    silent no-op, never a crash."""
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)  # no modal, no crash

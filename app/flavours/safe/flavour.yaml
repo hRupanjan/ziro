@@ -1,0 +1,9 @@
+# Safety-first — input and output guardrails enabled.
+name: safe
+description: Safety-first — input and output guardrails enabled.
+default_agent: default
+agents: [default, life_coach, researcher, researcher_docker]
+shared_policies:
+  guardrails_policy.yaml:
+    enable_input_guard: true
+    enable_output_guard: true

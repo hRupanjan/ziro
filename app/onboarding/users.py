@@ -57,6 +57,26 @@ def touch_user(user_id: str) -> None:
     atomic_write_json(users_path(), reg)
 
 
+def set_last_flavour(user_id: str, flavour: str) -> None:
+    """Remember the flavour ``user_id`` last selected (auto-applied by
+    ``build_initial_state`` on their next launch, unless overridden by
+    ``--flavour`` or a resolved thread/agent). Create-if-missing, like
+    ``touch_user``."""
+    reg = load_registry()
+    entry = reg["users"].setdefault(user_id, {"created_at": monotonic_now()})
+    entry["last_flavour"] = flavour
+    atomic_write_json(users_path(), reg)
+
+
+def last_flavour(user_id: str) -> str | None:
+    """``user_id``'s last-selected flavour, or ``None`` if never set / unknown user."""
+    entry = load_registry()["users"].get(user_id)
+    if not isinstance(entry, dict):
+        return None
+    value = entry.get("last_flavour")
+    return value if isinstance(value, str) else None
+
+
 def suggest_user_id() -> str:
     """The OS username sanitized to a valid id (fallback: ``you``)."""
     try:

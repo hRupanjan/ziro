@@ -5,6 +5,7 @@ Reused by the launch flow AND the in-chat /user + /threads commands."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Awaitable, Callable
 
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -111,17 +112,32 @@ class UserPickerScreen(ModalScreen[str | None]):
 class ThreadPickerScreen(ModalScreen[str | None]):
     """'+ New thread' (default) above resumable threads; dismisses id or None.
 
-    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind."""
+    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind. An
+    optional ``on_delete`` (thread deletion, Batch 2) wires a destructive Del
+    key on a highlighted REAL thread row: confirm via ``ConfirmModal``, then
+    run the async callback and — on success — drop that row from the
+    ``OptionList`` in place, staying open (delete several, then pick one)."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="ThreadPickerScreen")
     _NEW = "__new__"
 
-    BINDINGS = [Binding("escape", "new_thread", "New thread", show=False), _BACK_BINDING]
+    BINDINGS = [
+        Binding("escape", "new_thread", "New thread", show=False),
+        _BACK_BINDING,
+        Binding("delete", "delete_thread", "Delete", show=True),
+    ]
 
-    def __init__(self, rows: list[tuple[str, dict]], allow_new: bool = True) -> None:
+    def __init__(
+        self,
+        rows: list[tuple[str, dict]],
+        allow_new: bool = True,
+        on_delete: "Callable[[str], Awaitable[bool]] | None" = None,
+    ) -> None:
         super().__init__()
         self._rows = rows
         self._allow_new = allow_new
+        self._on_delete = on_delete
+        self._titles = {tid: (e.get("title") or tid) for tid, e in rows}
 
     def action_back(self) -> None:
         self.dismiss(BACK)
@@ -139,9 +155,11 @@ class ThreadPickerScreen(ModalScreen[str | None]):
             # markup=False: titles are user-authored first-message text — render
             # any Rich-markup-looking brackets literally instead of parsing them.
             yield OptionList(*options, id="thread-list", markup=False)
-            hint = "Enter to choose · Esc for new thread" if self._allow_new \
-                else "Enter to choose · Esc to cancel"
-            yield Static(hint, id="pick-hint")
+            hint_bits = ["Enter to choose"]
+            hint_bits.append("Esc for new thread" if self._allow_new else "Esc to cancel")
+            if self._on_delete is not None:
+                hint_bits.append("Del to delete")
+            yield Static("  ·  ".join(hint_bits), id="pick-hint")
 
     def action_new_thread(self) -> None:
         # allow_new=True: Esc picks "+ New thread" (the default highlighted row).
@@ -155,6 +173,41 @@ class ThreadPickerScreen(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(None if event.option.id == self._NEW else str(event.option.id))
+
+    def action_delete_thread(self) -> None:
+        """Del on a highlighted REAL thread row -> confirm -> on confirm, run
+        ``on_delete`` and drop the row in place. A no-op when ``on_delete``
+        isn't wired, nothing is highlighted, or the highlighted row IS the
+        "+ New thread" sentinel."""
+        if self._on_delete is None:
+            return
+        ol = self.query_one("#thread-list", OptionList)
+        idx = ol.highlighted
+        if idx is None:
+            return
+        option = ol.get_option_at_index(idx)
+        tid = option.id
+        if tid is None or tid == self._NEW:
+            return
+        title = self._titles.get(tid, tid)
+
+        from app.tui.screens.info_modals import ConfirmModal
+
+        def _after_confirm(ok: bool | None) -> None:
+            if ok:
+                self.run_worker(self._do_delete(tid), exclusive=False)
+
+        self.app.push_screen(
+            ConfirmModal(f"Delete '{title}' and its conversation? This can't be undone."),
+            _after_confirm,
+        )
+
+    async def _do_delete(self, tid: str) -> None:
+        assert self._on_delete is not None
+        ok = await self._on_delete(tid)
+        if ok:
+            self.query_one("#thread-list", OptionList).remove_option(tid)
+            self._titles.pop(tid, None)
 
 
 class AgentPickerScreen(ModalScreen[str | None]):
@@ -174,10 +227,16 @@ class AgentPickerScreen(ModalScreen[str | None]):
         self.dismiss(BACK)
 
     def compose(self) -> ComposeResult:
+        # flavour-core invariant: scope the list to the active flavour's members
+        # (an out-of-flavour agent is never selectable). flavour_runtime is
+        # config-free, so this keeps the screen torch/config-free.
         from app.core.agent_profiles import list_agent_profiles
+        from app.core.flavour_runtime import active_flavour
 
+        man = active_flavour()
+        name = man.name if man is not None else None
         options = []
-        for p in list_agent_profiles():
+        for p in list_agent_profiles(flavour=name):
             model = p.model or "env default"
             options.append(Option(f"{p.name}  ·  {model}\n  {p.description}",
                                   id=p.agent_id))
@@ -189,6 +248,41 @@ class AgentPickerScreen(ModalScreen[str | None]):
 
     def on_mount(self) -> None:
         self.query_one("#agent-list", OptionList).focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(str(event.option.id))
+
+
+class FlavourPickerScreen(ModalScreen[str | None]):
+    """One row per flavour (name · description); dismisses the flavour name,
+    ``None`` on Esc/cancel, or the B2 BACK sentinel on Ctrl+B. Same visual
+    family as ``AgentPickerScreen`` (copied verbatim, swapped source/labels).
+
+    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind."""
+
+    DEFAULT_CSS = _BOX_CSS.format(cls="FlavourPickerScreen")
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False), _BACK_BINDING]
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def action_back(self) -> None:
+        self.dismiss(BACK)
+
+    def compose(self) -> ComposeResult:
+        from app.core.agent_profiles import all_flavours
+
+        options = []
+        for m in all_flavours():
+            options.append(Option(f"{m.name}  ·  {m.description}", id=m.name))
+        with Vertical(id="pick-box"):
+            yield Static("Pick a flavour", id="pick-title")
+            # markup=False: names/descriptions come from flavours/<name>/flavour.yaml — plain text.
+            yield OptionList(*options, id="flavour-list", markup=False)
+            yield Static("Enter to choose", id="pick-hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#flavour-list", OptionList).focus()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(str(event.option.id))

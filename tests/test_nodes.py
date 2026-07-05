@@ -107,3 +107,110 @@ def test_agent_node_binds_active_tools(monkeypatch, tmp_path):
 
     bound_tools = fake_llm.bind_tools.call_args[0][0]
     assert any(t.name == "demo_tool" for t in bound_tools)
+
+
+# --------------------------------------------------------------------------- #
+# flavour-core (Phase C): memory keys on (user, flavour), falling back to
+# agent_id when no flavour is in the config (subagents, legacy). Supersedes the
+# N2 memory_scope/owner_agent mechanism (removed).
+# --------------------------------------------------------------------------- #
+
+def test_agent_node_memory_key_flavour_beats_agent_id(monkeypatch, tmp_path):
+    """A config carrying both flavour and agent_id — load_memories must be
+    called with the flavour, not the live agent_id."""
+    monkeypatch.chdir(tmp_path)
+
+    import app.core.config as config
+    importlib.reload(config)
+
+    import app.graph.nodes as nodes_mod
+    importlib.reload(nodes_mod)
+
+    node, _fake_llm = _make_node(nodes_mod, tmp_path)
+
+    recorded: dict = {}
+
+    def fake_load_memories(store, user_id, agent_id, top_n=None, cfg=None):
+        recorded["agent_id"] = agent_id
+        return []
+
+    monkeypatch.setattr(nodes_mod, "load_memories", fake_load_memories)
+
+    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
+    node(
+        state,
+        {"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
+    )
+
+    assert recorded["agent_id"] == "chat"
+
+
+def test_agent_node_memory_key_falls_back_to_agent_id(monkeypatch, tmp_path):
+    """Backward compat: no flavour in config (subagents, legacy) → load_memories
+    still gets agent_id, exactly like today."""
+    monkeypatch.chdir(tmp_path)
+
+    import app.core.config as config
+    importlib.reload(config)
+
+    import app.graph.nodes as nodes_mod
+    importlib.reload(nodes_mod)
+
+    node, _fake_llm = _make_node(nodes_mod, tmp_path)
+
+    recorded: dict = {}
+
+    def fake_load_memories(store, user_id, agent_id, top_n=None, cfg=None):
+        recorded["agent_id"] = agent_id
+        return []
+
+    monkeypatch.setattr(nodes_mod, "load_memories", fake_load_memories)
+
+    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
+    node(state, {"configurable": {"user_id": "u1", "agent_id": "scopeB"}})
+
+    assert recorded["agent_id"] == "scopeB"
+
+
+def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
+    """Same resolution at the save_memory tool site: flavour beats the live
+    agent_id when both are present in the config."""
+    import app.graph.nodes as nodes_mod
+
+    store = InMemoryStore()
+    recorded: dict = {}
+
+    def fake_save_memory(store, user_id, content, agent_id, cfg=None):
+        recorded["agent_id"] = agent_id
+
+    monkeypatch.setattr(nodes_mod, "_save_memory", fake_save_memory)
+
+    (save_memory_tool,) = nodes_mod.make_memory_tools(store)
+    save_memory_tool.invoke(
+        {"content": "likes tea"},
+        config={"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
+    )
+
+    assert recorded["agent_id"] == "chat"
+
+
+def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
+    """Backward compat: no flavour in config → save_memory still gets
+    agent_id, exactly like today."""
+    import app.graph.nodes as nodes_mod
+
+    store = InMemoryStore()
+    recorded: dict = {}
+
+    def fake_save_memory(store, user_id, content, agent_id, cfg=None):
+        recorded["agent_id"] = agent_id
+
+    monkeypatch.setattr(nodes_mod, "_save_memory", fake_save_memory)
+
+    (save_memory_tool,) = nodes_mod.make_memory_tools(store)
+    save_memory_tool.invoke(
+        {"content": "likes tea"},
+        config={"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
+    )
+
+    assert recorded["agent_id"] == "scopeB"

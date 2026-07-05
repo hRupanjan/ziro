@@ -1,0 +1,95 @@
+"""Batch 1 — thread-delete orchestrator (``app/memory/checkpointer.py``):
+``purge_thread`` (checkpoint-only, opens its own ``get_checkpointer``) and
+``delete_thread`` (purge + drop the ``threads.json`` entry, best-effort,
+never raises)."""
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+
+import pytest
+
+
+@pytest.fixture()
+def ws(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    return tmp_path
+
+
+class _StubCheckpointer:
+    def __init__(self, *, raise_on_delete: bool = False) -> None:
+        self.deleted: list[str] = []
+        self._raise = raise_on_delete
+
+    async def adelete_thread(self, thread_id: str) -> None:
+        if self._raise:
+            raise RuntimeError("boom")
+        self.deleted.append(thread_id)
+
+
+async def test_delete_thread_purges_and_removes_entry(ws):
+    from app.memory.checkpointer import delete_thread
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
+    stub = _StubCheckpointer()
+
+    result = await delete_thread("u1_default_aaaa0001", checkpointer=stub)
+
+    assert result is True
+    assert stub.deleted == ["u1_default_aaaa0001"]
+    assert "u1_default_aaaa0001" not in ti.load_index()
+
+
+async def test_delete_thread_swallows_checkpointer_errors(ws):
+    """A raising checkpointer must not prevent (or crash) the entry removal —
+    best-effort purge + entry drop."""
+    from app.memory.checkpointer import delete_thread
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
+    stub = _StubCheckpointer(raise_on_delete=True)
+
+    result = await delete_thread("u1_default_aaaa0001", checkpointer=stub)
+
+    assert result is True
+    assert "u1_default_aaaa0001" not in ti.load_index()
+
+
+async def test_delete_thread_missing_entry_returns_false(ws):
+    from app.memory.checkpointer import delete_thread
+
+    stub = _StubCheckpointer()
+    result = await delete_thread("nope", checkpointer=stub)
+
+    assert result is False
+    assert stub.deleted == ["nope"]  # purge is still attempted
+
+
+async def test_purge_thread_uses_get_checkpointer(ws, monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    stub = _StubCheckpointer()
+
+    @asynccontextmanager
+    async def fake_get_checkpointer():
+        yield stub
+
+    monkeypatch.setattr(cp_mod, "get_checkpointer", fake_get_checkpointer)
+
+    await cp_mod.purge_thread("u1_default_aaaa0001")
+
+    assert stub.deleted == ["u1_default_aaaa0001"]
+
+
+async def test_purge_thread_never_raises(ws, monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    @asynccontextmanager
+    async def fake_get_checkpointer():
+        raise RuntimeError("boom")
+        yield  # pragma: no cover — unreachable, keeps this an async generator
+
+    monkeypatch.setattr(cp_mod, "get_checkpointer", fake_get_checkpointer)
+
+    await cp_mod.purge_thread("nope")  # must not raise

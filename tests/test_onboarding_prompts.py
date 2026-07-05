@@ -15,8 +15,9 @@ def iso(tmp_path, monkeypatch):
 
 
 def test_console_flow_first_run(iso, monkeypatch):
-    """Wizard key prompt (getpass) → user prompt → agent pick → done.
-    (3 bundled agents ship enabled, so the agent step runs.)"""
+    """Wizard key prompt (getpass) → user prompt → flavour pick → agent pick →
+    done. (Picking the "research" flavour keeps 2 agents in play, so the agent
+    step still runs — "chat"/"safe" would skip it, having only 1.)"""
     from app.onboarding import prompts
     from app.onboarding.flow import build_initial_state
 
@@ -25,13 +26,14 @@ def test_console_flow_first_run(iso, monkeypatch):
 
     monkeypatch.setattr(prompts, "check_openrouter_key", fake_check)
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-or-console")
-    # Enter skips the model prompt; "ribhu" = user id; "1" = first agent.
-    answers = iter(["", "ribhu", "1"])
+    # Enter skips the model prompt; "ribhu" = user id; "2" = the "research"
+    # flavour (chat, research, safe — alphabetical); "1" = first agent.
+    answers = iter(["", "ribhu", "2", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
-    user, agent, thread = prompts.run_flow_console(state)
-    assert user == "ribhu" and thread is None and agent
+    user, flavour, agent, thread = prompts.run_flow_console(state)
+    assert user == "ribhu" and thread is None and agent and flavour == "research"
 
     from app.onboarding.env_store import read_env_file
 
@@ -44,13 +46,16 @@ def test_console_flow_thread_pick(iso, monkeypatch):
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     users.touch_user("u")
-    ti.record_turn("u_default_aaaa0001", "u", "default", "old chat")
-    answers = iter(["1"])  # pick thread #1 (0 = new)
+    # flavour-core (Phase C): the THREAD step's list is flavour-scoped, and the
+    # FLAVOUR step runs BEFORE it — so a thread must carry the SAME flavour
+    # ("chat") that gets picked below, or it would be filtered out of the list.
+    ti.record_turn("u_default_aaaa0001", "u", "default", "old chat", flavour="chat")
+    answers = iter(["1", "1"])  # 1st: pick the "chat" flavour; 2nd: thread #1 (0=new)
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
-    user, agent, thread = prompts.run_flow_console(state)
-    assert thread == "u_default_aaaa0001" and agent == "default"
+    user, flavour, agent, thread = prompts.run_flow_console(state)
+    assert thread == "u_default_aaaa0001" and agent == "default" and flavour == "chat"
 
 
 def test_console_flow_eof_exits_cleanly(iso, monkeypatch):
@@ -73,26 +78,30 @@ def test_console_flow_eof_exits_cleanly(iso, monkeypatch):
 
 
 def test_console_flow_back_then_forward_again(iso, monkeypatch):
-    """B2: walk forward past the USER step, 'b' at the AGENT step returns to the
-    USER prompt, then walking forward again reaches a well-defined final trio.
-    (0 threads for a fresh user + 3 bundled agents ⇒ USER then AGENT, no THREAD
-    step in between — the simplest 2-step sequence to exercise back+forward.)"""
-    from app.core.agent_profiles import list_agent_profiles
+    """B2: walk forward past the USER step, 'b' at the FLAVOUR step returns to
+    the USER prompt, then walking forward again reaches a well-defined final
+    trio. (0 threads for a fresh user ⇒ USER then FLAVOUR, no THREAD step in
+    between — the simplest 2-step sequence to exercise back+forward.)
+
+    The agent is pinned so only USER and FLAVOUR — the steps under test — run,
+    keeping this focused on back/forward navigation and robust to a flavour's
+    member-agent count (``chat`` gained a 2nd agent, which would otherwise add an
+    AGENT step). Mirrors ``test_console_flow_back_at_first_step_is_noop``."""
     from app.onboarding import prompts
     from app.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")  # skip the wizard step
-    # USER prompt "alice" (forward) → AGENT prompt "b" (back to USER) →
-    # USER prompt "alice" again (forward) → AGENT prompt "2" (forward, done).
-    answers = iter(["alice", "b", "alice", "2"])
+    # USER prompt "alice" (forward) → FLAVOUR prompt "b" (back to USER) →
+    # USER prompt "alice" again (forward) → FLAVOUR prompt "1" (forward, done).
+    answers = iter(["alice", "b", "alice", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
-    user, agent, thread = prompts.run_flow_console(state)
+    state.agent_id = "default"  # pin the agent → AGENT step skipped (see docstring)
+    user, flavour, agent, thread = prompts.run_flow_console(state)
 
-    profiles = list_agent_profiles()
     assert user == "alice" and thread is None
-    assert agent == profiles[1].agent_id
+    assert flavour == "chat" and agent == "default"
 
 
 def test_console_flow_back_at_first_step_is_noop(iso, monkeypatch):
@@ -102,15 +111,17 @@ def test_console_flow_back_at_first_step_is_noop(iso, monkeypatch):
     from app.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    answers = iter(["b", "alice"])  # "b" is a no-op, then a real user id
+    # "b" is a no-op at the (first) USER prompt, then a real user id; "1" then
+    # picks the (only remaining) FLAVOUR step ("chat").
+    answers = iter(["b", "alice", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
-    # 1 bundled agent registered is enough to skip the AGENT step here — pin
-    # agent_flag so only the USER step (the one under test) is exercised.
+    # Pin the agent so only USER (and now FLAVOUR) — the steps under test — run.
     state.agent_id = "default"
-    user, agent, thread = prompts.run_flow_console(state)
+    user, flavour, agent, thread = prompts.run_flow_console(state)
     assert user == "alice" and agent == "default" and thread is None
+    assert flavour == "chat"
 
 
 def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
@@ -130,9 +141,86 @@ def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
     monkeypatch.setattr(prompts, "check_openrouter_key", boom)
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
 
+    # flavour_flag pins the flavour (like agent_flag pins the agent) so the
+    # FLAVOUR step — unresolved for a brand-new "ribhu" — doesn't need a
+    # console answer here; it's covered by the dedicated flavour prompt tests.
     state = build_initial_state(
         user_flag=None, agent_flag="default", thread_flag=None, setup_forced=True,
+        flavour_flag="chat",
     )
-    user, agent, thread = prompts.run_flow_console(state)
-    assert user == "ribhu" and agent == "default" and thread is None
+    user, flavour, agent, thread = prompts.run_flow_console(state)
+    assert user == "ribhu" and agent == "default" and thread is None and flavour == "chat"
     assert read_env_file()["OPENROUTER_API_KEY"] == "sk-or-old1234"
+
+
+def test_console_flavour_prompt_picks_by_number(iso, monkeypatch):
+    """B3: the flavour console prompt (mirrors _agent_console) numbers
+    all_flavours() and applies the pick via apply_flavour_choice."""
+    from app.onboarding import prompts
+    from app.onboarding.flow import build_initial_state
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    # "alice" resolves the USER step; "2" picks the "research" flavour
+    # (chat, research, safe — alphabetical); pinned agent skips the AGENT step.
+    answers = iter(["alice", "2"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+
+    state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
+    user, flavour, agent, thread = prompts.run_flow_console(state)
+    assert user == "alice" and flavour == "research" and agent == "default"
+
+
+def test_console_flavour_prompt_back_returns_to_user(iso, monkeypatch):
+    """B3: 'b' at the flavour prompt returns to the USER prompt (mirrors the
+    agent step's back-nav test)."""
+    from app.onboarding import prompts
+    from app.onboarding.flow import build_initial_state
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    answers = iter(["alice", "b", "alice", "1"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+
+    state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
+    user, flavour, agent, thread = prompts.run_flow_console(state)
+    assert user == "alice" and flavour == "chat" and agent == "default"
+
+
+def test_thread_console_filters_to_state_flavour(iso, monkeypatch, capsys):
+    """flavour-core (Phase C): the thread console prompt lists only the
+    CURRENT flavour's threads — a thread recorded under a different flavour
+    is never offered."""
+    from app.onboarding import prompts, threads_index as ti
+    from app.onboarding.flow import FlowState
+
+    ti.record_turn("u_default_aaaa0001", "u", "default", "chat thread", flavour="chat")
+    ti.record_turn("u_researcher_bbbb0002", "u", "researcher", "research thread",
+                    flavour="research")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "0")  # "+ New thread"
+    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
+                       key_present=True, user_id="u", flavour="chat")
+    went_back = prompts._thread_console(state)
+    assert went_back is False
+    out = capsys.readouterr().out
+    assert "chat thread" in out
+    assert "research thread" not in out
+
+
+def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):
+    """flavour-core invariant: the agent console prompt lists ONLY the active
+    flavour's member agents, and the resolved pick is always one of them —
+    an out-of-flavour agent is never offered."""
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.onboarding import prompts
+    from app.onboarding.flow import FlowState
+
+    set_active_flavour(get_flavour("research"))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "1")
+    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
+                      key_present=True, user_id="u", flavour="research")
+    went_back = prompts._agent_console(state)
+    assert went_back is False
+    out = capsys.readouterr().out
+    assert "(researcher)" in out and "(researcher_docker)" in out
+    assert "(default)" not in out  # out-of-flavour agent never listed
+    assert state.agent_id in {"researcher", "researcher_docker"}

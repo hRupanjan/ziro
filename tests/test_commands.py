@@ -167,6 +167,9 @@ def test_make_config_shape():
         "thread_id": "u1_researcher_abc123",
         "user_id": "u1",
         "agent_id": "researcher",
+        # flavour-core (Phase C): no flavour was passed to make_session() here —
+        # graph nodes fall back to keying memory on agent_id.
+        "flavour": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 
@@ -222,6 +225,23 @@ def test_thread_no_arg_lists_or_hints_when_empty(monkeypatch, tmp_path):
     assert "No indexed threads yet" in con.text
 
 
+def test_thread_no_arg_lists_scoped_to_session_flavour(monkeypatch, tmp_path):
+    """flavour-core (Phase C): the in-chat /thread (no arg) list is scoped to
+    the session's CURRENT flavour — a thread recorded under a different
+    flavour is never offered."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    from app.onboarding.threads_index import record_turn
+
+    record_turn("u1_default_aaaa0001", "u1", "default", "chat thread", flavour="chat")
+    record_turn("u1_researcher_bbbb0002", "u1", "researcher", "research thread",
+                flavour="research")
+    s = make_session(flavour="chat")
+    con = FakeConsole()
+    s.commands.get("thread").handler(s, "", con)
+    assert "chat thread" in con.text
+    assert "research thread" not in con.text
+
+
 def test_quit_returns_quit_true():
     s = make_session()
     res = s.commands.get("quit").handler(s, "", FakeConsole())
@@ -243,6 +263,67 @@ def test_agent_no_arg_lists_agents():
     res = s.commands.get("agent").handler(s, "", con)
     assert s.pending_coro is None
     assert "Available agents" in con.text
+
+
+def test_agent_no_arg_list_filters_to_active_flavour():
+    """flavour-core invariant: the mid-session /agent list is scoped to the
+    active flavour's members — an out-of-flavour agent is never surfaced. Build
+    the session WITH flavour="research" so its __post_init__ activates the
+    flavour (the realistic launch path)."""
+    s = make_session(flavour="research")  # __post_init__ activates the flavour
+    con = FakeConsole()
+    s.commands.get("agent").handler(s, "", con)
+    assert "(researcher)" in con.text and "(researcher_docker)" in con.text
+    assert "(default)" not in con.text  # out-of-flavour agent never listed
+
+
+# --------------------------------------------------------------------------- #
+# flavour-core (Phase C): /flavour + ChatSession.rebuild_for_flavour
+# --------------------------------------------------------------------------- #
+
+def test_flavour_no_arg_lists_flavours_and_current():
+    s = make_session(flavour="chat")
+    con = FakeConsole()
+    res = s.commands.get("flavour").handler(s, "", con)
+    assert s.pending_coro is None  # listing never queues a rebuild
+    assert "chat" in con.text and "research" in con.text and "safe" in con.text
+    assert "chat" in con.text.split("Current:")[-1]  # current flavour echoed
+
+
+def test_flavour_with_arg_queues_pending_coro():
+    s = make_session()
+    res = s.commands.get("flavour").handler(s, "research", FakeConsole())
+    assert s.pending_coro is not None
+    s.pending_coro.close()  # don't actually run the rebuild
+
+
+def test_rebuild_for_flavour_rescopes_session(monkeypatch):
+    """/flavour <name>: activates the flavour process-wide, rebuilds under its
+    default agent (a FRESH thread — a flavour switch is not sticky like
+    /agent), and persists it as the user's last flavour."""
+    calls: dict[str, Any] = {}
+
+    async def fake_rebuild_for_agent(self, agent_id):
+        calls["rebuild_agent"] = agent_id
+        self.profile = FakeProfile(agent_id=agent_id)
+
+    monkeypatch.setattr(ChatSession, "rebuild_for_agent", fake_rebuild_for_agent)
+    monkeypatch.setattr(
+        "app.onboarding.users.set_last_flavour",
+        lambda user, name: calls.setdefault("last_flavour", (user, name)),
+    )
+
+    s = make_session()
+    old_thread = s.thread_id
+    asyncio.run(s.rebuild_for_flavour("research"))
+
+    assert s.flavour == "research"
+    from app.core import flavour_runtime as fr
+
+    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
+    assert calls["rebuild_agent"] == "researcher"  # research's default_agent
+    assert calls["last_flavour"] == ("u1", "research")
+    assert s.thread_id != old_thread  # fresh thread, unlike a sticky /agent switch
 
 
 def test_skills_lists_library_without_running_a_turn(monkeypatch):
@@ -400,8 +481,30 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     assert s.tool_registry == "NEW_REG"
     assert s.graph == "NEW_GRAPH"
     assert s.active_model == "env/model"
-    assert s.thread_id != old_thread  # fresh thread on switch
+    # N2: switching agent KEEPS the current thread + its history (previously this
+    # minted a fresh thread_id, throwing the conversation away).
+    assert s.thread_id == old_thread
     assert s.config["configurable"]["agent_id"] == "default"
+
+
+def test_agent_switch_keeps_flavour_scoped_memory_key():
+    """flavour-core (Phase C): memory is keyed by flavour, not by the live
+    agent — so a live agent switch WITHIN the same flavour never changes the
+    memory-scope key the config carries, even though ``agent_id`` itself does.
+    Supersedes the retired N2 agent-pinned memory-key mechanism (a thread's
+    memory used to stick to its CREATING agent; now it sticks to its flavour,
+    which every member agent already shares)."""
+    s = make_session(flavour="research", thread_id="u1_researcher_aaaa1111")
+    before = s._make_config()
+    assert before["configurable"]["flavour"] == "research"
+
+    # Simulate a live agent switch within the SAME flavour — the heavy async
+    # rebuild plumbing (llm/registry/graph) is exercised elsewhere; this
+    # isolates the config-shape invariant the memory keying depends on.
+    s.profile = FakeProfile(agent_id="researcher_docker")
+    after = s._make_config()
+    assert after["configurable"]["agent_id"] == "researcher_docker"
+    assert after["configurable"]["flavour"] == "research"  # unchanged by the switch
 
 
 def test_rebuild_for_agent_rejects_disabled(monkeypatch):
@@ -454,12 +557,12 @@ def test_both_entry_points_use_register_builtins():
     r2 = CommandRegistry()
     register_builtins(r2)
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
-    # the shipped set is stable (19 -> 15: /clear /theme /flavour retired,
-    # /threads collapsed into /thread as an alias)
+    # the shipped set: /clear/theme retired, /threads collapsed into /thread as
+    # an alias — and flavour-core (Phase C) brings /flavour back (16 total).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
-        "capability", "user", "settings",
+        "capability", "user", "settings", "flavour",
     }
 
 
@@ -502,6 +605,9 @@ def test_is_safe_while_busy_recognizes_popup_and_help():
     assert is_safe_while_busy("/model x")
     assert is_safe_while_busy("/capability")
     assert is_safe_while_busy("/cap")
+    # flavour-core (Phase C): /flavour opens a picker too — same contract.
+    assert is_safe_while_busy("/flavour")
+    assert is_safe_while_busy("/flavour research")  # arg form too — same command name
     # turn / session-mutating commands with no popup are NOT safe to run mid-turn
     assert not is_safe_while_busy("/clear")
     assert not is_safe_while_busy("hello")      # plain text
@@ -789,7 +895,6 @@ def test_retired_commands_hint_and_consume():
     out = console.export_text()
     assert "merged into /thread new" in out
     assert "moved into /settings" in out
-    assert "capability bundles return" in out
 
 
 def test_unknown_command_still_falls_through():

@@ -17,7 +17,7 @@ def test_bundled_flavours_resolve(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))
     monkeypatch.delenv("ZIRO_PROJECT", raising=False)
     names = set(ap.list_flavour_names())
-    assert {"minimal", "research", "coder", "voice-assistant", "guarded"} <= names
+    assert {"chat", "research", "safe"} <= names
 
 
 def test_bundled_flavours_reference_real_ids(monkeypatch, tmp_path) -> None:
@@ -37,11 +37,14 @@ def test_bundled_flavours_reference_real_ids(monkeypatch, tmp_path) -> None:
 def test_project_flavour_shadows_bundled(monkeypatch, tmp_path) -> None:
     proj = tmp_path / "proj"
     fdir = proj / ".ziro" / "flavours"
-    fdir.mkdir(parents=True)
-    (fdir / "research.yaml").write_text(
+    (fdir / "research").mkdir(parents=True)
+    (fdir / "research" / "flavour.yaml").write_text(
         "name: research\ndescription: PROJECT research\ndefault_agent: default\n"
     )
-    (fdir / "myflavour.yaml").write_text("name: myflavour\ndefault_agent: default\n")
+    (fdir / "myflavour").mkdir(parents=True)
+    (fdir / "myflavour" / "flavour.yaml").write_text(
+        "name: myflavour\ndefault_agent: default\n"
+    )
     monkeypatch.setenv("ZIRO_PROJECT", str(proj))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))
     man = ap.get_flavour("research")
@@ -57,16 +60,20 @@ def test_get_flavour_unknown_raises(monkeypatch, tmp_path) -> None:
 
 
 def test_malformed_manifest_degrades(tmp_path) -> None:
-    p = tmp_path / "broken.yaml"
+    d = tmp_path / "broken"
+    d.mkdir()
+    p = d / "flavour.yaml"
     p.write_text(": : not yaml : :\n")
     man = load_flavour(p)
-    assert man.name == "broken"      # stem fallback
+    assert man.name == "broken"      # folder-name fallback
     assert man.default_agent == "default"
     assert man.capabilities == ()
 
 
 def test_manifest_carries_provider_and_effort(tmp_path) -> None:
-    p = tmp_path / "x.yaml"
+    d = tmp_path / "x"
+    d.mkdir()
+    p = d / "flavour.yaml"
     p.write_text(
         "name: x\ndefault_agent: default\nmodel: m\nprovider: openrouter\n"
         "reasoning_effort: low\n"
@@ -151,19 +158,61 @@ def test_apply_flavour_unavailable_capability_still_swaps() -> None:
 
 
 def test_init_flavour_seeds_and_overrides(monkeypatch, tmp_path) -> None:
-    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))
-    monkeypatch.delenv("ZIRO_PROJECT", raising=False)
+    # A project-layer flavour (independent of whichever bundled flavours ship)
+    # so this test keeps covering init_project's per-agent `policies` merge
+    # regardless of the bundled set (chat/research/safe carry no top-level
+    # `policies`, only `shared_policies`, which init_project does not read).
+    home = tmp_path / "nouser"
+    proj = tmp_path / "proj"
+    fdir = proj / ".ziro" / "flavours" / "myflavour"
+    fdir.mkdir(parents=True)
+    (fdir / "flavour.yaml").write_text(
+        "name: myflavour\ndefault_agent: researcher\nagents: [researcher]\n"
+        "policies:\n  researcher/shell_policy.yaml:\n    enabled: true\n    mode: host\n"
+        "    timeout_s: 999\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ZIRO_HOME", str(home))
+    monkeypatch.setenv("ZIRO_PROJECT", str(proj))
     from app.cli.init import init_project
     import yaml
 
-    root = init_project(tmp_path, flavour="coder")
-    # seeded from the coder flavour's default_agent (researcher)
+    target = tmp_path / "target"
+    root = init_project(target, flavour="myflavour")
+    # seeded from the flavour's default_agent (researcher)
     assert (root / "agents" / "researcher" / "meta.yaml").is_file()
     reg = yaml.safe_load((root / "agents" / "researcher" / "registry.yaml").read_text()) \
         if (root / "agents" / "researcher" / "registry.yaml").exists() \
         else yaml.safe_load((root / "agents" / "registry.yaml").read_text())
     assert reg["default"] == "researcher"
-    # coder's shell override merged in
+    # the flavour's per-agent shell override merged in (timeout_s differs from the
+    # bundled researcher agent's own shipped default of 30, so this proves the
+    # merge happened rather than just the base file being copied unmodified)
     shell = yaml.safe_load((root / "agents" / "researcher" / "shell_policy.yaml").read_text())
     assert shell["enabled"] is True
     assert shell["mode"] == "host"
+    assert shell["timeout_s"] == 999
+
+
+# --- shared_policies (Phase A / flavour-core) -------------------------------
+
+
+def test_shared_policies_parsed(tmp_path):
+    from app.core.flavours import load_flavour
+    p = tmp_path / "x.yaml"
+    p.write_text(
+        "name: x\ndescription: d\ndefault_agent: default\n"
+        "agents: [default]\n"
+        "shared_policies:\n  guardrails_policy.yaml:\n    enable_input_guard: true\n",
+        encoding="utf-8",
+    )
+    m = load_flavour(p)
+    assert m.shared_policies == {"guardrails_policy.yaml": {"enable_input_guard": True}}
+
+
+def test_bundled_flavours_are_chat_research_safe():
+    from app.core.agent_profiles import all_flavours
+    names = {f.name for f in all_flavours()}
+    assert {"chat", "research", "safe"} <= names
+    research = next(f for f in all_flavours() if f.name == "research")
+    assert set(research.agents) == {"researcher", "researcher_docker"}

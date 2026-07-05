@@ -11,6 +11,7 @@ ziro                                       # first run: in-TUI setup wizard (API
 ziro setup                                 # re-run the setup wizard (prefilled)
 python -m app.main --user <USER_ID>            # start chat session (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>    # start with a specific agent
+python -m app.main --user <USER_ID> --flavour <FLAVOUR_ID>  # start scoped to a flavour (chat|research|safe)
 python -m app.main --user <USER_ID> --thread <THREAD_ID>  # resume session
 python -m app.main --user <USER_ID> --no-tui              # force the plain rich REPL (F12)
 python -m app.main --user <USER_ID> --voice               # push-to-talk voice I/O (F11; needs voice_policy.yaml enabled)
@@ -248,7 +249,12 @@ model/theme, …).
   a background LLM call (via `app/core/thread_titles.py`) generates a short name
   ("Product Launch Planning"-style); truncated-first-message is the permanent
   fallback (`title_source` fallback→llm in `<DATA_DIR>/threads.json`); headless
-  turns don't generate titles.
+  turns don't generate titles. **Thread deletion** — threads are permanently
+  deletable (index entry + checkpointed conversation, never memory) from the
+  in-chat `/threads` picker (Del key, confirm modal), the launch-time thread
+  picker, and the REPL `/thread delete <n|id>` (alias `rm`); deleting the
+  current thread starts a fresh one (`app/memory/checkpointer.py::delete_thread`,
+  `ChatSession.delete_thread`/`TurnRunner.delete_thread`).
 - **Instant popups, deferred mutations** — `/settings`, `/thread`/`/threads`/
   `/resume`, `/user`, and `/voice` open their popup instantly over the chat even
   mid-turn (`SAFE_WHILE_BUSY_COMMANDS` in `app/commands/builtins.py`), while any
@@ -256,6 +262,120 @@ model/theme, …).
   install-and-enable) defers via `ZiroTUI._deferred_actions`/`_defer_or_run` and
   applies at the next turn-end boundary instead of racing the running turn.
 - See `docs/superpowers/specs/2026-07-04-first-run-onboarding-design.md`.
+
+### Flavours (top-level)
+
+A **flavour** is a top-level container selected once at launch — before user/
+agent/thread — that scopes which agents are visible, which threads exist, and
+one shared long-term memory, and overlays a common policy baseline onto its
+member agents. Bundled flavours: `chat` (`agents: [default]`), `research`
+(`agents: [researcher, researcher_docker]`, default `researcher`, lighter
+guardrails + webfetch/shell on), `safe` (`agents: [default]`, guardrails
+forced on). Selecting/switching a flavour is **scope-only** — it never writes
+a policy file (contrast with `ziro init --flavour`, below).
+
+- **`app/core/flavour_runtime.py`** — the process-level active flavour:
+  `set_active_flavour(manifest | None)` / `active_flavour()`. Fixed per
+  session (a process-global, like the active-theme singleton). Config-free,
+  torch-free. `flavour_overrides(agent_id, filename)` merges a flavour's
+  `shared_policies[filename]` with its per-agent `policies["<agent>/<file>"]`
+  (per-agent wins on a clash) and is consumed by `AgentProfile.load_shell_config`
+  / `load_voice_config` / `load_webfetch_config` / `load_policies` (guardrails)
+  — each accepts an `overrides: dict | None` merged onto the parsed YAML
+  **before** the config object is built. No active flavour ⇒ `overrides={}` ⇒
+  byte-identical to pre-flavour behavior.
+- **Agent scoping** — `list_agent_profiles(flavour=)` / `flavour_agents(name)`
+  filter the selectable set to a named flavour's `agents`; the agent picker
+  (TUI `AgentPickerScreen`, console `_agent_console`, the in-chat `/agent`
+  no-arg list) and `select_profile` all read the *active* flavour so an
+  out-of-flavour agent is never offered. `_flavour_safe_agent_id()`
+  (`app/cli/runner.py`, shared by `TurnRunner`, `ChatSession`, and the F13
+  `WorkerPool`) is the defense-in-depth backstop: an explicit `--agent`/
+  `job.agent_id` outside the active flavour is corrected to the flavour's
+  `default_agent` rather than running under its policy overlay.
+- **Launch flow** — `Step.FLAVOUR` sits between `USER` and `THREAD`
+  (`app/onboarding/flow.py`), shown only when unresolved and ≥2 flavours are
+  configured (skip-when-trivial, like every other step). `apply_flavour_choice`
+  sets `state.flavour`, activates it (`flavour_runtime`), and refreshes both
+  `agent_count` and `thread_count` to that flavour's own tallies.
+  `build_initial_state(..., flavour_flag=)` resolves `--flavour` >
+  `users.last_flavour(user)` > unresolved (picker shown). `finalize()` returns
+  the `(user, flavour, agent, thread)` quartet both renderers hand to the
+  engine build. `FlavourPickerScreen` (TUI) and `_flavour_console` (REPL)
+  mirror the agent picker/prompt exactly.
+- **Engine wiring** — `TurnRunner`/`ChatSession` take a `flavour: str | None`
+  param, activate it at build (`_activate_flavour`), and carry it as
+  `configurable["flavour"]` in every `RunnableConfig` they build. `--flavour`
+  is accepted by `main.py` and `chat_once.py`; headless resolution mirrors the
+  interactive one (flag > `last_flavour` > unresolved) without ever prompting.
+- **Memory scoping** — `app/graph/nodes.py`'s `load_memories` call and the
+  `save_memory` tool key on `cfg.get("flavour") or cfg.get("agent_id", ...)` —
+  every agent in a flavour shares one memory store
+  (`("memory", user_id, flavour)`), so switching agents inside a flavour never
+  loses or cross-contaminates memory. A config with no flavour (subagents,
+  legacy callers) falls back to `agent_id`, unchanged from before flavours
+  existed. This **supersedes** the earlier N2 sticky-memory mechanism
+  (`owner_agent`/`memory_scope`, since removed) — flavour keying makes it
+  unnecessary: the sticky-thread *behavior* (an in-place `/agent` switch keeps
+  the same thread/history) is unchanged, only the memory-key plumbing under it
+  changed.
+- **Thread scoping** — `<DATA_DIR>/threads.json` entries carry a `flavour`
+  field (`threads_index.record_turn(..., flavour=)`, written on every turn,
+  even `None`); `threads_for(user, flavour=None)` filters by it when given.
+  Every thread picker (launch flow, in-chat `/thread`/`/threads`, `/thread
+  delete`, the console prompt) and `compute_steps`' thread-count gate pass the
+  active flavour through, so a `research`-flavour thread is invisible while
+  chatting in `chat`.
+- **Safe fresh start** — `threads_index._migrate_legacy_index()` (run from
+  `backfill_if_missing`) detects a pre-flavour-core `threads.json` (any entry
+  genuinely missing the `flavour` key) and renames it to
+  `threads.json.pre-flavour.bak` — an atomic rename, never a delete — so the
+  flavour-scoped index starts clean. One-time and idempotent: once the `.bak`
+  exists, later calls are a no-op regardless of what the live index looks like.
+- **`/flavour [name]`** — no-arg lists the configured flavours + the current
+  one; `<name>` re-scopes the WHOLE session: activates the flavour, rebuilds
+  under its `default_agent`, mints a **fresh thread** (unlike the sticky
+  `/agent` switch — a flavour switch is a new memory/thread world), and
+  persists it via `users.set_last_flavour`. `ChatSession.rebuild_for_flavour` /
+  `TurnRunner.rebuild_for_flavour` share the method name so the one builtin
+  handler (`app/commands/builtins.py`) drives either front-end unchanged.
+  Listed in `SAFE_WHILE_BUSY_COMMANDS`; the TUI opens `FlavourPickerScreen` for
+  the no-arg form instantly even mid-turn (mirrors `/agent`/`/user`), deferring
+  the actual switch to the turn-end boundary via `_defer_or_run`.
+- **Known limitation** — `ziro init --flavour` (`app/cli/init.py`, F22's
+  separate bake-into-a-project tool) only writes a flavour's per-agent
+  `policies` into the scaffolded project; it does **not** apply
+  `shared_policies`. The scope-only runtime overlay (`flavour_runtime`) above
+  is the primary, fully-supported path for a flavour's shared policy baseline
+  — `ziro init --flavour` remains a convenience seed, not a full bake.
+- See `docs/superpowers/specs/2026-07-05-flavour-core-design.md` and
+  `docs/superpowers/plans/2026-07-05-flavour-core.md` (phases A: the flavour
+  object + runtime overlay; B: selecting a flavour; C: scoping, `/flavour`,
+  fresh start).
+
+**Shared persona.** A flavour is a **folder**, `app/flavours/<name>/`
+(`flavour.yaml` + an optional sibling `persona.md`) — mirroring
+`app/agents/<id>/`. `all_flavours()` walks the subdirectories of the flavours
+root (a subdir counts as a flavour when it contains `flavour.yaml`; name falls
+back to the folder name); `load_flavour()` reads `persona.md` (utf-8,
+stripped) into `FlavourManifest.persona` when present, degrading to `""` —
+never raising — on a missing file or a bad encoding. When a flavour's
+`persona.md` is non-empty, it becomes the **dominant voice** for every member
+agent: `app/graph/nodes.py`'s `compose_soul(agent_soul, flavour,
+has_flavour_ctx)` leads with `flavour.persona` and folds the agent's own
+`soul_prompt` in as a subordinate `"Your role in this <flavour> workspace:
+<soul>"` note (omitted when the agent has no soul of its own) — Composition B:
+persona leads, agent soul narrows the role. This applies **only on top-level
+turns** (`make_agent_node` gates on `cfg.get("flavour")`, which top-level
+`RunnableConfig`s carry and subagent child configs never do — `scout`/
+`reflector` keep their own specialized souls unconditionally). No active
+flavour, or a flavour with no `persona.md` → `compose_soul` returns the
+agent's own soul unchanged, byte-identical to pre-persona behavior. Three
+personas ship: `chat` (warm, concise, everyday), `research` (rigorous, cites
+sources, separates fact from inference), `safe` (measured, privacy-first,
+flags uncertainty). See
+`docs/superpowers/specs/2026-07-05-flavour-persona-design.md` and
+`docs/superpowers/plans/2026-07-05-flavour-persona.md`.
 
 ### Reactive TUI State + UI Peek
 
@@ -285,6 +405,22 @@ out of scope per the design doc).
   app.tui.demo"` serves it in a browser (for Playwright/manual peek);
   `--real` lazy-imports the real engine. See `docs/tui-peek.md` and
   `docs/superpowers/specs/2026-06-30-reactive-tui-design.md`.
+
+### Live Turn Streaming (TUI)
+
+The TUI streams a turn as it happens instead of showing a static
+`Agent working…` loader then dumping the whole reply. `app/tui/turn_stream.py`'s
+`TurnStream` (pure, per-turn) translates the runner's raw `token`/`state` astream
+events into high-level display events — reasoning/answer deltas (filtered to the
+`"agent"` node) and `tool_start`/`tool_end` (from diffing `values["messages"]`).
+`app/tui/app.py::_on_event` dispatches them: reasoning + answer stream into the
+mutable `LiveTurn` widget (`app/tui/widgets.py`), while finished spans commit into
+the append-only `TranscriptLog` at each boundary — reasoning collapses to a
+`⏿ thought for Ns` line, tool calls render inline as `⏺ name(args)` / `⎿ preview`
+(persist), and the final answer commits as Markdown. `_finalize_turn` reconciles
+with the authoritative `res.reply` so a guardrail block / non-streaming / empty
+turn is never blank. TUI-only; the REPL + headless paths (`on_event=None`) are
+unchanged. See `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md`.
 
 ### Tools available to the LLM
 
@@ -697,11 +833,13 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 |--------|------|
 | `app/main.py` | Interactive entry point (`python -m app.main`); resolves a profile, builds the registry + graph, runs the chat loop |
 | `app/graph/graph.py` | Builds the LangGraph state machine; wires nodes + conditional routing (guardrails, compaction, empty-reply reprompt/fallback) |
-| `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()`; `_cap_tool_text()` tool-output cap |
+| `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()`; `_cap_tool_text()` tool-output cap; `compose_soul()` — flavour persona vs. agent soul composition (top-level turns only) |
 | `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_*`, `active_tools` (+`ReplaceActiveTools` LRU), `running_summary`, `last_compaction_index`; `extract_text()` for reasoning-block content |
 | `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` / `get_reflection_llm()` — now thin wrappers resolving env-fallback/precedence then delegating to `app.llm.factory.build_adapter()`; embeddings, Langfuse handler; `load_agent_config` / `load_mcp_config` / `load_tool_policy` / `load_compaction_config` |
-| `app/core/agent_profiles.py` | `AgentProfile` — per-agent config resolution + selection (`select_profile`, `list_agent_profiles`, `all_agent_profiles`, `get_agent_profile`); single-file subagent resolution (`SUBAGENTS_DIR`, `all_subagent_profiles`, `list_subagent_profiles`, `get_subagent_profile`); `agent_md_path` / `skills` / `provider` fields |
+| `app/core/agent_profiles.py` | `AgentProfile` — per-agent config resolution + selection (`select_profile`, `list_agent_profiles`, `all_agent_profiles`, `get_agent_profile`); single-file subagent resolution (`SUBAGENTS_DIR`, `all_subagent_profiles`, `list_subagent_profiles`, `get_subagent_profile`); `agent_md_path` / `skills` / `provider` fields; flavour lookup (`all_flavours`, `get_flavour`, `flavour_agents`, `list_flavour_names`) and `list_agent_profiles(flavour=)` filtering |
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (`find_agent_mds`, `subagent_id_from_path`, `parse_agent_md` → frontmatter dict + Markdown body) |
+| `app/core/flavours.py` | `FlavourManifest` (`agents`, `default_agent`, `policies`, `shared_policies`, `persona`) + `load_flavour()` — the bundled `chat`/`research`/`safe` flavours (folder-per-flavour: `app/flavours/<name>/flavour.yaml` + sibling `persona.md`) and any project/user override |
+| `app/core/flavour_runtime.py` | Flavour-core: the process-level active flavour (`set_active_flavour`/`active_flavour`) + `flavour_overrides(agent_id, filename)` (in-memory `shared_policies`+`policies` merge, scope-only — never writes a file) |
 | `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()` (returns new instance), `context_window()`/`max_output_tokens()`/`supports()`, classmethod `build()` |
 | `app/llm/factory.py` | `build_adapter(provider, *, model, ...)` — provider registry (`_ADAPTERS`, `DEFAULT_PROVIDER = "openrouter"`); unknown provider raises `ValueError` |
 | `app/llm/openrouter_adapter.py` | `OpenrouterAdapter` — the shipped `LLMAdapter`; owns OpenRouter kwargs-gating (`max_completion_tokens`, `reasoning` via `extra_body`) |
@@ -750,8 +888,8 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/store.py` | `UIStore` — single non-visual reactive state holder (identity/lifecycle/content/chrome) mounted on the App; single source of truth for session state |
 | `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
 | `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek: `python -m app.tui.demo` / `textual serve "python -m app.tui.demo"` / `--real` |
-| `app/onboarding/` | F28: `env_store.py` (layered `.env` read/write, `load_env_layers()`), `users.py` (MRU users registry), `threads_index.py` (per-workspace thread metadata + one-time checkpoint backfill), `flow.py` (`FlowState`/`compute_steps()`/`finalize()`), `prompts.py` (console renderer), `validate.py` (`check_openrouter_key`) — torch-free, **config-free** (never imports `app.core.config`) |
-| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — theme + settings, live-swappable), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`) — the first-run flow and the in-chat `/user`/`/thread`/`/settings` commands |
+| `app/onboarding/` | F28: `env_store.py` (layered `.env` read/write, `load_env_layers()`), `users.py` (MRU users registry; flavour-core: `last_flavour`/`set_last_flavour`), `threads_index.py` (per-workspace thread metadata + one-time checkpoint backfill; flavour-core: `flavour` field on `record_turn`/`threads_for`, `_migrate_legacy_index()` safe `.bak` fresh start), `flow.py` (`FlowState`/`compute_steps()`/`finalize()`; flavour-core: `Step.FLAVOUR`/`apply_flavour_choice`), `prompts.py` (console renderer; flavour-core: `_flavour_console`), `validate.py` (`check_openrouter_key`) — torch-free, **config-free** (never imports `app.core.config`) |
+| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — theme + settings, live-swappable), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`/`FlavourPickerScreen`) — the first-run flow and the in-chat `/user`/`/thread`/`/agent`/`/flavour`/`/settings` commands |
 
 ### Planning docs
 
