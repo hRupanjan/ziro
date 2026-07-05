@@ -21,7 +21,7 @@ from pathlib import Path
 from langchain_core.tools import tool
 
 from app.core.paths import WORKSPACE_ROOT
-from app.fs.models import FsConfig
+from ziro.fs.models import FsConfig
 
 
 def _resolve(path: str, cfg: FsConfig) -> tuple[Path | None, str]:

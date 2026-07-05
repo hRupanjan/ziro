@@ -2,7 +2,10 @@
 
 - ``ziro.__all__`` is pinned (no accidental surface widening);
 - ``import ziro`` is torch-free (lazy — the graph stack loads only on use);
-- the one-way rule holds: ``app.*`` never imports ``ziro`` (no cycle).
+- ``app.*`` may pull in the lazy ``ziro`` package (the monorepo-restructure
+  alias finder + HF-bootstrap probe import it as a side effect — see
+  ``app/__init__.py``), but must never drag in the heavy SDK facade
+  (``ziro.agent`` / ``TurnRunner``), which would double-build the engine.
 
 The import-cost / cycle checks run in a subprocess so they observe a clean
 ``sys.modules``.
@@ -40,11 +43,16 @@ def test_import_ziro_is_torch_free() -> None:
     assert "ok" in out.stdout
 
 
-def test_app_does_not_import_ziro() -> None:
-    # Importing a core app module must not drag in the SDK facade (one-way rule).
+def test_app_does_not_import_ziro_agent() -> None:
+    # Importing a core app module may pull in the lazy top-level ``ziro`` package
+    # (the alias finder + HF-bootstrap probe in app/__init__.py import it as a
+    # side effect since Task 2 of the monorepo restructure), but must not drag in
+    # the heavy SDK facade (ziro.agent / TurnRunner) — that would double-build
+    # the engine.
     code = (
         "import sys; import app.cli.runner; "
-        "assert 'ziro' not in sys.modules, 'app.* imported ziro (cycle risk)'; "
+        "assert 'ziro.agent' not in sys.modules, "
+        "'app.* imported the ziro SDK facade (cycle risk)'; "
         "print('ok')"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
