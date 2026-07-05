@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from ziro.core.config import USE_PRODUCTION, DATABASE_URL
+from ziro.core import config
 from ziro.core.paths import resolve_workspace_data_dir
 
 
@@ -9,10 +9,10 @@ async def get_checkpointer():
     # Checkpoints (thread state) are per-project — they live with the workspace.
     data_dir = resolve_workspace_data_dir()
     data_dir.mkdir(parents=True, exist_ok=True)
-    if USE_PRODUCTION:
+    if config.use_production():
         from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 
-        async with AsyncPostgresSaver.from_conn_string(DATABASE_URL) as cp:
+        async with AsyncPostgresSaver.from_conn_string(config.get_database_url()) as cp:
             await cp.setup()
             yield cp
     else:

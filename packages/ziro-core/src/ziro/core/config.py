@@ -39,6 +39,24 @@ VALID_REASONING_EFFORTS = ("high", "medium", "low", "off", "")
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
+
+def get_default_model() -> str:
+    """The CURRENT default model — re-read from os.environ so an in-session
+    change (/settings) takes effect without process restart."""
+    return os.getenv("OPENROUTER_MODEL", OPENROUTER_MODEL)
+
+
+def get_reasoning_effort_default() -> str:
+    return os.getenv("OPENROUTER_REASONING_EFFORT", OPENROUTER_REASONING_EFFORT)
+
+
+def get_database_url() -> str:
+    return os.getenv("DATABASE_URL", DATABASE_URL)
+
+
+def use_production() -> bool:
+    return bool(get_database_url())
+
 # App identity OpenRouter shows on its activity/rankings pages. Pulled from .env so
 # the title + URL are configurable per deployment; defaults preserve prior behavior.
 OPENROUTER_APP_TITLE = os.getenv("OPENROUTER_APP_TITLE", "Ziro")

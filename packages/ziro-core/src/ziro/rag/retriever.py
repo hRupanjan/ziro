@@ -7,7 +7,8 @@ from langchain_community.vectorstores import VectorStore
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 
-from ziro.core.config import USE_PRODUCTION, DATABASE_URL, get_embeddings
+from ziro.core import config
+from ziro.core.config import get_embeddings
 from ziro.core.paths import (
     BUNDLED_SKILLS_DIR,
     resolve_config_layers,
@@ -49,14 +50,14 @@ def _load_vectorstore(collection: str):
     embeddings = get_embeddings()
     vs: Optional[VectorStore] = None
 
-    if USE_PRODUCTION:
+    if config.use_production():
         try:
             from langchain_postgres import PGVector
 
             vs = PGVector(
                 embeddings=embeddings,
                 collection_name=collection,
-                connection=DATABASE_URL,
+                connection=config.get_database_url(),
             )
         except Exception as e:
             print(f"Warning: could not connect to PGVector collection '{collection}': {e}")

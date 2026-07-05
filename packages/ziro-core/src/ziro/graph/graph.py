@@ -52,10 +52,10 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
     from ziro.compaction.summarizer import make_summarizer
     from ziro.compaction.tokenizer import count_tokens
     from ziro.compaction.window import resolve_context_window
-    from ziro.core.config import OPENROUTER_MODEL, get_summary_llm
+    from ziro.core.config import get_default_model, get_summary_llm
     from ziro.graph.nodes import BASE_SYSTEM
 
-    model = profile.model or OPENROUTER_MODEL
+    model = profile.model or get_default_model()
     window = resolve_context_window(model, cfg)
 
     summarizer = None
@@ -115,11 +115,11 @@ def _build_reflect_node(profile, store):
     cfg = profile.load_memory_config()
     if not cfg.enabled:
         return None
-    from ziro.core.config import OPENROUTER_MODEL, get_reflection_llm
+    from ziro.core.config import get_default_model, get_reflection_llm
     from ziro.memory.node import make_reflect_memory_node
     from ziro.memory.reflection import make_reflector
 
-    model = profile.model or OPENROUTER_MODEL
+    model = profile.model or get_default_model()
     reflector = make_reflector(
         get_reflection_llm(
             cfg, model, retry_cfg=profile.load_retry_config(), provider=profile.provider
@@ -282,9 +282,9 @@ def build_graph(
     _compaction_cfg = profile.load_compaction_config()
     if _compaction_cfg.enabled:
         from ziro.compaction.window import resolve_context_window, resolve_tool_message_cap
-        from ziro.core.config import OPENROUTER_MODEL
+        from ziro.core.config import get_default_model
 
-        _model = profile.model or OPENROUTER_MODEL
+        _model = profile.model or get_default_model()
         _window = resolve_context_window(_model, _compaction_cfg)
         _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model)
     else:

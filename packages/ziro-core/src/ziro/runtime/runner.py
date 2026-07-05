@@ -46,7 +46,7 @@ from ziro.graph.interrupts import (
 from ziro.graph.state import collect_turn_reply, extract_text
 from ziro.io.attachments import build_human_message, parse_attachments
 from ziro.core.agent_profiles import select_profile
-from ziro.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
+from ziro.core.config import get_agent_llm, get_default_model, get_langfuse_handler
 from ziro.core.thread_titles import maybe_title_thread
 from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
@@ -183,7 +183,7 @@ class TurnRunner:
         # F15: live reasoning effort (None ⇒ env / meta.yaml default). /think + Ctrl+T
         # mutate it; /model and /agent preserve it (effort is orthogonal to model/agent).
         self.reasoning_effort = reasoning_effort
-        self.active_model = model or self.profile.model or OPENROUTER_MODEL
+        self.active_model = model or self.profile.model or get_default_model()
         self.attach_cfg = self.profile.load_attachment_config()
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
@@ -396,7 +396,7 @@ class TurnRunner:
             profile = get_agent_profile(safe_id)
         self.profile = profile
         self.model_override = None
-        self.active_model = profile.model or OPENROUTER_MODEL
+        self.active_model = profile.model or get_default_model()
         self.attach_cfg = profile.load_attachment_config()
         await self._rebuild()
 

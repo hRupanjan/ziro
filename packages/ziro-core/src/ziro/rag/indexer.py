@@ -5,7 +5,8 @@ import os
 from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from ziro.core.config import USE_PRODUCTION, DATABASE_URL, get_embeddings
+from ziro.core import config
+from ziro.core.config import get_embeddings
 from ziro.core.paths import resolve_workspace_data_dir
 
 CHUNK_SIZE = 1000
@@ -23,14 +24,14 @@ def index_documents(sources: list[str], collection: str = "docs") -> int:
     splits = splitter.split_documents(docs)
     embeddings = get_embeddings()
 
-    if USE_PRODUCTION:
+    if config.use_production():
         from langchain_postgres import PGVector
 
         PGVector.from_documents(
             documents=splits,
             embedding=embeddings,
             collection_name=collection,
-            connection=DATABASE_URL,
+            connection=config.get_database_url(),
             pre_delete_collection=False,
         )
     else:
@@ -54,14 +55,14 @@ def index_raw_documents(docs: list[Document], collection: str = "docs") -> int:
     splits = splitter.split_documents(docs)
     embeddings = get_embeddings()
 
-    if USE_PRODUCTION:
+    if config.use_production():
         from langchain_postgres import PGVector
 
         PGVector.from_documents(
             documents=splits,
             embedding=embeddings,
             collection_name=collection,
-            connection=DATABASE_URL,
+            connection=config.get_database_url(),
             pre_delete_collection=True,
         )
     else:

@@ -162,3 +162,19 @@ def test_get_agent_llm_uses_profile_retry_config():
 
     llm = config.get_agent_llm(_Prof())
     assert llm.runnable is llm.chat_model  # max_attempts=1 → apply_retry is identity
+
+
+def test_env_accessors_re_read_environment(monkeypatch):
+    from ziro.core import config
+
+    monkeypatch.setenv("OPENROUTER_MODEL", "test/model-x")
+    monkeypatch.setenv("OPENROUTER_REASONING_EFFORT", "low")
+    monkeypatch.setenv("DATABASE_URL", "postgresql://x/y")
+
+    assert config.get_default_model() == "test/model-x"
+    assert config.get_reasoning_effort_default() == "low"
+    assert config.get_database_url() == "postgresql://x/y"
+    assert config.use_production() is True
+
+    monkeypatch.delenv("DATABASE_URL")
+    assert config.use_production() is bool(config.DATABASE_URL)  # falls back to frozen default
