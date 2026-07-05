@@ -519,6 +519,32 @@ def test_turn_runner_in_flavour_agent_is_kept():
     assert r.profile.agent_id == "researcher_docker"
 
 
+async def test_switch_agent_enforces_flavour_membership(monkeypatch):
+    """switch_agent — the LIVE /agent <id> + /thread-resume-onto-a-different-agent
+    path — must apply the SAME flavour guard as ChatSession.rebuild_for_agent: with
+    research active, switching to an out-of-flavour agent (default) resolves to
+    research's default_agent (researcher), never default under research's overlay."""
+    r = _make_runner_with_flavour(monkeypatch, "research")  # activates research
+
+    async def fake_rebuild():  # _rebuild is heavy (real graph/registry/MCP)
+        pass
+
+    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+    await r.switch_agent("default")  # out-of-flavour
+    assert r.profile.agent_id == "researcher"  # corrected to research's default
+
+
+async def test_switch_agent_keeps_in_flavour_agent(monkeypatch):
+    r = _make_runner_with_flavour(monkeypatch, "research")
+
+    async def fake_rebuild():
+        pass
+
+    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+    await r.switch_agent("researcher_docker")  # in-flavour → unchanged
+    assert r.profile.agent_id == "researcher_docker"
+
+
 # ---------------------------------------------------------------------------
 # Tiny shared helpers
 # ---------------------------------------------------------------------------

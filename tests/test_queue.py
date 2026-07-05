@@ -142,6 +142,156 @@ def test_job_config_carries_flavour_and_scopes_out_of_flavour_agent():
     assert rcfg2["configurable"]["flavour"] is None
 
 
+async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
+    """flavour-core: with workers:2, two different-flavour jobs must each BUILD
+    under their OWN flavour. The build reads the process-global active flavour via
+    the policy loaders (build_local_registry overlays + build_graph's guardrails),
+    and there's an ``await`` (MCP connect) inside that window — so without a lock a
+    concurrent job's ``_activate_flavour`` would stomp the global mid-build.
+
+    Deterministic (not a real race): the fake MCP connect sleeps, forcing the two
+    workers to interleave AT the await point. WITHOUT the build lock, job A's
+    build_graph would read job B's flavour (the assertion below would fail);
+    WITH it, each build sees its own. We capture the flavour active at each job's
+    build_graph, keyed by the (corrected) agent id, and assert the mapping."""
+    import app.core.agent_profiles as ap_mod
+    import app.core.config as config_mod
+    import app.graph.graph as graph_mod
+    import app.io.attachments as attach_mod
+    import app.tools.bootstrap as bootstrap_mod
+    import app.tools.mcp_manager as mcp_mod
+    from langchain_core.messages import AIMessage
+
+    from app.core.flavour_runtime import active_flavour
+
+    captured: dict[str, str | None] = {}
+
+    class _FakeProfile:
+        def __init__(self, agent_id):
+            self.agent_id = agent_id
+            self.model = None
+
+        def load_mcp_config(self):
+            return {}
+
+        def load_attachment_config(self):
+            return object()
+
+    class _FakeMcp:
+        def __init__(self, *a, **k):
+            pass
+
+        async def connect_all(self):
+            await asyncio.sleep(0.03)  # the await INSIDE the flavour build window
+
+        async def aclose(self):
+            pass
+
+    class _FakeGraph:
+        def __init__(self, agent_id):
+            self._agent_id = agent_id
+
+        async def ainvoke(self, invoke_input, cfg):
+            return {"messages": [AIMessage(content="ok")]}
+
+    def fake_build_graph(llm, store, cp, *, registry, profile):
+        # Snapshot the flavour active at THIS job's build → the whole point of the lock.
+        man = active_flavour()
+        captured[profile.agent_id] = man.name if man is not None else None
+        return _FakeGraph(profile.agent_id)
+
+    monkeypatch.setattr(ap_mod, "get_agent_profile", lambda aid: _FakeProfile(aid))
+    monkeypatch.setattr(config_mod, "get_agent_llm", lambda profile: object())
+    monkeypatch.setattr(bootstrap_mod, "build_local_registry",
+                        lambda store, profile=None: object())
+    monkeypatch.setattr(mcp_mod, "McpManager", _FakeMcp)
+    monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
+    monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
+    monkeypatch.setattr(attach_mod, "build_human_message",
+                        lambda clean, paths, model, cfg: AIMessage(content=clean))
+
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=2, max_depth=8)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    # chat's default_agent is "default"; research's is "researcher" — both jobs use
+    # an in-flavour agent so _job_config keeps it (no correction), giving distinct
+    # capture keys.
+    await pool.submit(user_id="u1", agent_id="default", message="a", flavour="chat")
+    await pool.submit(user_id="u1", agent_id="researcher", message="b", flavour="research")
+    await pool.drain()
+
+    # Each job built under its OWN flavour — no cross-stomp across the connect await.
+    assert captured == {"default": "chat", "researcher": "research"}
+
+
+async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
+    """A tighter lock check: while one job holds the build lock (inside its build
+    window), a second job cannot enter its own window — proving the activate→build
+    span is mutually exclusive even though the RUN stays concurrent."""
+    import app.core.agent_profiles as ap_mod
+    import app.core.config as config_mod
+    import app.graph.graph as graph_mod
+    import app.io.attachments as attach_mod
+    import app.tools.bootstrap as bootstrap_mod
+    import app.tools.mcp_manager as mcp_mod
+    from langchain_core.messages import AIMessage
+
+    in_window = {"count": 0, "max": 0}
+
+    class _FakeProfile:
+        def __init__(self, agent_id):
+            self.agent_id = agent_id
+            self.model = None
+
+        def load_mcp_config(self):
+            return {}
+
+        def load_attachment_config(self):
+            return object()
+
+    class _FakeMcp:
+        def __init__(self, *a, **k):
+            pass
+
+        async def connect_all(self):
+            in_window["count"] += 1
+            in_window["max"] = max(in_window["max"], in_window["count"])
+            await asyncio.sleep(0.03)
+            in_window["count"] -= 1
+
+        async def aclose(self):
+            pass
+
+    class _FakeGraph:
+        async def ainvoke(self, invoke_input, cfg):
+            return {"messages": [AIMessage(content="ok")]}
+
+    monkeypatch.setattr(ap_mod, "get_agent_profile", lambda aid: _FakeProfile(aid))
+    monkeypatch.setattr(config_mod, "get_agent_llm", lambda profile: object())
+    monkeypatch.setattr(bootstrap_mod, "build_local_registry",
+                        lambda store, profile=None: object())
+    monkeypatch.setattr(mcp_mod, "McpManager", _FakeMcp)
+    monkeypatch.setattr(graph_mod, "build_graph",
+                        lambda llm, store, cp, *, registry, profile: _FakeGraph())
+    monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
+    monkeypatch.setattr(attach_mod, "build_human_message",
+                        lambda clean, paths, model, cfg: AIMessage(content=clean))
+
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=2, max_depth=8)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    await pool.submit(user_id="u1", agent_id="default", message="a", flavour="chat")
+    await pool.submit(user_id="u1", agent_id="researcher", message="b", flavour="research")
+    await pool.drain()
+
+    # Only ONE job is ever inside the build window at a time → the lock serializes it.
+    assert in_window["max"] == 1
+
+
 # --------------------------------------------------------------------------- #
 # InflightBuffer — FIFO + depth + backpressure
 # --------------------------------------------------------------------------- #

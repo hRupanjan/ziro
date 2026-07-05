@@ -385,12 +385,19 @@ class TurnRunner:
         current thread + its history (N2) — memory scope stays bound to the
         thread's creating agent via ``_build_config``'s ``memory_scope``, so a
         switch never cross-contaminates the new agent's own memories. Mirrors
-        ChatSession.rebuild_for_agent."""
+        ChatSession.rebuild_for_agent (incl. the flavour guard)."""
         from app.core.agent_profiles import get_agent_profile
 
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown
         if not profile.enabled:
             raise ValueError(f"Agent '{agent_id}' is disabled.")
+        # Defense-in-depth (flavour-core invariant): the live /agent switch (and the
+        # /thread-resume-onto-a-different-agent path that also calls this) must not
+        # run an out-of-flavour agent under the active flavour's policy overlay —
+        # correct it to the flavour default. Mirrors ChatSession.rebuild_for_agent.
+        safe_id = _flavour_safe_agent_id(self.flavour, profile.agent_id)
+        if safe_id != profile.agent_id:
+            profile = get_agent_profile(safe_id)
         self.profile = profile
         self.model_override = None
         self.active_model = profile.model or OPENROUTER_MODEL

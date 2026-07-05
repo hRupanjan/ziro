@@ -114,6 +114,12 @@ class WorkerPool:
         self._cp = checkpointer
         self._queue: asyncio.Queue[QueuedJob] = asyncio.Queue(maxsize=cfg.max_depth)
         self._workers: list[asyncio.Task] = []
+        # flavour-core: serializes the per-job flavour-sensitive BUILD window (see
+        # _run_one). The active flavour is a process-global; with workers > 1, two
+        # different-flavour jobs would race on it across the build's MCP-connect
+        # await. Only the builds serialize — the RUN stays concurrent (the overlay
+        # is baked into the built graph, so the turn never re-reads the global).
+        self._build_lock = asyncio.Lock()
 
     async def submit(
         self,
@@ -188,24 +194,29 @@ class WorkerPool:
         await self._reg.mark(job, JobStatus.RUNNING)
         mcp_manager: McpManager | None = None
         try:
-            # flavour-core: activate the flavour BEFORE the profile/policy loaders
-            # below run, so every load_*_config() this build makes sees the overlay.
-            # (Safe under asyncio's cooperative model: no await between here and the
-            # policy loads, so a concurrent worker can't stomp the active flavour
-            # mid-load.) agent_id is corrected to a flavour member if needed.
-            _activate_flavour(job.flavour)
-            agent_id, cfg = self._job_config(job)
-            profile = get_agent_profile(agent_id)
-            llm = get_agent_llm(profile)
-            registry = build_local_registry(self._store, profile=profile)
-            # F18: a per-job McpManager owns sessions and (re)ingests tools
-            # idempotently; connect_all is non-fatal. Torn down in finally so a
-            # long-running worker never leaks stdio subprocesses / sockets.
-            mcp_manager = McpManager(registry, profile.load_mcp_config())
-            await mcp_manager.connect_all()
-            graph = build_graph(
-                llm, self._store, self._cp, registry=registry, profile=profile
-            )
+            # flavour-core: the flavour-sensitive BUILD window. The active flavour is
+            # a process-global that the policy loaders read — build_local_registry
+            # (shell/webfetch/voice/fs overlays) AND build_graph (guardrails via
+            # load_policies) — and there's an ``await`` (MCP connect) between them.
+            # With workers > 1, a concurrent job's _activate_flavour would stomp the
+            # global mid-build, so serialize the whole activate→build span under the
+            # pool's build lock. Once built, the overlay is BAKED into the graph's
+            # config; the RUN below re-reads nothing, so it stays OUTSIDE the lock
+            # and jobs run concurrently — only the builds serialize.
+            async with self._build_lock:
+                _activate_flavour(job.flavour)
+                agent_id, cfg = self._job_config(job)
+                profile = get_agent_profile(agent_id)
+                llm = get_agent_llm(profile)
+                registry = build_local_registry(self._store, profile=profile)
+                # F18: a per-job McpManager owns sessions and (re)ingests tools
+                # idempotently; connect_all is non-fatal. Torn down in finally so a
+                # long-running worker never leaks stdio subprocesses / sockets.
+                mcp_manager = McpManager(registry, profile.load_mcp_config())
+                await mcp_manager.connect_all()
+                graph = build_graph(
+                    llm, self._store, self._cp, registry=registry, profile=profile
+                )
 
             clean, paths = parse_attachments(job.message)
             human = build_human_message(
