@@ -2083,6 +2083,30 @@ async def test_help_agent_model_capability_open_instantly_when_busy(monkeypatch)
         assert app._deferred_actions == []        # merely opening never defers
 
 
+async def test_agent_type_ahead_suggestions_filter_to_active_flavour():
+    """Regression: the ``/agent <tab>`` type-ahead dropdown must list ONLY the
+    active flavour's member agents — matching the AgentPickerScreen. It used to
+    read a list cached at construction from the UNFILTERED ``list_agent_profiles()``,
+    so it showed every agent regardless of flavour (the picker filtered, the
+    suggestions didn't — they disagreed)."""
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.tui.widgets import CommandSuggestions
+
+    set_active_flavour(get_flavour("research"))
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # The method feeding the "agent" arg provider is flavour-scoped + dynamic.
+        ids = {aid for _name, aid in app._agent_arg_choices()}
+        assert ids == {"researcher", "researcher_docker"}
+        # And it is actually wired into the live suggestion widget: driving the
+        # real "/agent " type-ahead yields only those two, never `default`.
+        sugg = app.query_one(CommandSuggestions)
+        matches = sugg.update_for("/agent ")
+        assert set(matches) == {"/agent researcher", "/agent researcher_docker"}
+
+
 async def test_help_modal_lists_grouped_commands_and_esc_closes():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

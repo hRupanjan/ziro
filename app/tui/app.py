@@ -173,7 +173,6 @@ class ZiroTUI(App):
         self.commands: "CommandRegistry | None" = None
         if runner is not None:
             self._register_commands()
-        self._agent_choices = self._load_agent_choices()
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
         self._voice_session: "VoiceSession | None" = None
         self._voice_on = False
@@ -182,13 +181,22 @@ class ZiroTUI(App):
         self._startup_timer: "Timer | None" = None  # F25: background-warm indicator poll
 
     @staticmethod
-    def _load_agent_choices() -> list[tuple[str, str]]:
-        """(display name, id) per enabled agent — the dropdown shows the meta.yaml
-        name but inserts the stable id (which /agent + --agent also accept by name)."""
-        from app.core.agent_profiles import list_agent_profiles
+    def _agent_arg_choices() -> list[tuple[str, str]]:
+        """(display name, id) per selectable agent for the ``/agent`` type-ahead.
 
+        Scoped to the ACTIVE FLAVOUR's members so the suggestions match the
+        AgentPickerScreen (an out-of-flavour agent is never suggested). Read
+        DYNAMICALLY (not cached at construction) so it reflects the flavour the
+        session actually built under — and follows a live ``/flavour`` switch.
+        The dropdown shows the meta.yaml name but inserts the stable id (which
+        ``/agent`` + ``--agent`` also accept by name)."""
+        from app.core.agent_profiles import list_agent_profiles
+        from app.core.flavour_runtime import active_flavour
+
+        man = active_flavour()
+        name = man.name if man is not None else None
         try:
-            return [(p.name, p.agent_id) for p in list_agent_profiles()]
+            return [(p.name, p.agent_id) for p in list_agent_profiles(flavour=name)]
         except Exception:  # noqa: BLE001
             return []
 
@@ -365,7 +373,7 @@ class ZiroTUI(App):
         # Argument providers power the context-aware suggestion list (/agent <id>,
         # /model <id>): agents from the codebase, models from the OpenRouter catalog.
         arg_providers = {
-            "agent": lambda: self._agent_choices,
+            "agent": self._agent_arg_choices,
             "model": self._model_ids,
         }
         yield self.store

@@ -137,6 +137,29 @@ def test_apply_flavour_choice_scopes_thread_count(iso):
     assert s.thread_count == 1  # only the chat-flavour thread counts
 
 
+def test_apply_flavour_choice_persists_last_flavour(iso):
+    """Regression: a flavour chosen at LAUNCH must be remembered so the returning
+    user skips the flavour step. Previously only the in-chat /flavour command
+    persisted it, so ``apply_flavour_choice`` (the launch-flow path) re-asked
+    every time."""
+    from app.onboarding.flow import apply_flavour_choice
+    from app.onboarding.users import last_flavour
+
+    s = _state(user_id="u")
+    apply_flavour_choice(s, "research")
+    assert last_flavour("u") == "research"
+
+
+def test_apply_flavour_choice_skips_persist_without_user(iso):
+    """Guard: no user id ⇒ nothing to key the pref on (build_initial_state can
+    apply a flavour flag before a user is resolved) — must not raise."""
+    from app.onboarding.flow import apply_flavour_choice
+
+    s = _state(user_id=None)
+    apply_flavour_choice(s, "research")  # no user ⇒ no persist, no crash
+    assert s.flavour == "research"
+
+
 def test_back_sentinel_is_a_stable_string():
     """B2: pin the exact value — screens/console prompts and the flow
     controller/console loop must all agree on this literal."""

@@ -106,6 +106,13 @@ def apply_flavour_choice(state: FlowState, name: str) -> None:
     set_active_flavour(get_flavour(name))
     state.agent_count = max(1, len(flavour_agents(name)))
     _refresh_thread_count(state)
+    # Remember the pick so a returning user skips the flavour step (spec: remember
+    # last flavour). Only the /flavour command persisted this before, so a flavour
+    # chosen at LAUNCH was re-asked every time — persist it here too.
+    if state.user_id:
+        from app.onboarding.users import set_last_flavour
+
+        set_last_flavour(state.user_id, name)
 
 
 def apply_thread_choice(state: FlowState, thread_id: str | None) -> None:
