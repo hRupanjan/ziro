@@ -110,10 +110,13 @@ async def submit(
     message: str,
     agent: str | None,
     thread_id: str | None,
+    flavour: str | None = None,
 ) -> dict:
     """F13 level (b): enqueue a background job, run it to completion in this
     invocation, and return the terminal job JSON. The worker queue must be enabled
-    in the agent's ``queue_policy.yaml`` (default OFF)."""
+    in the agent's ``queue_policy.yaml`` (default OFF). ``flavour`` (flavour-core,
+    resolved by the caller) is stored on the job so the worker scopes its build to
+    the same flavour a foreground turn would."""
     from app.queue.worker import JobRegistry, WorkerPool
 
     profile = select_profile(agent, interactive=False)
@@ -127,7 +130,7 @@ async def submit(
             await pool.start(user_id)  # recovers orphans + spins up workers
             job = await pool.submit(
                 user_id=user_id, agent_id=profile.agent_id,
-                message=message, thread_id=thread_id,
+                message=message, thread_id=thread_id, flavour=flavour,
             )
             await pool.drain()  # run to completion (single-shot CLI)
             job = reg.get(user_id, job.job_id) or job  # re-read terminal status
@@ -215,6 +218,7 @@ def main() -> None:
                     message=args.message,
                     agent=args.agent,
                     thread_id=args.thread,
+                    flavour=_resolve_headless_flavour(args.flavour, user_id),
                 )
             )
         else:

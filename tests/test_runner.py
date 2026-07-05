@@ -43,6 +43,28 @@ def _sandbox_state_files(tmp_path, monkeypatch):
     (tmp_path / "ws").mkdir()
 
 
+# The REAL select_profile, captured at import BEFORE any test monkeypatches it.
+import app.cli.runner as _runner_mod  # noqa: E402
+import app.core.agent_profiles as _ap_mod  # noqa: E402
+
+_REAL_SELECT_PROFILE = _ap_mod.select_profile
+
+
+@pytest.fixture(autouse=True)
+def _heal_leaked_select_profile():
+    """Order-independent guard against a latent pytest anomaly: building a
+    TurnRunner inside a test that monkeypatched ``select_profile`` leaves the
+    stub bound on ``app.cli.runner``/``app.core.agent_profiles`` even after
+    ``monkeypatch`` tears down (the helper-based ``_make_runner*`` tests trigger
+    it). Restoring the real function at the START of every test heals any leaked
+    stub before this test's body runs — so a test relying on the real
+    ``select_profile`` (the flavour guard tests) never inherits a prior test's
+    fake. Harmless for the helper tests: they re-patch in their own body."""
+    _runner_mod.select_profile = _REAL_SELECT_PROFILE
+    _ap_mod.select_profile = _REAL_SELECT_PROFILE
+    yield
+
+
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
@@ -468,6 +490,33 @@ def test_turn_runner_no_flavour_clears_active_and_config(monkeypatch):
     assert r.flavour is None
     assert fr.active_flavour() is None  # a None flavour param clears it — authoritative
     assert r._build_config()["configurable"]["flavour"] is None
+
+
+def test_turn_runner_out_of_flavour_agent_falls_back_to_flavour_default():
+    """Defense-in-depth (flavour-core invariant): an explicit --agent outside the
+    active flavour must NOT run under the flavour's policy overlay. Building with
+    flavour="chat" (members [default]) + agent="researcher" resolves to chat's
+    default_agent ("default"), never the out-of-flavour researcher.
+
+    Uses the REAL select_profile (the shipped agents/flavours), so this exercises
+    the actual guard, not a fake."""
+    from app.cli.runner import TurnRunner
+
+    r = TurnRunner("u", agent="researcher", thread_id="t", interactive=False,
+                   flavour="chat")
+    assert r.flavour == "chat"
+    assert r.profile.agent_id == "default"
+
+
+def test_turn_runner_in_flavour_agent_is_kept():
+    """The guard is a no-op when the requested agent IS a flavour member —
+    research lists [researcher, researcher_docker], so --agent researcher_docker
+    stays researcher_docker."""
+    from app.cli.runner import TurnRunner
+
+    r = TurnRunner("u", agent="researcher_docker", thread_id="t", interactive=False,
+                   flavour="research")
+    assert r.profile.agent_id == "researcher_docker"
 
 
 # ---------------------------------------------------------------------------

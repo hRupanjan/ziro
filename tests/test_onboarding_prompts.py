@@ -175,3 +175,24 @@ def test_console_flavour_prompt_back_returns_to_user(iso, monkeypatch):
     state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
     user, flavour, agent, thread = prompts.run_flow_console(state)
     assert user == "alice" and flavour == "chat" and agent == "default"
+
+
+def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):
+    """flavour-core invariant: the agent console prompt lists ONLY the active
+    flavour's member agents, and the resolved pick is always one of them —
+    an out-of-flavour agent is never offered."""
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.onboarding import prompts
+    from app.onboarding.flow import FlowState
+
+    set_active_flavour(get_flavour("research"))
+    monkeypatch.setattr("builtins.input", lambda prompt="": "1")
+    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
+                      key_present=True, user_id="u", flavour="research")
+    went_back = prompts._agent_console(state)
+    assert went_back is False
+    out = capsys.readouterr().out
+    assert "(researcher)" in out and "(researcher_docker)" in out
+    assert "(default)" not in out  # out-of-flavour agent never listed
+    assert state.agent_id in {"researcher", "researcher_docker"}

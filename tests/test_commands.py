@@ -261,6 +261,18 @@ def test_agent_no_arg_lists_agents():
     assert "Available agents" in con.text
 
 
+def test_agent_no_arg_list_filters_to_active_flavour():
+    """flavour-core invariant: the mid-session /agent list is scoped to the
+    active flavour's members — an out-of-flavour agent is never surfaced. Build
+    the session WITH flavour="research" so its __post_init__ activates the
+    flavour (the realistic launch path)."""
+    s = make_session(flavour="research")  # __post_init__ activates the flavour
+    con = FakeConsole()
+    s.commands.get("agent").handler(s, "", con)
+    assert "(researcher)" in con.text and "(researcher_docker)" in con.text
+    assert "(default)" not in con.text  # out-of-flavour agent never listed
+
+
 def test_skills_lists_library_without_running_a_turn(monkeypatch):
     from app.core.skills_catalog import SkillInfo
 

@@ -3,7 +3,7 @@
 Both renderers (Textual screens, console prompts) run the same loop:
 ``compute_steps(state)`` → present the FIRST step → fold the answer into the
 state → recompute — until no steps remain, then ``finalize`` yields the
-``(user, agent, thread)`` trio the engine build needs.
+``(user, flavour, agent, thread)`` 4-tuple the engine build needs.
 
 Torch-free and config-free (see the package docstring)."""
 from __future__ import annotations

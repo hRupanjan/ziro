@@ -395,6 +395,40 @@ async def test_agent_picker_lists_enabled_agents(iso):
     assert isinstance(app.result, str) and app.result  # a real agent id
 
 
+async def test_agent_picker_filters_to_active_flavour(iso):
+    """flavour-core invariant: with a flavour active, the agent picker lists ONLY
+    that flavour's member agents — an out-of-flavour agent is never selectable."""
+    from textual.widgets import OptionList
+
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    set_active_flavour(get_flavour("research"))
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#agent-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+    assert ids == {"researcher", "researcher_docker"}
+
+
+async def test_agent_picker_chat_flavour_lists_only_default(iso):
+    from textual.widgets import OptionList
+
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    set_active_flavour(get_flavour("chat"))
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#agent-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+    assert ids == {"default"}
+
+
 async def test_flavour_picker_ctrl_b_dismisses_back(iso):
     from app.onboarding.flow import BACK
     from app.tui.screens.pickers import FlavourPickerScreen

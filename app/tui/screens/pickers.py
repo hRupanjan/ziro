@@ -227,10 +227,16 @@ class AgentPickerScreen(ModalScreen[str | None]):
         self.dismiss(BACK)
 
     def compose(self) -> ComposeResult:
+        # flavour-core invariant: scope the list to the active flavour's members
+        # (an out-of-flavour agent is never selectable). flavour_runtime is
+        # config-free, so this keeps the screen torch/config-free.
         from app.core.agent_profiles import list_agent_profiles
+        from app.core.flavour_runtime import active_flavour
 
+        man = active_flavour()
+        name = man.name if man is not None else None
         options = []
-        for p in list_agent_profiles():
+        for p in list_agent_profiles(flavour=name):
             model = p.model or "env default"
             options.append(Option(f"{p.name}  ·  {model}\n  {p.description}",
                                   id=p.agent_id))

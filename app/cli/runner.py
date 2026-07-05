@@ -83,6 +83,24 @@ def _activate_flavour(flavour: str | None) -> None:
     set_active_flavour(manifest)
 
 
+def _flavour_safe_agent_id(flavour: str | None, agent_id: str) -> str:
+    """Defense-in-depth (flavour-core invariant): if a flavour is active and
+    ``agent_id`` is NOT one of its member agents, return the flavour's
+    ``default_agent`` instead — so an out-of-flavour agent (e.g.
+    ``--agent researcher --flavour chat``) can never run under that flavour's
+    policy overlay. A no-op when there's no flavour, a member match, or the
+    flavour lists no members. Shared by TurnRunner, ChatSession, and the queue
+    worker so all three build paths enforce the same invariant."""
+    if not flavour:
+        return agent_id
+    from app.core.agent_profiles import flavour_agents, get_flavour
+
+    members = flavour_agents(flavour)
+    if members and agent_id not in members:
+        return get_flavour(flavour).default_agent
+    return agent_id
+
+
 def _foreground_recursion_limit() -> int:
     import os
 
@@ -149,6 +167,14 @@ class TurnRunner:
         self.flavour = flavour
         _activate_flavour(flavour)
         self.profile = select_profile(agent, interactive=interactive)
+        # Defense-in-depth: a flavour scopes WHICH agents are valid. An explicit
+        # --agent outside the flavour (or a stale resolved id) must not run under
+        # the flavour's policy overlay — correct it to the flavour's default.
+        safe_id = _flavour_safe_agent_id(flavour, self.profile.agent_id)
+        if safe_id != self.profile.agent_id:
+            from app.core.agent_profiles import get_agent_profile
+
+            self.profile = get_agent_profile(safe_id)
         self.thread_id = (
             thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
         )

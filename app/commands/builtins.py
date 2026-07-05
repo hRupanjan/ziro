@@ -146,8 +146,14 @@ def _stop(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
+        # flavour-core invariant: scope the list to the active flavour's members
+        # (an out-of-flavour agent is never surfaced mid-session).
+        from app.core.flavour_runtime import active_flavour
+
+        man = active_flavour()
+        flavour_name = man.name if man is not None else None
         console.print("Available agents:")
-        for p in list_agent_profiles():
+        for p in list_agent_profiles(flavour=flavour_name):
             # Show the meta.yaml name; keep the id (what /agent expects) alongside it.
             console.print(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
         cur = session.profile

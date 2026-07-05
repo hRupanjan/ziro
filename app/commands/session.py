@@ -189,6 +189,15 @@ class ChatSession:
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown
         if not profile.enabled:
             raise ValueError(f"Agent '{agent_id}' is disabled.")
+        # Defense-in-depth (flavour-core invariant): every ChatSession agent build
+        # flows through here (initial + /agent switches), so this is the single
+        # chokepoint that keeps an out-of-flavour agent from ever running under the
+        # active flavour's policy overlay — corrected to the flavour default.
+        from app.cli.runner import _flavour_safe_agent_id
+
+        safe_id = _flavour_safe_agent_id(self.flavour, profile.agent_id)
+        if safe_id != profile.agent_id:
+            profile = get_agent_profile(safe_id)
         self.profile = profile
 
         # F15: preserve the live effort across an agent swap; get_agent_llm falls

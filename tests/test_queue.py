@@ -88,6 +88,60 @@ def test_load_queue_config_missing_file_yields_disabled():
     assert cfg.inflight_max_depth == 16
 
 
+def test_queued_job_flavour_field_defaults_none_and_round_trips():
+    """flavour-core: QueuedJob carries a flavour (default None). A legacy stored
+    value lacking the key still loads (None), and a set flavour round-trips."""
+    legacy = _mk_job().to_value()
+    legacy.pop("flavour", None)  # simulate a pre-flavour stored job
+    assert QueuedJob.from_item(_Item(legacy)).flavour is None
+
+    job = QueuedJob(job_id="jf", user_id="u1", agent_id="researcher",
+                    thread_id="t", message="x", created_at="2026-01-01T00:00:00+00:00",
+                    flavour="research")
+    assert QueuedJob.from_item(_Item(job.to_value())).flavour == "research"
+
+
+async def test_worker_pool_submit_records_flavour():
+    """flavour-core: --flavour reaching chat_once --submit must be persisted on
+    the QueuedJob (so the worker can scope its build to it)."""
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=1, max_depth=8)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    job = await pool.submit(user_id="u1", agent_id="researcher", message="m",
+                            flavour="research")
+    assert job.flavour == "research"
+    # Persisted (a fresh registry reads it from the store, not the cache).
+    reg2 = JobRegistry(store)
+    assert reg2.get("u1", job.job_id).flavour == "research"
+
+
+def test_job_config_carries_flavour_and_scopes_out_of_flavour_agent():
+    """The worker's per-job RunnableConfig carries the flavour and — defense in
+    depth — an out-of-flavour job.agent_id is corrected to the flavour default
+    (so the worker never runs an out-of-flavour agent under the overlay)."""
+    store = FakeStore()
+    cfg = QueueConfig(enabled=True, job_recursion_limit=42)
+    pool = WorkerPool(cfg, JobRegistry(store), store=store, checkpointer=None)
+
+    # chat's members are [default]; a job asking for researcher must be corrected.
+    job = QueuedJob(job_id="j", user_id="u1", agent_id="researcher", thread_id="t",
+                    message="x", created_at="2026-01-01T00:00:00+00:00", flavour="chat")
+    agent_id, rcfg = pool._job_config(job)
+    assert agent_id == "default"  # corrected to chat's default_agent
+    assert rcfg["configurable"]["flavour"] == "chat"
+    assert rcfg["configurable"]["agent_id"] == "default"
+    assert rcfg["configurable"]["thread_id"] == "t"
+    assert rcfg["recursion_limit"] == 42
+
+    # No flavour → agent_id untouched, flavour carried as None.
+    plain = QueuedJob(job_id="j2", user_id="u1", agent_id="researcher", thread_id="t2",
+                      message="x", created_at="2026-01-01T00:00:00+00:00")
+    agent_id2, rcfg2 = pool._job_config(plain)
+    assert agent_id2 == "researcher"
+    assert rcfg2["configurable"]["flavour"] is None
+
+
 # --------------------------------------------------------------------------- #
 # InflightBuffer — FIFO + depth + backpressure
 # --------------------------------------------------------------------------- #

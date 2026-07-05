@@ -137,7 +137,10 @@ def _thread_console(state: FlowState) -> bool:
 def _agent_console(state: FlowState) -> bool:
     from app.core.agent_profiles import list_agent_profiles
 
-    profiles = list_agent_profiles()
+    # flavour-core invariant: scope the list to the resolved flavour's members
+    # (an out-of-flavour agent is never offered). `state.flavour` mirrors the
+    # active flavour set by apply_flavour_choice earlier in the same flow.
+    profiles = list_agent_profiles(flavour=state.flavour)
     print("\nAgents:")
     for i, p in enumerate(profiles, start=1):
         print(f"  {i}. {p.name} ({p.agent_id}) — {p.description}")
