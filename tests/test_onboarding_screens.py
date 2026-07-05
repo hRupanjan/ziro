@@ -1,0 +1,812 @@
+"""F28 — wizard + picker screens (Textual Pilot)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from textual.app import App
+
+
+class _Host(App):
+    """Minimal host app: pushes one screen, records its dismissal result."""
+
+    def __init__(self, screen_factory):
+        super().__init__()
+        self._factory = screen_factory
+        self.result = "UNSET"
+
+    def on_mount(self) -> None:
+        def _done(res) -> None:
+            self.result = res
+
+        self.push_screen(self._factory(), _done)
+
+
+@pytest.fixture()
+def iso(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    (tmp_path / "ws").mkdir()
+    monkeypatch.chdir(tmp_path)  # dev-checkout load_dotenv() reads .env from CWD
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    return tmp_path
+
+
+async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        key_input = app.screen.query_one("#wizard-key-input")
+        key_input.focus()
+        await pilot.pause()
+        for ch in "sk-or-abc":
+            await pilot.press(ch)
+        await pilot.press("enter")          # validate + save + advance to model
+        await pilot.pause()
+        await pilot.press("ctrl+a")         # "skip all & start"
+        await pilot.pause()
+    assert app.result is True
+    assert env_store.read_env_file()["OPENROUTER_API_KEY"] == "sk-or-abc"
+
+
+async def test_wizard_invalid_key_blocks(iso, monkeypatch):
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(key, *, transport=None):
+        return "invalid"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "bad":
+            await pilot.press(ch)
+        await pilot.press("enter")
+        await pilot.pause()
+        status = app.screen.query_one("#wizard-status")
+        assert "invalid" in str(status.render()).lower()
+    assert app.result == "UNSET"  # never dismissed
+
+
+async def test_wizard_ctrl_a_works_while_input_focused(iso, monkeypatch):
+    """Regression: the Advanced section default-focuses an Input, whose own
+    ``ctrl+a`` (home) binding would swallow the screen's "skip all" without
+    ``priority=True`` — exactly where skip-all is most wanted."""
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        await pilot.press("escape")         # model → theme
+        await pilot.press("escape")         # theme → advanced
+        await pilot.pause()
+        assert app.screen.query_one("#wizard-lf-pub").has_focus
+        await pilot.press("ctrl+a")         # must reach skip_all, not Input.home
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_wizard_theme_esc_reverts_preview(iso, monkeypatch):
+    """The theme section's copy promises "Esc reverts": arrowing through
+    palettes live-previews them, but skipping the section must restore the
+    palette that was active before the preview."""
+    from app.tui.screens import wizard as wz
+    from app.tui.theme import active, set_active
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    set_active("carbon")  # pin the global singleton — deterministic across the suite
+    before = active().name
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        await pilot.press("escape")         # model → theme
+        await pilot.pause()
+        await pilot.press("down")           # highlight another palette → previews it
+        await pilot.pause()
+        assert active().name != before      # the preview really did switch
+        await pilot.press("escape")         # Esc skips theme AND reverts the preview
+        await pilot.pause()
+        assert active().name == before
+
+
+async def test_wizard_skip_all_from_theme_reverts_preview(iso, monkeypatch):
+    """Regression: Ctrl+A ("skip all") from the theme section used to keep
+    whatever palette was last highlight-previewed instead of reverting it like
+    Esc does — an un-persisted preview would then leak into the live session."""
+    from app.tui.screens import wizard as wz
+    from app.tui.theme import active, set_active
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    set_active("carbon")  # pin the global singleton — deterministic across the suite
+    before = active().name
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        await pilot.press("escape")         # model → theme
+        await pilot.pause()
+        await pilot.press("down")           # highlight another palette → previews it
+        await pilot.pause()
+        assert active().name != before      # the preview really did switch
+        await pilot.press("ctrl+a")         # "skip all" from the theme section
+        await pilot.pause()
+    assert active().name == before          # reverted, same as Esc
+    assert app.result is True
+
+
+async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # on the KEY section: no-op
+        await pilot.pause()
+        assert app.result == "UNSET"
+        app.screen.query_one("#wizard-key-input").focus()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")
+        await pilot.pause()
+        # now on model / theme / advanced — Esc walks through each remaining one
+        await pilot.press("escape")
+        await pilot.press("escape")
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_wizard_esc_hint_then_second_esc_quits(iso, monkeypatch):
+    """Bug fix: the mandatory API-key section previously had NO exit — Esc was
+    a dead-end no-op. First Esc now shows a hint instead of blocking silently;
+    a SECOND CONSECUTIVE Esc quits ziro outright."""
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        status = app.screen.query_one("#wizard-status")
+        assert "press esc again" in str(status.render()).lower()
+        assert app.is_running  # not exited yet — only armed
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not app.is_running
+
+
+async def test_wizard_esc_disarm_resets_on_other_keypress(iso, monkeypatch):
+    """Any other interaction between the two Escs must disarm the quit — typing
+    a character (still no key saved) resets the armed state, so a THIRD Esc is
+    needed again rather than the second one quitting."""
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+
+        await pilot.press("escape")
+        await pilot.pause()
+        status = app.screen.query_one("#wizard-status")
+        assert "press esc again" in str(status.render()).lower()
+
+        await pilot.press("x")  # any other interaction disarms
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.is_running  # NOT exited — the armed state was reset
+
+
+async def test_wizard_ctrl_b_goes_back_one_section(iso, monkeypatch):
+    """B2: Ctrl+B on section N>0 steps back one section (re-shows it) instead
+    of dismissing."""
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section (idx=1)
+        await pilot.pause()
+        assert app.screen._section() == "model"
+        await pilot.press("escape")         # model → theme (idx=2)
+        await pilot.pause()
+        assert app.screen._section() == "theme"
+        await pilot.press("ctrl+b")         # back to model (idx=1)
+        await pilot.pause()
+        assert app.screen._section() == "model"
+    assert app.result == "UNSET"            # never dismissed
+
+
+async def test_wizard_ctrl_b_on_first_section_dismisses_back(iso, monkeypatch):
+    """B2: Ctrl+B on the FIRST section (key) dismisses the BACK sentinel — the
+    flow controller (not the wizard) decides what precedes it."""
+    from app.onboarding.flow import BACK
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_user_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import UserPickerScreen
+
+    app = _Host(lambda: UserPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_thread_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_agent_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_user_picker_create_and_pick(iso):
+    from app.onboarding import users
+    from app.tui.screens.pickers import UserPickerScreen
+
+    users.touch_user("existing")
+    app = _Host(lambda: UserPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # first option = suggested/new-user input flow
+        await pilot.pause()
+        # the create-input is prefilled with the OS suggestion; Enter accepts
+        await pilot.press("enter")
+        await pilot.pause()
+    assert isinstance(app.result, str) and users.validate_user_id(app.result)
+
+
+async def test_user_picker_esc_cancels(iso):
+    """Regression: UserPickerScreen had no Esc binding at all — dead end for a
+    user who opened /user or the launch picker by mistake."""
+    from app.tui.screens.pickers import UserPickerScreen
+
+    app = _Host(lambda: UserPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
+
+
+async def test_thread_picker_new_default_and_resume(iso):
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # highlighted default = "+ New thread"
+        await pilot.pause()
+    assert app.result is None
+
+    app2 = _Host(lambda: ThreadPickerScreen(rows))
+    async with app2.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "enter")
+        await pilot.pause()
+    assert app2.result == "u_default_aaaa0001"
+
+
+async def test_thread_picker_esc_cancels_when_new_not_allowed(iso):
+    """Regression: allow_new=False (the in-chat /threads browser) made Esc a
+    no-op with no way out of the picker; it must now dismiss None (cancel)."""
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows, allow_new=False))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
+
+
+async def test_agent_picker_lists_enabled_agents(iso):
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert isinstance(app.result, str) and app.result  # a real agent id
+
+
+async def test_agent_picker_filters_to_active_flavour(iso):
+    """flavour-core invariant: with a flavour active, the agent picker lists ONLY
+    that flavour's member agents — an out-of-flavour agent is never selectable."""
+    from textual.widgets import OptionList
+
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    set_active_flavour(get_flavour("research"))
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#agent-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+    assert ids == {"researcher", "researcher_docker"}
+
+
+async def test_agent_picker_chat_flavour_lists_its_members(iso):
+    """The chat flavour ships [default, life_coach]; the picker lists exactly
+    those — never an out-of-flavour agent (researcher/researcher_docker)."""
+    from textual.widgets import OptionList
+
+    from app.core.agent_profiles import get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+    from app.tui.screens.pickers import AgentPickerScreen
+
+    set_active_flavour(get_flavour("chat"))
+    app = _Host(lambda: AgentPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#agent-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+    assert ids == {"default", "life_coach"}
+
+
+async def test_flavour_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_flavour_picker_esc_cancels(iso):
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
+
+
+async def test_flavour_picker_lists_bundled_flavours(iso):
+    """The 3 bundled flavours (chat/research/safe) all show up, and Enter
+    dismisses the highlighted one's name."""
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#flavour-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+        assert ids == {"chat", "research", "safe"}
+        await pilot.press("enter")  # highlighted default = first row
+        await pilot.pause()
+    assert app.result in ids
+
+
+@pytest.mark.parametrize("make_ts, want", [
+    # aware ISO stamp → a real relative age
+    (lambda: (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(), "3h ago"),
+    # NAIVE ISO stamp → treated as UTC, must not crash (regression: the
+    # aware-minus-naive subtraction used to raise TypeError out of compose())
+    (lambda: (datetime.now(timezone.utc) - timedelta(hours=3))
+     .replace(tzinfo=None).isoformat(), "3h ago"),
+    (lambda: "", ""),
+    (lambda: "garbage", ""),
+])
+def test_age_relative_formatting(make_ts, want):
+    from app.tui.screens.pickers import _age
+
+    assert _age(make_ts()) == want
+
+
+async def test_settings_screen_menu_opens_section(iso, monkeypatch):
+    """Opening a section and Esc-backing out of it is a VISIT, not an edit —
+    the settings screen must dismiss None so the caller runs no rebind."""
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "enter")  # 2nd row = "model"
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        await pilot.press("escape")          # skip the section (no edit) → back to menu
+        await pilot.pause()
+        await pilot.press("escape")          # close settings
+        await pilot.pause()
+    assert app.result is None  # visited-but-not-edited → no spurious rebind
+
+
+async def test_settings_screen_edit_dismisses_section_name(iso, monkeypatch):
+    """A REAL edit (model picked from the wizard's list) must dismiss the edited
+    section's name so the caller applies the matching live rebind."""
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "enter")   # open the "model" section
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        await pilot.press("down", "enter")   # pick the 2nd model → persists + closes
+        await pilot.pause()
+        await pilot.press("escape")          # close settings
+        await pilot.pause()
+    assert app.result == "model"
+    assert env_store.read_env_file()["OPENROUTER_MODEL"] == wz.WIZARD_MODELS[1]
+
+
+async def test_thread_picker_handles_markup_like_titles(iso):
+    """Regression: thread titles are user-authored first-message text; a title
+    containing Rich-markup brackets must render literally, not raise
+    MarkupError / silently eat text under OptionList's default markup=True."""
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "[bug] fix [login]", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#thread-list", OptionList)
+        rendered = "\n".join(
+            "".join(seg.text for seg in ol.render_line(y))
+            for y in range(ol.size.height)
+        )
+        assert "[bug] fix [login]" in rendered  # brackets survive verbatim
+        await pilot.press("down", "enter")  # past "+ New thread" → the row
+        await pilot.pause()
+    assert app.result == "t1"
+
+
+# --------------------------------------------------------------------------- #
+# VoiceSetupScreen (B4) — same visual family, Button-driven True/False dismiss.
+# --------------------------------------------------------------------------- #
+
+async def test_voice_setup_screen_renders_missing_list(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    missing = ["voice_policy.yaml disabled", "faster_whisper not installed"]
+    app = _Host(lambda: VoiceSetupScreen(missing))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        rendered = "\n".join(
+            str(w.render()) for w in app.screen.query("Static")
+        )
+        assert "voice_policy.yaml disabled" in rendered
+        assert "faster_whisper not installed" in rendered
+
+
+async def test_voice_setup_screen_download_button_dismisses_true(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    app = _Host(lambda: VoiceSetupScreen(["x"]))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # "Download & enable" is default-focused
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_voice_setup_screen_not_now_button_dismisses_false(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    app = _Host(lambda: VoiceSetupScreen(["x"]))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("tab")    # move focus to "Not now"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is False
+
+
+async def test_voice_setup_screen_esc_dismisses_false(iso):
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    app = _Host(lambda: VoiceSetupScreen(["x"]))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is False
+
+
+# --------------------------------------------------------------------------- #
+# Instant popups (Batch P1) — all six F28-family screens overlay the chat as
+# ModalScreens (dimmed backdrop) instead of replacing it outright.
+# --------------------------------------------------------------------------- #
+
+class _HostWithContent(App):
+    """A host app with VISIBLE content mounted, so pushing one of the six
+    screens over it exercises the ModalScreen overlay (dimmed backdrop)
+    rather than a blank canvas."""
+
+    def compose(self):
+        from textual.widgets import Static
+
+        yield Static("chat content behind the popup", id="chat-body")
+
+
+async def test_all_six_onboarding_screens_are_modal_screens(iso):
+    """Batch P1: WizardScreen, SettingsScreen, UserPickerScreen,
+    ThreadPickerScreen, AgentPickerScreen, VoiceSetupScreen must all be
+    ModalScreen subclasses so they overlay the (still-visible, dimmed) chat
+    instead of replacing it — matching the existing modal family
+    (ApprovalModal/QuestionModal/McpPanel)."""
+    from textual.screen import ModalScreen
+
+    from app.tui.screens import wizard as wz
+    from app.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen, UserPickerScreen
+    from app.tui.screens.voice_setup import VoiceSetupScreen
+
+    rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
+                                    "last_at": "2026-07-04T10:00:00+00:00"})]
+
+    factories = [
+        wz.WizardScreen,
+        wz.SettingsScreen,
+        UserPickerScreen,
+        lambda: ThreadPickerScreen(rows),
+        AgentPickerScreen,
+        lambda: VoiceSetupScreen(["x"]),
+    ]
+
+    for factory in factories:
+        app = _HostWithContent()
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            app.push_screen(factory())
+            await pilot.pause()
+            assert isinstance(app.screen, ModalScreen), factory
+            # The base chat screen stays mounted underneath (dimmed, not replaced).
+            assert app.screen_stack[0].query_one("#chat-body")
+
+
+# --------------------------------------------------------------------------- #
+# ConfirmModal (thread deletion — Batch 1): reusable destructive-action confirm.
+# --------------------------------------------------------------------------- #
+
+async def test_confirm_modal_delete_button_dismisses_true(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        from textual.widgets import Button
+
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is True
+
+
+async def test_confirm_modal_cancel_button_dismisses_false(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        from textual.widgets import Button
+
+        app.screen.query_one("#confirm-cancel", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is False
+
+
+async def test_confirm_modal_esc_dismisses_false(iso):
+    from app.tui.screens.info_modals import ConfirmModal
+
+    app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is False
+
+
+# --------------------------------------------------------------------------- #
+# ThreadPickerScreen delete wiring (Batch 2): Del on a real row confirms via
+# ConfirmModal, then runs on_delete and drops the row in place — the picker
+# stays open (delete several, then pick one).
+# --------------------------------------------------------------------------- #
+
+async def test_thread_picker_delete_confirms_and_removes_row(iso):
+    from textual.widgets import Button, OptionList
+
+    from app.tui.screens.info_modals import ConfirmModal
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [
+        ("t1", {"title": "Plan week", "agent": "default",
+                "last_at": "2026-07-04T10:00:00+00:00"}),
+        ("t2", {"title": "Second chat", "agent": "default",
+                "last_at": "2026-07-04T09:00:00+00:00"}),
+    ]
+    deleted: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        deleted.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")   # past "+ New thread" onto t1
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert deleted == ["t1"]
+        assert isinstance(app.screen, ThreadPickerScreen)  # stayed open
+        ol = app.screen.query_one("#thread-list", OptionList)
+        assert ol.option_count == 2  # "+ New thread" + t2
+        remaining = [ol.get_option_at_index(i).id for i in range(ol.option_count)]
+        assert "t1" not in remaining
+        assert "t2" in remaining
+    assert app.result == "UNSET"  # never dismissed
+
+
+async def test_thread_picker_delete_on_new_row_is_noop(iso):
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    calls: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        calls.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        # highlighted default = "+ New thread"
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)  # no modal pushed
+    assert calls == []
+
+
+async def test_thread_picker_delete_cancel_keeps_row(iso):
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    calls: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        calls.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        await pilot.press("escape")  # Esc = Cancel on ConfirmModal
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        ol = app.screen.query_one("#thread-list", OptionList)
+        assert ol.option_count == 2  # "+ New thread" + t1 (unchanged)
+    assert calls == []
+
+
+async def test_thread_picker_delete_without_on_delete_is_noop(iso):
+    """No ``on_delete`` wired (e.g. a bare ThreadPickerScreen(rows)) → Del is a
+    silent no-op, never a crash."""
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)  # no modal, no crash

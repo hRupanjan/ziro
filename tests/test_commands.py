@@ -37,6 +37,13 @@ class FakeProfile:
     description: str = "a research aide"
     model: str | None = None
     enabled: bool = True
+    # B4: /voice's lazy-build + guided-setup path reads this.
+    voice_enabled: bool = False
+
+    def load_voice_config(self):
+        from app.voice.models import VoiceConfig
+
+        return VoiceConfig(enabled=self.voice_enabled)
 
 
 def make_session(**kw: Any) -> ChatSession:
@@ -160,6 +167,9 @@ def test_make_config_shape():
         "thread_id": "u1_researcher_abc123",
         "user_id": "u1",
         "agent_id": "researcher",
+        # flavour-core (Phase C): no flavour was passed to make_session() here —
+        # graph nodes fall back to keying memory on agent_id.
+        "flavour": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 
@@ -186,26 +196,50 @@ def test_help_lists_all_commands_no_llm():
         assert f"/{cmd.name}" in con.text
 
 
-def test_clear_starts_fresh_thread():
+def test_thread_new_starts_fresh_thread():
+    # /clear is retired; /thread new absorbs its "start a fresh thread" body.
     s = make_session()
     old = s.thread_id
-    s.commands.get("clear").handler(s, "", FakeConsole())
+    s.commands.get("thread").handler(s, "new", FakeConsole())
     assert s.thread_id != old
     assert s.config["configurable"]["thread_id"] == s.thread_id
 
 
-def test_thread_switch_swaps_id_only():
+def test_thread_switch_swaps_id_only(monkeypatch, tmp_path):
+    # Isolate from any real threads.json on disk — an unindexed id must still
+    # raw-switch (pre-consolidation /thread <id> behavior).
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     s = make_session()
     s.commands.get("thread").handler(s, "u1_researcher_OLD", FakeConsole())
     assert s.thread_id == "u1_researcher_OLD"
     assert s.config["configurable"]["thread_id"] == "u1_researcher_OLD"
 
 
-def test_thread_no_arg_prints_current():
+def test_thread_no_arg_lists_or_hints_when_empty(monkeypatch, tmp_path):
+    # Bare /thread now lists indexed threads (or hints when there are none),
+    # rather than printing the current thread id.
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     s = make_session()
     con = FakeConsole()
     s.commands.get("thread").handler(s, "", con)
-    assert s.thread_id in con.text
+    assert "No indexed threads yet" in con.text
+
+
+def test_thread_no_arg_lists_scoped_to_session_flavour(monkeypatch, tmp_path):
+    """flavour-core (Phase C): the in-chat /thread (no arg) list is scoped to
+    the session's CURRENT flavour — a thread recorded under a different
+    flavour is never offered."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    from app.onboarding.threads_index import record_turn
+
+    record_turn("u1_default_aaaa0001", "u1", "default", "chat thread", flavour="chat")
+    record_turn("u1_researcher_bbbb0002", "u1", "researcher", "research thread",
+                flavour="research")
+    s = make_session(flavour="chat")
+    con = FakeConsole()
+    s.commands.get("thread").handler(s, "", con)
+    assert "chat thread" in con.text
+    assert "research thread" not in con.text
 
 
 def test_quit_returns_quit_true():
@@ -229,6 +263,67 @@ def test_agent_no_arg_lists_agents():
     res = s.commands.get("agent").handler(s, "", con)
     assert s.pending_coro is None
     assert "Available agents" in con.text
+
+
+def test_agent_no_arg_list_filters_to_active_flavour():
+    """flavour-core invariant: the mid-session /agent list is scoped to the
+    active flavour's members — an out-of-flavour agent is never surfaced. Build
+    the session WITH flavour="research" so its __post_init__ activates the
+    flavour (the realistic launch path)."""
+    s = make_session(flavour="research")  # __post_init__ activates the flavour
+    con = FakeConsole()
+    s.commands.get("agent").handler(s, "", con)
+    assert "(researcher)" in con.text and "(researcher_docker)" in con.text
+    assert "(default)" not in con.text  # out-of-flavour agent never listed
+
+
+# --------------------------------------------------------------------------- #
+# flavour-core (Phase C): /flavour + ChatSession.rebuild_for_flavour
+# --------------------------------------------------------------------------- #
+
+def test_flavour_no_arg_lists_flavours_and_current():
+    s = make_session(flavour="chat")
+    con = FakeConsole()
+    res = s.commands.get("flavour").handler(s, "", con)
+    assert s.pending_coro is None  # listing never queues a rebuild
+    assert "chat" in con.text and "research" in con.text and "safe" in con.text
+    assert "chat" in con.text.split("Current:")[-1]  # current flavour echoed
+
+
+def test_flavour_with_arg_queues_pending_coro():
+    s = make_session()
+    res = s.commands.get("flavour").handler(s, "research", FakeConsole())
+    assert s.pending_coro is not None
+    s.pending_coro.close()  # don't actually run the rebuild
+
+
+def test_rebuild_for_flavour_rescopes_session(monkeypatch):
+    """/flavour <name>: activates the flavour process-wide, rebuilds under its
+    default agent (a FRESH thread — a flavour switch is not sticky like
+    /agent), and persists it as the user's last flavour."""
+    calls: dict[str, Any] = {}
+
+    async def fake_rebuild_for_agent(self, agent_id):
+        calls["rebuild_agent"] = agent_id
+        self.profile = FakeProfile(agent_id=agent_id)
+
+    monkeypatch.setattr(ChatSession, "rebuild_for_agent", fake_rebuild_for_agent)
+    monkeypatch.setattr(
+        "app.onboarding.users.set_last_flavour",
+        lambda user, name: calls.setdefault("last_flavour", (user, name)),
+    )
+
+    s = make_session()
+    old_thread = s.thread_id
+    asyncio.run(s.rebuild_for_flavour("research"))
+
+    assert s.flavour == "research"
+    from app.core import flavour_runtime as fr
+
+    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
+    assert calls["rebuild_agent"] == "researcher"  # research's default_agent
+    assert calls["last_flavour"] == ("u1", "research")
+    assert s.thread_id != old_thread  # fresh thread, unlike a sticky /agent switch
 
 
 def test_skills_lists_library_without_running_a_turn(monkeypatch):
@@ -386,8 +481,30 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     assert s.tool_registry == "NEW_REG"
     assert s.graph == "NEW_GRAPH"
     assert s.active_model == "env/model"
-    assert s.thread_id != old_thread  # fresh thread on switch
+    # N2: switching agent KEEPS the current thread + its history (previously this
+    # minted a fresh thread_id, throwing the conversation away).
+    assert s.thread_id == old_thread
     assert s.config["configurable"]["agent_id"] == "default"
+
+
+def test_agent_switch_keeps_flavour_scoped_memory_key():
+    """flavour-core (Phase C): memory is keyed by flavour, not by the live
+    agent — so a live agent switch WITHIN the same flavour never changes the
+    memory-scope key the config carries, even though ``agent_id`` itself does.
+    Supersedes the retired N2 agent-pinned memory-key mechanism (a thread's
+    memory used to stick to its CREATING agent; now it sticks to its flavour,
+    which every member agent already shares)."""
+    s = make_session(flavour="research", thread_id="u1_researcher_aaaa1111")
+    before = s._make_config()
+    assert before["configurable"]["flavour"] == "research"
+
+    # Simulate a live agent switch within the SAME flavour — the heavy async
+    # rebuild plumbing (llm/registry/graph) is exercised elsewhere; this
+    # isolates the config-shape invariant the memory keying depends on.
+    s.profile = FakeProfile(agent_id="researcher_docker")
+    after = s._make_config()
+    assert after["configurable"]["agent_id"] == "researcher_docker"
+    assert after["configurable"]["flavour"] == "research"  # unchanged by the switch
 
 
 def test_rebuild_for_agent_rejects_disabled(monkeypatch):
@@ -440,11 +557,12 @@ def test_both_entry_points_use_register_builtins():
     r2 = CommandRegistry()
     register_builtins(r2)
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
-    # the shipped set is stable
+    # the shipped set: /clear/theme retired, /threads collapsed into /thread as
+    # an alias — and flavour-core (Phase C) brings /flavour back (16 total).
     assert {c.name for c in r1.all()} == {
-        "help", "agent", "thread", "model", "clear", "img", "save", "quit",
-        "voice", "theme", "think", "mcp", "skills", "stop",
-        "flavour", "capability",
+        "help", "agent", "thread", "model", "img", "save", "quit",
+        "voice", "think", "mcp", "skills", "stop",
+        "capability", "user", "settings", "flavour",
     }
 
 
@@ -469,11 +587,29 @@ def test_is_safe_while_busy_recognizes_popup_and_help():
     assert is_safe_while_busy("/h")
     assert is_safe_while_busy("/MCP")           # case-insensitive
     assert is_safe_while_busy("/mcp github")    # name + trailing arg
-    # turn / session-mutating commands are NOT safe to run mid-turn
-    assert not is_safe_while_busy("/agent researcher")
-    assert not is_safe_while_busy("/model x")
+    # P2 (instant popups): these popups may now open mid-turn too — the COMMIT
+    # of any mutation they trigger is deferred by the front-end, not blocked here.
+    assert is_safe_while_busy("/settings")
+    assert is_safe_while_busy("/thread")
+    assert is_safe_while_busy("/threads")
+    assert is_safe_while_busy("/resume")
+    assert is_safe_while_busy("/user")
+    assert is_safe_while_busy("/voice")
+    assert is_safe_while_busy("/thread t")      # arg form too — same command name
+    # Popup polish (C): /agent, /model, /capability now open a read-only picker
+    # popup too (a committed pick still defers the actual mutation) — same
+    # instant-open contract as /thread/settings/user above.
+    assert is_safe_while_busy("/agent")
+    assert is_safe_while_busy("/agent researcher")  # arg form too — same command name
+    assert is_safe_while_busy("/model")
+    assert is_safe_while_busy("/model x")
+    assert is_safe_while_busy("/capability")
+    assert is_safe_while_busy("/cap")
+    # flavour-core (Phase C): /flavour opens a picker too — same contract.
+    assert is_safe_while_busy("/flavour")
+    assert is_safe_while_busy("/flavour research")  # arg form too — same command name
+    # turn / session-mutating commands with no popup are NOT safe to run mid-turn
     assert not is_safe_while_busy("/clear")
-    assert not is_safe_while_busy("/thread t")
     assert not is_safe_while_busy("hello")      # plain text
 
 
@@ -521,10 +657,63 @@ def test_reset_langfuse_swaps_handler_and_rebuilds_config(monkeypatch):
     assert s.config["callbacks"] == [fresh]
 
 
-def test_reset_langfuse_is_noop_without_langfuse():
+def test_reset_langfuse_is_noop_without_langfuse(monkeypatch):
+    # Force the CURRENT env to be unconfigured regardless of what a real dev
+    # checkout's .env happens to hold — reset_langfuse_handler() now resolves
+    # creds dynamically (that's the fix), so this must pin the env, not rely
+    # on frozen import-time constants being empty.
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
     s = make_session(langfuse_handler=None)
-    s.reset_langfuse()  # must not raise / not touch config
+    s.reset_langfuse()  # must not raise
     assert s.langfuse_handler is None
+
+
+def test_reset_langfuse_turns_on_when_keys_added_mid_session(monkeypatch):
+    """Regression: ChatSession.reset_langfuse used to early-return when
+    self.langfuse_handler was None, so adding Langfuse keys mid-session via
+    /settings silently did nothing ("tracer reset" printed, nothing changed).
+    With dynamic creds resolution + the early-return removed, the very next
+    reset must actually attach a handler."""
+    import sys
+    import types
+
+    class _FakeHandler:
+        def __init__(self, **kw: Any) -> None:
+            self.kwargs = kw
+
+    fake_langfuse = types.ModuleType("langfuse")
+    fake_langfuse.Langfuse = lambda **kw: None  # type: ignore[attr-defined]
+    fake_langfuse.get_client = lambda: types.SimpleNamespace(flush=lambda: None)  # type: ignore[attr-defined]
+    fake_langchain = types.ModuleType("langfuse.langchain")
+    fake_langchain.CallbackHandler = _FakeHandler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "langfuse", fake_langfuse)
+    monkeypatch.setitem(sys.modules, "langfuse.langchain", fake_langchain)
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+    s = make_session(langfuse_handler=None)
+    assert "callbacks" not in s.config
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-live")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-live")
+    s.reset_langfuse()
+
+    assert isinstance(s.langfuse_handler, _FakeHandler)
+    assert s.config["callbacks"] == [s.langfuse_handler]
+
+
+def test_reset_langfuse_turns_off_when_keys_removed_mid_session(monkeypatch):
+    """The honest-assignment half of the same fix: if the keys are cleared
+    mid-session, reset_langfuse must actually drop the stale handler instead
+    of falling back to it (the old ``... or self.langfuse_handler``)."""
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+    stale = object()
+    s = make_session(langfuse_handler=stale)
+    s.reset_langfuse()
+    assert s.langfuse_handler is None
+    assert "callbacks" not in s.config
 
 
 def test_voice_command_toggles_session_state():
@@ -545,6 +734,132 @@ def test_voice_command_no_session_warns():
     assert "unavailable" in con.text.lower()
 
 
+def test_voice_command_no_tool_registry_warns_without_offering_setup():
+    """B4: with no live tool_registry (e.g. a not-yet-ready session), /voice
+    can't build a CapabilityManager either — same message as before, no crash."""
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=None,
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert s.voice_on is False
+    assert "unavailable" in con.text.lower()
+
+
+def test_voice_offer_setup_accept_runs_capability_add_and_turns_on(monkeypatch):
+    """B4: policy disabled → /voice prints what's missing and offers to run the
+    F21 capability add; accepting queues it on pending_coro (manager.add is a
+    slow, potentially-blocking call), and once it flips the policy the retried
+    VoiceSession.build succeeds → voice_on True."""
+    from app.capabilities import manager as cap_mgr
+    from app.capabilities.models import AddResult, CapabilityState, InstallEnv
+    import app.voice.pipeline as voice_pipeline
+
+    add_calls: list[str] = []
+
+    class _FakeManager:
+        def __init__(self, profile):
+            self.profile = profile
+
+        def describe_missing(self, cap_id):
+            return ["voice_policy.yaml disabled"]
+
+        def add(self, cap_id, *, mode="auto"):
+            add_calls.append(cap_id)
+            self.profile.voice_enabled = True  # simulate the real policy flip
+            state = CapabilityState(True, True, True, False)
+            env = InstallEnv(False, True, True, True, "pip")
+            return AddResult(cap_id, state, [], env)
+
+    monkeypatch.setattr(
+        cap_mgr, "build_session_manager",
+        lambda profile, registry, store=None, **kw: _FakeManager(profile),
+    )
+
+    class _FakeVoiceSession:
+        pass
+
+    monkeypatch.setattr(
+        voice_pipeline.VoiceSession, "build", staticmethod(lambda cfg: _FakeVoiceSession())
+    )
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=object(),
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert "voice_policy.yaml disabled" in con.text
+    assert s.pending_coro is not None  # the (potentially slow) add is queued
+    asyncio.run(s.pending_coro)
+    assert add_calls == ["voice-local"]
+    assert s.voice_on is True
+    assert isinstance(s.voice_session, _FakeVoiceSession)
+
+
+def test_voice_offer_setup_declined_prints_hint_and_skips_add(monkeypatch):
+    """B4: "leave it" — declining never runs the capability add."""
+    from app.capabilities import manager as cap_mgr
+
+    add_calls: list[str] = []
+
+    class _FakeManager:
+        def describe_missing(self, cap_id):
+            return ["voice_policy.yaml disabled"]
+
+        def add(self, cap_id, *, mode="auto"):
+            add_calls.append(cap_id)
+            raise AssertionError("must not run when the user declines")
+
+    monkeypatch.setattr(cap_mgr, "build_session_manager", lambda *a, **k: _FakeManager())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=object(),
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert add_calls == []
+    assert s.voice_on is False
+    assert s.pending_coro is None
+    assert "capability add voice-local" in con.text
+
+
+def test_voice_offer_setup_install_error_reports_and_survives(monkeypatch):
+    """B4 review fix: manager.add() RAISES CapabilityInstallError when e.g. the
+    pip install fails mid-way. The queued _do_add coroutine must catch it and
+    print a failure line — the driver loop only guards pending_coro with a
+    ValueError handler, so an uncaught CapabilityInstallError would break the
+    REPL loop (the dead-end this feature exists to prevent)."""
+    from app.capabilities import CapabilityInstallError
+    from app.capabilities import manager as cap_mgr
+
+    class _FakeManager:
+        def describe_missing(self, cap_id):
+            return ["faster_whisper not installed"]
+
+        def add(self, cap_id, *, mode="auto"):
+            raise CapabilityInstallError("pip failed")
+
+    monkeypatch.setattr(cap_mgr, "build_session_manager", lambda *a, **k: _FakeManager())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    s = make_session(
+        voice_session=None, voice_on=False, tool_registry=object(),
+        profile=FakeProfile(voice_enabled=False),
+    )
+    con = FakeConsole()
+    s.commands.get("voice").handler(s, "on", con)
+    assert s.pending_coro is not None
+    asyncio.run(s.pending_coro)  # must complete, not raise
+    assert s.voice_on is False
+    assert "voice setup failed" in con.text
+    assert "pip failed" in con.text
+
+
 def test_extension_command_registers_and_dispatches():
     # proves the F11/F13/F12 plug-in path: one register call -> appears + dispatches.
     r = CommandRegistry()
@@ -560,3 +875,74 @@ def test_extension_command_registers_and_dispatches():
     assert any(c.name == "voice" for c in r.all())
     res = r.dispatch("/voice on", s, FakeConsole())
     assert res.handled is True and fired.get("voice") is True
+
+
+# --------------------------------------------------------------------------- #
+# Command consolidation — category field + retired-command hints
+# --------------------------------------------------------------------------- #
+
+def test_retired_commands_hint_and_consume():
+    """A retired name is handled (never reaches the model) and prints its hint."""
+    from rich.console import Console
+
+    from app.commands.registry import RETIRED_COMMANDS, CommandRegistry
+
+    registry = CommandRegistry()
+    console = Console(record=True, width=100)
+    for name, hint in RETIRED_COMMANDS.items():
+        res = registry.dispatch(f"/{name}", session=None, console=console)  # type: ignore[arg-type]
+        assert res.handled and not res.quit
+    out = console.export_text()
+    assert "merged into /thread new" in out
+    assert "moved into /settings" in out
+
+
+def test_unknown_command_still_falls_through():
+    from rich.console import Console
+
+    from app.commands.registry import CommandRegistry
+
+    res = CommandRegistry().dispatch("/nosuchcmd", session=None, console=Console())  # type: ignore[arg-type]
+    assert res.handled is False
+
+
+def test_command_category_default():
+    from app.commands.registry import Command
+
+    cmd = Command("x", "help", lambda s, a, c: None)  # type: ignore[arg-type]
+    assert cmd.category == "general"
+
+
+def test_group_commands_by_category_orders_sections_per_help_categories():
+    """The ONE shared grouping both /help renderers consume (REPL `_help` and
+    the TUI HelpModal): sections follow HELP_CATEGORIES order, unknown
+    categories sort last (first-seen order), and commands keep their
+    registration order within a section."""
+    from app.commands.registry import (
+        HELP_CATEGORIES,
+        Command,
+        group_commands_by_category,
+    )
+
+    def _cmd(name: str, category: str) -> Command:
+        return Command(name, f"help for {name}", lambda s, a, c: None,  # type: ignore[arg-type]
+                       category=category)
+
+    cmds = [
+        _cmd("z-custom", "mystery"),       # unknown category → last
+        _cmd("save", "transcript"),
+        _cmd("quit", "control"),
+        _cmd("agent", "session"),
+        _cmd("thread", "session"),         # same section — keeps this order
+        _cmd("model", "config"),
+    ]
+    grouped = group_commands_by_category(cmds)
+    assert [cat for cat, _ in grouped] == [
+        "session", "config", "transcript", "control", "mystery"
+    ]
+    # Known sections really do follow HELP_CATEGORIES' relative order.
+    known = [cat for cat, _ in grouped if cat in HELP_CATEGORIES]
+    assert known == sorted(known, key=HELP_CATEGORIES.index)
+    by_cat = dict(grouped)
+    assert [c.name for c in by_cat["session"]] == ["agent", "thread"]
+    assert [c.name for c in by_cat["mystery"]] == ["z-custom"]

@@ -27,7 +27,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Local voice** — optional push-to-talk speech I/O (F11): faster-whisper STT + Piper TTS, fully on-device, no cloud key required (cloud STT/TTS also pluggable)
 - **MCP support (F18)** — connect external MCP servers (stdio, SSE, streamable HTTP, WebSocket) with **OAuth**; a live `McpManager` (re)ingests tools into the shared registry, persistent sessions cut per-call latency, failures non-fatal
 - **Interactive TUI (F12)** — Textual front-end (transcript, todo/active-tools side pane, status footer, approval/question modal); paints in ~1.6s and is usable while the engine builds on a background thread (F26); slash-commands, **live themes** (carbon/nord/gruvbox), a **context-usage meter** (F16), and an **MCP control panel** (F17, Ctrl+O); session state is a single reactive `UIStore`, with SVG snapshot tests + a `textual serve` browser demo for UI peek
-- **Slash commands (F14)** — `/help /agent /thread /model /theme /think /clear /voice /img /mcp /stop /save /quit` dispatched in the driver loop before the LLM (no model call, no transcript pollution)
+- **Slash commands (F14)** — grouped by category: control (`/help /stop /quit`), session (`/user /agent /thread`), config (`/settings /model /think`), tools (`/voice /img /mcp /capability /skills`), transcript (`/save`) — dispatched in the driver loop before the LLM (no model call, no transcript pollution)
 - **Chat queue (F13)** — in-flight buffer captures mid-turn input; optional background worker pool (`chat_once --submit/--status`) survives restart
 - **Guardrails** — configurable input/output guards (regex injection, ML classifier, PII, Llama Guard content safety); YAML-driven, no code changes to add rules
 - **Agent persona** — configurable `soul_prompt`, `system_prompt`, and `fallback_messages` via the agent's `agent_config.yaml`
@@ -38,6 +38,21 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Observability** — Langfuse and LangSmith tracing, both optional
 
 ## Quickstart
+
+```bash
+pipx install ziro
+ziro
+```
+
+`ziro` with no arguments walks you through first-run setup in the TUI: an
+API-key wizard (get one at [openrouter.ai/keys](https://openrouter.ai/keys)),
+then model/theme/advanced sections (all skippable but the key), then user /
+thread / agent pickers — then straight into chat. Re-run the wizard any time
+with `ziro setup`. User ids are 1-64 chars of `[A-Za-z0-9_-]`; a legacy pre-F28
+id with other characters still works with the headless `-p` / `chat_once`
+paths, but `--user` on the interactive TUI/REPL rejects it with a clear error.
+
+Running from a source checkout instead of a published package:
 
 ```bash
 # 1. Install dependencies — includes the local guardrail backends
@@ -52,14 +67,10 @@ uv sync --group voice-local
 # Fetches just what's missing.
 python -m app.cli.startup
 
-# 3. Configure environment
-cp .env.example .env
-# Set OPENROUTER_API_KEY in .env
-
-# 4. (Production only) start PostgreSQL + pgvector
+# 3. (Production only) start PostgreSQL + pgvector
 docker compose up -d
 
-# 5. Run
+# 4. Run — same first-run wizard as above
 python -m app.main --user alice
 ```
 
@@ -134,16 +145,18 @@ Typed into the running session (TUI or REPL), dispatched before the LLM — no m
 
 | Command | Purpose |
 |---|---|
-| `/help` (`/h`) | List commands |
+| `/help` (`/h`) | List commands grouped by category |
+| `/user [id]` | List users / switch user (fresh thread, separate memories) |
 | `/agent [id]` | Switch agent (rebuilds the session, fresh thread) |
-| `/thread [id]` | Switch / resume a thread |
+| `/thread [n\|id\|new]` (`/threads`, `/resume`) | List / resume / start threads; `new` starts a fresh thread (absorbs the old `/clear`) |
 | `/model [id]` | Switch the model (rebuilds the LLM) |
-| `/theme [name]` | Switch the UI theme live + persist (carbon / nord / gruvbox) |
+| `/settings` | Edit API key / model / theme / Langfuse / database (TUI: modal screen; REPL: numbered prompts) |
 | `/think <high\|medium\|low\|off>` | Set reasoning effort live (F15) |
-| `/clear` | Start a fresh thread (same agent) |
 | `/voice [on\|off]` | Toggle push-to-talk voice I/O (needs `--voice` + `voice_policy`) |
 | `/img <path> [text]` | Attach an image to this turn (F02) |
 | `/mcp [server]` | Show MCP servers (TUI: open the control panel, Ctrl+O) |
+| `/capability [list\|add\|remove]` | Manage optional capabilities (dependencies + models) |
+| `/skills` | Show the agent's reachable skills (TUI: popup; REPL: list) |
 | `/stop` (`/halt`) | Abort the turn currently in flight (Ctrl+S in the TUI) |
 | `/save [path]` | Save the transcript to a JSON file |
 | `/quit` (`/exit`, `/q`) | Exit the session |
@@ -274,7 +287,7 @@ Images attach via the `/img <path>` directive or the CLI `--attach` flag (`app/i
 
 `app/tui/` is a Textual front-end over the shared `TurnRunner`: a transcript, a todo/active-tools side pane, a status footer, and an `ApprovalModal` rendering the shared HITL interrupt. It paints in ~1.6s and is usable immediately while the engine builds on a background thread — any turn typed early is queued and runs in order (F26). Extras:
 
-- **Themes** — `app/tui/theme.py` maps semantic color slots (not literal hex) to Textual + Rich widgets. Carbon (amber + steel on carbon black) is the default; `nord` and `gruvbox` also ship. Palettes are discovered from three roots (bundled `app/tui/themes/`, project `./themes/`, home `~/.ziro/themes/`); `/theme [name]` swaps live and persists to `data/ui_prefs.json`.
+- **Themes** — `app/tui/theme.py` maps semantic color slots (not literal hex) to Textual + Rich widgets. Carbon (amber + steel on carbon black) is the default; `nord` and `gruvbox` also ship. Palettes are discovered from three roots (bundled `app/tui/themes/`, project `./themes/`, home `~/.ziro/themes/`); selected in the setup wizard and switched via `/settings` (live, persisted to `data/ui_prefs.json`).
 - **Context meter (F16)** — a `ContextMeter` widget reveals at ≥50% of the usable input budget and shades muted → amber → red as the request approaches the compaction trigger, with a trip-line marker at the trigger line.
 - **MCP control panel (F17)** — `Ctrl+O` (or `/mcp` in the TUI) opens a modal `McpPanel`: a live table of servers (state, transport, auth, tool count) with Connect / Disconnect / Reconnect, tool peek, and an OAuth device-code prompt.
 - **Reactive state + UI peek** — session state (identity/lifecycle/content/chrome) lives in one reactive `UIStore` (`app/tui/store.py`) mutated only through typed messages (`app/tui/messages.py`); widgets bind via `watch()` instead of imperative `update_*()` calls. `python -m app.tui.demo` (or `textual serve "python -m app.tui.demo"` for a browser demo) drives a scripted fake runner for visual review; SVG snapshot regression tests live in `tests/test_tui_snapshots.py` (`pytest --snapshot-update` to refresh baselines). See [`docs/tui-peek.md`](docs/tui-peek.md).

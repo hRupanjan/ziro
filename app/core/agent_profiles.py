@@ -28,14 +28,6 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from app.core.config import (
-    load_agent_config,
-    load_compaction_config,
-    load_hooks_config,
-    load_mcp_config,
-    load_tool_policy,
-)
-
 if TYPE_CHECKING:
     from app.clarify.models import ClarifyConfig
     from app.compaction.models import CompactionConfig
@@ -56,6 +48,7 @@ if TYPE_CHECKING:
 
 from app.core.paths import (
     AGENTS_DIR,
+    BUNDLED_FLAVOURS_DIR,
     BUNDLED_SKILLS_DIR,
     PACKAGE_ROOT,
     find_project_root,
@@ -180,6 +173,8 @@ class AgentProfile:
             if frontmatter.get("fallback_messages"):
                 cfg["fallback_messages"] = frontmatter["fallback_messages"]
             return cfg
+        from app.core.config import load_agent_config
+
         return load_agent_config(self._resolve("agent_config.yaml"))
 
     def load_tool_policy(self) -> dict:
@@ -199,17 +194,27 @@ class AgentProfile:
                 "max_active": int(frontmatter.get("max_active", 20)),
                 "denylist": list(frontmatter.get("denylist", []) or []),
             }
+        from app.core.config import load_tool_policy
+
         return load_tool_policy(self._resolve("tool_policy.yaml"))
 
     def load_mcp_config(self) -> dict:
+        from app.core.config import load_mcp_config
+
         return load_mcp_config(self._resolve("mcp_servers.yaml"))
 
     def load_policies(self) -> "PolicyConfig":
+        from app.core.flavour_runtime import flavour_overrides
         from app.guardrails.policy_loader import load_policies
 
-        return load_policies(self._resolve("guardrails_policy.yaml"))
+        return load_policies(
+            self._resolve("guardrails_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "guardrails_policy.yaml"),
+        )
 
     def load_compaction_config(self) -> "CompactionConfig":
+        from app.core.config import load_compaction_config
+
         return load_compaction_config(self._resolve("compaction_policy.yaml"))
 
     def load_attachment_config(self) -> "AttachmentConfig":
@@ -218,6 +223,8 @@ class AgentProfile:
         return load_attachment_config(self._resolve("attachment_policy.yaml"))
 
     def load_hooks_config(self) -> "HooksConfig":
+        from app.core.config import load_hooks_config
+
         return load_hooks_config(self._resolve("hooks.yaml"))
 
     def load_permissions(self) -> "PermissionPolicy":
@@ -247,8 +254,12 @@ class AgentProfile:
 
     def load_webfetch_config(self) -> "WebFetchConfig":
         from app.core.config import load_webfetch_config
+        from app.core.flavour_runtime import flavour_overrides
 
-        return load_webfetch_config(self._resolve("webfetch_policy.yaml"))
+        return load_webfetch_config(
+            self._resolve("webfetch_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "webfetch_policy.yaml"),
+        )
 
     def load_clarify_config(self) -> "ClarifyConfig":
         from app.core.config import load_clarify_config
@@ -262,13 +273,21 @@ class AgentProfile:
 
     def load_shell_config(self) -> "ShellConfig":
         from app.core.config import load_shell_config
+        from app.core.flavour_runtime import flavour_overrides
 
-        return load_shell_config(self._resolve("shell_policy.yaml"))
+        return load_shell_config(
+            self._resolve("shell_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "shell_policy.yaml"),
+        )
 
     def load_voice_config(self) -> "VoiceConfig":
         from app.core.config import load_voice_config
+        from app.core.flavour_runtime import flavour_overrides
 
-        return load_voice_config(self._resolve("voice_policy.yaml"))
+        return load_voice_config(
+            self._resolve("voice_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "voice_policy.yaml"),
+        )
 
     def load_queue_config(self) -> "QueueConfig":
         from app.core.config import load_queue_config
@@ -377,12 +396,22 @@ def all_agent_profiles() -> list[AgentProfile]:
     return [_build_layered_profile(aid) for aid in ordered_ids]
 
 
-def list_agent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
-    """Selectable agents. Disabled agents are excluded unless ``include_disabled``."""
+def list_agent_profiles(
+    include_disabled: bool = False, flavour: str | None = None
+) -> list[AgentProfile]:
+    """Selectable agents. Disabled agents are excluded unless ``include_disabled``.
+
+    ``flavour`` (flavour-core, Task A4), when named, filters the result down to
+    that flavour's ``agents`` — an out-of-flavour agent is never returned. The
+    no-flavour path (``flavour=None``) is unchanged from before this parameter.
+    """
     profiles = all_agent_profiles()
-    if include_disabled:
-        return profiles
-    return [p for p in profiles if p.enabled]
+    if not include_disabled:
+        profiles = [p for p in profiles if p.enabled]
+    if flavour is not None:
+        allowed = set(flavour_agents(flavour))
+        profiles = [p for p in profiles if p.agent_id in allowed]
+    return profiles
 
 
 def get_agent_profile(agent_id: str | None) -> AgentProfile:
@@ -484,14 +513,19 @@ def get_subagent_profile(agent_id: str) -> AgentProfile:
 
 
 def _flavours_root(layer: Path) -> Path:
-    """The flavours dir for a config layer (``<layer>/flavours``). The bundled
-    layer is PACKAGE_ROOT, so its flavours live at the repo/package root."""
-    return layer / "flavours"
+    """The flavours dir for a config layer. The bundled layer keeps flavours
+    inside the package (``app/flavours``, like agents); project/user layers use
+    ``<layer>/flavours``."""
+    return BUNDLED_FLAVOURS_DIR if layer == PACKAGE_ROOT else layer / "flavours"
 
 
 def all_flavours() -> list["FlavourManifest"]:
     """Every flavour across all layers; a higher layer's ``<name>`` shadows a lower
-    one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins."""
+    one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins.
+
+    A flavour is a **folder** ``<flavours-root>/<name>/`` containing ``flavour.yaml``
+    (mirrors ``app/agents/<id>/``); ``load_flavour`` also reads that folder's sibling
+    ``persona.md`` into ``.persona``, if present."""
     from app.core.flavours import load_flavour
 
     seen: dict[str, "FlavourManifest"] = {}
@@ -499,8 +533,10 @@ def all_flavours() -> list["FlavourManifest"]:
         root = _flavours_root(layer)
         if not root.is_dir():
             continue
-        for child in sorted(root.glob("*.yaml")):
-            man = load_flavour(child, source_layer=layer)
+        for child in sorted(root.iterdir()):
+            if not (child.is_dir() and (child / "flavour.yaml").is_file()):
+                continue
+            man = load_flavour(child / "flavour.yaml", source_layer=layer)
             if man.name not in seen:  # first (most-specific) wins
                 seen[man.name] = man
     return list(seen.values())
@@ -514,6 +550,14 @@ def get_flavour(name: str) -> "FlavourManifest":
             return man
     available = ", ".join(m.name for m in flavours) or "(none)"
     raise ValueError(f"Unknown flavour '{name}'. Available: {available}")
+
+
+def flavour_agents(name: str) -> list[str]:
+    """The agent ids a named flavour scopes to, or ``[]`` if the flavour is unknown."""
+    try:
+        return list(get_flavour(name).agents)
+    except ValueError:
+        return []
 
 
 def list_flavour_names() -> list[str]:

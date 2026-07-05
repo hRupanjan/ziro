@@ -1,0 +1,366 @@
+"""F28 — the first-run setup wizard as a full-screen Textual screen.
+
+Sections: key (mandatory) → model → theme → advanced. Esc skips the current
+OPTIONAL section; Ctrl+A finishes early once the key is saved ("skip all").
+Each section persists atomically the moment it completes, so quitting
+mid-wizard loses nothing already entered."""
+from __future__ import annotations
+
+from typing import ClassVar
+
+from textual import work
+from textual.app import ComposeResult
+from textual.binding import Binding
+from textual.containers import Vertical
+from textual.screen import ModalScreen
+from textual.widgets import Button, Input, OptionList, Static
+from textual.widgets.option_list import Option
+
+from app.onboarding.env_store import persist_env, read_env_file
+from app.onboarding.flow import BACK
+from app.onboarding.validate import check_openrouter_key
+
+WIZARD_SECTIONS: tuple[str, ...] = ("key", "model", "theme", "advanced")
+
+# Curated, key-less shortlist (the OpenRouter catalog needs a working key).
+WIZARD_MODELS: list[str] = [
+    "google/gemini-2.5-flash-lite",
+    "google/gemini-2.5-flash",
+    "anthropic/claude-sonnet-4.5",
+    "openai/gpt-5-mini",
+    "deepseek/deepseek-chat-v3.1",
+]
+
+_TITLES = {
+    "key": "OpenRouter API key  ·  required",
+    "model": "Default model  ·  Esc to skip",
+    "theme": "Theme  ·  Esc to skip",
+    "advanced": "Langfuse & database  ·  Esc to skip",
+}
+
+
+class WizardScreen(ModalScreen[bool | str]):
+    """Dismisses ``True`` when the flow may proceed (key saved or was present),
+    or the B2 ``BACK`` sentinel (see ``app/onboarding/flow.py``) when Ctrl+B is
+    pressed on the very first section — the flow controller decides what
+    precedes the wizard.
+
+    A ``ModalScreen`` (Batch P1, instant-popups): floats centered over the
+    still-visible, dimmed chat (Textual's stock ``ModalScreen`` backdrop)
+    instead of replacing it outright — same family as ``ApprovalModal`` /
+    ``McpPanel``. Centering is unchanged (the ``align: center middle`` rule
+    below on the screen itself); only the base class + implicit dim backdrop
+    are new."""
+
+    BINDINGS = [
+        Binding("escape", "skip_section", "Skip", show=True),
+        # priority=True: the advanced section default-focuses an Input, whose own
+        # ctrl+a (home) binding would otherwise swallow "skip all" exactly where
+        # it is most wanted (same fix as ZiroTUI's ctrl+s stop binding).
+        Binding("ctrl+a", "skip_all", "Skip all & start", show=True, priority=True),
+        # B2: same priority rationale — the key section default-focuses an Input,
+        # and no Input binding in this Textual version claims ctrl+b (verified
+        # against textual==8.2.7's Input.BINDINGS), so priority is belt-and-braces.
+        Binding("ctrl+b", "back", "◀ Back", show=True, priority=True),
+    ]
+
+    DEFAULT_CSS = """
+    WizardScreen { align: center middle; }
+    #wizard-box { width: 76; max-width: 96%; height: auto; padding: 1 3;
+                  border: round $primary; }
+    #wizard-wordmark { text-style: bold; color: $primary; }
+    #wizard-dots { color: $text-muted; margin-bottom: 1; }
+    #wizard-title { text-style: bold; margin-bottom: 1; }
+    #wizard-status { height: 2; color: $text-muted; }
+    WizardScreen Input { margin-bottom: 1; }
+    WizardScreen OptionList { max-height: 8; margin-bottom: 1; }
+    """
+
+    def __init__(self, sections: tuple[str, ...] = WIZARD_SECTIONS) -> None:
+        super().__init__()
+        self._sections = list(sections)
+        self._idx = 0
+        self._key_saved = bool(read_env_file().get("OPENROUTER_API_KEY"))
+        self._network_soft_fail = False  # validation unreachable → allow save-anyway
+        self._theme_before: str | None = None  # palette to restore on theme-skip
+        # Sections that REALLY persisted something this run — populated only at the
+        # actual persist points, never on a visit/Esc-skip. SettingsScreen reads it
+        # to decide whether an edit warrants a live rebind (a mere look must not
+        # trigger a spurious llm rebuild / langfuse reset).
+        self.sections_changed: set[str] = set()
+        # Bug fix: the key section (mandatory, no key saved yet) has no other way
+        # out — Esc there used to be a dead-end no-op. First Esc arms this flag and
+        # shows a hint instead; a SECOND CONSECUTIVE Esc quits the app outright. ANY
+        # other interaction (typing, picking an option, …) disarms it again.
+        self._esc_quit_armed = False
+
+    # ---- layout -----------------------------------------------------------
+    def compose(self) -> ComposeResult:
+        with Vertical(id="wizard-box"):
+            yield Static("ZIRO — setup", id="wizard-wordmark")
+            yield Static("", id="wizard-dots")
+            yield Static("", id="wizard-title")
+            yield Vertical(id="wizard-body")
+            yield Static("", id="wizard-status")
+
+    def on_mount(self) -> None:
+        self._show_section()
+
+    # ---- section machinery --------------------------------------------------
+    def _section(self) -> str:
+        return self._sections[self._idx]
+
+    def _show_section(self) -> None:
+        body = self.query_one("#wizard-body", Vertical)
+        body.remove_children()
+        sec = self._section()
+        dots = "  ".join(
+            ("●" if i == self._idx else "○") + " " + name
+            for i, name in enumerate(self._sections)
+        )
+        self.query_one("#wizard-dots", Static).update(dots)
+        self.query_one("#wizard-title", Static).update(_TITLES[sec])
+        self.query_one("#wizard-status", Static).update("")
+        if sec == "key":
+            current = read_env_file().get("OPENROUTER_API_KEY", "")
+            hint = (
+                f"current: ····{current[-4:]}  (Enter keeps it)"
+                if current
+                else "Get one at openrouter.ai/keys — pasted input is hidden."
+            )
+            body.mount(Static(hint))
+            body.mount(Input(password=True, placeholder="sk-or-…",
+                              id="wizard-key-input"))
+        elif sec == "model":
+            ol = OptionList(*[Option(m, id=m) for m in WIZARD_MODELS],
+                             id="wizard-model-list")
+            body.mount(Static("Pick a default model, type a custom id, or Esc:"))
+            body.mount(ol)
+            body.mount(Input(placeholder="custom model id (optional) — Enter to set",
+                              id="wizard-model-input"))
+            ol.focus()
+        elif sec == "theme":
+            from app.tui.theme import active, discover_palettes
+
+            # Captured BEFORE any highlight fires, so Esc can honor "Esc reverts".
+            self._theme_before = active().name
+            names = sorted(discover_palettes().keys())
+            ol = OptionList(*[Option(n, id=n) for n in names], id="wizard-theme-list")
+            body.mount(Static("Highlight previews live; Enter keeps it, Esc reverts:"))
+            body.mount(ol)
+            ol.focus()
+        else:  # advanced
+            body.mount(Static("All optional — leave blank to skip a field."))
+            body.mount(Input(placeholder="LANGFUSE_PUBLIC_KEY", id="wizard-lf-pub"))
+            body.mount(Input(placeholder="LANGFUSE_SECRET_KEY", password=True,
+                              id="wizard-lf-sec"))
+            body.mount(Input(placeholder="LANGFUSE_HOST (default cloud.langfuse.com)",
+                              id="wizard-lf-host"))
+            body.mount(Input(placeholder="DATABASE_URL (Postgres/pgvector — advanced)",
+                              id="wizard-db-url"))
+            body.mount(Button("Save & continue", id="wizard-adv-save",
+                               variant="primary"))
+            self.query_one("#wizard-lf-pub", Input).focus()
+        if sec == "key":
+            self.query_one("#wizard-key-input", Input).focus()
+
+    def _advance(self) -> None:
+        self._idx += 1
+        if self._idx >= len(self._sections):
+            self.dismiss(True)
+            return
+        self._show_section()
+
+    # ---- actions ------------------------------------------------------------
+    def action_skip_section(self) -> None:
+        if self._section() == "key" and not self._key_saved:
+            if self._esc_quit_armed:
+                self.app.exit()
+                return
+            self._esc_quit_armed = True
+            self.query_one("#wizard-status", Static).update(
+                "API key required — press Esc again to quit ziro"
+            )
+            return
+        self._esc_quit_armed = False
+        if self._section() == "theme" and self._theme_before is not None:
+            try:  # "Esc reverts": undo the live preview (a selection keeps it)
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block the skip
+                pass
+        self._advance()
+
+    def action_skip_all(self) -> None:
+        self._esc_quit_armed = False
+        if not self._key_saved:
+            self.query_one("#wizard-status", Static).update(
+                "Enter the API key first, then you can skip the rest."
+            )
+            return
+        if self._section() == "theme" and self._theme_before is not None:
+            try:  # same "Esc reverts" contract as action_skip_section: ctrl+a
+                # from the theme section must not leave an un-persisted preview live.
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block skip-all
+                pass
+        self.dismiss(True)
+
+    def action_back(self) -> None:
+        """B2 Ctrl+B: step back one section, or — on the FIRST section — dismiss
+        the shared BACK sentinel so the flow controller decides what precedes
+        the wizard (e.g. return to a launch-flow step shown before it)."""
+        self._esc_quit_armed = False
+        if self._idx == 0:
+            self.dismiss(BACK)
+            return
+        if self._section() == "theme" and self._theme_before is not None:
+            try:  # leaving the theme section without selecting: revert the
+                # preview, mirroring the "Esc reverts" / skip-all contract above.
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block back
+                pass
+        self._idx -= 1
+        self._show_section()  # re-entering "theme" re-captures _theme_before
+
+    # ---- events ---------------------------------------------------------------
+    def on_input_changed(self, event: Input.Changed) -> None:
+        # Typing — even a single character — is "any other interaction" and
+        # disarms a pending double-Esc quit (see action_skip_section).
+        self._esc_quit_armed = False
+
+    async def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._esc_quit_armed = False
+        sec = self._section()
+        if event.input.id == "wizard-key-input":
+            key = event.value.strip()
+            if not key and self._key_saved:
+                self._advance()  # keeping the existing key
+                return
+            if not key:
+                self.query_one("#wizard-status", Static).update("Paste a key first.")
+                return
+            self._validate_key(key)
+        elif event.input.id == "wizard-model-input" and sec == "model":
+            model = event.value.strip()
+            if model:
+                persist_env({"OPENROUTER_MODEL": model})
+                self.sections_changed.add("model")
+            self._advance()
+
+    @work(exclusive=True)
+    async def _validate_key(self, key: str) -> None:
+        status = self.query_one("#wizard-status", Static)
+        status.update("validating…")
+        verdict = await check_openrouter_key(key)
+        if verdict == "ok" or (verdict == "network" and self._network_soft_fail):
+            persist_env({"OPENROUTER_API_KEY": key})
+            self._key_saved = True
+            self.sections_changed.add("key")
+            note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
+            status.update(f"key saved{note}")
+            self._advance()
+        elif verdict == "network":
+            self._network_soft_fail = True
+            status.update("Could not reach openrouter.ai — press Enter again to save anyway.")
+        else:
+            status.update("That key looks invalid (401 from OpenRouter) — check and retry.")
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self._esc_quit_armed = False
+        sec = self._section()
+        if sec == "model" and event.option_list.id == "wizard-model-list":
+            persist_env({"OPENROUTER_MODEL": str(event.option.id)})
+            self.sections_changed.add("model")
+            self._advance()
+        elif sec == "theme" and event.option_list.id == "wizard-theme-list":
+            from app.core.ui_prefs import set_theme_pref
+
+            set_theme_pref(str(event.option.id))
+            self.sections_changed.add("theme")
+            self._advance()
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        self._esc_quit_armed = False
+        if self._section() == "theme" and event.option_list.id == "wizard-theme-list":
+            try:  # live preview — the same apply-theme helper /theme uses
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, str(event.option.id))
+            except Exception:  # noqa: BLE001 — preview must never crash the wizard
+                pass
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self._esc_quit_armed = False
+        if event.button.id == "wizard-adv-save":
+            updates = {
+                "LANGFUSE_PUBLIC_KEY": self.query_one("#wizard-lf-pub", Input).value.strip(),
+                "LANGFUSE_SECRET_KEY": self.query_one("#wizard-lf-sec", Input).value.strip(),
+                "LANGFUSE_HOST": self.query_one("#wizard-lf-host", Input).value.strip(),
+                "DATABASE_URL": self.query_one("#wizard-db-url", Input).value.strip(),
+            }
+            filled = {k: v for k, v in updates.items() if v}
+            persist_env(filled)
+            if filled:
+                self.sections_changed.add("advanced")
+            self._advance()
+
+
+_SETTINGS_ROWS = [
+    ("key", "API key — OpenRouter credential (validated)"),
+    ("model", "Default model — used by agents without a pinned model"),
+    ("theme", "Theme — live preview + persisted"),
+    ("advanced", "Langfuse & database — DATABASE_URL applies next launch"),
+]
+
+
+class SettingsScreen(ModalScreen[str | None]):
+    """/settings — the wizard's sections as an on-demand menu. Dismisses the
+    LAST edited section name (the caller decides which live rebind applies),
+    or None if nothing was edited.
+
+    A ``ModalScreen`` (Batch P1): floats over the dimmed chat. It in turn
+    pushes single-section ``WizardScreen``s (also a ``ModalScreen``) on top of
+    itself — a modal-over-modal stack, same as ``McpPanel`` pushing
+    ``OAuthPromptModal`` — dismissing the inner one returns to this screen."""
+
+    BINDINGS: ClassVar = [Binding("escape", "close", "Close", show=True)]
+    DEFAULT_CSS = WizardScreen.DEFAULT_CSS.replace("WizardScreen", "SettingsScreen")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._edited: str | None = None
+
+    def compose(self) -> ComposeResult:
+        from textual.widgets.option_list import Option
+
+        with Vertical(id="wizard-box"):
+            yield Static("ZIRO — settings", id="wizard-wordmark")
+            yield OptionList(
+                *[Option(f"{name}  ·  {desc}", id=name) for name, desc in _SETTINGS_ROWS],
+                id="settings-menu",
+            )
+            yield Static("Enter edits a section · Esc closes", id="wizard-status")
+
+    def action_close(self) -> None:
+        self.dismiss(self._edited)
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        section = str(event.option.id)
+        screen = WizardScreen(sections=(section,))
+
+        def _done(_ok: bool | str | None) -> None:
+            # Visited ≠ edited: an Esc-skipped section also dismisses True, and a
+            # B2 Ctrl+B (BACK) from a single-section wizard behaves the same way —
+            # both gate on the wizard's real-persist ledger, so merely opening or
+            # backing out of a section never triggers a spurious rebind (llm
+            # rebuild / langfuse reset).
+            if section in screen.sections_changed:
+                self._edited = section
+
+        self.app.push_screen(screen, _done)

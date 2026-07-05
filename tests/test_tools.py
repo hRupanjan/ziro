@@ -234,7 +234,48 @@ def test_dynamic_tool_node_calls_activated_tool():
         "active_tools": ["demo:greet"],
     }
     result = asyncio.run(node(state, {"configurable": {}}))
-    assert any(isinstance(m, ToolMessage) for m in result["messages"])
+    tool_msgs = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+    assert tool_msgs
+    # The persisted result is the tool's CLEAN output — not str(ToolMessage), which
+    # (because ainvoke(tool_call) returns a ToolMessage) would bury it under a
+    # `content='...'` repr that then reaches BOTH the model and the ⎿ TUI feed.
+    assert tool_msgs[0].content == "result from greet"
+    assert "content=" not in tool_msgs[0].content
+
+
+def test_dynamic_tool_node_flattens_content_block_result():
+    """A tool (e.g. MCP) whose ToolMessage content is a list of blocks is flattened
+    to plain text, not persisted as a `[{'type':'text',...}]` repr."""
+    from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+    from langchain_core.messages.tool import tool_call
+    from langchain_core.tools import StructuredTool
+
+    from app.graph.nodes import make_dynamic_tool_node
+
+    def blocky(query: str) -> list:
+        # A StructuredTool returning content blocks → ainvoke wraps it in a
+        # ToolMessage(content=[...]); the node must flatten to the text.
+        return [{"type": "text", "text": "hello"}, {"type": "text", "text": "world"}]
+
+    reg = ToolRegistry()
+    reg.register(StructuredTool.from_function(blocky, name="blocky", description="b"), "demo")
+    node = make_dynamic_tool_node(core_tools=[], meta_tools=[], registry=reg)
+    tc = tool_call(name="blocky", args={"query": "x"}, id="tc3")
+    state = {"messages": [HumanMessage(content="hi"), AIMessage(content="", tool_calls=[tc])],
+             "active_tools": ["demo:blocky"]}
+    result = asyncio.run(node(state, {"configurable": {}}))
+    tm = next(m for m in result["messages"] if isinstance(m, ToolMessage))
+    assert tm.content == "hello\nworld" and "'type'" not in tm.content
+
+
+def test_tool_content_text_helper():
+    from app.graph.nodes import _tool_content_text
+
+    assert _tool_content_text("plain") == "plain"
+    assert _tool_content_text([{"type": "text", "text": "a"},
+                               {"type": "text", "text": "b"}]) == "a\nb"
+    assert _tool_content_text(["x", "y"]) == "x\ny"
+    assert _tool_content_text(42) == "42"
 
 
 def test_dynamic_tool_node_rejects_unactivated_tool():

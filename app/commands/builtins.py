@@ -8,6 +8,7 @@ loop to await (rebuilds are async); `/img` queues a built turn on
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -23,18 +24,19 @@ from app.io.attachments import build_human_message, parse_attachments
 # ----- non-mutating utilities -----
 
 def _help(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    console.print("[bold]Commands:[/bold]")
+    """/help: list commands grouped under HELP_CATEGORIES sections. The
+    grouping itself is the shared ``group_commands_by_category`` (also
+    consumed by the TUI's HelpModal) so the two surfaces can never drift."""
+    from app.commands.registry import group_commands_by_category
+
     registry = session.commands
     cmds = registry.all() if registry is not None else []
-    for cmd in cmds:
-        usage = cmd.usage or f"/{cmd.name}"
-        console.print(f"  [cyan]{usage:<20}[/cyan] {cmd.help}")
-    return CommandResult()
-
-
-def _clear(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    session.clear_thread()
-    console.print(f"[dim]Started a fresh thread: {session.thread_id}[/dim]")
+    for cat, cat_cmds in group_commands_by_category(cmds):
+        console.print(f"[bold]{cat.capitalize()}[/bold]")
+        for cmd in cat_cmds:
+            usage = cmd.usage or f"/{cmd.name}"
+            alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
+            console.print(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")
     return CommandResult()
 
 
@@ -103,10 +105,17 @@ def is_stop_command(line: str) -> bool:
 
 
 # Commands safe to run WHILE a turn is in flight: they open a popup (MCP / skills
-# inspection) or only print help, and never mutate the running turn, graph, thread,
-# model, or session state — so a front-end may dispatch them mid-turn instead of
-# dropping them behind the busy guard. Shared so every front-end agrees on the set.
-SAFE_WHILE_BUSY_COMMANDS = frozenset({"mcp", "skills", "help", "h"})
+# inspection, settings, thread/user pickers, voice setup) or only print help, so a
+# front-end may dispatch them mid-turn instead of dropping them behind the busy
+# guard. Popup commands here MAY still mutate session state once the user commits a
+# choice (e.g. picking a thread, changing the API key) — a front-end that bypasses
+# the busy guard for these MUST defer that commit to the next clean turn boundary
+# rather than applying it immediately (see ZiroTUI._defer_or_run in app/tui/app.py).
+# Shared so every front-end agrees on the set.
+SAFE_WHILE_BUSY_COMMANDS = frozenset({
+    "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
+    "user", "voice", "agent", "model", "capability", "cap", "flavour",
+})
 
 
 def is_safe_while_busy(line: str) -> bool:
@@ -137,8 +146,14 @@ def _stop(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
+        # flavour-core invariant: scope the list to the active flavour's members
+        # (an out-of-flavour agent is never surfaced mid-session).
+        from app.core.flavour_runtime import active_flavour
+
+        man = active_flavour()
+        flavour_name = man.name if man is not None else None
         console.print("Available agents:")
-        for p in list_agent_profiles():
+        for p in list_agent_profiles(flavour=flavour_name):
             # Show the meta.yaml name; keep the id (what /agent expects) alongside it.
             console.print(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
         cur = session.profile
@@ -151,43 +166,20 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 
 def _flavour(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/flavour [list] | /flavour use <name>: list or apply a preset capability bundle.
+    """/flavour [name]: list the configured flavours (no arg) or re-scope the
+    WHOLE session to one — a heavier switch than /agent (fresh thread, own
+    memory/thread world). flavour-core, Phase C."""
+    from app.core.agent_profiles import all_flavours
 
-    ``use`` queues the apply on ``pending_coro`` (rebuilds are async). Like /agent it
-    starts a FRESH thread and reconnects MCP (rebuild_for_agent)."""
-    from app.core.agent_profiles import all_flavours, get_flavour
-
-    sub, _, rest = arg.partition(" ")
-    sub = sub.strip().lower()
-    if not sub or sub == "list":
+    if not arg:
         console.print("[bold]Flavours:[/bold]")
-        for man in all_flavours():
-            layer = man.source_layer.name if man.source_layer else "?"
-            console.print(f"  [cyan]{man.name}[/cyan] — {man.description} [dim]({layer})[/dim]")
-        active = session.active_flavour
-        if active:
-            console.print(f"[dim]Active: {active}[/dim]")
+        for m in all_flavours():
+            marker = " [dim](current)[/dim]" if m.name == session.flavour else ""
+            console.print(f"  [cyan]{m.name}[/cyan]{marker} — {m.description}")
+        console.print(f"[dim]Current: {session.flavour or 'none'}[/dim]")
         return CommandResult()
-    if sub == "use":
-        name = rest.strip()
-        if not name:
-            console.print("[yellow]Usage: /flavour use <name>[/yellow]")
-            return CommandResult()
-        try:
-            man = get_flavour(name)
-        except ValueError as exc:
-            console.print(f"[yellow]{exc}[/yellow]")
-            return CommandResult()
-        async def _apply() -> None:
-            await session.use_flavour(man)
-
-        session.pending_coro = _apply()
-        console.print(
-            f"[green]Applying flavour '{name}' (agent -> {man.default_agent}, "
-            f"fresh thread)...[/green]"
-        )
-        return CommandResult()
-    console.print("[yellow]Usage: /flavour [list] | /flavour use <name>[/yellow]")
+    session.pending_coro = session.rebuild_for_flavour(arg)
+    console.print(f"[green]Switching to flavour '{arg}' (fresh thread)…[/green]")
     return CommandResult()
 
 
@@ -247,26 +239,166 @@ def _fmt_steps(steps) -> str:
     return ", ".join(f"{s.kind}{'' if s.ok else '(!)'}" for s in steps) or "no-op"
 
 
+def _resolve_thread_row(
+    token: str, rows: list[tuple[str, dict]]
+) -> tuple[str, dict] | None:
+    """Resolve a `<n|id>` token against `rows` (from `threads_for`) — a 1-based
+    index or an exact thread id. `None` if neither matches (an id not in the
+    index — the resume path treats that as an unindexed raw switch)."""
+    if token.isdigit() and 1 <= int(token) <= len(rows):
+        return rows[int(token) - 1]
+    for t, e in rows:
+        if t == token:
+            return t, e
+    return None
+
+
 def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    if not arg:
-        console.print(f"[dim]Current thread: {session.thread_id}[/dim]")
+    """/thread [n|id|new|delete <n|id>] — the one thread command: no arg lists,
+    `new` starts fresh (absorbs the old /clear), `delete`/`rm <n|id>` permanently
+    deletes (index + checkpoint, confirmed) — the current thread following with
+    a fresh one — a digit or indexed id resumes, and an UNindexed id falls back
+    to a raw switch (the old /thread behavior)."""
+    from app.onboarding.threads_index import threads_for
+
+    if arg == "new":
+        session.clear_thread()
+        console.print(f"[dim]Started a fresh thread: {session.thread_id}[/dim]")
         return CommandResult()
-    session.switch_thread(arg)
-    console.print(f"[green]Resumed thread '{arg}'.[/green]")
-    return CommandResult()
+
+    parts = arg.split(maxsplit=1)
+    if parts and parts[0] in ("delete", "rm"):
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not rest:
+            console.print("[yellow]Usage: /thread delete <n|id>[/yellow]")
+            return CommandResult()
+        resolved = _resolve_thread_row(rest, threads_for(session.user_id, session.flavour))
+        if resolved is None:
+            console.print(f"[yellow]No such thread: {rest}[/yellow]")
+            return CommandResult()
+        tid, entry = resolved
+        title = entry.get("title") or tid
+        answer = input(f"Delete '{title}' permanently? [y/N] ").strip().lower()
+        if answer != "y":
+            console.print("[dim]Cancelled.[/dim]")
+            return CommandResult()
+
+        async def _do_delete() -> None:
+            await session.delete_thread(tid)
+
+        session.pending_coro = _do_delete()
+        console.print(f"[dim]Deleting thread '{title}'...[/dim]")
+        return CommandResult()
+
+    rows = threads_for(session.user_id, session.flavour)
+    if not arg:
+        if not rows:
+            console.print("[dim]No indexed threads yet. /thread new starts one.[/dim]")
+            return CommandResult()
+        console.print("[bold]Threads:[/bold]")
+        for i, (t, e) in enumerate(rows, start=1):
+            console.print(f"  {i}. {e.get('title') or t}  ·  {e.get('agent', '?')}")
+        console.print(
+            "[dim]/thread <n|id> resumes one; /thread new starts fresh; "
+            "/thread delete <n|id> removes one.[/dim]"
+        )
+        return CommandResult()
+    resolved = _resolve_thread_row(arg, rows)
+    if resolved is None:
+        # Unindexed id → raw switch (pre-consolidation /thread <id> behavior).
+        # Spec: "Raw fallback replays history the same way" — queue the same
+        # history-print step the indexed path (_resume_thread) ends with.
+        session.switch_thread(arg)
+        console.print(f"[green]Resumed thread '{arg}'.[/green]")
+        session.pending_coro = _print_resume_history(session, console)
+        return CommandResult()
+    tid, entry = resolved
+    agent = entry.get("agent")
+    session.pending_coro = _resume_thread(session, tid, agent, console)
+    console.print(f"[dim]thread → {tid}[/dim]")
+    return CommandResult(handled=True)
+
+
+def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    from app.onboarding.users import list_users, validate_user_id
+
+    if not arg:
+        console.print("[bold]Users:[/bold]")
+        for uid in list_users():
+            marker = " [dim](current)[/dim]" if uid == session.user_id else ""
+            console.print(f"  {uid}{marker}")
+        console.print("[dim]/user <id> switches (fresh thread, own memories).[/dim]")
+        return CommandResult(handled=True)
+    if not validate_user_id(arg):
+        console.print("[red]Invalid user id — 1-64 chars of [A-Za-z0-9_-].[/red]")
+        return CommandResult(handled=True)
+    session.pending_coro = session.rebuild_for_user(arg)
+    console.print(f"[dim]user → {arg} (fresh thread)[/dim]")
+    return CommandResult(handled=True)
+
+
+async def _resume_thread(
+    session: ChatSession, thread_id: str, agent_id: str | None, console: Console,
+) -> None:
+    """Resume a thread; if it belongs to a different agent, rebuild first.
+
+    A3: also replay the resumed thread's history — without this a resumed
+    thread looked exactly like a brand-new, empty one."""
+    if agent_id and agent_id != session.profile.agent_id:
+        await session.rebuild_for_agent(agent_id)
+    session.switch_thread(thread_id)
+    await _print_resume_history(session, console)
+
+
+async def _print_resume_history(session: ChatSession, console: Console) -> None:
+    """Print the last ~10 non-empty human/agent messages of the CURRENT thread
+    as dim ``You:``/``Agent:`` lines — the REPL counterpart of the TUI's
+    ``ZiroTUI._replay_history``. A silent no-op on an empty/new thread."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    msgs = await session.get_state_messages()
+    lines: list[tuple[str, str]] = []
+    for m in msgs:
+        if isinstance(m, HumanMessage):
+            role = "You"
+        elif isinstance(m, AIMessage):
+            role = "Agent"
+        else:
+            continue  # skip ToolMessage / SystemMessage / etc.
+        text = extract_text(m.content)
+        if text:
+            lines.append((role, text))
+    if not lines:
+        return
+    tail = lines[-10:]
+    console.print(
+        f"[dim]— resumed thread {session.thread_id}: replaying last "
+        f"{len(tail)} message(s) —[/dim]"
+    )
+    for role, text in tail:
+        console.print(f"[dim]{role}:[/dim] {text}")
 
 
 def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/voice [on|off]: toggle push-to-talk voice I/O for the live session.
 
-    No-op (with a notice) when no VoiceSession was built — i.e. --voice was not
-    passed or voice_policy.yaml is disabled. Bare /voice flips the current state."""
+    B4: no session yet (``--voice`` wasn't passed, or voice_policy.yaml is
+    disabled, or deps/model are missing) → try a lazy build; if THAT still
+    fails, offer the guided F21 capability setup right here instead of a
+    dead-end notice ("give him an option ... download it ... or leave it",
+    per the user report). Bare /voice flips the current state."""
     if session.voice_session is None:
-        console.print(
-            "[yellow]Voice is unavailable. Start with --voice and enable "
-            "voice_policy.yaml.[/yellow]"
-        )
-        return CommandResult()
+        cfg = session.profile.load_voice_config()
+        if cfg.enabled:
+            try:
+                from app.voice.pipeline import VoiceSession
+
+                session.voice_session = VoiceSession.build(cfg)
+            except Exception:  # noqa: BLE001 — fall through to the setup offer
+                session.voice_session = None
+        if session.voice_session is None:
+            _offer_voice_setup(session, console)
+            return CommandResult()
     want = arg.strip().lower()
     if want == "on":
         session.voice_on = True
@@ -276,6 +408,80 @@ def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
         session.voice_on = not session.voice_on
     console.print(f"[dim]voice {'on' if session.voice_on else 'off'}[/dim]")
     return CommandResult()
+
+
+def _offer_voice_setup(session: ChatSession, console: Console) -> None:
+    """B4: print what's blocking voice (the F21 capability manager's own probe,
+    not a reimplementation of it) and offer to run the guided add right here.
+    ``manager.add`` can be slow (pip install / model download), so a 'y' queues
+    it on ``pending_coro`` for the driver loop to await rather than blocking
+    the y/N prompt itself."""
+    if session.tool_registry is None:
+        console.print(
+            "[yellow]Voice is unavailable. Start with --voice and enable "
+            "voice_policy.yaml.[/yellow]"
+        )
+        return
+    from app.capabilities.manager import build_session_manager
+
+    manager = build_session_manager(session.profile, session.tool_registry, session.store)
+    missing = manager.describe_missing("voice-local") or ["voice needs setup"]
+    console.print("[yellow]Voice needs setup:[/yellow]")
+    for line in missing:
+        console.print(f"  - {line}")
+    try:
+        answer = input("Download & enable voice now? [y/N] ").strip().lower()
+    except EOFError:
+        answer = "n"
+    if answer != "y":
+        console.print(
+            "[dim]Skipped. Run `ziro capability add voice-local` (or "
+            "/capability add voice-local) any time to try again.[/dim]"
+        )
+        return
+
+    async def _do_add() -> None:
+        # off the event loop: manager.add() can pip-install + download a model,
+        # both blocking, synchronous calls (mirrors the F11 STT/TTS to_thread
+        # pattern already used for slow calls elsewhere in the driver loop).
+        try:
+            add = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        except Exception as exc:  # noqa: BLE001 — CapabilityInstallError from a
+            # failed pip install, but also e.g. OSError from an artifact
+            # download. The driver loop only guards pending_coro with a
+            # ValueError handler, so an uncaught raise here would break the
+            # REPL loop — the exact dead-end this feature exists to prevent.
+            console.print(
+                f"[red]voice setup failed: {exc}[/red] [dim]- you can retry "
+                "with /voice or run `ziro capability add voice-local`.[/dim]"
+            )
+            return
+        console.print(f"[green]add voice-local:[/green] " + _fmt_steps(add.steps))
+        if add.deps_pending:
+            guided = [s.detail for s in add.steps if s.kind == "guided"]
+            if guided:
+                console.print(f"[yellow]pending - run:[/yellow] {guided[0]}")
+            return
+        # The policy flip just wrote voice_policy.yaml — re-read (load_voice_config
+        # re-parses the file every call), never assume enabled from add() alone.
+        cfg = session.profile.load_voice_config()
+        if not cfg.enabled:
+            console.print(
+                "[yellow]voice-local installed, but the policy flip needs a "
+                "restart to take effect here.[/yellow]"
+            )
+            return
+        try:
+            from app.voice.pipeline import VoiceSession
+
+            session.voice_session = VoiceSession.build(cfg)
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]Voice still unavailable: {exc}[/red]")
+            return
+        session.voice_on = True
+        console.print("[green]Voice ON.[/green] [dim]/voice off to stop.[/dim]")
+
+    session.pending_coro = _do_add()
 
 
 def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -323,32 +529,51 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-def _theme(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/theme [name]: switch the UI theme live (and persist the choice).
+def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """REPL /settings: numbered sections over input(); persists via env_store,
+    then queues the safe live rebinds (key/model → llm rebuild; langfuse →
+    reset handler; DATABASE_URL → next-launch notice)."""
+    import getpass as _getpass
 
-    Bare lists the discovered themes; an unknown name lists without switching.
-    The live swap uses Rich's stackable push_theme so the next prompt + reply
-    render in the new palette."""
-    from app.core.ui_prefs import set_theme_pref
-    from app.tui.theme import active, discover_palettes, set_active, to_rich_theme
+    from app.onboarding.env_store import persist_env, read_env_file
 
-    palettes = discover_palettes()
-    if not arg:
-        console.print("[bold]Themes:[/bold]")
-        current = active().name
-        for n, p in sorted(palettes.items()):
-            mark = "→" if n == current else " "
-            console.print(f"  {mark} [cyan]{n}[/cyan] — {p.label}")
-        return CommandResult()
-    name = arg.strip()
-    if name not in palettes:
-        console.print(f"[yellow]Unknown theme: {name}. Type /theme to list.[/yellow]")
-        return CommandResult()
-    set_active(name)
-    console.push_theme(to_rich_theme(active()))
-    set_theme_pref(name)
-    console.print(f"[green]theme → {name}[/green]")
-    return CommandResult()
+    console.print("[bold]Settings[/bold]  1. api key  2. default model  "
+                  "3. langfuse  4. database url  (Enter = done)")
+    picked = (arg or input("Section [done]: ")).strip()
+    if picked == "1":
+        key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
+        if key:
+            persist_env({"OPENROUTER_API_KEY": key})
+            model = session.active_model or session.profile.model or \
+                read_env_file().get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
+            session.pending_coro = session.rebuild_for_model(model)
+            console.print("[dim]key saved — rebinding the model with it[/dim]")
+    elif picked == "2":
+        model = input("Default model id (Enter keeps): ").strip()
+        if model:
+            persist_env({"OPENROUTER_MODEL": model})
+            if session.profile.model is None:
+                session.pending_coro = session.rebuild_for_model(model)
+                console.print(f"[dim]default model → {model} (rebinding)[/dim]")
+            else:
+                console.print(f"[dim]default model → {model} (this agent pins "
+                              f"{session.profile.model}; default applies elsewhere)[/dim]")
+    elif picked == "3":
+        pub = input("LANGFUSE_PUBLIC_KEY (blank clears): ").strip()
+        sec = _getpass.getpass("LANGFUSE_SECRET_KEY (hidden, blank clears): ").strip()
+        host = input("LANGFUSE_HOST (blank keeps): ").strip()
+        updates = {"LANGFUSE_PUBLIC_KEY": pub, "LANGFUSE_SECRET_KEY": sec}
+        if host:
+            updates["LANGFUSE_HOST"] = host
+        persist_env(updates)
+        session.reset_langfuse()
+        console.print("[dim]langfuse updated — tracer reset[/dim]")
+    elif picked == "4":
+        url = input("DATABASE_URL (blank clears): ").strip()
+        persist_env({"DATABASE_URL": url})
+        console.print("[yellow]DATABASE_URL saved — applies on the next launch "
+                      "(the persistence backend cannot hot-swap).[/yellow]")
+    return CommandResult(handled=True)
 
 
 def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -435,62 +660,68 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
-        Command("help", "List commands.", _help, usage="/help", aliases=("h",))
+        Command("help", "List commands.", _help, usage="/help", aliases=("h",),
+                category="control")
     )
     registry.register(
         Command("agent", "Switch agent (rebuilds the session).", _agent,
-                usage="/agent [id]")
+                usage="/agent [id]", category="session")
     )
     registry.register(
-        Command("thread", "Switch / resume a thread.", _thread, usage="/thread [id]")
+        Command("flavour", "List / switch flavour (fresh thread, own memory).",
+                _flavour, usage="/flavour [name]", category="session")
+    )
+    registry.register(
+        Command("thread", "Browse / resume / start / delete threads.", _thread,
+                usage="/thread [n|id|new|delete <n|id>]", aliases=("threads", "resume"),
+                category="session")
+    )
+    registry.register(
+        Command("user", "List users / switch user (fresh thread).", _user,
+                usage="/user [id]", category="session")
     )
     registry.register(
         Command("model", "Switch the model (rebuilds the llm).", _model,
-                usage="/model [id]")
+                usage="/model [id]", category="config")
     )
     registry.register(
-        Command("theme", "Switch the UI theme (live + persisted).", _theme,
-                usage="/theme [name]")
+        Command("settings", "Edit API key / model / langfuse / database.", _settings,
+                usage="/settings", category="config")
     )
     registry.register(
         Command("think", "Set reasoning effort (high|medium|low|off).", _think,
-                usage="/think <high|medium|low|off>")
-    )
-    registry.register(
-        Command("clear", "Start a fresh thread (same agent).", _clear, usage="/clear")
+                usage="/think <high|medium|low|off>", category="config")
     )
     registry.register(
         Command("voice", "Toggle push-to-talk voice I/O.", _voice,
-                usage="/voice [on|off]", interactive_only=True)
+                usage="/voice [on|off]", interactive_only=True, category="tools")
     )
     registry.register(
         Command("img", "Attach an image to this turn.", _img,
-                usage="/img <path> [text]", interactive_only=True)
+                usage="/img <path> [text]", interactive_only=True, category="tools")
     )
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
-                usage="/mcp [server]", interactive_only=True)
-    )
-    registry.register(
-        Command("flavour", "List or apply a preset capability bundle.", _flavour,
-                usage="/flavour [list|use <name>]")
+                usage="/mcp [server]", interactive_only=True, category="tools")
     )
     registry.register(
         Command("capability", "List / add / remove a capability.", _capability,
-                usage="/capability [list|add <id>|remove <id>]", aliases=("cap",))
+                usage="/capability [list|add <id>|remove <id>]", aliases=("cap",),
+                category="tools")
     )
     registry.register(
         Command("skills", "Show the skills the agent can use (TUI: popup).", _skills,
-                usage="/skills", interactive_only=True)
+                usage="/skills", interactive_only=True, category="tools")
     )
     registry.register(
         Command("stop", "Stop the turn that is currently running.", _stop,
-                usage="/stop", aliases=("halt",))
+                usage="/stop", aliases=("halt",), category="control")
     )
     registry.register(
-        Command("save", "Save the transcript to a file.", _save, usage="/save [path]")
+        Command("save", "Save the transcript to a file.", _save, usage="/save [path]",
+                category="transcript")
     )
     registry.register(
         Command("quit", "Exit the session.", _quit, usage="/quit",
-                aliases=("exit", "q"))
+                aliases=("exit", "q"), category="control")
     )

@@ -47,10 +47,15 @@ from app.graph.state import collect_turn_reply, extract_text
 from app.io.attachments import build_human_message, parse_attachments
 from app.core.agent_profiles import select_profile
 from app.core.config import OPENROUTER_MODEL, get_agent_llm, get_langfuse_handler
+from app.core.thread_titles import maybe_title_thread
 from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 from app.tools.bootstrap import build_local_registry
 from app.tools.mcp_manager import McpManager
+
+# Consolidation §6: fire-and-forget LLM titling tasks, held so they aren't GC'd
+# mid-flight (a bare create_task() ref can be collected before it completes).
+_TITLE_TASKS: set = set()
 
 # An interrupt renderer maps a request → a response. Sync (render_interactive /
 # render_non_interactive) or async (the TUI modal awaits a human button press).
@@ -62,6 +67,38 @@ EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
 # F27: default foreground graph super-step bound (queue=50, subagents=25 already
 # set theirs). Env override keeps ops flexible without a code change.
 _DEFAULT_FOREGROUND_RECURSION_LIMIT = 80
+
+
+def _activate_flavour(flavour: str | None) -> None:
+    """flavour-core (Phase B): resolve ``flavour`` to its manifest and make it
+    the process-wide active flavour (or clear it, on ``None``). Shared by
+    TurnRunner's ``__init__`` and ChatSession's ``__post_init__``."""
+    from app.core.flavour_runtime import set_active_flavour
+
+    manifest = None
+    if flavour:
+        from app.core.agent_profiles import get_flavour
+
+        manifest = get_flavour(flavour)
+    set_active_flavour(manifest)
+
+
+def _flavour_safe_agent_id(flavour: str | None, agent_id: str) -> str:
+    """Defense-in-depth (flavour-core invariant): if a flavour is active and
+    ``agent_id`` is NOT one of its member agents, return the flavour's
+    ``default_agent`` instead — so an out-of-flavour agent (e.g.
+    ``--agent researcher --flavour chat``) can never run under that flavour's
+    policy overlay. A no-op when there's no flavour, a member match, or the
+    flavour lists no members. Shared by TurnRunner, ChatSession, and the queue
+    worker so all three build paths enforce the same invariant."""
+    if not flavour:
+        return agent_id
+    from app.core.agent_profiles import flavour_agents, get_flavour
+
+    members = flavour_agents(flavour)
+    if members and agent_id not in members:
+        return get_flavour(flavour).default_agent
+    return agent_id
 
 
 def _foreground_recursion_limit() -> int:
@@ -118,10 +155,26 @@ class TurnRunner:
         interactive: bool,
         model: str | None = None,
         reasoning_effort: str | None = None,
+        flavour: str | None = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
+        # flavour-core (Phase B): the flavour selected at launch. Resolved +
+        # activated ONCE here, before the profile/policy loaders below run, so
+        # every load_*_config() call this build makes sees the right overlay.
+        # Authoritative either way: a None flavour clears any leftover active
+        # flavour rather than silently inheriting one from elsewhere.
+        self.flavour = flavour
+        _activate_flavour(flavour)
         self.profile = select_profile(agent, interactive=interactive)
+        # Defense-in-depth: a flavour scopes WHICH agents are valid. An explicit
+        # --agent outside the flavour (or a stale resolved id) must not run under
+        # the flavour's policy overlay — correct it to the flavour's default.
+        safe_id = _flavour_safe_agent_id(flavour, self.profile.agent_id)
+        if safe_id != self.profile.agent_id:
+            from app.core.agent_profiles import get_agent_profile
+
+            self.profile = get_agent_profile(safe_id)
         self.thread_id = (
             thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
         )
@@ -160,6 +213,12 @@ class TurnRunner:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
+                # flavour-core (Phase C): graph nodes key memory/threads by this —
+                # a thread keeps the memory of the flavour it was started under
+                # even after an in-place /agent switch (every agent in a flavour
+                # shares one memory), superseding the retired N2 agent-pinned
+                # memory-key mechanism. None (no flavour) falls back to agent_id.
+                "flavour": self.flavour,
             },
         }
         handler = get_langfuse_handler()
@@ -317,21 +376,28 @@ class TurnRunner:
     # ---- live session control (TUI /agent · /model · /thread) ----
 
     async def switch_agent(self, agent_id: str) -> None:
-        """/agent <id>: switch agent → new profile, fresh thread, rebuilt graph.
-        Mirrors ChatSession.rebuild_for_agent (memory is keyed by agent_id, so a
-        switch starts a fresh thread)."""
-        import uuid as _uuid
-
+        """/agent <id>: switch agent → new profile, rebuilt graph. KEEPS the
+        current thread + its history (N2's sticky-thread behavior) — memory is
+        keyed by flavour (flavour-core, Phase C), so every agent in the SAME
+        flavour already shares one memory and a switch never cross-contaminates
+        anything. Mirrors ChatSession.rebuild_for_agent (incl. the flavour
+        guard)."""
         from app.core.agent_profiles import get_agent_profile
 
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown
         if not profile.enabled:
             raise ValueError(f"Agent '{agent_id}' is disabled.")
+        # Defense-in-depth (flavour-core invariant): the live /agent switch (and the
+        # /thread-resume-onto-a-different-agent path that also calls this) must not
+        # run an out-of-flavour agent under the active flavour's policy overlay —
+        # correct it to the flavour default. Mirrors ChatSession.rebuild_for_agent.
+        safe_id = _flavour_safe_agent_id(self.flavour, profile.agent_id)
+        if safe_id != profile.agent_id:
+            profile = get_agent_profile(safe_id)
         self.profile = profile
         self.model_override = None
         self.active_model = profile.model or OPENROUTER_MODEL
         self.attach_cfg = profile.load_attachment_config()
-        self.thread_id = f"{self.user_id}_{profile.agent_id}_{_uuid.uuid4().hex[:8]}"
         await self._rebuild()
 
     async def switch_model(self, model: str) -> None:
@@ -375,6 +441,27 @@ class TurnRunner:
 
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
         self._config = self._build_config()
+
+    async def delete_thread(self, thread_id: str) -> bool:
+        """TUI /threads (Del key) · the launch picker's live equivalent:
+        permanently delete a thread's index entry + checkpointed conversation
+        (never memory), via the live checkpointer. If it was the CURRENT
+        thread, mint a fresh one — the session can't keep pointing at a purged
+        thread."""
+        from app.memory.checkpointer import delete_thread as _del
+
+        ok = await _del(thread_id, checkpointer=self._checkpointer)
+        if thread_id == self.thread_id:
+            self.new_thread()
+        return ok
+
+    def switch_user(self, user_id: str) -> None:
+        """/user <id>: swap the memory scope — fresh thread, remade config."""
+        from app.onboarding.users import touch_user
+
+        touch_user(user_id)
+        self.user_id = user_id
+        self.new_thread()
 
     async def get_state_messages(self) -> list:
         """/save: read the live thread's checkpointed messages (empty on miss).
@@ -426,6 +513,26 @@ class TurnRunner:
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
 
+    async def rebuild_for_flavour(self, name: str) -> None:
+        """/flavour <name> (flavour-core, Phase C): re-scope the WHOLE session to
+        a different flavour — SAME method name as ChatSession's so the shared
+        ``_flavour`` builtin calls either duck-typed object unchanged. Activates
+        the flavour process-wide, switches to its default agent, mints a FRESH
+        thread (a flavour switch is a new memory/thread world, not sticky like
+        an in-flavour /agent switch), and remembers it as the user's last
+        flavour. Distinct from ``use_flavour`` (F22's project-bake capability
+        system) — this is the scope-only runtime overlay (flavour_runtime)."""
+        from app.core.agent_profiles import get_flavour
+        from app.core.flavour_runtime import set_active_flavour
+        from app.onboarding.users import set_last_flavour
+
+        manifest = get_flavour(name)  # raises ValueError if unknown
+        set_active_flavour(manifest)
+        self.flavour = name
+        await self.switch_agent(manifest.default_agent)
+        self.new_thread()  # a flavour switch always starts fresh
+        set_last_flavour(self.user_id, name)
+
     # apply_flavour drives the session through the rebuild_for_* names; the runner
     # spells the same operations switch_*. Alias so the shared orchestration needs no
     # per-front-end branching.
@@ -437,6 +544,10 @@ class TurnRunner:
 
     async def rebuild_for_effort(self, effort: str) -> None:
         await self.switch_effort(effort)
+
+    async def rebuild_for_user(self, user_id: str) -> None:
+        """ChatSession-duck-typed delegate (shared /user handler)."""
+        self.switch_user(user_id)
 
     def make_human(self, raw_text: str, attach: list[str] | None):
         """F04 multimodal turn — the same parse/build both front-ends used."""
@@ -494,6 +605,29 @@ class TurnRunner:
         # answer text the model bundled with tool calls is not dropped (the
         # "content was missing" bug). See collect_turn_reply.
         reply = extract_text(messages[-1].content) if blocked else collect_turn_reply(messages)
+        # F28: index this thread for the launch/threads pickers (never namespaced ids).
+        try:
+            from app.onboarding.threads_index import record_turn
+
+            record_turn(
+                self.thread_id, self.user_id, self.profile.agent_id, human.content,
+                flavour=self.flavour,
+            )
+        except Exception:  # noqa: BLE001 — metadata write must never break a turn
+            pass
+        # Consolidation §6: upgrade the fallback title to an LLM name in the
+        # background — never blocks the turn, never raises (see thread_titles).
+        if self.interactive:
+            try:
+                from app.onboarding.threads_index import title_from_content
+
+                task = asyncio.get_running_loop().create_task(maybe_title_thread(
+                    self.thread_id, self.profile, title_from_content(human.content), reply,
+                ))
+                _TITLE_TASKS.add(task)
+                task.add_done_callback(_TITLE_TASKS.discard)
+            except Exception:  # noqa: BLE001 — titling must never break a turn
+                pass
         return TurnResult(
             thread_id=self.thread_id,
             agent_id=self.profile.agent_id,
@@ -566,15 +700,18 @@ async def print_once(
     attach: list[str] | None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    flavour: str | None = None,
 ) -> dict:
     """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
     (the bare ``-p`` + pipe path). ``reasoning_effort`` pins the F15 effort for this
-    one turn (used by the optional ``--think`` flag / ``/think`` recognition)."""
+    one turn (used by the optional ``--think`` flag / ``/think`` recognition).
+    ``flavour`` (flavour-core) is resolved by the caller (main.py / chat_once.py) —
+    ``--flavour`` > the user's last_flavour > the sole configured flavour."""
     if message is None:
         message = sys.stdin.read().strip()
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
-        reasoning_effort=reasoning_effort,
+        reasoning_effort=reasoning_effort, flavour=flavour,
     )
     async with runner.session():
         human, _ = runner.make_human(message, attach)

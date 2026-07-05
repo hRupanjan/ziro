@@ -186,3 +186,21 @@ def test_sidepane_recolors_on_theme_switch():
         assert "[~] doing" in pane.last_text  # vocabulary preserved
     finally:
         theme_mod.set_active("carbon")
+
+
+# ---------------------------------------------------------------------------
+# Startup theme-preference resolution (relocated from the deleted
+# test_theme_command.py — this is persistence/precedence, not /theme dispatch)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_initial_theme_precedence(monkeypatch):
+    import app.core.ui_prefs as ui_prefs
+    from app.main import _resolve_initial_theme
+
+    monkeypatch.setattr(ui_prefs, "get_theme_pref", lambda: "nord")
+    assert _resolve_initial_theme("gruvbox") == "gruvbox"  # flag wins
+    assert _resolve_initial_theme(None) == "nord"          # else saved pref
+
+    monkeypatch.setattr(ui_prefs, "get_theme_pref", lambda: None)
+    assert _resolve_initial_theme(None) == "carbon"        # else default

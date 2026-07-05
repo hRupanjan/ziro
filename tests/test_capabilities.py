@@ -266,6 +266,38 @@ def _stub_ctx() -> CapabilityContext:
     )
 
 
+# --- describe_missing (B4 — /voice guided setup reads this) ----------------
+
+
+def test_describe_missing_lists_policy_deps_and_model(ctx, monkeypatch) -> None:
+    m = mgr.CapabilityManager(build_capability_registry(), ctx)
+    monkeypatch.setattr(mgr.importlib.util, "find_spec", lambda n: None)  # nothing installed
+    missing = m.describe_missing("voice-local")
+    assert "voice_policy.yaml disabled" in missing
+    assert any("faster_whisper" in x for x in missing)
+    assert any("piper" in x for x in missing)
+    assert any("en_US-amy-medium.onnx" in x for x in missing)
+
+
+def test_describe_missing_empty_when_everything_present(ctx, monkeypatch) -> None:
+    monkeypatch.setattr(mgr.importlib.util, "find_spec", lambda n: object())
+    art_path = ctx.models_dir / "voices" / "en_US-amy-medium.onnx"
+    art_path.parent.mkdir(parents=True)
+    art_path.write_bytes(b"x")
+    m = mgr.CapabilityManager(build_capability_registry(), ctx)
+    m._apply_policy(PolicyPatch("voice_policy.yaml", "enabled"), on=True)
+    assert m.describe_missing("voice-local") == []
+
+
+def test_describe_missing_no_extras_ignores_deps(ctx) -> None:
+    # shell has no probe_imports/model_artifacts — only the policy flag can be
+    # "missing" for it.
+    m = mgr.CapabilityManager(build_capability_registry(), ctx)
+    assert m.describe_missing("shell") == ["shell_policy.yaml disabled"]
+    m.add("shell")
+    assert m.describe_missing("shell") == []
+
+
 def test_status_reads_all(ctx) -> None:
     m = mgr.CapabilityManager(build_capability_registry(), ctx)
     st = m.status()

@@ -1,4 +1,5 @@
 import importlib
+from typing import Any
 
 import pytest
 import yaml
@@ -86,6 +87,61 @@ def test_get_llm_unknown_provider_raises():
 
     with pytest.raises(ValueError, match="Unknown LLM provider"):
         config.get_llm("m", provider="bogus")
+
+
+def test_langfuse_handler_none_when_unconfigured(monkeypatch):
+    import app.core.config as config
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
+    assert config.get_langfuse_handler() is None
+    assert config.reset_langfuse_handler() is None
+
+
+def test_langfuse_creds_resolve_dynamically_at_call_time(monkeypatch):
+    """The bug: LANGFUSE_* used to be frozen at import time, so /settings adding
+    or rotating keys mid-session had no live effect. The fix reads os.environ
+    at call time (mirrors get_api_key()) — verify with the internal helper +
+    a stubbed langfuse module so this stays network-free."""
+    import sys
+    import types
+
+    import app.core.config as config
+
+    seen: dict[str, Any] = {}
+
+    class _FakeLangfuse:
+        def __init__(self, **kw: Any) -> None:
+            seen["init"] = kw
+
+    class _FakeHandler:
+        def __init__(self, **kw: Any) -> None:
+            seen["handler"] = kw
+
+    fake_langfuse = types.ModuleType("langfuse")
+    fake_langfuse.Langfuse = _FakeLangfuse  # type: ignore[attr-defined]
+    fake_langchain = types.ModuleType("langfuse.langchain")
+    fake_langchain.CallbackHandler = _FakeHandler  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "langfuse", fake_langfuse)
+    monkeypatch.setitem(sys.modules, "langfuse.langchain", fake_langchain)
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-live")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-live")
+    monkeypatch.setenv("LANGFUSE_HOST", "https://example.test")
+
+    assert config._resolve_langfuse_creds() == (
+        "pk-live", "sk-live", "https://example.test",
+    )
+    handler = config.get_langfuse_handler()
+    assert isinstance(handler, _FakeHandler)
+    assert seen["init"] == {
+        "public_key": "pk-live", "secret_key": "sk-live", "host": "https://example.test",
+    }
+
+    # Rotate mid-"session" — no reload(), no restart — the very next call picks it up.
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-rotated")
+    config.get_langfuse_handler()
+    assert seen["init"]["public_key"] == "pk-rotated"
 
 
 def test_get_agent_llm_uses_profile_retry_config():

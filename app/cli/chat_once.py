@@ -28,12 +28,33 @@ from app.memory.checkpointer import get_checkpointer
 from app.memory.store import get_store
 
 
+def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
+    """Headless flavour resolution — never prompts: --flavour flag > the
+    user's remembered last_flavour > the sole configured flavour (if exactly
+    one exists). ``None`` otherwise (no flavour scoping — today's behavior)."""
+    if flag:
+        return flag
+    from app.onboarding.users import last_flavour
+
+    resolved = last_flavour(user_id)
+    if resolved:
+        return resolved
+    try:
+        from app.core.agent_profiles import list_flavour_names
+
+        names = list_flavour_names()
+    except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
+        return None
+    return names[0] if len(names) == 1 else None
+
+
 async def run(
     user_id: str,
     message: str,
     thread_id: str | None,
     agent: str | None = None,
     attach: list[str] | None = None,
+    flavour: str | None = None,
 ) -> dict:
     # F14: share the SAME command registry the interactive loop uses so the two
     # entry points cannot drift. Single-shot honours the session-control prefixes
@@ -80,7 +101,7 @@ async def run(
     return await print_once(
         user_id=user_id, message=message, thread_id=thread_id,
         agent=agent, attach=attach, model=model_override,
-        reasoning_effort=effort_override,
+        reasoning_effort=effort_override, flavour=flavour,
     )
 
 
@@ -89,10 +110,13 @@ async def submit(
     message: str,
     agent: str | None,
     thread_id: str | None,
+    flavour: str | None = None,
 ) -> dict:
     """F13 level (b): enqueue a background job, run it to completion in this
     invocation, and return the terminal job JSON. The worker queue must be enabled
-    in the agent's ``queue_policy.yaml`` (default OFF)."""
+    in the agent's ``queue_policy.yaml`` (default OFF). ``flavour`` (flavour-core,
+    resolved by the caller) is stored on the job so the worker scopes its build to
+    the same flavour a foreground turn would."""
     from app.queue.worker import JobRegistry, WorkerPool
 
     profile = select_profile(agent, interactive=False)
@@ -106,7 +130,7 @@ async def submit(
             await pool.start(user_id)  # recovers orphans + spins up workers
             job = await pool.submit(
                 user_id=user_id, agent_id=profile.agent_id,
-                message=message, thread_id=thread_id,
+                message=message, thread_id=thread_id, flavour=flavour,
             )
             await pool.drain()  # run to completion (single-shot CLI)
             job = reg.get(user_id, job.job_id) or job  # re-read terminal status
@@ -130,7 +154,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Ziro — single-shot LLM-operable invocation"
     )
-    parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
+    parser.add_argument("--user", default=None,
+                        help="User ID (scopes long-term memory). Omit: last-used user.")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
     parser.add_argument("--message", default=None, help="Message to send to the agent")
     parser.add_argument(
@@ -155,20 +180,45 @@ def main() -> None:
         default=None,
         help="Poll a job by id (JSON), or 'all' to list this user's jobs. Store-only.",
     )
+    parser.add_argument(
+        "--flavour", default=None,
+        help="Flavour to scope this turn to. Omit: the user's last_flavour, or "
+             "the sole configured flavour.",
+    )
     args = parser.parse_args()
+
+    from app.onboarding.env_store import load_env_layers
+    from app.onboarding.users import last_user
+
+    load_env_layers()
+    user_id = args.user or last_user()
+    if not user_id:
+        print("error: no user configured — run 'ziro' once interactively "
+              "or pass --user", file=sys.stderr)
+        raise SystemExit(1)
+
+    # F28 headless contract (same as main.py's -p branch): a missing key fails
+    # fast and clean — no wizard, no half-built engine, no raw traceback.
+    import os
+
+    if not os.getenv("OPENROUTER_API_KEY"):
+        print("error: OPENROUTER_API_KEY is not configured — run 'ziro' "
+              "(or 'ziro setup') to set it", file=sys.stderr)
+        raise SystemExit(1)
 
     try:
         if args.status is not None:
-            output = asyncio.run(status(user_id=args.user, job_id=args.status))
+            output = asyncio.run(status(user_id=user_id, job_id=args.status))
         elif args.submit:
             if not args.message:
                 raise ValueError("--submit requires --message")
             output = asyncio.run(
                 submit(
-                    user_id=args.user,
+                    user_id=user_id,
                     message=args.message,
                     agent=args.agent,
                     thread_id=args.thread,
+                    flavour=_resolve_headless_flavour(args.flavour, user_id),
                 )
             )
         else:
@@ -176,11 +226,12 @@ def main() -> None:
                 raise ValueError("--message is required (or use --submit / --status)")
             output = asyncio.run(
                 run(
-                    user_id=args.user,
+                    user_id=user_id,
                     message=args.message,
                     thread_id=args.thread,
                     agent=args.agent,
                     attach=args.attach,
+                    flavour=_resolve_headless_flavour(args.flavour, user_id),
                 )
             )
         print(json.dumps(output, ensure_ascii=False))

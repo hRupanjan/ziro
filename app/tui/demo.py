@@ -47,6 +47,21 @@ class _DemoHuman:
         self.content = text
 
 
+class _DemoChunk:
+    type = "AIMessageChunk"
+    def __init__(self, *, content="", reasoning=""):
+        self.content = content
+        self.additional_kwargs = {"reasoning_content": reasoning} if reasoning else {}
+
+
+class _DemoMsg:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+_DEMO_AGENT = {"langgraph_node": "agent"}
+
+
 @dataclass
 class ScriptedRunner:
     """Stand-in TurnRunner that scripts a populated turn (tokens, todos, usage)."""
@@ -68,18 +83,31 @@ class ScriptedRunner:
         from app.cli.runner import TurnResult
         self.runs.append(human)
         if on_event is not None:
-            for tok in ("Looking ", "into ", "that ", "now…"):
-                on_event({"type": "token", "chunk": tok})
+            for r in ("The user is asking about ", "the loader experience — ",
+                      "let me check the widget code…"):
+                on_event({"type": "token", "chunk": (_DemoChunk(reasoning=r), _DEMO_AGENT)})
                 await asyncio.sleep(0.15)
-            on_event({"type": "state", "values": {
+            ai = _DemoMsg(type="ai", id="m1", tool_calls=[
+                {"id": "c1", "name": "search_rag", "args": {"query": "loader"}}])
+            base_state = {
                 "todos": [
                     {"content": "Search the corpus", "status": "done"},
                     {"content": "Summarize findings", "status": "in_progress"},
                     {"content": "Draft reply", "status": "pending"},
                 ],
                 "active_tools": ["rag:search_rag", "webfetch:web_fetch"],
-                "usage": {"total_tokens": 6200},
-            }})
+            }
+            on_event({"type": "state", "values": {**base_state, "messages": [ai],
+                                                  "usage": {"total_tokens": 6200}}})
+            await asyncio.sleep(0.2)
+            tm = _DemoMsg(type="tool", id="m2", tool_call_id="c1", name="search_rag",
+                          status="success", content="12 passages found")
+            on_event({"type": "state", "values": {**base_state, "messages": [ai, tm],
+                                                  "usage": {"total_tokens": 6600}}})
+            await asyncio.sleep(0.2)
+            for tok in ("Here ", "is ", "what ", "I ", "found, ", "with ", "sources."):
+                on_event({"type": "token", "chunk": (_DemoChunk(content=tok), _DEMO_AGENT)})
+                await asyncio.sleep(0.12)
         return TurnResult(thread_id=self.thread_id, agent_id="researcher",
                           reply="Here is what I found, with sources.")
 

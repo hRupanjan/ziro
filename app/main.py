@@ -17,6 +17,10 @@ from app.tui.theme import AMBER, MUTED, STEEL
 # ``import app.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
 # before torch loads — the engine builds on the background thread.
 
+# Consolidation §6: fire-and-forget LLM titling tasks, held so they aren't GC'd
+# mid-flight (a bare create_task() ref can be collected before it completes).
+_TITLE_TASKS: set = set()
+
 
 # Centralized REPL palette — mirrors the carbon TUI theme so the two faces match.
 REPL_THEME = RichTheme(
@@ -61,6 +65,27 @@ def _resolve_initial_theme(flag: str | None) -> str:
     return flag or get_theme_pref() or "carbon"
 
 
+def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
+    """Headless (-p / chat_once) flavour resolution — never prompts: --flavour
+    flag > the user's remembered last_flavour > the sole configured flavour
+    (if exactly one exists). ``None`` otherwise (no flavour scoping, exactly
+    today's pre-flavour behavior)."""
+    if flag:
+        return flag
+    from app.onboarding.users import last_flavour
+
+    resolved = last_flavour(user_id)
+    if resolved:
+        return resolved
+    try:
+        from app.core.agent_profiles import list_flavour_names
+
+        names = list_flavour_names()
+    except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
+        return None
+    return names[0] if len(names) == 1 else None
+
+
 async def chat(
     user_id: str,
     thread_id: str | None = None,
@@ -69,10 +94,11 @@ async def chat(
     voice: bool = False,
     theme: str | None = None,
     think: str | None = None,
+    flavour: str | None = None,
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
-    from app.commands.builtins import is_stop_command, register_builtins
+    from app.commands.builtins import _print_resume_history, is_stop_command, register_builtins
     from app.commands.registry import CommandRegistry
     from app.commands.session import ChatSession
     from app.core.agent_profiles import select_profile
@@ -85,6 +111,9 @@ async def chat(
     from app.queue.inflight import InflightBuffer
 
     profile = select_profile(agent, interactive=True)
+    # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
+    # (vs. minting a fresh one below) — used after the banner to replay its history.
+    resumed = thread_id is not None
     thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > carbon) before building the console.
@@ -106,6 +135,7 @@ async def chat(
                 user_id=user_id, profile=profile, thread_id=thread_id,
                 store=store, checkpointer=checkpointer,
                 langfuse_handler=langfuse_handler, commands=commands,
+                flavour=flavour,
             )
             # Build llm / tool-registry / graph / config for the chosen agent.
             # rebuild_for_agent starts a fresh thread; honour an explicit --thread
@@ -141,6 +171,11 @@ async def chat(
                     "(e.g. /img C:\\screenshot.png what's this?)[/meta]"
                 )
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
+            # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
+            # show its prior chat history so resuming isn't indistinguishable from
+            # starting over. A no-op on an empty/unknown thread.
+            if resumed:
+                await _print_resume_history(session, console)
 
             # ---- F13 level (a): inflight buffer ----
             # A producer task reads the console WITHOUT blocking the event loop and
@@ -284,6 +319,33 @@ async def chat(
                     reply_text = extract_text(result["messages"][-1].content)
                 else:
                     reply_text = collect_turn_reply(result["messages"])
+
+                # F28: index this thread for the pickers (best-effort metadata).
+                try:
+                    from app.onboarding.threads_index import record_turn
+
+                    record_turn(session.thread_id, session.user_id,
+                                session.profile.agent_id, human.content,
+                                flavour=session.flavour)
+                except Exception:  # noqa: BLE001
+                    pass
+
+                # Consolidation §6: upgrade the fallback title to an LLM name in the
+                # background — the REPL is always interactive. Import stays
+                # function-local so `import app.main` stays config-free/torch-free.
+                try:
+                    from app.core.thread_titles import maybe_title_thread
+                    from app.onboarding.threads_index import title_from_content
+
+                    task = asyncio.get_running_loop().create_task(maybe_title_thread(
+                        session.thread_id, session.profile,
+                        title_from_content(human.content), reply_text,
+                    ))
+                    _TITLE_TASKS.add(task)
+                    task.add_done_callback(_TITLE_TASKS.discard)
+                except Exception:  # noqa: BLE001 — titling must never break a turn
+                    pass
+
                 console.print("\n[agent]Agent:[/agent]")
                 console.print(Markdown(reply_text))
                 console.print()
@@ -484,26 +546,27 @@ def _defer_transformers():
             sys.modules.pop("transformers", None)  # restore: real import works again
 
 
-def _launch_tui(args) -> bool:
+def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) -> bool:
     """Launch the Textual TUI. Returns False (caller degrades) if Textual is absent.
 
-    The graph SESSION (store + checkpointer + every turn/switch) runs on a DEDICATED
-    background event-loop thread; the Textual app runs on the main thread. This keeps
-    blocking node work — guardrail/embedding model inference, MCP respawn on /agent —
-    OFF the UI loop, so the interface never freezes (and never gets Ctrl+C'd into a
-    terminal stuck in mouse-reporting mode)."""
+    F28: the launch flow (wizard/pickers) runs INSIDE the app as full-screen
+    Screens; the graph engine build starts only when the flow hands back the
+    resolved (user, flavour, agent, thread) quartet. F26 semantics unchanged
+    after that: the engine builds on the dedicated background loop and attaches
+    via attach_runner; input typed meanwhile queues."""
     try:
         from app.tui.app import ZiroTUI  # F26: torch-free import → shell paints fast
     except ImportError:
         return False
     import threading
 
-    from app.core.agent_profiles import select_profile  # torch-free
+    from app.onboarding.flow import build_initial_state
 
-    # F26: resolve the agent on the MAIN thread — the no-`--agent` picker is a console
-    # prompt and Textual hasn't taken the screen yet. Torch-free; TurnRunner (which
-    # pulls torch) is built on the background thread so the shell can paint first.
-    agent_id = select_profile(args.agent, interactive=True).agent_id
+    state = build_initial_state(
+        user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
+        setup_forced=setup_forced, flavour_flag=getattr(args, "flavour", None),
+        flavour_forced=flavour_forced,
+    )
 
     # The TUI takes the alt-screen — keep logging off the console, and make console
     # writes encoding-safe BEFORE Textual captures sys.__stdout__.
@@ -513,14 +576,7 @@ def _launch_tui(args) -> bool:
     graph_loop = asyncio.new_event_loop()
     stop = threading.Event()
 
-    # F26: the app boots WITHOUT a runner — it paints a usable shell immediately and
-    # accepts (queues) input; the background build hands it the engine via attach_runner.
-    app = ZiroTUI(
-        graph_loop=graph_loop,
-        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
-    )
-
-    def _bg() -> None:
+    def _bg(user_id: str, flavour_id: str | None, agent_id: str, thread_id: str | None) -> None:
         asyncio.set_event_loop(graph_loop)
 
         async def _hold() -> None:
@@ -532,8 +588,8 @@ def _launch_tui(args) -> bool:
 
             try:
                 runner = TurnRunner(
-                    args.user, agent=agent_id, thread_id=args.thread, interactive=True,
-                    reasoning_effort=getattr(args, "think", None),
+                    user_id, agent=agent_id, thread_id=thread_id, interactive=True,
+                    reasoning_effort=getattr(args, "think", None), flavour=flavour_id,
                 )
                 async with runner.session():  # build graph; keep store/cp open
                     app.call_from_thread(app.attach_runner, runner)
@@ -550,14 +606,36 @@ def _launch_tui(args) -> bool:
         finally:
             graph_loop.close()
 
-    thread = threading.Thread(target=_bg, name="ziro-graph", daemon=True)
-    thread.start()
+    # F28: the engine build starts only once the launch flow (wizard/pickers, if
+    # any) hands back the resolved quartet — so the flow's screens paint on the
+    # SAME shell as everything else, before the background thread is even created.
+    threads: list[threading.Thread] = []
+
+    def _on_flow_complete(
+        user_id: str, flavour_id: str | None, agent_id: str, thread_id: str | None
+    ) -> None:
+        t = threading.Thread(target=_bg, args=(user_id, flavour_id, agent_id, thread_id),
+                             name="ziro-graph", daemon=True)
+        threads.append(t)
+        t.start()
+
+    # F26: the app boots WITHOUT a runner — it paints a usable shell immediately and
+    # accepts (queues) input; the background build hands it the engine via attach_runner.
+    app = ZiroTUI(
+        graph_loop=graph_loop,
+        initial_theme=_resolve_initial_theme(getattr(args, "theme", None)),
+        flow_state=state,
+        on_flow_complete=_on_flow_complete,
+    )
     try:
         app.run()  # paints the shell immediately; the engine attaches when built
     finally:
         stop.set()
         graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop
-        thread.join(timeout=5)
+        if threads:
+            threads[0].join(timeout=5)
+        else:
+            graph_loop.close()  # flow never completed → nobody else closes it
     return True
 
 
@@ -609,9 +687,25 @@ def main() -> None:
 
         sys.argv = ["ziro agents", *argv[1:]]
         return agents_main()
+    # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
+    # when a key is already configured. Strip the subcommand and keep parsing flags
+    # normally (e.g. `ziro setup --theme nord`).
+    setup_forced = False
+    if argv and argv[0] == "setup":
+        setup_forced = True
+        sys.argv = [sys.argv[0], *argv[1:]]
+    # `ziro flavour` forces the flavour picker open at launch — even for a returning
+    # user with a remembered flavour — so they can re-scope the session. Strip the
+    # subcommand and keep parsing flags normally (mirrors `ziro setup`).
+    flavour_forced = False
+    if argv and argv[0] == "flavour":
+        flavour_forced = True
+        sys.argv = [sys.argv[0], *argv[1:]]
 
     parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
-    parser.add_argument("--user", required=True, help="User ID (scopes long-term memory)")
+    parser.add_argument("--user", default=None,
+                        help="User ID (scopes long-term memory). Omit: last-used "
+                             "user, or the first-run picker.")
     parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
     parser.add_argument(
         "--agent",
@@ -652,18 +746,43 @@ def main() -> None:
         "--think", default=None, choices=["high", "medium", "low", "off"],
         help="Seed the reasoning effort for this session (F15; /think to change live).",
     )
+    parser.add_argument(
+        "--flavour", default=None,
+        help="Flavour to launch (scopes agents/threads/memory). Omit to pick "
+             "interactively when multiple are configured, or resume the last one.",
+    )
     args = parser.parse_args()
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
         from app.cli.runner import print_once
+        from app.onboarding.env_store import load_env_layers
+        from app.onboarding.users import last_user
+
+        # Resolve the user + key BEFORE any engine work — a fresh install with no
+        # --user and no prior session must fail fast and cheap, not half-build the
+        # graph first. (Task 11 adds the console onboarding flow for this path.)
+        load_env_layers()
+        user_id = args.user or last_user()
+        if not user_id:
+            print("error: no user configured — run 'ziro' once interactively "
+                  "or pass --user", file=sys.stderr)
+            sys.exit(1)
+        import os as _os
+
+        if not _os.getenv("OPENROUTER_API_KEY"):
+            print("error: OPENROUTER_API_KEY is not configured — run 'ziro' "
+                  "(or 'ziro setup') to set it", file=sys.stderr)
+            sys.exit(1)
 
         msg = args.print_msg or None  # "" (bare -p) → print_once reads stdin
+        flavour = _resolve_headless_flavour(getattr(args, "flavour", None), user_id)
         try:
             out = asyncio.run(print_once(
-                user_id=args.user, message=msg, thread_id=args.thread,
+                user_id=user_id, message=msg, thread_id=args.thread,
                 agent=args.agent, attach=args.attach,
                 reasoning_effort=getattr(args, "think", None),
+                flavour=flavour,
             ))
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
@@ -678,18 +797,28 @@ def main() -> None:
         # 2) TUI — default on a real terminal when Textual is importable. Runs the
         # graph on a background loop (sync launcher), so it is NOT under asyncio.run.
         if sys.stdout.isatty() and not args.no_tui and not args.voice:
-            if _launch_tui(args):
+            if _launch_tui(args, setup_forced, flavour_forced):
                 return
-        # 3) PLAIN FALLBACK — the feature-rich rich REPL (commands, voice, queue).
+        # 3) PLAIN FALLBACK — the rich REPL, fronted by the console launch flow (F28).
+        from app.onboarding.flow import build_initial_state
+        from app.onboarding.prompts import run_flow_console
+
+        state = build_initial_state(
+            user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
+            setup_forced=setup_forced, flavour_flag=getattr(args, "flavour", None),
+            flavour_forced=flavour_forced,
+        )
+        user_id, flavour_id, agent_id, thread_id = run_flow_console(state)
         asyncio.run(
             chat(
-                user_id=args.user,
-                thread_id=args.thread,
-                agent=args.agent,
+                user_id=user_id,
+                thread_id=thread_id,
+                agent=agent_id,
                 attach=args.attach,
                 voice=args.voice,
                 theme=args.theme,
                 think=args.think,
+                flavour=flavour_id,
             )
         )
     except KeyboardInterrupt:

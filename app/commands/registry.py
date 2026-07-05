@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from rich.console import Console
 
     from app.commands.session import ChatSession
@@ -43,6 +45,40 @@ class Command:
     usage: str = ""                 # e.g. "/agent <id>"
     aliases: tuple[str, ...] = ()   # e.g. ("quit",) -> /q, /exit
     interactive_only: bool = False  # excluded from chat_once's recognised set
+    category: str = "general"       # /help grouping (see HELP_CATEGORIES)
+
+
+# /help renders sections in this order; unknown categories sort last.
+HELP_CATEGORIES: tuple[str, ...] = ("session", "config", "tools", "transcript", "control")
+
+
+def group_commands_by_category(
+    commands: "Iterable[Command]",
+) -> list[tuple[str, list[Command]]]:
+    """Group commands for /help rendering: sections ordered per
+    ``HELP_CATEGORIES`` (unknown categories last, in first-seen order),
+    commands keeping their registration order within a section.
+
+    The ONE grouping both /help surfaces consume — the REPL's transcript
+    renderer (``builtins._help``) and the TUI's ``HelpModal`` — so the two can
+    never drift."""
+    order = {c: i for i, c in enumerate(HELP_CATEGORIES)}
+    by_cat: dict[str, list[Command]] = {}
+    for cmd in commands:
+        by_cat.setdefault(cmd.category, []).append(cmd)
+    return [
+        (cat, by_cat[cat])
+        for cat in sorted(by_cat, key=lambda c: order.get(c, len(order)))
+    ]
+
+# Names retired by the 2026-07 consolidation: consumed with a one-line redirect
+# hint instead of falling through as plain text. Removable in a later release.
+# NOTE: "flavour" returned as a real command in flavour-core (Phase C) — it is
+# intentionally NOT in this dict any more.
+RETIRED_COMMANDS: dict[str, str] = {
+    "clear": "merged into /thread new",
+    "theme": "moved into /settings",
+}
 
 
 class CommandRegistry:
@@ -85,5 +121,9 @@ class CommandRegistry:
         name, _, arg = line[1:].partition(" ")
         cmd = self.get(name.strip().lower())
         if cmd is None:
+            hint = RETIRED_COMMANDS.get(name.strip().lower())
+            if hint is not None:
+                console.print(f"[dim]/{name.strip().lower()} was {hint}.[/dim]")
+                return CommandResult(handled=True)
             return CommandResult(handled=False)  # caller decides: unknown vs. plain text
         return cmd.handler(session, arg.strip(), console)

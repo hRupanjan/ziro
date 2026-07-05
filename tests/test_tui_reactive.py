@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from app.tui.app import ZiroTUI
 from app.tui.messages import SessionSwitched, StateChanged
-from app.tui.widgets import SidePane, StatusFooter
+from app.tui.widgets import HeaderBar, SidePane, StatusFooter
 # Reuse the fake runner from the main TUI test module.
 from tests.test_tui import _FakeRunner
 
@@ -37,3 +37,21 @@ async def test_session_switched_message_updates_footer_via_store():
         footer = app.query_one(StatusFooter)
         assert "Researcher" in footer.last_text
         assert "t9" in footer.last_text
+
+
+async def test_header_shows_the_active_flavour():
+    """The flavour is surfaced in the top HeaderBar (flavour › agent / model)."""
+    app = ZiroTUI(_FakeRunner(flavour="research"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # _refresh_footer (run on mount) posts the flavour through the store.
+        assert app.store.flavour == "research"
+        header = app.query_one(HeaderBar)
+        assert "research" in header.last_text
+        # A flavour-less session shows no badge (backward-compatible).
+        app.post_message(SessionSwitched(
+            agent_name="A", agent_id="a", model="m", thread="t", effort="off",
+        ))
+        await pilot.pause()
+        assert app.store.flavour == ""
+        assert "›" not in app.query_one(HeaderBar).last_text

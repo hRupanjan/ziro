@@ -29,6 +29,8 @@ data/audit/
 data/voices/
 data/mcp_oauth/
 data/model_catalog.json
-models/*.gguf
+data/models/
 *.log
 snapshot_report.html
+data/threads.json
+data/threads.json.pre-flavour.bak

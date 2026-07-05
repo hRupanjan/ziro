@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+import dataclasses
+import time
+from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
 
 from textual.app import App, ComposeResult
 from textual.binding import Binding
@@ -31,9 +33,12 @@ if TYPE_CHECKING:
 
     from app.cli.runner import TurnResult, TurnRunner
     from app.commands.registry import Command, CommandRegistry
+    from app.onboarding.flow import FlowState
     from app.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
+from textual.markup import escape as markup_escape
+
 from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
@@ -46,11 +51,13 @@ from app.tui.messages import (
 from app.tui.modals import ApprovalModal, QuestionModal
 from app.tui.store import UIStore
 from app.tui.theme import apply_theme
+from app.tui.turn_stream import StreamEvent, TurnStream  # torch/config-free
 from app.tui.widgets import (
     ChatInput,
     CommandSuggestions,
     ContextMeter,
     HeaderBar,
+    LiveTurn,
     SidePane,
     StatusFooter,
     TranscriptLog,
@@ -81,7 +88,13 @@ class ZiroTUI(App):
 
     CSS_PATH = "styles.tcss"
     BINDINGS = [
-        ("ctrl+c", "quit", "Quit"),
+        # Priority so it reaches the App even while a modal OR a full-screen
+        # (wizard, pickers, approval, MCP panel, …) is on top — a non-priority
+        # binding is excluded from a pushed screen's binding chain, so Ctrl+C
+        # would otherwise be dead exactly where it's needed most (the mandatory
+        # API-key wizard had NO other way out — see WizardScreen's Esc handling
+        # below for the matching fix). Mirrors the ctrl+s precedent 3 lines down.
+        Binding("ctrl+c", "quit", "Quit", priority=True),
         ("ctrl+l", "clear", "Clear"),
         # Stop the in-flight turn at any time (also via the /stop command). Priority so
         # it reaches the App even while a modal is the active screen — a non-priority
@@ -113,12 +126,27 @@ class ZiroTUI(App):
 
     def __init__(self, runner: "TurnRunner | None" = None,
                  graph_loop: "asyncio.AbstractEventLoop | None" = None,
-                 initial_theme: str | None = None) -> None:
+                 initial_theme: str | None = None,
+                 flow_state: "FlowState | None" = None,
+                 on_flow_complete: "Callable[[str, str | None, str, str | None], None] | None" = None) -> None:
         super().__init__()
+        # F28: pending launch-flow (wizard/pickers). None ⇒ nothing to run.
+        self._flow_state = flow_state
+        self._on_flow_complete = on_flow_complete
+        # B2: one snapshot per step actually ANSWERED (pushed right before folding
+        # the answer in, so popping restores exactly the state that led to showing
+        # that step again) — see _advance_flow / _flow_back.
+        self._flow_history: "list[FlowState]" = []
         self.store = UIStore(id="store")
         self.runner = runner
         self._initial_theme = initial_theme
         self._busy = False
+        # Live streaming (per turn): the TurnStream translator, the monotonic start
+        # of the current reasoning span (None when none open), and whether any answer
+        # text was committed this turn (drives the res.reply reconciliation fallback).
+        self._stream: "TurnStream | None" = None
+        self._reasoning_t0: "float | None" = None
+        self._answer_committed: bool = False
         # Stop support: a model turn is in flight (_turn_active) and the graph-loop
         # future running it (_turn_future) so Ctrl+S / /stop can cancel it mid-flight.
         self._turn_active = False
@@ -135,6 +163,13 @@ class ZiroTUI(App):
         # before then is queued and replayed, in order, once the engine is ready.
         self._pending_input: list[str] = []
         self._build_ready: bool = runner is not None
+        # P2 (instant popups): a mutating popup action committed WHILE a turn is
+        # running (thread/user switch, settings rebind, voice install-and-enable)
+        # is deferred here instead of touching the runner immediately — a running
+        # turn may be iterating tool/graph state the mutation would otherwise race.
+        # (done-notice, coroutine FACTORY) — the factory is created only when the
+        # action actually runs (see _defer_or_run / _drain_deferred_actions).
+        self._deferred_actions: "list[tuple[str, Callable[[], Coroutine[Any, Any, None]]]]" = []
         # The graph (turns, agent/model switches) runs on a DEDICATED background
         # event loop so its blocking work — guardrail/embedding model inference, MCP
         # respawn — never freezes the UI loop. None ⇒ run inline on the UI loop
@@ -147,7 +182,6 @@ class ZiroTUI(App):
         self.commands: "CommandRegistry | None" = None
         if runner is not None:
             self._register_commands()
-        self._agent_choices = self._load_agent_choices()
         # F11 voice (push-to-talk via Ctrl+R) — built lazily on /voice on.
         self._voice_session: "VoiceSession | None" = None
         self._voice_on = False
@@ -156,13 +190,22 @@ class ZiroTUI(App):
         self._startup_timer: "Timer | None" = None  # F25: background-warm indicator poll
 
     @staticmethod
-    def _load_agent_choices() -> list[tuple[str, str]]:
-        """(display name, id) per enabled agent — the dropdown shows the meta.yaml
-        name but inserts the stable id (which /agent + --agent also accept by name)."""
-        from app.core.agent_profiles import list_agent_profiles
+    def _agent_arg_choices() -> list[tuple[str, str]]:
+        """(display name, id) per selectable agent for the ``/agent`` type-ahead.
 
+        Scoped to the ACTIVE FLAVOUR's members so the suggestions match the
+        AgentPickerScreen (an out-of-flavour agent is never suggested). Read
+        DYNAMICALLY (not cached at construction) so it reflects the flavour the
+        session actually built under — and follows a live ``/flavour`` switch.
+        The dropdown shows the meta.yaml name but inserts the stable id (which
+        ``/agent`` + ``--agent`` also accept by name)."""
+        from app.core.agent_profiles import list_agent_profiles
+        from app.core.flavour_runtime import active_flavour
+
+        man = active_flavour()
+        name = man.name if man is not None else None
         try:
-            return [(p.name, p.agent_id) for p in list_agent_profiles()]
+            return [(p.name, p.agent_id) for p in list_agent_profiles(flavour=name)]
         except Exception:  # noqa: BLE001
             return []
 
@@ -179,7 +222,12 @@ class ZiroTUI(App):
         """F26: hand the built engine to the booted shell (called via
         ``call_from_thread`` from the background build). Registers commands, marks the
         build ready, fills in the footer, refreshes the suggestion list, and replays
-        any input queued while booting — in order."""
+        any input queued while booting — in order.
+
+        A3: also replay the (possibly resumed — launch-flow resume or --thread)
+        thread's checkpointed history into the transcript, in a separate worker
+        group so it never blocks the attach itself. An empty/new thread's replay
+        is a no-op (nothing is written)."""
         self.runner = runner
         if self.commands is None:
             self._register_commands()
@@ -191,6 +239,126 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 — widgets may not be mounted yet
             pass
         self._drain_pending()
+        self.run_worker(self._replay_history(), group="history-replay")
+
+    def _advance_flow(self) -> None:
+        """F28: present the next launch-flow step as a full-screen Screen; when no
+        steps remain, hand the resolved (user, flavour, agent, thread) quartet to
+        the launcher (which starts the bg engine build). Each screen's dismiss-callback either
+        folds the answer into the FlowState and recurses, or — on the B2 BACK
+        sentinel — hands off to ``_flow_back`` instead.
+
+        B2 back-navigation: right before folding a REAL answer in (never on a
+        BACK dismissal), the CURRENT (pre-fold) state is snapshotted onto
+        ``_flow_history``. That snapshot is exactly the state that led to
+        showing the step just answered, so popping it and recomputing
+        ``compute_steps`` reproduces that same step — i.e. "go back one step"."""
+        from app.onboarding.flow import (
+            BACK, Step, apply_flavour_choice, apply_thread_choice, apply_user,
+            compute_steps, finalize,
+        )
+
+        state = self._flow_state
+        if state is None:
+            return
+        steps = compute_steps(state)
+        if not steps:
+            self._flow_state = None
+            self._flow_history = []  # a completed flow never needs to be re-entered
+            user, flavour, agent, thread = finalize(state)
+            if self._on_flow_complete is not None:
+                self._on_flow_complete(user, flavour, agent, thread)
+            return
+        step = steps[0]
+        if step is Step.WIZARD:
+            from app.tui.screens.wizard import WizardScreen
+
+            def _wizard_done(result: bool | str | None) -> None:
+                if result == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
+                from app.onboarding.env_store import api_key_present
+
+                state.key_present = api_key_present()
+                state.setup_forced = False
+                self._advance_flow()
+
+            self.push_screen(WizardScreen(), _wizard_done)
+        elif step is Step.USER:
+            from app.tui.screens.pickers import UserPickerScreen
+
+            def _user_done(uid: str | None) -> None:
+                if uid == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
+                if uid:
+                    apply_user(state, uid)
+                self._advance_flow()
+
+            self.push_screen(UserPickerScreen(), _user_done)
+        elif step is Step.FLAVOUR:
+            from app.tui.screens.pickers import FlavourPickerScreen
+
+            def _flavour_done(name: str | None) -> None:
+                if name == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
+                state.flavour_forced = False  # `ziro flavour` satisfied — don't re-ask
+                if name:
+                    apply_flavour_choice(state, name)
+                self._advance_flow()
+
+            self.push_screen(FlavourPickerScreen(), _flavour_done)
+        elif step is Step.THREAD:
+            from app.onboarding.threads_index import threads_for
+            from app.tui.screens.pickers import ThreadPickerScreen
+
+            def _thread_done(tid: str | None) -> None:
+                if tid == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
+                apply_thread_choice(state, tid)
+                self._advance_flow()
+
+            async def _launch_delete(tid: str) -> bool:
+                # No live engine yet (brief-open purge): open a checkpointer just
+                # for this delete, then drop the index entry.
+                from app.memory.checkpointer import delete_thread
+
+                return await delete_thread(tid)
+
+            self.push_screen(
+                ThreadPickerScreen(
+                    threads_for(state.user_id or "", state.flavour), on_delete=_launch_delete,
+                ),
+                _thread_done,
+            )
+        else:  # Step.AGENT
+            from app.tui.screens.pickers import AgentPickerScreen
+
+            def _agent_done(aid: str | None) -> None:
+                if aid == BACK:
+                    self._flow_back()
+                    return
+                self._flow_history.append(dataclasses.replace(state))
+                if aid:
+                    state.agent_id = aid
+                self._advance_flow()
+
+            self.push_screen(AgentPickerScreen(), _agent_done)
+
+    def _flow_back(self) -> None:
+        """B2 Ctrl+B from any launch-flow screen: pop the last snapshot and
+        re-present it (steps back one step). Empty history — Ctrl+B on the very
+        first presented step — is a silent no-op: nothing to pop, so the SAME
+        state (and therefore the same step) is simply re-presented."""
+        if self._flow_history:
+            self._flow_state = self._flow_history.pop()
+        self._advance_flow()
 
     def boot_failed(self, message: str) -> None:
         """F26: surface a background-build failure in the transcript instead of a blank
@@ -211,28 +379,19 @@ class ZiroTUI(App):
 
         return list_model_ids()
 
-    @staticmethod
-    def _theme_names() -> list[str]:
-        from app.tui.theme import discover_palettes
-
-        try:
-            return list(discover_palettes().keys())
-        except Exception:  # noqa: BLE001
-            return ["carbon"]
-
     def compose(self) -> ComposeResult:
         # Argument providers power the context-aware suggestion list (/agent <id>,
         # /model <id>): agents from the codebase, models from the OpenRouter catalog.
         arg_providers = {
-            "agent": lambda: self._agent_choices,
+            "agent": self._agent_arg_choices,
             "model": self._model_ids,
-            "theme": lambda: sorted(self._theme_names()),
         }
         yield self.store
         with Horizontal():
             with Vertical(id="main"):
                 yield HeaderBar(id="header")
                 yield TranscriptLog(id="transcript")
+                yield LiveTurn(id="live")          # streaming tail
                 # Above the chatbox: suggestions (when typing '/') and the loader.
                 yield CommandSuggestions(
                     self.commands.all() if self.commands else [],
@@ -277,12 +436,16 @@ class ZiroTUI(App):
             self.query_one(WorkingIndicator),
         ):
             w._bind_store(self.store)
+        # F28: run the launch flow (wizard/pickers) before the engine build starts.
+        if self._flow_state is not None:
+            self._advance_flow()
 
     # ---- reactive store message handlers ----
 
     def on_session_switched(self, msg: SessionSwitched) -> None:
         self.store.agent_name = msg.agent_name
         self.store.agent_id = msg.agent_id
+        self.store.flavour = msg.flavour
         self.store.model = msg.model
         self.store.thread = msg.thread
         self.store.effort = msg.effort
@@ -371,11 +534,26 @@ class ZiroTUI(App):
         fut = asyncio.run_coroutine_threadsafe(self._approve(req), self._ui_loop)
         return await asyncio.wrap_future(fut)
 
+    def _thread_display(self, thread_id: str) -> str:
+        """F28 N1: the generated thread title if one exists, else an id suffix.
+
+        Config-free (function-local ``load_index``) and never raises — a
+        missing/corrupt index just falls back to the id suffix."""
+        try:
+            from app.onboarding.threads_index import load_index
+
+            title = load_index().get(thread_id, {}).get("title")
+            if title:
+                return title
+        except Exception:  # noqa: BLE001 — never let footer display wedge the UI
+            pass
+        return f"…{thread_id[-8:]}"
+
     def _refresh_footer(self) -> None:
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
             self.post_message(SessionSwitched(
                 agent_name="—", agent_id="—", model="starting…",
-                thread="—", effort="default"))
+                thread="—", effort="default", flavour=""))
             return
         # Display the meta.yaml name (the source of truth); fall back to the id for
         # degraded/fake profiles that carry no name.
@@ -383,8 +561,9 @@ class ZiroTUI(App):
         self.post_message(SessionSwitched(
             agent_name=agent, agent_id=self.runner.profile.agent_id,
             model=self.runner.active_model or "env default",
-            thread=self.runner.thread_id,
-            effort=self.runner.reasoning_effort or "default"))
+            thread=self._thread_display(self.runner.thread_id),
+            effort=self.runner.reasoning_effort or "default",
+            flavour=getattr(self.runner, "flavour", None) or ""))
         # F16: re-bind the meter's denominator to the (possibly new) model + config so
         # the budget tracks the live session. Defensive: a minimal/fake profile may
         # omit load_compaction_config — skip configuring rather than crash the UI.
@@ -411,6 +590,51 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
             msgs = []
         self.post_message(UsageChanged(used_tokens=read_total_tokens({"messages": msgs})))
+
+    async def _replay_history(self) -> None:
+        """A3: replay a resumed thread's checkpointed messages into the transcript.
+
+        Nothing painted the history of a thread you resumed (launch-flow resume,
+        --thread, or the in-chat /thread and /threads pickers) — a resumed thread
+        looked exactly like a brand-new, empty one. Reuses the SAME rendering
+        ``add_user``/``add_agent`` already give a live turn (see ``TranscriptLog``
+        in ``app/tui/widgets.py`` and ``_drive`` above) — no new rendering path.
+        Skips tool/system messages and empty (tool-call-only) AIMessages. Caps at
+        the most recent 100 messages. A no-op on an empty/new thread (writes
+        nothing) and fail-open on any read error (never wedges the caller)."""
+        if self.runner is None:  # F26: boot mode — no session yet
+            return
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        from app.graph.state import extract_text
+
+        try:
+            msgs = await self._submit(self.runner.get_state_messages())
+        except Exception:  # noqa: BLE001 — a fresh/unknown thread has no state yet
+            return
+        if not msgs:
+            return
+        total = len(msgs)
+        capped = msgs[-100:]
+        log = self.query_one(TranscriptLog)
+        if len(capped) < total:
+            log.write(
+                f"[dim]— resumed thread {self.runner.thread_id}: replaying "
+                f"last {len(capped)} of {total} earlier messages —[/dim]"
+            )
+        else:
+            log.write(
+                f"[dim]— resumed thread {self.runner.thread_id}: replaying "
+                f"{len(capped)} earlier messages —[/dim]"
+            )
+        for m in capped:
+            if isinstance(m, HumanMessage):
+                log.add_user(extract_text(m.content))
+            elif isinstance(m, AIMessage):
+                text = extract_text(m.content)
+                if text:  # skip tool-call-only AIMessages (no text)
+                    log.add_agent(text)
+            # ToolMessage / SystemMessage / anything else: skipped.
 
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
@@ -490,22 +714,60 @@ class ZiroTUI(App):
         self._hide_suggestions()
         self.push_screen(SkillsModal(list_skills(scope=scope)))
 
+    def _has_pushed_screen(self) -> bool:
+        """True whenever ANY screen sits above the base chat screen — a modal
+        (McpPanel, ApprovalModal, …) OR a plain full ``Screen`` (the F28 wizard/
+        picker/settings screens under ``app/tui/screens/``).
+
+        The base chat screen (index 0 of ``self.screen_stack``) stays mounted
+        underneath a pushed screen for the lifetime of the push, so its widgets
+        (``CommandSuggestions``, ``ChatInput``, ``TranscriptLog``) remain
+        resolvable via ``query_one`` even while a F28 screen is on top — that is
+        exactly the trap this guard used to fall into (see A1 below)."""
+        return self.screen is not self.screen_stack[0]
+
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
-        """Disable the input-bound priority bindings (Tab/Up/Down) while a modal
-        screen is on top, so those keys fall through to the modal's focused widget.
+        """Disable the input-bound priority bindings (Tab/Up/Down) while ANY
+        screen — modal or not — is pushed above the base chat screen, so those
+        keys fall through to the pushed screen's focused widget instead.
 
-        Without this, the ``priority=True`` suggestion bindings would swallow Up/Down
-        even when an MCP panel (or any modal) holds focus — breaking row traversal."""
-        from textual.screen import ModalScreen
-
+        Originally this only checked ``isinstance(self.screen, ModalScreen)``.
+        That is correct for the approval/MCP/skills modals, but the F28 launch-flow
+        screens (``WizardScreen``, ``UserPickerScreen``, ``ThreadPickerScreen``,
+        ``AgentPickerScreen``, ``SettingsScreen``) are plain full ``Screen``s, not
+        ``ModalScreen``s — so with one of them pushed, the old check returned False
+        for "is a modal" and fell into the "no modal" branch below, which resolves
+        the STILL-MOUNTED base screen's ``CommandSuggestions``/``ChatInput``
+        (they remain in the DOM underneath the pushed screen) and decided Up/Down
+        should scroll the (hidden) transcript — so the priority app-level binding
+        swallowed Up/Down before the picker's ``OptionList`` ever saw the key
+        (defect A1: arrow keys dead on the onboarding/settings screens). Broadening
+        the gate to "any screen is pushed" fixes the picker/wizard/settings case
+        while a modal push still satisfies this same check — no regression there."""
+        if action == "quit":
+            # Textual's base Screen binds ctrl+c (NON-priority) to
+            # screen.copy_text, and our quit binding is priority=True (it must
+            # reach the App from ANY pushed screen — see BINDINGS above).
+            # Unconditional, priority-quit would also beat copy: selecting text
+            # anywhere and pressing Ctrl+C to COPY would instantly quit the
+            # app. With an active selection, step aside — returning False skips
+            # this binding and lets the key fall through the chain (the same
+            # mechanism the suggest_move gate below relies on) to the active
+            # screen's own copy binding. No selection ⇒ quit fires as before.
+            try:
+                if self.screen.get_selected_text() is not None:
+                    return False
+            except Exception:  # noqa: BLE001 — no screen yet: quit must stay live
+                pass
+            return True
         if action == "scroll_transcript":
-            # A modal on top → let PageUp/PageDown/Home/End scroll the modal's own
-            # content instead of the transcript hidden behind it.
-            return not isinstance(self.screen, ModalScreen)
+            # Any screen pushed on top → let PageUp/PageDown/Home/End scroll ITS
+            # own content instead of the transcript hidden behind it.
+            return not self._has_pushed_screen()
 
         if action in ("suggest_move", "complete_command"):
-            # A modal on top → let Up/Down/Tab reach its focused widget.
-            if isinstance(self.screen, ModalScreen):
+            # Any screen pushed on top → let Up/Down/Tab reach its focused widget.
+            if self._has_pushed_screen():
                 return False
             try:
                 popup_shown = self.query_one(CommandSuggestions).display
@@ -705,51 +967,245 @@ class ZiroTUI(App):
         # Past here every command touches the engine; _handle_command is only reached
         # via _dispatch_line when build_ready, so the runner is set.
         assert self.runner is not None
-        if name == "clear":
-            self.runner.new_thread()
-            log.clear()
-            self._refresh_footer()
-            await self._refresh_usage()  # fresh thread → reset tokens + hide meter
-            log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
-            return True
         if name == "img":
             return False  # fall through — make_human extracts the /img attachment
-        if name == "thread":
-            if not arg:
-                log.write(f"[dim]Current thread: {self.runner.thread_id}[/dim]")
+        if name in ("thread", "threads", "resume"):
+            from app.onboarding.threads_index import threads_for
+
+            if arg == "new":
+                # Absorbs the retired /clear: start a fresh thread, same agent/model.
+                async def _apply_new() -> None:
+                    assert self.runner is not None
+                    self.runner.new_thread()
+                    log.clear()
+                    self._refresh_footer()
+                    await self._refresh_usage()  # fresh thread → reset tokens + hide meter
+                    log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
+
+                if self._defer_or_run(
+                    "[dim]new thread queued — starts when this turn finishes[/dim]",
+                    "new thread", lambda: _apply_new(),
+                ):
+                    return True
+                await _apply_new()
                 return True
-            self.runner.switch_thread(arg)
-            log.clear()
-            self._refresh_footer()
-            await self._refresh_usage()  # resumed thread → show its current usage
-            log.write(f"[dim]Resumed thread: {arg}[/dim]")
+            if not arg:
+                from app.onboarding.flow import BACK
+                from app.tui.screens.pickers import ThreadPickerScreen
+
+                rows = threads_for(self.runner.user_id, self.runner.flavour)
+                if not rows:
+                    log.write("[dim]No indexed threads yet for this user.[/dim]")
+                    return True
+
+                async def _delete_thread_live(tid: str) -> bool:
+                    # Live checkpointer already open on this session (unlike the
+                    # launch picker's brief-open purge). Deleting the CURRENT
+                    # thread leaves the runner pointed at a fresh one (see
+                    # TurnRunner.delete_thread) — clear the transcript + footer
+                    # to match, so the UI never shows a purged thread's stale state.
+                    assert self.runner is not None
+                    was_current = tid == self.runner.thread_id
+                    ok = await self.runner.delete_thread(tid)
+                    if ok and was_current:
+                        log.clear()
+                        self._refresh_footer()
+                        await self._refresh_usage()
+                        log.write(
+                            f"[dim]Deleted the current thread — started a fresh "
+                            f"one: {self.runner.thread_id}[/dim]"
+                        )
+                    return ok
+
+                def _picked_thread(tid: str | None) -> None:
+                    # None = Esc/cancel; BACK = Ctrl+B — only the LAUNCH flow's
+                    # controller can "go back a step"; in-chat it just closes.
+                    # Without the BACK guard the raw-switch fallback below would
+                    # resume a thread literally named "__back__".
+                    if tid is None or tid == BACK:
+                        return
+                    entry = dict(rows).get(tid, {})
+                    agent = entry.get("agent")
+                    notice = f"thread → {tid}"
+
+                    async def _go() -> None:
+                        assert self.runner is not None
+                        if agent and agent != self.runner.profile.agent_id:
+                            await self.runner.switch_agent(agent)
+                        self.runner.switch_thread(tid)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} queued — applies when this turn finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(_go(), notice, clear=True,
+                                                     replay_history=True),
+                    ):
+                        return
+                    self._switch(_go(), notice, clear=True, replay_history=True)
+
+                self.push_screen(
+                    ThreadPickerScreen(rows, allow_new=False, on_delete=_delete_thread_live),
+                    _picked_thread,
+                )
+                return True
+            # <n|id> — resolve like the REPL: an indexed n/id resumes (rebuilding the
+            # agent first if it differs); an unindexed id falls back to a raw switch
+            # (the pre-consolidation /thread <id> behavior).
+            rows = threads_for(self.runner.user_id, self.runner.flavour)
+            tid: str | None = None
+            agent: str | None = None
+            if arg.isdigit() and 1 <= int(arg) <= len(rows):
+                tid, entry = rows[int(arg) - 1]
+                agent = entry.get("agent")
+            else:
+                for t, e in rows:
+                    if t == arg:
+                        tid, agent = t, e.get("agent")
+                        break
+            if tid is None:
+                tid = arg  # unindexed → raw switch
+            resolved_tid, resolved_agent = tid, agent
+
+            async def _apply_thread_arg() -> None:
+                assert self.runner is not None
+                if resolved_agent and resolved_agent != self.runner.profile.agent_id:
+                    await self.runner.switch_agent(resolved_agent)
+                self.runner.switch_thread(resolved_tid)
+                log.clear()
+                self._refresh_footer()
+                await self._refresh_usage()  # resumed thread → show its current usage
+                log.write(f"[dim]Resumed thread: {resolved_tid}[/dim]")
+                await self._replay_history()  # A3: show its prior chat history
+
+            if self._defer_or_run(
+                f"[dim]thread → {resolved_tid} queued — applies when this turn "
+                f"finishes[/dim]",
+                f"Resumed thread: {resolved_tid}",
+                lambda: _apply_thread_arg(),
+            ):
+                return True
+            await _apply_thread_arg()
             return True
         if name == "save":
             await self._save_transcript(arg)
             return True
         if name == "agent":
             if not arg:
-                log.write("[bold]Agents:[/bold]")
-                from app.core.agent_profiles import list_agent_profiles
+                from app.onboarding.flow import BACK
+                from app.tui.screens.pickers import AgentPickerScreen
 
-                for p in list_agent_profiles():
-                    # meta.yaml name as the label; id (what /agent expects) alongside.
-                    log.write(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
-                cur = self.runner.profile
-                cur_name = getattr(cur, "name", None) or cur.agent_id
-                log.write(f"[dim]Current: {cur_name} ({cur.agent_id})[/dim]")
+                def _picked_agent(aid: str | None) -> None:
+                    assert self.runner is not None
+                    # None = Esc/cancel; BACK = Ctrl+B (a launch-flow sentinel —
+                    # in-chat there is no "previous step", so it just closes;
+                    # unguarded it would attempt switch_agent("__back__")).
+                    if not aid or aid == BACK or aid == self.runner.profile.agent_id:
+                        return
+                    notice = f"agent → {aid}"
+
+                    async def _apply_agent_pick() -> None:
+                        assert self.runner is not None
+                        # A new agent may have a different voice policy — drop the
+                        # old session. Done here (not before the defer check) so a
+                        # DEFERRED pick doesn't kill voice before the switch itself
+                        # actually applies.
+                        self._reset_voice()
+                        await self.runner.switch_agent(aid)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} queued — applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(
+                            _apply_agent_pick(), notice, clear=True,
+                        ),
+                    ):
+                        return
+                    self._switch(_apply_agent_pick(), notice, clear=True)
+
+                self._hide_suggestions()
+                self.push_screen(AgentPickerScreen(), _picked_agent)
                 return True
             # A new agent may have a different voice policy — drop the old session.
             self._reset_voice()
             self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
             return True
+        # arg form (/flavour <name>) falls through to the shared CommandRegistry
+        # handler below (_flavour in app/commands/builtins.py), which queues
+        # pending_coro — mirrors /capability add <id>.
+        if name == "flavour" and not arg:
+            from app.onboarding.flow import BACK
+            from app.tui.screens.pickers import FlavourPickerScreen
+
+            def _picked_flavour(fname: str | None) -> None:
+                assert self.runner is not None
+                # None = Esc/cancel; BACK = Ctrl+B (a launch-flow sentinel — in-chat
+                # there is no "previous step", so it just closes; unguarded it would
+                # attempt rebuild_for_flavour("__back__")).
+                if not fname or fname == BACK or fname == self.runner.flavour:
+                    return
+                notice = f"flavour → {fname}"
+
+                async def _apply_flavour_pick() -> None:
+                    assert self.runner is not None
+                    # A new flavour's default agent may have a different voice
+                    # policy — drop the old session (mirrors /agent's pick).
+                    self._reset_voice()
+                    await self.runner.rebuild_for_flavour(fname)
+
+                if self._defer_or_run(
+                    f"[dim]{notice} queued — applies when this turn "
+                    f"finishes[/dim]",
+                    notice,
+                    lambda: self._switch_worker(
+                        _apply_flavour_pick(), notice, clear=True,
+                    ),
+                ):
+                    return
+                self._switch(_apply_flavour_pick(), notice, clear=True)
+
+            self._hide_suggestions()
+            self.push_screen(FlavourPickerScreen(), _picked_flavour)
+            return True
         if name == "model":
             if not arg:
-                log.write(f"[dim]Current model: {self.runner.active_model}. "
-                          f"Type /model <id> (↑↓ to pick from the list).[/dim]")
+                from app.tui.screens.info_modals import ModelPickerModal
+
+                def _picked_model(model: str | None) -> None:
+                    assert self.runner is not None
+                    if not model or model == self.runner.active_model:
+                        return
+                    notice = f"model → {model}"
+
+                    async def _apply_model_pick() -> None:
+                        assert self.runner is not None
+                        await self.runner.switch_model(model)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} queued — applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(
+                            _apply_model_pick(), notice, clear=False,
+                        ),
+                    ):
+                        return
+                    self._switch(_apply_model_pick(), notice, clear=False)
+
+                self._hide_suggestions()
+                self.push_screen(ModelPickerModal(self.runner.active_model), _picked_model)
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
             return True
+        if name in ("capability", "cap"):
+            if not arg:
+                from app.tui.screens.info_modals import CapabilityListModal
+
+                self._hide_suggestions()
+                self.push_screen(CapabilityListModal(self.runner.capabilities))
+                return True
+            # add/remove <id> — unchanged: falls through to the shared registry
+            # handler (_capability in app/commands/builtins.py) below.
         if name == "think":
             efforts = ("high", "medium", "low", "off")
             if not arg:
@@ -779,26 +1235,155 @@ class ZiroTUI(App):
         if name == "skills":
             self.action_open_skills()
             return True
-        if name == "theme":
-            self._switch_theme(arg, log)
+        if name == "user":
+            if arg:
+                notice = f"user → {arg}"
+
+                async def _apply_user_arg() -> None:
+                    assert self.runner is not None
+                    await self.runner.rebuild_for_user(arg)
+
+                if self._defer_or_run(
+                    f"[dim]{notice} queued — applies when this turn finishes[/dim]",
+                    notice,
+                    lambda: self._switch_worker(_apply_user_arg(), notice, clear=True),
+                ):
+                    return True
+                self._switch(_apply_user_arg(), notice, clear=True)
+                return True
+            from app.onboarding.flow import BACK
+            from app.tui.screens.pickers import UserPickerScreen
+
+            def _picked_user(uid: str | None) -> None:
+                assert self.runner is not None
+                # None = Esc/cancel; BACK = Ctrl+B (launch-flow sentinel — in-chat
+                # it just closes; unguarded it would rebuild for user "__back__").
+                if uid and uid != BACK and uid != self.runner.user_id:
+                    notice = f"user → {uid}"
+
+                    async def _apply_user_pick() -> None:
+                        assert self.runner is not None
+                        await self.runner.rebuild_for_user(uid)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} queued — applies when this turn finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(
+                            _apply_user_pick(), notice, clear=True,
+                        ),
+                    ):
+                        return
+                    self._switch(_apply_user_pick(), notice, clear=True)
+
+            self.push_screen(UserPickerScreen(), _picked_user)
             return True
-        # F22/F23: any command without a bespoke TUI branch above (e.g. /capability,
-        # /flavour) is delegated to the shared CommandRegistry — the same source /help
-        # already renders from. This kills the drift where a REPL command silently 404s
-        # in the TUI because nobody added it to this hardcoded chain.
+        if name == "settings":
+            from app.tui.screens.wizard import SettingsScreen
+
+            def _settings_done(section: str | None) -> None:
+                assert self.runner is not None
+                if section == "key":
+                    notice = "rebinding with the new key"
+
+                    async def _apply_key() -> None:
+                        assert self.runner is not None
+                        await self.runner.switch_model(self.runner.active_model)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} — queued, applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(_apply_key(), notice, clear=False),
+                    ):
+                        return
+                    self._switch(_apply_key(), notice, clear=False)
+                elif section == "model":
+                    import os as _os
+
+                    new_default = _os.getenv("OPENROUTER_MODEL")
+                    if new_default and self.runner.profile.model is None:
+                        notice = f"model → {new_default}"
+
+                        async def _apply_model(m: str = new_default) -> None:
+                            assert self.runner is not None
+                            await self.runner.switch_model(m)
+
+                        if self._defer_or_run(
+                            f"[dim]{notice} — queued, applies when this turn "
+                            f"finishes[/dim]",
+                            notice,
+                            lambda: self._switch_worker(
+                                _apply_model(), notice, clear=False,
+                            ),
+                        ):
+                            return
+                        self._switch(_apply_model(), notice, clear=False)
+                    elif new_default:
+                        # Pinned agent: the new default doesn't apply here — say
+                        # so instead of silently doing nothing (mirrors the REPL).
+                        self.query_one(TranscriptLog).write(
+                            f"[dim]default model → {new_default} (this agent pins "
+                            f"{self.runner.profile.model}; default applies "
+                            f"elsewhere)[/dim]"
+                        )
+                elif section == "theme":
+                    # The wizard theme section already applied the palette live
+                    # (apply_theme) and persisted it (set_theme_pref) — but the
+                    # store-bound widgets (HeaderBar/SidePane) re-bake their
+                    # literal hex colors off store.theme, and the retired /theme
+                    # branch was the only ThemeChanged poster. Post it here so a
+                    # settings theme change repaints them too. Pure UI repaint (no
+                    # runner/graph mutation) — safe to apply immediately even busy.
+                    from app.tui.theme import active
+
+                    self.post_message(ThemeChanged(theme=active().name))
+                elif section == "advanced":
+                    notice = (
+                        "langfuse reset — DATABASE_URL (if changed) applies "
+                        "next launch"
+                    )
+
+                    async def _apply_advanced() -> None:
+                        assert self.runner is not None
+                        self.runner.reset_langfuse()
+                        self.query_one(TranscriptLog).write(f"[dim]{notice}[/dim]")
+
+                    if self._defer_or_run(
+                        "[dim]langfuse reset queued — applies when this turn "
+                        "finishes[/dim]",
+                        notice,
+                        lambda: _apply_advanced(),
+                    ):
+                        return
+                    self.runner.reset_langfuse()
+                    self.query_one(TranscriptLog).write(f"[dim]{notice}[/dim]")
+
+            self.push_screen(SettingsScreen(), _settings_done)
+            return True
+        # F22/F23: any command without a bespoke TUI branch above (e.g. /capability)
+        # is delegated to the shared CommandRegistry — the same source /help already
+        # renders from. This kills the drift where a REPL command silently 404s in
+        # the TUI because nobody added it to this hardcoded chain.
         cmd = self.commands.get(name) if self.commands else None
         if cmd is not None:
             self._run_registry_command(cmd, arg, log)
+            return True
+        from app.commands.registry import RETIRED_COMMANDS
+
+        hint = RETIRED_COMMANDS.get(name)
+        if hint is not None:
+            log.write(f"[dim]/{name} was {hint}.[/dim]")
             return True
         # Genuinely unknown.
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
         return True
 
     def _run_registry_command(self, cmd: "Command", arg: str, log: TranscriptLog) -> None:
-        """Run a shared CommandRegistry command against the live runner (which
-        duck-types as the ChatSession the handlers expect), rendering its output into
-        the transcript. A handler that queues an async apply on ``runner.pending_coro``
-        (e.g. /flavour use) is run through the standard _switch loader path."""
+        """Run a shared CommandRegistry command (e.g. /capability add) against the
+        live runner (which duck-types as the ChatSession the handlers expect),
+        rendering its output into the transcript. A handler that queues an async
+        apply on ``runner.pending_coro`` is run through the standard _switch
+        loader path."""
         assert self.runner is not None  # only reached when build_ready
         console = _LogConsole(log)
         try:
@@ -817,43 +1402,25 @@ class ZiroTUI(App):
                 clear=True,
             )
 
-    def _switch_theme(self, arg: str, log: TranscriptLog) -> None:
-        """/theme [name]: switch the UI theme live + persist. Bare lists; unknown lists."""
-        from app.core.ui_prefs import set_theme_pref
-        from app.tui.theme import active, apply_theme as _apply, discover_palettes
-
-        palettes = discover_palettes()
-        if not arg:
-            log.write("[bold]Themes:[/bold]")
-            current = active().name
-            for n, p in sorted(palettes.items()):
-                mark = "→" if n == current else " "
-                log.write(f"  {mark} [cyan]{n}[/cyan] — {p.label}")
-            return
-        if arg not in palettes:
-            log.write(f"[yellow]Unknown theme: {arg}. Type /theme to list.[/yellow]")
-            return
-        if _apply(self, arg):
-            self._refresh_footer()
-            # Post ThemeChanged so the reactive store watcher (store.theme) triggers
-            # all bound widget theme-watchers to repaint in the new palette.
-            self.post_message(ThemeChanged(theme=arg))
-            set_theme_pref(arg)
-            log.write(f"[green]theme → {arg}[/green]")
-        else:
-            log.write(f"[red]could not apply theme {arg}[/red]")
+    _VOICE_ON_MSG = (
+        "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
+        "(Esc cancels); the reply is read aloud. /voice off to stop.[/dim]"
+    )
 
     def _toggle_voice(self, arg: str) -> None:
         """/voice [on|off]: push-to-talk voice for the TUI. Requires the agent's
-        voice_policy.yaml enabled + the voice-local deps."""
+        voice_policy.yaml enabled + the voice-local deps + the Piper voice model.
+
+        B4: either failure — policy disabled, or a live build error (deps/model
+        missing) — now offers a guided VoiceSetupScreen instead of a dead-end
+        message ("give him an option ... download it ... or leave it", per the
+        user report), driving the SAME F21 capability-add machinery the
+        /capability command uses."""
         assert self.runner is not None  # command handler — only reached when build_ready
         log = self.query_one(TranscriptLog)
         cfg = self.runner.profile.load_voice_config()
         if not cfg.enabled:
-            log.write(
-                "[yellow]Voice is disabled. Set enabled:true in this agent's "
-                "voice_policy.yaml and install:  uv sync --group voice-local[/yellow]"
-            )
+            self._offer_voice_setup(arg, log)
             return
         if self._voice_session is None:
             try:
@@ -861,8 +1428,14 @@ class ZiroTUI(App):
 
                 self._voice_session = VoiceSession.build(cfg)
             except Exception as exc:  # noqa: BLE001
-                log.write(f"[red]Voice unavailable: {exc}[/red]")
+                self._offer_voice_setup(arg, log, extra=[str(exc)])
                 return
+        self._apply_voice_toggle(arg)
+
+    def _apply_voice_toggle(self, arg: str) -> None:
+        """The on/off/bare-toggle switch, shared by a normal /voice call and a
+        successful post-setup retry (B4)."""
+        log = self.query_one(TranscriptLog)
         want = arg.strip().lower()
         if want == "on":
             self._voice_on = True
@@ -871,13 +1444,100 @@ class ZiroTUI(App):
         else:
             self._voice_on = not self._voice_on
         if self._voice_on:
-            log.write(
-                "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "
-                "(Esc cancels); the reply is read aloud. /voice off to stop.[/dim]"
-            )
+            log.write(self._VOICE_ON_MSG)
         else:
             self._cancel_active_recording()
             log.write("[dim]Voice off.[/dim]")
+
+    def _offer_voice_setup(
+        self, arg: str, log: TranscriptLog, extra: "list[str] | None" = None,
+    ) -> None:
+        """B4: push a VoiceSetupScreen listing what's blocking voice — reusing
+        the F21 CapabilityManager's own probe (``describe_missing``) rather than
+        reimplementing the policy/deps/model checks. ``extra`` folds in a live
+        build exception's text when that's what triggered this (e.g. a
+        misconfigured cloud backend that slipped past the capability probe)."""
+        from app.tui.screens.voice_setup import VoiceSetupScreen
+
+        assert self.runner is not None
+        manager = self.runner.capabilities
+        missing = manager.describe_missing("voice-local")
+        if extra:
+            missing = missing + extra
+        if not missing:
+            missing = ["voice needs setup"]
+
+        def _done(want_setup: bool | None) -> None:
+            if want_setup:
+                # P2: defer the ENTIRE install-and-enable when busy — manager.add
+                # re-registers tools into the shared registry a running turn may
+                # still be iterating, so this can't safely run concurrently with
+                # a turn even though the popup itself was allowed to open mid-turn.
+                if self._defer_or_run(
+                    "[dim]voice setup queued — starts when this turn finishes[/dim]",
+                    "voice setup",
+                    lambda: self._voice_setup_worker(arg),
+                ):
+                    return
+                self.run_worker(
+                    self._voice_setup_worker(arg), exclusive=True, group="voice-setup",
+                )
+            else:
+                log.write("[dim]voice setup skipped[/dim]")
+
+        self.push_screen(VoiceSetupScreen(missing), _done)
+
+    async def _voice_setup_worker(self, arg: str) -> None:
+        """B4: runs the F21 capability add off the UI thread (pip install / model
+        download can be slow), then retries the voice build on success."""
+        assert self.runner is not None
+        log = self.query_one(TranscriptLog)
+        log.write("[dim]installing voice-local…[/dim]")
+        manager = self.runner.capabilities
+        try:
+            res = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        except Exception as exc:  # noqa: BLE001 — CapabilityInstallError from a
+            # failed pip install (network drop, resolver failure), but also e.g.
+            # OSError from a disk-full artifact download. An uncaught raise here
+            # would crash the whole app (Textual worker, default
+            # exit_on_error=True) — the exact dead-end this feature exists to
+            # prevent. Report + leave voice off instead.
+            log.write(
+                f"[red]voice setup failed: {markup_escape(str(exc))}[/red] "
+                "[dim]— you can retry with /voice or run the guided install "
+                "manually (ziro capability add voice-local)[/dim]"
+            )
+            return
+        if res.deps_pending:
+            # escape: a guided command like "pip install ziro[voice-local]" has a
+            # literal '[...]' that Rich markup would otherwise try to parse as a
+            # style tag (TranscriptLog renders with markup=True).
+            guided = [s.detail for s in res.steps if s.kind == "guided"]
+            for g in guided:
+                log.write(f"[yellow]run: {markup_escape(g)}[/yellow]")
+            log.write(
+                "[yellow]voice-local isn't fully installed yet — rerun /voice "
+                "once the step above completes.[/yellow]"
+            )
+            return
+        # The policy flip just wrote voice_policy.yaml — re-read (load_voice_config
+        # re-parses the file every call), never assume enabled from the add() alone.
+        cfg = self.runner.profile.load_voice_config()
+        if not cfg.enabled:
+            log.write(
+                "[yellow]voice-local installed, but the policy flip needs a "
+                "restart to take effect here — restart ziro to turn voice on.[/yellow]"
+            )
+            return
+        try:
+            from app.voice.pipeline import VoiceSession
+
+            self._voice_session = VoiceSession.build(cfg)
+        except Exception as exc:  # noqa: BLE001
+            log.write(f"[red]Voice still unavailable: {markup_escape(str(exc))}[/red]")
+            return
+        self._voice_on = True
+        log.write(self._VOICE_ON_MSG)
 
     def _cancel_active_recording(self) -> None:
         self._clear_record_timer()
@@ -974,35 +1634,143 @@ class ZiroTUI(App):
 
         self.run_worker(run(), exclusive=True)
 
-    def _switch(self, coro: "Coroutine[Any, Any, None]", notice: str, *, clear: bool) -> None:
-        """Run an async session switch (/agent, /model) in a worker, with the loader,
-        then refresh the footer and (optionally) clear the transcript."""
+    def _switch(
+        self, coro: "Coroutine[Any, Any, None]", notice: str, *,
+        clear: bool, replay_history: bool = False,
+    ) -> None:
+        """Run an async session switch (/agent, /model, /threads resume) in a
+        worker, with the loader, then refresh the footer and (optionally) clear
+        the transcript.
+
+        ``replay_history=True`` (the /threads picker's resume) replays the
+        NEW thread's history AFTER the clear/notice — /model and /think reuse
+        this same helper on the SAME thread with ``clear=False``, so they must
+        never replay (it would duplicate messages already on screen)."""
         assert self.runner is not None  # only invoked from command handlers (build_ready)
         if self._busy:
             return
         self._busy = True
         self.query_one(WorkingIndicator).start(f"Switching {notice}…")
+        self.run_worker(
+            self._switch_worker(coro, notice, clear=clear, replay_history=replay_history),
+            exclusive=True,
+        )
 
-        async def run() -> None:
-            log = self.query_one(TranscriptLog)
+    async def _switch_worker(
+        self, coro: "Coroutine[Any, Any, None]", notice: str, *,
+        clear: bool, replay_history: bool = False,
+    ) -> None:
+        """The worker body ``_switch`` schedules — extracted (P2) so a deferred
+        thread/user/settings switch can replay this IDENTICAL clear/refresh/
+        replay/notice/error-handling sequence at turn end (``_defer_or_run`` /
+        ``_drain_deferred_actions``) instead of a parallel re-implementation
+        that could drift from what ``_switch`` does when run immediately."""
+        log = self.query_one(TranscriptLog)
+        try:
+            await self._submit(coro)
+            if clear:
+                log.clear()
+            self._refresh_footer()
+            await self._refresh_usage()  # agent/model switch → re-derive % vs the
+            #                              new model's budget (denominator changed)
+            assert self.runner is not None  # _switch is command-only (build_ready)
+            log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
+            if replay_history:
+                await self._replay_history()  # A3: show the resumed thread's history
+        except ValueError as exc:
+            log.write(f"[red]{exc}[/red]")
+        except Exception as exc:  # noqa: BLE001 — never wedge the UI
+            log.write(f"[bold red]switch failed:[/bold red] {exc}")
+        finally:
+            self._busy = False
+            self.query_one(WorkingIndicator).stop()
+            # P2 review follow-up: ``_busy`` is also True during /agent-/model-/
+            # think-style switches, so a popup mutation committed MID-SWITCH
+            # defers too — drain at the switch-end boundary as well, or the
+            # action would linger until the NEXT typed message's turn ended
+            # (running on the old thread/user first: an ordering violation, with
+            # a misleading "applies when this turn finishes" notice when no turn
+            # is even running). Same discipline as ``_drive``'s finally: after
+            # the ``_busy`` reset, awaited inline (we're already inside the
+            # exclusive worker carrying this switch). A DRAINED action itself
+            # runs through ``_switch_worker``; its own finally sees the
+            # snapshot-cleared (empty) queue here and no-ops, so this cannot
+            # recurse.
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
+
+    def _defer_or_run(
+        self,
+        notice_queued: str,
+        notice_done: str,
+        factory: "Callable[[], Coroutine[Any, Any, None]]",
+    ) -> bool:
+        """P2 (instant popups): gate ONE mutating popup action behind the busy
+        flag, so ``/settings``, ``/thread``, ``/user``, and voice's
+        install-and-enable can each open their popup INSTANTLY mid-turn (see
+        ``SAFE_WHILE_BUSY_COMMANDS``) while the mutation itself waits for the
+        clean turn boundary a running turn needs — e.g. voice install's
+        ``manager.add`` re-registers tools into the SHARED registry a running
+        turn may be iterating; a thread/user/settings switch rebuilds the
+        runner's live session state out from under it.
+
+        Busy → append ``(notice_done, factory)`` to the turn-end drain queue
+        (``_drain_deferred_actions``) and log ``notice_queued``; returns True
+        so the caller skips its own immediate-path statement. The factory is
+        NOT invoked here — creating a coroutine that might never be awaited
+        (e.g. a queued pick later superseded) is a RuntimeWarning the test
+        suite treats as a finding.
+
+        Idle → does nothing and returns False: the caller runs its OWN
+        existing immediate-path statement, unchanged. This is deliberately
+        NOT run from here, because producers use two different existing
+        mechanisms for "run it now" — a fire-and-forget worker for a picker's
+        dismiss-callback (``_switch``), a direct ``await`` for the already-
+        ``async def`` ``/thread <id>`` arg path — and forcing a single
+        mechanism here would itself be an idle-path behavior change."""
+        if not self._busy:
+            return False
+        self._deferred_actions.append((notice_done, factory))
+        try:
+            self.query_one(TranscriptLog).write(notice_queued)
+        except Exception:  # noqa: BLE001 — transcript not mounted yet
+            pass
+        return True
+
+    async def _drain_deferred_actions(self) -> None:
+        """Busy-end boundary: called from ``_drive``'s ``finally`` (turn end,
+        BEFORE ``_pending_input`` replay — a queued input line may target the
+        thread/user this drain is about to switch to) and from
+        ``_switch_worker``'s ``finally`` (switch end — a mutation can be
+        committed mid-/model too). Snapshot-and-clear FIRST: a drained action
+        performs its own switch/turn and must never re-trigger (or be
+        re-entered by) this same drain. ``self._busy`` is re-asserted at the
+        top of every iteration — this coroutine ``await``s inside each factory
+        (yielding to the event loop), so without this a keypress landing in
+        that gap would race the mutation instead of being queued behind it."""
+        actions, self._deferred_actions = self._deferred_actions, []
+        if not actions:
+            return
+        try:
+            log: TranscriptLog | None = self.query_one(TranscriptLog)
+        except Exception:  # noqa: BLE001 — teardown: /quit with actions queued
+            log = None
+        for notice_done, factory in actions:
+            self._busy = True
             try:
-                await self._submit(coro)
-                if clear:
-                    log.clear()
-                self._refresh_footer()
-                await self._refresh_usage()  # agent/model switch → re-derive % vs the
-                #                              new model's budget (denominator changed)
-                assert self.runner is not None  # _switch is command-only (build_ready)
-                log.write(f"[green]{notice}[/green]  [dim]({self.runner.thread_id})[/dim]")
-            except ValueError as exc:
-                log.write(f"[red]{exc}[/red]")
-            except Exception as exc:  # noqa: BLE001 — never wedge the UI
-                log.write(f"[bold red]switch failed:[/bold red] {exc}")
-            finally:
-                self._busy = False
-                self.query_one(WorkingIndicator).stop()
-
-        self.run_worker(run(), exclusive=True)
+                self.query_one(WorkingIndicator).start(f"Switching {notice_done}…")
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                await factory()
+            except Exception as exc:  # noqa: BLE001 — never let a queued action crash
+                if log is not None:
+                    log.write(f"[bold red]{notice_done} failed:[/bold red] {exc}")
+        self._busy = False
+        try:
+            self.query_one(WorkingIndicator).stop()
+        except Exception:  # noqa: BLE001
+            pass
 
     async def _save_transcript(self, arg: str) -> None:
         import json
@@ -1029,28 +1797,41 @@ class ZiroTUI(App):
         self.run_worker(self._drive(human), exclusive=True)
 
     def _show_help(self) -> None:
-        log = self.query_one(TranscriptLog)
-        log.write("[bold]Commands:[/bold]")
-        for cmd in (self.commands.all() if self.commands else []):
-            usage = cmd.usage or f"/{cmd.name}"
-            log.write(f"  [cyan]{usage:<18}[/cyan] {cmd.help}")
+        """/help: a scrollable popup listing commands grouped under
+        HELP_CATEGORIES sections (the REPL keeps its grouped transcript-text
+        renderer — this TUI-only surface pushes a popup instead)."""
+        from app.tui.screens.info_modals import HelpModal
+
+        self._hide_suggestions()
+        self.push_screen(HelpModal(self.commands.all() if self.commands else []))
 
     async def _drive(self, human: "HumanMessage") -> None:
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path
         # manages them too.
         self._busy = True
         self._turn_active = True
+        self._stream = TurnStream()
+        self._reasoning_t0 = None
+        self._answer_committed = False
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")
         self.post_message(BusyChanged(busy=True, turn_active=True))
         try:
             res = await self._submit_turn(human)
-            self.query_one(TranscriptLog).add_agent(res.reply)
+            self._finalize_turn(res)
             # F11: read the reply back aloud when voice is on (fail-open).
             if self._voice_on and self._voice_session is not None:
                 await asyncio.to_thread(self._voice_session.speak, res.reply)
         except asyncio.CancelledError:
-            # /stop or Ctrl+S cancelled the turn — report, don't surface as an error.
-            self.query_one(TranscriptLog).write("[dim]■ stopped[/dim]")
+            # /stop or Ctrl+S cancelled the turn — keep any partial streamed work,
+            # then report. (reset_langfuse as before.)
+            live = self.query_one(LiveTurn)
+            log = self.query_one(TranscriptLog)
+            if live.has_answer:
+                log.add_agent(live.take_answer())
+            else:
+                self._commit_reasoning_if_open(log, live)
+            live.clear()
+            log.write("[dim]■ stopped[/dim]")
             # The cancelled run left the langfuse tracer mid-span; swap in a fresh
             # handler so later turns trace cleanly (see TurnRunner.reset_langfuse).
             if self.runner is not None:
@@ -1066,6 +1847,11 @@ class ZiroTUI(App):
             # active screen is the base again — otherwise every nav/scroll binding stays
             # disabled (check_action) even though the turn is over.
             self._close_approval_modal()
+            try:
+                self.query_one(LiveTurn).clear()   # never leave a stale tail
+            except Exception:  # noqa: BLE001
+                pass
+            self._stream = None
             # Spinner visibility is now owned by the busy watcher (BusyChanged above
             # flips store.busy → WorkingIndicator.stop()), so no direct stop() here.
             # A modal (e.g. an approval prompt) may have taken focus during the turn —
@@ -1074,19 +1860,40 @@ class ZiroTUI(App):
                 self.query_one(ChatInput).focus()
             except Exception:  # noqa: BLE001 — input not mounted / shutting down
                 pass
+            # P2: apply any popup mutations queued while this turn was running —
+            # BEFORE replaying queued input lines (a queued line may target the
+            # thread/user this drain is about to switch to). `await`ed directly
+            # (not scheduled via run_worker): we're already inside the exclusive
+            # worker that ran this turn, and starting another exclusive worker
+            # from here would cancel this one mid-finally.
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
             # Replay anything typed while the turn ran, in order, once it's done.
             if self._build_ready and self._pending_input:
                 self.call_after_refresh(self._drain_pending)
+            # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
+            # first turn (app.core.thread_titles, via run_turn) — refresh the
+            # footer once more so the generated name appears without waiting for
+            # the next turn. Idempotent (a no-op if the title is still the
+            # fallback). Guarded: no runner yet (boot mode) → nothing to refresh.
+            if self.runner is not None:
+                self.set_timer(2.5, self._refresh_footer)
 
     def _on_event(self, ev: dict) -> None:
         """Stream sink → incremental paint.
 
         The turn runs in an async worker on the app's event loop, so widget
-        mutation is already on the UI thread — call the widgets directly.
+        mutation is already on the UI thread — call the widgets directly. Raw
+        token/state events are translated by the per-turn TurnStream into
+        high-level display events (reasoning/answer/tool_start/tool_end).
         """
+        stream = self._stream
         kind = ev.get("type")
         if kind == "token":
-            self.query_one(TranscriptLog).stream_token(ev.get("chunk"))
+            if stream is None:
+                return
+            for se in stream.on_token(ev.get("chunk")):
+                self._dispatch_stream_event(se)
         elif kind == "state":
             values = ev.get("values") or {}
             self.post_message(StateChanged(
@@ -1094,6 +1901,65 @@ class ZiroTUI(App):
                 active_tools=values.get("active_tools", []),
                 used_tokens=read_total_tokens(values),
             ))
+            if stream is None:
+                return
+            for se in stream.on_state(values):
+                self._dispatch_stream_event(se)
+
+    def _dispatch_stream_event(self, se: "StreamEvent") -> None:
+        """Apply one high-level display event, honouring commit boundaries so
+        scrollback order matches the true reasoning ↔ tool ↔ answer interleave."""
+        live = self.query_one(LiveTurn)
+        log = self.query_one(TranscriptLog)
+        if se.kind == "reasoning":
+            if self._reasoning_t0 is None:
+                self._reasoning_t0 = time.monotonic()
+            live.push_reasoning(se.text)
+            self._set_phase("Thinking…")
+        elif se.kind == "answer":
+            self._commit_reasoning_if_open(log, live)
+            live.push_answer(se.text)
+            self._set_phase("Responding…")
+        elif se.kind == "tool_start":
+            if live.has_answer:               # close an open answer span first
+                log.add_agent(live.take_answer())
+                self._answer_committed = True
+            self._commit_reasoning_if_open(log, live)
+            log.commit_tool_start(se.name, se.args)
+            self._set_phase(f"Using {se.name}…")
+        elif se.kind == "tool_end":
+            log.commit_tool_end(se.status, se.preview)
+
+    def _commit_reasoning_if_open(self, log: "TranscriptLog", live: "LiveTurn") -> None:
+        if live.has_reasoning:
+            elapsed = 0.0
+            if self._reasoning_t0 is not None:
+                elapsed = time.monotonic() - self._reasoning_t0
+            live.take_reasoning()
+            log.commit_reasoning(elapsed)
+            self._reasoning_t0 = None
+
+    def _finalize_turn(self, res: "TurnResult") -> None:
+        """Commit the streamed turn to scrollback + reconcile with res.reply."""
+        log = self.query_one(TranscriptLog)
+        live = self.query_one(LiveTurn)
+        self._commit_reasoning_if_open(log, live)
+        if live.has_answer:
+            log.add_agent(live.take_answer())
+            self._answer_committed = True
+        live.clear()
+        # If nothing ever streamed as answer text (guardrail block, non-streaming
+        # model, empty-reply fallback), commit the authoritative assembled reply so
+        # the turn is never blank. When answer text DID stream, its committed spans
+        # already equal res.reply — do not double-commit.
+        if not self._answer_committed and res.reply:
+            log.add_agent(res.reply)
+
+    def _set_phase(self, label: str) -> None:
+        try:
+            self.query_one(WorkingIndicator).set_phase(f"{label}  ·  Ctrl+S to stop")
+        except Exception:  # noqa: BLE001 — indicator not mounted / shutting down
+            pass
 
     async def _approve(self, req: InterruptRequest) -> InterruptResponse:
         """The interrupt renderer: push a modal, await the human's choice, then return

@@ -67,6 +67,28 @@ Long-term memories about this user:
 """
 
 
+def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
+    """Flavour shared persona (Phase B): decide whose voice leads the system prompt.
+
+    When a flavour with a non-empty ``persona`` is active AND this turn's config
+    carries a flavour (top-level turns only — subagent child configs never do),
+    the flavour's persona becomes the dominant voice and the agent's own soul is
+    kept as a subordinate role note ("Composition B" in the design doc). The role
+    note is omitted when the agent has no soul of its own. In every other case
+    (no active flavour, a flavour with no persona.md, or a subagent turn) the
+    agent's own soul is returned unchanged — byte-identical to pre-flavour-persona
+    behavior.
+    """
+    if flavour and getattr(flavour, "persona", "") and has_flavour_ctx:
+        role = (
+            f"\n\nYour role in this {flavour.name} workspace: {agent_soul.strip()}"
+            if agent_soul.strip()
+            else ""
+        )
+        return flavour.persona.strip() + role
+    return agent_soul
+
+
 def make_agent_node(
     llm,
     registry: ToolRegistry,
@@ -146,13 +168,18 @@ def make_agent_node(
         llm_with_tools = llm.bind_tools(tools)
 
         user_id = config["configurable"].get("user_id", "default")
-        agent_id = config["configurable"].get("agent_id", profile.agent_id)
+        # flavour-core: memory is keyed by (user, flavour) — every agent in a
+        # flavour shares one memory, so switching agents within it never loses or
+        # cross-contaminates memories (supersedes the retired N2 agent-pinned
+        # memory-key mechanism). A config with no flavour (subagents, legacy)
+        # falls back to agent_id — byte-identical to pre-flavour-core behavior.
+        mem_scope = cfg.get("flavour") or cfg.get("agent_id", profile.agent_id)
         # Self-Improving Memory: rank + bound the injected block (top-N by
         # salience x recency). Additive — load_memories degrades to library
         # defaults if memory_policy.yaml is absent.
         mem_cfg = profile.load_memory_config()
         memories = load_memories(
-            store, user_id, agent_id, top_n=mem_cfg.top_n, cfg=mem_cfg
+            store, user_id, mem_scope, top_n=mem_cfg.top_n, cfg=mem_cfg
         )
         memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
 
@@ -160,7 +187,11 @@ def make_agent_node(
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
 
         agent_cfg = profile.load_agent_config()
-        soul = agent_cfg.get("soul_prompt", "")
+        from app.core.flavour_runtime import active_flavour
+
+        soul = compose_soul(
+            agent_cfg.get("soul_prompt", ""), active_flavour(), bool(cfg.get("flavour"))
+        )
         intro = (agent_cfg.get("intro") or DEFAULT_INTRO).strip()
         prompt = BASE_SYSTEM.format(
             intro=intro,
@@ -287,6 +318,31 @@ def _cap_tool_text(text: str, max_tokens: int | None) -> str:
         + f"\n\n[...truncated {dropped} chars: tool output exceeded "
         f"max_tool_message_tokens={max_tokens}...]"
     )
+
+
+def _tool_content_text(content: object) -> str:
+    """Flatten a tool result to plain text for the next LLM turn (and the TUI feed).
+
+    A tool invoked with a ``tool_call`` input returns a ``ToolMessage`` whose
+    ``.content`` is a string OR a list of content blocks
+    (``[{"type": "text", "text": ...}]``). This joins the text out of that shape so
+    the persisted result is the real payload, not a ``content=[{...}]`` repr. Falls
+    back to ``str()`` for an unexpected shape rather than dropping information.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            else:
+                parts.append(str(block))
+        joined = "\n".join(p for p in parts if p)
+        return joined or str(content)
+    return str(content)
 
 
 def make_dynamic_tool_node(
@@ -583,9 +639,17 @@ def make_dynamic_tool_node(
                     else:
                         state_update[k] = v
             else:
+                # ainvoke(tool_call) returns a ToolMessage; use its .content (the
+                # real result text/blocks). str(result) would bury that under a
+                # `content='...'`/`content=[{...}]` repr that then reaches BOTH the
+                # model AND the ⎿ feed line. A raw non-message return (defensive) is
+                # flattened the same way.
+                raw = result.content if isinstance(result, ToolMessage) else result
                 out_messages.append(
                     ToolMessage(
-                        _cap_tool_text(str(result), max_tool_message_tokens),
+                        _cap_tool_text(
+                            _tool_content_text(raw), max_tool_message_tokens
+                        ),
                         tool_call_id=call_id,
                     )
                 )
@@ -610,9 +674,14 @@ def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> str:
         """Save an important fact about the user to long-term memory for future sessions."""
-        user_id = config["configurable"].get("user_id", "default")
-        agent_id = config["configurable"].get("agent_id", "default")
-        _save_memory(store, user_id, content, agent_id, cfg=cfg)  # → MemoryStore.upsert (dedup)
+        # NOTE: this function's ``cfg`` (closure, above) is the MemoryConfig — the
+        # RunnableConfig's configurable dict is read into ``configurable`` instead
+        # to avoid shadowing it.
+        configurable = config["configurable"]
+        user_id = configurable.get("user_id", "default")
+        # flavour-core: same (user, flavour) key as the load_memories site above.
+        mem_scope = configurable.get("flavour") or configurable.get("agent_id", "default")
+        _save_memory(store, user_id, content, mem_scope, cfg=cfg)  # → MemoryStore.upsert (dedup)
         return f"Saved to memory: {content[:100]}"
 
     return [save_memory]

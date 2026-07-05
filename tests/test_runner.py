@@ -33,6 +33,38 @@ from app.graph.interrupts import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _sandbox_state_files(tmp_path, monkeypatch):
+    """F28: run_turn records into the threads index at turn end; point the
+    workspace/user roots at a tmp dir so test runs never write the dev
+    checkout's real data/threads.json."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    (tmp_path / "ws").mkdir()
+
+
+# The REAL select_profile, captured at import BEFORE any test monkeypatches it.
+import app.cli.runner as _runner_mod  # noqa: E402
+import app.core.agent_profiles as _ap_mod  # noqa: E402
+
+_REAL_SELECT_PROFILE = _ap_mod.select_profile
+
+
+@pytest.fixture(autouse=True)
+def _heal_leaked_select_profile():
+    """Order-independent guard against a latent pytest anomaly: building a
+    TurnRunner inside a test that monkeypatched ``select_profile`` leaves the
+    stub bound on ``app.cli.runner``/``app.core.agent_profiles`` even after
+    ``monkeypatch`` tears down (the helper-based ``_make_runner*`` tests trigger
+    it). Restoring the real function at the START of every test heals any leaked
+    stub before this test's body runs — so a test relying on the real
+    ``select_profile`` (the flavour guard tests) never inherits a prior test's
+    fake. Harmless for the helper tests: they re-patch in their own body."""
+    _runner_mod.select_profile = _REAL_SELECT_PROFILE
+    _ap_mod.select_profile = _REAL_SELECT_PROFILE
+    yield
+
+
 # ---------------------------------------------------------------------------
 # Fakes
 # ---------------------------------------------------------------------------
@@ -308,6 +340,260 @@ async def test_print_once_reads_stdin(monkeypatch):
     assert captured["text"] == "piped message"
     assert out["reply"] == "echo"
     assert list(out.keys())[0] == "thread_id"
+
+
+# ---------------------------------------------------------------------------
+# TurnRunner.delete_thread (Batch 2, thread deletion)
+# ---------------------------------------------------------------------------
+
+
+async def test_turn_runner_delete_thread_calls_orchestrator_with_checkpointer(monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    calls: list[tuple[str, object]] = []
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        calls.append((thread_id, checkpointer))
+        return True
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+
+    r = _make_runner(monkeypatch)
+    sentinel = object()
+    r._checkpointer = sentinel  # type: ignore[assignment]
+
+    ok = await r.delete_thread("some_other_thread")
+
+    assert ok is True
+    assert calls == [("some_other_thread", sentinel)]
+    assert r.thread_id == "t"  # unchanged — not the current thread
+
+
+async def test_turn_runner_delete_thread_current_thread_mints_fresh(monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        return True
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+
+    r = _make_runner(monkeypatch)
+    old = r.thread_id
+
+    ok = await r.delete_thread(old)
+
+    assert ok is True
+    assert r.thread_id != old
+
+
+async def test_turn_runner_delete_thread_missing_entry_returns_false(monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        return False
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+
+    r = _make_runner(monkeypatch)
+    old = r.thread_id
+
+    ok = await r.delete_thread("nope")
+
+    assert ok is False
+    assert r.thread_id == old  # not the current thread anyway
+
+
+# ---------------------------------------------------------------------------
+# N2: sticky-thread agent switch (Phase B) + flavour-scoped memory (Phase C)
+# ---------------------------------------------------------------------------
+
+
+def test_build_config_carries_flavour_for_memory_keying(monkeypatch):
+    """_build_config carries ``flavour`` unconditionally (None when unset) —
+    graph nodes key memory on it, falling back to agent_id only when it's
+    None. Supersedes the retired N2 agent-pinned memory-key mechanism."""
+    r = _make_runner(monkeypatch, profile=_FakeProfile(agent_id="researcher"))
+    r.thread_id = "u_researcher_aaaa1111"
+    cfg = r._build_config()
+    assert cfg["configurable"]["agent_id"] == "researcher"
+    assert cfg["configurable"]["flavour"] is None
+
+
+async def test_switch_agent_keeps_thread_id(monkeypatch):
+    """N2: TurnRunner.switch_agent must NOT mint a new thread_id (history is
+    kept) — the sticky-thread behavior that lets an agent switch happen
+    mid-conversation without losing it."""
+    r = _make_runner(monkeypatch, profile=_FakeProfile(agent_id="researcher"))
+    r.thread_id = "u_researcher_aaaa1111"
+    r._config = r._build_config()
+    old_thread = r.thread_id
+
+    new_profile = _FakeProfile(agent_id="default")
+    import app.core.agent_profiles as ap
+
+    monkeypatch.setattr(ap, "get_agent_profile", lambda aid: new_profile)
+
+    async def fake_rebuild():
+        # mirrors the real _rebuild's side effect (_wire_graph rebuilds config)
+        # without touching the graph/registry/MCP machinery under test here.
+        r._config = r._build_config()
+
+    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+
+    await r.switch_agent("default")
+
+    assert r.thread_id == old_thread  # kept, not regenerated
+    assert r.profile is new_profile  # live agent switched
+    assert r._config["configurable"]["agent_id"] == "default"
+
+
+async def test_switch_agent_keeps_flavour_scoped_memory_key(monkeypatch):
+    """flavour-core (Phase C): switching the LIVE agent within an active
+    flavour never changes the memory-scope key the config carries (the
+    flavour name) — every member agent already shares that one memory."""
+    r = _make_runner_with_flavour(monkeypatch, "research")
+    r.thread_id = "u_researcher_aaaa1111"
+    r._config = r._build_config()
+    assert r._config["configurable"]["flavour"] == "research"
+
+    new_profile = _FakeProfile(agent_id="researcher_docker")
+    import app.core.agent_profiles as ap
+
+    monkeypatch.setattr(ap, "get_agent_profile", lambda aid: new_profile)
+
+    async def fake_rebuild():
+        r._config = r._build_config()
+
+    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+
+    await r.switch_agent("researcher_docker")
+
+    assert r._config["configurable"]["agent_id"] == "researcher_docker"
+    assert r._config["configurable"]["flavour"] == "research"  # unchanged
+
+
+# ---------------------------------------------------------------------------
+# flavour-core (Phase B): TurnRunner's flavour param
+# ---------------------------------------------------------------------------
+
+
+def _make_runner_with_flavour(monkeypatch, flavour):
+    """Like _make_runner, but threads a flavour param through the constructor."""
+    import app.core.agent_profiles as ap
+
+    prof = _FakeProfile()
+    monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
+    import app.cli.runner as runner_mod
+
+    monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: prof)
+
+    from app.cli.runner import TurnRunner
+
+    return TurnRunner("u", agent=None, thread_id="t", interactive=False, flavour=flavour)
+
+
+def test_turn_runner_activates_flavour_and_carries_it_in_config(monkeypatch):
+    from app.core import flavour_runtime as fr
+
+    r = _make_runner_with_flavour(monkeypatch, "research")
+    assert r.flavour == "research"
+    active = fr.active_flavour()
+    assert active is not None and active.name == "research"
+    assert r._build_config()["configurable"]["flavour"] == "research"
+
+
+def test_turn_runner_no_flavour_clears_active_and_config(monkeypatch):
+    from app.core import flavour_runtime as fr
+    from app.core.agent_profiles import get_flavour
+
+    fr.set_active_flavour(get_flavour("chat"))  # simulate a leftover from elsewhere
+    r = _make_runner_with_flavour(monkeypatch, None)
+    assert r.flavour is None
+    assert fr.active_flavour() is None  # a None flavour param clears it — authoritative
+    assert r._build_config()["configurable"]["flavour"] is None
+
+
+def test_turn_runner_out_of_flavour_agent_falls_back_to_flavour_default():
+    """Defense-in-depth (flavour-core invariant): an explicit --agent outside the
+    active flavour must NOT run under the flavour's policy overlay. Building with
+    flavour="chat" (members [default]) + agent="researcher" resolves to chat's
+    default_agent ("default"), never the out-of-flavour researcher.
+
+    Uses the REAL select_profile (the shipped agents/flavours), so this exercises
+    the actual guard, not a fake."""
+    from app.cli.runner import TurnRunner
+
+    r = TurnRunner("u", agent="researcher", thread_id="t", interactive=False,
+                   flavour="chat")
+    assert r.flavour == "chat"
+    assert r.profile.agent_id == "default"
+
+
+def test_turn_runner_in_flavour_agent_is_kept():
+    """The guard is a no-op when the requested agent IS a flavour member —
+    research lists [researcher, researcher_docker], so --agent researcher_docker
+    stays researcher_docker."""
+    from app.cli.runner import TurnRunner
+
+    r = TurnRunner("u", agent="researcher_docker", thread_id="t", interactive=False,
+                   flavour="research")
+    assert r.profile.agent_id == "researcher_docker"
+
+
+async def test_switch_agent_enforces_flavour_membership(monkeypatch):
+    """switch_agent — the LIVE /agent <id> + /thread-resume-onto-a-different-agent
+    path — must apply the SAME flavour guard as ChatSession.rebuild_for_agent: with
+    research active, switching to an out-of-flavour agent (default) resolves to
+    research's default_agent (researcher), never default under research's overlay."""
+    r = _make_runner_with_flavour(monkeypatch, "research")  # activates research
+
+    async def fake_rebuild():  # _rebuild is heavy (real graph/registry/MCP)
+        pass
+
+    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+    await r.switch_agent("default")  # out-of-flavour
+    assert r.profile.agent_id == "researcher"  # corrected to research's default
+
+
+async def test_switch_agent_keeps_in_flavour_agent(monkeypatch):
+    r = _make_runner_with_flavour(monkeypatch, "research")
+
+    async def fake_rebuild():
+        pass
+
+    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+    await r.switch_agent("researcher_docker")  # in-flavour → unchanged
+    assert r.profile.agent_id == "researcher_docker"
+
+
+async def test_turn_runner_rebuild_for_flavour_rescopes(monkeypatch):
+    """/flavour <name>: TurnRunner.rebuild_for_flavour activates the flavour
+    process-wide, switches to its default agent, mints a FRESH thread (unlike
+    the sticky /agent switch), and persists it as the user's last flavour."""
+    r = _make_runner_with_flavour(monkeypatch, "chat")
+    old_thread = r.thread_id
+
+    calls: dict = {}
+
+    async def fake_switch_agent(agent_id):
+        calls["switch_agent"] = agent_id
+        r.profile = _FakeProfile(agent_id=agent_id)
+
+    monkeypatch.setattr(r, "switch_agent", fake_switch_agent)
+    monkeypatch.setattr(
+        "app.onboarding.users.set_last_flavour",
+        lambda user, name: calls.setdefault("last_flavour", (user, name)),
+    )
+
+    await r.rebuild_for_flavour("research")
+
+    assert r.flavour == "research"
+    from app.core import flavour_runtime as fr
+
+    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
+    assert calls["switch_agent"] == "researcher"  # research's default_agent
+    assert calls["last_flavour"] == ("u", "research")
+    assert r.thread_id != old_thread  # fresh thread
 
 
 # ---------------------------------------------------------------------------

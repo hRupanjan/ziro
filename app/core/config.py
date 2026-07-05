@@ -3,7 +3,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
-from dotenv import load_dotenv
 from pydantic import SecretStr
 
 if TYPE_CHECKING:
@@ -11,29 +10,26 @@ if TYPE_CHECKING:
 
 
 def _load_env() -> None:
-    """Load ``.env`` — but never trust a random directory's secrets (F19b).
+    """Load env layers (F19b trust + F28 user layer): real env vars > trusted
+    project ``.env`` > ``~/.ziro/.env``; dev checkout loads the repo ``.env``
+    first, unchanged. Single source of truth: app.onboarding.env_store."""
+    from app.onboarding.env_store import load_env_layers
 
-    A dev checkout loads its own repo ``.env`` as before. When installed and run
-    inside a project, the project's ``.env`` loads only if that directory has been
-    trusted; an untrusted (or headless-default) directory's ``.env`` is ignored.
-    Real environment variables always apply regardless."""
-    from app.core.paths import _is_dev_checkout, find_project_root
-
-    if _is_dev_checkout():
-        load_dotenv()
-        return
-    proj = find_project_root()
-    if proj is None:
-        return
-    from app.core import trust
-
-    if trust.is_trusted(proj):
-        load_dotenv(proj / ".env")
+    load_env_layers()
 
 
 _load_env()
 
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
+
+
+def get_api_key() -> str:
+    """The CURRENT key — re-read from os.environ so an in-session key change
+    (/settings, F28) takes effect on the next LLM (re)build. Falls back to the
+    import-time constant."""
+    return os.getenv("OPENROUTER_API_KEY", OPENROUTER_API_KEY)
+
+
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
@@ -191,20 +187,27 @@ def load_handoff_config(path: str | Path | None = None):
     return HandoffConfig(**data)
 
 
-def load_webfetch_config(path: str | Path | None = None):
+def load_webfetch_config(path: str | Path | None = None, overrides: dict | None = None):
     """Load ``webfetch_policy.yaml`` → ``WebFetchConfig`` (F-webfetch).
 
     Mirrors ``load_handoff_config()``: a missing file yields library defaults
     (feature on). Resolved per-agent (with project-root fallback) by
     ``AgentProfile.load_webfetch_config``.
+
+    ``overrides`` (flavour-core, Task A3) is merged onto the parsed dict before
+    the config is built — ``{**data, **overrides}``, so a flavour can turn the
+    feature on/off or tweak it even with no file on disk. ``None``/``{}`` (no
+    active flavour) leaves behaviour byte-identical to before this parameter.
     """
     from app.webfetch.models import WebFetchConfig
 
     path = Path(path) if path is not None else Path("webfetch_policy.yaml")
-    if not path.exists():
-        return WebFetchConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
     return WebFetchConfig(**data)
 
 
@@ -242,37 +245,47 @@ def load_fs_config(path: str | Path | None = None):
     return FsConfig(**data)
 
 
-def load_shell_config(path: str | Path | None = None):
+def load_shell_config(path: str | Path | None = None, overrides: dict | None = None):
     """Load ``shell_policy.yaml`` → ``ShellConfig`` (F10 Shell Execution).
 
     Mirrors ``load_webfetch_config()`` / ``load_handoff_config()``: a missing file
     yields ``ShellConfig()`` — ``enabled=False``. **No file ⇒ no shell.** Resolved
     per-agent (with project-root fallback) by ``AgentProfile.load_shell_config``.
+
+    ``overrides`` (flavour-core, Task A3) is merged onto the parsed dict before
+    the config is built — see ``load_webfetch_config`` for the exact contract.
     """
     from app.tools.shell_models import ShellConfig
 
     path = Path(path) if path is not None else Path("shell_policy.yaml")
-    if not path.exists():
-        return ShellConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
     return ShellConfig(**data)
 
 
-def load_voice_config(path: str | Path | None = None):
+def load_voice_config(path: str | Path | None = None, overrides: dict | None = None):
     """Load ``voice_policy.yaml`` → ``VoiceConfig`` (F11 Voice I/O).
 
     Mirrors ``load_shell_config()`` / ``load_webfetch_config()``: a missing file
     yields ``VoiceConfig()`` — ``enabled=False``. **No file ⇒ no voice.** Resolved
     per-agent (with project-root fallback) by ``AgentProfile.load_voice_config``.
+
+    ``overrides`` (flavour-core, Task A3) is merged onto the parsed dict before
+    the config is built — see ``load_webfetch_config`` for the exact contract.
     """
     from app.voice.models import VoiceConfig
 
     path = Path(path) if path is not None else Path("voice_policy.yaml")
-    if not path.exists():
-        return VoiceConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
     return VoiceConfig(**data)
 
 
@@ -380,7 +393,7 @@ def get_reflection_llm(
     return build_adapter(
         provider,
         model=cfg.reflect_model or model or OPENROUTER_MODEL,
-        api_key=OPENROUTER_API_KEY,
+        api_key=get_api_key(),
         base_url=OPENROUTER_BASE_URL,
         headers=OPENROUTER_HEADERS,
         max_tokens=cfg.reflect_max_tokens,
@@ -432,7 +445,7 @@ def get_summary_llm(
     return build_adapter(
         provider,
         model=cfg.summary_model or model or OPENROUTER_MODEL,
-        api_key=OPENROUTER_API_KEY,
+        api_key=get_api_key(),
         base_url=OPENROUTER_BASE_URL,
         headers=OPENROUTER_HEADERS,
         max_tokens=cfg.summary_max_tokens,
@@ -485,7 +498,7 @@ def get_llm(
     return build_adapter(
         provider,
         model=resolved_model,
-        api_key=OPENROUTER_API_KEY,
+        api_key=get_api_key(),
         base_url=OPENROUTER_BASE_URL,
         headers=OPENROUTER_HEADERS,
         max_tokens=max_tokens,
@@ -539,23 +552,37 @@ def get_embeddings():
     return get_provider().get()
 
 
+def _resolve_langfuse_creds() -> tuple[str, str, str]:
+    """The CURRENT langfuse creds — re-read from os.environ so an in-session key
+    change (/settings, F28) takes effect on the next handler build. Falls back to
+    the import-time constants (mirrors ``get_api_key()``)."""
+    return (
+        os.getenv("LANGFUSE_PUBLIC_KEY", LANGFUSE_PUBLIC_KEY),
+        os.getenv("LANGFUSE_SECRET_KEY", LANGFUSE_SECRET_KEY),
+        os.getenv("LANGFUSE_HOST", LANGFUSE_HOST),
+    )
+
+
 def get_langfuse_handler():
-    if not (LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY):
+    public_key, secret_key, host = _resolve_langfuse_creds()
+    if not (public_key and secret_key):
         return None
     import langfuse
     from langfuse.langchain import CallbackHandler
 
     langfuse.Langfuse(
-        public_key=LANGFUSE_PUBLIC_KEY,
-        secret_key=LANGFUSE_SECRET_KEY,
-        host=LANGFUSE_HOST,
+        public_key=public_key,
+        secret_key=secret_key,
+        host=host,
     )
-    return CallbackHandler(public_key=LANGFUSE_PUBLIC_KEY)
+    return CallbackHandler(public_key=public_key)
 
 
 def reset_langfuse_handler():
     """Flush the langfuse client and return a FRESH callback handler (or None if
-    langfuse is unconfigured).
+    langfuse is unconfigured — checked against the CURRENT env, same as
+    ``get_langfuse_handler``, so this also turns tracing on/off if the keys
+    were added/removed mid-session).
 
     A turn cancelled mid-flight (the /stop command) never runs langchain's error
     callbacks — CancelledError is a BaseException, so ``on_llm_error`` /
@@ -563,7 +590,8 @@ def reset_langfuse_handler():
     unended and permanently leaks its run-state maps and an un-detached OTEL context
     token. That corruption rides the shared handler into every later turn, so after a
     stop we flush any completed spans and hand subsequent turns a clean handler."""
-    if not (LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY):
+    public_key, secret_key, _host = _resolve_langfuse_creds()
+    if not (public_key and secret_key):
         return None
     try:
         import langfuse

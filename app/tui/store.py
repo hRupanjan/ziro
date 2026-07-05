@@ -16,6 +16,7 @@ class UIStore(Static):
     # session identity
     agent_name: reactive[str] = reactive("")
     agent_id: reactive[str] = reactive("")
+    flavour: reactive[str] = reactive("")
     model: reactive[str] = reactive("")
     thread: reactive[str] = reactive("")
     effort: reactive[str] = reactive("")

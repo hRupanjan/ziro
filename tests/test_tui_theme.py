@@ -113,11 +113,15 @@ def test_sidepane_marks_are_colored_but_vocabulary_preserved():
     assert STEEL in text
 
 
-async def test_tui_theme_command_switches_and_persists(monkeypatch):
+async def test_tui_theme_command_is_retired(monkeypatch):
+    """/theme is retired by the command consolidation: even WITH an argument it
+    must not switch or persist — only print the redirect hint. Live theme
+    changes now go through /settings → theme (which posts ThemeChanged; see
+    test_settings_theme_edit_posts_theme_changed in test_tui.py)."""
     import app.core.ui_prefs as ui_prefs
     import app.tui.theme as theme_mod
     from app.tui.app import ZiroTUI
-    from tests.test_tui import _FakeRunner
+    from tests.test_tui import _FakeRunner, _transcript_text
 
     saved: dict = {}
     monkeypatch.setattr(ui_prefs, "set_theme_pref", lambda n: saved.update(theme=n))
@@ -128,13 +132,10 @@ async def test_tui_theme_command_switches_and_persists(monkeypatch):
         handled = await app._handle_command("/theme nord")
         assert handled is True
         await pilot.pause()
-        assert app.theme == "ziro-nord"
-        assert theme_mod.active().name == "nord"
-        assert saved.get("theme") == "nord"
-        # unknown theme: lists, no switch
-        await app._handle_command("/theme bogus")
-        assert app.theme == "ziro-nord"
-    theme_mod.set_active("carbon")
+        assert app.theme == "ziro-carbon"           # unchanged — no live switch
+        assert theme_mod.active().name == "carbon"  # active palette untouched
+        assert saved == {}                          # nothing persisted
+        assert "moved into /settings" in _transcript_text(app)
 
 
 async def test_tui_initial_theme_applied_on_mount():

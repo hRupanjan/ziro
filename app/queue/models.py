@@ -37,6 +37,10 @@ class QueuedJob(BaseModel):
     agent_id: str  # which profile to run (resolved at dequeue)
     thread_id: str  # the conversation thread this job runs on
     message: str  # the user turn to send
+    # flavour-core: the flavour to scope this job's build to (None ⇒ no scoping).
+    # A legacy stored job lacking the key loads as None (pydantic default), so the
+    # store round-trip stays backward-compatible.
+    flavour: str | None = None
     status: JobStatus = JobStatus.QUEUED
     created_at: str  # iso8601 utc
     started_at: str | None = None
