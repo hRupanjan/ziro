@@ -325,7 +325,8 @@ async def chat(
                     from app.onboarding.threads_index import record_turn
 
                     record_turn(session.thread_id, session.user_id,
-                                session.profile.agent_id, human.content)
+                                session.profile.agent_id, human.content,
+                                flavour=session.flavour)
                 except Exception:  # noqa: BLE001
                     pass
 

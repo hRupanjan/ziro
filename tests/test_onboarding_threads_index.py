@@ -46,6 +46,104 @@ def test_threads_for_filters_and_sorts(ws):
     assert [tid for tid, _ in rows] == ["u1_researcher_cccc0003", "u1_default_aaaa0001"]
 
 
+# --------------------------------------------------------------------------- #
+# flavour-core (Phase C): threads gain a flavour field + filtering
+# --------------------------------------------------------------------------- #
+
+def test_record_turn_writes_flavour(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "hello", flavour="chat")
+    assert ti.load_index()["u1_default_aaaa0001"]["flavour"] == "chat"
+
+
+def test_record_turn_defaults_flavour_to_none(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "hello")
+    entry = ti.load_index()["u1_default_aaaa0001"]
+    assert "flavour" in entry and entry["flavour"] is None
+
+
+def test_threads_for_filters_by_flavour(ws):
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("u1_default_aaaa0001", "u1", "default", "one", flavour="chat")
+    ti.record_turn("u1_researcher_bbbb0002", "u1", "researcher", "two", flavour="research")
+    ti.record_turn("u1_default_cccc0003", "u1", "default", "three", flavour="chat")
+
+    chat_rows = ti.threads_for("u1", "chat")
+    assert {tid for tid, _ in chat_rows} == {"u1_default_aaaa0001", "u1_default_cccc0003"}
+
+    research_rows = ti.threads_for("u1", "research")
+    assert [tid for tid, _ in research_rows] == ["u1_researcher_bbbb0002"]
+
+    all_rows = ti.threads_for("u1")  # no flavour filter → everything, same as today
+    assert len(all_rows) == 3
+
+
+# --------------------------------------------------------------------------- #
+# flavour-core (Phase C): safe fresh-start migration of a pre-flavour index
+# --------------------------------------------------------------------------- #
+
+def test_migrate_legacy_index_renames_to_bak_once(ws):
+    from app.onboarding import threads_index as ti
+
+    # A pre-flavour-core index: record_turn with NO flavour is still tagged
+    # with an explicit ``"flavour": None`` key by the current code, so simulate
+    # a genuinely legacy (pre-Phase-C) entry by writing the index directly.
+    from app.onboarding.fileio import atomic_write_json
+
+    atomic_write_json(ti.index_path(), {
+        "u1_default_aaaa0001": {
+            "user": "u1", "agent": "default", "title": "hi",
+            "created_at": "t", "last_at": "t", "title_source": "fallback",
+        },
+    })
+
+    ti._migrate_legacy_index()
+    bak = ti.index_path().with_suffix(".json.pre-flavour.bak")
+    assert bak.is_file()
+    assert ti.load_index() == {}  # fresh, empty index after the rename
+
+    # idempotent: a second call does nothing further — no crash, no re-bak —
+    # even though the FRESH post-migration entries below also lack a flavour
+    # value (None is still an explicit key, but idempotency here is keyed off
+    # "a .bak already exists", not per-entry inspection).
+    ti.record_turn("u2_default_bbbb0002", "u2", "default", "hi again", flavour="chat")
+    ti._migrate_legacy_index()
+    assert bak.is_file()
+    assert "u2_default_bbbb0002" in ti.load_index()  # untouched by the second call
+
+
+def test_migrate_legacy_index_noop_when_no_index(ws):
+    from app.onboarding import threads_index as ti
+
+    ti._migrate_legacy_index()  # no threads.json yet → silent no-op
+    assert not ti.index_path().with_suffix(".json.pre-flavour.bak").is_file()
+
+
+def test_backfill_if_missing_migrates_legacy_index_first(ws):
+    """backfill_if_missing runs the legacy-index migration before its own
+    seed-from-checkpoints logic, so a pre-flavour index is archived (never
+    silently mixed into the flavour-scoped world) even with no checkpoints.db
+    to reseed from."""
+    from app.onboarding import threads_index as ti
+    from app.onboarding.fileio import atomic_write_json
+
+    atomic_write_json(ti.index_path(), {
+        "u1_default_aaaa0001": {
+            "user": "u1", "agent": "default", "title": "hi",
+            "created_at": "t", "last_at": "t", "title_source": "fallback",
+        },
+    })
+
+    ti.backfill_if_missing()
+    bak = ti.index_path().with_suffix(".json.pre-flavour.bak")
+    assert bak.is_file()
+    assert ti.load_index() == {}
+
+
 def test_title_from_multimodal_content(ws):
     from app.onboarding.threads_index import title_from_content
 
@@ -123,6 +221,7 @@ def test_run_turn_records_thread(ws, monkeypatch):
     runner.profile = _FakeProfile(agent_id="default")
     runner._config = {}
     runner.interactive = False  # this test only checks record_turn, not §6 titling
+    runner.flavour = "chat"  # flavour-core (Phase C): threaded into record_turn
 
     async def fake_invoke(self, _input, _sink):  # class-level patch → bound: self first
         return {"messages": [AIMessage(content="hi")]}
@@ -136,7 +235,9 @@ def test_run_turn_records_thread(ws, monkeypatch):
         renderer=lambda req: InterruptResponse(action="deny", source="auto"),
     ))
     assert res.reply == "hi"
-    assert ti.load_index()["u1_default_deadbeef"]["title"] == "hello world"
+    entry = ti.load_index()["u1_default_deadbeef"]
+    assert entry["title"] == "hello world"
+    assert entry["flavour"] == "chat"
 
 
 def test_set_title_upgrades_fallback_only(ws):

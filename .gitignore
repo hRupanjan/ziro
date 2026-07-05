@@ -33,3 +33,4 @@ models/*.gguf
 *.log
 snapshot_report.html
 data/threads.json
+data/threads.json.pre-flavour.bak

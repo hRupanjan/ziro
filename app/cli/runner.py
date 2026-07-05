@@ -589,7 +589,10 @@ class TurnRunner:
         try:
             from app.onboarding.threads_index import record_turn
 
-            record_turn(self.thread_id, self.user_id, self.profile.agent_id, human.content)
+            record_turn(
+                self.thread_id, self.user_id, self.profile.agent_id, human.content,
+                flavour=self.flavour,
+            )
         except Exception:  # noqa: BLE001 — metadata write must never break a turn
             pass
         # Consolidation §6: upgrade the fallback title to an LLM name in the

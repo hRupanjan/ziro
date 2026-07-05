@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import re
 import sqlite3
+import sys
 from pathlib import Path
 
 from app.onboarding.fileio import atomic_write_json, load_json, monotonic_now
@@ -28,11 +29,18 @@ def load_index() -> dict[str, dict]:
     return load_json(index_path())
 
 
-def threads_for(user_id: str) -> list[tuple[str, dict]]:
-    """This user's threads, most recent activity first."""
+def threads_for(user_id: str, flavour: str | None = None) -> list[tuple[str, dict]]:
+    """This user's threads, most recent activity first.
+
+    ``flavour`` (flavour-core, Phase C), when given, filters down to that
+    flavour's threads only — ``None`` (the default) returns every thread for
+    the user, unchanged from before this parameter existed."""
     idx = load_index()
-    rows = [(tid, e) for tid, e in idx.items()
-            if isinstance(e, dict) and e.get("user") == user_id]
+    rows = [
+        (tid, e) for tid, e in idx.items()
+        if isinstance(e, dict) and e.get("user") == user_id
+        and (flavour is None or e.get("flavour") == flavour)
+    ]
     rows.sort(key=lambda r: r[1].get("last_at", ""), reverse=True)
     return rows
 
@@ -50,9 +58,17 @@ def title_from_content(content: object) -> str:
     return " ".join(text.split())[:_TITLE_MAX]
 
 
-def record_turn(thread_id: str, user_id: str, agent_id: str, content: object) -> None:
+def record_turn(
+    thread_id: str, user_id: str, agent_id: str, content: object,
+    flavour: str | None = None,
+) -> None:
     """Upsert at turn completion: ``created_at``/``title`` once, ``last_at``
-    every turn. Namespaced ids (subagent/job threads) are never indexed."""
+    every turn. Namespaced ids (subagent/job threads) are never indexed.
+
+    ``flavour`` (flavour-core, Phase C) is written every call (even ``None``) —
+    an explicit key distinguishes a thread recorded by this code (flavour-aware,
+    even if unscoped) from a genuinely pre-flavour-core entry that never had the
+    key at all (see ``_migrate_legacy_index``)."""
     if "::" in thread_id:
         return
     idx = load_index()
@@ -64,6 +80,7 @@ def record_turn(thread_id: str, user_id: str, agent_id: str, content: object) ->
         entry["title"] = title_from_content(content)
         entry["title_source"] = "fallback"
     entry["user"], entry["agent"] = user_id, agent_id
+    entry["flavour"] = flavour
     entry["last_at"] = monotonic_now()
     atomic_write_json(index_path(), idx)
 
@@ -109,10 +126,44 @@ def _parse_thread_id(thread_id: str, agent_ids: list[str]) -> tuple[str, str] | 
     return None
 
 
+def _migrate_legacy_index() -> None:
+    """Flavour-core fresh start (Phase C): a pre-flavour-core ``threads.json``
+    (any entry that literally lacks a ``flavour`` key — never written by this
+    version's ``record_turn``/backfill) is renamed to
+    ``threads.json.pre-flavour.bak`` — an atomic rename, never a delete — so
+    the flavour-scoped index starts clean instead of silently mixing in
+    unscoped legacy threads. A one-time stderr notice explains it.
+
+    Idempotent: once the ``.bak`` exists, later calls return immediately
+    without inspecting entries again — so a still-flavour-less thread created
+    AFTER the migration (e.g. ``flavour=None``, which explicitly sets the key)
+    is never mistaken for legacy data and re-migrated."""
+    path = index_path()
+    if not path.is_file():
+        return
+    bak = path.with_suffix(".json.pre-flavour.bak")
+    if bak.exists():
+        return
+    idx = load_json(path)
+    if not any(isinstance(e, dict) and "flavour" not in e for e in idx.values()):
+        return  # every entry is already flavour-core-aware — nothing legacy here
+    os.replace(path, bak)
+    print(
+        f"[ziro] found a pre-flavour thread index — archived it to {bak.name}; "
+        "starting a fresh, flavour-scoped index.",
+        file=sys.stderr,
+    )
+
+
 def backfill_if_missing() -> None:
     """One-time: no ``threads.json`` yet but a checkpoint DB exists → seed
     untitled entries from its distinct thread ids. Best-effort on both
-    backends; any failure leaves the index absent (index-forward from there)."""
+    backends; any failure leaves the index absent (index-forward from there).
+
+    Runs the legacy-index fresh-start migration FIRST, so a pre-flavour-core
+    index is archived (never silently mixed into the flavour-scoped world)
+    even when there is no checkpoint DB to reseed from."""
+    _migrate_legacy_index()
     if index_path().is_file():
         return
     thread_ids: list[str] = []
@@ -157,7 +208,7 @@ def backfill_if_missing() -> None:
             user, agent = parsed
             idx[tid] = {"user": user, "agent": agent, "title": "",
                         "created_at": stamp, "last_at": stamp,
-                        "title_source": "fallback"}
+                        "title_source": "fallback", "flavour": None}
         atomic_write_json(index_path(), idx)
     except Exception:  # noqa: BLE001
         return

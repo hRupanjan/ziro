@@ -111,6 +111,7 @@ def test_run_turn_spawns_titling_interactive_only(ws, monkeypatch):
         r.profile = _FakeProfile(agent_id="default")
         r.interactive = interactive
         r._config = {}
+        r.flavour = None
         await r.run_turn(HumanMessage(content="hello"),
                          renderer=lambda req: InterruptResponse(action="deny", source="auto"))
         await asyncio.sleep(0)  # let the fire-and-forget task run
