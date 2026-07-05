@@ -245,3 +245,38 @@ class AgentPickerScreen(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self.dismiss(str(event.option.id))
+
+
+class FlavourPickerScreen(ModalScreen[str | None]):
+    """One row per flavour (name · description); dismisses the flavour name,
+    ``None`` on Esc/cancel, or the B2 BACK sentinel on Ctrl+B. Same visual
+    family as ``AgentPickerScreen`` (copied verbatim, swapped source/labels).
+
+    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind."""
+
+    DEFAULT_CSS = _BOX_CSS.format(cls="FlavourPickerScreen")
+    BINDINGS = [Binding("escape", "cancel", "Cancel", show=False), _BACK_BINDING]
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+    def action_back(self) -> None:
+        self.dismiss(BACK)
+
+    def compose(self) -> ComposeResult:
+        from app.core.agent_profiles import all_flavours
+
+        options = []
+        for m in all_flavours():
+            options.append(Option(f"{m.name}  ·  {m.description}", id=m.name))
+        with Vertical(id="pick-box"):
+            yield Static("Pick a flavour", id="pick-title")
+            # markup=False: names/descriptions come from flavours/*.yaml — plain text.
+            yield OptionList(*options, id="flavour-list", markup=False)
+            yield Static("Enter to choose", id="pick-hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#flavour-list", OptionList).focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(str(event.option.id))

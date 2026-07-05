@@ -395,6 +395,47 @@ async def test_agent_picker_lists_enabled_agents(iso):
     assert isinstance(app.result, str) and app.result  # a real agent id
 
 
+async def test_flavour_picker_ctrl_b_dismisses_back(iso):
+    from app.onboarding.flow import BACK
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+    assert app.result == BACK
+
+
+async def test_flavour_picker_esc_cancels(iso):
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
+
+
+async def test_flavour_picker_lists_bundled_flavours(iso):
+    """The 3 bundled flavours (chat/research/safe) all show up, and Enter
+    dismisses the highlighted one's name."""
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import FlavourPickerScreen
+
+    app = _Host(lambda: FlavourPickerScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        ol = app.screen.query_one("#flavour-list", OptionList)
+        ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
+        assert ids == {"chat", "research", "safe"}
+        await pilot.press("enter")  # highlighted default = first row
+        await pilot.pause()
+    assert app.result in ids
+
+
 @pytest.mark.parametrize("make_ts, want", [
     # aware ISO stamp → a real relative age
     (lambda: (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(), "3h ago"),
