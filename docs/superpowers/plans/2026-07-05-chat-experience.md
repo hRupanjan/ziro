@@ -49,6 +49,12 @@
 
 ### Phase C — Streaming + live tool activity (one commit)
 
+> **SUPERSEDED (2026-07-05):** Phase C was never implemented and is replaced by the
+> fuller `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md` +
+> `docs/superpowers/plans/2026-07-05-live-turn-streaming.md` (live reasoning stream,
+> persistent inline tool feed, streamed answer). Do NOT execute the Phase C steps
+> below — they are kept only for historical context. Phases A and B shipped.
+
 **Files:** `app/tui/widgets.py` (`StreamingReply` new; `TranscriptLog.stream_token` may move/stay), `app/tui/app.py` (`compose` mounts the widget; `_on_event` new kinds; `_drive` reset+summary+clear; throttle tick), `app/cli/runner.py` (`_invoke` event enrichment); tests: `tests/test_tui.py`, `tests/test_runner.py`, snapshots.
 
 - [ ] RED tests:

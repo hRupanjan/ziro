@@ -5,6 +5,22 @@
 **Scope:** Textual TUI only (`ziro` / `python -m app.main`). The `--no-tui` rich
 REPL and the headless `-p` / `chat_once` paths are explicitly out of scope.
 
+## Relationship to prior work
+
+This **supersedes N3 / Phase C** of the earlier chat-experience effort
+(`docs/superpowers/specs/2026-07-05-chat-experience-design.md` §N3;
+`docs/superpowers/plans/2026-07-05-chat-experience.md` Phase C), which was never
+implemented and was deliberately minimal — it deferred the reasoning trace and
+showed tool activity only as a working-indicator label plus a compact
+"used N tools" summary line. This spec delivers the fuller experience the user
+asked for: a **live reasoning stream that collapses**, a **persistent inline tool
+feed** (`⏺ name(args)` / `⎿ preview`), and the **streamed answer**. Phases A (N1,
+thread title) and B (N2, sticky-thread agent switch) of that prior effort already
+shipped and are untouched here. A key implementation difference: the prior Phase C
+enriched `TurnRunner._invoke` to emit `tool_call`/`tool_result` events; this design
+leaves `_invoke` untouched and derives all display events in the TUI via the pure
+`TurnStream` translator (token content + `values` message diffing).
+
 ## Problem
 
 During a turn the TUI shows only a generic `Agent working…` spinner, then the
