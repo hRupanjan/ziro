@@ -109,22 +109,6 @@ def _parse_thread_id(thread_id: str, agent_ids: list[str]) -> tuple[str, str] | 
     return None
 
 
-def owner_agent(thread_id: str) -> str | None:
-    """The agent that CREATED ``thread_id`` (embedded in the id itself), or
-    ``None`` if the id can't be parsed against the known agent ids. Config-free
-    (``all_agent_profiles`` never imports ``app.core.config``) and never raises —
-    used to bind ``memory_scope`` to the thread across an in-place agent switch
-    (N2: memory follows the conversation, not the live agent)."""
-    try:
-        from app.core.agent_profiles import all_agent_profiles
-
-        agent_ids = [p.agent_id for p in all_agent_profiles()]
-        parsed = _parse_thread_id(thread_id, agent_ids)
-        return parsed[1] if parsed else None
-    except Exception:  # noqa: BLE001 — callers fall back to the live agent_id
-        return None
-
-
 def backfill_if_missing() -> None:
     """One-time: no ``threads.json`` yet but a checkpoint DB exists → seed
     untitled entries from its distinct thread ids. Best-effort on both

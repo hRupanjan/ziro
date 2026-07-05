@@ -110,14 +110,14 @@ def test_agent_node_binds_active_tools(monkeypatch, tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# N2: memory_scope resolution (memory follows the conversation, not the live
-# agent) — the load-bearing backward-compat site.
+# flavour-core (Phase C): memory keys on (user, flavour), falling back to
+# agent_id when no flavour is in the config (subagents, legacy). Supersedes the
+# N2 memory_scope/owner_agent mechanism (removed).
 # --------------------------------------------------------------------------- #
 
-def test_agent_node_memory_scope_beats_agent_id(monkeypatch, tmp_path):
-    """A switched thread: config carries BOTH memory_scope (the thread's creating
-    agent) and agent_id (the newly-switched-to live agent) — load_memories must
-    be called with memory_scope."""
+def test_agent_node_memory_key_flavour_beats_agent_id(monkeypatch, tmp_path):
+    """A config carrying both flavour and agent_id — load_memories must be
+    called with the flavour, not the live agent_id."""
     monkeypatch.chdir(tmp_path)
 
     import app.core.config as config
@@ -139,15 +139,15 @@ def test_agent_node_memory_scope_beats_agent_id(monkeypatch, tmp_path):
     state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
     node(
         state,
-        {"configurable": {"user_id": "u1", "agent_id": "scopeB", "memory_scope": "scopeA"}},
+        {"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
     )
 
-    assert recorded["agent_id"] == "scopeA"
+    assert recorded["agent_id"] == "chat"
 
 
-def test_agent_node_memory_scope_falls_back_to_agent_id(monkeypatch, tmp_path):
-    """Backward compat: no memory_scope in config (pre-N2 shape, or a thread
-    never switched) → load_memories still gets agent_id, exactly like today."""
+def test_agent_node_memory_key_falls_back_to_agent_id(monkeypatch, tmp_path):
+    """Backward compat: no flavour in config (subagents, legacy) → load_memories
+    still gets agent_id, exactly like today."""
     monkeypatch.chdir(tmp_path)
 
     import app.core.config as config
@@ -172,9 +172,9 @@ def test_agent_node_memory_scope_falls_back_to_agent_id(monkeypatch, tmp_path):
     assert recorded["agent_id"] == "scopeB"
 
 
-def test_save_memory_tool_memory_scope_beats_agent_id(monkeypatch):
-    """Same resolution at the save_memory tool site: memory_scope beats the
-    live agent_id when both are present in the config."""
+def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
+    """Same resolution at the save_memory tool site: flavour beats the live
+    agent_id when both are present in the config."""
     import app.graph.nodes as nodes_mod
 
     store = InMemoryStore()
@@ -188,14 +188,14 @@ def test_save_memory_tool_memory_scope_beats_agent_id(monkeypatch):
     (save_memory_tool,) = nodes_mod.make_memory_tools(store)
     save_memory_tool.invoke(
         {"content": "likes tea"},
-        config={"configurable": {"user_id": "u1", "agent_id": "scopeB", "memory_scope": "scopeA"}},
+        config={"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
     )
 
-    assert recorded["agent_id"] == "scopeA"
+    assert recorded["agent_id"] == "chat"
 
 
-def test_save_memory_tool_memory_scope_falls_back_to_agent_id(monkeypatch):
-    """Backward compat: no memory_scope in config → save_memory still gets
+def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
+    """Backward compat: no flavour in config → save_memory still gets
     agent_id, exactly like today."""
     import app.graph.nodes as nodes_mod
 

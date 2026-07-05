@@ -203,8 +203,6 @@ class TurnRunner:
         self._config = self._build_config()
 
     def _build_config(self) -> RunnableConfig:
-        from app.onboarding.threads_index import owner_agent
-
         cfg: RunnableConfig = {
             # F27: hard bound on graph super-steps for the FOREGROUND run (the queue
             # worker and subagents already set their own). Without this a runaway
@@ -215,14 +213,11 @@ class TurnRunner:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
-                # N2: memory follows the CONVERSATION — the thread keeps the memory
-                # scope of the agent that created it, even after an in-place /agent
-                # switch. Un-switched thread: owner_agent(thread_id) == agent_id
-                # (byte-identical to pre-N2 behavior). Unparseable id (e.g. a custom
-                # --thread) falls back to the live agent.
-                "memory_scope": owner_agent(self.thread_id) or self.profile.agent_id,
-                # flavour-core (Phase B): carried through so graph nodes can key
-                # memory/threads by flavour once Phase C wires that in.
+                # flavour-core (Phase C): graph nodes key memory/threads by this —
+                # a thread keeps the memory of the flavour it was started under
+                # even after an in-place /agent switch (every agent in a flavour
+                # shares one memory), superseding the retired N2 agent-pinned
+                # memory-key mechanism. None (no flavour) falls back to agent_id.
                 "flavour": self.flavour,
             },
         }
@@ -382,10 +377,11 @@ class TurnRunner:
 
     async def switch_agent(self, agent_id: str) -> None:
         """/agent <id>: switch agent → new profile, rebuilt graph. KEEPS the
-        current thread + its history (N2) — memory scope stays bound to the
-        thread's creating agent via ``_build_config``'s ``memory_scope``, so a
-        switch never cross-contaminates the new agent's own memories. Mirrors
-        ChatSession.rebuild_for_agent (incl. the flavour guard)."""
+        current thread + its history (N2's sticky-thread behavior) — memory is
+        keyed by flavour (flavour-core, Phase C), so every agent in the SAME
+        flavour already shares one memory and a switch never cross-contaminates
+        anything. Mirrors ChatSession.rebuild_for_agent (incl. the flavour
+        guard)."""
         from app.core.agent_profiles import get_agent_profile
 
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown

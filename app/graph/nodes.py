@@ -146,17 +146,18 @@ def make_agent_node(
         llm_with_tools = llm.bind_tools(tools)
 
         user_id = config["configurable"].get("user_id", "default")
-        # N2: memory follows the CONVERSATION — a thread keeps the memory scope of
-        # the agent that created it, even after an in-place /agent switch.
-        # memory_scope is absent on an un-switched thread ⇒ falls back to agent_id
-        # (byte-identical to pre-N2 behavior).
-        agent_id = cfg.get("memory_scope") or cfg.get("agent_id", profile.agent_id)
+        # flavour-core: memory is keyed by (user, flavour) — every agent in a
+        # flavour shares one memory, so switching agents within it never loses or
+        # cross-contaminates memories (supersedes the retired N2 agent-pinned
+        # memory-key mechanism). A config with no flavour (subagents, legacy)
+        # falls back to agent_id — byte-identical to pre-flavour-core behavior.
+        mem_scope = cfg.get("flavour") or cfg.get("agent_id", profile.agent_id)
         # Self-Improving Memory: rank + bound the injected block (top-N by
         # salience x recency). Additive — load_memories degrades to library
         # defaults if memory_policy.yaml is absent.
         mem_cfg = profile.load_memory_config()
         memories = load_memories(
-            store, user_id, agent_id, top_n=mem_cfg.top_n, cfg=mem_cfg
+            store, user_id, mem_scope, top_n=mem_cfg.top_n, cfg=mem_cfg
         )
         memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
 
@@ -619,9 +620,9 @@ def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
         # to avoid shadowing it.
         configurable = config["configurable"]
         user_id = configurable.get("user_id", "default")
-        # N2: memory follows the CONVERSATION (see the load_memories site above).
-        agent_id = configurable.get("memory_scope") or configurable.get("agent_id", "default")
-        _save_memory(store, user_id, content, agent_id, cfg=cfg)  # → MemoryStore.upsert (dedup)
+        # flavour-core: same (user, flavour) key as the load_memories site above.
+        mem_scope = configurable.get("flavour") or configurable.get("agent_id", "default")
+        _save_memory(store, user_id, content, mem_scope, cfg=cfg)  # → MemoryStore.upsert (dedup)
         return f"Saved to memory: {content[:100]}"
 
     return [save_memory]

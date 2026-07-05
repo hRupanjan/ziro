@@ -139,7 +139,6 @@ class ChatSession:
     def _make_config(self) -> RunnableConfig:
         """Rebuild the RunnableConfig from the current user/thread/agent."""
         from app.cli.runner import _foreground_recursion_limit
-        from app.onboarding.threads_index import owner_agent
 
         cfg: RunnableConfig = {
             # F27: bound the foreground graph so a stuck loop can't run forever.
@@ -148,13 +147,11 @@ class ChatSession:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
-                # N2: memory follows the CONVERSATION — the thread keeps the memory
-                # scope of the agent that created it, even after an in-place /agent
-                # switch. Un-switched thread: owner_agent(thread_id) == agent_id
-                # (byte-identical to pre-N2 behavior).
-                "memory_scope": owner_agent(self.thread_id) or self.profile.agent_id,
-                # flavour-core (Phase B): carried through so graph nodes can key
-                # memory/threads by flavour once Phase C wires that in.
+                # flavour-core (Phase C): graph nodes key memory/threads by this —
+                # a thread keeps the memory of the flavour it was started under
+                # even after an in-place /agent switch (every agent in a flavour
+                # shares one memory), superseding the retired N2 agent-pinned
+                # memory-key mechanism. None (no flavour) falls back to agent_id.
                 "flavour": self.flavour,
             },
         }
@@ -173,9 +170,10 @@ class ChatSession:
 
         Mirrors the flat chat() startup sequence (build_local_registry + MCP ingest
         + register_subagent_tools + build_graph), now callable on demand. KEEPS the
-        current thread + its history (N2) — the memory scope stays bound to the
-        thread's creating agent via ``_make_config``'s ``memory_scope``, so the new
-        agent never cross-contaminates with (or loses) that scope's memories."""
+        current thread + its history (N2's sticky-thread behavior) — memory is
+        keyed by flavour (flavour-core, Phase C), so every agent in the SAME
+        flavour already shares one memory and the new agent never cross-
+        contaminates with (or loses) those memories."""
         from app.core.agent_profiles import get_agent_profile
         from app.core.config import OPENROUTER_MODEL, get_agent_llm
         from app.graph.graph import build_graph

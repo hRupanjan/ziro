@@ -167,24 +167,11 @@ def test_make_config_shape():
         "thread_id": "u1_researcher_abc123",
         "user_id": "u1",
         "agent_id": "researcher",
-        # fixture's default thread_id ("...abc123", only 6 hex chars) doesn't
-        # parse as an owner_agent match → falls back to the live agent_id.
-        "memory_scope": "researcher",
-        # flavour-core (Phase B): no flavour was passed to make_session() here.
+        # flavour-core (Phase C): no flavour was passed to make_session() here —
+        # graph nodes fall back to keying memory on agent_id.
         "flavour": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
-
-
-def test_make_config_memory_scope_matches_agent_for_unswitched_thread():
-    """Backward-compat (N2): a thread never switched embeds the CURRENT agent in
-    its id (a real 8-hex suffix), so memory_scope == agent_id ==
-    owner_agent(thread_id) — identical to pre-N2 behavior (which had no
-    memory_scope key at all, and always used agent_id)."""
-    s = make_session(thread_id="u1_researcher_aaaa1111")
-    cfg = s._make_config()
-    assert cfg["configurable"]["agent_id"] == "researcher"
-    assert cfg["configurable"]["memory_scope"] == "researcher"
 
 
 def test_make_config_attaches_langfuse_when_present():
@@ -434,56 +421,24 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     assert s.config["configurable"]["agent_id"] == "default"
 
 
-def test_switch_agent_keeps_memory_scope_of_creating_agent(monkeypatch):
-    """N2: memory follows the CONVERSATION — after switching agents in a thread,
-    the memory scope stays bound to the agent that CREATED the thread (parsed
-    from the thread_id), not the newly-switched-to live agent."""
-    new_profile = FakeProfile(agent_id="default", model=None, enabled=True)
-    new_profile.load_attachment_config = lambda: "ATTACH"  # type: ignore[attr-defined]
-    new_profile.load_mcp_config = lambda: {}  # type: ignore[attr-defined]
-    new_profile.load_tool_policy = lambda: {"core_tools": ["a"]}  # type: ignore[attr-defined]
+def test_agent_switch_keeps_flavour_scoped_memory_key():
+    """flavour-core (Phase C): memory is keyed by flavour, not by the live
+    agent — so a live agent switch WITHIN the same flavour never changes the
+    memory-scope key the config carries, even though ``agent_id`` itself does.
+    Supersedes the retired N2 agent-pinned memory-key mechanism (a thread's
+    memory used to stick to its CREATING agent; now it sticks to its flavour,
+    which every member agent already shares)."""
+    s = make_session(flavour="research", thread_id="u1_researcher_aaaa1111")
+    before = s._make_config()
+    assert before["configurable"]["flavour"] == "research"
 
-    monkeypatch.setattr(
-        "app.core.agent_profiles.get_agent_profile", lambda aid: new_profile
-    )
-    monkeypatch.setattr(
-        "app.core.config.get_agent_llm",
-        lambda p, reasoning_effort=None: "NEW_LLM",
-    )
-    monkeypatch.setattr("app.core.config.OPENROUTER_MODEL", "env/model")
-    monkeypatch.setattr(
-        "app.tools.bootstrap.build_local_registry",
-        lambda store, profile: "NEW_REG",
-    )
-
-    async def fake_mcp(cfg):
-        return []
-
-    monkeypatch.setattr("app.tools.mcp_client.build_mcp_tools", fake_mcp)
-    monkeypatch.setattr(
-        "app.tools.bootstrap.ingest_mcp_tools", lambda reg, tools: None
-    )
-    monkeypatch.setattr(
-        "app.tools.bootstrap.register_subagent_tools", lambda reg, ctx, prof: None
-    )
-    monkeypatch.setattr(
-        "app.subagents.orchestrator.SpawnContext", lambda **kw: object()
-    )
-    monkeypatch.setattr(
-        "app.graph.graph.build_graph",
-        lambda llm, store, cp, registry, profile: "NEW_GRAPH",
-    )
-
-    # A well-formed thread_id (real 8-hex suffix) embedding the CREATING agent
-    # ("researcher") — the fixture's plain default ("...abc123") is only 6 hex
-    # chars and would not parse via owner_agent.
-    s = make_session(thread_id="u1_researcher_aaaa1111")
-    asyncio.run(s.rebuild_for_agent("default"))
-
-    assert s.thread_id == "u1_researcher_aaaa1111"  # kept
-    assert s.profile.agent_id == "default"  # live agent switched
-    # memory scope stays with the thread's ORIGINAL creator, not the new agent.
-    assert s.config["configurable"]["memory_scope"] == "researcher"
+    # Simulate a live agent switch within the SAME flavour — the heavy async
+    # rebuild plumbing (llm/registry/graph) is exercised elsewhere; this
+    # isolates the config-shape invariant the memory keying depends on.
+    s.profile = FakeProfile(agent_id="researcher_docker")
+    after = s._make_config()
+    assert after["configurable"]["agent_id"] == "researcher_docker"
+    assert after["configurable"]["flavour"] == "research"  # unchanged by the switch
 
 
 def test_rebuild_for_agent_rejects_disabled(monkeypatch):

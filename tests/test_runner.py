@@ -404,26 +404,25 @@ async def test_turn_runner_delete_thread_missing_entry_returns_false(monkeypatch
 
 
 # ---------------------------------------------------------------------------
-# N2: sticky-thread agent switch + memory_scope (Phase B)
+# N2: sticky-thread agent switch (Phase B) + flavour-scoped memory (Phase C)
 # ---------------------------------------------------------------------------
 
 
-def test_build_config_includes_memory_scope(monkeypatch):
-    """_build_config carries memory_scope = owner_agent(thread_id), which for a
-    normal (never-switched) thread equals the creating/current agent — backward
-    compat: byte-identical to the pre-N2 config (which had no memory_scope key,
-    and every reader fell back to agent_id)."""
+def test_build_config_carries_flavour_for_memory_keying(monkeypatch):
+    """_build_config carries ``flavour`` unconditionally (None when unset) —
+    graph nodes key memory on it, falling back to agent_id only when it's
+    None. Supersedes the retired N2 agent-pinned memory-key mechanism."""
     r = _make_runner(monkeypatch, profile=_FakeProfile(agent_id="researcher"))
-    r.thread_id = "u_researcher_aaaa1111"  # real 8-hex suffix → owner_agent parses
+    r.thread_id = "u_researcher_aaaa1111"
     cfg = r._build_config()
     assert cfg["configurable"]["agent_id"] == "researcher"
-    assert cfg["configurable"]["memory_scope"] == "researcher"
+    assert cfg["configurable"]["flavour"] is None
 
 
-async def test_switch_agent_keeps_thread_id_and_original_memory_scope(monkeypatch):
+async def test_switch_agent_keeps_thread_id(monkeypatch):
     """N2: TurnRunner.switch_agent must NOT mint a new thread_id (history is
-    kept), and the memory scope stays bound to the thread's ORIGINAL creating
-    agent even after switching the LIVE agent."""
+    kept) — the sticky-thread behavior that lets an agent switch happen
+    mid-conversation without losing it."""
     r = _make_runner(monkeypatch, profile=_FakeProfile(agent_id="researcher"))
     r.thread_id = "u_researcher_aaaa1111"
     r._config = r._build_config()
@@ -446,9 +445,31 @@ async def test_switch_agent_keeps_thread_id_and_original_memory_scope(monkeypatc
     assert r.thread_id == old_thread  # kept, not regenerated
     assert r.profile is new_profile  # live agent switched
     assert r._config["configurable"]["agent_id"] == "default"
-    # memory scope stays with the thread's creator ("researcher"), not the
-    # newly-switched-to live agent.
-    assert r._config["configurable"]["memory_scope"] == "researcher"
+
+
+async def test_switch_agent_keeps_flavour_scoped_memory_key(monkeypatch):
+    """flavour-core (Phase C): switching the LIVE agent within an active
+    flavour never changes the memory-scope key the config carries (the
+    flavour name) — every member agent already shares that one memory."""
+    r = _make_runner_with_flavour(monkeypatch, "research")
+    r.thread_id = "u_researcher_aaaa1111"
+    r._config = r._build_config()
+    assert r._config["configurable"]["flavour"] == "research"
+
+    new_profile = _FakeProfile(agent_id="researcher_docker")
+    import app.core.agent_profiles as ap
+
+    monkeypatch.setattr(ap, "get_agent_profile", lambda aid: new_profile)
+
+    async def fake_rebuild():
+        r._config = r._build_config()
+
+    monkeypatch.setattr(r, "_rebuild", fake_rebuild)
+
+    await r.switch_agent("researcher_docker")
+
+    assert r._config["configurable"]["agent_id"] == "researcher_docker"
+    assert r._config["configurable"]["flavour"] == "research"  # unchanged
 
 
 # ---------------------------------------------------------------------------

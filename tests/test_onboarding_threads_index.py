@@ -169,36 +169,29 @@ def test_set_title_caps_sixty(ws):
 
 
 # --------------------------------------------------------------------------- #
-# owner_agent (N2: memory follows the conversation, not the live agent)
+# N2 removal (flavour-core Phase C): owner_agent/memory_scope machinery is gone
 # --------------------------------------------------------------------------- #
 
-def test_owner_agent_parses_known_ids(ws):
+def test_owner_agent_removed(ws):
     from app.onboarding import threads_index as ti
 
-    # underscore-bearing bundled agent id → proves longest-first known-id matching
-    assert ti.owner_agent("ribhu_researcher_docker_aaaa0001") == "researcher_docker"
-    assert ti.owner_agent("u_default_bbbb0002") == "default"
+    assert not hasattr(ti, "owner_agent")
 
 
-def test_owner_agent_none_on_garbage(ws):
-    from app.onboarding import threads_index as ti
+def test_no_dangling_memory_scope_or_owner_agent_references():
+    """Grep-style guard: neither name may appear anywhere under app/ any more —
+    flavour keying supersedes the N2 mechanism entirely."""
+    import re
 
-    assert ti.owner_agent("garbage") is None
-    assert ti.owner_agent("no_hex_here") is None
+    from app.core.paths import PACKAGE_ROOT
 
-
-def test_owner_agent_never_imports_config(ws):
-    code = (
-        "import os, sys, tempfile\n"
-        "os.environ['ZIRO_WORKSPACE'] = tempfile.mkdtemp()\n"
-        "os.environ['ZIRO_HOME'] = tempfile.mkdtemp()\n"
-        "from app.onboarding.threads_index import owner_agent\n"
-        "r = owner_agent('ribhu_researcher_docker_aaaa0001')\n"
-        "assert r == 'researcher_docker', r\n"
-        "sys.exit(1 if 'app.core.config' in sys.modules else 0)\n"
-    )
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert proc.returncode == 0, f"owner_agent pulled in app.core.config or failed:\n{proc.stderr[:800]}"
+    pattern = re.compile(r"memory_scope|owner_agent")
+    hits: list[str] = []
+    for path in (PACKAGE_ROOT / "app").rglob("*.py"):
+        text = path.read_text(encoding="utf-8")
+        if pattern.search(text):
+            hits.append(str(path))
+    assert hits == []
 
 
 # --------------------------------------------------------------------------- #
