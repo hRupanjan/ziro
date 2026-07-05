@@ -146,7 +146,11 @@ def make_agent_node(
         llm_with_tools = llm.bind_tools(tools)
 
         user_id = config["configurable"].get("user_id", "default")
-        agent_id = config["configurable"].get("agent_id", profile.agent_id)
+        # N2: memory follows the CONVERSATION — a thread keeps the memory scope of
+        # the agent that created it, even after an in-place /agent switch.
+        # memory_scope is absent on an un-switched thread ⇒ falls back to agent_id
+        # (byte-identical to pre-N2 behavior).
+        agent_id = cfg.get("memory_scope") or cfg.get("agent_id", profile.agent_id)
         # Self-Improving Memory: rank + bound the injected block (top-N by
         # salience x recency). Additive — load_memories degrades to library
         # defaults if memory_policy.yaml is absent.
@@ -610,8 +614,13 @@ def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> str:
         """Save an important fact about the user to long-term memory for future sessions."""
-        user_id = config["configurable"].get("user_id", "default")
-        agent_id = config["configurable"].get("agent_id", "default")
+        # NOTE: this function's ``cfg`` (closure, above) is the MemoryConfig — the
+        # RunnableConfig's configurable dict is read into ``configurable`` instead
+        # to avoid shadowing it.
+        configurable = config["configurable"]
+        user_id = configurable.get("user_id", "default")
+        # N2: memory follows the CONVERSATION (see the load_memories site above).
+        agent_id = configurable.get("memory_scope") or configurable.get("agent_id", "default")
         _save_memory(store, user_id, content, agent_id, cfg=cfg)  # → MemoryStore.upsert (dedup)
         return f"Saved to memory: {content[:100]}"
 

@@ -126,6 +126,7 @@ class ChatSession:
     def _make_config(self) -> RunnableConfig:
         """Rebuild the RunnableConfig from the current user/thread/agent."""
         from app.cli.runner import _foreground_recursion_limit
+        from app.onboarding.threads_index import owner_agent
 
         cfg: RunnableConfig = {
             # F27: bound the foreground graph so a stuck loop can't run forever.
@@ -134,6 +135,11 @@ class ChatSession:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
+                # N2: memory follows the CONVERSATION — the thread keeps the memory
+                # scope of the agent that created it, even after an in-place /agent
+                # switch. Un-switched thread: owner_agent(thread_id) == agent_id
+                # (byte-identical to pre-N2 behavior).
+                "memory_scope": owner_agent(self.thread_id) or self.profile.agent_id,
             },
         }
         if self.langfuse_handler is not None:
@@ -150,9 +156,10 @@ class ChatSession:
         """/agent <id>: switch agent -> new profile, llm, tool-registry, graph, config.
 
         Mirrors the flat chat() startup sequence (build_local_registry + MCP ingest
-        + register_subagent_tools + build_graph), now callable on demand. Starts a
-        FRESH thread for the new agent (memory is keyed by agent_id; sharing one
-        thread across agents would cross-contaminate state)."""
+        + register_subagent_tools + build_graph), now callable on demand. KEEPS the
+        current thread + its history (N2) — the memory scope stays bound to the
+        thread's creating agent via ``_make_config``'s ``memory_scope``, so the new
+        agent never cross-contaminates with (or loses) that scope's memories."""
         from app.core.agent_profiles import get_agent_profile
         from app.core.config import OPENROUTER_MODEL, get_agent_llm
         from app.graph.graph import build_graph
@@ -167,7 +174,6 @@ class ChatSession:
         if not profile.enabled:
             raise ValueError(f"Agent '{agent_id}' is disabled.")
         self.profile = profile
-        self.thread_id = f"{self.user_id}_{profile.agent_id}_{_short_uuid()}"
 
         # F15: preserve the live effort across an agent swap; get_agent_llm falls
         # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.

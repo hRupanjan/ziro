@@ -166,3 +166,36 @@ def test_set_title_caps_sixty(ws):
     ti.record_turn("u_default_cccc0003", "u", "default", "hi")
     assert ti.set_title("u_default_cccc0003", "x" * 100)
     assert len(ti.load_index()["u_default_cccc0003"]["title"]) == 60
+
+
+# --------------------------------------------------------------------------- #
+# owner_agent (N2: memory follows the conversation, not the live agent)
+# --------------------------------------------------------------------------- #
+
+def test_owner_agent_parses_known_ids(ws):
+    from app.onboarding import threads_index as ti
+
+    # underscore-bearing bundled agent id → proves longest-first known-id matching
+    assert ti.owner_agent("ribhu_researcher_docker_aaaa0001") == "researcher_docker"
+    assert ti.owner_agent("u_default_bbbb0002") == "default"
+
+
+def test_owner_agent_none_on_garbage(ws):
+    from app.onboarding import threads_index as ti
+
+    assert ti.owner_agent("garbage") is None
+    assert ti.owner_agent("no_hex_here") is None
+
+
+def test_owner_agent_never_imports_config(ws):
+    code = (
+        "import os, sys, tempfile\n"
+        "os.environ['ZIRO_WORKSPACE'] = tempfile.mkdtemp()\n"
+        "os.environ['ZIRO_HOME'] = tempfile.mkdtemp()\n"
+        "from app.onboarding.threads_index import owner_agent\n"
+        "r = owner_agent('ribhu_researcher_docker_aaaa0001')\n"
+        "assert r == 'researcher_docker', r\n"
+        "sys.exit(1 if 'app.core.config' in sys.modules else 0)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, f"owner_agent pulled in app.core.config or failed:\n{proc.stderr[:800]}"
