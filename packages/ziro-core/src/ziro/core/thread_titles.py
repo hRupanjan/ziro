@@ -5,8 +5,8 @@ human-readable name after its first completed interactive turn — like
 Claude/ChatGPT conversation names. Fire-and-forget: callers spawn this as a
 background task; every failure is swallowed and the fallback title stands.
 
-Lives in app/core (NOT app/onboarding) because it calls the summary LLM —
-onboarding must stay config-free."""
+Lives in ziro/core (NOT app/onboarding) because it calls the summary LLM —
+the onboarding front-end must stay config-free."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING

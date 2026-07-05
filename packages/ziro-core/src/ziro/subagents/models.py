@@ -18,7 +18,7 @@ Status = Literal["completed", "error", "depth_blocked", "denied", "cap", "recurs
 
 
 class SpawnPolicy(BaseModel):
-    """Per-parent subagent rails (``app/agents/<id>/subagent_policy.yaml``).
+    """Per-parent subagent rails (``ziro/agents/<id>/subagent_policy.yaml``).
 
     Defaults are deliberately conservative: a single spawn level (``max_depth=1``
     blocks child→grandchild), parallel fan-out off, and permission inheritance on.

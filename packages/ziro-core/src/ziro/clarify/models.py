@@ -1,4 +1,4 @@
-"""Ask-user-question models — mirrors app/webfetch/models.py / app/handoff/models.py.
+"""Ask-user-question models — mirrors ziro/webfetch/models.py / ziro/handoff/models.py.
 
 Loaded by ``load_clarify_config()`` (per-file root fallback via ``AgentProfile``).
 A missing ``clarify_policy.yaml`` yields these defaults (feature on).

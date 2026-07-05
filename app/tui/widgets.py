@@ -28,8 +28,8 @@ if TYPE_CHECKING:
     from textual.timer import Timer
 
     from app.commands.registry import Command
-    from app.compaction.models import CompactionConfig
-    from app.compaction.window import BudgetGauge
+    from ziro.compaction.models import CompactionConfig
+    from ziro.compaction.window import BudgetGauge
     from app.tui.store import UIStore
 
 
@@ -759,7 +759,7 @@ class ContextMeter(Static):
 
         ``used_tokens`` is the figure ``read_total_tokens`` already extracted — we do
         NOT re-tokenize. Cheap enough to call on every stream ``values`` tick."""
-        from app.compaction.window import resolve_budget_gauge
+        from ziro.compaction.window import resolve_budget_gauge
 
         if used_tokens is None or self._cfg is None:
             self.display = False

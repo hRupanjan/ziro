@@ -1,6 +1,6 @@
 """Replace-by-id reducer for the todo list.
 
-Mirrors ``ReplaceActiveTools`` / ``_merge_unique`` (app/graph/state.py): a custom
+Mirrors ``ReplaceActiveTools`` / ``_merge_unique`` (ziro/graph/state.py): a custom
 list reducer that normally merges incremental per-id updates, plus a sentinel
 dataclass that signals full replacement. The merge key here is ``id`` (active_tools
 merges by string value; todos merge by ``id``).

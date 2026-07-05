@@ -1,6 +1,6 @@
 """Ziro terminal UI (Textual) — F12.
 
-A thin front-end over :class:`app.cli.runner.TurnRunner`: read input →
+A thin front-end over :class:`ziro.runtime.runner.TurnRunner`: read input →
 ``run_turn`` with an async approval-modal renderer + an event sink → paint the
 transcript, side pane (todos + active tools), and status footer.
 
@@ -31,15 +31,15 @@ if TYPE_CHECKING:
     from langchain_core.messages import HumanMessage
     from textual.timer import Timer
 
-    from app.cli.runner import TurnResult, TurnRunner
+    from ziro.runtime.runner import TurnResult, TurnRunner
     from app.commands.registry import Command, CommandRegistry
     from app.onboarding.flow import FlowState
-    from app.voice.pipeline import Recorder, VoiceSession
+    from ziro.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
 from textual.markup import escape as markup_escape
 
-from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
     SessionSwitched,
@@ -199,8 +199,8 @@ class ZiroTUI(App):
         session actually built under — and follows a live ``/flavour`` switch.
         The dropdown shows the meta.yaml name but inserts the stable id (which
         ``/agent`` + ``--agent`` also accept by name)."""
-        from app.core.agent_profiles import list_agent_profiles
-        from app.core.flavour_runtime import active_flavour
+        from ziro.core.agent_profiles import list_agent_profiles
+        from ziro.core.flavour_runtime import active_flavour
 
         man = active_flavour()
         name = man.name if man is not None else None
@@ -278,7 +278,7 @@ class ZiroTUI(App):
                     self._flow_back()
                     return
                 self._flow_history.append(dataclasses.replace(state))
-                from app.onboarding.env_store import api_key_present
+                from ziro.state.env_store import api_key_present
 
                 state.key_present = api_key_present()
                 state.setup_forced = False
@@ -313,7 +313,7 @@ class ZiroTUI(App):
 
             self.push_screen(FlavourPickerScreen(), _flavour_done)
         elif step is Step.THREAD:
-            from app.onboarding.threads_index import threads_for
+            from ziro.state.threads_index import threads_for
             from app.tui.screens.pickers import ThreadPickerScreen
 
             def _thread_done(tid: str | None) -> None:
@@ -327,7 +327,7 @@ class ZiroTUI(App):
             async def _launch_delete(tid: str) -> bool:
                 # No live engine yet (brief-open purge): open a checkpointer just
                 # for this delete, then drop the index entry.
-                from app.memory.checkpointer import delete_thread
+                from ziro.memory.checkpointer import delete_thread
 
                 return await delete_thread(tid)
 
@@ -375,7 +375,7 @@ class ZiroTUI(App):
 
     @staticmethod
     def _model_ids() -> list[str]:
-        from app.llm.openrouter_catalog import list_model_ids
+        from ziro.llm.openrouter_catalog import list_model_ids
 
         return list_model_ids()
 
@@ -540,7 +540,7 @@ class ZiroTUI(App):
         Config-free (function-local ``load_index``) and never raises — a
         missing/corrupt index just falls back to the id suffix."""
         try:
-            from app.onboarding.threads_index import load_index
+            from ziro.state.threads_index import load_index
 
             title = load_index().get(thread_id, {}).get("title")
             if title:
@@ -606,7 +606,7 @@ class ZiroTUI(App):
             return
         from langchain_core.messages import AIMessage, HumanMessage
 
-        from app.graph.state import extract_text
+        from ziro.graph.state import extract_text
 
         try:
             msgs = await self._submit(self.runner.get_state_messages())
@@ -704,7 +704,7 @@ class ZiroTUI(App):
         Reads the on-disk skills library (torch-free, no graph/model call), so it is
         safe to open even while a turn is in flight (issue: popup commands mid-turn).
         A scoped persona narrows the list; the top-level agent sees the whole library."""
-        from app.core.skills_catalog import list_skills
+        from ziro.core.skills_catalog import list_skills
         from app.tui.skills_panel import SkillsModal
 
         scope = None
@@ -970,7 +970,7 @@ class ZiroTUI(App):
         if name == "img":
             return False  # fall through — make_human extracts the /img attachment
         if name in ("thread", "threads", "resume"):
-            from app.onboarding.threads_index import threads_for
+            from ziro.state.threads_index import threads_for
 
             if arg == "new":
                 # Absorbs the retired /clear: start a fresh thread, same agent/model.
@@ -1298,9 +1298,9 @@ class ZiroTUI(App):
                         return
                     self._switch(_apply_key(), notice, clear=False)
                 elif section == "model":
-                    import os as _os
+                    from ziro.core.config import get_default_model
 
-                    new_default = _os.getenv("OPENROUTER_MODEL")
+                    new_default = get_default_model()
                     if new_default and self.runner.profile.model is None:
                         notice = f"model → {new_default}"
 
@@ -1424,7 +1424,7 @@ class ZiroTUI(App):
             return
         if self._voice_session is None:
             try:
-                from app.voice.pipeline import VoiceSession
+                from ziro.voice.pipeline import VoiceSession
 
                 self._voice_session = VoiceSession.build(cfg)
             except Exception as exc:  # noqa: BLE001
@@ -1530,7 +1530,7 @@ class ZiroTUI(App):
             )
             return
         try:
-            from app.voice.pipeline import VoiceSession
+            from ziro.voice.pipeline import VoiceSession
 
             self._voice_session = VoiceSession.build(cfg)
         except Exception as exc:  # noqa: BLE001
@@ -1776,8 +1776,8 @@ class ZiroTUI(App):
         import json
         from pathlib import Path
 
-        from app.graph.state import extract_text
-        from app.core.paths import resolve_workspace_data_dir
+        from ziro.graph.state import extract_text
+        from ziro.core.paths import resolve_workspace_data_dir
 
         assert self.runner is not None  # /save command handler — reached when build_ready
         log = self.query_one(TranscriptLog)
@@ -1872,7 +1872,7 @@ class ZiroTUI(App):
             if self._build_ready and self._pending_input:
                 self.call_after_refresh(self._drain_pending)
             # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
-            # first turn (app.core.thread_titles, via run_turn) — refresh the
+            # first turn (ziro.core.thread_titles, via run_turn) — refresh the
             # footer once more so the generated name appears without waiting for
             # the next turn. Idempotent (a no-op if the title is still the
             # fallback). Guarded: no runner yet (boot mode) → nothing to refresh.

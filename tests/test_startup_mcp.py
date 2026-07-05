@@ -10,8 +10,8 @@ import asyncio
 
 
 def _make_runner(monkeypatch, *, interactive):
-    import app.cli.runner as runner_mod
-    import app.core.agent_profiles as ap
+    import ziro.runtime.runner as runner_mod
+    import ziro.core.agent_profiles as ap
 
     class _Prof:
         agent_id = "fake"
@@ -23,14 +23,14 @@ def _make_runner(monkeypatch, *, interactive):
             return object()
 
         def load_compaction_config(self):
-            from app.compaction.models import CompactionConfig
+            from ziro.compaction.models import CompactionConfig
 
             return CompactionConfig()
 
     prof = _Prof()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
     monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: prof)
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
     return TurnRunner("u", agent=None, thread_id="t", interactive=interactive)
 
@@ -111,7 +111,7 @@ class _Task:
 
 
 def _patch_provider_ready(monkeypatch, ready: bool):
-    from app.core import embeddings as emb_mod
+    from ziro.core import embeddings as emb_mod
 
     class _Prov:
         def is_ready(self):

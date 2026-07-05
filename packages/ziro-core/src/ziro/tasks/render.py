@@ -2,7 +2,7 @@
 
 Caps both item count and total characters so a runaway plan cannot bloat the
 system prompt every turn (which would also skew compaction's token accounting).
-Mirrors the chars-budget discipline of ``_cap_tool_text`` in app/graph/nodes.py.
+Mirrors the chars-budget discipline of ``_cap_tool_text`` in ziro/graph/nodes.py.
 """
 
 from __future__ import annotations

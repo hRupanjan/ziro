@@ -145,7 +145,7 @@ def test_backfill_if_missing_migrates_legacy_index_first(ws):
 
 
 def test_title_from_multimodal_content(ws):
-    from app.onboarding.threads_index import title_from_content
+    from ziro.state.threads_index import title_from_content
 
     blocks = [{"type": "text", "text": "look at this"}, {"type": "image_url", "image_url": {}}]
     assert title_from_content(blocks) == "look at this"
@@ -153,7 +153,7 @@ def test_title_from_multimodal_content(ws):
 
 
 def test_backfill_from_sqlite_checkpoints(ws):
-    from app.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import resolve_workspace_data_dir
     from app.onboarding import threads_index as ti
 
     db_dir = resolve_workspace_data_dir()
@@ -189,19 +189,19 @@ def test_backfill_never_imports_config(ws):
         "import os, sys, sqlite3, tempfile\n"
         "os.environ['ZIRO_WORKSPACE'] = tempfile.mkdtemp()\n"
         "os.environ['ZIRO_HOME'] = tempfile.mkdtemp()\n"
-        "from app.core.paths import resolve_workspace_data_dir\n"
+        "from ziro.core.paths import resolve_workspace_data_dir\n"
         "d = resolve_workspace_data_dir(); d.mkdir(parents=True, exist_ok=True)\n"
         "con = sqlite3.connect(str(d / 'checkpoints.db'))\n"
         "con.execute('CREATE TABLE checkpoints (thread_id TEXT)')\n"
         "con.execute(\"INSERT INTO checkpoints VALUES ('u_default_aaaa0001')\")\n"
         "con.commit(); con.close()\n"
-        "from app.onboarding.threads_index import backfill_if_missing, load_index\n"
+        "from ziro.state.threads_index import backfill_if_missing, load_index\n"
         "backfill_if_missing()\n"
         "assert 'u_default_aaaa0001' in load_index(), 'backfill produced no entry'\n"
-        "sys.exit(1 if 'app.core.config' in sys.modules else 0)\n"
+        "sys.exit(1 if 'ziro.core.config' in sys.modules else 0)\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-    assert proc.returncode == 0, f"backfill pulled in app.core.config or failed:\n{proc.stderr[:800]}"
+    assert proc.returncode == 0, f"backfill pulled in ziro.core.config or failed:\n{proc.stderr[:800]}"
 
 
 def test_run_turn_records_thread(ws, monkeypatch):
@@ -210,7 +210,7 @@ def test_run_turn_records_thread(ws, monkeypatch):
 
     from langchain_core.messages import AIMessage, HumanMessage
 
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
     from app.onboarding import threads_index as ti
 
     runner = TurnRunner.__new__(TurnRunner)  # no engine build — stub what run_turn touches
@@ -228,7 +228,7 @@ def test_run_turn_records_thread(ws, monkeypatch):
 
     monkeypatch.setattr(TurnRunner, "_invoke", fake_invoke, raising=True)
 
-    from app.graph.interrupts import InterruptResponse
+    from ziro.graph.interrupts import InterruptResponse
 
     res = asyncio.run(runner.run_turn(
         HumanMessage(content="hello world"),
@@ -284,7 +284,7 @@ def test_no_dangling_memory_scope_or_owner_agent_references():
     flavour keying supersedes the N2 mechanism entirely."""
     import re
 
-    from app.core.paths import PACKAGE_ROOT
+    from ziro.core.paths import PACKAGE_ROOT
 
     pattern = re.compile(r"memory_scope|owner_agent")
     hits: list[str] = []

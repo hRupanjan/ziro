@@ -11,8 +11,8 @@ from __future__ import annotations
 
 from langchain_core.messages import AIMessage, ToolMessage
 
-from app.hooks.guards import shell_loop_guard, verification_loop_guard
-from app.hooks.models import HookContext, HookEvent
+from ziro.hooks.guards import shell_loop_guard, verification_loop_guard
+from ziro.hooks.models import HookContext, HookEvent
 
 
 def _ctx(command: str, messages: list) -> HookContext:

@@ -10,7 +10,7 @@ def test_load_agent_config_returns_system_prompt(tmp_path, monkeypatch):
     config_data = {"system_prompt": "You are a pirate. Respond only in pirate speak."}
     (tmp_path / "agent_config.yaml").write_text(yaml.dump(config_data))
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
     result = config.load_agent_config()
 
@@ -20,7 +20,7 @@ def test_load_agent_config_returns_system_prompt(tmp_path, monkeypatch):
 def test_load_agent_config_missing_file_returns_empty(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
     result = config.load_agent_config()
 
@@ -31,7 +31,7 @@ def test_load_agent_config_missing_key_returns_empty_string(tmp_path, monkeypatc
     monkeypatch.chdir(tmp_path)
     (tmp_path / "agent_config.yaml").write_text(yaml.dump({"other_key": "value"}))
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
     result = config.load_agent_config()
 
@@ -42,14 +42,14 @@ def test_load_agent_config_missing_key_returns_empty_string(tmp_path, monkeypatc
 def _reset_catalog(monkeypatch):
     """Every test below builds a real adapter; never hit the network for the
     OpenRouter model catalog — each test seeds what it needs."""
-    import app.llm.openrouter_catalog as catalog
+    import ziro.llm.openrouter_catalog as catalog
 
     monkeypatch.setattr(catalog, "_CATALOG", {})
 
 
 def test_get_llm_returns_openrouter_adapter():
-    import app.core.config as config
-    from app.llm.openrouter_adapter import OpenrouterAdapter
+    import ziro.core.config as config
+    from ziro.llm.openrouter_adapter import OpenrouterAdapter
 
     llm = config.get_llm("some/model")
     assert isinstance(llm, OpenrouterAdapter)
@@ -57,9 +57,9 @@ def test_get_llm_returns_openrouter_adapter():
 
 
 def test_get_llm_sets_max_tokens_when_supported(monkeypatch):
-    import app.core.config as config
-    import app.llm.openrouter_catalog as catalog
-    from app.llm.openrouter_catalog import ModelSpec
+    import ziro.core.config as config
+    import ziro.llm.openrouter_catalog as catalog
+    from ziro.llm.openrouter_catalog import ModelSpec
 
     monkeypatch.setattr(
         catalog, "_CATALOG",
@@ -70,9 +70,9 @@ def test_get_llm_sets_max_tokens_when_supported(monkeypatch):
 
 
 def test_get_llm_drops_max_tokens_when_unsupported(monkeypatch):
-    import app.core.config as config
-    import app.llm.openrouter_catalog as catalog
-    from app.llm.openrouter_catalog import ModelSpec
+    import ziro.core.config as config
+    import ziro.llm.openrouter_catalog as catalog
+    from ziro.llm.openrouter_catalog import ModelSpec
 
     monkeypatch.setattr(
         catalog, "_CATALOG",
@@ -83,14 +83,14 @@ def test_get_llm_drops_max_tokens_when_unsupported(monkeypatch):
 
 
 def test_get_llm_unknown_provider_raises():
-    import app.core.config as config
+    import ziro.core.config as config
 
     with pytest.raises(ValueError, match="Unknown LLM provider"):
         config.get_llm("m", provider="bogus")
 
 
 def test_langfuse_handler_none_when_unconfigured(monkeypatch):
-    import app.core.config as config
+    import ziro.core.config as config
 
     monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "")
     monkeypatch.setenv("LANGFUSE_SECRET_KEY", "")
@@ -106,7 +106,7 @@ def test_langfuse_creds_resolve_dynamically_at_call_time(monkeypatch):
     import sys
     import types
 
-    import app.core.config as config
+    import ziro.core.config as config
 
     seen: dict[str, Any] = {}
 
@@ -145,9 +145,9 @@ def test_langfuse_creds_resolve_dynamically_at_call_time(monkeypatch):
 
 
 def test_get_agent_llm_uses_profile_retry_config():
-    import app.core.config as config
-    from app.compaction.models import CompactionConfig
-    from app.core.retry import RetryConfig
+    import ziro.core.config as config
+    from ziro.compaction.models import CompactionConfig
+    from ziro.core.retry import RetryConfig
 
     class _Prof:
         model = "m"

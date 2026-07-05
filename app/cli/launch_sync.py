@@ -19,8 +19,8 @@ import json
 import re
 from pathlib import Path
 
-from app.core.agent_profiles import default_agent_id, list_agent_profiles
-from app.core.paths import PROJECT_ROOT
+from ziro.core.agent_profiles import default_agent_id, list_agent_profiles
+from ziro.core.paths import PROJECT_ROOT
 
 LAUNCH_JSON = PROJECT_ROOT / ".vscode" / "launch.json"
 _INPUT_ID = "agentId"

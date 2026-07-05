@@ -400,8 +400,8 @@ async def test_agent_picker_filters_to_active_flavour(iso):
     that flavour's member agents — an out-of-flavour agent is never selectable."""
     from textual.widgets import OptionList
 
-    from app.core.agent_profiles import get_flavour
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.agent_profiles import get_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
     from app.tui.screens.pickers import AgentPickerScreen
 
     set_active_flavour(get_flavour("research"))
@@ -418,8 +418,8 @@ async def test_agent_picker_chat_flavour_lists_its_members(iso):
     those — never an out-of-flavour agent (researcher/researcher_docker)."""
     from textual.widgets import OptionList
 
-    from app.core.agent_profiles import get_flavour
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.agent_profiles import get_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
     from app.tui.screens.pickers import AgentPickerScreen
 
     set_active_flavour(get_flavour("chat"))

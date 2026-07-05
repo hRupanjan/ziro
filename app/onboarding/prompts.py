@@ -10,7 +10,7 @@ import dataclasses
 import getpass
 import sys
 
-from app.onboarding.env_store import persist_env, read_env_file
+from ziro.state.env_store import persist_env, read_env_file
 from app.onboarding.flow import (
     FlowState, Step, apply_flavour_choice, apply_thread_choice, apply_user,
     compute_steps, finalize,
@@ -80,7 +80,7 @@ def _wizard_console(state: FlowState) -> bool:
 
 
 def _user_console(state: FlowState) -> bool:
-    from app.onboarding.users import list_users, suggest_user_id, validate_user_id
+    from ziro.state.users import list_users, suggest_user_id, validate_user_id
 
     existing = list_users()
     if existing:
@@ -102,7 +102,7 @@ def _user_console(state: FlowState) -> bool:
 
 
 def _flavour_console(state: FlowState) -> bool:
-    from app.core.agent_profiles import all_flavours
+    from ziro.core.agent_profiles import all_flavours
 
     flavours = all_flavours()
     print("\nFlavours:")
@@ -118,7 +118,7 @@ def _flavour_console(state: FlowState) -> bool:
 
 
 def _thread_console(state: FlowState) -> bool:
-    from app.onboarding.threads_index import threads_for
+    from ziro.state.threads_index import threads_for
 
     rows = threads_for(state.user_id or "", state.flavour)
     print("\nThreads:")
@@ -136,7 +136,7 @@ def _thread_console(state: FlowState) -> bool:
 
 
 def _agent_console(state: FlowState) -> bool:
-    from app.core.agent_profiles import list_agent_profiles
+    from ziro.core.agent_profiles import list_agent_profiles
 
     # flavour-core invariant: scope the list to the resolved flavour's members
     # (an out-of-flavour agent is never offered). `state.flavour` mirrors the

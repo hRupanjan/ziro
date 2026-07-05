@@ -1,6 +1,6 @@
 """Durable allow-always grants — per user + agent.
 
-Mirrors ``app/memory/store.py`` exactly: a ``("permissions", user_id, agent_id)``
+Mirrors ``ziro/memory/store.py`` exactly: a ``("permissions", user_id, agent_id)``
 namespace that works on ``SqliteStore`` (dev) and ``PostgresStore`` (prod) with no
 code difference. The store entry is keyed on the ``qualified_name`` itself so
 re-approving the same tool overwrites rather than accumulating (idempotent), and a

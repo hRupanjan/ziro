@@ -6,12 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from app.capabilities import manager as mgr
-from app.capabilities.builtins import SHELL, VOICE_LOCAL, WEBFETCH
-from app.capabilities.context import CapabilityContext
-from app.capabilities.models import ModelArtifact, PolicyPatch, Step
-from app.capabilities.registry import CapabilityRegistry, build_capability_registry
-from app.tools.registry import ToolRegistry
+from ziro.capabilities import manager as mgr
+from ziro.capabilities.builtins import SHELL, VOICE_LOCAL, WEBFETCH
+from ziro.capabilities.context import CapabilityContext
+from ziro.capabilities.models import ModelArtifact, PolicyPatch, Step
+from ziro.capabilities.registry import CapabilityRegistry, build_capability_registry
+from ziro.tools.registry import ToolRegistry
 
 
 class _FakeProfile:
@@ -25,17 +25,17 @@ class _FakeProfile:
         return self.config_dir / filename
 
     def load_shell_config(self):
-        from app.core.config import load_shell_config
+        from ziro.core.config import load_shell_config
 
         return load_shell_config(self.config_dir / "shell_policy.yaml")
 
     def load_webfetch_config(self):
-        from app.core.config import load_webfetch_config
+        from ziro.core.config import load_webfetch_config
 
         return load_webfetch_config(self.config_dir / "webfetch_policy.yaml")
 
     def load_fs_config(self):
-        from app.core.config import load_fs_config
+        from ziro.core.config import load_fs_config
 
         return load_fs_config(self.config_dir / "fs_policy.yaml")
 
@@ -135,7 +135,7 @@ def test_add_shell_registers_tool_like_bootstrap(ctx) -> None:
     m.add("shell")
     assert "shell" in ctx.registry.namespaces()
     # Parity: a fresh build_local_registry-style registration yields the same tool set.
-    from app.tools.bootstrap import register_optional_tool
+    from ziro.tools.bootstrap import register_optional_tool
 
     fresh = ToolRegistry()
     register_optional_tool(fresh, ctx.profile, "shell")
@@ -221,7 +221,7 @@ def test_add_guided_no_pip_returns_command(ctx, monkeypatch) -> None:
 
 
 def test_can_pip_truth_table() -> None:
-    from app.capabilities.models import InstallEnv
+    from ziro.capabilities.models import InstallEnv
 
     assert InstallEnv(False, True, True, True, "pip").can_pip is True
     assert InstallEnv(True, True, True, True, "pip").can_pip is False   # frozen

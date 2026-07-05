@@ -6,8 +6,8 @@ never wave traffic through — even if the agent set ``fail_open: true``.
 """
 from __future__ import annotations
 
-from app.guardrails import backends as b
-from app.guardrails.models import LlamaGuardConfig, LocalClassifierConfig
+from ziro.guardrails import backends as b
+from ziro.guardrails.models import LlamaGuardConfig, LocalClassifierConfig
 
 
 def test_is_missing_dep_detects_chain() -> None:

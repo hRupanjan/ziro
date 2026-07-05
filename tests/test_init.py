@@ -40,7 +40,7 @@ def test_init_agent_is_discoverable(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))  # isolate trust store
     monkeypatch.setenv("ZIRO_PROJECT", str(tmp_path))
     init_project(tmp_path, agent_id="assistant")
-    from app.core import agent_profiles as ap
+    from ziro.core import agent_profiles as ap
 
     ids = {p.agent_id for p in ap.all_agent_profiles()}
     assert "assistant" in ids
@@ -51,6 +51,6 @@ def test_init_records_trust(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "userhome"))
     monkeypatch.delenv("ZIRO_TRUST_ALL", raising=False)
     init_project(tmp_path, agent_id="assistant")
-    from app.core import trust
+    from ziro.core import trust
 
     assert trust.is_trusted(tmp_path) is True

@@ -12,9 +12,9 @@ from unittest.mock import patch
 import pytest
 from langchain_core.tools import StructuredTool
 
-from app.tools.bootstrap import reingest_mcp_server
-from app.tools.mcp_manager import McpManager
-from app.tools.registry import ToolRegistry
+from ziro.tools.bootstrap import reingest_mcp_server
+from ziro.tools.mcp_manager import McpManager
+from ziro.tools.registry import ToolRegistry
 
 
 def _tool(name: str) -> StructuredTool:
@@ -133,9 +133,9 @@ def _patched(tools_by_server: dict[str, list]):
         return list(tools_by_server.get(name, []))
 
     return (
-        patch("app.tools.mcp_manager._build_connection", side_effect=fake_build),
-        patch("app.tools.mcp_manager._fetch_one", side_effect=fake_fetch),
-        patch("app.tools.mcp_manager.McpManager._build_client", return_value=object()),
+        patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build),
+        patch("ziro.tools.mcp_manager._fetch_one", side_effect=fake_fetch),
+        patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()),
     )
 
 
@@ -240,7 +240,7 @@ def test_build_connection_failure_is_non_fatal():
     async def boom(cfg):
         raise ValueError("bad oauth config")
 
-    with patch("app.tools.mcp_manager._build_connection", side_effect=boom):
+    with patch("ziro.tools.mcp_manager._build_connection", side_effect=boom):
         st = asyncio.run(mgr.connect("bad"))
     assert st.state == "error"
     assert "bad oauth config" in (st.last_error or "")
@@ -259,9 +259,9 @@ def test_connect_all_one_failure_others_connect():
     async def fake_fetch(client, name):
         return [_tool("ok")] if name == "good" else []
 
-    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
-        patch("app.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
-        patch("app.tools.mcp_manager.McpManager._build_client", return_value=object()):
+    with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("ziro.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
+        patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()):
         st = asyncio.run(mgr.connect_all())
     assert st["good"].state == "connected"
     assert st["bad"].state == "error"
@@ -311,9 +311,9 @@ def test_close_session_awaits_client_aclose():
     async def fake_fetch(client, name):
         return [_tool("read")]
 
-    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
-        patch("app.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
-        patch("app.tools.mcp_manager.McpManager._build_client", return_value=_Client()):
+    with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("ziro.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
+        patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=_Client()):
         asyncio.run(mgr.connect("fs"))
         asyncio.run(mgr.disconnect("fs"))
     assert closed["n"] == 1
@@ -362,8 +362,8 @@ def test_persistent_session_holds_open_and_tears_down_clean():
         return out
 
     # load_mcp_tools is imported inside _serve_session from the adapter package.
-    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
-        patch("app.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
+    with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
         patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
         out = asyncio.run(scenario())
 
@@ -419,8 +419,8 @@ def test_stale_call_reconnects_and_retries_once():
         await mgr.aclose()
         return out
 
-    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
-        patch("app.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
+    with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
         patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
         out = asyncio.run(scenario())
 
@@ -468,8 +468,8 @@ def test_non_transport_failure_after_reconnect_surfaces():
             await tool.ainvoke({"type": "tool_call", "name": "read", "id": "1", "args": {}})
         await mgr.aclose()
 
-    with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
-        patch("app.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
+    with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
         patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
         asyncio.run(scenario())
 
@@ -512,9 +512,9 @@ def test_concurrent_connects_serialize_under_lock():
         return [_tool("t")]
 
     async def run():
-        with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
-            patch("app.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
-            patch("app.tools.mcp_manager.McpManager._build_client", return_value=object()):
+        with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+            patch("ziro.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
+            patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()):
             await asyncio.gather(mgr.connect("a"), mgr.connect("b"))
 
     asyncio.run(run())
@@ -545,9 +545,9 @@ def test_connect_all_runs_servers_concurrently():
         return [_tool("t")]
 
     async def run():
-        with patch("app.tools.mcp_manager._build_connection", side_effect=fake_build), \
-            patch("app.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
-            patch("app.tools.mcp_manager.McpManager._build_client", return_value=object()):
+        with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+            patch("ziro.tools.mcp_manager._fetch_one", side_effect=fake_fetch), \
+            patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()):
             st = await mgr.connect_all()
         return st
 

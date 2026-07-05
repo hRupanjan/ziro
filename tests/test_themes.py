@@ -195,7 +195,7 @@ def test_sidepane_recolors_on_theme_switch():
 
 
 def test_resolve_initial_theme_precedence(monkeypatch):
-    import app.core.ui_prefs as ui_prefs
+    import ziro.core.ui_prefs as ui_prefs
     from app.main import _resolve_initial_theme
 
     monkeypatch.setattr(ui_prefs, "get_theme_pref", lambda: "nord")

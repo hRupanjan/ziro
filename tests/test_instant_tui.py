@@ -60,7 +60,7 @@ def test_silence_console_logging_does_not_import_transformers():
 def test_startup_status_build_ready(monkeypatch):
     r = _make_runner(monkeypatch, interactive=True)
 
-    from app.core import embeddings as emb
+    from ziro.core import embeddings as emb
 
     class _Prov:
         def is_ready(self):

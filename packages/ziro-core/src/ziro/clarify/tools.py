@@ -1,6 +1,6 @@
 """The ``ask_user_question`` core tool — LLM-initiated clarifying questions.
 
-Registered like ``request_handoff`` (``app/tools/bootstrap.py``) under the
+Registered like ``request_handoff`` (``ziro/tools/bootstrap.py``) under the
 ``clarify`` namespace. It raises the shared F02 HITL interrupt
 (``kind="ask_user_question"``) and, on resume, formats the human's structured
 answers as a plain-text summary so the ``DynamicToolNode`` wraps it as the

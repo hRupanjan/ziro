@@ -16,8 +16,8 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.cli.runner import TurnResult
-from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.runtime.runner import TurnResult
+from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.app import ZiroTUI
 from app.tui.modals import ApprovalModal
 from app.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
@@ -38,13 +38,13 @@ class _FakeProfile:
     voice_enabled: bool = False
 
     def load_voice_config(self):
-        from app.voice.models import VoiceConfig
+        from ziro.voice.models import VoiceConfig
 
         return VoiceConfig(enabled=self.voice_enabled)
 
     def load_compaction_config(self):
         # F16: a fixed window so the ContextMeter denominator is deterministic offline.
-        from app.compaction.models import CompactionConfig
+        from ziro.compaction.models import CompactionConfig
 
         return CompactionConfig(
             model_context_window=10000, reserved_output_tokens=1000,
@@ -59,7 +59,7 @@ class _FakeHuman:
 
 @dataclass
 class _FakeAddResult:
-    """Stand-in for ``app.capabilities.models.AddResult`` — only the fields
+    """Stand-in for ``ziro.capabilities.models.AddResult`` — only the fields
     ``_toggle_voice``'s setup worker reads (B4)."""
 
     deps_pending: bool = False
@@ -243,7 +243,7 @@ async def test_footer_shows_generated_thread_title(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     from app.onboarding.fileio import atomic_write_json
-    from app.onboarding.threads_index import index_path
+    from ziro.state.threads_index import index_path
 
     atomic_write_json(index_path(), {
         "u_default_deadbeef": {
@@ -925,13 +925,13 @@ async def test_skills_modal_box_is_centered_on_screen():
 
 
 async def test_skills_command_opens_popup(monkeypatch):
-    from app.core.skills_catalog import SkillInfo
+    from ziro.core.skills_catalog import SkillInfo
 
     fake = [
         SkillInfo(name="Deep Research", description="Multi-source research.",
                   skill_id="deep-research", path=None),  # type: ignore[arg-type]
     ]
-    monkeypatch.setattr("app.core.skills_catalog.list_skills", lambda **kw: fake)
+    monkeypatch.setattr("ziro.core.skills_catalog.list_skills", lambda **kw: fake)
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -947,10 +947,10 @@ async def test_skills_command_opens_popup(monkeypatch):
 
 async def test_skills_modal_close_button_dismisses(monkeypatch):
     """The skills popup has a clear Close button that returns to the chat."""
-    from app.core.skills_catalog import SkillInfo
+    from ziro.core.skills_catalog import SkillInfo
 
     monkeypatch.setattr(
-        "app.core.skills_catalog.list_skills",
+        "ziro.core.skills_catalog.list_skills",
         lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
     )
     app = ZiroTUI(_FakeRunner())
@@ -1204,7 +1204,7 @@ async def test_voice_setup_accept_installs_and_turns_voice_on(monkeypatch):
     """B4: policy already enabled but the first VoiceSession.build fails (deps/
     model missing) → setup screen appears; accepting runs the capability add
     (exactly once) and, once the retried build succeeds, turns voice ON."""
-    import app.voice.pipeline as voice_pipeline
+    import ziro.voice.pipeline as voice_pipeline
     from app.tui.screens.voice_setup import VoiceSetupScreen
 
     calls = {"n": 0}
@@ -1256,7 +1256,7 @@ async def test_voice_setup_not_now_leaves_voice_off_and_skips_add():
 async def test_voice_setup_deps_pending_does_not_turn_voice_on():
     """B4: when add() reports deps still pending (e.g. no pip / offline), the
     setup worker must not claim success — voice stays off."""
-    from app.capabilities.models import Step
+    from ziro.capabilities.models import Step
 
     runner = _FakeRunner()
     runner.capabilities.add_result = _FakeAddResult(
@@ -1282,7 +1282,7 @@ async def test_voice_setup_install_error_reports_and_does_not_crash():
     catch it and report in the transcript — an uncaught raise in a Textual
     worker (default exit_on_error=True) would crash the whole app, exactly the
     dead-end this feature exists to prevent."""
-    from app.capabilities import CapabilityInstallError
+    from ziro.capabilities import CapabilityInstallError
 
     runner = _FakeRunner()
     runner.capabilities.add_raises = CapabilityInstallError("pip failed")
@@ -1563,10 +1563,10 @@ async def test_popup_command_opens_while_busy(monkeypatch):
     """A popup command (/skills, /mcp) typed mid-turn must still open — the _busy
     guard drops normal turns but NOT popup/read-only commands (they can't harm the
     running turn). Repro of: '/mcp and such popup commands do nothing while busy'."""
-    from app.core.skills_catalog import SkillInfo
+    from ziro.core.skills_catalog import SkillInfo
 
     monkeypatch.setattr(
-        "app.core.skills_catalog.list_skills",
+        "ziro.core.skills_catalog.list_skills",
         lambda **kw: [SkillInfo(name="X", description="d", skill_id="x", path=None)],  # type: ignore[arg-type]
     )
     runner = _BlockingRunner()
@@ -1677,7 +1677,7 @@ async def test_settings_thread_user_open_instantly_when_busy(monkeypatch):
     drain tests below). Repro-guard for the old busy guard, which used to
     print 'queued (after current turn)' and never open the popup at all."""
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
@@ -1719,7 +1719,7 @@ async def test_mid_busy_thread_pick_defers_then_applies_on_drain(monkeypatch):
     actually switches once ``_drain_deferred_actions`` runs (the turn-end
     boundary)."""
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
@@ -1758,7 +1758,7 @@ async def test_mid_busy_thread_arg_path_defers_then_applies_on_drain(monkeypatch
     """The `/thread <id>` ARG form (not just the picker) must defer too — it
     runs inline (not via `_switch`), so it needs its own busy gate."""
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
@@ -1843,7 +1843,7 @@ async def test_mid_busy_voice_install_defers_then_applies_on_drain(monkeypatch):
     test_voice_setup_accept_installs_and_turns_voice_on's flaky-build setup
     (policy enabled, first build fails) but confirms install-and-enable while
     busy first."""
-    import app.voice.pipeline as voice_pipeline
+    import ziro.voice.pipeline as voice_pipeline
 
     calls = {"n": 0}
     real_build = voice_pipeline.VoiceSession.build
@@ -1921,7 +1921,7 @@ async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):
     old thread first: an ordering violation, under a misleading 'applies when
     this turn finishes' notice with no turn even running)."""
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     release = asyncio.Event()
@@ -2038,7 +2038,7 @@ async def test_help_agent_model_capability_open_instantly_when_busy(monkeypatch)
     Mirrors test_settings_thread_user_open_instantly_when_busy for the new
     commands added to SAFE_WHILE_BUSY_COMMANDS in this batch."""
     monkeypatch.setattr(
-        "app.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.openrouter_catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner(capabilities=_FakeRichCapabilityManager())
@@ -2089,8 +2089,8 @@ async def test_agent_type_ahead_suggestions_filter_to_active_flavour():
     read a list cached at construction from the UNFILTERED ``list_agent_profiles()``,
     so it showed every agent regardless of flavour (the picker filtered, the
     suggestions didn't — they disagreed)."""
-    from app.core.agent_profiles import get_flavour
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.agent_profiles import get_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
     from app.tui.widgets import CommandSuggestions
 
     set_active_flavour(get_flavour("research"))
@@ -2165,7 +2165,7 @@ async def test_capability_modal_opens_even_with_a_bare_status_only_manager():
 
 async def test_model_picker_filters_and_lists_catalog_ids(monkeypatch):
     monkeypatch.setattr(
-        "app.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.openrouter_catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z", "google/gemini-q"],
     )
     app = ZiroTUI(_FakeRunner())
@@ -2206,7 +2206,7 @@ async def test_agent_no_arg_opens_picker_and_pick_switches_when_idle():
 
 async def test_model_no_arg_opens_picker_and_pick_switches_when_idle(monkeypatch):
     monkeypatch.setattr(
-        "app.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.openrouter_catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner()
@@ -2261,7 +2261,7 @@ async def test_mid_busy_agent_pick_defers_then_applies_on_drain():
 
 async def test_mid_busy_model_pick_defers_then_applies_on_drain(monkeypatch):
     monkeypatch.setattr(
-        "app.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.openrouter_catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner()
@@ -2656,7 +2656,7 @@ async def test_threads_no_arg_scopes_picker_to_runner_flavour(monkeypatch):
         calls.append((user_id, flavour))
         return []
 
-    monkeypatch.setattr("app.onboarding.threads_index.threads_for", fake_threads_for)
+    monkeypatch.setattr("ziro.state.threads_index.threads_for", fake_threads_for)
     runner = _FakeRunner(flavour="research")
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -2674,7 +2674,7 @@ async def test_threads_picker_resume_replays_history(monkeypatch):
         history=[HumanMessage(content="hello"), AIMessage(content="world")],
     )
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("other-thread", {"title": "old chat", "agent": "fake"})],
     )
     app = ZiroTUI(runner)
@@ -2790,7 +2790,7 @@ async def test_thread_picker_ctrl_b_closes_without_switching(monkeypatch):
     """Same sentinel leak, third picker: in-chat /thread → Ctrl+B used to fall
     into the raw-switch path and resume a thread literally named "__back__"."""
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
@@ -2822,7 +2822,7 @@ async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
     ConfirmModal, calls runner.delete_thread(tid), and drops the row from the
     OptionList in place — the picker stays open."""
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [
             ("t-other", {"title": "old chat", "agent": "fake"}),
             ("t-second", {"title": "another chat", "agent": "fake"}),
@@ -2864,7 +2864,7 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
     contract) — the /threads handler must clear the transcript + refresh the
     footer so the UI doesn't keep showing the purged thread's stale state."""
     monkeypatch.setattr(
-        "app.onboarding.threads_index.threads_for",
+        "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t1", {"title": "current chat", "agent": "fake"})],
     )
     runner = _FakeRunner(thread_id="t1")

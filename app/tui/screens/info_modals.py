@@ -183,7 +183,7 @@ class ModelPickerModal(ModalScreen[str | None]):
             yield Static("↑↓ pick · Enter apply · Esc cancel", classes="modal-hint")
 
     def on_mount(self) -> None:
-        from app.llm.openrouter_catalog import list_model_ids
+        from ziro.llm.openrouter_catalog import list_model_ids
 
         try:
             self._all_models = list_model_ids()

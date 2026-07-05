@@ -10,7 +10,7 @@ CRITICAL: every heavy import (faster_whisper, piper, numpy, httpx) is **function
 local**, never at module top. Importing this module is therefore cheap and safe
 even when none of those packages are installed; the model weights load on first
 use behind ``_MODEL_CACHE`` (the ``_PIPELINE_CACHE`` discipline from
-``app/guardrails/backends.py``), never at import.
+``ziro/guardrails/backends.py``), never at import.
 """
 
 from __future__ import annotations

@@ -5,7 +5,7 @@ approved command to an executor (host ``create_subprocess_shell`` by default, or
 pluggable sandbox launcher via ``create_subprocess_exec`` when ``mode=sandbox``).
 Every tool-local safety decision lives in ``ShellGate``; the executor is the swap
 point between host and sandbox. The real security boundary is the F06 permission
-gate + HITL that wraps every tool call (``app/graph/nodes.py``) — ``ShellGate`` is
+gate + HITL that wraps every tool call (``ziro/graph/nodes.py``) — ``ShellGate`` is
 a footgun backstop, not a containment layer.
 
 Defense in depth:

@@ -3,7 +3,7 @@
 ``ShellConfig`` is loaded from a per-agent ``shell_policy.yaml`` (mirrors
 ``WebFetchConfig`` / ``HandoffConfig``). A missing file yields ``ShellConfig()`` —
 ``enabled=False`` — so shell is never silently available. ``GateDecision`` is the
-pure verdict produced by ``ShellGate.check`` (``app/tools/shell.py``): it carries
+pure verdict produced by ``ShellGate.check`` (``ziro/tools/shell.py``): it carries
 the resolved cwd and the parsed argv (for the sandbox / exec path).
 """
 

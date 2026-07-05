@@ -59,7 +59,7 @@ class QueuedJob(BaseModel):
 
 
 class QueueConfig(BaseModel):
-    """``app/agents/<id>/queue_policy.yaml`` — per-agent rails (per-file fallback,
+    """``ziro/agents/<id>/queue_policy.yaml`` — per-agent rails (per-file fallback,
     DEFAULT OFF for the worker, like ``ShellConfig`` / ``WebFetchConfig``).
 
     Note: the inflight buffer is a session convenience and is ALWAYS available in

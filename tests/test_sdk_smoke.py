@@ -1,7 +1,7 @@
 """F20 — `Ziro` facade smoke tests against a fake runner (no LLM / graph / torch).
 
-`Ziro.__init__` does `from app.cli.runner import TurnRunner`, so patching
-`app.cli.runner.TurnRunner` swaps in a fake the facade drives deterministically.
+`Ziro.__init__` does `from ziro.runtime.runner import TurnRunner`, so patching
+`ziro.runtime.runner.TurnRunner` swaps in a fake the facade drives deterministically.
 """
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-import app.cli.runner as runner_mod
-from app.cli.runner import TurnResult
+import ziro.runtime.runner as runner_mod
+from ziro.runtime.runner import TurnResult
 
 
 class _Profile:

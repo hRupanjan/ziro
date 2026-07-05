@@ -3,8 +3,8 @@ from __future__ import annotations
 
 
 def test_active_flavour_roundtrip_and_overrides():
-    from app.core import flavour_runtime as fr
-    from app.core.flavours import FlavourManifest
+    from ziro.core import flavour_runtime as fr
+    from ziro.core.flavours import FlavourManifest
     m = FlavourManifest(name="f", description="", default_agent="default",
                         agents=("default",),
                         shared_policies={"shell_policy.yaml": {"enabled": True, "mode": "host"}},

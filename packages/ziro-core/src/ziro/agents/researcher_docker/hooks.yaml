@@ -18,18 +18,18 @@ hooks:
   - name: shell-audit-intent
     event: pre_tool
     matcher: "*run_shell"
-    python: app.tools.shell_audit:log_intent
+    python: ziro.tools.shell_audit:log_intent
     on_error: allow
   - name: shell-audit-outcome
     event: post_tool
     matcher: "*run_shell"
-    python: app.tools.shell_audit:log_outcome
+    python: ziro.tools.shell_audit:log_outcome
     on_error: allow
   # F27 loop guard: deny + steer after a streak of failing run_shell retries.
   - name: shell-loop-guard
     event: pre_tool
     matcher: "*run_shell"
-    python: app.hooks.guards:shell_loop_guard
+    python: ziro.hooks.guards:shell_loop_guard
     on_error: allow
   # Verification loop guard (langfuse session test-104): deny + steer once the
   # SAME failure signature (pytest/go test/jest/mypy/tsc/rustc/panic/traceback)
@@ -39,7 +39,7 @@ hooks:
   - name: verification-loop-guard
     event: pre_tool
     matcher: "*run_shell"
-    python: app.hooks.guards:verification_loop_guard
+    python: ziro.hooks.guards:verification_loop_guard
     on_error: allow
 
 # ── Examples (downstream features ship the actual callables) ──────────────────
@@ -48,7 +48,7 @@ hooks:
 #   - name: tool_permission
 #     event: pre_tool
 #     matcher: "*"
-#     python: app.permissions.hooks:check_permission
+#     python: ziro.permissions.hooks:check_permission
 #
 #   # Plan 10 (deferred) — shell audit; exit 0 = allow, exit 2 = deny
 #   - name: shell_audit_pre
@@ -60,4 +60,4 @@ hooks:
 #   # Plan 05 — memory reflection once per finished turn
 #   - name: memory_reflection
 #     event: post_turn
-#     python: app.memory.reflection:reflect_on_turn
+#     python: ziro.memory.reflection:reflect_on_turn

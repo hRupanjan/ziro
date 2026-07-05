@@ -16,10 +16,10 @@ import base64
 import os
 import sys
 
-from app.core.agent_profiles import get_agent_profile
-from app.guardrails import GuardrailEvaluator
-from app.guardrails.backends import RegexInjectionRunnable, parse_llama_guard_verdict
-from app.guardrails.models import LlamaGuardConfig, RegexInjectionConfig
+from ziro.core.agent_profiles import get_agent_profile
+from ziro.guardrails import GuardrailEvaluator
+from ziro.guardrails.backends import RegexInjectionRunnable, parse_llama_guard_verdict
+from ziro.guardrails.models import LlamaGuardConfig, RegexInjectionConfig
 
 PASS, FAIL = "PASS", "FAIL"
 _failures = 0

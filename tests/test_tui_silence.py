@@ -17,7 +17,7 @@ import io
 import os
 
 from app.main import _ResilientTextIO, _make_console_encoding_safe, _silence_ml_output
-from app.guardrails.backends import _silence_llama_cpp_logging
+from ziro.guardrails.backends import _silence_llama_cpp_logging
 
 
 class _ExplodingStream:
@@ -137,6 +137,6 @@ def test_silence_llama_cpp_logging_is_safe_and_idempotent():
     _silence_llama_cpp_logging()
     _silence_llama_cpp_logging()
 
-    import app.guardrails.backends as backends
+    import ziro.guardrails.backends as backends
 
     assert backends._LLAMA_LOG_SILENCED is True

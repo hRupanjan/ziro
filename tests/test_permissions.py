@@ -16,8 +16,8 @@ import asyncio
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 
-from app.permissions.models import PermissionPolicy
-from app.permissions.policy import evaluate
+from ziro.permissions.models import PermissionPolicy
+from ziro.permissions.policy import evaluate
 
 
 def _run(coro):
@@ -109,7 +109,7 @@ def _mem_store():
 
 
 def test_durable_grant_round_trip_and_idempotent():
-    from app.permissions.store import load_durable_grants, save_durable_grant
+    from ziro.permissions.store import load_durable_grants, save_durable_grant
 
     store = _mem_store()
     assert load_durable_grants(store, "u1", "researcher") == set()
@@ -131,7 +131,7 @@ def test_durable_grant_round_trip_and_idempotent():
 # ---------------------------------------------------------------------------
 
 def test_load_permissions_policy_missing_is_default():
-    from app.core.config import load_permissions_policy
+    from ziro.core.config import load_permissions_policy
 
     pol = load_permissions_policy("does/not/exist.yaml")
     assert isinstance(pol, PermissionPolicy)
@@ -141,7 +141,7 @@ def test_load_permissions_policy_missing_is_default():
 
 
 def test_load_permissions_policy_reads_yaml(tmp_path):
-    from app.core.config import load_permissions_policy
+    from ziro.core.config import load_permissions_policy
 
     p = tmp_path / "permissions.yaml"
     p.write_text(
@@ -155,7 +155,7 @@ def test_load_permissions_policy_reads_yaml(tmp_path):
 
 
 def test_profile_load_permissions_missing_is_default(tmp_path):
-    from app.core.agent_profiles import AgentProfile
+    from ziro.core.agent_profiles import AgentProfile
 
     prof = AgentProfile(agent_id="x", name="X", description="", config_dir=tmp_path)
     pol = prof.load_permissions()
@@ -164,7 +164,7 @@ def test_profile_load_permissions_missing_is_default(tmp_path):
 
 
 def test_profile_load_permissions_reads_agent_file(tmp_path):
-    from app.core.agent_profiles import AgentProfile
+    from ziro.core.agent_profiles import AgentProfile
 
     (tmp_path / "permissions.yaml").write_text("enabled: true\nask:\n  - 'telegram:*'\n")
     prof = AgentProfile(agent_id="x", name="X", description="", config_dir=tmp_path)
@@ -177,7 +177,7 @@ def test_profile_load_permissions_reads_agent_file(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_tool_permissions_reducer_unions():
-    from app.graph.state import AgentState, _merge_unique
+    from ziro.graph.state import AgentState, _merge_unique
 
     assert "tool_permissions" in AgentState.__annotations__
     assert _merge_unique(["a:b"], ["a:b", "c:d"]) == ["a:b", "c:d"]
@@ -216,7 +216,7 @@ class _Registry:
 
 
 def _make_node(policy, registry, store=None):
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     return make_dynamic_tool_node(
         [], [], registry, permission_policy=policy, store=store
@@ -304,7 +304,7 @@ def test_thread_grant_short_circuits_ask():
 
 def test_durable_grant_short_circuits_ask():
     """A qname in the durable store runs without re-prompting (allow-always carry-over)."""
-    from app.permissions.store import save_durable_grant
+    from ziro.permissions.store import save_durable_grant
 
     rec = {}
     tool = _spy_tool("click", rec)

@@ -10,14 +10,14 @@ import pytest
 
 
 def test_llm_adapter_cannot_be_instantiated_directly():
-    from app.llm.adapter import LLMAdapter
+    from ziro.llm.adapter import LLMAdapter
 
     with pytest.raises(TypeError):
         LLMAdapter()  # type: ignore[abstract]
 
 
 def test_llm_adapter_declares_expected_abstract_surface():
-    from app.llm.adapter import LLMAdapter
+    from ziro.llm.adapter import LLMAdapter
 
     expected = {
         "invoke", "ainvoke", "stream", "astream", "bind_tools",
@@ -33,18 +33,18 @@ from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_core.tools import tool
 from langchain_openai import ChatOpenAI
 
-from app.core.retry import RetryConfig
+from ziro.core.retry import RetryConfig
 
 
 def test_openrouter_adapter_is_an_llm_adapter():
-    from app.llm.adapter import LLMAdapter
-    from app.llm.openrouter_adapter import OpenrouterAdapter
+    from ziro.llm.adapter import LLMAdapter
+    from ziro.llm.openrouter_adapter import OpenrouterAdapter
 
     assert issubclass(OpenrouterAdapter, LLMAdapter)
 
 
 def _build(retry_cfg=None, **kw):
-    from app.llm.openrouter_adapter import OpenrouterAdapter
+    from ziro.llm.openrouter_adapter import OpenrouterAdapter
 
     kw.setdefault("model", "test/model")
     kw.setdefault("api_key", "test-key")
@@ -53,7 +53,7 @@ def _build(retry_cfg=None, **kw):
 
 
 def test_build_returns_openrouter_adapter():
-    from app.llm.openrouter_adapter import OpenrouterAdapter
+    from ziro.llm.openrouter_adapter import OpenrouterAdapter
 
     adapter = _build(retry_cfg=RetryConfig(max_attempts=1))
     assert isinstance(adapter, OpenrouterAdapter)
@@ -137,7 +137,7 @@ def _demo_tool(query: str) -> str:
 
 
 def test_bind_tools_returns_new_instance_with_tools_bound():
-    from app.llm.openrouter_adapter import OpenrouterAdapter
+    from ziro.llm.openrouter_adapter import OpenrouterAdapter
 
     adapter = _build(retry_cfg=RetryConfig(enabled=False))
     bound = adapter.bind_tools([_demo_tool])
@@ -154,8 +154,8 @@ def test_bind_tools_reapplies_retry_policy():
 
 
 def test_context_window_and_max_output_tokens_from_catalog(monkeypatch):
-    import app.llm.openrouter_catalog as catalog
-    from app.llm.openrouter_catalog import ModelSpec
+    import ziro.llm.openrouter_catalog as catalog
+    from ziro.llm.openrouter_catalog import ModelSpec
 
     monkeypatch.setattr(
         catalog, "_CATALOG",
@@ -169,7 +169,7 @@ def test_context_window_and_max_output_tokens_from_catalog(monkeypatch):
 
 
 def test_context_window_unknown_model_is_none(monkeypatch):
-    import app.llm.openrouter_catalog as catalog
+    import ziro.llm.openrouter_catalog as catalog
 
     monkeypatch.setattr(catalog, "_CATALOG", {})
     adapter = _build(retry_cfg=RetryConfig(enabled=False))

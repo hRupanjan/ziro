@@ -35,7 +35,7 @@ def test_import_ziro_is_torch_free() -> None:
         "import sys, ziro; "
         "assert 'ziro' in sys.modules; "
         "assert 'torch' not in sys.modules, 'import ziro pulled torch'; "
-        "assert 'app.cli.runner' not in sys.modules, 'import ziro pulled the graph stack'; "
+        "assert 'ziro.runtime.runner' not in sys.modules, 'import ziro pulled the graph stack'; "
         "print('ok')"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
@@ -50,7 +50,7 @@ def test_app_does_not_import_ziro_agent() -> None:
     # the heavy SDK facade (ziro.agent / TurnRunner) — that would double-build
     # the engine.
     code = (
-        "import sys; import app.cli.runner; "
+        "import sys; import ziro.runtime.runner; "
         "assert 'ziro.agent' not in sys.modules, "
         "'app.* imported the ziro SDK facade (cycle risk)'; "
         "print('ok')"

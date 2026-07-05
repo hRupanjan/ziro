@@ -17,13 +17,13 @@ from pathlib import Path
 import pytest
 from langchain_core.messages import HumanMessage
 
-from app.io.attachments import (
+from ziro.io.attachments import (
     AttachmentConfig,
     build_human_message,
     parse_attachments,
     to_image_block,
 )
-from app.graph.state import extract_text
+from ziro.graph.state import extract_text
 
 
 # 1x1 transparent PNG.
@@ -130,15 +130,15 @@ def test_to_image_block_exactly_at_cap_ok(png_file: Path):
 # ----------------------------------------------------------------------------
 
 def test_supports_multimodal_unknown_is_none(monkeypatch):
-    from app.llm import openrouter_catalog as model_specs
+    from ziro.llm import openrouter_catalog as model_specs
 
     monkeypatch.setattr(model_specs, "get_model_spec", lambda m: None)
     assert model_specs.supports_multimodal("whatever") is None
 
 
 def test_supports_multimodal_true_via_param(monkeypatch):
-    from app.llm import openrouter_catalog as model_specs
-    from app.llm.openrouter_catalog import ModelSpec
+    from ziro.llm import openrouter_catalog as model_specs
+    from ziro.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
@@ -152,8 +152,8 @@ def test_supports_multimodal_true_via_param(monkeypatch):
 
 
 def test_supports_multimodal_true_via_modality(monkeypatch):
-    from app.llm import openrouter_catalog as model_specs
-    from app.llm.openrouter_catalog import ModelSpec
+    from ziro.llm import openrouter_catalog as model_specs
+    from ziro.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
@@ -167,8 +167,8 @@ def test_supports_multimodal_true_via_modality(monkeypatch):
 
 
 def test_supports_multimodal_false_for_text_only(monkeypatch):
-    from app.llm import openrouter_catalog as model_specs
-    from app.llm.openrouter_catalog import ModelSpec
+    from ziro.llm import openrouter_catalog as model_specs
+    from ziro.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
@@ -182,8 +182,8 @@ def test_supports_multimodal_false_for_text_only(monkeypatch):
 
 
 def test_supports_multimodal_unknown_when_no_signal(monkeypatch):
-    from app.llm import openrouter_catalog as model_specs
-    from app.llm.openrouter_catalog import ModelSpec
+    from ziro.llm import openrouter_catalog as model_specs
+    from ziro.llm.openrouter_catalog import ModelSpec
 
     spec = ModelSpec(
         id="m",
@@ -201,7 +201,7 @@ def test_supports_multimodal_unknown_when_no_signal(monkeypatch):
 # ----------------------------------------------------------------------------
 
 def test_build_vision_model_list_content(monkeypatch, png_file: Path):
-    monkeypatch.setattr("app.io.attachments.supports_multimodal", lambda m: True)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: True)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "vision-model", cfg)
     assert isinstance(hm, HumanMessage)
@@ -212,7 +212,7 @@ def test_build_vision_model_list_content(monkeypatch, png_file: Path):
 
 
 def test_build_text_only_model_drops_image(monkeypatch, png_file: Path):
-    monkeypatch.setattr("app.io.attachments.supports_multimodal", lambda m: False)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: False)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "text-model", cfg)
     assert isinstance(hm.content, str)
@@ -221,7 +221,7 @@ def test_build_text_only_model_drops_image(monkeypatch, png_file: Path):
 
 
 def test_build_all_attachments_fail_text_plus_notes(monkeypatch):
-    monkeypatch.setattr("app.io.attachments.supports_multimodal", lambda m: True)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: True)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", ["nope.png"], "vision-model", cfg)
     assert isinstance(hm.content, str)
@@ -244,7 +244,7 @@ def test_build_disabled_plain_string(monkeypatch, png_file: Path):
 
 def test_build_unknown_model_permissive(monkeypatch, png_file: Path):
     # None (unknown) → permissive: build the multimodal message
-    monkeypatch.setattr("app.io.attachments.supports_multimodal", lambda m: None)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: None)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "mystery", cfg)
     assert isinstance(hm.content, list)
@@ -255,7 +255,7 @@ def test_build_unknown_model_permissive(monkeypatch, png_file: Path):
 # ----------------------------------------------------------------------------
 
 def test_extract_text_skips_image_blocks(monkeypatch, png_file: Path):
-    monkeypatch.setattr("app.io.attachments.supports_multimodal", lambda m: True)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: True)
     cfg = AttachmentConfig()
     hm = build_human_message("just the text", [str(png_file)], "vision-model", cfg)
     assert extract_text(hm.content) == "just the text"
@@ -266,7 +266,7 @@ def test_extract_text_skips_image_blocks(monkeypatch, png_file: Path):
 # ----------------------------------------------------------------------------
 
 def test_load_attachment_config_missing_file_defaults(tmp_path: Path):
-    from app.core.config import load_attachment_config
+    from ziro.core.config import load_attachment_config
 
     cfg = load_attachment_config(tmp_path / "nope.yaml")
     assert isinstance(cfg, AttachmentConfig)
@@ -275,7 +275,7 @@ def test_load_attachment_config_missing_file_defaults(tmp_path: Path):
 
 
 def test_load_attachment_config_overrides(tmp_path: Path):
-    from app.core.config import load_attachment_config
+    from ziro.core.config import load_attachment_config
 
     p = tmp_path / "attachment_policy.yaml"
     p.write_text("enabled: false\nmax_image_bytes: 123\n")
@@ -285,7 +285,7 @@ def test_load_attachment_config_overrides(tmp_path: Path):
 
 
 def test_profile_load_attachment_config():
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     profile = get_agent_profile("researcher")
     cfg = profile.load_attachment_config()

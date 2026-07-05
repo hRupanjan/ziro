@@ -64,11 +64,14 @@ ziro-core = { workspace = true }
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-# `packages` ships every file under app/ and skills/ — including agent YAML,
-# registry.yaml, SKILL.md + references, AND the dot-dir .subagents/*.agent.md
-# (verified in the built wheel). No force-include is needed for this hatchling
-# version. F20 adds "ziro" — the public, importable SDK package (the console
-# SCRIPT `ziro` and the import PACKAGE `ziro` coexist).
+# The engine (import package `ziro`, incl. agent YAML, registry.yaml,
+# SKILL.md + references, and the dot-dir .subagents/*.agent.md) lives in the
+# ziro-core workspace member and ships in ITS wheel. This root wheel is the
+# frontend + console script: `packages` ships app/ (main.py, tui/, commands/,
+# onboarding/, cli/ — verified in the built wheel) and the root-level skills/
+# dir. No force-include is needed for this hatchling version. The console
+# SCRIPT `ziro` (root package) and the import PACKAGE `ziro` (ziro-core)
+# coexist under the same distribution name by design.
 packages = ["app", "skills"]
 
 [build-system]

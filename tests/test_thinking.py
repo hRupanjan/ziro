@@ -1,7 +1,7 @@
 """Tests for F15 — Thinking Effort Switch.
 
 Fully offline: no real LLM, graph, or network. The LLM build is inspected by
-monkeypatching ``ChatOpenAI`` (in ``app.core.config``'s function-local import) to
+monkeypatching ``ChatOpenAI`` (in ``ziro.core.config``'s function-local import) to
 capture its kwargs; ``supports_parameter`` is monkeypatched to drive each gate
 branch (True / False / None). Session/runner rebuilds stub out ``build_graph`` /
 ``register_subagent_tools`` / ``get_llm``.
@@ -53,7 +53,7 @@ def _patch_chatopenai(monkeypatch):
 
 def _patch_supports(monkeypatch, value):
     """Force ``supports_parameter`` to a fixed verdict (True/False/None)."""
-    import app.llm.openrouter_catalog as ms
+    import ziro.llm.openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: value)
 
@@ -66,7 +66,7 @@ def _patch_supports(monkeypatch, value):
 def test_get_llm_explicit_effort_supported(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_llm("some/model", reasoning_effort="high")
     built = cap.instances[-1]
@@ -76,7 +76,7 @@ def test_get_llm_explicit_effort_supported(monkeypatch):
 def test_get_llm_off_omits_reasoning(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_llm("some/model", reasoning_effort="off")
     built = cap.instances[-1]
@@ -86,7 +86,7 @@ def test_get_llm_off_omits_reasoning(monkeypatch):
 def test_get_llm_empty_string_omits_reasoning(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_llm("some/model", reasoning_effort="")
     built = cap.instances[-1]
@@ -96,7 +96,7 @@ def test_get_llm_empty_string_omits_reasoning(monkeypatch):
 def test_get_llm_none_falls_back_to_env(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
-    import app.core.config as config
+    import ziro.core.config as config
 
     monkeypatch.setattr(config, "OPENROUTER_REASONING_EFFORT", "medium")
     config.get_llm("some/model", reasoning_effort=None)
@@ -107,7 +107,7 @@ def test_get_llm_none_falls_back_to_env(monkeypatch):
 def test_get_llm_arg_overrides_env(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
-    import app.core.config as config
+    import ziro.core.config as config
 
     monkeypatch.setattr(config, "OPENROUTER_REASONING_EFFORT", "low")
     config.get_llm("some/model", reasoning_effort="high")
@@ -118,7 +118,7 @@ def test_get_llm_arg_overrides_env(monkeypatch):
 def test_get_llm_unsupported_model_omits(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, False)  # model definitively does NOT reason
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_llm("some/model", reasoning_effort="high")
     built = cap.instances[-1]
@@ -128,7 +128,7 @@ def test_get_llm_unsupported_model_omits(monkeypatch):
 def test_get_llm_catalog_miss_is_permissive(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, None)  # unknown model → permissive
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_llm("some/model", reasoning_effort="high")
     built = cap.instances[-1]
@@ -138,7 +138,7 @@ def test_get_llm_catalog_miss_is_permissive(monkeypatch):
 def test_get_llm_no_effort_no_env_omits(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
-    import app.core.config as config
+    import ziro.core.config as config
 
     monkeypatch.setattr(config, "OPENROUTER_REASONING_EFFORT", "")
     config.get_llm("some/model")
@@ -149,7 +149,7 @@ def test_get_llm_no_effort_no_env_omits(monkeypatch):
 def test_get_llm_normalises_case_and_whitespace(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_llm("some/model", reasoning_effort="  HIGH ")
     built = cap.instances[-1]
@@ -168,18 +168,18 @@ class _FakeProfile:
         self.provider = None
 
     def load_compaction_config(self):
-        from app.compaction.models import CompactionConfig
+        from ziro.compaction.models import CompactionConfig
 
         return CompactionConfig()
 
     def load_retry_config(self):
-        from app.core.retry import RetryConfig
+        from ziro.core.retry import RetryConfig
 
         return RetryConfig()
 
 
 def _patch_output_budget(monkeypatch):
-    import app.compaction.window as window
+    import ziro.compaction.window as window
 
     monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
 
@@ -188,7 +188,7 @@ def test_get_agent_llm_override_wins(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
     _patch_output_budget(monkeypatch)
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_agent_llm(_FakeProfile(model="m", reasoning_effort="low"),
                          reasoning_effort="high")
@@ -200,7 +200,7 @@ def test_get_agent_llm_meta_default_used(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
     _patch_output_budget(monkeypatch)
-    import app.core.config as config
+    import ziro.core.config as config
 
     config.get_agent_llm(_FakeProfile(model="m", reasoning_effort="medium"))
     built = cap.instances[-1]
@@ -211,7 +211,7 @@ def test_get_agent_llm_falls_back_to_env(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     _patch_supports(monkeypatch, True)
     _patch_output_budget(monkeypatch)
-    import app.core.config as config
+    import ziro.core.config as config
 
     monkeypatch.setattr(config, "OPENROUTER_REASONING_EFFORT", "low")
     config.get_agent_llm(_FakeProfile(model="m", reasoning_effort=None))
@@ -234,7 +234,7 @@ class _SummaryCfg:
 def test_get_summary_llm_never_carries_reasoning(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
     # Even with the env enabling reasoning:
-    import app.core.config as config
+    import ziro.core.config as config
 
     monkeypatch.setattr(config, "OPENROUTER_REASONING_EFFORT", "high")
     config.get_summary_llm(_SummaryCfg(), model="m")
@@ -245,7 +245,7 @@ def test_get_summary_llm_never_carries_reasoning(monkeypatch):
 
 def test_get_reflection_llm_never_carries_reasoning(monkeypatch):
     cap = _patch_chatopenai(monkeypatch)
-    import app.core.config as config
+    import ziro.core.config as config
 
     monkeypatch.setattr(config, "OPENROUTER_REASONING_EFFORT", "high")
     config.get_reflection_llm(_SummaryCfg(), model="m")
@@ -262,7 +262,7 @@ def test_get_reflection_llm_never_carries_reasoning(monkeypatch):
 def test_profile_loads_reasoning_effort(tmp_path):
     import yaml
 
-    from app.core.agent_profiles import _load_profile_dir
+    from ziro.core.agent_profiles import _load_profile_dir
 
     agent_dir = tmp_path / "myagent"
     agent_dir.mkdir()
@@ -276,7 +276,7 @@ def test_profile_loads_reasoning_effort(tmp_path):
 def test_profile_reasoning_effort_absent_is_none(tmp_path):
     import yaml
 
-    from app.core.agent_profiles import _load_profile_dir
+    from ziro.core.agent_profiles import _load_profile_dir
 
     agent_dir = tmp_path / "myagent"
     agent_dir.mkdir()
@@ -300,7 +300,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
         reasoning_effort = None
 
         def load_compaction_config(self):
-            from app.compaction.models import CompactionConfig
+            from ziro.compaction.models import CompactionConfig
 
             return CompactionConfig()
 
@@ -317,10 +317,10 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
     calls: dict = {"get_llm": [], "get_agent_llm": [], "build_graph": 0,
                    "register": 0}
 
-    import app.core.config as config
-    import app.graph.graph as graphmod
-    import app.tools.bootstrap as bootstrap
-    import app.compaction.window as window
+    import ziro.core.config as config
+    import ziro.graph.graph as graphmod
+    import ziro.tools.bootstrap as bootstrap
+    import ziro.compaction.window as window
 
     monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
 
@@ -345,7 +345,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
         def __init__(self, **k):
             pass
 
-    import app.subagents.orchestrator as orch
+    import ziro.subagents.orchestrator as orch
     monkeypatch.setattr(orch, "SpawnContext", _Ctx)
 
     return sess, calls
@@ -421,7 +421,7 @@ def test_think_bare_prints_current(monkeypatch):
 
 
 def test_think_valid_queues_coro(monkeypatch):
-    import app.llm.openrouter_catalog as ms
+    import ziro.llm.openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: True)
     from app.commands.builtins import _think
@@ -446,7 +446,7 @@ def test_think_invalid_does_not_queue(monkeypatch):
 
 
 def test_think_unsupported_model_warns_but_queues(monkeypatch):
-    import app.llm.openrouter_catalog as ms
+    import ziro.llm.openrouter_catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: False)
     from app.commands.builtins import _think
@@ -476,8 +476,8 @@ def test_think_registered():
 
 def _make_runner(monkeypatch, *, model=None, profile_model=None,
                  profile_effort=None):
-    import app.core.agent_profiles as ap
-    import app.cli.runner as runner_mod
+    import ziro.core.agent_profiles as ap
+    import ziro.runtime.runner as runner_mod
 
     class _Prof:
         agent_id = "fake"
@@ -489,7 +489,7 @@ def _make_runner(monkeypatch, *, model=None, profile_model=None,
             return object()
 
         def load_compaction_config(self):
-            from app.compaction.models import CompactionConfig
+            from ziro.compaction.models import CompactionConfig
 
             return CompactionConfig()
 
@@ -498,7 +498,7 @@ def _make_runner(monkeypatch, *, model=None, profile_model=None,
     monkeypatch.setattr(runner_mod, "select_profile",
                         lambda agent, interactive: prof)
 
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
     return TurnRunner("u", agent=None, thread_id="t", interactive=False,
                       model=model)
@@ -509,8 +509,8 @@ def test_runner_build_llm_threads_effort_override_path(monkeypatch):
     r.reasoning_effort = "high"
 
     captured: dict = {}
-    import app.core.config as config
-    import app.compaction.window as window
+    import ziro.core.config as config
+    import ziro.compaction.window as window
 
     monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
 
@@ -529,7 +529,7 @@ def test_runner_build_llm_threads_effort_agent_path(monkeypatch):
     r.reasoning_effort = "low"
 
     captured: dict = {}
-    import app.cli.runner as runner_mod  # get_agent_llm is imported by name here
+    import ziro.runtime.runner as runner_mod  # get_agent_llm is imported by name here
 
     def fake_get_agent_llm(profile, reasoning_effort=None):
         captured["effort"] = reasoning_effort
@@ -586,8 +586,8 @@ def test_runner_initial_effort_from_constructor(monkeypatch):
 
 
 def _make_runner_with_effort(monkeypatch, effort):
-    import app.core.agent_profiles as ap
-    import app.cli.runner as runner_mod
+    import ziro.core.agent_profiles as ap
+    import ziro.runtime.runner as runner_mod
 
     class _Prof:
         agent_id = "fake"
@@ -599,7 +599,7 @@ def _make_runner_with_effort(monkeypatch, effort):
             return object()
 
         def load_compaction_config(self):
-            from app.compaction.models import CompactionConfig
+            from ziro.compaction.models import CompactionConfig
 
             return CompactionConfig()
 
@@ -607,7 +607,7 @@ def _make_runner_with_effort(monkeypatch, effort):
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
     monkeypatch.setattr(runner_mod, "select_profile",
                         lambda agent, interactive: prof)
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
     return TurnRunner("u", agent=None, thread_id="t", interactive=False,
                       reasoning_effort=effort)

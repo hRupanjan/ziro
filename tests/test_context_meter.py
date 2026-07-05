@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.compaction.models import CompactionConfig
-from app.compaction.window import (
+from ziro.compaction.models import CompactionConfig
+from ziro.compaction.window import (
     BudgetGauge,
     resolve_budget_gauge,
     trigger_tokens,
@@ -207,7 +207,7 @@ def test_meter_no_config_hides():
 
 
 def test_meter_does_not_retokenize(monkeypatch):
-    import app.compaction.tokenizer as tok
+    import ziro.compaction.tokenizer as tok
 
     def boom(*a, **k):
         raise AssertionError("ContextMeter must not call count_request_tokens")

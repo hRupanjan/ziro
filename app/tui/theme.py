@@ -23,7 +23,7 @@ from textual.theme import Theme
 if TYPE_CHECKING:
     from textual.app import App
 
-from app.core.paths import PROJECT_ROOT
+from ziro.core.paths import PROJECT_ROOT
 
 # Back-compat carbon literals (some tests + the carbon palette reference these).
 AMBER = "#E8A33D"

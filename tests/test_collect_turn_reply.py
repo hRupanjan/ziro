@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.graph.state import collect_turn_reply
+from ziro.graph.state import collect_turn_reply
 
 
 def test_bundled_answer_then_closer_is_not_dropped():

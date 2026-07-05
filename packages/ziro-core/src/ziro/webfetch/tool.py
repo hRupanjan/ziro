@@ -1,6 +1,6 @@
 """The ``web_fetch`` deferred tool — fetch a URL and return cleaned plain text.
 
-Registered like the F09 subagent tools (``app/tools/bootstrap.py``) under the
+Registered like the F09 subagent tools (``ziro/tools/bootstrap.py``) under the
 ``webfetch`` namespace, gated by ``webfetch_policy.yaml`` ``enabled``. It is a
 deferred tool: discoverable via ``search_tools`` and activated with
 ``load_tools(["webfetch:web_fetch"])`` — never bound until then, keeping the core

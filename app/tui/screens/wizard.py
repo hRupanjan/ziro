@@ -16,7 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from app.onboarding.env_store import persist_env, read_env_file
+from ziro.state.env_store import persist_env, read_env_file
 from app.onboarding.flow import BACK
 from app.onboarding.validate import check_openrouter_key
 
@@ -279,7 +279,7 @@ class WizardScreen(ModalScreen[bool | str]):
             self.sections_changed.add("model")
             self._advance()
         elif sec == "theme" and event.option_list.id == "wizard-theme-list":
-            from app.core.ui_prefs import set_theme_pref
+            from ziro.core.ui_prefs import set_theme_pref
 
             set_theme_pref(str(event.option.id))
             self.sections_changed.add("theme")

@@ -14,8 +14,8 @@ from pathlib import Path
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 
-from app.graph.graph import build_graph
-from app.core.config import get_llm
+from ziro.graph.graph import build_graph
+from ziro.core.config import get_llm
 
 
 def main() -> None:

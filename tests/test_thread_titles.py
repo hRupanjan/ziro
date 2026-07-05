@@ -32,7 +32,7 @@ class _P:
     model = None
 
     def load_compaction_config(self):
-        from app.compaction.models import CompactionConfig
+        from ziro.compaction.models import CompactionConfig
 
         return CompactionConfig()
 
@@ -45,7 +45,7 @@ def _seed(tid="u_default_aaaa0001"):
 
 
 def test_titles_a_fallback_thread(ws, monkeypatch):
-    from app.core import thread_titles as tt
+    from ziro.core import thread_titles as tt
     from app.onboarding import threads_index as ti
 
     fake = _FakeAdapter(' "Product Launch Planning" ')
@@ -58,7 +58,7 @@ def test_titles_a_fallback_thread(ws, monkeypatch):
 
 
 def test_skips_llm_titled_and_missing(ws, monkeypatch):
-    from app.core import thread_titles as tt
+    from ziro.core import thread_titles as tt
     from app.onboarding import threads_index as ti
 
     fake = _FakeAdapter("New Name")
@@ -72,7 +72,7 @@ def test_skips_llm_titled_and_missing(ws, monkeypatch):
 
 
 def test_llm_failure_keeps_fallback(ws, monkeypatch):
-    from app.core import thread_titles as tt
+    from ziro.core import thread_titles as tt
     from app.onboarding import threads_index as ti
 
     monkeypatch.setattr(tt, "get_summary_llm",
@@ -89,8 +89,8 @@ def test_run_turn_spawns_titling_interactive_only(ws, monkeypatch):
     from langchain_core.messages import AIMessage, HumanMessage
 
     from app.cli import runner as runner_mod
-    from app.cli.runner import TurnRunner
-    from app.graph.interrupts import InterruptResponse
+    from ziro.runtime.runner import TurnRunner
+    from ziro.graph.interrupts import InterruptResponse
     from tests.test_tui_snapshots import _FakeProfile
 
     spawned: list[str] = []

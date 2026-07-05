@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from app.core import agent_profiles as ap
-from app.core.flavours import FlavourManifest, load_flavour
+from ziro.core import agent_profiles as ap
+from ziro.core.flavours import FlavourManifest, load_flavour
 
 
 # --- bundled manifests are valid -------------------------------------------
@@ -124,7 +124,7 @@ class _StubSession:
 
 
 def test_apply_flavour_order_and_swap() -> None:
-    from app.core.flavour_apply import apply_flavour
+    from ziro.core.flavour_apply import apply_flavour
 
     man = FlavourManifest(
         name="research", description="", default_agent="researcher",
@@ -142,7 +142,7 @@ def test_apply_flavour_order_and_swap() -> None:
 
 
 def test_apply_flavour_unavailable_capability_still_swaps() -> None:
-    from app.core.flavour_apply import apply_flavour
+    from ziro.core.flavour_apply import apply_flavour
 
     man = FlavourManifest(
         name="voice-assistant", description="", default_agent="default",
@@ -198,7 +198,7 @@ def test_init_flavour_seeds_and_overrides(monkeypatch, tmp_path) -> None:
 
 
 def test_shared_policies_parsed(tmp_path):
-    from app.core.flavours import load_flavour
+    from ziro.core.flavours import load_flavour
     p = tmp_path / "x.yaml"
     p.write_text(
         "name: x\ndescription: d\ndefault_agent: default\n"
@@ -211,7 +211,7 @@ def test_shared_policies_parsed(tmp_path):
 
 
 def test_bundled_flavours_are_chat_research_safe():
-    from app.core.agent_profiles import all_flavours
+    from ziro.core.agent_profiles import all_flavours
     names = {f.name for f in all_flavours()}
     assert {"chat", "research", "safe"} <= names
     research = next(f for f in all_flavours() if f.name == "research")

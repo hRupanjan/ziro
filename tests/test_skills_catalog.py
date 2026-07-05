@@ -1,4 +1,4 @@
-"""Tests for ``app.core.skills_catalog`` (the /skills source of truth).
+"""Tests for ``ziro.core.skills_catalog`` (the /skills source of truth).
 
 Offline + filesystem-only: builds a fake skills/ tree in a tmp dir and asserts the
 catalog reads name/description from each SKILL.md frontmatter, sorts by id, honours
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.core.skills_catalog import SkillInfo, list_skills
+from ziro.core.skills_catalog import SkillInfo, list_skills
 
 
 def _make_skill(root: Path, skill_id: str, frontmatter: str | None, body: str = "x") -> None:

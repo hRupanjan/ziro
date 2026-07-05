@@ -8,7 +8,7 @@ NOTE on the ``ask`` path: the F01 ``HookRunner`` *degrades* an ``interrupt`` ver
 to a deny-notice (it cannot itself call LangGraph ``interrupt()`` — that must
 happen from inside the node, on the resumable code path). So for the real
 HITL-approval flow, ``dynamic_tool_node`` runs the gate **inline** (see
-``app/graph/nodes.py``) and raises the shared F02 interrupt directly. This hook is
+``ziro/graph/nodes.py``) and raises the shared F02 interrupt directly. This hook is
 provided for callers that register permission purely as a deny/allow ``pre_tool``
 hook (Phase 3 parity) where the interrupt is acceptably degraded.
 

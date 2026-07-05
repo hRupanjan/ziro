@@ -45,6 +45,27 @@ ziro/                      # repo root
 └── .gitignore  README.md  CLAUDE.md
 ```
 
+## Monorepo layout (current)
+
+The layout above describes the original flat-to-`app/` migration. Since then the
+engine has moved again, into a `uv` workspace: `packages/ziro-core` (import
+package `ziro`, its own `pyproject.toml` + wheel — agents, skills-adjacent
+flavours, and all domain packages `core/graph/guardrails/memory/rag/tools/…`
+live there now) while the root `app/` keeps only the **frontends** — `main.py`,
+`tui/`, `commands/`, `onboarding/` (minus four state-file modules that moved to
+`ziro/state/`), `cli/` (minus the `runner.py` shim that moved to
+`ziro/runtime/runner.py`) — pending a phase-4 move to a `ziro-tui` package. A
+meta-path alias finder in `app/__init__.py` redirects every `app.<moved>`
+import (any depth) to the identical `ziro.<moved>` module object, so existing
+`app.*` imports — including hooks.yaml dotted paths written before this
+migration (e.g. `app.tools.shell_audit:log_intent`) and any user-authored
+project/agent config — keep resolving unchanged. New code imports `ziro.*`
+directly; the shipped agents' `hooks.yaml` files were rewritten to
+`ziro.tools.shell_audit.*` / `ziro.hooks.guards.*` as part of that same pass.
+`python -m app.<moved>` no longer runs `__main__` blocks through the alias, so
+`python -m app.rag.indexer` / `python -m app.tools.indexer` became
+`python -m ziro.rag.indexer` / `python -m ziro.tools.indexer`.
+
 ## Principles
 
 The top-level split is **code vs. config vs. content vs. runtime state**. `app/` is

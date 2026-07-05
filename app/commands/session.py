@@ -28,13 +28,13 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from app.commands.registry import CommandRegistry
-    from app.core.agent_profiles import AgentProfile
-    from app.core.flavour_apply import ApplyFlavourResult
-    from app.core.flavours import FlavourManifest
-    from app.io.attachments import AttachmentConfig
-    from app.tools.mcp_manager import McpManager
-    from app.tools.registry import ToolRegistry
-    from app.voice.pipeline import VoiceSession
+    from ziro.core.agent_profiles import AgentProfile
+    from ziro.core.flavour_apply import ApplyFlavourResult
+    from ziro.core.flavours import FlavourManifest
+    from ziro.io.attachments import AttachmentConfig
+    from ziro.tools.mcp_manager import McpManager
+    from ziro.tools.registry import ToolRegistry
+    from ziro.voice.pipeline import VoiceSession
 
 
 def _short_uuid() -> str:
@@ -102,7 +102,7 @@ class ChatSession:
         rebuild_for_agent the caller runs right after construction) sees the
         right overlay from turn one. Authoritative either way — a None flavour
         clears any leftover active flavour rather than silently inheriting one."""
-        from app.cli.runner import _activate_flavour
+        from ziro.runtime.runner import _activate_flavour
 
         _activate_flavour(self.flavour)
 
@@ -129,7 +129,7 @@ class ChatSession:
         would have kept a stale handler alive and silently defeated turning
         tracing off (or on, since the old code short-circuited entirely when
         no handler was attached yet — see the removed early-return above)."""
-        from app.core.config import reset_langfuse_handler
+        from ziro.core.config import reset_langfuse_handler
 
         self.langfuse_handler = reset_langfuse_handler()
         self.config = self._make_config()
@@ -138,7 +138,7 @@ class ChatSession:
 
     def _make_config(self) -> RunnableConfig:
         """Rebuild the RunnableConfig from the current user/thread/agent."""
-        from app.cli.runner import _foreground_recursion_limit
+        from ziro.runtime.runner import _foreground_recursion_limit
 
         cfg: RunnableConfig = {
             # F27: bound the foreground graph so a stuck loop can't run forever.
@@ -174,15 +174,15 @@ class ChatSession:
         keyed by flavour (flavour-core, Phase C), so every agent in the SAME
         flavour already shares one memory and the new agent never cross-
         contaminates with (or loses) those memories."""
-        from app.core.agent_profiles import get_agent_profile
-        from app.core.config import OPENROUTER_MODEL, get_agent_llm
-        from app.graph.graph import build_graph
-        from app.subagents.orchestrator import SpawnContext
-        from app.tools.bootstrap import (
+        from ziro.core.agent_profiles import get_agent_profile
+        from ziro.core.config import get_agent_llm, get_default_model
+        from ziro.graph.graph import build_graph
+        from ziro.subagents.orchestrator import SpawnContext
+        from ziro.tools.bootstrap import (
             build_local_registry,
             register_subagent_tools,
         )
-        from app.tools.mcp_manager import McpManager
+        from ziro.tools.mcp_manager import McpManager
 
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown
         if not profile.enabled:
@@ -191,7 +191,7 @@ class ChatSession:
         # flows through here (initial + /agent switches), so this is the single
         # chokepoint that keeps an out-of-flavour agent from ever running under the
         # active flavour's policy overlay — corrected to the flavour default.
-        from app.cli.runner import _flavour_safe_agent_id
+        from ziro.runtime.runner import _flavour_safe_agent_id
 
         safe_id = _flavour_safe_agent_id(self.flavour, profile.agent_id)
         if safe_id != profile.agent_id:
@@ -202,14 +202,14 @@ class ChatSession:
         # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.
         self.llm = get_agent_llm(profile, reasoning_effort=self.reasoning_effort)
         self.attach_cfg = profile.load_attachment_config()
-        self.active_model = profile.model or OPENROUTER_MODEL
+        self.active_model = profile.model or get_default_model()
 
         self.tool_registry = build_local_registry(self.store, profile=profile)
         # F24: warm the embedding model on the provider's daemon thread so the first
         # search_tools/search_rag doesn't pay the cold model load. It overlaps the
         # (often slow) MCP connect below, hiding the cost; consumers block-until-ready
         # during warmup rather than degrading.
-        from app.core.embeddings import get_provider
+        from ziro.core.embeddings import get_provider
 
         get_provider().start_warming()
         # F18: live MCP connection manager replaces the stateless build+ingest. A
@@ -233,11 +233,11 @@ class ChatSession:
     async def rebuild_for_model(self, model: str) -> None:
         """/model <id>: change the model -> rebuild the llm (and the graph that binds
         it). Tool-registry is unchanged; only the bound model differs."""
-        from app.compaction.window import resolve_output_budget
-        from app.core.config import get_llm
-        from app.graph.graph import build_graph
-        from app.subagents.orchestrator import SpawnContext
-        from app.tools.bootstrap import register_subagent_tools
+        from ziro.compaction.window import resolve_output_budget
+        from ziro.core.config import get_llm
+        from ziro.graph.graph import build_graph
+        from ziro.subagents.orchestrator import SpawnContext
+        from ziro.tools.bootstrap import register_subagent_tools
 
         # Mirror get_agent_llm's budget math, but for an OVERRIDE model id.
         cfg = self.profile.load_compaction_config()
@@ -265,14 +265,14 @@ class ChatSession:
         rebuild the graph that binds it. Tool-registry unchanged (mirrors
         rebuild_for_model). Re-binds the CURRENT model (active_model override > the
         agent's pinned model > env) so /think and /model compose (F15)."""
-        from app.compaction.window import resolve_output_budget
-        from app.core.config import OPENROUTER_MODEL, get_llm
-        from app.graph.graph import build_graph
-        from app.subagents.orchestrator import SpawnContext
-        from app.tools.bootstrap import register_subagent_tools
+        from ziro.compaction.window import resolve_output_budget
+        from ziro.core.config import get_default_model, get_llm
+        from ziro.graph.graph import build_graph
+        from ziro.subagents.orchestrator import SpawnContext
+        from ziro.tools.bootstrap import register_subagent_tools
 
         self.reasoning_effort = effort
-        model = self.active_model or self.profile.model or OPENROUTER_MODEL
+        model = self.active_model or self.profile.model or get_default_model()
         max_out = resolve_output_budget(model, self.profile.load_compaction_config())
         self.llm = get_llm(model, max_tokens=max_out, reasoning_effort=effort)
         assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
@@ -292,7 +292,7 @@ class ChatSession:
 
     def list_flavours(self) -> list["FlavourManifest"]:
         """All flavours across the config layers (most-specific first)."""
-        from app.core.agent_profiles import all_flavours
+        from ziro.core.agent_profiles import all_flavours
 
         return all_flavours()
 
@@ -307,8 +307,8 @@ class ChatSession:
         (guided fallback, never hard-fails), then swap the agent via rebuild_for_agent
         (+ model / effort when the manifest sets them). NOTE: like /agent, this starts
         a FRESH thread and reconnects MCP (rebuild_for_agent)."""
-        from app.capabilities.manager import build_session_manager
-        from app.core.flavour_apply import apply_flavour
+        from ziro.capabilities.manager import build_session_manager
+        from ziro.core.flavour_apply import apply_flavour
 
         assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
         manager = build_session_manager(self.profile, self.tool_registry, self.store)
@@ -323,9 +323,9 @@ class ChatSession:
         an in-flavour /agent switch), and remembers it as the user's last
         flavour. Distinct from ``use_flavour`` (F22's project-bake capability
         system) — this is the scope-only runtime overlay (flavour_runtime)."""
-        from app.core.agent_profiles import get_flavour
-        from app.core.flavour_runtime import set_active_flavour
-        from app.onboarding.users import set_last_flavour
+        from ziro.core.agent_profiles import get_flavour
+        from ziro.core.flavour_runtime import set_active_flavour
+        from ziro.state.users import set_last_flavour
 
         manifest = get_flavour(name)  # raises ValueError if unknown
         set_active_flavour(manifest)
@@ -354,7 +354,7 @@ class ChatSession:
         thread's index entry + checkpointed conversation (never memory), via the
         live checkpointer. If it was the CURRENT thread, follow with the fresh-
         thread path — the session can't keep pointing at a purged thread."""
-        from app.memory.checkpointer import delete_thread as _del
+        from ziro.memory.checkpointer import delete_thread as _del
 
         ok = await _del(thread_id, checkpointer=self.checkpointer)
         if thread_id == self.thread_id:
@@ -365,7 +365,7 @@ class ChatSession:
         """/user <id>: switch the memory scope. Always a FRESH thread — another
         user's thread is never implicitly resumed. Graph/llm/registry are
         untouched (user flows through the RunnableConfig, not the build)."""
-        from app.onboarding.users import touch_user
+        from ziro.state.users import touch_user
 
         touch_user(user_id)  # validates + stamps + sets last_user
         self._close_bash_session()
@@ -390,6 +390,6 @@ class ChatSession:
         """F27: tear down any persistent bash session bound to the CURRENT thread
         before we leave it, so a poisoned env / stray `cd` never leaks into the next
         thread. No-op unless shell ran in ``session: persistent`` mode."""
-        from app.tools.shell import close_bash_session
+        from ziro.tools.shell import close_bash_session
 
         close_bash_session(self.thread_id)

@@ -14,8 +14,8 @@ import tempfile
 
 import pytest
 
-from app.tools.shell import ShellGate, _cap_shell_output, _scrub_env, make_shell_tool
-from app.tools.shell_models import GateDecision, ShellConfig
+from ziro.tools.shell import ShellGate, _cap_shell_output, _scrub_env, make_shell_tool
+from ziro.tools.shell_models import GateDecision, ShellConfig
 
 
 # --------------------------------------------------------------------------- #
@@ -55,7 +55,7 @@ def test_shell_config_sandbox_with_launcher_ok():
 # load_shell_config — per-file fallback (mirrors load_webfetch_config)
 # --------------------------------------------------------------------------- #
 def test_load_shell_config_missing_file_yields_disabled():
-    from app.core.config import load_shell_config
+    from ziro.core.config import load_shell_config
 
     cfg = load_shell_config("definitely_missing_shell_policy.yaml")
     assert isinstance(cfg, ShellConfig)
@@ -63,7 +63,7 @@ def test_load_shell_config_missing_file_yields_disabled():
 
 
 def test_load_shell_config_reads_file():
-    from app.core.config import load_shell_config
+    from ziro.core.config import load_shell_config
 
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", delete=False, encoding="utf-8"
@@ -79,7 +79,7 @@ def test_load_shell_config_reads_file():
 
 
 def test_profile_load_shell_config_default_on():
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     cfg = get_agent_profile("default").load_shell_config()
     assert isinstance(cfg, ShellConfig)
@@ -217,13 +217,13 @@ class _NullStore:
 
 
 def _registry_with_shell(enabled: bool):
-    from app.tools.bootstrap import build_local_registry
+    from ziro.tools.bootstrap import build_local_registry
 
     class _Profile:
         agent_id = "test"
 
         def load_fs_config(self):
-            from app.fs.models import FsConfig
+            from ziro.fs.models import FsConfig
 
             return FsConfig()
 
@@ -231,17 +231,17 @@ def _registry_with_shell(enabled: bool):
             return ShellConfig(enabled=enabled)
 
         def load_handoff_config(self):
-            from app.handoff.models import HandoffConfig
+            from ziro.handoff.models import HandoffConfig
 
             return HandoffConfig(enabled=False)
 
         def load_webfetch_config(self):
-            from app.webfetch.models import WebFetchConfig
+            from ziro.webfetch.models import WebFetchConfig
 
             return WebFetchConfig(enabled=False)
 
         def load_clarify_config(self):
-            from app.clarify.models import ClarifyConfig
+            from ziro.clarify.models import ClarifyConfig
 
             return ClarifyConfig(enabled=False)
 
@@ -328,7 +328,7 @@ class _Ctx:
 
 
 def _read_audit_lines(monkeypatch, tmp_path):
-    import app.tools.shell_audit as audit
+    import ziro.tools.shell_audit as audit
 
     f = tmp_path / "shell-audit.jsonl"
     monkeypatch.setattr(audit, "_AUDIT_DIR", tmp_path)
@@ -410,7 +410,7 @@ def test_sandbox_executor_wraps_command_in_bash(tmp_path):
 # --------------------------------------------------------------------------- #
 import shutil  # noqa: E402
 
-from app.tools.shell import _resolve_bash  # noqa: E402
+from ziro.tools.shell import _resolve_bash  # noqa: E402
 
 _HAS_BASH = shutil.which("bash") is not None
 
@@ -460,7 +460,7 @@ def test_bash_interpreter_strips_crlf(tmp_path):
 # --------------------------------------------------------------------------- #
 # F27 Phase 4 — persistent bash session
 # --------------------------------------------------------------------------- #
-from app.tools.shell import (  # noqa: E402
+from ziro.tools.shell import (  # noqa: E402
     _to_bash_path,
     close_all_bash_sessions,
     close_bash_session,

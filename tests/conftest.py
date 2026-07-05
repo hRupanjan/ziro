@@ -34,6 +34,6 @@ def _reset_active_flavour():
     after every test, regardless of how it was set (set_active_flavour directly,
     apply_flavour_choice, an engine build, ...)."""
     yield
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
 
     set_active_flavour(None)

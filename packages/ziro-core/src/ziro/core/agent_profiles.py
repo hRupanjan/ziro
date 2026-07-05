@@ -61,12 +61,12 @@ MANIFEST = AGENTS_DIR / "registry.yaml"
 
 def _agents_root(layer: Path) -> Path:
     """The agents directory for a config layer. The bundled layer keeps agents
-    inside the package (``app/agents``); project/user layers use ``<layer>/agents``."""
+    inside the package (``ziro/agents``); project/user layers use ``<layer>/agents``."""
     return AGENTS_DIR if layer == PACKAGE_ROOT else layer / "agents"
 
 
 def _subagents_root(layer: Path) -> Path:
-    """The ``.subagents/`` directory for a config layer (bundled: ``app/agents/.subagents``)."""
+    """The ``.subagents/`` directory for a config layer (bundled: ``ziro/agents/.subagents``)."""
     return SUBAGENTS_DIR if layer == PACKAGE_ROOT else layer / ".subagents"
 
 
@@ -514,7 +514,7 @@ def get_subagent_profile(agent_id: str) -> AgentProfile:
 
 def _flavours_root(layer: Path) -> Path:
     """The flavours dir for a config layer. The bundled layer keeps flavours
-    inside the package (``app/flavours``, like agents); project/user layers use
+    inside the package (``ziro/flavours``, like agents); project/user layers use
     ``<layer>/flavours``."""
     return BUNDLED_FLAVOURS_DIR if layer == PACKAGE_ROOT else layer / "flavours"
 
@@ -524,7 +524,7 @@ def all_flavours() -> list["FlavourManifest"]:
     one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins.
 
     A flavour is a **folder** ``<flavours-root>/<name>/`` containing ``flavour.yaml``
-    (mirrors ``app/agents/<id>/``); ``load_flavour`` also reads that folder's sibling
+    (mirrors ``ziro/agents/<id>/``); ``load_flavour`` also reads that folder's sibling
     ``persona.md`` into ``.persona``, if present."""
     from ziro.core.flavours import load_flavour
 

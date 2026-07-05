@@ -31,7 +31,7 @@ from textual.markup import escape as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, Static
 
-from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 
 ButtonVariant = Literal["default", "primary", "success", "warning", "error"]
 

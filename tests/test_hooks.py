@@ -18,7 +18,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.tools import StructuredTool
 
-from app.hooks import (
+from ziro.hooks import (
     HookContext,
     HookDecision,
     HookEvent,
@@ -26,7 +26,7 @@ from app.hooks import (
     HookRegistry,
     HookRunner,
 )
-from app.hooks.models import HookSpec, HooksConfig, TOOL_EVENTS
+from ziro.hooks.models import HookSpec, HooksConfig, TOOL_EVENTS
 
 
 # ---------------------------------------------------------------------------
@@ -107,7 +107,7 @@ def test_hook_context_apply_sets_tool_result():
 # ---------------------------------------------------------------------------
 
 def test_load_hooks_config_missing_file_returns_default(tmp_path):
-    from app.core.config import load_hooks_config
+    from ziro.core.config import load_hooks_config
 
     cfg = load_hooks_config(tmp_path / "nope.yaml")
     assert isinstance(cfg, HooksConfig)
@@ -116,7 +116,7 @@ def test_load_hooks_config_missing_file_returns_default(tmp_path):
 
 
 def test_load_hooks_config_reads_file(tmp_path):
-    from app.core.config import load_hooks_config
+    from ziro.core.config import load_hooks_config
 
     p = tmp_path / "hooks.yaml"
     p.write_text(textwrap.dedent("""
@@ -265,7 +265,7 @@ def test_callable_python_none_returns_allow():
         return None
 
     setattr(sys.modules[__name__], "_none_fn", fn)
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     c = build_callable(_spec("h", python=f"{__name__}:_none_fn"))
     assert c(_ctx()).verb == "allow"
@@ -276,7 +276,7 @@ def test_callable_python_dict_coerced():
         return {"verb": "deny", "reason": "x"}
 
     setattr(sys.modules[__name__], "_dict_fn", fn)
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     c = build_callable(_spec("h", python=f"{__name__}:_dict_fn"))
     d = c(_ctx())
@@ -284,14 +284,14 @@ def test_callable_python_dict_coerced():
 
 
 def test_callable_python_bad_path_raises():
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     with pytest.raises(ValueError):
         build_callable(_spec("h", python="no_colon_here"))
 
 
 def test_callable_neither_python_nor_shell_is_allow():
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     c = build_callable(_spec("h"))
     assert c(_ctx()).verb == "allow"
@@ -307,7 +307,7 @@ def _script(tmp_path, body: str) -> str:
 
 def test_callable_shell_exit0_allows(tmp_path):
 
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     cmd = _script(tmp_path, "import sys; sys.exit(0)")
     c = build_callable(_spec("h", shell=cmd))
@@ -316,7 +316,7 @@ def test_callable_shell_exit0_allows(tmp_path):
 
 def test_callable_shell_exit2_denies(tmp_path):
 
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     cmd = _script(tmp_path, "import sys; sys.stderr.write('blocked'); sys.exit(2)")
     c = build_callable(_spec("h", shell=cmd))
@@ -327,7 +327,7 @@ def test_callable_shell_exit2_denies(tmp_path):
 
 def test_callable_shell_stdout_json_decision(tmp_path):
 
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     cmd = _script(tmp_path, "print('{\"verb\": \"deny\", \"reason\": \"j\"}')")
     c = build_callable(_spec("h", shell=cmd))
@@ -337,7 +337,7 @@ def test_callable_shell_stdout_json_decision(tmp_path):
 
 def test_callable_shell_timeout_uses_on_error(tmp_path):
 
-    from app.hooks.callables import build_callable
+    from ziro.hooks.callables import build_callable
 
     cmd = _script(tmp_path, "import time; time.sleep(5)")
     c = build_callable(_spec("h", shell=cmd, timeout_s=0.2, on_error="deny"))
@@ -350,7 +350,7 @@ def test_callable_shell_timeout_uses_on_error(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_profile_load_hooks_config_from_agent_dir(tmp_path):
-    from app.core.agent_profiles import AgentProfile
+    from ziro.core.agent_profiles import AgentProfile
 
     (tmp_path / "hooks.yaml").write_text(textwrap.dedent("""
         enabled: true
@@ -367,7 +367,7 @@ def test_profile_load_hooks_config_from_agent_dir(tmp_path):
 
 
 def test_profile_load_hooks_config_missing_is_default(tmp_path):
-    from app.core.agent_profiles import AgentProfile
+    from ziro.core.agent_profiles import AgentProfile
 
     prof = AgentProfile(
         agent_id="x", name="X", description="", config_dir=tmp_path,
@@ -402,7 +402,7 @@ def _run(coro):
 
 
 def test_pre_tool_deny_blocks_invocation():
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     recorder = {}
     tool = _spy_tool("spy", recorder)
@@ -430,7 +430,7 @@ def test_pre_tool_deny_blocks_invocation():
 
 
 def test_pre_tool_modify_merges_args():
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     recorder = {}
     tool = _spy_tool("spy", recorder)
@@ -454,7 +454,7 @@ def test_pre_tool_modify_merges_args():
 
 
 def test_post_tool_modify_rewrites_result():
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     recorder = {}
     tool = _spy_tool("spy", recorder)
@@ -477,7 +477,7 @@ def test_post_tool_modify_rewrites_result():
 
 
 def test_pre_tool_interrupt_degrades_to_notice():
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     recorder = {}
     tool = _spy_tool("spy", recorder)
@@ -503,7 +503,7 @@ def test_pre_tool_interrupt_degrades_to_notice():
 
 def test_no_op_when_no_runner():
     """Default (no runner) path: tool runs normally, no hook interference."""
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     recorder = {}
     tool = _spy_tool("spy", recorder)
@@ -519,7 +519,7 @@ def test_no_op_when_no_runner():
 
 def test_post_turn_fires_once_per_final_reply():
     """post_turn fires only on a tool-call-free final reply, not on tool re-entry."""
-    from app.graph.nodes import make_agent_node
+    from ziro.graph.nodes import make_agent_node
 
     fired = []
 
@@ -544,7 +544,7 @@ def test_post_turn_fires_once_per_final_reply():
 
     store = MagicMock()
 
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
     profile = get_agent_profile("default")
 
     node = make_agent_node(fake_llm, registry, [], [], store, profile, runner=runner)
@@ -557,7 +557,7 @@ def test_post_turn_fires_once_per_final_reply():
 
 def test_post_turn_does_not_fire_on_tool_call_reply():
     """When the reply has tool_calls, the turn is not final → post_turn skipped."""
-    from app.graph.nodes import make_agent_node
+    from ziro.graph.nodes import make_agent_node
 
     fired = []
 
@@ -580,7 +580,7 @@ def test_post_turn_does_not_fire_on_tool_call_reply():
     registry.get.return_value = []
     registry.all_descriptors.return_value = []
 
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
     profile = get_agent_profile("default")
 
     node = make_agent_node(fake_llm, registry, [], [], MagicMock(), profile, runner=runner)

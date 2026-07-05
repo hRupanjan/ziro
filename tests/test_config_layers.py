@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.core import paths, trust
+from ziro.core import paths, trust
 
 
 @pytest.fixture
@@ -101,7 +101,7 @@ def test_trust_all_escape_hatch(monkeypatch, layers_env) -> None:
 
 # --- layered discovery + override ------------------------------------------
 
-from app.core import agent_profiles as ap  # noqa: E402
+from ziro.core import agent_profiles as ap  # noqa: E402
 
 
 def _project_agent(proj: Path, agent_id: str) -> Path:

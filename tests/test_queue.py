@@ -12,9 +12,9 @@ import asyncio
 
 import pytest
 
-from app.queue.inflight import InflightBuffer
-from app.queue.models import JobStatus, QueueConfig, QueuedJob
-from app.queue.worker import JobRegistry, WorkerPool
+from ziro.queue.inflight import InflightBuffer
+from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
+from ziro.queue.worker import JobRegistry, WorkerPool
 
 
 # --------------------------------------------------------------------------- #
@@ -81,7 +81,7 @@ def test_queued_job_round_trip_serialization():
 
 
 def test_load_queue_config_missing_file_yields_disabled():
-    from app.core.config import load_queue_config
+    from ziro.core.config import load_queue_config
 
     cfg = load_queue_config("definitely_missing_queue_policy.yaml")
     assert cfg.enabled is False
@@ -154,15 +154,15 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
     build_graph would read job B's flavour (the assertion below would fail);
     WITH it, each build sees its own. We capture the flavour active at each job's
     build_graph, keyed by the (corrected) agent id, and assert the mapping."""
-    import app.core.agent_profiles as ap_mod
-    import app.core.config as config_mod
-    import app.graph.graph as graph_mod
-    import app.io.attachments as attach_mod
-    import app.tools.bootstrap as bootstrap_mod
-    import app.tools.mcp_manager as mcp_mod
+    import ziro.core.agent_profiles as ap_mod
+    import ziro.core.config as config_mod
+    import ziro.graph.graph as graph_mod
+    import ziro.io.attachments as attach_mod
+    import ziro.tools.bootstrap as bootstrap_mod
+    import ziro.tools.mcp_manager as mcp_mod
     from langchain_core.messages import AIMessage
 
-    from app.core.flavour_runtime import active_flavour
+    from ziro.core.flavour_runtime import active_flavour
 
     captured: dict[str, str | None] = {}
 
@@ -230,12 +230,12 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
     """A tighter lock check: while one job holds the build lock (inside its build
     window), a second job cannot enter its own window — proving the activate→build
     span is mutually exclusive even though the RUN stays concurrent."""
-    import app.core.agent_profiles as ap_mod
-    import app.core.config as config_mod
-    import app.graph.graph as graph_mod
-    import app.io.attachments as attach_mod
-    import app.tools.bootstrap as bootstrap_mod
-    import app.tools.mcp_manager as mcp_mod
+    import ziro.core.agent_profiles as ap_mod
+    import ziro.core.config as config_mod
+    import ziro.graph.graph as graph_mod
+    import ziro.io.attachments as attach_mod
+    import ziro.tools.bootstrap as bootstrap_mod
+    import ziro.tools.mcp_manager as mcp_mod
     from langchain_core.messages import AIMessage
 
     in_window = {"count": 0, "max": 0}

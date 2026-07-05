@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.core import paths
+from ziro.core import paths
 
 
 def test_package_root_is_repo_root() -> None:
@@ -74,13 +74,13 @@ def test_user_root_honors_ziro_home(monkeypatch, tmp_path: Path) -> None:
 
 def test_fs_tools_anchor_to_workspace_root() -> None:
     # Confinement re-anchored from PROJECT_ROOT to WORKSPACE_ROOT (C2).
-    from app.fs import tools as fs_tools
+    from ziro.fs import tools as fs_tools
 
     assert hasattr(fs_tools, "WORKSPACE_ROOT")
 
 
 def test_shell_gate_anchors_to_workspace_root() -> None:
-    import app.tools.shell as shell
+    import ziro.tools.shell as shell
 
     assert hasattr(shell, "WORKSPACE_ROOT")
 

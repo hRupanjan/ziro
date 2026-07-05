@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from app.core.paths import BUNDLED_AGENTS_DIR, CONFIG_DIRNAME
+from ziro.core.paths import BUNDLED_AGENTS_DIR, CONFIG_DIRNAME
 
 
 def _write_meta(path: Path, agent_id: str) -> None:
@@ -53,7 +53,7 @@ def init_project(
     ``default_agent`` and write its policy overrides (F22)."""
     manifest = None
     if flavour:
-        from app.core.agent_profiles import get_flavour
+        from ziro.core.agent_profiles import get_flavour
 
         manifest = get_flavour(flavour)  # raises on unknown
         agent_id = manifest.default_agent
@@ -92,7 +92,7 @@ def init_project(
 
     # Trust the directory you just created so its policies load right away.
     try:
-        from app.core import trust
+        from ziro.core import trust
 
         trust.record_trust(target)
     except Exception:  # noqa: BLE001 — trust recording is best-effort
@@ -116,8 +116,8 @@ def main() -> None:
 
     # F22: run a managed capability add for each capability the flavour lists.
     if args.flavour:
-        from app.capabilities.manager import build_session_manager
-        from app.core.agent_profiles import get_agent_profile, get_flavour
+        from ziro.capabilities.manager import build_session_manager
+        from ziro.core.agent_profiles import get_agent_profile, get_flavour
 
         manifest = get_flavour(args.flavour)
         profile = get_agent_profile(manifest.default_agent)

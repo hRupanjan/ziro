@@ -8,7 +8,7 @@ run on a worker thread.
 
 Store API note: the LangGraph ``BaseStore`` (``SqliteStore`` dev /
 ``PostgresStore`` prod) exposes ``put`` / ``get`` / ``search`` SYNCHRONOUSLY (see
-``app/memory/store.py``). ``JobRegistry`` wraps every mutation in one
+``ziro/memory/store.py``). ``JobRegistry`` wraps every mutation in one
 ``asyncio.Lock``-guarded path (so concurrent workers can't interleave a write), but
 the put/get/search calls themselves are sync.
 """

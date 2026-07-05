@@ -1,7 +1,7 @@
 """Single-file subagent definition: ``*.agent.md`` (YAML frontmatter + Markdown body).
 
 The harness-standard persona format (one file = one agent), used by the **subagent**
-flow. Subagent definitions live in ``app/agents/.subagents/<id>.agent.md`` and are
+flow. Subagent definitions live in ``ziro/agents/.subagents/<id>.agent.md`` and are
 fully self-contained — no sibling YAML policy files. The frontmatter carries the
 metadata, the allowed tools/namespaces, and the scoped skills; the Markdown body is
 the system prompt::

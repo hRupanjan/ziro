@@ -31,8 +31,8 @@ from textual.widgets import Button, DataTable, Markdown, Static
 from app.tui.theme import active
 
 if TYPE_CHECKING:
-    from app.tools.mcp_manager import McpManager
-    from app.tools.mcp_models import ServerStatus
+    from ziro.tools.mcp_manager import McpManager
+    from ziro.tools.mcp_models import ServerStatus
 
 # How often the panel re-polls manager.status() for background state changes
 # (drops, reconnect-retries, OAuth completion). Diff-based: a tick only repaints

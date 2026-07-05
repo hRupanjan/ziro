@@ -120,9 +120,9 @@ python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>        # set an age
 python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag --skills x  # scaffold a single-file subagent
 python -m app.cli.manage_agents remove-subagent <AGENT_ID>          # delete a subagent definition
 python -m app.cli.run_scenarios                                      # replay scenario files in tmp/
-python -m app.rag.indexer <path>                                     # index docs (dir, .txt, or .pdf)
+python -m ziro.rag.indexer <path>                                    # index docs (dir, .txt, or .pdf)
 python -m skills.loader                                              # index all SKILL.md files
-python -m app.tools.indexer                                          # re-index tool descriptions
+python -m ziro.tools.indexer                                         # re-index tool descriptions
 python -m app.tui.demo                                               # scripted TUI demo (UI peek); textual serve "python -m app.tui.demo" for a browser demo
 mypy .                                                               # type check
 pytest tests/test_tui_snapshots.py --snapshot-update                 # regenerate TUI SVG snapshot baselines after a UI change
@@ -425,7 +425,7 @@ Policies are declared in the agent's `guardrails_policy.yaml`. Each rule referen
 
 **Add documents:**
 ```bash
-python -m app.rag.indexer ./my-docs/
+python -m ziro.rag.indexer ./my-docs/
 ```
 
 **Add a skill:**

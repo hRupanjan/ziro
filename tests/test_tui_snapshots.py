@@ -24,11 +24,11 @@ class _FakeProfile:
     voice_enabled: bool = False
 
     def load_voice_config(self):
-        from app.voice.models import VoiceConfig
+        from ziro.voice.models import VoiceConfig
         return VoiceConfig(enabled=self.voice_enabled)
 
     def load_compaction_config(self):
-        from app.compaction.models import CompactionConfig
+        from ziro.compaction.models import CompactionConfig
         return CompactionConfig(
             model_context_window=10000, reserved_output_tokens=1000,
             schema_headroom_pct=0.05, trigger_pct=0.75,
@@ -90,7 +90,7 @@ def test_context_meter_hot(snap_compare):
 
 
 def test_approval_modal(snap_compare):
-    from app.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
 
     async def run_before(pilot):
         req = InterruptRequest(
@@ -112,7 +112,7 @@ def test_approval_modal(snap_compare):
 
 
 def test_question_modal(snap_compare):
-    from app.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
 
     async def run_before(pilot):
         req = InterruptRequest(
@@ -198,7 +198,7 @@ def test_live_stream_midturn(snap_compare):
 
 
 def test_live_stream_completed(snap_compare):
-    from app.cli.runner import TurnResult
+    from ziro.runtime.runner import TurnResult
 
     async def run_before(pilot):
         app = pilot.app

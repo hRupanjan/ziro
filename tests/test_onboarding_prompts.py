@@ -35,7 +35,7 @@ def test_console_flow_first_run(iso, monkeypatch):
     user, flavour, agent, thread = prompts.run_flow_console(state)
     assert user == "ribhu" and thread is None and agent and flavour == "research"
 
-    from app.onboarding.env_store import read_env_file
+    from ziro.state.env_store import read_env_file
 
     assert read_env_file()["OPENROUTER_API_KEY"] == "sk-or-console"
 
@@ -129,7 +129,7 @@ def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
     user env file → blank Enter keeps it, skipping validation entirely (the
     validator stub fails the test if called)."""
     from app.onboarding import prompts, users
-    from app.onboarding.env_store import persist_env, read_env_file
+    from ziro.state.env_store import persist_env, read_env_file
     from app.onboarding.flow import build_initial_state
 
     persist_env({"OPENROUTER_API_KEY": "sk-or-old1234"})
@@ -209,8 +209,8 @@ def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):
     """flavour-core invariant: the agent console prompt lists ONLY the active
     flavour's member agents, and the resolved pick is always one of them —
     an out-of-flavour agent is never offered."""
-    from app.core.agent_profiles import get_flavour
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.agent_profiles import get_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
     from app.onboarding import prompts
     from app.onboarding.flow import FlowState
 

@@ -2,10 +2,15 @@
 
 Three roots replace the single repo-anchored ``PROJECT_ROOT``:
 
-- ``PACKAGE_ROOT`` — the bundled code root (the dir holding the ``app/`` package).
-  Bundled defaults live here: agents (``app/agents``), skills (``skills/``),
-  themes. In an installed wheel this is site-packages; in a dev checkout it is
-  the repo root. This is the old ``PROJECT_ROOT`` value.
+- ``PACKAGE_ROOT`` — the bundled code root. ``ZIRO_PKG_DIR`` (this module's
+  grandparent, i.e. ``packages/ziro-core/src/ziro``) is always the engine
+  package dir; ``_find_repo_root()`` walks up from there for the nearest
+  ancestor holding both ``pyproject.toml`` and a ``packages/`` dir. In a
+  source checkout that ancestor is the monorepo root and becomes
+  ``PACKAGE_ROOT`` (bundled defaults live under it: agents (``ziro/agents``),
+  skills (``skills/``), themes). In an installed wheel no such ancestor exists,
+  so ``PACKAGE_ROOT`` falls back to ``ZIRO_PKG_DIR.parent`` (site-packages).
+  This is the old ``PROJECT_ROOT`` value.
 - ``WORKSPACE_ROOT`` — the project / working directory. The **confinement
   anchor** for the fs tools, ``ShellGate``, and RAG, and the home of
   *per-project* data (checkpoints, FAISS, audit, logs, transcripts).

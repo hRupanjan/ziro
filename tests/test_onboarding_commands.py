@@ -57,7 +57,7 @@ def test_settings_command_repl_persists_and_queues_rebuild(iso, monkeypatch):
     from rich.console import Console
 
     from app.commands.builtins import _settings
-    from app.onboarding.env_store import read_env_file
+    from ziro.state.env_store import read_env_file
 
     s = _session()
     s.active_model = "google/gemini-2.5-flash-lite"
@@ -204,7 +204,7 @@ def test_thread_noarg_lists(iso):
 # --------------------------------------------------------------------------- #
 
 async def test_chat_session_delete_thread_calls_orchestrator_with_checkpointer(iso, monkeypatch):
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     calls: list[tuple[str, object]] = []
 
@@ -225,7 +225,7 @@ async def test_chat_session_delete_thread_calls_orchestrator_with_checkpointer(i
 
 
 async def test_chat_session_delete_thread_current_thread_starts_fresh(iso, monkeypatch):
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     async def fake_delete(thread_id, *, checkpointer=None):
         return True

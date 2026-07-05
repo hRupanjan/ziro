@@ -1,9 +1,9 @@
 from langgraph.store.memory import InMemoryStore
 
-from app.fs.models import FsConfig
-from app.fs.tools import make_fs_tools, make_fs_write_tools
-from app.tools.bootstrap import build_local_registry
-from app.tools.registry import ToolRegistry
+from ziro.fs.models import FsConfig
+from ziro.fs.tools import make_fs_tools, make_fs_write_tools
+from ziro.tools.bootstrap import build_local_registry
+from ziro.tools.registry import ToolRegistry
 
 
 def test_fs_tools_registered_by_default():

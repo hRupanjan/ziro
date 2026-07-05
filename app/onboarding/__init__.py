@@ -2,5 +2,5 @@
 
 Torch-free, config-free foundations: the user env layer (~/.ziro/.env), the
 users registry, the threads index, and the pure launch-flow decision function.
-Nothing in this package may import ``app.core.config`` (it freezes env vars
+Nothing in this package may import ``ziro.core.config`` (it freezes env vars
 into module constants at import — the wizard must run first)."""

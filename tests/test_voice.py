@@ -16,9 +16,9 @@ from pathlib import Path
 
 import pytest
 
-import app.voice.backends as backends
-from app.core.config import load_voice_config
-from app.voice.backends import (
+import ziro.voice.backends as backends
+from ziro.core.config import load_voice_config
+from ziro.voice.backends import (
     CloudSTT,
     CloudTTS,
     FasterWhisperSTT,
@@ -28,8 +28,8 @@ from app.voice.backends import (
     make_stt_backend,
     make_tts_backend,
 )
-from app.voice.models import VoiceConfig
-from app.voice.pipeline import VoiceSession, capture_audio
+from ziro.voice.models import VoiceConfig
+from ziro.voice.pipeline import VoiceSession, capture_audio
 
 
 # --------------------------------------------------------------------------- #
@@ -111,7 +111,7 @@ def test_load_voice_config_overrides(tmp_path: Path):
 # AgentProfile.load_voice_config — per-file fallback
 # --------------------------------------------------------------------------- #
 def test_agent_profile_load_voice_config_per_agent(tmp_path: Path):
-    from app.core.agent_profiles import AgentProfile
+    from ziro.core.agent_profiles import AgentProfile
 
     cfg_dir = tmp_path / "agent"
     cfg_dir.mkdir()
@@ -125,7 +125,7 @@ def test_agent_profile_load_voice_config_per_agent(tmp_path: Path):
 
 
 def test_agent_profile_load_voice_config_root_fallback(tmp_path: Path, monkeypatch):
-    from app.core.agent_profiles import AgentProfile
+    from ziro.core.agent_profiles import AgentProfile
 
     # Per-agent dir has NO voice_policy.yaml → falls back to project root (cwd here).
     monkeypatch.chdir(tmp_path)
@@ -201,7 +201,7 @@ def test_session_listen_returns_transcription(monkeypatch):
     cfg = VoiceConfig()
     # capture_audio is monkeypatched so no audio device is touched.
     monkeypatch.setattr(
-        "app.voice.pipeline.capture_audio", lambda c: b"WAVBYTES"
+        "ziro.voice.pipeline.capture_audio", lambda c: b"WAVBYTES"
     )
     sess = _session(cfg, _StubSTT("spoken text"), _StubTTS())
     assert sess.listen() == "spoken text"
@@ -211,7 +211,7 @@ def test_session_speak_calls_play_audio_with_bytes(monkeypatch):
     cfg = VoiceConfig()
     played: dict = {}
     monkeypatch.setattr(
-        "app.voice.pipeline.play_audio",
+        "ziro.voice.pipeline.play_audio",
         lambda audio, c: played.update(audio=audio, cfg=c),
     )
     tts = _StubTTS(b"SOUND")
@@ -223,7 +223,7 @@ def test_session_speak_calls_play_audio_with_bytes(monkeypatch):
 
 def test_session_speak_truncates_over_max_tts_chars(monkeypatch):
     cfg = VoiceConfig(max_tts_chars=10)
-    monkeypatch.setattr("app.voice.pipeline.play_audio", lambda audio, c: None)
+    monkeypatch.setattr("ziro.voice.pipeline.play_audio", lambda audio, c: None)
     tts = _StubTTS()
     sess = _session(cfg, _StubSTT(), tts)
     sess.speak("x" * 50)
@@ -235,7 +235,7 @@ def test_session_speak_empty_is_noop(monkeypatch):
     cfg = VoiceConfig()
     called = {"n": 0}
     monkeypatch.setattr(
-        "app.voice.pipeline.play_audio",
+        "ziro.voice.pipeline.play_audio",
         lambda audio, c: called.__setitem__("n", called["n"] + 1),
     )
     sess = _session(cfg, _StubSTT(), _StubTTS())
@@ -245,14 +245,14 @@ def test_session_speak_empty_is_noop(monkeypatch):
 
 def test_session_listen_fail_open(monkeypatch):
     cfg = VoiceConfig()
-    monkeypatch.setattr("app.voice.pipeline.capture_audio", lambda c: b"X")
+    monkeypatch.setattr("ziro.voice.pipeline.capture_audio", lambda c: b"X")
     sess = _session(cfg, _StubSTT(raises=True), _StubTTS())
     assert sess.listen() == ""  # swallowed, fail-open
 
 
 def test_session_speak_fail_open(monkeypatch):
     cfg = VoiceConfig(fail_open=True)
-    monkeypatch.setattr("app.voice.pipeline.play_audio", lambda audio, c: None)
+    monkeypatch.setattr("ziro.voice.pipeline.play_audio", lambda audio, c: None)
     sess = _session(cfg, _StubSTT(), _StubTTS(raises=True))
     # raising TTS is swallowed → no exception
     assert sess.speak("hi") is None
@@ -260,7 +260,7 @@ def test_session_speak_fail_open(monkeypatch):
 
 def test_session_speak_fail_closed_reraises(monkeypatch):
     cfg = VoiceConfig(fail_open=False)
-    monkeypatch.setattr("app.voice.pipeline.play_audio", lambda audio, c: None)
+    monkeypatch.setattr("ziro.voice.pipeline.play_audio", lambda audio, c: None)
     sess = _session(cfg, _StubSTT(), _StubTTS(raises=True))
     with pytest.raises(RuntimeError):
         sess.speak("hi")

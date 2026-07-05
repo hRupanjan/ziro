@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from app.clarify.models import ClarifyConfig, Question, QuestionOption
+from ziro.clarify.models import ClarifyConfig, Question, QuestionOption
 
 
 def test_clarify_config_defaults():
@@ -54,7 +54,7 @@ import tempfile
 
 
 def test_load_clarify_config_missing_file_yields_defaults():
-    from app.core.config import load_clarify_config
+    from ziro.core.config import load_clarify_config
 
     cfg = load_clarify_config("definitely_missing_clarify_policy.yaml")
     assert isinstance(cfg, ClarifyConfig)
@@ -62,7 +62,7 @@ def test_load_clarify_config_missing_file_yields_defaults():
 
 
 def test_load_clarify_config_reads_file():
-    from app.core.config import load_clarify_config
+    from ziro.core.config import load_clarify_config
 
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", delete=False, encoding="utf-8"
@@ -78,7 +78,7 @@ def test_load_clarify_config_reads_file():
 
 
 def test_profile_load_clarify_config():
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     profile = get_agent_profile("researcher")
     cfg = profile.load_clarify_config()
@@ -103,7 +103,7 @@ def _questions_payload():
 
 
 def _get_clarify_tool(cfg=None):
-    from app.clarify.tools import make_clarify_tools
+    from ziro.clarify.tools import make_clarify_tools
 
     tools = make_clarify_tools(cfg or ClarifyConfig())
     assert len(tools) == 1
@@ -119,7 +119,7 @@ def test_ask_user_question_raises_interrupt_and_formats_human_answer(monkeypatch
         captured.update(payload)
         return {"action": "answered", "payload": {"answers": {"Auth method": ["OAuth"]}}}
 
-    monkeypatch.setattr("app.graph.interrupts.interrupt", fake_interrupt)
+    monkeypatch.setattr("ziro.graph.interrupts.interrupt", fake_interrupt)
     tool = _get_clarify_tool()
     out = tool.invoke({"questions": _questions_payload()})
     assert captured["kind"] == "ask_user_question"
@@ -128,7 +128,7 @@ def test_ask_user_question_raises_interrupt_and_formats_human_answer(monkeypatch
 
 def test_ask_user_question_formats_multi_select_answer(monkeypatch):
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: {"action": "answered", "payload": {"answers": {"Auth method": ["OAuth", "API key"]}}},
     )
     tool = _get_clarify_tool()
@@ -138,7 +138,7 @@ def test_ask_user_question_formats_multi_select_answer(monkeypatch):
 
 def test_ask_user_question_formats_other_freetext_answer(monkeypatch):
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: {"action": "answered", "payload": {"answers": {"Auth method": "Other: SAML"}}},
     )
     tool = _get_clarify_tool()
@@ -148,7 +148,7 @@ def test_ask_user_question_formats_other_freetext_answer(monkeypatch):
 
 def test_ask_user_question_headless_best_effort_default(monkeypatch):
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: {"action": "__best_effort__", "source": "policy"},
     )
     tool = _get_clarify_tool()
@@ -159,7 +159,7 @@ def test_ask_user_question_headless_best_effort_default(monkeypatch):
 
 def test_ask_user_question_headless_blank_action_treated_as_best_effort(monkeypatch):
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: {"action": "", "source": "policy"},
     )
     tool = _get_clarify_tool()
@@ -187,7 +187,7 @@ def test_ask_user_question_max_questions_config_cannot_widen_past_schema_ceiling
 
 
 def test_ask_user_question_rejects_too_many_options_per_config(monkeypatch):
-    monkeypatch.setattr("app.graph.interrupts.interrupt", lambda payload: {"action": "answered", "payload": {"answers": {}}})
+    monkeypatch.setattr("ziro.graph.interrupts.interrupt", lambda payload: {"action": "answered", "payload": {"answers": {}}})
     cfg = ClarifyConfig(max_options=2)
     tool = _get_clarify_tool(cfg)
     questions = _questions_payload()
@@ -202,7 +202,7 @@ def test_ask_user_question_rejects_too_many_options_per_config(monkeypatch):
 def test_bootstrap_registers_clarify_tool():
     from langgraph.store.memory import InMemoryStore
 
-    from app.tools.bootstrap import build_local_registry
+    from ziro.tools.bootstrap import build_local_registry
 
     registry = build_local_registry(InMemoryStore())
     names = [d.qualified_name for d in registry.all_descriptors()]
@@ -212,7 +212,7 @@ def test_bootstrap_registers_clarify_tool():
 def test_bootstrap_skips_clarify_tool_when_disabled(monkeypatch):
     from langgraph.store.memory import InMemoryStore
 
-    from app.tools import bootstrap
+    from ziro.tools import bootstrap
 
     monkeypatch.setattr(
         bootstrap, "load_clarify_config", lambda: ClarifyConfig(enabled=False)
@@ -226,7 +226,7 @@ def test_bootstrap_skips_clarify_tool_when_disabled(monkeypatch):
 
 
 def test_clarify_tool_is_core_for_all_shipped_agents():
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     for agent_id in ("default", "researcher", "researcher_docker"):
         policy = get_agent_profile(agent_id).load_tool_policy()
@@ -234,9 +234,9 @@ def test_clarify_tool_is_core_for_all_shipped_agents():
 
 
 def test_clarify_tool_excluded_from_subagents_by_rights_intersection():
-    from app.core.agent_profiles import get_subagent_profile
-    from app.subagents.orchestrator import resolve_child_allowed
-    from app.tools.bootstrap import build_local_registry
+    from ziro.core.agent_profiles import get_subagent_profile
+    from ziro.subagents.orchestrator import resolve_child_allowed
+    from ziro.tools.bootstrap import build_local_registry
     from langgraph.store.memory import InMemoryStore
 
     registry = build_local_registry(InMemoryStore())

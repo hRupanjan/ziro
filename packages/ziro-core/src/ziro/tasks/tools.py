@@ -1,9 +1,9 @@
 """write_todos / update_todo — Command-returning state-mutating tools.
 
-Mirrors the load_tools / unload_tools pattern in app/tools/meta_tools.py:
+Mirrors the load_tools / unload_tools pattern in ziro/tools/meta_tools.py:
 each returns ``Command(update={...})`` with a ``messages`` ack keyed to the
 injected ``tool_call_id``, so the existing tool-node Command merge
-(app/graph/nodes.py) answers every call and applies the ``todos`` update through
+(ziro/graph/nodes.py) answers every call and applies the ``todos`` update through
 ``_merge_todos`` with no special handling.
 """
 

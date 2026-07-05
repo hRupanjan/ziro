@@ -3,7 +3,7 @@
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 
-from app.graph.graph import (
+from ziro.graph.graph import (
     _FALLBACK_TEXT,
     _REPROMPT_NUDGE,
     _empty_reply_streak,
@@ -12,7 +12,7 @@ from app.graph.graph import (
     make_reply_fallback_node,
     make_reprompt_node,
 )
-from app.graph.state import AgentState, extract_text
+from ziro.graph.state import AgentState, extract_text
 
 
 def _ai_reasoning_only():

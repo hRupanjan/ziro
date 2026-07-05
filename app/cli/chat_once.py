@@ -23,9 +23,9 @@ import asyncio
 import json
 import sys
 
-from app.core.agent_profiles import select_profile
-from app.memory.checkpointer import get_checkpointer
-from app.memory.store import get_store
+from ziro.core.agent_profiles import select_profile
+from ziro.memory.checkpointer import get_checkpointer
+from ziro.memory.store import get_store
 
 
 def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
@@ -34,13 +34,13 @@ def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     one exists). ``None`` otherwise (no flavour scoping — today's behavior)."""
     if flag:
         return flag
-    from app.onboarding.users import last_flavour
+    from ziro.state.users import last_flavour
 
     resolved = last_flavour(user_id)
     if resolved:
         return resolved
     try:
-        from app.core.agent_profiles import list_flavour_names
+        from ziro.core.agent_profiles import list_flavour_names
 
         names = list_flavour_names()
     except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
@@ -96,7 +96,7 @@ async def run(
     # (app/cli/runner.py). chat_once keeps its prefix preprocessing + submit/status
     # surface but delegates the actual turn so there is one copy of the loop and the
     # JSON contract (TurnResult.to_json) cannot drift from the TUI / -p paths.
-    from app.cli.runner import print_once
+    from ziro.runtime.runner import print_once
 
     return await print_once(
         user_id=user_id, message=message, thread_id=thread_id,
@@ -117,7 +117,7 @@ async def submit(
     in the agent's ``queue_policy.yaml`` (default OFF). ``flavour`` (flavour-core,
     resolved by the caller) is stored on the job so the worker scopes its build to
     the same flavour a foreground turn would."""
-    from app.queue.worker import JobRegistry, WorkerPool
+    from ziro.queue.worker import JobRegistry, WorkerPool
 
     profile = select_profile(agent, interactive=False)
     qcfg = profile.load_queue_config()
@@ -140,7 +140,7 @@ async def submit(
 async def status(user_id: str, job_id: str) -> dict:
     """F13 level (b): poll a job (or list all of a user's jobs) — store-only, so it
     works in a different process / after a restart (the persistence guarantee)."""
-    from app.queue.worker import JobRegistry
+    from ziro.queue.worker import JobRegistry
 
     with get_store() as store:
         reg = JobRegistry(store)
@@ -187,8 +187,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    from app.onboarding.env_store import load_env_layers
-    from app.onboarding.users import last_user
+    from ziro.state.env_store import load_env_layers
+    from ziro.state.users import last_user
 
     load_env_layers()
     user_id = args.user or last_user()

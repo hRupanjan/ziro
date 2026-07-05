@@ -76,7 +76,7 @@ def compute_steps(state: FlowState) -> list[Step]:
 
 
 def _refresh_thread_count(state: FlowState) -> None:
-    from app.onboarding.threads_index import threads_for
+    from ziro.state.threads_index import threads_for
 
     state.thread_count = (
         len(threads_for(state.user_id, state.flavour)) if state.user_id else 0
@@ -85,11 +85,11 @@ def _refresh_thread_count(state: FlowState) -> None:
 
 def apply_user(state: FlowState, user_id: str) -> None:
     """Fold a resolved user in: touch the registry, refresh their threads."""
-    from app.onboarding.users import touch_user
+    from ziro.state.users import touch_user
 
     touch_user(user_id)
     state.user_id = user_id
-    from app.onboarding.threads_index import backfill_if_missing
+    from ziro.state.threads_index import backfill_if_missing
 
     backfill_if_missing()
     _refresh_thread_count(state)
@@ -102,8 +102,8 @@ def apply_flavour_choice(state: FlowState, name: str) -> None:
     ``agent_count`` to that flavour's own member-agent tally, and refresh
     ``thread_count`` to that flavour's own threads (flavour-core, Phase C —
     ``threads_for`` filters by flavour)."""
-    from app.core.agent_profiles import flavour_agents, get_flavour
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.agent_profiles import flavour_agents, get_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
 
     state.flavour = name
     set_active_flavour(get_flavour(name))
@@ -113,7 +113,7 @@ def apply_flavour_choice(state: FlowState, name: str) -> None:
     # last flavour). Only the /flavour command persisted this before, so a flavour
     # chosen at LAUNCH was re-asked every time — persist it here too.
     if state.user_id:
-        from app.onboarding.users import set_last_flavour
+        from ziro.state.users import set_last_flavour
 
         set_last_flavour(state.user_id, name)
 
@@ -125,7 +125,7 @@ def apply_thread_choice(state: FlowState, thread_id: str | None) -> None:
         return
     state.thread_id = thread_id
     if state.agent_id is None:
-        from app.onboarding.threads_index import load_index
+        from ziro.state.threads_index import load_index
 
         entry = load_index().get(thread_id)
         if isinstance(entry, dict) and entry.get("agent"):
@@ -145,8 +145,8 @@ def build_initial_state(
     would otherwise surface as a raw traceback on the two interactive call
     sites (TUI launch, REPL fallback). ``last_user()`` never needs this check —
     only ``touch_user`` ever writes it, and that write is already validated."""
-    from app.onboarding.env_store import api_key_present
-    from app.onboarding.users import last_user, validate_user_id
+    from ziro.state.env_store import api_key_present
+    from ziro.state.users import last_user, validate_user_id
 
     if user_flag is not None and not validate_user_id(user_flag):
         import sys
@@ -167,13 +167,13 @@ def build_initial_state(
     if agent_flag:
         state.agent_id = agent_flag
     try:
-        from app.core.agent_profiles import list_agent_profiles
+        from ziro.core.agent_profiles import list_agent_profiles
 
         state.agent_count = max(1, len(list_agent_profiles()))
     except Exception:  # noqa: BLE001 — a broken agent layer must not kill launch
         state.agent_count = 1
     try:
-        from app.core.agent_profiles import all_flavours
+        from ziro.core.agent_profiles import all_flavours
 
         state.flavour_count = max(1, len(all_flavours()))
     except Exception:  # noqa: BLE001 — a broken flavour layer must not kill launch
@@ -186,7 +186,7 @@ def build_initial_state(
     # actually have a user id to look it up against.
     resolved_flavour = flavour_flag
     if resolved_flavour is None and state.user_id is not None:
-        from app.onboarding.users import last_flavour
+        from ziro.state.users import last_flavour
 
         resolved_flavour = last_flavour(state.user_id)
     if resolved_flavour:
@@ -206,11 +206,11 @@ def finalize(state: FlowState) -> tuple[str, str | None, str, str | None]:
     agent = state.agent_id
     if agent is None:
         if state.flavour:
-            from app.core.agent_profiles import get_flavour
+            from ziro.core.agent_profiles import get_flavour
 
             agent = get_flavour(state.flavour).default_agent
         else:
-            from app.core.agent_profiles import select_profile
+            from ziro.core.agent_profiles import select_profile
 
             agent = select_profile(None, interactive=False).agent_id
     return state.user_id, state.flavour, agent, state.thread_id

@@ -11,9 +11,9 @@ from pathlib import Path
 
 
 def test_shell_overlay_applies_without_writing_files(tmp_path, monkeypatch):
-    from app.core import flavour_runtime as fr
-    from app.core.flavours import FlavourManifest
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core import flavour_runtime as fr
+    from ziro.core.flavours import FlavourManifest
+    from ziro.core.agent_profiles import get_agent_profile
 
     prof = get_agent_profile("researcher")  # ships a shell_policy.yaml
     shell_path = prof._resolve("shell_policy.yaml")
@@ -42,8 +42,8 @@ def test_research_flavour_keeps_docker_sandbox():
       - researcher       → host    (shared override)
       - researcher_docker → sandbox (per-agent override beats the shared host)
     """
-    from app.core import flavour_runtime as fr
-    from app.core.agent_profiles import get_agent_profile, get_flavour
+    from ziro.core import flavour_runtime as fr
+    from ziro.core.agent_profiles import get_agent_profile, get_flavour
 
     fr.set_active_flavour(get_flavour("research"))
     try:
@@ -54,9 +54,9 @@ def test_research_flavour_keeps_docker_sandbox():
 
 
 def test_no_flavour_is_identity(monkeypatch):
-    from app.core import flavour_runtime as fr
-    from app.core.flavours import FlavourManifest
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core import flavour_runtime as fr
+    from ziro.core.flavours import FlavourManifest
+    from ziro.core.agent_profiles import get_agent_profile
 
     prof = get_agent_profile("researcher")  # ships a shell_policy.yaml
 

@@ -24,7 +24,7 @@ def _write(tmp_path: Path, name: str, text: str) -> Path:
 
 
 def test_parse_agent_md_splits_frontmatter_and_body(tmp_path):
-    from app.core.agent_md import parse_agent_md
+    from ziro.core.agent_md import parse_agent_md
 
     md = _write(
         tmp_path, "scout.agent.md",
@@ -37,7 +37,7 @@ def test_parse_agent_md_splits_frontmatter_and_body(tmp_path):
 
 
 def test_parse_agent_md_no_frontmatter_is_all_body(tmp_path):
-    from app.core.agent_md import parse_agent_md
+    from ziro.core.agent_md import parse_agent_md
 
     md = _write(tmp_path, "x.agent.md", "Just a persona, no fences.")
     fm, body = parse_agent_md(md)
@@ -46,7 +46,7 @@ def test_parse_agent_md_no_frontmatter_is_all_body(tmp_path):
 
 
 def test_parse_agent_md_malformed_frontmatter_degrades(tmp_path):
-    from app.core.agent_md import parse_agent_md
+    from ziro.core.agent_md import parse_agent_md
 
     md = _write(tmp_path, "x.agent.md", "---\n: : not: valid: yaml:\n---\nbody")
     fm, body = parse_agent_md(md)
@@ -55,7 +55,7 @@ def test_parse_agent_md_malformed_frontmatter_degrades(tmp_path):
 
 
 def test_subagent_id_from_path():
-    from app.core.agent_md import subagent_id_from_path
+    from ziro.core.agent_md import subagent_id_from_path
 
     assert subagent_id_from_path(Path("/a/b/scout.agent.md")) == "scout"
 
@@ -65,7 +65,7 @@ def test_subagent_id_from_path():
 # ---------------------------------------------------------------------------
 
 def _reg_with(*qnames):
-    from app.tools.registry import ToolRegistry
+    from ziro.tools.registry import ToolRegistry
 
     reg = ToolRegistry()
     for q in qnames:
@@ -110,7 +110,7 @@ def test_expand_view_only_yields_visible_tools():
 # ---------------------------------------------------------------------------
 
 def test_load_subagent_md_profile(tmp_path):
-    from app.core.agent_profiles import _load_subagent_md
+    from ziro.core.agent_profiles import _load_subagent_md
 
     md = _write(
         tmp_path, "scout.agent.md",
@@ -133,7 +133,7 @@ def test_load_subagent_md_profile(tmp_path):
 
 
 def test_disabled_subagent_excluded_from_list(tmp_path, monkeypatch):
-    import app.core.agent_profiles as ap
+    import ziro.core.agent_profiles as ap
 
     _write(tmp_path, "on.agent.md", "---\nname: On\nenabled: true\n---\nbody")
     _write(tmp_path, "off.agent.md", "---\nname: Off\nenabled: false\n---\nbody")
@@ -149,7 +149,7 @@ def test_add_subagent_scaffolds_valid_profile(tmp_path, monkeypatch):
     import argparse
 
     import app.cli.manage_agents as ma
-    from app.core.agent_profiles import _load_subagent_md
+    from ziro.core.agent_profiles import _load_subagent_md
 
     monkeypatch.setattr(ma, "SUBAGENTS_DIR", tmp_path)
     args = argparse.Namespace(
@@ -175,7 +175,7 @@ def test_add_subagent_scaffolds_valid_profile(tmp_path, monkeypatch):
 
 def test_subagents_absent_from_top_level_picker(tmp_path, monkeypatch):
     """A subagent in .subagents/ is spawn-only — never a selectable top-level agent."""
-    import app.core.agent_profiles as ap
+    import ziro.core.agent_profiles as ap
 
     subdir = tmp_path / ".subagents"
     subdir.mkdir()

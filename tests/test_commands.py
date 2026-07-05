@@ -41,7 +41,7 @@ class FakeProfile:
     voice_enabled: bool = False
 
     def load_voice_config(self):
-        from app.voice.models import VoiceConfig
+        from ziro.voice.models import VoiceConfig
 
         return VoiceConfig(enabled=self.voice_enabled)
 
@@ -230,7 +230,7 @@ def test_thread_no_arg_lists_scoped_to_session_flavour(monkeypatch, tmp_path):
     the session's CURRENT flavour — a thread recorded under a different
     flavour is never offered."""
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
-    from app.onboarding.threads_index import record_turn
+    from ziro.state.threads_index import record_turn
 
     record_turn("u1_default_aaaa0001", "u1", "default", "chat thread", flavour="chat")
     record_turn("u1_researcher_bbbb0002", "u1", "researcher", "research thread",
@@ -309,7 +309,7 @@ def test_rebuild_for_flavour_rescopes_session(monkeypatch):
 
     monkeypatch.setattr(ChatSession, "rebuild_for_agent", fake_rebuild_for_agent)
     monkeypatch.setattr(
-        "app.onboarding.users.set_last_flavour",
+        "ziro.state.users.set_last_flavour",
         lambda user, name: calls.setdefault("last_flavour", (user, name)),
     )
 
@@ -318,7 +318,7 @@ def test_rebuild_for_flavour_rescopes_session(monkeypatch):
     asyncio.run(s.rebuild_for_flavour("research"))
 
     assert s.flavour == "research"
-    from app.core import flavour_runtime as fr
+    from ziro.core import flavour_runtime as fr
 
     assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
     assert calls["rebuild_agent"] == "researcher"  # research's default_agent
@@ -327,14 +327,14 @@ def test_rebuild_for_flavour_rescopes_session(monkeypatch):
 
 
 def test_skills_lists_library_without_running_a_turn(monkeypatch):
-    from app.core.skills_catalog import SkillInfo
+    from ziro.core.skills_catalog import SkillInfo
 
     fake = [
         SkillInfo(name="Deep Research", description="Multi-source research.",
                   skill_id="deep-research", path=None),  # type: ignore[arg-type]
         SkillInfo(name="pdf", description="", skill_id="pdf", path=None),  # type: ignore[arg-type]
     ]
-    monkeypatch.setattr("app.core.skills_catalog.list_skills", lambda **kw: fake)
+    monkeypatch.setattr("ziro.core.skills_catalog.list_skills", lambda **kw: fake)
     s = make_session()
     con = FakeConsole()
     res = s.commands.get("skills").handler(s, "", con)
@@ -346,7 +346,7 @@ def test_skills_lists_library_without_running_a_turn(monkeypatch):
 
 
 def test_skills_reports_empty_library(monkeypatch):
-    monkeypatch.setattr("app.core.skills_catalog.list_skills", lambda **kw: [])
+    monkeypatch.setattr("ziro.core.skills_catalog.list_skills", lambda **kw: [])
     s = make_session()
     con = FakeConsole()
     s.commands.get("skills").handler(s, "", con)
@@ -371,7 +371,7 @@ def test_img_no_path_warns():
 def test_img_with_temp_png_queues_pending_human(tmp_path):
     import base64
 
-    from app.io.attachments import AttachmentConfig
+    from ziro.io.attachments import AttachmentConfig
 
     # 1x1 transparent PNG
     png = base64.b64decode(
@@ -440,35 +440,35 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     new_profile.load_tool_policy = lambda: {"core_tools": ["a"]}  # type: ignore[attr-defined]
 
     monkeypatch.setattr(
-        "app.core.agent_profiles.get_agent_profile", lambda aid: new_profile
+        "ziro.core.agent_profiles.get_agent_profile", lambda aid: new_profile
     )
     monkeypatch.setattr(
-        "app.core.config.get_agent_llm",
+        "ziro.core.config.get_agent_llm",
         lambda p, reasoning_effort=None: "NEW_LLM",
     )
-    monkeypatch.setattr("app.core.config.OPENROUTER_MODEL", "env/model")
+    monkeypatch.setenv("OPENROUTER_MODEL", "env/model")
     monkeypatch.setattr(
-        "app.tools.bootstrap.build_local_registry",
+        "ziro.tools.bootstrap.build_local_registry",
         lambda store, profile: "NEW_REG",
     )
 
     async def fake_mcp(cfg):
         return []
 
-    monkeypatch.setattr("app.tools.mcp_client.build_mcp_tools", fake_mcp)
+    monkeypatch.setattr("ziro.tools.mcp_client.build_mcp_tools", fake_mcp)
     monkeypatch.setattr(
-        "app.tools.bootstrap.ingest_mcp_tools", lambda reg, tools: None
+        "ziro.tools.bootstrap.ingest_mcp_tools", lambda reg, tools: None
     )
     monkeypatch.setattr(
-        "app.tools.bootstrap.register_subagent_tools",
+        "ziro.tools.bootstrap.register_subagent_tools",
         lambda reg, ctx, prof: calls.setdefault("subagents", True),
     )
     monkeypatch.setattr(
-        "app.subagents.orchestrator.SpawnContext",
+        "ziro.subagents.orchestrator.SpawnContext",
         lambda **kw: object(),
     )
     monkeypatch.setattr(
-        "app.graph.graph.build_graph",
+        "ziro.graph.graph.build_graph",
         lambda llm, store, cp, registry, profile: "NEW_GRAPH",
     )
 
@@ -510,7 +510,7 @@ def test_agent_switch_keeps_flavour_scoped_memory_key():
 def test_rebuild_for_agent_rejects_disabled(monkeypatch):
     disabled = FakeProfile(agent_id="off", enabled=False)
     monkeypatch.setattr(
-        "app.core.agent_profiles.get_agent_profile", lambda aid: disabled
+        "ziro.core.agent_profiles.get_agent_profile", lambda aid: disabled
     )
     s = make_session()
     with pytest.raises(ValueError, match="disabled"):
@@ -522,19 +522,19 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
     s.profile.load_compaction_config = lambda: object()  # type: ignore[attr-defined]
     s.profile.load_tool_policy = lambda: {"core_tools": []}  # type: ignore[attr-defined]
 
-    monkeypatch.setattr("app.compaction.window.resolve_output_budget", lambda m, c: 1024)
+    monkeypatch.setattr("ziro.compaction.window.resolve_output_budget", lambda m, c: 1024)
     monkeypatch.setattr(
-        "app.core.config.get_llm",
+        "ziro.core.config.get_llm",
         lambda m, max_tokens, reasoning_effort=None: "NEW_LLM",
     )
     monkeypatch.setattr(
-        "app.tools.bootstrap.register_subagent_tools", lambda reg, ctx, prof: None
+        "ziro.tools.bootstrap.register_subagent_tools", lambda reg, ctx, prof: None
     )
     monkeypatch.setattr(
-        "app.subagents.orchestrator.SpawnContext", lambda **kw: object()
+        "ziro.subagents.orchestrator.SpawnContext", lambda **kw: object()
     )
     monkeypatch.setattr(
-        "app.graph.graph.build_graph",
+        "ziro.graph.graph.build_graph",
         lambda llm, store, cp, registry, profile: "NEW_G",
     )
 
@@ -647,7 +647,7 @@ def test_reset_langfuse_swaps_handler_and_rebuilds_config(monkeypatch):
     # A cancelled turn leaves the langfuse handler mid-span; reset_langfuse must hand
     # the session a FRESH handler and rebuild the config so later turns trace cleanly.
     fresh = object()
-    import app.core.config as cfgmod
+    import ziro.core.config as cfgmod
 
     monkeypatch.setattr(cfgmod, "reset_langfuse_handler", lambda: fresh)
     old = object()
@@ -752,9 +752,9 @@ def test_voice_offer_setup_accept_runs_capability_add_and_turns_on(monkeypatch):
     F21 capability add; accepting queues it on pending_coro (manager.add is a
     slow, potentially-blocking call), and once it flips the policy the retried
     VoiceSession.build succeeds → voice_on True."""
-    from app.capabilities import manager as cap_mgr
-    from app.capabilities.models import AddResult, CapabilityState, InstallEnv
-    import app.voice.pipeline as voice_pipeline
+    from ziro.capabilities import manager as cap_mgr
+    from ziro.capabilities.models import AddResult, CapabilityState, InstallEnv
+    import ziro.voice.pipeline as voice_pipeline
 
     add_calls: list[str] = []
 
@@ -801,7 +801,7 @@ def test_voice_offer_setup_accept_runs_capability_add_and_turns_on(monkeypatch):
 
 def test_voice_offer_setup_declined_prints_hint_and_skips_add(monkeypatch):
     """B4: "leave it" — declining never runs the capability add."""
-    from app.capabilities import manager as cap_mgr
+    from ziro.capabilities import manager as cap_mgr
 
     add_calls: list[str] = []
 
@@ -834,8 +834,8 @@ def test_voice_offer_setup_install_error_reports_and_survives(monkeypatch):
     print a failure line — the driver loop only guards pending_coro with a
     ValueError handler, so an uncaught CapabilityInstallError would break the
     REPL loop (the dead-end this feature exists to prevent)."""
-    from app.capabilities import CapabilityInstallError
-    from app.capabilities import manager as cap_mgr
+    from ziro.capabilities import CapabilityInstallError
+    from ziro.capabilities import manager as cap_mgr
 
     class _FakeManager:
         def describe_missing(self, cap_id):

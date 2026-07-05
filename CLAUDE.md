@@ -31,9 +31,9 @@ python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>  # set an agent's m
 python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag,memory --skills x,y  # scaffold a single-file subagent (.subagents/<id>.agent.md)
 python -m app.cli.manage_agents remove-subagent <AGENT_ID>  # delete a subagent definition
 python -m app.cli.run_scenarios            # replay scenario files in tmp/
-python -m app.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
+python -m ziro.rag.indexer <path>         # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files (skills/ stays at repo root)
-python -m app.tools.indexer               # re-index tool descriptions
+python -m ziro.tools.indexer              # re-index tool descriptions
 python -m app.cli.startup                 # download embeddings + spaCy + Llama Guard models if absent (F24: pre-cache so launches go HF-offline)
 python -m app.cli.show_graph              # visualize the graph (ASCII; --format mermaid|png)
 python -m app.tui.demo                    # scripted TUI demo (torch-free fake runner, UI peek); textual serve "python -m app.tui.demo" for a live browser demo
@@ -44,6 +44,20 @@ docker compose build pdf-sandbox          # build the F10 sandbox image (ziro-pd
 ```
 
 ## Architecture
+
+**Monorepo layout** — the engine lives in `packages/ziro-core` (import package
+`ziro`; a `uv.workspace` member with its own `pyproject.toml`/wheel); the root
+project (`app/`) holds the frontends — `main.py`, `tui/`, `commands/`,
+`onboarding/` (minus four state-file modules), `cli/` (minus the `runner.py`
+shim) — and stays there until phase 4 moves them to a `ziro-tui` package. A
+meta-path alias finder in `app/__init__.py` redirects every `app.<moved>`
+import (any depth) to the identical `ziro.<moved>` module object — one
+identity, no double execution — so existing `app.*` imports (user configs,
+hooks.yaml dotted paths written before this migration, back-compat scripts)
+keep working unchanged. New code should import `ziro.*` directly; `python -m
+app.<moved>` no longer executes `__main__` blocks through the alias (`-m`
+needs the real module), which is why the indexer commands above are spelled
+`python -m ziro.rag.indexer` / `python -m ziro.tools.indexer`.
 
 LangGraph agent with persistent memory, RAG, progressive tool loading, MCP support, skills library, guardrails, and automatic context compaction. Two runtime modes selected by `DATABASE_URL` env var:
 

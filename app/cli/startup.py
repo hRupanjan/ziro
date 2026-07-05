@@ -1,7 +1,7 @@
 import subprocess
 import sys
 
-from app.core.paths import resolve_models_dir
+from ziro.core.paths import resolve_models_dir
 
 # Model artifacts are per-user (large, global) — ~/.ziro/models in installed mode,
 # ./models in a dev checkout (F19a).
@@ -46,7 +46,7 @@ def ensure_embeddings() -> None:
     offline). Running this on a provisioned host guarantees the fast path. No-op when
     already cached.
     """
-    from app._hf_bootstrap import _embeddings_cached
+    from ziro._hf_bootstrap import _embeddings_cached
 
     if _embeddings_cached():
         return

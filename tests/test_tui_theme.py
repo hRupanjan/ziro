@@ -118,7 +118,7 @@ async def test_tui_theme_command_is_retired(monkeypatch):
     must not switch or persist — only print the redirect hint. Live theme
     changes now go through /settings → theme (which posts ThemeChanged; see
     test_settings_theme_edit_posts_theme_changed in test_tui.py)."""
-    import app.core.ui_prefs as ui_prefs
+    import ziro.core.ui_prefs as ui_prefs
     import app.tui.theme as theme_mod
     from app.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner, _transcript_text
