@@ -1,0 +1,23 @@
+[project]
+name = "ziro-core"
+dynamic = ["version"]
+description = "Ziro SDK — the agent engine (graph, tools, memory, RAG, guardrails, LLM adapters)"
+readme = "README.md"
+requires-python = ">=3.11.9"
+# Engine dependencies move here from the root pyproject in Task 4.
+dependencies = []
+
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+# Lockstep version from the ROOT repo's git tag.
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = "../.." }
+
+[tool.hatch.build.hooks.vcs]
+version-file = "src/ziro/_version.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ziro"]

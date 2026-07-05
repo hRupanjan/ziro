@@ -7,6 +7,12 @@ resolution-markers = [
     "python_full_version < '3.13'",
 ]
 
+[manifest]
+members = [
+    "ziro",
+    "ziro-core",
+]
+
 [[package]]
 name = "aiohappyeyeballs"
 version = "2.6.2"
@@ -5046,6 +5052,7 @@ dependencies = [
     { name = "textual" },
     { name = "torch" },
     { name = "transformers" },
+    { name = "ziro-core" },
 ]
 
 [package.optional-dependencies]
@@ -5123,6 +5130,7 @@ requires-dist = [
     { name = "textual", specifier = "~=8.2.7" },
     { name = "torch", specifier = "~=2.12.0" },
     { name = "transformers", specifier = "~=5.12.0" },
+    { name = "ziro-core", editable = "packages/ziro-core" },
 ]
 provides-extras = ["all", "guardrails-local", "voice-local"]
 
@@ -5145,6 +5153,10 @@ voice-local = [
     { name = "piper-tts", specifier = "~=1.4.2" },
     { name = "sounddevice", specifier = "~=0.5.5" },
 ]
+
+[[package]]
+name = "ziro-core"
+source = { editable = "packages/ziro-core" }
 
 [[package]]
 name = "zstandard"
