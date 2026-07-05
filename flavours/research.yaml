@@ -2,9 +2,13 @@
 name: research
 description: Factual research aide — web fetch + shell on, lighter guardrails.
 default_agent: researcher
-agents: [researcher]
-capabilities: [webfetch, shell]
-policies:
-  researcher/guardrails_policy.yaml:
-    enabled: false
-model: null
+agents: [researcher, researcher_docker]
+shared_policies:
+  guardrails_policy.yaml:
+    enable_input_guard: false
+    enable_output_guard: false
+  shell_policy.yaml:
+    enabled: true
+    mode: host
+  webfetch_policy.yaml:
+    enabled: true

@@ -23,6 +23,9 @@ class FlavourManifest:
     agents: tuple[str, ...] = ()
     capabilities: tuple[str, ...] = ()
     policies: dict = field(default_factory=dict)  # "<agent>/<file>.yaml" -> {key: value}
+    # Flavour-wide overlay applied to every member agent: "<file>.yaml" -> {key: value}.
+    # Per-agent `policies` wins over `shared_policies` on a key clash (flavour_runtime).
+    shared_policies: dict = field(default_factory=dict)
     model: Optional[str] = None                    # optional default OpenRouter model id
     provider: Optional[str] = None                 # C9: post-plan meta.yaml field
     reasoning_effort: Optional[str] = None         # C9: post-plan meta.yaml field
@@ -48,6 +51,7 @@ def load_flavour(path: Path, *, source_layer: Optional[Path] = None) -> FlavourM
         agents=tuple(data.get("agents", []) or ()),
         capabilities=tuple(data.get("capabilities", []) or ()),
         policies=dict(data.get("policies", {}) or {}),
+        shared_policies=dict(data.get("shared_policies", {}) or {}),
         model=(data.get("model") or None),
         provider=(data.get("provider") or None),
         reasoning_effort=(data.get("reasoning_effort") or None),

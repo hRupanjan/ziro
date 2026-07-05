@@ -1,0 +1,5 @@
+# Chat — the default single-agent flavour, standard behaviour, no overrides.
+name: chat
+description: Standard chat — the default life-coach persona, no special overrides.
+default_agent: default
+agents: [default]
