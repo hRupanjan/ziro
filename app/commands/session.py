@@ -307,6 +307,18 @@ class ChatSession:
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
         self.config = self._make_config()
 
+    async def delete_thread(self, thread_id: str) -> bool:
+        """/threads (Del) · REPL ``/thread delete <n|id>``: permanently delete a
+        thread's index entry + checkpointed conversation (never memory), via the
+        live checkpointer. If it was the CURRENT thread, follow with the fresh-
+        thread path — the session can't keep pointing at a purged thread."""
+        from app.memory.checkpointer import delete_thread as _del
+
+        ok = await _del(thread_id, checkpointer=self.checkpointer)
+        if thread_id == self.thread_id:
+            self.clear_thread()
+        return ok
+
     async def rebuild_for_user(self, user_id: str) -> None:
         """/user <id>: switch the memory scope. Always a FRESH thread — another
         user's thread is never implicitly resumed. Graph/llm/registry are

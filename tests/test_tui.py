@@ -111,6 +111,10 @@ class _FakeRunner:
     # actually triggered a fresh thread exactly once (vs. the retired /clear
     # merely falling through to a no-op hint).
     new_thread_calls: int = 0
+    # Thread deletion (Batch 2): call-recording + a configurable result so a
+    # test can simulate a missing entry (delete_result=False).
+    delete_calls: list = field(default_factory=list)
+    delete_result: bool = True
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []
@@ -150,6 +154,16 @@ class _FakeRunner:
     def new_thread(self) -> None:
         self.new_thread_calls += 1
         self.thread_id = "fresh-thread"
+
+    async def delete_thread(self, thread_id: str) -> bool:
+        """Mirrors TurnRunner.delete_thread's contract: records the call,
+        mints a fresh thread if ``thread_id`` was the current one."""
+        self.delete_calls.append(thread_id)
+        if not self.delete_result:
+            return False
+        if thread_id == self.thread_id:
+            self.new_thread()
+        return True
 
     async def rebuild_for_user(self, user_id: str) -> None:
         self.switches.append(("user", user_id))
@@ -2673,3 +2687,89 @@ async def test_thread_picker_ctrl_b_closes_without_switching(monkeypatch):
         assert not any(s[0] == "thread" for s in runner.switches)
         assert "__back__" not in _transcript_text(app)          # no error/notice line
         assert app._deferred_actions == []
+
+
+# ---------------------------------------------------------------------------
+# Thread deletion (Batch 2): /threads wires on_delete to runner.delete_thread.
+# ---------------------------------------------------------------------------
+
+
+async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
+    """Del on a highlighted row in the /threads picker confirms via
+    ConfirmModal, calls runner.delete_thread(tid), and drops the row from the
+    OptionList in place — the picker stays open."""
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [
+            ("t-other", {"title": "old chat", "agent": "fake"}),
+            ("t-second", {"title": "another chat", "agent": "fake"}),
+        ],
+    )
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/threads") is True
+        await pilot.pause()
+
+        from app.tui.screens.info_modals import ConfirmModal
+        from app.tui.screens.pickers import ThreadPickerScreen
+        from textual.widgets import Button, OptionList
+
+        assert isinstance(app.screen, ThreadPickerScreen)
+        ol = app.screen.query_one("#thread-list", OptionList)
+        assert ol.option_count == 2
+
+        await pilot.press("delete")  # highlighted default = the first row
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert runner.delete_calls == ["t-other"]
+        assert isinstance(app.screen, ThreadPickerScreen)  # stayed open
+        assert ol.option_count == 1
+        remaining = [ol.get_option_at_index(i).id for i in range(ol.option_count)]
+        assert remaining == ["t-second"]
+
+
+async def test_threads_picker_delete_current_thread_clears_transcript_and_footer(monkeypatch):
+    """Deleting the CURRENT thread mints a fresh one (runner.delete_thread's
+    contract) — the /threads handler must clear the transcript + refresh the
+    footer so the UI doesn't keep showing the purged thread's stale state."""
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [("t1", {"title": "current chat", "agent": "fake"})],
+    )
+    runner = _FakeRunner(thread_id="t1")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.query_one(TranscriptLog).write("stale content")
+        await pilot.pause()
+
+        assert await app._handle_command("/threads") is True
+        await pilot.pause()
+
+        from app.tui.screens.info_modals import ConfirmModal
+        from textual.widgets import Button
+
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert runner.delete_calls == ["t1"]
+        assert runner.thread_id == "fresh-thread"
+        assert "stale content" not in _transcript_text(app)
+        footer = app.query_one(StatusFooter)
+        # _thread_display shows an untitled thread as "…" + its last 8 chars.
+        assert runner.thread_id[-8:] in footer.last_text
+        assert "t1" not in footer.last_text

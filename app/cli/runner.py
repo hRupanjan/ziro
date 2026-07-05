@@ -388,6 +388,19 @@ class TurnRunner:
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
         self._config = self._build_config()
 
+    async def delete_thread(self, thread_id: str) -> bool:
+        """TUI /threads (Del key) · the launch picker's live equivalent:
+        permanently delete a thread's index entry + checkpointed conversation
+        (never memory), via the live checkpointer. If it was the CURRENT
+        thread, mint a fresh one — the session can't keep pointing at a purged
+        thread."""
+        from app.memory.checkpointer import delete_thread as _del
+
+        ok = await _del(thread_id, checkpointer=self._checkpointer)
+        if thread_id == self.thread_id:
+            self.new_thread()
+        return ok
+
     def switch_user(self, user_id: str) -> None:
         """/user <id>: swap the memory scope — fresh thread, remade config."""
         from app.onboarding.users import touch_user

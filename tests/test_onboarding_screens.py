@@ -619,3 +619,117 @@ async def test_confirm_modal_esc_dismisses_false(iso):
         await pilot.press("escape")
         await pilot.pause()
     assert app.result is False
+
+
+# --------------------------------------------------------------------------- #
+# ThreadPickerScreen delete wiring (Batch 2): Del on a real row confirms via
+# ConfirmModal, then runs on_delete and drops the row in place — the picker
+# stays open (delete several, then pick one).
+# --------------------------------------------------------------------------- #
+
+async def test_thread_picker_delete_confirms_and_removes_row(iso):
+    from textual.widgets import Button, OptionList
+
+    from app.tui.screens.info_modals import ConfirmModal
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [
+        ("t1", {"title": "Plan week", "agent": "default",
+                "last_at": "2026-07-04T10:00:00+00:00"}),
+        ("t2", {"title": "Second chat", "agent": "default",
+                "last_at": "2026-07-04T09:00:00+00:00"}),
+    ]
+    deleted: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        deleted.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")   # past "+ New thread" onto t1
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert deleted == ["t1"]
+        assert isinstance(app.screen, ThreadPickerScreen)  # stayed open
+        ol = app.screen.query_one("#thread-list", OptionList)
+        assert ol.option_count == 2  # "+ New thread" + t2
+        remaining = [ol.get_option_at_index(i).id for i in range(ol.option_count)]
+        assert "t1" not in remaining
+        assert "t2" in remaining
+    assert app.result == "UNSET"  # never dismissed
+
+
+async def test_thread_picker_delete_on_new_row_is_noop(iso):
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    calls: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        calls.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        # highlighted default = "+ New thread"
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)  # no modal pushed
+    assert calls == []
+
+
+async def test_thread_picker_delete_cancel_keeps_row(iso):
+    from textual.widgets import OptionList
+
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    calls: list[str] = []
+
+    async def on_delete(tid: str) -> bool:
+        calls.append(tid)
+        return True
+
+    app = _Host(lambda: ThreadPickerScreen(rows, on_delete=on_delete))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        await pilot.press("escape")  # Esc = Cancel on ConfirmModal
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        ol = app.screen.query_one("#thread-list", OptionList)
+        assert ol.option_count == 2  # "+ New thread" + t1 (unchanged)
+    assert calls == []
+
+
+async def test_thread_picker_delete_without_on_delete_is_noop(iso):
+    """No ``on_delete`` wired (e.g. a bare ThreadPickerScreen(rows)) → Del is a
+    silent no-op, never a crash."""
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    rows = [("t1", {"title": "Plan week", "agent": "default",
+                    "last_at": "2026-07-04T10:00:00+00:00"})]
+    app = _Host(lambda: ThreadPickerScreen(rows))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down")
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)  # no modal, no crash

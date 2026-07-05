@@ -199,6 +199,137 @@ def test_thread_noarg_lists(iso):
     assert "chat one" in console.export_text()
 
 
+# --------------------------------------------------------------------------- #
+# Thread deletion (Batch 2) — ChatSession.delete_thread + REPL /thread delete.
+# --------------------------------------------------------------------------- #
+
+async def test_chat_session_delete_thread_calls_orchestrator_with_checkpointer(iso, monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    calls: list[tuple[str, object]] = []
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        calls.append((thread_id, checkpointer))
+        return True
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+    s = _session()
+    sentinel = object()
+    s.checkpointer = sentinel  # type: ignore[assignment]
+
+    ok = await s.delete_thread("some_other_thread")
+
+    assert ok is True
+    assert calls == [("some_other_thread", sentinel)]
+    assert s.thread_id == "old_default_aaaa0001"  # unchanged — not the current thread
+
+
+async def test_chat_session_delete_thread_current_thread_starts_fresh(iso, monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        return True
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+    s = _session()
+    old = s.thread_id
+
+    ok = await s.delete_thread(old)
+
+    assert ok is True
+    assert s.thread_id != old
+    assert s.thread_id.startswith("old_default_")
+
+
+def test_thread_delete_command_confirms_and_queues_delete(iso, monkeypatch):
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("old_default_bbbb0002", "old", "default", "some chat")
+    s = _session()
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    called: list[str] = []
+
+    async def fake_delete_thread(thread_id: str) -> bool:
+        called.append(thread_id)
+        return True
+
+    s.delete_thread = fake_delete_thread  # type: ignore[method-assign]
+
+    res = _thread(s, "delete 1", Console())
+
+    assert res.handled and s.pending_coro is not None
+    asyncio.run(s.pending_coro)
+    assert called == ["old_default_bbbb0002"]
+
+
+def test_thread_delete_command_declined_does_not_queue(iso, monkeypatch):
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("old_default_bbbb0002", "old", "default", "some chat")
+    s = _session()
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+
+    res = _thread(s, "delete 1", Console())
+
+    assert res.handled and s.pending_coro is None
+
+
+def test_thread_delete_noarg_prints_usage(iso):
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+
+    s = _session()
+    console = Console(record=True, width=100)
+    res = _thread(s, "delete", console)
+    assert res.handled and s.pending_coro is None
+    assert "Usage" in console.export_text()
+
+
+def test_thread_rm_alias_resolves_by_id(iso, monkeypatch):
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+    from app.onboarding import threads_index as ti
+
+    ti.record_turn("old_default_cccc0003", "old", "default", "another chat")
+    s = _session()
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    called: list[str] = []
+
+    async def fake_delete_thread(thread_id: str) -> bool:
+        called.append(thread_id)
+        return True
+
+    s.delete_thread = fake_delete_thread  # type: ignore[method-assign]
+
+    res = _thread(s, "rm old_default_cccc0003", Console())
+
+    assert res.handled and s.pending_coro is not None
+    asyncio.run(s.pending_coro)
+    assert called == ["old_default_cccc0003"]
+
+
+def test_thread_delete_unknown_id_reports_no_such_thread(iso):
+    from rich.console import Console
+
+    from app.commands.builtins import _thread
+
+    s = _session()
+    console = Console(record=True, width=100)
+    res = _thread(s, "delete nope-not-a-thread", console)
+    assert res.handled and s.pending_coro is None
+    assert "No such thread" in console.export_text()
+
+
 def test_help_grouped(iso):
     from rich.console import Console
 

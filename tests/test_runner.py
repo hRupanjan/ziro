@@ -321,6 +321,67 @@ async def test_print_once_reads_stdin(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# TurnRunner.delete_thread (Batch 2, thread deletion)
+# ---------------------------------------------------------------------------
+
+
+async def test_turn_runner_delete_thread_calls_orchestrator_with_checkpointer(monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    calls: list[tuple[str, object]] = []
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        calls.append((thread_id, checkpointer))
+        return True
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+
+    r = _make_runner(monkeypatch)
+    sentinel = object()
+    r._checkpointer = sentinel  # type: ignore[assignment]
+
+    ok = await r.delete_thread("some_other_thread")
+
+    assert ok is True
+    assert calls == [("some_other_thread", sentinel)]
+    assert r.thread_id == "t"  # unchanged — not the current thread
+
+
+async def test_turn_runner_delete_thread_current_thread_mints_fresh(monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        return True
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+
+    r = _make_runner(monkeypatch)
+    old = r.thread_id
+
+    ok = await r.delete_thread(old)
+
+    assert ok is True
+    assert r.thread_id != old
+
+
+async def test_turn_runner_delete_thread_missing_entry_returns_false(monkeypatch):
+    import app.memory.checkpointer as cp_mod
+
+    async def fake_delete(thread_id, *, checkpointer=None):
+        return False
+
+    monkeypatch.setattr(cp_mod, "delete_thread", fake_delete)
+
+    r = _make_runner(monkeypatch)
+    old = r.thread_id
+
+    ok = await r.delete_thread("nope")
+
+    assert ok is False
+    assert r.thread_id == old  # not the current thread anyway
+
+
+# ---------------------------------------------------------------------------
 # N2: sticky-thread agent switch + memory_scope (Phase B)
 # ---------------------------------------------------------------------------
 

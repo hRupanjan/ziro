@@ -215,16 +215,57 @@ def _fmt_steps(steps) -> str:
     return ", ".join(f"{s.kind}{'' if s.ok else '(!)'}" for s in steps) or "no-op"
 
 
+def _resolve_thread_row(
+    token: str, rows: list[tuple[str, dict]]
+) -> tuple[str, dict] | None:
+    """Resolve a `<n|id>` token against `rows` (from `threads_for`) — a 1-based
+    index or an exact thread id. `None` if neither matches (an id not in the
+    index — the resume path treats that as an unindexed raw switch)."""
+    if token.isdigit() and 1 <= int(token) <= len(rows):
+        return rows[int(token) - 1]
+    for t, e in rows:
+        if t == token:
+            return t, e
+    return None
+
+
 def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/thread [n|id|new] — the one thread command: no arg lists, `new` starts
-    fresh (absorbs the old /clear), a digit or indexed id resumes, and an
-    UNindexed id falls back to a raw switch (the old /thread behavior)."""
+    """/thread [n|id|new|delete <n|id>] — the one thread command: no arg lists,
+    `new` starts fresh (absorbs the old /clear), `delete`/`rm <n|id>` permanently
+    deletes (index + checkpoint, confirmed) — the current thread following with
+    a fresh one — a digit or indexed id resumes, and an UNindexed id falls back
+    to a raw switch (the old /thread behavior)."""
     from app.onboarding.threads_index import threads_for
 
     if arg == "new":
         session.clear_thread()
         console.print(f"[dim]Started a fresh thread: {session.thread_id}[/dim]")
         return CommandResult()
+
+    parts = arg.split(maxsplit=1)
+    if parts and parts[0] in ("delete", "rm"):
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not rest:
+            console.print("[yellow]Usage: /thread delete <n|id>[/yellow]")
+            return CommandResult()
+        resolved = _resolve_thread_row(rest, threads_for(session.user_id))
+        if resolved is None:
+            console.print(f"[yellow]No such thread: {rest}[/yellow]")
+            return CommandResult()
+        tid, entry = resolved
+        title = entry.get("title") or tid
+        answer = input(f"Delete '{title}' permanently? [y/N] ").strip().lower()
+        if answer != "y":
+            console.print("[dim]Cancelled.[/dim]")
+            return CommandResult()
+
+        async def _do_delete() -> None:
+            await session.delete_thread(tid)
+
+        session.pending_coro = _do_delete()
+        console.print(f"[dim]Deleting thread '{title}'...[/dim]")
+        return CommandResult()
+
     rows = threads_for(session.user_id)
     if not arg:
         if not rows:
@@ -233,19 +274,13 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print("[bold]Threads:[/bold]")
         for i, (t, e) in enumerate(rows, start=1):
             console.print(f"  {i}. {e.get('title') or t}  ·  {e.get('agent', '?')}")
-        console.print("[dim]/thread <n|id> resumes one; /thread new starts fresh.[/dim]")
+        console.print(
+            "[dim]/thread <n|id> resumes one; /thread new starts fresh; "
+            "/thread delete <n|id> removes one.[/dim]"
+        )
         return CommandResult()
-    tid: str | None = None
-    agent: str | None = None
-    if arg.isdigit() and 1 <= int(arg) <= len(rows):
-        tid, entry = rows[int(arg) - 1]
-        agent = entry.get("agent")
-    else:
-        for t, e in rows:
-            if t == arg:
-                tid, agent = t, e.get("agent")
-                break
-    if tid is None:
+    resolved = _resolve_thread_row(arg, rows)
+    if resolved is None:
         # Unindexed id → raw switch (pre-consolidation /thread <id> behavior).
         # Spec: "Raw fallback replays history the same way" — queue the same
         # history-print step the indexed path (_resume_thread) ends with.
@@ -253,6 +288,8 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print(f"[green]Resumed thread '{arg}'.[/green]")
         session.pending_coro = _print_resume_history(session, console)
         return CommandResult()
+    tid, entry = resolved
+    agent = entry.get("agent")
     session.pending_coro = _resume_thread(session, tid, agent, console)
     console.print(f"[dim]thread → {tid}[/dim]")
     return CommandResult(handled=True)
@@ -607,8 +644,8 @@ def register_builtins(registry: CommandRegistry) -> None:
                 usage="/agent [id]", category="session")
     )
     registry.register(
-        Command("thread", "Browse / resume / start threads.", _thread,
-                usage="/thread [n|id|new]", aliases=("threads", "resume"),
+        Command("thread", "Browse / resume / start / delete threads.", _thread,
+                usage="/thread [n|id|new|delete <n|id>]", aliases=("threads", "resume"),
                 category="session")
     )
     registry.register(

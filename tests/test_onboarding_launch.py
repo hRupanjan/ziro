@@ -182,6 +182,62 @@ def test_chat_once_requires_user_and_key(iso):
     assert "OPENROUTER_API_KEY" in proc.stderr
 
 
+async def test_tui_flow_thread_picker_delete_purges_via_checkpointer(iso, monkeypatch):
+    """The launch-time ThreadPickerScreen wires on_delete to the brief-open
+    purge (app.memory.checkpointer.delete_thread, no live engine/session yet)
+    — Del there still removes both the checkpoint (via a freshly-opened
+    checkpointer) and the threads.json entry."""
+    from contextlib import asynccontextmanager
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
+    from textual.widgets import Button
+
+    from app.onboarding import threads_index as ti, users
+    from app.onboarding.flow import build_initial_state
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.info_modals import ConfirmModal
+    from app.tui.screens.pickers import ThreadPickerScreen
+
+    users.touch_user("ribhu")
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi")
+
+    class _StubCheckpointer:
+        def __init__(self) -> None:
+            self.deleted: list[str] = []
+
+        async def adelete_thread(self, thread_id: str) -> None:
+            self.deleted.append(thread_id)
+
+    stub = _StubCheckpointer()
+
+    import app.memory.checkpointer as cp_mod
+
+    @asynccontextmanager
+    async def fake_get_checkpointer():
+        yield stub
+
+    monkeypatch.setattr(cp_mod, "get_checkpointer", fake_get_checkpointer)
+
+    state = build_initial_state(user_flag="ribhu", agent_flag=None, thread_flag=None)
+    app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, a, t: None)
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        await pilot.press("down")  # past "+ New thread" onto the recorded row
+        await pilot.pause()
+        await pilot.press("delete")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmModal)
+        app.screen.query_one("#confirm-delete", Button).focus()
+        await pilot.pause()
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+    assert stub.deleted == ["u_default_aaaa0001"]
+    assert "u_default_aaaa0001" not in ti.load_index()
+
+
 def test_onboarding_imports_are_torch_and_config_free():
     code = (
         "import os, sys, tempfile\n"

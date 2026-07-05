@@ -248,7 +248,12 @@ model/theme, …).
   a background LLM call (via `app/core/thread_titles.py`) generates a short name
   ("Product Launch Planning"-style); truncated-first-message is the permanent
   fallback (`title_source` fallback→llm in `<DATA_DIR>/threads.json`); headless
-  turns don't generate titles.
+  turns don't generate titles. **Thread deletion** — threads are permanently
+  deletable (index entry + checkpointed conversation, never memory) from the
+  in-chat `/threads` picker (Del key, confirm modal), the launch-time thread
+  picker, and the REPL `/thread delete <n|id>` (alias `rm`); deleting the
+  current thread starts a fresh one (`app/memory/checkpointer.py::delete_thread`,
+  `ChatSession.delete_thread`/`TurnRunner.delete_thread`).
 - **Instant popups, deferred mutations** — `/settings`, `/thread`/`/threads`/
   `/resume`, `/user`, and `/voice` open their popup instantly over the chat even
   mid-turn (`SAFE_WHILE_BUSY_COMMANDS` in `app/commands/builtins.py`), while any

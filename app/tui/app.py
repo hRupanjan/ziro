@@ -290,8 +290,17 @@ class ZiroTUI(App):
                 apply_thread_choice(state, tid)
                 self._advance_flow()
 
-            self.push_screen(ThreadPickerScreen(threads_for(state.user_id or "")),
-                             _thread_done)
+            async def _launch_delete(tid: str) -> bool:
+                # No live engine yet (brief-open purge): open a checkpointer just
+                # for this delete, then drop the index entry.
+                from app.memory.checkpointer import delete_thread
+
+                return await delete_thread(tid)
+
+            self.push_screen(
+                ThreadPickerScreen(threads_for(state.user_id or ""), on_delete=_launch_delete),
+                _thread_done,
+            )
         else:  # Step.AGENT
             from app.tui.screens.pickers import AgentPickerScreen
 
@@ -950,6 +959,25 @@ class ZiroTUI(App):
                     log.write("[dim]No indexed threads yet for this user.[/dim]")
                     return True
 
+                async def _delete_thread_live(tid: str) -> bool:
+                    # Live checkpointer already open on this session (unlike the
+                    # launch picker's brief-open purge). Deleting the CURRENT
+                    # thread leaves the runner pointed at a fresh one (see
+                    # TurnRunner.delete_thread) — clear the transcript + footer
+                    # to match, so the UI never shows a purged thread's stale state.
+                    assert self.runner is not None
+                    was_current = tid == self.runner.thread_id
+                    ok = await self.runner.delete_thread(tid)
+                    if ok and was_current:
+                        log.clear()
+                        self._refresh_footer()
+                        await self._refresh_usage()
+                        log.write(
+                            f"[dim]Deleted the current thread — started a fresh "
+                            f"one: {self.runner.thread_id}[/dim]"
+                        )
+                    return ok
+
                 def _picked_thread(tid: str | None) -> None:
                     # None = Esc/cancel; BACK = Ctrl+B — only the LAUNCH flow's
                     # controller can "go back a step"; in-chat it just closes.
@@ -976,7 +1004,10 @@ class ZiroTUI(App):
                         return
                     self._switch(_go(), notice, clear=True, replay_history=True)
 
-                self.push_screen(ThreadPickerScreen(rows, allow_new=False), _picked_thread)
+                self.push_screen(
+                    ThreadPickerScreen(rows, allow_new=False, on_delete=_delete_thread_live),
+                    _picked_thread,
+                )
                 return True
             # <n|id> — resolve like the REPL: an indexed n/id resumes (rebuilding the
             # agent first if it differs); an unindexed id falls back to a raw switch
