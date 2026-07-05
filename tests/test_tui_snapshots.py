@@ -179,6 +179,7 @@ def test_live_stream_midturn(snap_compare):
     async def run_before(pilot):
         app = pilot.app
         _seed_stream(app)
+        await pilot.pause()
         app._on_event({"type": "token",
                        "chunk": (_StreamChunk(reasoning="Deciding which files to read"), _AGENT_META)})
         ai = _StreamMsg(type="ai", id="m1",
@@ -202,6 +203,7 @@ def test_live_stream_completed(snap_compare):
     async def run_before(pilot):
         app = pilot.app
         _seed_stream(app)
+        await pilot.pause()
         ai = _StreamMsg(type="ai", id="m1",
                         tool_calls=[{"id": "c1", "name": "grep", "args": {"pattern": "stream_token"}}])
         tm = _StreamMsg(type="tool", id="m2", tool_call_id="c1", name="grep",

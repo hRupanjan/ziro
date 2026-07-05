@@ -146,13 +146,29 @@ class TranscriptLog(RichLog):
     def write(self, content: Any, *args: Any, **kwargs: Any) -> "TranscriptLog":
         """Write, but only auto-scroll when the reader is already at the bottom.
 
-        Captures the at-bottom state *before* the write (so growth doesn't fake it),
-        suppresses ``RichLog``'s own auto-scroll, then re-pins only if we were
-        following. An explicit ``scroll_end=`` (rare) is honoured verbatim."""
-        explicit = kwargs.get("scroll_end")
+        Captures the at-bottom state *before* the write (so growth doesn't fake
+        it), suppresses ``RichLog``'s own auto-scroll, then re-pins only if we
+        were following. An explicit ``scroll_end=`` (rare) is honoured verbatim.
+
+        ``scroll_end`` may arrive as a keyword OR — when Textual replays a
+        ``DeferredRender`` queued before the widget was first sized — as the 4th
+        positional after ``content`` (RichLog order: width, expand, shrink,
+        scroll_end, animate). Force it to ``False`` in whichever slot it holds;
+        adding ``scroll_end=False`` as a kwarg *alongside* a positional one
+        raises ``TypeError: got multiple values for 'scroll_end'``.
+        """
+        arglist = list(args)
+        if "scroll_end" in kwargs:
+            explicit = kwargs["scroll_end"]
+            kwargs["scroll_end"] = False  # never let RichLog force the scroll itself
+        elif len(arglist) >= 4:           # scroll_end arrived positionally (deferred replay)
+            explicit = arglist[3]
+            arglist[3] = False
+        else:
+            explicit = None
+            kwargs["scroll_end"] = False
         follow = self._at_bottom() if explicit is None else bool(explicit)
-        kwargs["scroll_end"] = False  # never let RichLog force the scroll itself
-        super().write(content, *args, **kwargs)
+        super().write(content, *arglist, **kwargs)
         if follow:
             self.scroll_end(animate=False)
         return self

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import pytest
 from textual.app import App, ComposeResult
 
 from app.tui.widgets import LiveTurn, TranscriptLog
@@ -12,7 +11,6 @@ class _Harness(App):
         yield LiveTurn(id="l")
 
 
-@pytest.mark.asyncio
 async def test_liveturn_reasoning_then_take():
     async with _Harness().run_test() as pilot:
         live = pilot.app.query_one(LiveTurn)
@@ -23,7 +21,6 @@ async def test_liveturn_reasoning_then_take():
         assert not live.has_reasoning
 
 
-@pytest.mark.asyncio
 async def test_liveturn_answer_take_and_clear():
     async with _Harness().run_test() as pilot:
         live = pilot.app.query_one(LiveTurn)
@@ -36,7 +33,6 @@ async def test_liveturn_answer_take_and_clear():
         assert not live.has_answer and live.display is False
 
 
-@pytest.mark.asyncio
 async def test_transcript_commit_helpers_write_lines():
     async with _Harness().run_test() as pilot:
         log = pilot.app.query_one(TranscriptLog)
@@ -49,7 +45,17 @@ async def test_transcript_commit_helpers_write_lines():
         assert len(log.lines) > before
 
 
-@pytest.mark.asyncio
 async def test_stream_token_removed():
     # The dead buffer path is gone.
     assert not hasattr(TranscriptLog, "stream_token")
+
+
+async def test_write_survives_positional_scroll_end_replay():
+    """Textual replays pre-size writes as (content, width, expand, shrink,
+    scroll_end) positional tuples; the override must not collide on scroll_end."""
+    async with _Harness().run_test() as pilot:
+        log = pilot.app.query_one(TranscriptLog)
+        # 5-positional deferred-render shape (content + width/expand/shrink/scroll_end).
+        log.write("deferred line", None, False, True, False)
+        await pilot.pause()
+        assert any("deferred line" in str(line) for line in log.lines)
