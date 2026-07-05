@@ -114,7 +114,7 @@ def is_stop_command(line: str) -> bool:
 # Shared so every front-end agrees on the set.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
-    "user", "voice", "agent", "model", "capability", "cap",
+    "user", "voice", "agent", "model", "capability", "cap", "flavour",
 })
 
 
@@ -162,6 +162,24 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return CommandResult()
     session.pending_coro = session.rebuild_for_agent(arg)
     console.print(f"[green]Switching to agent '{arg}' (fresh thread)…[/green]")
+    return CommandResult()
+
+
+def _flavour(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/flavour [name]: list the configured flavours (no arg) or re-scope the
+    WHOLE session to one — a heavier switch than /agent (fresh thread, own
+    memory/thread world). flavour-core, Phase C."""
+    from app.core.agent_profiles import all_flavours
+
+    if not arg:
+        console.print("[bold]Flavours:[/bold]")
+        for m in all_flavours():
+            marker = " [dim](current)[/dim]" if m.name == session.flavour else ""
+            console.print(f"  [cyan]{m.name}[/cyan]{marker} — {m.description}")
+        console.print(f"[dim]Current: {session.flavour or 'none'}[/dim]")
+        return CommandResult()
+    session.pending_coro = session.rebuild_for_flavour(arg)
+    console.print(f"[green]Switching to flavour '{arg}' (fresh thread)…[/green]")
     return CommandResult()
 
 
@@ -254,7 +272,7 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
         if not rest:
             console.print("[yellow]Usage: /thread delete <n|id>[/yellow]")
             return CommandResult()
-        resolved = _resolve_thread_row(rest, threads_for(session.user_id))
+        resolved = _resolve_thread_row(rest, threads_for(session.user_id, session.flavour))
         if resolved is None:
             console.print(f"[yellow]No such thread: {rest}[/yellow]")
             return CommandResult()
@@ -272,7 +290,7 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print(f"[dim]Deleting thread '{title}'...[/dim]")
         return CommandResult()
 
-    rows = threads_for(session.user_id)
+    rows = threads_for(session.user_id, session.flavour)
     if not arg:
         if not rows:
             console.print("[dim]No indexed threads yet. /thread new starts one.[/dim]")
@@ -648,6 +666,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("agent", "Switch agent (rebuilds the session).", _agent,
                 usage="/agent [id]", category="session")
+    )
+    registry.register(
+        Command("flavour", "List / switch flavour (fresh thread, own memory).",
+                _flavour, usage="/flavour [name]", category="session")
     )
     registry.register(
         Command("thread", "Browse / resume / start / delete threads.", _thread,

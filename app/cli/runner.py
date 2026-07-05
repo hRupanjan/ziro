@@ -513,6 +513,26 @@ class TurnRunner:
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
 
+    async def rebuild_for_flavour(self, name: str) -> None:
+        """/flavour <name> (flavour-core, Phase C): re-scope the WHOLE session to
+        a different flavour — SAME method name as ChatSession's so the shared
+        ``_flavour`` builtin calls either duck-typed object unchanged. Activates
+        the flavour process-wide, switches to its default agent, mints a FRESH
+        thread (a flavour switch is a new memory/thread world, not sticky like
+        an in-flavour /agent switch), and remembers it as the user's last
+        flavour. Distinct from ``use_flavour`` (F22's project-bake capability
+        system) — this is the scope-only runtime overlay (flavour_runtime)."""
+        from app.core.agent_profiles import get_flavour
+        from app.core.flavour_runtime import set_active_flavour
+        from app.onboarding.users import set_last_flavour
+
+        manifest = get_flavour(name)  # raises ValueError if unknown
+        set_active_flavour(manifest)
+        self.flavour = name
+        await self.switch_agent(manifest.default_agent)
+        self.new_thread()  # a flavour switch always starts fresh
+        set_last_flavour(self.user_id, name)
+
     # apply_flavour drives the session through the rebuild_for_* names; the runner
     # spells the same operations switch_*. Alias so the shared orchestration needs no
     # per-front-end branching.

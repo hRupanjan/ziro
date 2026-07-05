@@ -121,6 +121,22 @@ def test_apply_flavour_choice_activates_and_refreshes_agent_count(iso):
     assert s.agent_count == 2  # research ships [researcher, researcher_docker]
 
 
+def test_apply_flavour_choice_scopes_thread_count(iso):
+    """flavour-core (Phase C): apply_flavour_choice also refreshes thread_count
+    to that flavour's OWN threads — a thread recorded under a different
+    flavour must not count, so the THREAD step is never offered/skipped on a
+    stale, unfiltered tally."""
+    from app.onboarding.flow import apply_flavour_choice
+    from app.onboarding.threads_index import record_turn
+
+    record_turn("u_default_aaaa0001", "u", "default", "hi", flavour="chat")
+    record_turn("u_researcher_bbbb0002", "u", "researcher", "hi", flavour="research")
+
+    s = _state(user_id="u", thread_count=99)  # stale, unfiltered tally
+    apply_flavour_choice(s, "chat")
+    assert s.thread_count == 1  # only the chat-flavour thread counts
+
+
 def test_back_sentinel_is_a_stable_string():
     """B2: pin the exact value — screens/console prompts and the flow
     controller/console loop must all agree on this literal."""

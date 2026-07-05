@@ -566,6 +566,36 @@ async def test_switch_agent_keeps_in_flavour_agent(monkeypatch):
     assert r.profile.agent_id == "researcher_docker"
 
 
+async def test_turn_runner_rebuild_for_flavour_rescopes(monkeypatch):
+    """/flavour <name>: TurnRunner.rebuild_for_flavour activates the flavour
+    process-wide, switches to its default agent, mints a FRESH thread (unlike
+    the sticky /agent switch), and persists it as the user's last flavour."""
+    r = _make_runner_with_flavour(monkeypatch, "chat")
+    old_thread = r.thread_id
+
+    calls: dict = {}
+
+    async def fake_switch_agent(agent_id):
+        calls["switch_agent"] = agent_id
+        r.profile = _FakeProfile(agent_id=agent_id)
+
+    monkeypatch.setattr(r, "switch_agent", fake_switch_agent)
+    monkeypatch.setattr(
+        "app.onboarding.users.set_last_flavour",
+        lambda user, name: calls.setdefault("last_flavour", (user, name)),
+    )
+
+    await r.rebuild_for_flavour("research")
+
+    assert r.flavour == "research"
+    from app.core import flavour_runtime as fr
+
+    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
+    assert calls["switch_agent"] == "researcher"  # research's default_agent
+    assert calls["last_flavour"] == ("u", "research")
+    assert r.thread_id != old_thread  # fresh thread
+
+
 # ---------------------------------------------------------------------------
 # Tiny shared helpers
 # ---------------------------------------------------------------------------

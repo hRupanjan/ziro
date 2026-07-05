@@ -46,7 +46,10 @@ def test_console_flow_thread_pick(iso, monkeypatch):
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     users.touch_user("u")
-    ti.record_turn("u_default_aaaa0001", "u", "default", "old chat")
+    # flavour-core (Phase C): the THREAD step's list is flavour-scoped, and the
+    # FLAVOUR step runs BEFORE it — so a thread must carry the SAME flavour
+    # ("chat") that gets picked below, or it would be filtered out of the list.
+    ti.record_turn("u_default_aaaa0001", "u", "default", "old chat", flavour="chat")
     answers = iter(["1", "1"])  # 1st: pick the "chat" flavour; 2nd: thread #1 (0=new)
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
@@ -175,6 +178,26 @@ def test_console_flavour_prompt_back_returns_to_user(iso, monkeypatch):
     state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
     user, flavour, agent, thread = prompts.run_flow_console(state)
     assert user == "alice" and flavour == "chat" and agent == "default"
+
+
+def test_thread_console_filters_to_state_flavour(iso, monkeypatch, capsys):
+    """flavour-core (Phase C): the thread console prompt lists only the
+    CURRENT flavour's threads — a thread recorded under a different flavour
+    is never offered."""
+    from app.onboarding import prompts, threads_index as ti
+    from app.onboarding.flow import FlowState
+
+    ti.record_turn("u_default_aaaa0001", "u", "default", "chat thread", flavour="chat")
+    ti.record_turn("u_researcher_bbbb0002", "u", "researcher", "research thread",
+                    flavour="research")
+    monkeypatch.setattr("builtins.input", lambda prompt="": "0")  # "+ New thread"
+    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
+                       key_present=True, user_id="u", flavour="chat")
+    went_back = prompts._thread_console(state)
+    assert went_back is False
+    out = capsys.readouterr().out
+    assert "chat thread" in out
+    assert "research thread" not in out
 
 
 def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):

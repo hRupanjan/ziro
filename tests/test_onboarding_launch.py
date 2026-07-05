@@ -115,7 +115,10 @@ async def test_tui_ctrl_b_on_agent_picker_returns_to_thread_picker(iso, monkeypa
     from app.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen
 
     users.touch_user("ribhu")
-    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi")
+    # flavour-core: threads_for/thread_count are flavour-scoped, so this thread
+    # must carry the SAME flavour ("research") pinned by flavour_flag below, or
+    # it would be filtered out and the THREAD step would be skipped entirely.
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi", flavour="research")
     state = build_initial_state(
         user_flag="ribhu", agent_flag=None, thread_flag=None, flavour_flag="research",
     )
@@ -141,7 +144,11 @@ async def test_tui_ctrl_b_on_thread_picker_returns_to_flavour_picker(iso, monkey
     from app.tui.screens.pickers import FlavourPickerScreen, ThreadPickerScreen
 
     users.touch_user("ribhu")
-    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi")
+    # flavour-core: threads_for/thread_count are flavour-scoped — this thread
+    # must carry the flavour ("chat") that gets picked below (the alphabetically
+    # first bundled flavour, highlighted by default), or the THREAD step would
+    # be filtered to zero rows and skipped entirely.
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi", flavour="chat")
     state = build_initial_state(user_flag="ribhu", agent_flag=None, thread_flag=None)
     app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: None)
     async with app.run_test(size=(100, 32)) as pilot:
@@ -230,7 +237,9 @@ async def test_tui_flow_thread_picker_delete_purges_via_checkpointer(iso, monkey
     from app.tui.screens.pickers import ThreadPickerScreen
 
     users.touch_user("ribhu")
-    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi")
+    # flavour-core: tag with the SAME flavour pinned by flavour_flag below, or
+    # threads_for's flavour filter would drop this thread and skip THREAD.
+    ti.record_turn("u_default_aaaa0001", "ribhu", "default", "hi", flavour="chat")
 
     class _StubCheckpointer:
         def __init__(self) -> None:

@@ -119,7 +119,7 @@ def _flavour_console(state: FlowState) -> bool:
 def _thread_console(state: FlowState) -> bool:
     from app.onboarding.threads_index import threads_for
 
-    rows = threads_for(state.user_id or "")
+    rows = threads_for(state.user_id or "", state.flavour)
     print("\nThreads:")
     print("  0. + New thread")
     for i, (tid, e) in enumerate(rows, start=1):

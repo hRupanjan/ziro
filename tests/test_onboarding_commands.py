@@ -344,4 +344,6 @@ def test_help_grouped(iso):
     out = console.export_text()
     for section in ("session", "config", "tools", "transcript", "control"):
         assert out.count(section.capitalize()) == 1
-    assert "/thread" in out and "/theme" not in out and "/flavour" not in out
+    assert "/thread" in out and "/theme" not in out
+    # flavour-core (Phase C): /flavour is a real command again — it must show.
+    assert "/flavour" in out

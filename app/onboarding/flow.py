@@ -75,7 +75,9 @@ def compute_steps(state: FlowState) -> list[Step]:
 def _refresh_thread_count(state: FlowState) -> None:
     from app.onboarding.threads_index import threads_for
 
-    state.thread_count = len(threads_for(state.user_id)) if state.user_id else 0
+    state.thread_count = (
+        len(threads_for(state.user_id, state.flavour)) if state.user_id else 0
+    )
 
 
 def apply_user(state: FlowState, user_id: str) -> None:
@@ -93,15 +95,17 @@ def apply_user(state: FlowState, user_id: str) -> None:
 def apply_flavour_choice(state: FlowState, name: str) -> None:
     """Fold a resolved flavour in: set it on the state, activate it process-wide
     (``flavour_runtime`` — so downstream policy overlays AND this same flow's
-    agent count are flavour-scoped from here on), and refresh ``agent_count`` to
-    that flavour's own member-agent tally. ``thread_count`` stays user-scoped
-    for now (Phase C wires the flavour into ``threads_for``)."""
+    agent/thread counts are flavour-scoped from here on), refresh
+    ``agent_count`` to that flavour's own member-agent tally, and refresh
+    ``thread_count`` to that flavour's own threads (flavour-core, Phase C —
+    ``threads_for`` filters by flavour)."""
     from app.core.agent_profiles import flavour_agents, get_flavour
     from app.core.flavour_runtime import set_active_flavour
 
     state.flavour = name
     set_active_flavour(get_flavour(name))
     state.agent_count = max(1, len(flavour_agents(name)))
+    _refresh_thread_count(state)
 
 
 def apply_thread_choice(state: FlowState, thread_id: str | None) -> None:

@@ -107,6 +107,10 @@ class _FakeRunner:
     active_flavour: str | None = None
     # B4: the capability-manager surface _toggle_voice's guided-setup path reads.
     capabilities: Any = field(default_factory=_FakeCapabilityManager)
+    # flavour-core (Phase C): the CURRENT flavour + call-recording for
+    # rebuild_for_flavour (distinct from the F22 active_flavour property above).
+    flavour: str | None = None
+    flavour_switches: list = field(default_factory=list)
     # Command consolidation: call-recording so a test can assert /thread new
     # actually triggered a fresh thread exactly once (vs. the retired /clear
     # merely falling through to a no-op hint).
@@ -169,6 +173,13 @@ class _FakeRunner:
         self.switches.append(("user", user_id))
         self.user_id = user_id
         self.thread_id = f"{user_id}-thread"
+
+    async def rebuild_for_flavour(self, name: str) -> None:
+        """flavour-core (Phase C): mirrors TurnRunner.rebuild_for_flavour —
+        records the call, sets the new flavour, and mints a fresh thread."""
+        self.flavour_switches.append(name)
+        self.flavour = name
+        self.thread_id = f"{name}-thread"
 
     async def get_state_messages(self) -> list:
         return []
@@ -1292,22 +1303,94 @@ async def test_voice_setup_install_error_reports_and_does_not_crash():
     assert "pip failed" in text
 
 
-async def test_capability_routes_through_registry_and_flavour_is_retired():
+async def test_capability_routes_through_registry():
     # Regression: /capability (+ its /cap alias) has no bespoke branch in
     # _handle_command; it must be delegated to the shared CommandRegistry, NOT
     # reported as "Unknown command" (the drift bug where a REPL command
-    # silently 404s in the TUI). /flavour is retired by the command
-    # consolidation — it must show its redirect hint, not "Unknown command".
+    # silently 404s in the TUI).
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        for line in ("/flavour", "/capability", "/cap"):
+        for line in ("/capability", "/cap"):
             handled = await app._handle_command(line)
             assert handled is True, line
         text = _transcript_text(app)
         assert "Unknown command" not in text
-        assert "capability bundles return" in text  # /flavour's retired hint
+
+
+async def test_flavour_no_arg_opens_picker_instantly_when_busy():
+    """flavour-core (Phase C): /flavour (no arg) opens FlavourPickerScreen —
+    the same instant-open-while-busy contract as /agent/model/user/thread
+    (only a COMMITTED pick defers, per SAFE_WHILE_BUSY_COMMANDS)."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        from app.tui.screens.pickers import FlavourPickerScreen
+
+        assert await app._handle_command("/flavour") is True
+        await pilot.pause()
+        assert isinstance(app.screen, FlavourPickerScreen)
+        app.pop_screen()
+        await pilot.pause()
+
+        assert app._deferred_actions == []  # merely opening never defers
+
+
+async def test_flavour_picker_esc_closes_without_switching():
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import FlavourPickerScreen
+
+        assert await app._handle_command("/flavour") is True
+        await pilot.pause()
+        assert isinstance(app.screen, FlavourPickerScreen)
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, FlavourPickerScreen)   # closed
+        assert runner.flavour_switches == []
+
+
+async def test_flavour_picker_pick_switches_flavour():
+    """Picking a flavour from the in-chat /flavour (no-arg) picker triggers
+    TurnRunner.rebuild_for_flavour — mirrors /agent's and /user's picked-
+    dismiss wiring."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.pickers import FlavourPickerScreen
+
+        assert await app._handle_command("/flavour") is True
+        await pilot.pause()
+        assert isinstance(app.screen, FlavourPickerScreen)
+
+        await pilot.press("enter")  # highlighted default = first flavour
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert not isinstance(app.screen, FlavourPickerScreen)
+        assert len(runner.flavour_switches) == 1
+
+
+async def test_flavour_with_arg_falls_through_to_registry():
+    """/flavour <name> (not the bare no-arg form) is delegated to the shared
+    CommandRegistry's _flavour handler, which queues rebuild_for_flavour on
+    pending_coro — mirrors /capability add <id>."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert await app._handle_command("/flavour research") is True
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert runner.flavour_switches == ["research"]
 
 
 async def test_voice_command_toggles_when_enabled():
@@ -1535,9 +1618,9 @@ async def test_stop_is_a_noop_when_idle():
 
 
 async def test_tui_thread_new_and_retired_hints():
-    """/thread new absorbs the retired /clear's body (fresh thread); /clear,
-    /theme, and /flavour are consumed with a one-line redirect hint instead of
-    falling through to "Unknown command"."""
+    """/thread new absorbs the retired /clear's body (fresh thread); /clear
+    and /theme are consumed with a one-line redirect hint instead of falling
+    through to "Unknown command"."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1556,10 +1639,6 @@ async def test_tui_thread_new_and_retired_hints():
         handled = await app._handle_command("/theme")
         assert handled is True
         assert "moved into /settings" in _transcript_text(app)
-
-        handled = await app._handle_command("/flavour")
-        assert handled is True
-        assert "capability bundles return" in _transcript_text(app)
 
 
 async def test_settings_theme_edit_posts_theme_changed():
@@ -1599,7 +1678,7 @@ async def test_settings_thread_user_open_instantly_when_busy(monkeypatch):
     print 'queued (after current turn)' and never open the popup at all."""
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+        lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -1641,7 +1720,7 @@ async def test_mid_busy_thread_pick_defers_then_applies_on_drain(monkeypatch):
     boundary)."""
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+        lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -1680,7 +1759,7 @@ async def test_mid_busy_thread_arg_path_defers_then_applies_on_drain(monkeypatch
     runs inline (not via `_switch`), so it needs its own busy gate."""
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+        lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -1843,7 +1922,7 @@ async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):
     this turn finishes' notice with no turn even running)."""
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+        lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     release = asyncio.Event()
 
@@ -2543,6 +2622,26 @@ async def test_thread_command_replays_history():
         assert "world" in text
 
 
+async def test_threads_no_arg_scopes_picker_to_runner_flavour(monkeypatch):
+    """flavour-core (Phase C): the in-chat /threads picker is built from
+    threads_for(user_id, runner.flavour) — the runner's CURRENT flavour, not
+    the unfiltered full list."""
+    calls: list = []
+
+    def fake_threads_for(user_id, flavour=None):
+        calls.append((user_id, flavour))
+        return []
+
+    monkeypatch.setattr("app.onboarding.threads_index.threads_for", fake_threads_for)
+    runner = _FakeRunner(flavour="research")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/threads")
+        await pilot.pause()
+        assert ("u1", "research") in calls
+
+
 async def test_threads_picker_resume_replays_history(monkeypatch):
     """The /threads picker's resume callback (_go) must replay history too."""
     from langchain_core.messages import AIMessage, HumanMessage
@@ -2552,7 +2651,7 @@ async def test_threads_picker_resume_replays_history(monkeypatch):
     )
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [("other-thread", {"title": "old chat", "agent": "fake"})],
+        lambda user_id, flavour=None: [("other-thread", {"title": "old chat", "agent": "fake"})],
     )
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -2668,7 +2767,7 @@ async def test_thread_picker_ctrl_b_closes_without_switching(monkeypatch):
     into the raw-switch path and resume a thread literally named "__back__"."""
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+        lambda user_id, flavour=None: [("t-other", {"title": "old chat", "agent": "fake"})],
     )
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -2700,7 +2799,7 @@ async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
     OptionList in place — the picker stays open."""
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [
+        lambda user_id, flavour=None: [
             ("t-other", {"title": "old chat", "agent": "fake"}),
             ("t-second", {"title": "another chat", "agent": "fake"}),
         ],
@@ -2742,7 +2841,7 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
     footer so the UI doesn't keep showing the purged thread's stale state."""
     monkeypatch.setattr(
         "app.onboarding.threads_index.threads_for",
-        lambda user_id: [("t1", {"title": "current chat", "agent": "fake"})],
+        lambda user_id, flavour=None: [("t1", {"title": "current chat", "agent": "fake"})],
     )
     runner = _FakeRunner(thread_id="t1")
     app = ZiroTUI(runner)

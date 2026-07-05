@@ -314,7 +314,9 @@ class ZiroTUI(App):
                 return await delete_thread(tid)
 
             self.push_screen(
-                ThreadPickerScreen(threads_for(state.user_id or ""), on_delete=_launch_delete),
+                ThreadPickerScreen(
+                    threads_for(state.user_id or "", state.flavour), on_delete=_launch_delete,
+                ),
                 _thread_done,
             )
         else:  # Step.AGENT
@@ -970,7 +972,7 @@ class ZiroTUI(App):
                 from app.onboarding.flow import BACK
                 from app.tui.screens.pickers import ThreadPickerScreen
 
-                rows = threads_for(self.runner.user_id)
+                rows = threads_for(self.runner.user_id, self.runner.flavour)
                 if not rows:
                     log.write("[dim]No indexed threads yet for this user.[/dim]")
                     return True
@@ -1028,7 +1030,7 @@ class ZiroTUI(App):
             # <n|id> — resolve like the REPL: an indexed n/id resumes (rebuilding the
             # agent first if it differs); an unindexed id falls back to a raw switch
             # (the pre-consolidation /thread <id> behavior).
-            rows = threads_for(self.runner.user_id)
+            rows = threads_for(self.runner.user_id, self.runner.flavour)
             tid: str | None = None
             agent: str | None = None
             if arg.isdigit() and 1 <= int(arg) <= len(rows):
@@ -1106,6 +1108,43 @@ class ZiroTUI(App):
             # A new agent may have a different voice policy — drop the old session.
             self._reset_voice()
             self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
+            return True
+        # arg form (/flavour <name>) falls through to the shared CommandRegistry
+        # handler below (_flavour in app/commands/builtins.py), which queues
+        # pending_coro — mirrors /capability add <id>.
+        if name == "flavour" and not arg:
+            from app.onboarding.flow import BACK
+            from app.tui.screens.pickers import FlavourPickerScreen
+
+            def _picked_flavour(fname: str | None) -> None:
+                assert self.runner is not None
+                # None = Esc/cancel; BACK = Ctrl+B (a launch-flow sentinel — in-chat
+                # there is no "previous step", so it just closes; unguarded it would
+                # attempt rebuild_for_flavour("__back__")).
+                if not fname or fname == BACK or fname == self.runner.flavour:
+                    return
+                notice = f"flavour → {fname}"
+
+                async def _apply_flavour_pick() -> None:
+                    assert self.runner is not None
+                    # A new flavour's default agent may have a different voice
+                    # policy — drop the old session (mirrors /agent's pick).
+                    self._reset_voice()
+                    await self.runner.rebuild_for_flavour(fname)
+
+                if self._defer_or_run(
+                    f"[dim]{notice} queued — applies when this turn "
+                    f"finishes[/dim]",
+                    notice,
+                    lambda: self._switch_worker(
+                        _apply_flavour_pick(), notice, clear=True,
+                    ),
+                ):
+                    return
+                self._switch(_apply_flavour_pick(), notice, clear=True)
+
+            self._hide_suggestions()
+            self.push_screen(FlavourPickerScreen(), _picked_flavour)
             return True
         if name == "model":
             if not arg:

@@ -315,6 +315,25 @@ class ChatSession:
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
 
+    async def rebuild_for_flavour(self, name: str) -> None:
+        """/flavour <name> (flavour-core, Phase C): re-scope the WHOLE session to
+        a different flavour — a heavier switch than /agent. Activates the
+        flavour process-wide, rebuilds under its default agent, starts a FRESH
+        thread (a flavour switch is a new memory/thread world, not sticky like
+        an in-flavour /agent switch), and remembers it as the user's last
+        flavour. Distinct from ``use_flavour`` (F22's project-bake capability
+        system) — this is the scope-only runtime overlay (flavour_runtime)."""
+        from app.core.agent_profiles import get_flavour
+        from app.core.flavour_runtime import set_active_flavour
+        from app.onboarding.users import set_last_flavour
+
+        manifest = get_flavour(name)  # raises ValueError if unknown
+        set_active_flavour(manifest)
+        self.flavour = name
+        await self.rebuild_for_agent(manifest.default_agent)
+        self.clear_thread()  # a flavour switch always starts fresh
+        set_last_flavour(self.user_id, name)
+
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread. The checkpointer already persists
         per-thread state; we only swap the id in the RunnableConfig — no rebuild of
