@@ -1475,6 +1475,20 @@ class ZiroTUI(App):
         finally:
             self._busy = False
             self.query_one(WorkingIndicator).stop()
+            # P2 review follow-up: ``_busy`` is also True during /agent-/model-/
+            # think-style switches, so a popup mutation committed MID-SWITCH
+            # defers too — drain at the switch-end boundary as well, or the
+            # action would linger until the NEXT typed message's turn ended
+            # (running on the old thread/user first: an ordering violation, with
+            # a misleading "applies when this turn finishes" notice when no turn
+            # is even running). Same discipline as ``_drive``'s finally: after
+            # the ``_busy`` reset, awaited inline (we're already inside the
+            # exclusive worker carrying this switch). A DRAINED action itself
+            # runs through ``_switch_worker``; its own finally sees the
+            # snapshot-cleared (empty) queue here and no-ops, so this cannot
+            # recurse.
+            if self._deferred_actions:
+                await self._drain_deferred_actions()
 
     def _defer_or_run(
         self,
@@ -1515,19 +1529,23 @@ class ZiroTUI(App):
         return True
 
     async def _drain_deferred_actions(self) -> None:
-        """Turn-end boundary (called from ``_drive``'s ``finally``, BEFORE
-        ``_pending_input`` replay — a queued input line may target the
-        thread/user this drain is about to switch to). Snapshot-and-clear
-        FIRST: a drained action performs its own switch/turn and must never
-        re-trigger (or be re-entered by) this same drain. ``self._busy`` is
-        re-asserted at the top of every iteration — this coroutine ``await``s
-        inside each factory (yielding to the event loop), so without this a
-        keypress landing in that gap would race the mutation instead of being
-        queued behind it."""
+        """Busy-end boundary: called from ``_drive``'s ``finally`` (turn end,
+        BEFORE ``_pending_input`` replay — a queued input line may target the
+        thread/user this drain is about to switch to) and from
+        ``_switch_worker``'s ``finally`` (switch end — a mutation can be
+        committed mid-/model too). Snapshot-and-clear FIRST: a drained action
+        performs its own switch/turn and must never re-trigger (or be
+        re-entered by) this same drain. ``self._busy`` is re-asserted at the
+        top of every iteration — this coroutine ``await``s inside each factory
+        (yielding to the event loop), so without this a keypress landing in
+        that gap would race the mutation instead of being queued behind it."""
         actions, self._deferred_actions = self._deferred_actions, []
         if not actions:
             return
-        log = self.query_one(TranscriptLog)
+        try:
+            log: TranscriptLog | None = self.query_one(TranscriptLog)
+        except Exception:  # noqa: BLE001 — teardown: /quit with actions queued
+            log = None
         for notice_done, factory in actions:
             self._busy = True
             try:
@@ -1537,7 +1555,8 @@ class ZiroTUI(App):
             try:
                 await factory()
             except Exception as exc:  # noqa: BLE001 — never let a queued action crash
-                log.write(f"[bold red]{notice_done} failed:[/bold red] {exc}")
+                if log is not None:
+                    log.write(f"[bold red]{notice_done} failed:[/bold red] {exc}")
         self._busy = False
         try:
             self.query_one(WorkingIndicator).stop()

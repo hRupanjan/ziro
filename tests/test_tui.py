@@ -1704,6 +1704,56 @@ async def test_deferred_action_drains_automatically_at_turn_end():
         assert any(s == ("model", "fake-model") for s in runner.switches)
 
 
+async def test_deferred_action_drains_at_switch_end_without_a_turn(monkeypatch):
+    """_busy is also True during /agent-/model-/think-style switches — a popup
+    mutation committed MID-SWITCH must apply when the SWITCH finishes, not
+    linger until some later typed message's turn ends (which would run on the
+    old thread first: an ordering violation, under a misleading 'applies when
+    this turn finishes' notice with no turn even running)."""
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+    )
+    release = asyncio.Event()
+
+    class _SlowSwitchRunner(_FakeRunner):
+        async def switch_model(self, model: str) -> None:
+            await release.wait()  # hold the switch open until the test releases it
+            await super().switch_model(model)
+
+    runner = _SlowSwitchRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        # Start a slow model switch: busy, but NO turn is running.
+        await app._handle_command("/model slow-model")
+        assert app._busy is True          # _switch sets it before the worker runs
+        assert app._turn_active is False  # ...and this is a switch, not a turn
+
+        # Commit a thread mutation mid-switch → defers (arg path).
+        handled = await app._handle_command("/thread t-other")
+        assert handled is True
+        assert len(app._deferred_actions) == 1
+        assert not any(s[0] == "thread" for s in runner.switches)
+        assert "queued" in _transcript_text(app).lower()
+
+        release.set()  # let the model switch finish
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        # The deferred pick applied at SWITCH end — no turn ever ran — and in
+        # order: the model switch completed first, then the thread switch.
+        assert runner.runs == []
+        assert app._deferred_actions == []
+        assert app._busy is False
+        switches = runner.switches
+        assert ("model", "slow-model") in switches
+        assert ("thread", "t-other") in switches
+        assert switches.index(("model", "slow-model")) \
+            < switches.index(("thread", "t-other"))
+
+
 async def test_idle_thread_and_user_picks_apply_immediately_unchanged():
     """Regression: with no turn running, picks must still apply right away
     (byte-identical to pre-P2 behavior) — not deferred."""
