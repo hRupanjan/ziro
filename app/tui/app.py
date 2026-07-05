@@ -85,7 +85,13 @@ class ZiroTUI(App):
 
     CSS_PATH = "styles.tcss"
     BINDINGS = [
-        ("ctrl+c", "quit", "Quit"),
+        # Priority so it reaches the App even while a modal OR a full-screen
+        # (wizard, pickers, approval, MCP panel, …) is on top — a non-priority
+        # binding is excluded from a pushed screen's binding chain, so Ctrl+C
+        # would otherwise be dead exactly where it's needed most (the mandatory
+        # API-key wizard had NO other way out — see WizardScreen's Esc handling
+        # below for the matching fix). Mirrors the ctrl+s precedent 3 lines down.
+        Binding("ctrl+c", "quit", "Quit", priority=True),
         ("ctrl+l", "clear", "Clear"),
         # Stop the in-flight turn at any time (also via the /stop command). Priority so
         # it reaches the App even while a modal is the active screen — a non-priority

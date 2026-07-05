@@ -889,6 +889,28 @@ async def test_skills_modal_close_button_dismisses(monkeypatch):
         assert not isinstance(app.screen, SkillsModal)  # dismissed → back to chat
 
 
+async def test_ctrl_c_quits_from_a_pushed_screen():
+    """Bug fix: Ctrl+C used to die whenever ANY screen was pushed on top (the
+    mandatory API-key wizard included) — a non-priority app binding is excluded
+    from a pushed screen's binding chain. priority=True (mirroring the ctrl+s
+    stop precedent) reaches quit from anywhere, e.g. the wizard's key section,
+    which otherwise has no other way out."""
+    from app.tui.screens.wizard import WizardScreen
+
+    app = ZiroTUI(_FakeRunner())
+    exited = {"n": 0}
+    app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.push_screen(WizardScreen())
+        await pilot.pause()
+        assert app.screen is not app.screen_stack[0]  # the wizard really is on top
+
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert exited["n"] == 1
+
+
 async def test_handoff_send_button_dismisses_with_text():
     """The handoff modal exposes a Send button (not just Enter) for discoverability."""
     app = ZiroTUI(_FakeRunner())

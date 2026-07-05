@@ -88,6 +88,11 @@ class WizardScreen(ModalScreen[bool | str]):
         # to decide whether an edit warrants a live rebind (a mere look must not
         # trigger a spurious llm rebuild / langfuse reset).
         self.sections_changed: set[str] = set()
+        # Bug fix: the key section (mandatory, no key saved yet) has no other way
+        # out — Esc there used to be a dead-end no-op. First Esc arms this flag and
+        # shows a hint instead; a SECOND CONSECUTIVE Esc quits the app outright. ANY
+        # other interaction (typing, picking an option, …) disarms it again.
+        self._esc_quit_armed = False
 
     # ---- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -169,10 +174,15 @@ class WizardScreen(ModalScreen[bool | str]):
     # ---- actions ------------------------------------------------------------
     def action_skip_section(self) -> None:
         if self._section() == "key" and not self._key_saved:
+            if self._esc_quit_armed:
+                self.app.exit()
+                return
+            self._esc_quit_armed = True
             self.query_one("#wizard-status", Static).update(
-                "The API key is required — Ziro cannot run without it."
+                "API key required — press Esc again to quit ziro"
             )
             return
+        self._esc_quit_armed = False
         if self._section() == "theme" and self._theme_before is not None:
             try:  # "Esc reverts": undo the live preview (a selection keeps it)
                 from app.tui.theme import apply_theme
@@ -183,6 +193,7 @@ class WizardScreen(ModalScreen[bool | str]):
         self._advance()
 
     def action_skip_all(self) -> None:
+        self._esc_quit_armed = False
         if not self._key_saved:
             self.query_one("#wizard-status", Static).update(
                 "Enter the API key first, then you can skip the rest."
@@ -202,6 +213,7 @@ class WizardScreen(ModalScreen[bool | str]):
         """B2 Ctrl+B: step back one section, or — on the FIRST section — dismiss
         the shared BACK sentinel so the flow controller decides what precedes
         the wizard (e.g. return to a launch-flow step shown before it)."""
+        self._esc_quit_armed = False
         if self._idx == 0:
             self.dismiss(BACK)
             return
@@ -217,7 +229,13 @@ class WizardScreen(ModalScreen[bool | str]):
         self._show_section()  # re-entering "theme" re-captures _theme_before
 
     # ---- events ---------------------------------------------------------------
+    def on_input_changed(self, event: Input.Changed) -> None:
+        # Typing — even a single character — is "any other interaction" and
+        # disarms a pending double-Esc quit (see action_skip_section).
+        self._esc_quit_armed = False
+
     async def on_input_submitted(self, event: Input.Submitted) -> None:
+        self._esc_quit_armed = False
         sec = self._section()
         if event.input.id == "wizard-key-input":
             key = event.value.strip()
@@ -254,6 +272,7 @@ class WizardScreen(ModalScreen[bool | str]):
             status.update("That key looks invalid (401 from OpenRouter) — check and retry.")
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        self._esc_quit_armed = False
         sec = self._section()
         if sec == "model" and event.option_list.id == "wizard-model-list":
             persist_env({"OPENROUTER_MODEL": str(event.option.id)})
@@ -267,6 +286,7 @@ class WizardScreen(ModalScreen[bool | str]):
             self._advance()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        self._esc_quit_armed = False
         if self._section() == "theme" and event.option_list.id == "wizard-theme-list":
             try:  # live preview — the same apply-theme helper /theme uses
                 from app.tui.theme import apply_theme
@@ -276,6 +296,7 @@ class WizardScreen(ModalScreen[bool | str]):
                 pass
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
+        self._esc_quit_armed = False
         if event.button.id == "wizard-adv-save":
             updates = {
                 "LANGFUSE_PUBLIC_KEY": self.query_one("#wizard-lf-pub", Input).value.strip(),

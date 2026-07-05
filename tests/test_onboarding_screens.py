@@ -196,6 +196,50 @@ async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
     assert app.result is True
 
 
+async def test_wizard_esc_hint_then_second_esc_quits(iso, monkeypatch):
+    """Bug fix: the mandatory API-key section previously had NO exit — Esc was
+    a dead-end no-op. First Esc now shows a hint instead of blocking silently;
+    a SECOND CONSECUTIVE Esc quits ziro outright."""
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        status = app.screen.query_one("#wizard-status")
+        assert "press esc again" in str(status.render()).lower()
+        assert app.is_running  # not exited yet — only armed
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not app.is_running
+
+
+async def test_wizard_esc_disarm_resets_on_other_keypress(iso, monkeypatch):
+    """Any other interaction between the two Escs must disarm the quit — typing
+    a character (still no key saved) resets the armed state, so a THIRD Esc is
+    needed again rather than the second one quitting."""
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        await pilot.pause()
+
+        await pilot.press("escape")
+        await pilot.pause()
+        status = app.screen.query_one("#wizard-status")
+        assert "press esc again" in str(status.render()).lower()
+
+        await pilot.press("x")  # any other interaction disarms
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.is_running  # NOT exited — the armed state was reset
+
+
 async def test_wizard_ctrl_b_goes_back_one_section(iso, monkeypatch):
     """B2: Ctrl+B on section N>0 steps back one section (re-shows it) instead
     of dismissing."""
