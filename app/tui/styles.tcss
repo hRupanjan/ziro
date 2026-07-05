@@ -42,6 +42,16 @@ Screen {
     padding: 0 2;
 }
 
+/* Live turn region: the streaming reasoning/answer tail, between the transcript
+   and the working indicator. display:none when idle (no idle layout change). */
+#live {
+    height: auto;
+    max-height: 10;
+    padding: 0 2;
+    background: $background;
+    color: $foreground;
+}
+
 /* Multiline chat input (ChatInput / TextArea). Grows with content from one line
    up to a cap, then scrolls internally — so a long paste never eats the screen. */
 #prompt {

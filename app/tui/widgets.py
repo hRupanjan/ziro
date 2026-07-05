@@ -14,7 +14,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from rich.markdown import Markdown
+from rich.text import Text
 from textual import events
+from textual.markup import escape as markup_escape
 from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
@@ -136,7 +138,6 @@ class TranscriptLog(RichLog):
         kwargs.setdefault("markup", True)
         kwargs.setdefault("wrap", True)
         super().__init__(*args, **kwargs)
-        self._stream_buffer: str = ""
 
     def _at_bottom(self) -> bool:
         """True when the view is pinned to (or has never left) the bottom."""
@@ -170,10 +171,9 @@ class TranscriptLog(RichLog):
     def add_agent(self, text: str) -> None:
         steel = active().secondary
 
-        # A turn ended: drop any half-streamed buffer and render the final reply.
-        # Decide follow ONCE (were we at the bottom before the reply landed?), write
-        # the rows quietly, then scroll a single time only if we were following.
-        self._stream_buffer = ""
+        # A turn ended: render the final reply. Decide follow ONCE (were we at the
+        # bottom before the reply landed?), write the rows quietly, then scroll a
+        # single time only if we were following.
         follow = self._at_bottom()
         self.write("", scroll_end=False)
         self.write(f"[b][{steel}]agent[/{steel}][/b]", scroll_end=False)
@@ -181,36 +181,82 @@ class TranscriptLog(RichLog):
         if follow:
             self.scroll_end(animate=False)
 
-    def stream_token(self, chunk: object) -> None:
-        """Append a streamed token delta to the in-progress assistant line.
+    def commit_reasoning(self, seconds: float) -> None:
+        """Append the collapsed one-line reasoning summary to scrollback."""
+        secs = max(1, round(seconds))
+        self.write(f"[dim italic]⏿ thought for {secs}s[/dim italic]")
 
-        ``chunk`` is the ``("messages", (msg, metadata))`` payload value — i.e. a
-        ``(message, metadata)`` tuple — or a bare message/str. We extract text
-        defensively and accumulate; the final ``add_agent`` paints the clean reply.
-        """
-        text = self._extract_chunk_text(chunk)
-        if not text:
-            return
-        self._stream_buffer += text
+    def commit_tool_start(self, name: str, args: str) -> None:
+        """Append the inline tool-call line (persists in scrollback)."""
+        steel = active().secondary
+        call = f"{name}({args})" if args else f"{name}()"
+        self.write(f"[{steel}]⏺[/{steel}] {markup_escape(call)}")
 
-    @staticmethod
-    def _extract_chunk_text(chunk: object) -> str:
-        msg: object = chunk
-        # astream "messages" mode yields (message, metadata) tuples.
-        if isinstance(chunk, tuple) and chunk:
-            msg = chunk[0]
-        content = getattr(msg, "content", msg)
-        if isinstance(content, str):
-            return content
-        if isinstance(content, list):
-            parts: list[str] = []
-            for block in content:
-                if isinstance(block, str):
-                    parts.append(block)
-                elif isinstance(block, dict) and isinstance(block.get("text"), str):
-                    parts.append(block["text"])
-            return "".join(parts)
-        return ""
+    def commit_tool_end(self, status: str, preview: str) -> None:
+        """Append the tool-result line under its call."""
+        color = active().error if status == "error" else "dim"
+        text = preview or ("error" if status == "error" else "done")
+        self.write(f"  [{color}]⎿ {markup_escape(text)}[/{color}]")
+
+
+class LiveTurn(Static):
+    """The mutable in-progress-turn region: shows the single streaming span
+    (reasoning OR answer) currently in flight. Finished spans commit into the
+    TranscriptLog; this widget only ever holds the growing tail. Hidden when idle.
+
+    Rendered as a Rich ``Text`` (not markup) so model/tool text containing '[' is
+    never mis-parsed as console markup."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__("", *args, **kwargs)
+        self._reasoning: str = ""
+        self._answer: str = ""
+
+    def on_mount(self) -> None:
+        self.display = False
+
+    @property
+    def has_reasoning(self) -> bool:
+        return bool(self._reasoning)
+
+    @property
+    def has_answer(self) -> bool:
+        return bool(self._answer)
+
+    def push_reasoning(self, text: str) -> None:
+        self._reasoning += text
+        self._repaint()
+
+    def push_answer(self, text: str) -> None:
+        self._answer += text
+        self._repaint()
+
+    def take_reasoning(self) -> str:
+        r, self._reasoning = self._reasoning, ""
+        self._repaint()
+        return r
+
+    def take_answer(self) -> str:
+        a, self._answer = self._answer, ""
+        self._repaint()
+        return a
+
+    def clear(self) -> None:
+        self._reasoning = ""
+        self._answer = ""
+        self.display = False
+        self.update("")
+
+    def _repaint(self) -> None:
+        if self._answer:
+            self.display = True
+            self.update(Text(self._answer))
+        elif self._reasoning:
+            self.display = True
+            self.update(Text(self._reasoning, style="italic dim"))
+        else:
+            self.display = False
+            self.update("")
 
 
 class SidePane(Static):
