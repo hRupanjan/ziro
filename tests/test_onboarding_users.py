@@ -53,3 +53,13 @@ def test_corrupt_registry_treated_as_empty(user_home):
     assert users.list_users() == []
     users.touch_user("ok")  # rewrites cleanly
     assert users.last_user() == "ok"
+
+
+def test_last_flavour_roundtrip(user_home):
+    from app.onboarding import users
+
+    users.touch_user("u")
+    assert users.last_flavour("u") is None
+    users.set_last_flavour("u", "research")
+    assert users.last_flavour("u") == "research"
+    assert users.last_flavour("missing") is None

@@ -25,3 +25,15 @@ def pytest_pyfunc_call(pyfuncitem):
         asyncio.run(func(**kwargs))
         return True
     return None
+
+
+@pytest.fixture(autouse=True)
+def _reset_active_flavour():
+    """flavour-core: a leaked process-global active flavour would corrupt later
+    tests in this session (policy overlays, agent filtering, ...). Reset it
+    after every test, regardless of how it was set (set_active_flavour directly,
+    apply_flavour_choice, an engine build, ...)."""
+    yield
+    from app.core.flavour_runtime import set_active_flavour
+
+    set_active_flavour(None)
