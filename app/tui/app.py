@@ -487,6 +487,21 @@ class ZiroTUI(App):
         fut = asyncio.run_coroutine_threadsafe(self._approve(req), self._ui_loop)
         return await asyncio.wrap_future(fut)
 
+    def _thread_display(self, thread_id: str) -> str:
+        """F28 N1: the generated thread title if one exists, else an id suffix.
+
+        Config-free (function-local ``load_index``) and never raises — a
+        missing/corrupt index just falls back to the id suffix."""
+        try:
+            from app.onboarding.threads_index import load_index
+
+            title = load_index().get(thread_id, {}).get("title")
+            if title:
+                return title
+        except Exception:  # noqa: BLE001 — never let footer display wedge the UI
+            pass
+        return f"…{thread_id[-8:]}"
+
     def _refresh_footer(self) -> None:
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
             self.post_message(SessionSwitched(
@@ -499,7 +514,7 @@ class ZiroTUI(App):
         self.post_message(SessionSwitched(
             agent_name=agent, agent_id=self.runner.profile.agent_id,
             model=self.runner.active_model or "env default",
-            thread=self.runner.thread_id,
+            thread=self._thread_display(self.runner.thread_id),
             effort=self.runner.reasoning_effort or "default"))
         # F16: re-bind the meter's denominator to the (possibly new) model + config so
         # the budget tracks the live session. Defensive: a minimal/fake profile may
@@ -1733,6 +1748,13 @@ class ZiroTUI(App):
             # Replay anything typed while the turn ran, in order, once it's done.
             if self._build_ready and self._pending_input:
                 self.call_after_refresh(self._drain_pending)
+            # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
+            # first turn (app.core.thread_titles, via run_turn) — refresh the
+            # footer once more so the generated name appears without waiting for
+            # the next turn. Idempotent (a no-op if the title is still the
+            # fallback). Guarded: no runner yet (boot mode) → nothing to refresh.
+            if self.runner is not None:
+                self.set_timer(2.5, self._refresh_footer)
 
     def _on_event(self, ev: dict) -> None:
         """Stream sink → incremental paint.

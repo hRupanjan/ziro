@@ -212,6 +212,43 @@ async def test_footer_and_header_show_meta_name():
         assert "Researcher" in header.last_text
 
 
+async def test_footer_shows_generated_thread_title(tmp_path, monkeypatch):
+    """F28 N1: once the threads index has a generated title for the thread,
+    the footer shows it instead of the raw thread_id."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from app.onboarding.fileio import atomic_write_json
+    from app.onboarding.threads_index import index_path
+
+    atomic_write_json(index_path(), {
+        "u_default_deadbeef": {
+            "user": "u", "agent": "default", "title": "Weekly Plan",
+        },
+    })
+    runner = _FakeRunner(thread_id="u_default_deadbeef")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._refresh_footer()
+        await pilot.pause()
+        assert app.store.thread == "Weekly Plan"
+
+
+async def test_footer_falls_back_to_id_suffix_when_no_title(tmp_path, monkeypatch):
+    """No index entry (or no title yet) → the footer shows an id-suffix, never
+    the full raw thread_id (a fresh thread has no generated title yet)."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    runner = _FakeRunner(thread_id="u_default_deadbeef")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._refresh_footer()
+        await pilot.pause()
+        assert app.store.thread.endswith("deadbeef")
+        assert app.store.thread != "u_default_deadbeef"
+
+
 def test_sidepane_glyphs_match_todo_status_vocabulary():
     """The side pane must render the canonical status set (pending/in_progress/
     done/cancelled). Repro of the test-63 bug: the widget keyed on 'completed',
