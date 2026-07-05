@@ -112,7 +112,8 @@ packages = ["app", "ziro", "skills"]
 # is not a .py file, so force-include it).
 [tool.hatch.build.targets.wheel.force-include]
 "ziro/py.typed" = "ziro/py.typed"
-"flavours" = "flavours"          # (F22) bundled flavour manifests
+# (bundled flavour manifests now live under app/flavours — packaged automatically
+# with the rest of app/, so no force-include is needed.)
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

@@ -48,6 +48,7 @@ if TYPE_CHECKING:
 
 from app.core.paths import (
     AGENTS_DIR,
+    BUNDLED_FLAVOURS_DIR,
     BUNDLED_SKILLS_DIR,
     PACKAGE_ROOT,
     find_project_root,
@@ -512,9 +513,10 @@ def get_subagent_profile(agent_id: str) -> AgentProfile:
 
 
 def _flavours_root(layer: Path) -> Path:
-    """The flavours dir for a config layer (``<layer>/flavours``). The bundled
-    layer is PACKAGE_ROOT, so its flavours live at the repo/package root."""
-    return layer / "flavours"
+    """The flavours dir for a config layer. The bundled layer keeps flavours
+    inside the package (``app/flavours``, like agents); project/user layers use
+    ``<layer>/flavours``."""
+    return BUNDLED_FLAVOURS_DIR if layer == PACKAGE_ROOT else layer / "flavours"
 
 
 def all_flavours() -> list["FlavourManifest"]:

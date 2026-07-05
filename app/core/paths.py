@@ -42,6 +42,9 @@ AGENTS_DIR = APP_DIR / "agents"
 BUNDLED_AGENTS_DIR = AGENTS_DIR  # explicit "bundled" name for the layered resolver
 BUNDLED_SKILLS_DIR = PACKAGE_ROOT / "skills"
 SKILLS_DIR = BUNDLED_SKILLS_DIR  # layered skill discovery is F19b; this is the base
+# Bundled flavours live under the package (``app/flavours``), like agents — the
+# layered resolver maps the bundled (PACKAGE_ROOT) layer here.
+BUNDLED_FLAVOURS_DIR = APP_DIR / "flavours"
 
 
 def _is_dev_checkout() -> bool:
@@ -139,10 +142,11 @@ def resolve_user_data_dir() -> Path:
 
 def resolve_models_dir() -> Path:
     """Downloaded model artifacts (Llama-Guard GGUF, Piper voices) — large and
-    user-global. Dev checkout (no ``ZIRO_HOME``) → repo ``./models`` (zero
-    change); otherwise ``~/.ziro/models``."""
+    user-global. Dev checkout (no ``ZIRO_HOME``) → repo ``./data/models``
+    (consolidated under ``data/`` with the other runtime artifacts); otherwise
+    ``~/.ziro/models``."""
     if _is_dev_checkout() and not os.environ.get("ZIRO_HOME"):
-        return PACKAGE_ROOT / "models"
+        return PACKAGE_ROOT / "data" / "models"
     return resolve_user_root() / "models"
 
 

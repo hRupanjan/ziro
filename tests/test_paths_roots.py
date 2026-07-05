@@ -37,7 +37,7 @@ def test_dev_checkout_collapses_all_roots(monkeypatch) -> None:
     assert paths.resolve_workspace_root() == paths.PACKAGE_ROOT
     assert paths.resolve_workspace_data_dir() == paths.PACKAGE_ROOT / "data"
     assert paths.resolve_user_data_dir() == paths.PACKAGE_ROOT / "data"
-    assert paths.resolve_models_dir() == paths.PACKAGE_ROOT / "models"
+    assert paths.resolve_models_dir() == paths.PACKAGE_ROOT / "data" / "models"
 
 
 def test_ziro_home_redirects_user_data(monkeypatch, tmp_path: Path) -> None:
