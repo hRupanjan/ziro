@@ -144,11 +144,17 @@ class _FakeRunner:
         self.reasoning_effort = effort
 
     def switch_thread(self, thread_id: str) -> None:
+        self.switches.append(("thread", thread_id))
         self.thread_id = thread_id
 
     def new_thread(self) -> None:
         self.new_thread_calls += 1
         self.thread_id = "fresh-thread"
+
+    async def rebuild_for_user(self, user_id: str) -> None:
+        self.switches.append(("user", user_id))
+        self.user_id = user_id
+        self.thread_id = f"{user_id}-thread"
 
     async def get_state_messages(self) -> list:
         return []
@@ -1448,6 +1454,276 @@ async def test_settings_theme_edit_posts_theme_changed():
             assert app.store.theme == "nord"
         finally:
             theme_mod.set_active("carbon")
+
+
+# ---------------------------------------------------------------------------
+# P2 (instant popups): busy bypass + deferred actions
+# ---------------------------------------------------------------------------
+
+
+async def test_settings_thread_user_open_instantly_when_busy(monkeypatch):
+    """/settings, /thread, /user must OPEN their popup instantly while a turn
+    is running — only the MUTATION they might commit is deferred (see the
+    drain tests below). Repro-guard for the old busy guard, which used to
+    print 'queued (after current turn)' and never open the popup at all."""
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+    )
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        from app.tui.screens.pickers import ThreadPickerScreen, UserPickerScreen
+        from app.tui.screens.wizard import SettingsScreen
+
+        assert await app._handle_command("/settings") is True
+        await pilot.pause()
+        assert isinstance(app.screen, SettingsScreen)
+        app.pop_screen()
+        await pilot.pause()
+
+        assert await app._handle_command("/thread") is True
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        app.pop_screen()
+        await pilot.pause()
+
+        assert await app._handle_command("/user") is True
+        await pilot.pause()
+        assert isinstance(app.screen, UserPickerScreen)
+        app.pop_screen()
+        await pilot.pause()
+
+        text = _transcript_text(app).lower()
+        assert "queued (" not in text          # the OLD busy-guard phrasing
+        assert app._deferred_actions == []     # merely opening never defers anything
+
+
+async def test_mid_busy_thread_pick_defers_then_applies_on_drain(monkeypatch):
+    """A thread pick made WHILE a turn is running must not touch the runner
+    immediately (the running turn may be mid-iteration over graph/tool state)
+    — it defers to ``_deferred_actions`` with a queued notice, and only
+    actually switches once ``_drain_deferred_actions`` runs (the turn-end
+    boundary)."""
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+    )
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        await app._handle_command("/thread")
+        await pilot.pause()
+        from app.tui.screens.pickers import ThreadPickerScreen
+
+        assert isinstance(app.screen, ThreadPickerScreen)
+        app.screen.dismiss("t-other")  # simulate picking the (only) row
+        await pilot.pause()
+
+        assert runner.thread_id == "t1"                       # NOT switched yet
+        assert not any(s[0] == "thread" for s in runner.switches)
+        text = _transcript_text(app)
+        assert "queued" in text.lower()
+        assert "applies when this turn finishes" in text.lower()
+        assert len(app._deferred_actions) == 1
+
+        # Turn-end boundary.
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert runner.thread_id == "t-other"                  # applied now
+        assert ("thread", "t-other") in runner.switches
+        assert app._deferred_actions == []
+        assert app._busy is False
+
+
+async def test_mid_busy_thread_arg_path_defers_then_applies_on_drain(monkeypatch):
+    """The `/thread <id>` ARG form (not just the picker) must defer too — it
+    runs inline (not via `_switch`), so it needs its own busy gate."""
+    monkeypatch.setattr(
+        "app.onboarding.threads_index.threads_for",
+        lambda user_id: [("t-other", {"title": "old chat", "agent": "fake"})],
+    )
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        handled = await app._handle_command("/thread t-other")
+        assert handled is True
+        assert runner.thread_id == "t1"                       # NOT switched yet
+        text = _transcript_text(app)
+        assert "queued" in text.lower()
+        assert len(app._deferred_actions) == 1
+
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert runner.thread_id == "t-other"
+        assert ("thread", "t-other") in runner.switches
+
+
+async def test_mid_busy_user_pick_defers_then_applies_on_drain():
+    """The /user picker's pick callback must defer its rebuild while busy."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        await app._handle_command("/user")
+        await pilot.pause()
+        from app.tui.screens.pickers import UserPickerScreen
+
+        assert isinstance(app.screen, UserPickerScreen)
+        app.screen.dismiss("u2")
+        await pilot.pause()
+
+        assert runner.user_id == "u1"                         # NOT switched yet
+        assert not any(s[0] == "user" for s in runner.switches)
+        assert "queued" in _transcript_text(app).lower()
+        assert len(app._deferred_actions) == 1
+
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert runner.user_id == "u2"
+        assert ("user", "u2") in runner.switches
+
+
+async def test_mid_busy_settings_key_rebind_defers_then_applies_on_drain():
+    """/settings → key edit must not rebind the model while a turn is running
+    — it defers, and only rebinds once the drain runs."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        await app._handle_command("/settings")
+        await pilot.pause()
+        app.screen.dismiss("key")  # SettingsScreen dismisses the edited section
+        await pilot.pause()
+
+        assert not any(s[0] == "model" for s in runner.switches)
+        assert "queued" in _transcript_text(app).lower()
+        assert len(app._deferred_actions) == 1
+
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert any(s == ("model", "fake-model") for s in runner.switches)
+
+
+async def test_mid_busy_voice_install_defers_then_applies_on_drain(monkeypatch):
+    """Voice's install-and-enable must defer WHOLESALE while busy: manager.add
+    re-registers tools into the shared registry a running turn may be
+    iterating, so it must not run concurrently with a turn. Mirrors
+    test_voice_setup_accept_installs_and_turns_voice_on's flaky-build setup
+    (policy enabled, first build fails) but confirms install-and-enable while
+    busy first."""
+    import app.voice.pipeline as voice_pipeline
+
+    calls = {"n": 0}
+    real_build = voice_pipeline.VoiceSession.build
+
+    def _flaky_build(cfg):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("faster_whisper missing")
+        return real_build(cfg)
+
+    monkeypatch.setattr(voice_pipeline.VoiceSession, "build", staticmethod(_flaky_build))
+
+    runner = _FakeRunner(profile=_FakeProfile(voice_enabled=True))
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/voice on")  # first build fails → offers setup
+        await pilot.pause()
+        from app.tui.screens.voice_setup import VoiceSetupScreen
+
+        assert isinstance(app.screen, VoiceSetupScreen)
+
+        app._busy = True  # a turn starts running before the user confirms setup
+        app.screen.dismiss(True)  # "Download & enable"
+        await pilot.pause()
+
+        assert runner.capabilities.add_calls == []            # NOT installed yet
+        assert "queued" in _transcript_text(app).lower()
+        assert len(app._deferred_actions) == 1
+
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert runner.capabilities.add_calls == ["voice-local"]
+        assert app._voice_on is True
+        assert calls["n"] == 2  # first attempt failed, retry after add() succeeded
+
+
+async def test_deferred_action_drains_automatically_at_turn_end():
+    """End-to-end: a mutation deferred mid-turn must apply on its OWN, via the
+    real `_drive` finally boundary — no test-only manual drain call."""
+    runner = _BlockingRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import ChatInput
+
+        app.query_one(ChatInput).value = "hang please"
+        await pilot.press("enter")
+        for _ in range(50):
+            if app._turn_active:
+                break
+            await pilot.pause()
+        assert app._busy is True
+
+        await app._handle_command("/settings")
+        app.screen.dismiss("key")
+        await pilot.pause()
+        assert len(app._deferred_actions) == 1
+        assert not any(s[0] == "model" for s in runner.switches)
+
+        app.action_stop_turn()  # ends the turn → _drive's finally drains
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert app._deferred_actions == []
+        assert any(s == ("model", "fake-model") for s in runner.switches)
+
+
+async def test_idle_thread_and_user_picks_apply_immediately_unchanged():
+    """Regression: with no turn running, picks must still apply right away
+    (byte-identical to pre-P2 behavior) — not deferred."""
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        await app._handle_command("/user")
+        await pilot.pause()
+        from app.tui.screens.pickers import UserPickerScreen
+
+        assert isinstance(app.screen, UserPickerScreen)
+        app.screen.dismiss("u2")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert runner.user_id == "u2"                # applied immediately
+        assert app._deferred_actions == []
+        assert "queued" not in _transcript_text(app).lower()
 
 
 async def test_approval_modal_handoff_input_dismisses_with_text():

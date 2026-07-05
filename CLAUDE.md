@@ -249,6 +249,12 @@ model/theme, …).
   ("Product Launch Planning"-style); truncated-first-message is the permanent
   fallback (`title_source` fallback→llm in `<DATA_DIR>/threads.json`); headless
   turns don't generate titles.
+- **Instant popups, deferred mutations** — `/settings`, `/thread`/`/threads`/
+  `/resume`, `/user`, and `/voice` open their popup instantly over the chat even
+  mid-turn (`SAFE_WHILE_BUSY_COMMANDS` in `app/commands/builtins.py`), while any
+  mutation the popup commits (thread/user switch, key/model rebind, voice
+  install-and-enable) defers via `ZiroTUI._deferred_actions`/`_defer_or_run` and
+  applies at the next turn-end boundary instead of racing the running turn.
 - See `docs/superpowers/specs/2026-07-04-first-run-onboarding-design.md`.
 
 ### Reactive TUI State + UI Peek

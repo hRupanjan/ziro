@@ -107,10 +107,17 @@ def is_stop_command(line: str) -> bool:
 
 
 # Commands safe to run WHILE a turn is in flight: they open a popup (MCP / skills
-# inspection) or only print help, and never mutate the running turn, graph, thread,
-# model, or session state — so a front-end may dispatch them mid-turn instead of
-# dropping them behind the busy guard. Shared so every front-end agrees on the set.
-SAFE_WHILE_BUSY_COMMANDS = frozenset({"mcp", "skills", "help", "h"})
+# inspection, settings, thread/user pickers, voice setup) or only print help, so a
+# front-end may dispatch them mid-turn instead of dropping them behind the busy
+# guard. Popup commands here MAY still mutate session state once the user commits a
+# choice (e.g. picking a thread, changing the API key) — a front-end that bypasses
+# the busy guard for these MUST defer that commit to the next clean turn boundary
+# rather than applying it immediately (see ZiroTUI._defer_or_run in app/tui/app.py).
+# Shared so every front-end agrees on the set.
+SAFE_WHILE_BUSY_COMMANDS = frozenset({
+    "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
+    "user", "voice",
+})
 
 
 def is_safe_while_busy(line: str) -> bool:

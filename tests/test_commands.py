@@ -484,11 +484,19 @@ def test_is_safe_while_busy_recognizes_popup_and_help():
     assert is_safe_while_busy("/h")
     assert is_safe_while_busy("/MCP")           # case-insensitive
     assert is_safe_while_busy("/mcp github")    # name + trailing arg
-    # turn / session-mutating commands are NOT safe to run mid-turn
+    # P2 (instant popups): these popups may now open mid-turn too — the COMMIT
+    # of any mutation they trigger is deferred by the front-end, not blocked here.
+    assert is_safe_while_busy("/settings")
+    assert is_safe_while_busy("/thread")
+    assert is_safe_while_busy("/threads")
+    assert is_safe_while_busy("/resume")
+    assert is_safe_while_busy("/user")
+    assert is_safe_while_busy("/voice")
+    assert is_safe_while_busy("/thread t")      # arg form too — same command name
+    # turn / session-mutating commands with no popup are NOT safe to run mid-turn
     assert not is_safe_while_busy("/agent researcher")
     assert not is_safe_while_busy("/model x")
     assert not is_safe_while_busy("/clear")
-    assert not is_safe_while_busy("/thread t")
     assert not is_safe_while_busy("hello")      # plain text
 
 
