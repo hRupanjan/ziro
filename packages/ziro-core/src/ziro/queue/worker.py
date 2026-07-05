@@ -1,0 +1,279 @@
+"""F13 level (b): the store-mirrored job registry + bounded worker pool.
+
+``JobRegistry`` is a single-writer status registry mirrored to the store under
+``("jobs", user_id)`` (precedent: ``("memory", uid, aid)`` /
+``("subagent_runs", thread)``). ``WorkerPool`` drives the UNCHANGED ``build_graph``
+exactly as ``chat_once.run`` does — a background job is the existing headless turn,
+run on a worker thread.
+
+Store API note: the LangGraph ``BaseStore`` (``SqliteStore`` dev /
+``PostgresStore`` prod) exposes ``put`` / ``get`` / ``search`` SYNCHRONOUSLY (see
+``app/memory/store.py``). ``JobRegistry`` wraps every mutation in one
+``asyncio.Lock``-guarded path (so concurrent workers can't interleave a write), but
+the put/get/search calls themselves are sync.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime, timezone
+from typing import Any, List
+
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.store.base import BaseStore
+from loguru import logger
+
+from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class JobRegistry:
+    """Single-writer status registry mirrored to the store ``("jobs", user_id)``.
+
+    Every mutation goes through one ``asyncio.Lock``-guarded path, so concurrent
+    workers can never interleave a put → no registry race. The store mirror is the
+    SOURCE OF TRUTH on restart; the in-memory dict is a hot cache for fast polls.
+    """
+
+    def __init__(self, store: BaseStore):
+        self._store = store
+        self._lock = asyncio.Lock()
+        self._cache: dict[str, QueuedJob] = {}
+
+    @staticmethod
+    def _ns(user_id: str) -> tuple[str, str]:
+        return ("jobs", user_id)  # precedent: ("memory", uid, aid) / ("subagent_runs", thread)
+
+    async def create(self, job: QueuedJob) -> None:
+        async with self._lock:
+            self._cache[job.job_id] = job
+            self._store.put(self._ns(job.user_id), job.job_id, job.to_value())
+
+    async def mark(self, job: QueuedJob, status: JobStatus, **fields: Any) -> QueuedJob:
+        async with self._lock:
+            job.status = status
+            if status is JobStatus.RUNNING:
+                job.started_at = _now()
+            if status in (JobStatus.DONE, JobStatus.ERROR):
+                job.finished_at = _now()
+            for k, v in fields.items():
+                setattr(job, k, v)
+            self._cache[job.job_id] = job
+            self._store.put(self._ns(job.user_id), job.job_id, job.to_value())
+            return job
+
+    def get(self, user_id: str, job_id: str) -> QueuedJob | None:
+        if job_id in self._cache:
+            return self._cache[job_id]
+        item = self._store.get(self._ns(user_id), job_id)
+        return QueuedJob.from_item(item) if item else None
+
+    def list(self, user_id: str) -> List[QueuedJob]:
+        return [QueuedJob.from_item(i) for i in self._store.search(self._ns(user_id))]
+
+    async def recover(self, cfg: QueueConfig, user_id: str) -> List[QueuedJob]:
+        """After a (re)start: QUEUED → re-enqueue; RUNNING orphans → requeue or ERROR."""
+        to_requeue: List[QueuedJob] = []
+        for job in self.list(user_id):
+            if job.status is JobStatus.QUEUED:
+                to_requeue.append(job)
+            elif job.status is JobStatus.RUNNING:
+                if cfg.requeue_running_on_start:
+                    to_requeue.append(await self.mark(job, JobStatus.QUEUED))
+                else:
+                    await self.mark(
+                        job,
+                        JobStatus.ERROR,
+                        error="orphaned: process restarted mid-run",
+                    )
+        return to_requeue
+
+
+class WorkerPool:
+    """Bounded asyncio worker pool. ``workers`` tasks pull ``QueuedJob``s off an
+    ``asyncio.Queue(maxsize=max_depth)`` and drive ``build_graph(...).ainvoke`` on
+    each job's own thread. No graph topology change — a worker is just a loop around
+    the SAME ``ainvoke`` ``chat_once`` already calls.
+    """
+
+    def __init__(
+        self,
+        cfg: QueueConfig,
+        registry: JobRegistry,
+        *,
+        store: BaseStore,
+        checkpointer: BaseCheckpointSaver,
+    ):
+        self._cfg = cfg
+        self._reg = registry
+        self._store = store
+        self._cp = checkpointer
+        self._queue: asyncio.Queue[QueuedJob] = asyncio.Queue(maxsize=cfg.max_depth)
+        self._workers: list[asyncio.Task] = []
+        # flavour-core: serializes the per-job flavour-sensitive BUILD window (see
+        # _run_one). The active flavour is a process-global; with workers > 1, two
+        # different-flavour jobs would race on it across the build's MCP-connect
+        # await. Only the builds serialize — the RUN stays concurrent (the overlay
+        # is baked into the built graph, so the turn never re-reads the global).
+        self._build_lock = asyncio.Lock()
+
+    async def submit(
+        self,
+        *,
+        user_id: str,
+        agent_id: str,
+        message: str,
+        thread_id: str | None = None,
+        flavour: str | None = None,
+    ) -> QueuedJob:
+        job = QueuedJob(
+            job_id=uuid.uuid4().hex,
+            user_id=user_id,
+            agent_id=agent_id,
+            thread_id=thread_id or f"job::{user_id}::{uuid.uuid4().hex[:8]}",
+            message=message,
+            flavour=flavour,
+            created_at=_now(),
+        )
+        await self._reg.create(job)  # persisted BEFORE enqueue → survives a crash here
+        try:
+            self._queue.put_nowait(job)  # backpressure: full queue → REJECTED
+        except asyncio.QueueFull:
+            return await self._reg.mark(
+                job, JobStatus.REJECTED, error="queue full (max_depth reached)"
+            )
+        return job
+
+    def _job_config(self, job: QueuedJob):
+        """The corrected agent id + the per-job RunnableConfig, threaded with the
+        job's flavour. Returns ``(agent_id, config)``.
+
+        Defense-in-depth (flavour-core invariant): an out-of-flavour ``job.agent_id``
+        is corrected to the flavour's default_agent, so the worker never runs an
+        out-of-flavour agent under the flavour's policy overlay. Extracted so it is
+        unit-testable without a real graph build."""
+        from langchain_core.runnables import RunnableConfig
+
+        from ziro.runtime.runner import _flavour_safe_agent_id
+
+        agent_id = _flavour_safe_agent_id(job.flavour, job.agent_id)
+        cfg: RunnableConfig = {
+            "configurable": {
+                "thread_id": job.thread_id,
+                "user_id": job.user_id,
+                "agent_id": agent_id,
+                # flavour-core: carried so graph nodes can key memory/threads by
+                # flavour (Phase C), matching the TurnRunner/ChatSession config.
+                "flavour": job.flavour,
+            },
+            "recursion_limit": self._cfg.job_recursion_limit,
+        }
+        return agent_id, cfg
+
+    async def _run_one(self, job: QueuedJob) -> None:
+        from langgraph.types import Command
+
+        from ziro.runtime.runner import _activate_flavour
+        from ziro.core.agent_profiles import get_agent_profile
+        from ziro.core.config import get_agent_llm
+        from ziro.graph.graph import build_graph
+        from ziro.graph.interrupts import (
+            MAX_INTERRUPT_ROUNDS,
+            InterruptRequest,
+            render_non_interactive,
+        )
+        from ziro.graph.state import collect_turn_reply
+        from ziro.io.attachments import build_human_message, parse_attachments
+        from ziro.tools.bootstrap import build_local_registry
+        from ziro.tools.mcp_manager import McpManager
+
+        await self._reg.mark(job, JobStatus.RUNNING)
+        mcp_manager: McpManager | None = None
+        try:
+            # flavour-core: the flavour-sensitive BUILD window. The active flavour is
+            # a process-global that the policy loaders read — build_local_registry
+            # (shell/webfetch/voice/fs overlays) AND build_graph (guardrails via
+            # load_policies) — and there's an ``await`` (MCP connect) between them.
+            # With workers > 1, a concurrent job's _activate_flavour would stomp the
+            # global mid-build, so serialize the whole activate→build span under the
+            # pool's build lock. Once built, the overlay is BAKED into the graph's
+            # config; the RUN below re-reads nothing, so it stays OUTSIDE the lock
+            # and jobs run concurrently — only the builds serialize.
+            async with self._build_lock:
+                _activate_flavour(job.flavour)
+                agent_id, cfg = self._job_config(job)
+                profile = get_agent_profile(agent_id)
+                llm = get_agent_llm(profile)
+                registry = build_local_registry(self._store, profile=profile)
+                # F18: a per-job McpManager owns sessions and (re)ingests tools
+                # idempotently; connect_all is non-fatal. Torn down in finally so a
+                # long-running worker never leaks stdio subprocesses / sockets.
+                mcp_manager = McpManager(registry, profile.load_mcp_config())
+                await mcp_manager.connect_all()
+                graph = build_graph(
+                    llm, self._store, self._cp, registry=registry, profile=profile
+                )
+
+            clean, paths = parse_attachments(job.message)
+            human = build_human_message(
+                clean, paths, profile.model, profile.load_attachment_config()
+            )
+
+            # Headless interrupt resume — fail-closed, exactly like chat_once.run.
+            invoke_input: "dict | Command" = {"messages": [human]}
+            log: list[dict] = []
+            result: dict = {}
+            for _ in range(MAX_INTERRUPT_ROUNDS):
+                result = await graph.ainvoke(invoke_input, cfg)
+                interrupts = result.get("__interrupt__")
+                if not interrupts:
+                    break
+                resume = {}
+                for intr in interrupts:
+                    req = InterruptRequest(**intr.value)
+                    resp = render_non_interactive(req)
+                    log.append({"kind": req.kind.value, "action": resp.action})
+                    resume[intr.id] = resp.model_dump()
+                invoke_input = Command(resume=resume)
+
+            await self._reg.mark(
+                job,
+                JobStatus.DONE,
+                result=collect_turn_reply(result["messages"]),
+                interrupts=log,
+            )
+        except Exception as exc:  # noqa: BLE001 — never crash a worker
+            logger.exception("job {} failed", job.job_id)
+            await self._reg.mark(job, JobStatus.ERROR, error=str(exc))
+        finally:
+            if mcp_manager is not None:
+                await mcp_manager.aclose()
+
+    async def _worker(self) -> None:
+        while True:
+            job = await self._queue.get()
+            try:
+                await self._run_one(job)
+            finally:
+                self._queue.task_done()
+
+    async def start(self, user_id: str) -> None:
+        for job in await self._reg.recover(self._cfg, user_id):  # restart recovery
+            try:
+                self._queue.put_nowait(job)
+            except asyncio.QueueFull:
+                await self._reg.mark(
+                    job, JobStatus.REJECTED, error="queue full on recovery"
+                )
+        self._workers = [
+            asyncio.create_task(self._worker()) for _ in range(self._cfg.workers)
+        ]
+
+    async def drain(self) -> None:
+        await self._queue.join()
+        for w in self._workers:
+            w.cancel()

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from langchain_core.tools import tool
 
-from app.core.paths import WORKSPACE_ROOT
+from ziro.core.paths import WORKSPACE_ROOT
 from ziro.fs.models import FsConfig
 
 

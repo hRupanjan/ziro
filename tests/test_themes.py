@@ -77,10 +77,10 @@ def test_load_palette_rejects_missing_slot(tmp_path: Path):
 
 
 def test_bundled_theme_files_load():
-    from app.core.paths import APP_DIR
+    from app.tui.theme import BUNDLED_THEMES
 
     for name in ("carbon", "nord", "gruvbox"):
-        p = load_palette(APP_DIR / "tui" / "themes" / f"{name}.yaml")
+        p = load_palette(BUNDLED_THEMES / f"{name}.yaml")
         assert p.name == name
 
 

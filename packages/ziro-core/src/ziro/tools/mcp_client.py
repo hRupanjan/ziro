@@ -1,0 +1,252 @@
+"""MCP server connection management and tool ingestion.
+
+Connects to each enabled server declared in mcp_servers.yaml, fetches tool
+metadata, applies per-server allowlists, and returns plain LangChain BaseTools.
+
+Design decisions:
+- Tool listing is eager (on startup), tool *binding* remains lazy — metadata is
+  fetched once so the registry can embed/search it, but MCP tools are never bound
+  to the LLM until the model calls load_tools().
+- Each MultiServerMCPClient.get_tools() call opens a fresh session and closes it;
+  no long-lived connections are held between turns.
+- A server that is down logs a warning and is skipped; the rest of the registry
+  is unaffected. MCP failures are never fatal.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+import os
+from loguru import logger
+from typing import TYPE_CHECKING, Any, Union, cast
+
+if TYPE_CHECKING:
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
+# Per-invocation timeout for MCP tool calls. MCP tools open a fresh connection on
+# every call (no persistent session — see module docstring), so a slow or flaky
+# remote server (e.g. a streamable_http endpoint with high latency or a DNS hiccup)
+# would otherwise block the whole agent turn indefinitely. A server may override it
+# with a `timeout_s` field in mcp_servers.yaml; 0 / negative disables the bound.
+DEFAULT_MCP_INVOKE_TIMEOUT_S = 60.0
+
+from langchain_core.tools import BaseTool
+from langchain_mcp_adapters.sessions import (
+    SSEConnection,
+    StdioConnection,
+    StreamableHttpConnection,
+    WebsocketConnection,
+)
+
+_MCPConnection = Union[StdioConnection, SSEConnection, StreamableHttpConnection, WebsocketConnection]
+
+# F18: probe the installed langchain-mcp-adapters once for native `auth` support
+# on the HTTP connection TypedDicts. Present in >=0.3 (StreamableHttpConnection.auth:
+# httpx.Auth), absent on older pins → we fall back to header injection.
+_NATIVE_AUTH_SUPPORT: bool | None = None
+
+
+def _adapter_supports_native_auth() -> bool:
+    """True when the installed adapter exposes ``auth`` on its HTTP connection dicts.
+
+    Cached after the first probe. When present we attach an ``httpx.Auth`` to the
+    connection (it refreshes per-request); when absent we inject a static
+    ``Authorization`` header instead.
+    """
+    global _NATIVE_AUTH_SUPPORT
+    if _NATIVE_AUTH_SUPPORT is None:
+        _NATIVE_AUTH_SUPPORT = "auth" in getattr(
+            StreamableHttpConnection, "__annotations__", {}
+        )
+    return _NATIVE_AUTH_SUPPORT
+
+
+async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
+    """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict.
+
+    Async because an OAuth-protected server may need to acquire a token (cache hit,
+    refresh, or a one-time interactive/device-code flow) before the connection dict
+    can be built.
+    """
+    transport = cfg.get("transport", "stdio")
+    conn: _MCPConnection
+    if transport == "stdio":
+        # Pass the full current environment so the subprocess (e.g. npx) has
+        # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
+        # get_default_environment() strips too many vars and can cause process
+        # startup failures on Windows. User-specified env overrides are merged on top.
+        env = dict(os.environ)
+        if "env" in cfg:
+            env.update(cfg["env"])
+        stdio: StdioConnection = {
+            "transport": "stdio",
+            "command": cfg["command"],
+            "args": cfg.get("args", []),
+            "env": env,
+        }
+        conn = stdio
+    elif transport == "sse":
+        sse: SSEConnection = {"transport": "sse", "url": cfg["url"]}
+        if "headers" in cfg:
+            sse["headers"] = dict(cfg["headers"])
+        conn = sse
+    elif transport == "streamable_http":
+        http: StreamableHttpConnection = {"transport": "streamable_http", "url": cfg["url"]}
+        if "headers" in cfg:
+            http["headers"] = dict(cfg["headers"])
+        conn = http
+    elif transport == "websocket":
+        # F18: wire the already-imported WebsocketConnection TypedDict.
+        ws: WebsocketConnection = {"transport": "websocket", "url": cfg["url"]}
+        conn = ws
+    else:
+        raise ValueError(f"Unknown MCP transport: {transport!r}")
+
+    # --- F18 OAuth overlay (sse / streamable_http only) ----------------------
+    auth = cfg.get("auth")
+    if isinstance(auth, dict) and auth.get("type") == "oauth":
+        if transport not in ("sse", "streamable_http"):
+            raise ValueError(
+                f"OAuth is only supported on sse/streamable_http, not {transport!r}"
+            )
+        from ziro.tools.mcp_models import OAuthConfig
+        from ziro.tools.oauth import BearerAuth, OAuthBroker
+
+        server_name = cfg.get("__server_name__", cfg.get("url", "mcp"))
+        broker = OAuthBroker(server_name, OAuthConfig(**auth))
+        token = await broker.get_access_token()  # cache hit / refresh / interactive flow
+        conn_d = cast(dict[str, Any], conn)
+        if _adapter_supports_native_auth():
+            # httpx.Auth → reads the broker's *current* token per request, so a
+            # mid-session refresh applies without rebuilding the connection.
+            conn_d["auth"] = BearerAuth(broker)
+        else:
+            headers = dict(conn_d.get("headers") or {})
+            headers["Authorization"] = f"Bearer {token}"
+            conn_d["headers"] = headers
+    return conn
+
+
+async def _fetch_one(client: "MultiServerMCPClient", server_name: str) -> list[BaseTool]:
+    """Fetch tools from one server. Returns [] on any error so failures are non-fatal."""
+    try:
+        tools: list[BaseTool] = await client.get_tools(server_name=server_name)
+        logger.info("MCP '{}': fetched {} tool(s)", server_name, len(tools))
+        return tools
+    except BaseException as exc:
+        # Unwrap ExceptionGroup / BaseExceptionGroup so the real cause is visible.
+        inner = exc
+        while hasattr(inner, "exceptions") and inner.exceptions:  # type: ignore[union-attr]
+            inner = inner.exceptions[0]  # type: ignore[union-attr]
+        if inner is exc:
+            logger.warning("MCP '{}' unavailable — skipping. Reason: {}", server_name, exc)
+        else:
+            logger.warning(
+                "MCP '{}' unavailable — skipping. Reason: {} (inner: {})",
+                server_name,
+                exc,
+                inner,
+            )
+        return []
+
+
+def _server_timeout(cfg: dict[str, Any]) -> float:
+    """Resolve a server's per-call timeout (seconds). Missing → default; invalid → default."""
+    raw = cfg.get("timeout_s", DEFAULT_MCP_INVOKE_TIMEOUT_S)
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        logger.warning("MCP: invalid timeout_s {!r} — using default {}s", raw, DEFAULT_MCP_INVOKE_TIMEOUT_S)
+        return DEFAULT_MCP_INVOKE_TIMEOUT_S
+
+
+def _wrap_timeout(tool: BaseTool, timeout_s: float) -> BaseTool:
+    """Bound an MCP tool's async invocation so a slow/unreachable remote server
+    can't freeze the agent turn.
+
+    On timeout the wrapper raises ``TimeoutError``; ``dynamic_tool_node`` catches it
+    and folds it into an error ``ToolMessage`` so the turn continues instead of
+    hanging. ``timeout_s <= 0`` (or a tool with no async path) is left untouched.
+    """
+    orig = getattr(tool, "coroutine", None)
+    if timeout_s <= 0 or orig is None:
+        return tool
+
+    @functools.wraps(orig)
+    async def _bounded(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return await asyncio.wait_for(orig(*args, **kwargs), timeout=timeout_s)
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise TimeoutError(
+                f"MCP tool '{tool.name}' timed out after {timeout_s:.0f}s "
+                "(remote server slow or unreachable)."
+            ) from exc
+
+    tool.coroutine = _bounded  # type: ignore[attr-defined]
+    return tool
+
+
+def _apply_allowlist(tools: list[BaseTool], allowlist: list[str] | None) -> list[BaseTool]:
+    if not allowlist:
+        return tools
+    allowed = set(allowlist)
+    filtered = [t for t in tools if t.name in allowed]
+    missing = allowed - {t.name for t in filtered}
+    if missing:
+        logger.warning("Allowlist names not found in server response: {}", missing)
+    return filtered
+
+
+async def build_mcp_tools(
+    mcp_config: dict[str, Any] | None = None,
+) -> dict[str, list[BaseTool]]:
+    """Connect to all enabled MCP servers and return {server_name: [BaseTool]}.
+
+    Args:
+        mcp_config: Parsed mcp_servers.yaml dict. If None, loads from disk.
+
+    Returns:
+        Mapping from server name to the (allowlist-filtered) list of its BaseTools.
+        Servers that fail to connect are omitted from the result (non-fatal).
+    """
+    if mcp_config is None:
+        from ziro.core.config import load_mcp_config
+        mcp_config = load_mcp_config()
+
+    servers_cfg: dict[str, dict[str, Any]] = mcp_config.get("servers", {})
+    enabled = {
+        name: cfg
+        for name, cfg in servers_cfg.items()
+        if cfg.get("enabled", True) is not False
+    }
+    if not enabled:
+        return {}
+
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
+    connections: dict[str, _MCPConnection] = {}
+    for name, cfg in enabled.items():
+        try:
+            connections[name] = await _build_connection({**cfg, "__server_name__": name})
+        except (KeyError, ValueError) as exc:
+            logger.warning("MCP '%s': invalid config — skipping. %s", name, exc)
+
+    if not connections:
+        return {}
+
+    client = MultiServerMCPClient(connections)
+
+    # Fetch all servers concurrently; individual failures are caught inside _fetch_one.
+    tasks = [_fetch_one(client, name) for name in connections]
+    fetched: list[list[BaseTool]] = await asyncio.gather(*tasks)
+
+    result: dict[str, list[BaseTool]] = {}
+    for server_name, tools in zip(connections, fetched):
+        cfg = enabled[server_name]
+        allowlist: list[str] | None = cfg.get("allowlist") or None
+        filtered = _apply_allowlist(tools, allowlist)
+        timeout_s = _server_timeout(cfg)
+        result[server_name] = [_wrap_timeout(t, timeout_s) for t in filtered]
+
+    return result

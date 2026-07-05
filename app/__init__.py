@@ -16,7 +16,10 @@ import sys
 
 # Moved top-level engine packages/modules. Task 3 extends this set.
 _MOVED = {
-    "fs",
+    "_hf_bootstrap", "capabilities", "clarify", "compaction", "core",
+    "fs", "graph", "guardrails", "handoff", "hooks", "io", "llm",
+    "memory", "permissions", "queue", "rag", "subagents", "tasks",
+    "tools", "voice", "webfetch",
 }
 
 

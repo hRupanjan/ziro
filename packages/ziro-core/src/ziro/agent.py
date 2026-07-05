@@ -23,12 +23,12 @@ import threading
 from contextlib import AsyncExitStack
 from typing import TYPE_CHECKING, Any, AsyncIterator, Callable, Iterator, Optional
 
-from ziro.capabilities import CapabilitiesHandle
+from ziro.capabilities.handle import CapabilitiesHandle
 from ziro.types import StreamEvent
 
 if TYPE_CHECKING:
-    from app.cli.runner import TurnResult, TurnRunner
-    from app.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.runtime.runner import TurnResult, TurnRunner
+    from ziro.graph.interrupts import InterruptRequest, InterruptResponse
 
     InterruptHandler = Callable[[InterruptRequest], InterruptResponse]
 
@@ -69,7 +69,7 @@ class Ziro:
                 "per-instance provider override is not wired yet — set `provider:` in "
                 "the agent's meta.yaml"
             )
-        from app.cli.runner import TurnRunner  # lazy: pulls the graph stack (torch)
+        from ziro.runtime.runner import TurnRunner  # lazy: pulls the graph stack (torch)
 
         self._runner: "TurnRunner" = TurnRunner(
             user,
@@ -97,7 +97,7 @@ class Ziro:
     def _renderer(self) -> "InterruptHandler":
         if self._on_interrupt is not None:
             return self._on_interrupt
-        from app.graph.interrupts import render_non_interactive  # fail-closed deny
+        from ziro.graph.interrupts import render_non_interactive  # fail-closed deny
 
         return render_non_interactive
 
@@ -269,7 +269,7 @@ class Ziro:
         keys the graph reads: ``thread_id`` / ``user_id`` / ``agent_id``."""
         if not self._opened:
             self.open()
-        from app.graph.graph import build_graph
+        from ziro.graph.graph import build_graph
 
         r = self._runner
         assert r._store is not None  # open() ran session(), which sets the store

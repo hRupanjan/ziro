@@ -28,7 +28,7 @@ except ImportError:  # raw source tree with no tag / no VCS metadata
 
 if TYPE_CHECKING:  # for type-checkers / IDEs only — no runtime import cost
     from ziro.agent import Ziro
-    from ziro.capabilities import CapabilitiesHandle
+    from ziro.capabilities.handle import CapabilitiesHandle
     from ziro.types import StreamEvent, TurnResult
 
 
@@ -38,7 +38,7 @@ def __getattr__(name: str):
 
         return Ziro
     if name == "CapabilitiesHandle":
-        from ziro.capabilities import CapabilitiesHandle
+        from ziro.capabilities.handle import CapabilitiesHandle
 
         return CapabilitiesHandle
     if name in ("TurnResult", "StreamEvent"):

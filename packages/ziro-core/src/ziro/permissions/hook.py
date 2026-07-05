@@ -1,0 +1,57 @@
+"""Permission as a F01 ``pre_tool`` hook (the plan-01 integration contract).
+
+This factory builds a callable matching the F01 hook protocol
+(``HookContext -> HookDecision``). It maps a :class:`PermissionDecision` onto the
+F01 ``allow | deny | interrupt`` verbs.
+
+NOTE on the ``ask`` path: the F01 ``HookRunner`` *degrades* an ``interrupt`` verb
+to a deny-notice (it cannot itself call LangGraph ``interrupt()`` — that must
+happen from inside the node, on the resumable code path). So for the real
+HITL-approval flow, ``dynamic_tool_node`` runs the gate **inline** (see
+``app/graph/nodes.py``) and raises the shared F02 interrupt directly. This hook is
+provided for callers that register permission purely as a deny/allow ``pre_tool``
+hook (Phase 3 parity) where the interrupt is acceptably degraded.
+
+The hook keys on the resolved qualified name placed on the context by the node
+(``ctx.tool_args['__qualified_name__']``) when present, falling back to
+``ctx.tool_name``.
+"""
+
+from __future__ import annotations
+
+from ziro.permissions.gate import redact_args
+from ziro.permissions.models import PermissionRequest
+from ziro.permissions.policy import evaluate
+from ziro.permissions.store import load_durable_grants
+
+
+def make_permission_pre_tool_hook(policy, store):
+    """Return a ``pre_tool`` hook callable (F01 protocol)."""
+    from ziro.hooks.models import HookDecision
+
+    def pre_tool(ctx):
+        args = dict(ctx.tool_args or {})
+        qname = args.pop("__qualified_name__", None) or ctx.tool_name or ""
+        source = args.pop("__source__", "local")
+        cfg = ctx.config or {}
+        user_id = cfg.get("user_id") or "default"
+        agent_id = cfg.get("agent_id") or "default"
+        thread = set((ctx.state or {}).get("tool_permissions", []))
+        durable = load_durable_grants(store, user_id, agent_id) if store is not None else set()
+
+        d = evaluate(policy, qname, source, thread, durable)
+        if d.action == "allow":
+            return HookDecision(verb="allow", reason=d.reason)
+        if d.action == "deny":
+            return HookDecision(verb="deny", reason=d.reason)
+        # ask → hand off (degraded to a notice by the runner; the inline node gate
+        # raises the real interrupt).
+        req = PermissionRequest(
+            qualified_name=qname,
+            namespace=qname.split(":", 1)[0] if ":" in qname else "",
+            source=source if source in ("local", "mcp") else "local",
+            args_preview=redact_args(args),
+        )
+        return HookDecision(verb="interrupt", reason=d.reason, payload=req.model_dump())
+
+    return pre_tool

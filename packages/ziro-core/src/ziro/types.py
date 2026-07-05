@@ -16,12 +16,12 @@ __all__ = ["TurnResult", "StreamEvent"]
 StreamEvent = Dict[str, Any]
 
 if TYPE_CHECKING:
-    from app.cli.runner import TurnResult
+    from ziro.runtime.runner import TurnResult
 
 
 def __getattr__(name: str):
     if name == "TurnResult":
-        from app.cli.runner import TurnResult  # the chat_once JSON contract object
+        from ziro.runtime.runner import TurnResult  # the chat_once JSON contract object
 
         return TurnResult
     raise AttributeError(f"module 'ziro.types' has no attribute {name!r}")
