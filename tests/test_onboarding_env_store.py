@@ -67,7 +67,7 @@ def test_api_key_present(user_home, monkeypatch):
 
 
 def test_load_json_tolerates_corrupt(tmp_path):
-    from app.onboarding.fileio import atomic_write_json, load_json
+    from ziro.state.fileio import atomic_write_json, load_json
 
     p = tmp_path / "x.json"
     assert load_json(p) == {}

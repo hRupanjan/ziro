@@ -39,11 +39,11 @@ ZIRO_PKG_DIR = Path(__file__).resolve().parents[1]
 
 
 def _find_repo_root() -> Path | None:
-    """The monorepo root when running from a source checkout: the nearest
-    ancestor holding both a ``pyproject.toml`` and a ``packages/`` dir.
-    Installed wheels (site-packages) find nothing and return None."""
+    """The Ziro monorepo root when running from a source checkout: the ancestor
+    whose packages/ziro-core/src/ziro IS this package. Installed wheels
+    (site-packages, or a consumer repo's .venv) find nothing and return None."""
     for d in ZIRO_PKG_DIR.parents:
-        if (d / "pyproject.toml").is_file() and (d / "packages").is_dir():
+        if (d / "pyproject.toml").is_file() and ZIRO_PKG_DIR == d / "packages" / "ziro-core" / "src" / "ziro":
             return d
     return None
 

@@ -107,3 +107,18 @@ def test_bundled_data_lives_inside_the_package():
     assert paths.AGENTS_DIR == paths.ZIRO_PKG_DIR / "agents"
     assert (paths.AGENTS_DIR / "registry.yaml").is_file()
     assert paths.BUNDLED_FLAVOURS_DIR == paths.ZIRO_PKG_DIR / "flavours"
+
+
+def test_find_repo_root_requires_this_monorepo(tmp_path, monkeypatch):
+    """A consumer repo with pyproject.toml + packages/ must NOT be detected as
+    the Ziro dev checkout when ziro is installed under its .venv."""
+    from ziro.core import paths
+
+    consumer = tmp_path / "userproj"
+    (consumer / "packages").mkdir(parents=True)
+    (consumer / "pyproject.toml").write_text("[project]\nname='x'\n")
+    fake_pkg = consumer / ".venv" / "Lib" / "site-packages" / "ziro"
+    fake_pkg.mkdir(parents=True)
+
+    monkeypatch.setattr(paths, "ZIRO_PKG_DIR", fake_pkg)
+    assert paths._find_repo_root() is None

@@ -71,7 +71,7 @@ async def test_tui_down_arrow_moves_selection_on_user_picker(iso, monkeypatch):
     from textual.widgets import OptionList
 
     from app.onboarding import users
-    from app.onboarding.fileio import atomic_write_json
+    from ziro.state.fileio import atomic_write_json
     from app.onboarding.flow import build_initial_state
     from app.tui.app import ZiroTUI
     from app.tui.screens.pickers import UserPickerScreen

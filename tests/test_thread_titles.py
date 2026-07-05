@@ -88,7 +88,7 @@ def test_run_turn_spawns_titling_interactive_only(ws, monkeypatch):
 
     from langchain_core.messages import AIMessage, HumanMessage
 
-    from app.cli import runner as runner_mod
+    from ziro.runtime import runner as runner_mod
     from ziro.runtime.runner import TurnRunner
     from ziro.graph.interrupts import InterruptResponse
     from tests.test_tui_snapshots import _FakeProfile

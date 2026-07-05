@@ -1,6 +1,5 @@
 """The app.* legacy namespace aliases moved engine modules to ziro.* —
 same module object (no double execution), lazy (no torch at import app)."""
-import importlib
 import subprocess
 import sys
 

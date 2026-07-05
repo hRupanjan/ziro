@@ -242,7 +242,7 @@ async def test_footer_shows_generated_thread_title(tmp_path, monkeypatch):
     the footer shows it instead of the raw thread_id."""
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
-    from app.onboarding.fileio import atomic_write_json
+    from ziro.state.fileio import atomic_write_json
     from ziro.state.threads_index import index_path
 
     atomic_write_json(index_path(), {

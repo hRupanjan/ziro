@@ -92,7 +92,7 @@ def test_migrate_legacy_index_renames_to_bak_once(ws):
     # A pre-flavour-core index: record_turn with NO flavour is still tagged
     # with an explicit ``"flavour": None`` key by the current code, so simulate
     # a genuinely legacy (pre-Phase-C) entry by writing the index directly.
-    from app.onboarding.fileio import atomic_write_json
+    from ziro.state.fileio import atomic_write_json
 
     atomic_write_json(ti.index_path(), {
         "u1_default_aaaa0001": {
@@ -129,7 +129,7 @@ def test_backfill_if_missing_migrates_legacy_index_first(ws):
     silently mixed into the flavour-scoped world) even with no checkpoints.db
     to reseed from."""
     from app.onboarding import threads_index as ti
-    from app.onboarding.fileio import atomic_write_json
+    from ziro.state.fileio import atomic_write_json
 
     atomic_write_json(ti.index_path(), {
         "u1_default_aaaa0001": {

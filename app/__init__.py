@@ -14,7 +14,7 @@ import importlib.abc
 import importlib.util
 import sys
 
-# Moved top-level engine packages/modules. Task 3 extends this set.
+# Moved top-level engine packages/modules: the engine moved to ziro-core.
 _MOVED = {
     "_hf_bootstrap", "capabilities", "clarify", "compaction", "core",
     "fs", "graph", "guardrails", "handoff", "hooks", "io", "llm",
@@ -47,14 +47,17 @@ class _ZiroAliasFinder(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def is_package(self, fullname):
         return hasattr(importlib.import_module(self._target(fullname)), "__path__")
 
+    def get_code(self, fullname):  # runpy (python -m) support is intentionally absent
+        raise ImportError(
+            f"{fullname} moved to {self._target(fullname)}; "
+            f"run: python -m {self._target(fullname)}"
+        )
+
 
 if not any(isinstance(f, _ZiroAliasFinder) for f in sys.meta_path):
     sys.meta_path.insert(0, _ZiroAliasFinder())
 
-# HF offline bootstrap: lives in ziro once Task 3 moves it; until then in app.
-try:
-    from ziro._hf_bootstrap import configure_hf_offline
-except ImportError:
-    from app._hf_bootstrap import configure_hf_offline
+# HF offline bootstrap: lives in ziro now.
+from ziro._hf_bootstrap import configure_hf_offline
 
 configure_hf_offline()
