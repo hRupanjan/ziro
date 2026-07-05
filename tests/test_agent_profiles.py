@@ -59,5 +59,5 @@ def test_list_agent_profiles_filtered_by_flavour():
     ids = {p.agent_id for p in list_agent_profiles(flavour="research")}
     assert ids == {"researcher", "researcher_docker"}
     ids_chat = {p.agent_id for p in list_agent_profiles(flavour="chat")}
-    assert ids_chat == {"default"}
+    assert ids_chat == {"default", "life_coach"}
     assert len(list_agent_profiles(flavour=None)) >= 3  # unfiltered

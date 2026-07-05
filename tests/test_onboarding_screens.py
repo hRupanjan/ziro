@@ -413,7 +413,9 @@ async def test_agent_picker_filters_to_active_flavour(iso):
     assert ids == {"researcher", "researcher_docker"}
 
 
-async def test_agent_picker_chat_flavour_lists_only_default(iso):
+async def test_agent_picker_chat_flavour_lists_its_members(iso):
+    """The chat flavour ships [default, life_coach]; the picker lists exactly
+    those — never an out-of-flavour agent (researcher/researcher_docker)."""
     from textual.widgets import OptionList
 
     from app.core.agent_profiles import get_flavour
@@ -426,7 +428,7 @@ async def test_agent_picker_chat_flavour_lists_only_default(iso):
         await pilot.pause()
         ol = app.screen.query_one("#agent-list", OptionList)
         ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
-    assert ids == {"default"}
+    assert ids == {"default", "life_coach"}
 
 
 async def test_flavour_picker_ctrl_b_dismisses_back(iso):
