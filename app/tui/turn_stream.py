@@ -53,6 +53,39 @@ class TurnStream:
             out.append(StreamEvent(kind="answer", text=answer))
         return out
 
+    def on_state(self, values: Any) -> list[StreamEvent]:
+        if not isinstance(values, dict):
+            return []
+        messages = values.get("messages")
+        if not isinstance(messages, list):
+            return []
+        out: list[StreamEvent] = []
+        for m in messages:
+            key = _key(m)
+            if key in self._seen:
+                continue
+            mtype = getattr(m, "type", None)
+            tool_calls = getattr(m, "tool_calls", None)
+            if mtype == "ai" and tool_calls:
+                self._seen.add(key)
+                for tc in tool_calls:
+                    out.append(StreamEvent(
+                        kind="tool_start",
+                        id=str(tc.get("id") or ""),
+                        name=str(tc.get("name") or "tool"),
+                        args=_format_args(tc.get("args")),
+                    ))
+            elif mtype == "tool":
+                self._seen.add(key)
+                out.append(StreamEvent(
+                    kind="tool_end",
+                    id=str(getattr(m, "tool_call_id", "") or ""),
+                    name=str(getattr(m, "name", "") or "tool"),
+                    status=str(getattr(m, "status", "") or "ok"),
+                    preview=_preview(getattr(m, "content", "")),
+                ))
+        return out
+
 
 def _unwrap(chunk: Any) -> tuple[Any, dict]:
     if isinstance(chunk, tuple) and len(chunk) == 2:
@@ -101,3 +134,46 @@ def _reasoning_delta(msg: Any) -> str:
                     parts.append(t)
         return "".join(parts)
     return ""
+
+
+# Single-line preview cap for a tool result (the full output is already capped at
+# ingestion by nodes.py::_cap_tool_text; this is just the transcript teaser).
+_PREVIEW_CHARS = 120
+
+
+def _key(msg: Any) -> str:
+    mid = getattr(msg, "id", None)
+    return mid if isinstance(mid, str) and mid else f"obj:{id(msg)}"
+
+
+def _format_args(args: Any) -> str:
+    if not isinstance(args, dict) or not args:
+        return ""
+    # Function-local: keeps `import app.tui.turn_stream` torch/config-free.
+    from app.permissions.gate import redact_args
+    try:
+        red = redact_args(args)
+    except Exception:  # noqa: BLE001 — display must never raise
+        red = args
+    items = list(red.items())
+    if len(items) == 1:  # e.g. read_file(a.py) — value alone reads cleaner
+        s = _stringify(items[0][1])
+        return s[:60] + ("…" if len(s) > 60 else "")
+    parts = []
+    for k, v in items:
+        s = _stringify(v)
+        parts.append(f"{k}={s[:40] + ('…' if len(s) > 40 else '')}")
+    return ", ".join(parts)
+
+
+def _stringify(v: Any) -> str:
+    return v if isinstance(v, str) else repr(v)
+
+
+def _preview(content: Any) -> str:
+    if isinstance(content, list):
+        content = " ".join(
+            b.get("text", "") if isinstance(b, dict) else str(b) for b in content
+        )
+    s = str(content).strip().replace("\n", " ")
+    return s[:_PREVIEW_CHARS] + ("…" if len(s) > _PREVIEW_CHARS else "")

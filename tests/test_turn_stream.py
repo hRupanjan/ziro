@@ -40,3 +40,45 @@ def test_reasoning_missing_field_is_graceful():
     # No reasoning field anywhere → no reasoning event, no error.
     ev = TurnStream().on_token((_Chunk(content="ans"), _AGENT))
     assert all(e.kind != "reasoning" for e in ev)
+
+
+class _Msg:
+    """Duck-typed AIMessage / ToolMessage stand-in."""
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def test_tool_start_from_ai_tool_calls():
+    ai = _Msg(type="ai", id="m1",
+              tool_calls=[{"id": "c1", "name": "read_file", "args": {"path": "a.py"}}])
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert ev == [StreamEvent(kind="tool_start", id="c1", name="read_file", args="a.py")]
+
+
+def test_tool_end_from_tool_message():
+    tm = _Msg(type="tool", id="m2", tool_call_id="c1", name="read_file",
+              status="success", content="728 lines\nmore")
+    ev = TurnStream().on_state({"messages": [tm]})
+    assert ev == [StreamEvent(kind="tool_end", id="c1", name="read_file",
+                              status="success", preview="728 lines more")]
+
+
+def test_seen_messages_not_re_emitted():
+    ai = _Msg(type="ai", id="m1",
+              tool_calls=[{"id": "c1", "name": "grep", "args": {"pattern": "x"}}])
+    s = TurnStream()
+    first = s.on_state({"messages": [ai]})
+    second = s.on_state({"messages": [ai]})  # same message on the next values tick
+    assert len(first) == 1 and second == []
+
+
+def test_args_secret_is_redacted():
+    ai = _Msg(type="ai", id="m1",
+              tool_calls=[{"id": "c1", "name": "call", "args": {"api_key": "sk-secret"}}])
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert "sk-secret" not in ev[0].args and ev[0].args != ""
+
+
+def test_non_message_state_is_ignored():
+    assert TurnStream().on_state({"todos": []}) == []
+    assert TurnStream().on_state("nope") == []
