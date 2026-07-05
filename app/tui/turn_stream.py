@@ -129,7 +129,7 @@ def _reasoning_delta(msg: Any) -> str:
         parts: list[str] = []
         for block in content:
             if isinstance(block, dict) and block.get("type") in ("reasoning", "thinking"):
-                t = block.get("text") or block.get("reasoning") or ""
+                t = block.get("text") or block.get("reasoning") or block.get("thinking") or ""
                 if isinstance(t, str):
                     parts.append(t)
         return "".join(parts)
@@ -182,9 +182,44 @@ def _stringify(v: Any) -> str:
 
 
 def _preview(content: Any) -> str:
-    if isinstance(content, list):
-        content = " ".join(
-            b.get("text", "") if isinstance(b, dict) else str(b) for b in content
-        )
-    s = str(content).strip().replace("\n", " ")
+    """A short, human-readable teaser of a tool result — for the ``⎿`` feed line.
+
+    Tool results arrive in wildly different shapes: a plain string, a JSON-ish
+    string, a list of content blocks (``[{"type":"text","text":...}]``), an MCP
+    ``TextContent`` object (``.text``), or a message-like wrapper (``.content``).
+    A naive ``str()`` on those renders `content=[{'type':'text',...}]` object-repr
+    noise in the transcript. `_extract_text` unwraps the shape to the real text,
+    then we collapse ALL whitespace to single spaces and cap it."""
+    s = " ".join(_extract_text(content).split())
     return s[:_PREVIEW_CHARS] + ("…" if len(s) > _PREVIEW_CHARS else "")
+
+
+def _extract_text(content: Any, _depth: int = 0) -> str:
+    """Pull readable text out of a tool result of unknown shape. Bounded
+    recursion (depth-capped), duck-typed, never raises — display must not crash."""
+    if _depth > 4 or content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, bool):
+        return str(content)
+    if isinstance(content, (int, float)):
+        return str(content)
+    # MCP TextContent / rich-content objects expose a str .text.
+    text_attr = getattr(content, "text", None)
+    if isinstance(text_attr, str):
+        return text_attr
+    # Message-like wrapper (ToolMessage/AIMessage) → unwrap its .content; this is
+    # what turns `content='...'`/`content=[{...}]` object-repr noise into real text.
+    if hasattr(content, "content"):
+        return _extract_text(content.content, _depth + 1)
+    if isinstance(content, dict):
+        for k in ("text", "content", "output", "result"):
+            if k in content:
+                return _extract_text(content[k], _depth + 1)
+        return ""  # structured dict with no obvious text field → show nothing, not a repr
+    if isinstance(content, (list, tuple)):
+        return " ".join(
+            t for t in (_extract_text(b, _depth + 1) for b in content) if t
+        )
+    return ""

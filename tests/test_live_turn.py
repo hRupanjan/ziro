@@ -33,16 +33,51 @@ async def test_liveturn_answer_take_and_clear():
         assert not live.has_answer and live.display is False
 
 
-async def test_transcript_commit_helpers_write_lines():
+async def test_transcript_commit_helpers_render_expected_text():
     async with _Harness().run_test() as pilot:
         log = pilot.app.query_one(TranscriptLog)
-        # Should not raise and should write a line each (RichLog.lines grows).
-        before = len(log.lines)
         log.commit_reasoning(4.0)
         log.commit_tool_start("read_file", "a.py")
         log.commit_tool_end("success", "728 lines")
         await pilot.pause()
-        assert len(log.lines) > before
+        rendered = "\n".join(line.text for line in log.lines)  # .text = plain, un-segmented
+        assert "⏿ thought for 4s" in rendered
+        assert "⏺ read_file(a.py)" in rendered
+        assert "⎿ 728 lines" in rendered
+
+
+async def test_commit_reasoning_floors_at_one_second():
+    async with _Harness().run_test() as pilot:
+        log = pilot.app.query_one(TranscriptLog)
+        log.commit_reasoning(0.2)  # sub-second → floors to 1s, never "0s"
+        await pilot.pause()
+        rendered = "\n".join(line.text for line in log.lines)
+        assert "thought for 1s" in rendered
+
+
+async def test_commit_tool_end_error_uses_default_text():
+    async with _Harness().run_test() as pilot:
+        log = pilot.app.query_one(TranscriptLog)
+        log.commit_tool_end("error", "")  # empty preview on error → "error", not blank
+        await pilot.pause()
+        rendered = "\n".join(line.text for line in log.lines)
+        assert "⎿ error" in rendered
+
+
+async def test_tool_calls_are_separated_by_blank_line():
+    async with _Harness().run_test() as pilot:
+        log = pilot.app.query_one(TranscriptLog)
+        log.commit_tool_start("read_file", "a.py")
+        log.commit_tool_end("success", "1 line")
+        log.commit_tool_start("grep", "x")
+        await pilot.pause()
+        lines = [line.text for line in log.lines]
+        # find the two ⏺ rows; there must be a blank row between the first block and
+        # the second call (separation the user asked for).
+        starts = [i for i, ln in enumerate(lines) if "⏺" in ln]
+        assert len(starts) == 2
+        between = lines[starts[0] + 1:starts[1]]
+        assert any(ln.strip() == "" for ln in between)
 
 
 async def test_stream_token_removed():

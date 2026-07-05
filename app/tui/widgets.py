@@ -3,8 +3,10 @@
 None of these mutate ``AgentState`` — they only *paint* what the stream/result
 already produced:
 
-- :class:`TranscriptLog` — the scrollback (user lines + assistant markdown + a
-  best-effort token stream).
+- :class:`TranscriptLog` — the append-only scrollback: user lines, the committed
+  reasoning summary / inline tool feed / final assistant markdown.
+- :class:`LiveTurn` — the mutable in-flight tail (the streaming reasoning OR
+  answer span); finished spans commit into the ``TranscriptLog``.
 - :class:`SidePane` — bound to ``AgentState.todos`` + ``AgentState.active_tools``.
 - :class:`StatusFooter` — agent · thread · model · token usage.
 """
@@ -122,8 +124,11 @@ class HeaderBar(Static):
 
 
 class TranscriptLog(RichLog):
-    """Scrollback. Assistant turns render as markdown; streamed tokens accumulate
-    into an in-progress buffer that is flushed on turn end (or explicitly).
+    """Append-only scrollback. A turn commits into it at span boundaries: the
+    collapsed reasoning summary (:meth:`commit_reasoning`), the inline tool feed
+    (:meth:`commit_tool_start` / :meth:`commit_tool_end`), and the final assistant
+    reply as markdown (:meth:`add_agent`). The live streaming tail lives in the
+    separate :class:`LiveTurn` widget, not here.
 
     **Follow-the-bottom behaviour (scroll control).** ``RichLog.auto_scroll`` jumps
     to the bottom on *every* write, which yanks the view down out from under a user
@@ -203,9 +208,11 @@ class TranscriptLog(RichLog):
         self.write(f"[dim italic]⏿ thought for {secs}s[/dim italic]")
 
     def commit_tool_start(self, name: str, args: str) -> None:
-        """Append the inline tool-call line (persists in scrollback)."""
+        """Append the inline tool-call line (persists in scrollback), preceded by a
+        blank line so consecutive tool calls read as separate blocks (not a wall)."""
         steel = active().secondary
         call = f"{name}({args})" if args else f"{name}()"
+        self.write("", scroll_end=False)  # separator before each tool-call block
         self.write(f"[{steel}]⏺[/{steel}] {markup_escape(call)}")
 
     def commit_tool_end(self, status: str, preview: str) -> None:

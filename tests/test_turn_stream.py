@@ -104,3 +104,56 @@ def test_long_single_arg_is_truncated():
         {"id": "c1", "name": "read", "args": {"path": "x" * 100}}])
     ev = TurnStream().on_state({"messages": [ai]})
     assert ev[0].args.endswith("…")
+
+
+# ---- _preview / _extract_text: clean tool-result teasers (no object-repr noise) ----
+
+from app.tui.turn_stream import _preview  # noqa: E402
+
+
+def test_preview_list_of_text_blocks():
+    content = [{"type": "text", "text": "line one\nline two"}]
+    assert _preview(content) == "line one line two"
+
+
+def test_preview_unwraps_message_object_not_repr():
+    # A ToolMessage-like wrapper must render its .content text, NOT `content='...'`.
+    class _Msgish:
+        def __init__(self, c):
+            self.content = c
+        def __str__(self):
+            return f"content={self.content!r}"  # the exact noise the user saw
+
+    out = _preview(_Msgish("- tavily-search:tavily_search\n  Search the web"))
+    assert "content=" not in out
+    assert out.startswith("- tavily-search:tavily_search")
+
+
+def test_preview_mcp_textcontent_object():
+    class _TC:
+        text = "12 passages found"
+
+    assert _preview([_TC()]) == "12 passages found"
+
+
+def test_preview_structureless_dict_is_empty_not_repr():
+    # No text/content/output/result key → show nothing rather than `{'score': ...}`.
+    assert _preview({"score": 0.9, "raw": {"a": 1}}) == ""
+
+
+def test_preview_json_string_shown_capped_not_wrapped():
+    js = '{"query":"movies","results":[{"title":"Avatar"}]}'
+    out = _preview(js)
+    assert not out.startswith("content=") and not out.startswith("[{")
+
+
+def test_preview_collapses_whitespace_and_caps():
+    assert _preview("a\n\n  b   c") == "a b c"
+    long = "x" * 200
+    out = _preview(long)
+    assert out.endswith("…") and len(out) <= 121
+
+
+def test_preview_never_raises_on_odd_shapes():
+    for odd in (None, 42, object(), [None, {"k": "v"}]):
+        _preview(odd)  # must not raise
