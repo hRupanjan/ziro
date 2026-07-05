@@ -141,17 +141,36 @@ def test_preview_structureless_dict_is_empty_not_repr():
     assert _preview({"score": 0.9, "raw": {"a": 1}}) == ""
 
 
-def test_preview_json_string_shown_capped_not_wrapped():
-    js = '{"query":"movies","results":[{"title":"Avatar"}]}'
+def test_preview_json_search_payload_summarized_to_count():
+    # A search result blob → a terse "N results" teaser, not the raw JSON dump.
+    js = '{"query":"movies","results":[{"title":"Avatar"},{"title":"Titanic"}]}'
     out = _preview(js)
-    assert not out.startswith("content=") and not out.startswith("[{")
+    assert out == "2 results"
+    assert not out.startswith("[") and "content=" not in out
+
+
+def test_preview_json_prefers_human_answer_field():
+    assert _preview('{"answer":"Avatar is #1","results":[1,2]}') == "Avatar is #1"
+
+
+def test_preview_json_list_counts_items():
+    assert _preview("[1, 2, 3, 4, 5]") == "5 items"
+
+
+def test_preview_json_keys_when_no_list_or_answer():
+    assert _preview('{"a": 1, "b": 2}') == "a, b"
+
+
+def test_preview_non_json_is_passed_through():
+    assert _preview("Activated: tavily-search:tavily_search") == \
+        "Activated: tavily-search:tavily_search"
 
 
 def test_preview_collapses_whitespace_and_caps():
     assert _preview("a\n\n  b   c") == "a b c"
     long = "x" * 200
     out = _preview(long)
-    assert out.endswith("…") and len(out) <= 121
+    assert out.endswith("…") and len(out) <= 81  # _PREVIEW_CHARS (80) + ellipsis
 
 
 def test_preview_never_raises_on_odd_shapes():

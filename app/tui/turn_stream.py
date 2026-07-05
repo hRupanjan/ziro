@@ -12,6 +12,7 @@ plain dicts and duck-typed fake messages.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -137,8 +138,8 @@ def _reasoning_delta(msg: Any) -> str:
 
 
 # Single-line preview cap for a tool result (the full output is already capped at
-# ingestion by nodes.py::_cap_tool_text; this is just the transcript teaser).
-_PREVIEW_CHARS = 120
+# ingestion by nodes.py::_cap_tool_text; this is just a terse transcript teaser).
+_PREVIEW_CHARS = 80
 
 
 def _key(msg: Any) -> str:
@@ -184,14 +185,45 @@ def _stringify(v: Any) -> str:
 def _preview(content: Any) -> str:
     """A short, human-readable teaser of a tool result — for the ``⎿`` feed line.
 
-    Tool results arrive in wildly different shapes: a plain string, a JSON-ish
-    string, a list of content blocks (``[{"type":"text","text":...}]``), an MCP
+    Tool results arrive in wildly different shapes: a plain string, a JSON payload,
+    a list of content blocks (``[{"type":"text","text":...}]``), an MCP
     ``TextContent`` object (``.text``), or a message-like wrapper (``.content``).
-    A naive ``str()`` on those renders `content=[{'type':'text',...}]` object-repr
-    noise in the transcript. `_extract_text` unwraps the shape to the real text,
-    then we collapse ALL whitespace to single spaces and cap it."""
-    s = " ".join(_extract_text(content).split())
+    `_extract_text` unwraps the shape to the real text; `_summarize_json` reduces a
+    JSON payload to a terse teaser (``10 results``) instead of dumping the blob; we
+    then collapse whitespace and cap short so the feed reads like Claude's, not a
+    data dump. Never raises — display must not crash a turn."""
+    try:
+        text = _summarize_json(_extract_text(content))
+    except Exception:  # noqa: BLE001 — display must never raise
+        text = ""
+    s = " ".join(text.split())
     return s[:_PREVIEW_CHARS] + ("…" if len(s) > _PREVIEW_CHARS else "")
+
+
+def _summarize_json(text: str) -> str:
+    """A JSON tool payload → a terse teaser instead of the whole blob: a human
+    field (``answer``/``summary``/…), else ``N <key>`` for the first list field
+    (``10 results``), else the top-level keys. Non-JSON (or truncated, so
+    unparseable) text is returned unchanged."""
+    t = text.strip()
+    if not t or t[0] not in "{[":
+        return text
+    try:
+        data = json.loads(t)
+    except Exception:  # noqa: BLE001 — truncated/not-JSON → show the raw text (capped)
+        return text
+    if isinstance(data, list):
+        return f"{len(data)} items"
+    if isinstance(data, dict):
+        for k in ("answer", "summary", "text", "content", "message"):
+            v = data.get(k)
+            if isinstance(v, str) and v.strip():
+                return v.strip()
+        for k, v in data.items():
+            if isinstance(v, list):
+                return f"{len(v)} {k}"
+        return ", ".join(str(k) for k in list(data)[:6])
+    return text
 
 
 def _extract_text(content: Any, _depth: int = 0) -> str:

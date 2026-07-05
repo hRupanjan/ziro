@@ -320,6 +320,31 @@ def _cap_tool_text(text: str, max_tokens: int | None) -> str:
     )
 
 
+def _tool_content_text(content: object) -> str:
+    """Flatten a tool result to plain text for the next LLM turn (and the TUI feed).
+
+    A tool invoked with a ``tool_call`` input returns a ``ToolMessage`` whose
+    ``.content`` is a string OR a list of content blocks
+    (``[{"type": "text", "text": ...}]``). This joins the text out of that shape so
+    the persisted result is the real payload, not a ``content=[{...}]`` repr. Falls
+    back to ``str()`` for an unexpected shape rather than dropping information.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+            else:
+                parts.append(str(block))
+        joined = "\n".join(p for p in parts if p)
+        return joined or str(content)
+    return str(content)
+
+
 def make_dynamic_tool_node(
     core_tools: list,
     meta_tools: list,
@@ -614,9 +639,17 @@ def make_dynamic_tool_node(
                     else:
                         state_update[k] = v
             else:
+                # ainvoke(tool_call) returns a ToolMessage; use its .content (the
+                # real result text/blocks). str(result) would bury that under a
+                # `content='...'`/`content=[{...}]` repr that then reaches BOTH the
+                # model AND the ⎿ feed line. A raw non-message return (defensive) is
+                # flattened the same way.
+                raw = result.content if isinstance(result, ToolMessage) else result
                 out_messages.append(
                     ToolMessage(
-                        _cap_tool_text(str(result), max_tool_message_tokens),
+                        _cap_tool_text(
+                            _tool_content_text(raw), max_tool_message_tokens
+                        ),
                         tool_call_id=call_id,
                     )
                 )
