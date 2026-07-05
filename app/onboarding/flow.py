@@ -25,6 +25,7 @@ BACK: Final[str] = "__back__"
 class Step(str, Enum):
     WIZARD = "wizard"
     USER = "user"
+    FLAVOUR = "flavour"
     THREAD = "thread"
     AGENT = "agent"
 
@@ -40,12 +41,16 @@ class FlowState:
     key_present: bool = False
     # progressively resolved
     user_id: str | None = None
+    # flavour-core: the selected flavour (None ⇒ unresolved, or fewer than 2
+    # configured — see compute_steps' skip-when-trivial gate).
+    flavour: str | None = None
     thread_id: str | None = None
     new_thread: bool = False
     agent_id: str | None = None
     # counts for the resolved user / install
     thread_count: int = 0
     agent_count: int = 1
+    flavour_count: int = 1
 
 
 def compute_steps(state: FlowState) -> list[Step]:
@@ -56,6 +61,9 @@ def compute_steps(state: FlowState) -> list[Step]:
     if state.user_id is None:
         steps.append(Step.USER)
         return steps  # thread/agent depend on WHO the user is
+    if state.flavour is None and state.flavour_count >= 2:
+        steps.append(Step.FLAVOUR)
+        return steps  # thread/agent counts are flavour-scoped, like USER above
     if state.thread_id is None and not state.new_thread and state.thread_count > 0:
         steps.append(Step.THREAD)
     starts_new = state.new_thread or (state.thread_id is None and state.thread_count == 0)
@@ -82,6 +90,20 @@ def apply_user(state: FlowState, user_id: str) -> None:
     _refresh_thread_count(state)
 
 
+def apply_flavour_choice(state: FlowState, name: str) -> None:
+    """Fold a resolved flavour in: set it on the state, activate it process-wide
+    (``flavour_runtime`` — so downstream policy overlays AND this same flow's
+    agent count are flavour-scoped from here on), and refresh ``agent_count`` to
+    that flavour's own member-agent tally. ``thread_count`` stays user-scoped
+    for now (Phase C wires the flavour into ``threads_for``)."""
+    from app.core.agent_profiles import flavour_agents, get_flavour
+    from app.core.flavour_runtime import set_active_flavour
+
+    state.flavour = name
+    set_active_flavour(get_flavour(name))
+    state.agent_count = max(1, len(flavour_agents(name)))
+
+
 def apply_thread_choice(state: FlowState, thread_id: str | None) -> None:
     """``None`` ⇒ '+ New thread'; else resume + auto-resolve its agent."""
     if thread_id is None:
@@ -98,7 +120,7 @@ def apply_thread_choice(state: FlowState, thread_id: str | None) -> None:
 
 def build_initial_state(
     *, user_flag: str | None, agent_flag: str | None, thread_flag: str | None,
-    setup_forced: bool = False,
+    setup_forced: bool = False, flavour_flag: str | None = None,
 ) -> FlowState:
     """Gather everything cheap + torch-free: env layers, registry, agent count.
     Flags pre-resolve their steps; last_user auto-applies (spec: remember last).
@@ -134,21 +156,45 @@ def build_initial_state(
         state.agent_count = max(1, len(list_agent_profiles()))
     except Exception:  # noqa: BLE001 — a broken agent layer must not kill launch
         state.agent_count = 1
+    try:
+        from app.core.agent_profiles import all_flavours
+
+        state.flavour_count = max(1, len(all_flavours()))
+    except Exception:  # noqa: BLE001 — a broken flavour layer must not kill launch
+        state.flavour_count = 1
     resolved_user = user_flag or last_user()
     if resolved_user:
         apply_user(state, resolved_user)
+    # flavour resolution runs AFTER the user is known: an explicit --flavour
+    # always wins; the per-user remembered flavour is only checked once we
+    # actually have a user id to look it up against.
+    resolved_flavour = flavour_flag
+    if resolved_flavour is None and state.user_id is not None:
+        from app.onboarding.users import last_flavour
+
+        resolved_flavour = last_flavour(state.user_id)
+    if resolved_flavour:
+        apply_flavour_choice(state, resolved_flavour)
     if thread_flag:
         apply_thread_choice(state, thread_flag)
     return state
 
 
-def finalize(state: FlowState) -> tuple[str, str, str | None]:
-    """The trio the engine build needs. ``thread_id=None`` means TurnRunner /
-    ChatSession mints a fresh one (exactly today's default)."""
+def finalize(state: FlowState) -> tuple[str, str | None, str, str | None]:
+    """The quartet the engine build needs: (user, flavour, agent, thread).
+    ``thread_id=None`` means TurnRunner / ChatSession mints a fresh one (exactly
+    today's default). ``flavour`` may be ``None`` when fewer than 2 flavours are
+    configured (the FLAVOUR step is skipped as trivial) — agent resolution then
+    falls straight to ``select_profile``, matching pre-flavour behavior."""
     assert state.user_id, "flow finalized without a resolved user"
     agent = state.agent_id
     if agent is None:
-        from app.core.agent_profiles import select_profile
+        if state.flavour:
+            from app.core.agent_profiles import get_flavour
 
-        agent = select_profile(None, interactive=False).agent_id
-    return state.user_id, agent, state.thread_id
+            agent = get_flavour(state.flavour).default_agent
+        else:
+            from app.core.agent_profiles import select_profile
+
+            agent = select_profile(None, interactive=False).agent_id
+    return state.user_id, state.flavour, agent, state.thread_id

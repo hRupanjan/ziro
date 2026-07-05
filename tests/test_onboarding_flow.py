@@ -78,9 +78,47 @@ def test_apply_thread_choice_resolves_agent_from_index(iso):
 def test_finalize_defaults_agent(iso):
     from app.onboarding.flow import finalize
 
-    user, agent, thread = finalize(_state(user_id="u"))
-    assert user == "u" and thread is None
+    user, flavour, agent, thread = finalize(_state(user_id="u"))
+    assert user == "u" and thread is None and flavour is None
     assert isinstance(agent, str) and agent  # manifest default resolves
+
+
+def test_flavour_step_inserted_after_user_when_multiple(iso):
+    from app.onboarding.flow import Step, FlowState, compute_steps
+
+    s = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
+                  key_present=True, user_id="u", flavour=None, flavour_count=3)
+    assert compute_steps(s)[0] == Step.FLAVOUR
+    # one flavour → skipped
+    s.flavour_count = 1
+    assert Step.FLAVOUR not in compute_steps(s)
+    # resolved → skipped
+    s.flavour_count = 3
+    s.flavour = "chat"
+    assert Step.FLAVOUR not in compute_steps(s)
+
+
+def test_finalize_returns_flavour(iso):
+    from app.onboarding.flow import FlowState, finalize
+
+    s = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
+                  key_present=True, user_id="u", flavour="chat", agent_id="default")
+    user, flavour, agent, thread = finalize(s)
+    assert (user, flavour, agent) == ("u", "chat", "default")
+
+
+def test_apply_flavour_choice_activates_and_refreshes_agent_count(iso):
+    """apply_flavour_choice sets the process-wide active flavour (so downstream
+    policy overlays/agent filtering see it) and refreshes agent_count to that
+    flavour's OWN member-agent count, not the full agent tally."""
+    from app.core import flavour_runtime as fr
+    from app.onboarding.flow import apply_flavour_choice
+
+    s = _state(user_id="u", agent_count=5)  # pretend the unfiltered tally was 5
+    apply_flavour_choice(s, "research")
+    assert s.flavour == "research"
+    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
+    assert s.agent_count == 2  # research ships [researcher, researcher_docker]
 
 
 def test_back_sentinel_is_a_stable_string():
