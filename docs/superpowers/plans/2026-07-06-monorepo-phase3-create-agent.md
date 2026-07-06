@@ -39,7 +39,7 @@
 - Consumes: existing config models — `CompactionConfig` (`ziro.compaction.models`), `PermissionPolicy` (`ziro.permissions.models`), `SpawnPolicy` (`ziro.subagents.models`), `HooksConfig` (`ziro.hooks.models`), `MemoryConfig` (`ziro.memory.models`), `PolicyConfig`/`PolicyRule`/`GuardrailDecision` (`ziro.guardrails.models`) — TYPE_CHECKING only, no runtime import.
 - Produces: `AgentSpec` (frozen dataclass; fields listed in code below), `ToolConfig(core, deferred, search_k, max_active, denylist)`, `Guardrails(input, output, refusal_message)`, `GuardrailBackend` protocol with `prepare_input(rule, text)` + `batch(inputs) -> list[GuardrailDecision]`. Tasks 2–6 rely on these exact names.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_agent_spec.py`:
 
@@ -112,12 +112,12 @@ def test_import_ziro_spec_is_torch_free():
     assert "ok" in out.stdout
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `uv run pytest tests/test_agent_spec.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'ziro.spec'` and `ImportError: cannot import name 'GuardrailBackend'`.
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 Create `packages/ziro-core/src/ziro/spec.py`:
 
@@ -231,12 +231,12 @@ and add to that file's imports: `from typing import Protocol, runtime_checkable`
 
 In `packages/ziro-core/src/ziro/guardrails/__init__.py`, add `GuardrailBackend` to the `from ziro.guardrails.models import (...)` block and to `__all__`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_agent_spec.py -v`
 Expected: PASS (5 tests).
 
-- [ ] **Step 5: Full suite + commit**
+- [x] **Step 5: Full suite + commit**
 
 Run: `uv run pytest -q` — expected: green (no existing test touches these names).
 
@@ -258,7 +258,7 @@ git commit -m "feat(sdk): AgentSpec/ToolConfig/Guardrails frozen spec tree + Gua
 - Consumes: `AgentSpec`/`ToolConfig`/`Guardrails` (Task 1); library default loaders in `ziro.core.config` (`load_tool_policy`, `load_compaction_config`, `load_permissions_policy`, `load_hooks_config`, `load_subagent_policy`, `load_memory_config`, `load_attachment_config`, `load_retry_config`, `load_webfetch_config`, `load_clarify_config`, `load_fs_config`, `load_shell_config`, `load_voice_config`, `load_queue_config`, `load_handoff_config`) and `ziro.guardrails.policy_loader.load_policies` — each called with a guaranteed-missing sentinel path so they return pure library defaults.
 - Produces: `SpecProfile(spec)` with attributes `agent_id: str` (slug of `spec.name`), `name`, `description`, `enabled=True`, `model: str | None` (`spec.llm` when it's a str), `provider=None`, `reasoning_effort`, `skills: list[str]` (empty), `config_dir=None`, `agent_md_path=None`; all 18 `load_*()` methods; PLUS the two injection hooks the engine seams (Task 3) consume: `extra_tool_entries() -> list[tuple[BaseTool, str]]` and `guardrail_backend_objects() -> dict[str, GuardrailBackend]`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_spec_profile.py`:
 
@@ -392,12 +392,12 @@ def test_injected_guardrails_disable_unused_side():
     assert pol.enable_output_guard is False
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `uv run pytest tests/test_spec_profile.py -v`
 Expected: FAIL — `ModuleNotFoundError: No module named 'ziro.profiles'`.
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 Create `packages/ziro-core/src/ziro/profiles/__init__.py`:
 
@@ -653,12 +653,12 @@ class SpecProfile:
 
 Note for the implementer: verify each `ziro.core.config` loader name used above exists (`load_permissions_policy` vs `load_permissions` etc.) with `grep -n "^def load_" packages/ziro-core/src/ziro/core/config.py` and adjust the function-local imports to the real names — the ones shown were confirmed for `load_permissions_policy`, `load_compaction_config`, `load_hooks_config`, `load_subagent_policy`, `load_memory_config`, `load_attachment_config`, `load_retry_config`, `load_webfetch_config`, `load_clarify_config`, `load_fs_config`, `load_shell_config`, `load_voice_config`, `load_queue_config`, `load_handoff_config` at planning time.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_spec_profile.py -v`
 Expected: PASS (9 tests).
 
-- [ ] **Step 5: Full suite + commit**
+- [x] **Step 5: Full suite + commit**
 
 Run: `uv run pytest -q` — expected: green.
 
@@ -681,7 +681,7 @@ git commit -m "feat(sdk): SpecProfile — AgentSpec-backed AgentProfile duck-typ
 - Consumes: `SpecProfile.extra_tool_entries()` / `.guardrail_backend_objects()` (Task 2) — discovered via `getattr` duck-typing so plain `AgentProfile`s (which lack them) are untouched.
 - Produces: `GuardrailEvaluator.from_policies(policies, extra_backends: Mapping[str, GuardrailBackend] | None = None)`; `build_local_registry` registers a profile's extra tool objects. Task 4's runner tests and Task 5's facade rely on both.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_spec_injection.py`:
 
@@ -794,12 +794,12 @@ def test_plain_profiles_unaffected():
     assert not hasattr(profile, "guardrail_backend_objects")
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `uv run pytest tests/test_spec_injection.py -v`
 Expected: `test_plain_profiles_unaffected` PASSES; the three injection tests FAIL — `custom` namespace absent (`assert "custom" in registry.namespaces()`) and the guardrail test fails with `guardrail_blocked` reason `config_error` / `Unknown backend 'custom_input_0'` (rules reference a backend name that was never built).
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `packages/ziro-core/src/ziro/tools/bootstrap.py` — in `build_local_registry`, immediately before the final `return registry`:
 
@@ -867,12 +867,12 @@ and retype the two helpers' `backend` parameters from `Runnable` to `"GuardrailB
     )
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_spec_injection.py -v`
 Expected: PASS (4 tests).
 
-- [ ] **Step 5: mypy + full suite + commit**
+- [x] **Step 5: mypy + full suite + commit**
 
 Run: `uv run mypy .` — expected: green (fix any annotation fallout in evaluator.py).
 Run: `uv run pytest -q` — expected: green (guardrail tests elsewhere still pass — `from_policies` gained only an optional kwarg).
@@ -894,7 +894,7 @@ git commit -m "feat(engine): injection seams — extra BaseTool objects + inject
 - Consumes: `SpecProfile` (Task 2), seams (Task 3).
 - Produces: `TurnRunner(user_id, *, agent, thread_id, interactive, model=None, reasoning_effort=None, flavour=None, profile=None, llm=None, store=None, checkpointer=None)`. Rules: `profile` bypasses `select_profile` + the flavour-safety correction (mutually exclusive with `agent`); `llm` short-circuits `_build_llm`; `store`/`checkpointer` are used as-is in `session()` (consumer owns their lifecycle — the runner does not open/close them). Task 5's `Agent._ensure_runner` passes these kwargs **only when a spec is present**, so the YAML path signature stays byte-identical (existing `_FakeRunner` doubles keep working).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_runner_injection.py`:
 
@@ -987,12 +987,12 @@ def test_yaml_path_signature_unchanged():
         assert sig.parameters[name].default is None
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `uv run pytest tests/test_runner_injection.py -v`
 Expected: FAIL — `TypeError: TurnRunner.__init__() got an unexpected keyword argument 'profile'`.
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 `packages/ziro-core/src/ziro/runtime/runner.py`:
 
@@ -1081,12 +1081,12 @@ Expected: FAIL — `TypeError: TurnRunner.__init__() got an unexpected keyword a
                     await self.mcp_manager.aclose()
 ```
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_runner_injection.py -v`
 Expected: PASS (3 tests).
 
-- [ ] **Step 5: mypy + full suite + commit**
+- [x] **Step 5: mypy + full suite + commit**
 
 Run: `uv run mypy .` — expected: green.
 Run: `uv run pytest -q` — expected: green (`tests/test_runner.py`'s `_FakeProfile` path and the TUI/queue fakes never pass the new kwargs; defaults keep them intact).
@@ -1114,7 +1114,7 @@ git commit -m "feat(engine): TurnRunner accepts injected profile/llm/store/check
   - `Ziro(user=..., ...)` — deprecated subclass emitting `DeprecationWarning`, otherwise byte-identical behavior.
   - `ziro.__all__ == ["Ziro", "CapabilitiesHandle", "TurnResult", "StreamEvent", "create_agent", "Agent", "AgentSpec", "ToolConfig", "Guardrails"]`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_create_agent.py`:
 
@@ -1281,12 +1281,12 @@ def test_all_is_pinned() -> None:
     assert isinstance(ziro.__version__, str)
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `uv run pytest tests/test_create_agent.py tests/test_sdk_surface.py -v`
 Expected: FAIL — `ImportError: cannot import name 'create_agent' from 'ziro'` etc.
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 Rewrite `packages/ziro-core/src/ziro/agent.py`. Keep the module docstring's one-loop-rule/torch-free content, renaming the subject to `Agent`. The full new structure (unchanged method bodies from today's `Ziro` are marked `# unchanged`):
 
@@ -1560,12 +1560,12 @@ def __getattr__(name: str):
 
 Note: `ziro.agent` imports `ziro.spec` eagerly — that is fine (dataclasses only); the graph stack still loads only inside `_ensure_runner`.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_create_agent.py tests/test_sdk_surface.py tests/test_sdk_smoke.py -v`
 Expected: PASS. `test_sdk_smoke.py` needs zero changes: its `_FakeRunner.__init__` is only ever called with the YAML-path kwargs, and its `Ziro(user=...)` constructions now emit a `DeprecationWarning`, which is fine — the repo does not run pytest with `-W error`.
 
-- [ ] **Step 5: mypy + full suite + commit**
+- [x] **Step 5: mypy + full suite + commit**
 
 Run: `uv run mypy .` — expected: green.
 Run: `uv run pytest -q` — expected: green.
@@ -1587,7 +1587,7 @@ git commit -m "feat(sdk): create_agent + Agent spec-driven facade; Ziro deprecat
 - Consumes: `AgentProfile` accessors (`load_agent_config`, `load_tool_policy`, `load_policies`, `load_compaction_config`, `load_permissions`, `load_subagent_policy`, `load_mcp_config`, `load_hooks_config`), `get_agent_profile` (`ziro.core.agent_profiles`), `AgentSpec`/`ToolConfig` (Task 1).
 - Produces: `load(agent_id_or_path: str | Path) -> AgentSpec` and `from_profile(profile: AgentProfile) -> AgentSpec`. Equivalence guarantee: `SpecProfile(load(X)).load_*()` matches `get_agent_profile(X).load_*()` for the config surfaces `AgentSpec` models.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `tests/test_profiles_loader.py`:
 
@@ -1670,12 +1670,12 @@ def test_loaded_spec_round_trips_through_create_agent():
         agent.close()
 ```
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `uv run pytest tests/test_profiles_loader.py -v`
 Expected: FAIL — `ImportError: cannot import name 'load' from 'ziro.profiles'`.
 
-- [ ] **Step 3: Write the implementation**
+- [x] **Step 3: Write the implementation**
 
 Replace `packages/ziro-core/src/ziro/profiles/__init__.py` with:
 
@@ -1763,12 +1763,12 @@ def load(agent_id_or_path: Union[str, Path]) -> "AgentSpec":
 
 Equivalence-gap watch: if `test_loader_equivalence_shipped_agents` fails on a key the shipped YAML sets but `load_agent_config`/`from_profile` doesn't carry (e.g. a persona key beyond `system_prompt`/`soul_prompt`/`intro`/`fallback_messages`), add that field to `AgentSpec` + `SpecProfile.load_agent_config` + `from_profile` rather than weakening the test.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run: `uv run pytest tests/test_profiles_loader.py -v`
 Expected: PASS (6 tests: 3 parametrized + 3).
 
-- [ ] **Step 5: Full suite + commit**
+- [x] **Step 5: Full suite + commit**
 
 Run: `uv run pytest -q` — expected: green.
 
@@ -1787,7 +1787,7 @@ git commit -m "feat(sdk): ziro.profiles.load — YAML profile -> AgentSpec (load
 
 **Interfaces:** none (documentation).
 
-- [ ] **Step 1: Update `CLAUDE.md`**
+- [x] **Step 1: Update `CLAUDE.md`**
 
 In the **Monorepo layout** paragraph, after the sentence about importing `ziro.*` directly, add:
 
@@ -1812,7 +1812,7 @@ Add to the **Key Modules** table (after the `app/core/flavour_runtime.py` row):
 | `ziro/profiles/` | Phase 3: `load(agent_id_or_path) -> AgentSpec` (YAML→spec) + `SpecProfile` (spec → `AgentProfile` duck-type; carries `extra_tool_entries()` / `guardrail_backend_objects()` injection hooks) |
 ```
 
-- [ ] **Step 2: Update the design doc status**
+- [x] **Step 2: Update the design doc status**
 
 In `docs/superpowers/specs/2026-07-06-monorepo-sdk-split-design.md` line 4, change:
 
@@ -1822,13 +1822,13 @@ to:
 
 `**Status:** Phases 1–3 shipped (workspace + engine move: `2026-07-06-monorepo-phase1-2-workspace-and-engine-move.md`; create_agent: `2026-07-06-monorepo-phase3-create-agent.md`). Phases 4–5 (frontend move, gateway) to follow.`
 
-- [ ] **Step 3: Final verification**
+- [x] **Step 3: Final verification**
 
 Run: `uv run pytest -q` — expected: green, no skips introduced by this plan.
 Run: `uv run mypy .` — expected: green.
 Run: `uv run python -c "import sys, ziro; assert 'torch' not in sys.modules; print('torch-free ok')"` — expected: `torch-free ok`.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add CLAUDE.md docs/superpowers/specs/2026-07-06-monorepo-sdk-split-design.md
