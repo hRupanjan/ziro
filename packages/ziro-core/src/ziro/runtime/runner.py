@@ -156,6 +156,10 @@ class TurnRunner:
         model: str | None = None,
         reasoning_effort: str | None = None,
         flavour: str | None = None,
+        profile=None,
+        llm: "BaseChatModel | None" = None,
+        store: "BaseStore | None" = None,
+        checkpointer: "BaseCheckpointSaver | None" = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
@@ -166,15 +170,27 @@ class TurnRunner:
         # flavour rather than silently inheriting one from elsewhere.
         self.flavour = flavour
         _activate_flavour(flavour)
-        self.profile = select_profile(agent, interactive=interactive)
-        # Defense-in-depth: a flavour scopes WHICH agents are valid. An explicit
-        # --agent outside the flavour (or a stale resolved id) must not run under
-        # the flavour's policy overlay — correct it to the flavour's default.
-        safe_id = _flavour_safe_agent_id(flavour, self.profile.agent_id)
-        if safe_id != self.profile.agent_id:
-            from ziro.core.agent_profiles import get_agent_profile
+        # Monorepo phase 3 (create_agent): an injected profile (SpecProfile or any
+        # duck-type) bypasses select_profile AND the flavour-safety correction —
+        # spec-driven agents live outside the YAML registry and outside flavours.
+        if profile is not None:
+            if agent is not None:
+                raise ValueError("pass either agent= (YAML registry) or profile= (injected), not both")
+            self.profile = profile
+        else:
+            self.profile = select_profile(agent, interactive=interactive)
+            # Defense-in-depth: a flavour scopes WHICH agents are valid. An explicit
+            # --agent outside the flavour (or a stale resolved id) must not run under
+            # the flavour's policy overlay — correct it to the flavour's default.
+            safe_id = _flavour_safe_agent_id(flavour, self.profile.agent_id)
+            if safe_id != self.profile.agent_id:
+                from ziro.core.agent_profiles import get_agent_profile
 
-            self.profile = get_agent_profile(safe_id)
+                self.profile = get_agent_profile(safe_id)
+        # Injected engine objects (create_agent). None ⇒ today's defaults.
+        self._injected_llm = llm
+        self._injected_store = store
+        self._injected_checkpointer = checkpointer
         self.thread_id = (
             thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
         )
@@ -231,7 +247,10 @@ class TurnRunner:
         return cfg
 
     def _build_llm(self) -> "BaseChatModel":
-        """Agent llm, or an override-model llm with the correct output budget."""
+        """Injected adapter (create_agent), or agent llm, or an override-model llm
+        with the correct output budget."""
+        if self._injected_llm is not None:
+            return self._injected_llm
         if self.model_override:
             from ziro.compaction.window import resolve_output_budget
             from ziro.core.config import get_llm
@@ -360,18 +379,29 @@ class TurnRunner:
     @asynccontextmanager
     async def session(self) -> AsyncIterator["TurnRunner"]:
         """Open checkpointer + store, build registry + graph. The single copy of the
-        main.py / chat_once.py setup block (local tools + MCP + F09 subagents)."""
-        async with get_checkpointer() as checkpointer:
-            with get_store() as store:
-                self._store = store
-                self._checkpointer = checkpointer
-                await self._rebuild()
-                try:
-                    yield self
-                finally:
-                    await self._cancel_mcp_task()  # F25: stop a bg connect first
-                    if self.mcp_manager is not None:
-                        await self.mcp_manager.aclose()
+        main.py / chat_once.py setup block (local tools + MCP + F09 subagents).
+        Injected objects (create_agent) are used as-is — the consumer owns their
+        lifecycle — instead of opened/closed here."""
+        from contextlib import AsyncExitStack
+
+        async with AsyncExitStack() as stack:
+            if self._injected_checkpointer is not None:
+                checkpointer = self._injected_checkpointer
+            else:
+                checkpointer = await stack.enter_async_context(get_checkpointer())
+            if self._injected_store is not None:
+                store = self._injected_store
+            else:
+                store = stack.enter_context(get_store())
+            self._store = store
+            self._checkpointer = checkpointer
+            await self._rebuild()
+            try:
+                yield self
+            finally:
+                await self._cancel_mcp_task()  # F25: stop a bg connect first
+                if self.mcp_manager is not None:
+                    await self.mcp_manager.aclose()
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 
