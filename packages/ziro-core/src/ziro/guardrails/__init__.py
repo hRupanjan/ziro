@@ -2,6 +2,7 @@ from ziro.guardrails.evaluator import GuardrailEvaluator
 from ziro.guardrails.models import (
     AnyBackendConfig,
     BackendConfig,
+    GuardrailBackend,
     GuardrailDecision,
     LocalClassifierConfig,
     PolicyConfig,
@@ -21,6 +22,7 @@ __all__ = [
     "GuardrailEvaluator",
     "AnyBackendConfig",
     "BackendConfig",
+    "GuardrailBackend",
     "LocalClassifierConfig",
     "GuardrailDecision",
     "PolicyConfig",

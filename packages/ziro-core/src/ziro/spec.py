@@ -1,0 +1,89 @@
+"""``AgentSpec`` — the frozen object tree that IS an agent (monorepo phase 3).
+
+Code-first single source of truth: ``create_agent(**kwargs)`` builds one,
+``ziro.profiles.load(<agent-id-or-path>)`` parses YAML into one, and
+``SpecProfile`` (``ziro.profiles.spec_profile``) adapts one to the
+``AgentProfile`` duck-type the engine already consumes. Everything optional
+falls back to today's defaults (env model, sqlite store/checkpointer, library
+policy defaults).
+
+Import cost: this module is dataclasses + typing only — no torch, no graph
+stack, no pydantic at import time (config-model types are TYPE_CHECKING-only).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Mapping, Union
+
+if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
+    from langgraph.checkpoint.base import BaseCheckpointSaver
+    from langgraph.store.base import BaseStore
+
+    from ziro.compaction.models import CompactionConfig
+    from ziro.guardrails.models import GuardrailBackend, PolicyConfig
+    from ziro.hooks.models import HooksConfig
+    from ziro.llm.adapter import LLMAdapter
+    from ziro.memory.models import MemoryConfig
+    from ziro.permissions.models import PermissionPolicy
+    from ziro.subagents.models import SpawnPolicy
+
+__all__ = ["AgentSpec", "ToolConfig", "Guardrails"]
+
+
+@dataclass(frozen=True)
+class ToolConfig:
+    """Tool surface tiers. ``core`` entries are qualified names (``"rag:search_rag"``,
+    ``"tasks"``, ``"fs:*"``) and/or ``BaseTool`` objects (registered under the
+    ``custom`` namespace and bound every turn). ``deferred`` objects are registered
+    but only activate via the ``load_tools`` discovery surface. Numeric defaults
+    mirror ``load_tool_policy()``'s missing-file defaults."""
+
+    core: tuple[Union[str, "BaseTool"], ...] = ()
+    deferred: tuple["BaseTool", ...] = ()
+    search_k: int = 5
+    max_active: int = 20
+    denylist: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Guardrails:
+    """Injected guardrail backends. Each backend satisfies the
+    ``ziro.guardrails.GuardrailBackend`` protocol; every entry becomes one
+    ``block``-severity rule on its side."""
+
+    input: tuple["GuardrailBackend", ...] = ()
+    output: tuple["GuardrailBackend", ...] = ()
+    refusal_message: str = "I'm unable to process that request."
+
+
+@dataclass(frozen=True)
+class AgentSpec:
+    """The single source of truth for what an agent is.
+
+    ``llm`` is an ``LLMAdapter`` object (used as-is), a model-id string (built via
+    the normal env/provider path), or ``None`` (env default model). ``memory`` is a
+    ``BaseStore`` object (injected as THE long-term store) or a ``MemoryConfig``
+    (reflection policy; store stays the sqlite/postgres default) or ``None``.
+    ``guardrails`` (injected backend objects) takes precedence over
+    ``guardrail_policy`` (a YAML-shaped ``PolicyConfig``, produced by
+    ``ziro.profiles.load``)."""
+
+    name: str = "custom"
+    description: str = ""
+    llm: Union["LLMAdapter", str, None] = None
+    system_prompt: str | None = None
+    soul_prompt: str | None = None
+    intro: str | None = None
+    fallback_messages: tuple[str, ...] = ()
+    tools: ToolConfig = field(default_factory=ToolConfig)
+    guardrails: Guardrails | None = None
+    guardrail_policy: "PolicyConfig | None" = None
+    memory: Union["BaseStore", "MemoryConfig", None] = None
+    checkpointer: "BaseCheckpointSaver | None" = None
+    compaction: "CompactionConfig | None" = None
+    permissions: "PermissionPolicy | None" = None
+    subagents: "SpawnPolicy | None" = None
+    mcp_servers: Mapping[str, dict] | None = None
+    hooks: "HooksConfig | None" = None
+    reasoning_effort: str | None = None
