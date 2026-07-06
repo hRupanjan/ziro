@@ -1,8 +1,11 @@
 """YAML profiles → ``AgentSpec`` (monorepo phase 3).
 
-``load("researcher")`` resolves an agent id through the layered registry;
-``load(Path(".../my-agent-folder"))`` reads a self-contained agent folder
-(``meta.yaml`` + config YAMLs). Either way the result is a plain
+``load("researcher")`` resolves an agent id through the layered registry
+(authoritative for ``str`` targets — a cwd-relative directory of the same name
+can never shadow it); ``load(Path(".../my-agent-folder"))`` reads a
+self-contained agent folder (``meta.yaml`` + config YAMLs) directly, and a
+``str`` only falls back to that folder branch when it is *not* a known
+registry id but does resolve to a directory. Either way the result is a plain
 :class:`~ziro.spec.AgentSpec` — "parse YAML → construct spec objects", so the
 code-first and YAML config paths bottom out in the same object tree.
 """
@@ -18,29 +21,44 @@ if TYPE_CHECKING:
 __all__ = ["load", "from_profile"]
 
 
+def _profile_from_folder(p: Path) -> "AgentProfile":
+    from ziro.core.agent_profiles import AgentProfile
+
+    import yaml
+
+    meta: dict = {}
+    meta_path = p / "meta.yaml"
+    if meta_path.exists():
+        with meta_path.open() as f:
+            meta = yaml.safe_load(f) or {}
+    return AgentProfile(
+        agent_id=p.name,
+        name=str(meta.get("name", p.name)),
+        description=str(meta.get("description", "")),
+        config_dir=p,
+        enabled=bool(meta.get("enabled", True)),
+        model=meta.get("model") or None,
+        provider=meta.get("provider") or None,
+        reasoning_effort=meta.get("reasoning_effort") or None,
+    )
+
+
 def _profile_for(target: Union[str, Path]) -> "AgentProfile":
-    from ziro.core.agent_profiles import AgentProfile, get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
-    p = Path(target)
-    if p.is_dir():
-        import yaml
+    if isinstance(target, Path):
+        return _profile_from_folder(target)
 
-        meta: dict = {}
-        meta_path = p / "meta.yaml"
-        if meta_path.exists():
-            with meta_path.open() as f:
-                meta = yaml.safe_load(f) or {}
-        return AgentProfile(
-            agent_id=p.name,
-            name=str(meta.get("name", p.name)),
-            description=str(meta.get("description", "")),
-            config_dir=p,
-            enabled=bool(meta.get("enabled", True)),
-            model=meta.get("model") or None,
-            provider=meta.get("provider") or None,
-            reasoning_effort=meta.get("reasoning_effort") or None,
-        )
-    return get_agent_profile(str(target))
+    # str target: the layered registry is authoritative — a cwd-relative
+    # directory of the same name must never shadow a known agent id. Only
+    # fall back to the folder branch when the id is genuinely unknown.
+    try:
+        return get_agent_profile(target)
+    except ValueError:
+        p = Path(target)
+        if p.is_dir():
+            return _profile_from_folder(p)
+        raise
 
 
 def from_profile(profile: "AgentProfile") -> "AgentSpec":

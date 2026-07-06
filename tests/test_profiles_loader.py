@@ -74,3 +74,57 @@ def test_loaded_spec_round_trips_through_create_agent():
         assert agent._spec.name == "default"
     finally:
         agent.close()
+
+
+def test_agent_id_wins_over_cwd_dir_shadow(tmp_path, monkeypatch):
+    """A cwd-relative dir named like a registry id must not shadow the
+    registry — the registry is authoritative for str ids."""
+    from ziro.profiles import load
+
+    shadow_dir = tmp_path / "default"
+    shadow_dir.mkdir()
+    (shadow_dir / "meta.yaml").write_text("name: SHADOW\n")
+    (shadow_dir / "agent_config.yaml").write_text("system_prompt: SHADOWED\n")
+
+    monkeypatch.chdir(tmp_path)
+    spec = load("default")
+    assert spec.system_prompt != "SHADOWED"
+    assert spec.name == "default"
+
+
+def test_str_path_fallback_for_unregistered_dir(tmp_path, monkeypatch):
+    """A str that isn't a known registry id but does resolve to a cwd-relative
+    dir should still fall back to the folder branch."""
+    from ziro.profiles import load
+
+    agent_dir = tmp_path / "notanagent"
+    agent_dir.mkdir()
+    (agent_dir / "meta.yaml").write_text("name: N\n")
+    (agent_dir / "agent_config.yaml").write_text("system_prompt: FROM_STR_PATH\n")
+
+    monkeypatch.chdir(tmp_path)
+    spec = load("notanagent")
+    assert spec.system_prompt == "FROM_STR_PATH"
+
+
+def test_unknown_id_raises(tmp_path, monkeypatch):
+    from ziro.profiles import load
+
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError):
+        load("no-such-agent-anywhere")
+
+
+def test_folder_missing_meta_yaml(tmp_path):
+    """A folder Path with no meta.yaml should degrade to library defaults,
+    not raise."""
+    from ziro.profiles import load
+
+    agent_dir = tmp_path / "bare"
+    agent_dir.mkdir()
+    (agent_dir / "agent_config.yaml").write_text("system_prompt: FROM_BARE_FOLDER\n")
+
+    spec = load(agent_dir)
+    assert spec.name == "bare"
+    assert spec.llm is None
+    assert spec.system_prompt == "FROM_BARE_FOLDER"
