@@ -327,7 +327,13 @@ class Agent:
         self._submit(self._ensure_runner().switch_agent(agent_id))
 
     def use_model(self, model: str) -> None:
-        """Override the model and rebuild — TurnRunner.switch_model."""
+        """Override the model and rebuild — TurnRunner.switch_model.
+
+        No-op on a spec-driven agent whose spec injected an ``LLMAdapter``
+        object as ``llm``: the injected adapter keeps winning on rebuild
+        (``_build_llm``'s short-circuit), so this call has no effect —
+        construct a new ``Agent`` with a different spec instead.
+        """
         self._submit(self._ensure_runner().switch_model(model))
 
     def use_thread(self, thread_id: str) -> None:

@@ -3,6 +3,8 @@ SpecProfile over the loaded spec matches the real AgentProfile (spec §5's
 YAML-loader equivalence for the shipped agents)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 
 
@@ -29,6 +31,7 @@ def test_loader_equivalence_shipped_agents(agent_id):
     assert sp.load_subagent_policy() == real.load_subagent_policy()
     assert sp.load_hooks_config() == real.load_hooks_config()
     assert sp.load_mcp_config()["servers"] == real.load_mcp_config()["servers"]
+    assert sp.load_memory_config() == real.load_memory_config()
 
     real_cfg = real.load_agent_config()
     spec_cfg = sp.load_agent_config()
@@ -128,3 +131,49 @@ def test_folder_missing_meta_yaml(tmp_path):
     assert spec.name == "bare"
     assert spec.llm is None
     assert spec.system_prompt == "FROM_BARE_FOLDER"
+
+
+def test_folder_named_like_shipped_agent_is_self_contained(tmp_path):
+    """A folder that happens to share a name with a shipped agent (e.g.
+    'researcher') must NOT inherit that shipped agent's permissions/subagent
+    policy/hooks via the layered registry — the folder branch is self-contained:
+    folder files, or plain library defaults, never layer fallback."""
+    from ziro.core.config import load_permissions_policy, load_subagent_policy
+    from ziro.profiles import load
+
+    agent_dir = tmp_path / "researcher"
+    agent_dir.mkdir()
+    (agent_dir / "agent_config.yaml").write_text("system_prompt: ISOLATED\n")
+
+    spec = load(agent_dir)
+    assert spec.system_prompt == "ISOLATED"
+    assert spec.permissions == load_permissions_policy(Path("__no_such_file__.yaml"))
+    assert spec.subagents == load_subagent_policy(Path("__no_such_file__.yaml"))
+
+
+def test_nonexistent_path_raises(tmp_path):
+    from ziro.profiles import load
+
+    with pytest.raises(FileNotFoundError):
+        load(tmp_path / "missing-dir")
+
+
+def test_load_is_flavour_independent(monkeypatch):
+    """A load() call must never bake in the process's active flavour, and must
+    restore whatever flavour was active before it ran."""
+    from ziro.core.agent_profiles import get_flavour
+    from ziro.core.flavour_runtime import active_flavour, set_active_flavour
+    from ziro.profiles import load
+
+    research = get_flavour("research")
+    set_active_flavour(None)
+    try:
+        spec_no_flavour = load("researcher")
+
+        set_active_flavour(research)
+        spec_with_flavour = load("researcher")
+        assert active_flavour() is research  # restored to what was active before this load()
+
+        assert spec_with_flavour.guardrail_policy == spec_no_flavour.guardrail_policy
+    finally:
+        set_active_flavour(None)

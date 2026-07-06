@@ -8,6 +8,18 @@ self-contained agent folder (``meta.yaml`` + config YAMLs) directly, and a
 registry id but does resolve to a directory. Either way the result is a plain
 :class:`~ziro.spec.AgentSpec` — "parse YAML → construct spec objects", so the
 code-first and YAML config paths bottom out in the same object tree.
+
+The folder form is **self-contained**: every config file is read from that
+folder only (or the underlying loader's library default when the file is
+absent) — there is no layered-registry fallback, so a folder that happens to
+share a name with a shipped agent (e.g. ``researcher``) never inherits that
+shipped agent's permissions/subagent policy/hooks. A path that does not exist
+(or is not a directory) raises rather than silently serving a defaults-only
+profile.
+
+``load()`` is also flavour-independent: it snapshots, clears, and restores the
+process-global active flavour around resolution, so the loaded spec never
+bakes in whichever flavour happens to be active in the calling process.
 """
 from __future__ import annotations
 
@@ -15,35 +27,107 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
+    from ziro.compaction.models import CompactionConfig
     from ziro.core.agent_profiles import AgentProfile
+    from ziro.guardrails.models import PolicyConfig
+    from ziro.hooks.models import HooksConfig
+    from ziro.memory.models import MemoryConfig
+    from ziro.permissions.models import PermissionPolicy
     from ziro.spec import AgentSpec
+    from ziro.subagents.models import SpawnPolicy
 
 __all__ = ["load", "from_profile"]
 
 
-def _profile_from_folder(p: Path) -> "AgentProfile":
-    from ziro.core.agent_profiles import AgentProfile
+class _FolderProfile:
+    """Self-contained profile for the ``load(Path)`` folder branch.
 
-    import yaml
+    Reads each config file from the given folder ONLY, via the same
+    ``ziro.core.config``/``ziro.guardrails.policy_loader`` loaders
+    ``AgentProfile`` uses — a missing file degrades to that loader's library
+    default (never a layered-registry fallback, and never a flavour overlay).
+    Exposes exactly the attribute/method surface ``from_profile`` consumes.
+    """
 
-    meta: dict = {}
-    meta_path = p / "meta.yaml"
-    if meta_path.exists():
-        with meta_path.open() as f:
-            meta = yaml.safe_load(f) or {}
-    return AgentProfile(
-        agent_id=p.name,
-        name=str(meta.get("name", p.name)),
-        description=str(meta.get("description", "")),
-        config_dir=p,
-        enabled=bool(meta.get("enabled", True)),
-        model=meta.get("model") or None,
-        provider=meta.get("provider") or None,
-        reasoning_effort=meta.get("reasoning_effort") or None,
-    )
+    def __init__(self, folder: Path) -> None:
+        import yaml
+
+        self._folder = folder
+        meta: dict = {}
+        meta_path = folder / "meta.yaml"
+        if meta_path.exists():
+            with meta_path.open() as f:
+                meta = yaml.safe_load(f) or {}
+        self.agent_id = folder.name
+        self.name = str(meta.get("name", folder.name))
+        self.description = str(meta.get("description", ""))
+        self.enabled = bool(meta.get("enabled", True))
+        self.model = meta.get("model") or None
+        self.provider = meta.get("provider") or None
+        self.reasoning_effort = meta.get("reasoning_effort") or None
+
+    def _path(self, filename: str) -> Path:
+        return self._folder / filename
+
+    def load_agent_config(self) -> dict:
+        from ziro.core.config import load_agent_config
+
+        return load_agent_config(self._path("agent_config.yaml"))
+
+    def load_tool_policy(self) -> dict:
+        from ziro.core.config import load_tool_policy
+
+        return load_tool_policy(self._path("tool_policy.yaml"))
+
+    def load_mcp_config(self) -> dict:
+        from ziro.core.config import load_mcp_config
+
+        return load_mcp_config(self._path("mcp_servers.yaml"))
+
+    def load_policies(self) -> "PolicyConfig":
+        from ziro.guardrails.policy_loader import load_policies
+
+        return load_policies(self._path("guardrails_policy.yaml"))
+
+    def load_compaction_config(self) -> "CompactionConfig":
+        from ziro.core.config import load_compaction_config
+
+        return load_compaction_config(self._path("compaction_policy.yaml"))
+
+    def load_permissions(self) -> "PermissionPolicy":
+        from ziro.core.config import load_permissions_policy
+
+        return load_permissions_policy(self._path("permissions.yaml"))
+
+    def load_subagent_policy(self) -> "SpawnPolicy":
+        from ziro.core.config import load_subagent_policy
+
+        return load_subagent_policy(self._path("subagent_policy.yaml"))
+
+    def load_hooks_config(self) -> "HooksConfig":
+        from ziro.core.config import load_hooks_config
+
+        return load_hooks_config(self._path("hooks.yaml"))
+
+    def load_memory_config(self) -> "MemoryConfig":
+        from ziro.core.config import load_memory_config
+
+        return load_memory_config(self._path("memory_policy.yaml"))
 
 
-def _profile_for(target: Union[str, Path]) -> "AgentProfile":
+# Either a real ``AgentProfile`` (str/registry branch) or the self-contained
+# ``_FolderProfile`` (Path/folder branch) — ``from_profile`` only relies on
+# the shared duck-typed surface both expose.
+_AnyProfile = Union["AgentProfile", _FolderProfile]
+
+
+def _profile_from_folder(p: Path) -> _FolderProfile:
+    if not p.is_dir():
+        raise FileNotFoundError(f"Agent folder not found: {p}")
+    return _FolderProfile(p)
+
+
+def _profile_for(target: Union[str, Path]) -> _AnyProfile:
     from ziro.core.agent_profiles import get_agent_profile
 
     if isinstance(target, Path):
@@ -61,7 +145,7 @@ def _profile_for(target: Union[str, Path]) -> "AgentProfile":
         raise
 
 
-def from_profile(profile: "AgentProfile") -> "AgentSpec":
+def from_profile(profile: _AnyProfile) -> "AgentSpec":
     """Parse an ``AgentProfile``'s YAML surfaces into a spec. Surfaces AgentSpec
     does not model (attachments, voice, shell, ...) stay library defaults —
     ``SpecProfile`` serves those; the TUI keeps reading them from the profile."""
@@ -89,9 +173,24 @@ def from_profile(profile: "AgentProfile") -> "AgentSpec":
         subagents=profile.load_subagent_policy(),
         mcp_servers=dict(profile.load_mcp_config().get("servers", {})),
         hooks=profile.load_hooks_config(),
+        memory=profile.load_memory_config(),
         reasoning_effort=profile.reasoning_effort,
     )
 
 
 def load(agent_id_or_path: Union[str, Path]) -> "AgentSpec":
-    return from_profile(_profile_for(agent_id_or_path))
+    """Resolve ``agent_id_or_path`` and parse it into an ``AgentSpec``.
+
+    Flavour-independent: the process-global active flavour (if any) is
+    snapshotted, cleared for the duration of resolution, and restored
+    afterward — so the loaded spec never bakes in a flavour overlay that
+    happens to be active in the calling process.
+    """
+    from ziro.core.flavour_runtime import active_flavour, set_active_flavour
+
+    prev = active_flavour()
+    set_active_flavour(None)
+    try:
+        return from_profile(_profile_for(agent_id_or_path))
+    finally:
+        set_active_flavour(prev)

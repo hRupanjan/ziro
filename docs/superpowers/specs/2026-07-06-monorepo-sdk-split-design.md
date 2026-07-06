@@ -102,7 +102,7 @@ agent = create_agent(
     checkpointer=my_saver,          # BaseCheckpointSaver | None → sqlite default
     compaction=CompactionConfig(...) | None,
     permissions=PermissionPolicy(...) | None,
-    subagents=[...], mcp_servers=[...], hooks=[...],
+    subagents=[...], mcp_servers={...}, hooks=[...],
     on_interrupt=handler,           # HITL callback; default fail-closed deny
 )
 agent.chat("hi", user="alice")      # + achat / stream / astream / open / close / .graph

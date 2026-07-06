@@ -39,8 +39,10 @@ __all__ = ["SpecProfile", "CUSTOM_NAMESPACE"]
 CUSTOM_NAMESPACE = "custom"
 
 # Never exists on disk → every ziro.core.config loader takes its missing-file
-# branch and returns pure library defaults (no project-layer fallback).
-_MISSING = Path("__ziro_spec_defaults__.yaml")
+# branch and returns pure library defaults (no project-layer fallback). Anchored
+# to this file's own location (not cwd) so a coincidentally-named file in the
+# caller's working directory can never be picked up as config.
+_MISSING = Path(__file__).resolve().parent / "__ziro_missing__" / "__ziro_spec_defaults__.yaml"
 
 
 def _slug(name: str) -> str:
