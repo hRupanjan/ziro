@@ -1,6 +1,9 @@
-# Releasing `ziro`
+# Releasing `ziro` + `ziro-core`
 
-The CLI ships to PyPI so anyone can `pipx install ziro`. Version is **derived
+Every release publishes **two packages in lockstep** from the same `v*` tag:
+`ziro` (the CLI/TUI frontend) and `ziro-core` (the engine SDK, `pip install
+ziro-core`). The `ziro` wheel **depends on** `ziro-core`, so the core publish
+is mandatory — never skip it. Version is **derived
 from the git tag** (hatch-vcs) — no manual `pyproject.toml` bump. Publishing uses
 **PyPI Trusted Publishing** (OIDC): GitHub Actions proves its identity to PyPI, so
 there are **no API tokens stored anywhere**.
@@ -41,8 +44,13 @@ project on first publish.
 | Workflow name | `release.yml` |
 | Environment name | `pypi` |
 
-**TestPyPI** → https://test.pypi.org/manage/account/publishing/ → same, but
-**Environment name = `testpypi`**.
+**ziro-core** (one-time, same page) — repeat *Add a pending publisher* with the
+identical Owner/Repository/Workflow/Environment values but
+**PyPI Project Name = `ziro-core`**. Each PyPI project needs its own publisher
+entry even though they share one workflow.
+
+**TestPyPI** → https://test.pypi.org/manage/account/publishing/ → same two
+entries (`ziro` and `ziro-core`), but **Environment name = `testpypi`**.
 
 That's it — no secrets to paste. OIDC handles auth.
 
@@ -76,6 +84,16 @@ pipx install \
   ziro==0.2.0
 ziro --help
 pipx uninstall ziro
+```
+
+**Smoke-test `ziro-core` as an SDK** (same TestPyPI index trick):
+
+```bash
+uv run --isolated --no-project \
+  --index https://test.pypi.org/simple/ \
+  --default-index https://pypi.org/simple/ \
+  --with ziro-core==0.2.0 \
+  python -c "import ziro; print('ziro-core OK')"
 ```
 
 **Promote to PyPI** — create the GitHub Release on that tag:
@@ -120,3 +138,13 @@ ziro --user <USER_ID>
   built version (stamped into the gitignored `ziro/_version.py` at build time).
 - Pre-releases: tag `v0.2.0rc1` → lands on TestPyPI as a pre-release; PyPI only
   gets it if you cut a GitHub Release marked *pre-release*.
+
+## Adding more workspace packages later
+
+`uv build --all-packages` builds **every** `packages/*` member, and the publish
+jobs upload everything in `dist/` — so a new package (e.g. `ziro-gateway`)
+ships automatically on the next tag. Per new package, the only one-time step is
+registering its pending publisher on PyPI + TestPyPI (same table as above, new
+project name). To keep a member **private**, either switch the build step to
+explicit `--package` flags, or give the member the
+`Private :: Do Not Upload` trove classifier so PyPI rejects it server-side.
