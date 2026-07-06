@@ -3,6 +3,18 @@ name = "ziro"
 dynamic = ["version"]  # version derived from the git tag by hatch-vcs (see [tool.hatch.version])
 description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and Langfuse"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
+keywords = ["agent", "llm", "langgraph", "rag", "memory", "tui", "cli"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.11.9"
 dependencies = [
     "ziro-core",
@@ -84,6 +96,10 @@ build-backend = "hatchling.build"
 # untagged/dirty working tree builds a dev version (e.g. 0.2.0.dev3+g<sha>).
 [tool.hatch.version]
 source = "vcs"
+
+[project.urls]
+Repository = "https://github.com/hRupanjan/ziro"
+Issues = "https://github.com/hRupanjan/ziro/issues"
 
 [project.scripts]
 ziro      = "app.main:main"
