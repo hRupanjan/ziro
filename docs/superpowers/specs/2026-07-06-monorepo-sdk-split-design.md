@@ -1,7 +1,7 @@
 # Monorepo Split: Ziro SDK + Frontends — Design
 
 **Date:** 2026-07-06
-**Status:** Approved (design); implementation plan to follow
+**Status:** Phases 1–3 shipped (workspace + engine move: `2026-07-06-monorepo-phase1-2-workspace-and-engine-move.md`; create_agent: `2026-07-06-monorepo-phase3-create-agent.md`). Phases 4–5 (frontend move, gateway) to follow.
 **Scope decision:** Restructure + code-first SDK + gateway server ship in this effort.
 Web and desktop apps get scaffolds only; their full builds are separate later specs.
 

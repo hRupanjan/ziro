@@ -59,6 +59,18 @@ app.<moved>` no longer executes `__main__` blocks through the alias (`-m`
 needs the real module), which is why the indexer commands above are spelled
 `python -m ziro.rag.indexer` / `python -m ziro.tools.indexer`.
 
+Phase 3 (`create_agent`) has shipped: `ziro.create_agent(...)` builds a
+code-first agent from pluggable objects (`LLMAdapter`, `GuardrailBackend`s,
+`BaseTool`s, `BaseStore`, `BaseCheckpointSaver`, policy configs) via the frozen
+`AgentSpec` tree (`ziro/spec.py`); `SpecProfile`
+(`ziro/profiles/spec_profile.py`) adapts a spec to the `AgentProfile` duck-type
+the engine consumes, and `ziro.profiles.load(<agent-id-or-path>)` parses a YAML
+agent into an `AgentSpec` (loader-equivalence tested against the shipped
+agents). The old `Ziro` class is a deprecated alias for the spec-driven
+`Agent`; `user` may now bind at chat time (`agent.chat("hi", user="alice")`).
+Spec-driven agents never read project config layers (spec fields or library
+defaults only) and run outside flavours.
+
 LangGraph agent with persistent memory, RAG, progressive tool loading, MCP support, skills library, guardrails, and automatic context compaction. Two runtime modes selected by `DATABASE_URL` env var:
 
 - **Dev** (no `DATABASE_URL`): `SqliteStore` (`./data/memories.db`) + `AsyncSqliteSaver` (`./data/checkpoints.db`), FAISS vector store
@@ -854,6 +866,8 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (`find_agent_mds`, `subagent_id_from_path`, `parse_agent_md` → frontmatter dict + Markdown body) |
 | `app/core/flavours.py` | `FlavourManifest` (`agents`, `default_agent`, `policies`, `shared_policies`, `persona`) + `load_flavour()` — the bundled `chat`/`research`/`safe` flavours (folder-per-flavour: `app/flavours/<name>/flavour.yaml` + sibling `persona.md`) and any project/user override |
 | `app/core/flavour_runtime.py` | Flavour-core: the process-level active flavour (`set_active_flavour`/`active_flavour`) + `flavour_overrides(agent_id, filename)` (in-memory `shared_policies`+`policies` merge, scope-only — never writes a file) |
+| `ziro/spec.py` | Phase 3: `AgentSpec`/`ToolConfig`/`Guardrails` — the frozen object tree `create_agent` builds and `ziro.profiles.load` parses YAML into |
+| `ziro/profiles/` | Phase 3: `load(agent_id_or_path) -> AgentSpec` (YAML→spec) + `SpecProfile` (spec → `AgentProfile` duck-type; carries `extra_tool_entries()` / `guardrail_backend_objects()` injection hooks) |
 | `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()` (returns new instance), `context_window()`/`max_output_tokens()`/`supports()`, classmethod `build()` |
 | `app/llm/factory.py` | `build_adapter(provider, *, model, ...)` — provider registry (`_ADAPTERS`, `DEFAULT_PROVIDER = "openrouter"`); unknown provider raises `ValueError` |
 | `app/llm/openrouter_adapter.py` | `OpenrouterAdapter` — the shipped `LLMAdapter`; owns OpenRouter kwargs-gating (`max_completion_tokens`, `reasoning` via `extra_body`) |
