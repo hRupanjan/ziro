@@ -1,21 +1,36 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-
-from langchain_core.runnables import Runnable
+from typing import TYPE_CHECKING, Mapping, cast
 
 from ziro.guardrails.models import GuardrailDecision, PolicyConfig, PolicyRule
 
+if TYPE_CHECKING:
+    from ziro.guardrails.models import GuardrailBackend
+
 
 class GuardrailEvaluator:
-    def __init__(self, policies: PolicyConfig, backends: dict[str, Runnable]) -> None:
+    def __init__(self, policies: PolicyConfig, backends: "dict[str, GuardrailBackend]") -> None:
         self._policies = policies
         self._backends = backends
 
     @classmethod
-    def from_policies(cls, policies: PolicyConfig) -> GuardrailEvaluator:
+    def from_policies(
+        cls,
+        policies: PolicyConfig,
+        extra_backends: "Mapping[str, GuardrailBackend] | None" = None,
+    ) -> GuardrailEvaluator:
+        """``extra_backends`` (monorepo phase 3) are consumer-supplied backend
+        OBJECTS keyed by rule-backend name — merged over the config-built ones so
+        an injected object wins a name clash."""
         from ziro.guardrails.backends import make_backend
-        built = {name: make_backend(cfg) for name, cfg in policies.backends.items()}
+
+        built: "dict[str, GuardrailBackend]" = {
+            name: cast("GuardrailBackend", make_backend(cfg))
+            for name, cfg in policies.backends.items()
+        }
+        if extra_backends:
+            built.update(extra_backends)
         return cls(policies, built)
 
     def evaluate_input(self, text: str) -> tuple[bool, str, str]:
@@ -24,8 +39,8 @@ class GuardrailEvaluator:
     def evaluate_output(self, text: str) -> tuple[bool, str, str]:
         return self._run_rules(text, self._policies.output_rules)
 
-    def _run_one_group(self, text: str, backend: Runnable, group: list[PolicyRule]) -> tuple[bool, str, str]:
-        inputs = [backend.prepare_input(r, text) for r in group]  # type: ignore[attr-defined]
+    def _run_one_group(self, text: str, backend: "GuardrailBackend", group: list[PolicyRule]) -> tuple[bool, str, str]:
+        inputs = [backend.prepare_input(r, text) for r in group]
         decisions: list[GuardrailDecision] = backend.batch(inputs)
         for rule, decision in zip(group, decisions):
             if rule.severity == "block" and not decision.allowed:
@@ -39,7 +54,7 @@ class GuardrailEvaluator:
 
         # Group rules that share a backend — same-backend rules run in one batch call.
         # Preserve declaration order: backend groups processed in first-appearance order.
-        backend_groups: dict[str, tuple[Runnable, list[PolicyRule]]] = {}
+        backend_groups: dict[str, tuple["GuardrailBackend", list[PolicyRule]]] = {}
         for rule in enabled:
             if rule.backend not in backend_groups:
                 backend = self._backends.get(rule.backend)

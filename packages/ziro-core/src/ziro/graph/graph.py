@@ -308,7 +308,12 @@ def build_graph(
     )
 
     policies = profile.load_policies()
-    evaluator = GuardrailEvaluator.from_policies(policies)
+    # Monorepo phase 3: a SpecProfile can inject GuardrailBackend OBJECTS
+    # (ziro.spec.Guardrails); plain AgentProfiles lack the hook.
+    _backend_objs = getattr(profile, "guardrail_backend_objects", None)
+    evaluator = GuardrailEvaluator.from_policies(
+        policies, extra_backends=_backend_objs() if callable(_backend_objs) else None
+    )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
     compaction_node = _build_compaction_node(profile, registry, core_tools, meta_tools, store)
