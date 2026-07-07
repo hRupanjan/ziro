@@ -31,8 +31,14 @@ interface, but the layer is still implicitly single-provider in two places:
      → `get_context_length` / `get_max_completion_tokens`
    - [`ziro/io/attachments.py`](../../packages/ziro-core/src/ziro/io/attachments.py)
      → `supports_multimodal`
-   A native provider (Anthropic, OpenAI) has no `/models` catalog, so this
-   coupling blocks adding one.
+   - the two TUI model pickers ([`app/tui/app.py`](../../app/tui/app.py),
+     [`app/tui/screens/info_modals.py`](../../app/tui/screens/info_modals.py))
+     → `openrouter_catalog.list_model_ids()` — so the picker always lists
+     OpenRouter's models regardless of the active provider.
+   A native provider (Anthropic, OpenAI) has a *different* live source (its own
+   `/v1/models`), so this coupling blocks adding one. The fix routes every
+   capability lookup **and** the model list through a facade that reads each
+   provider's own live source (see "Live source of truth").
 
 2. **Connection is hardcoded.**
    [`ziro/core/config.py`](../../packages/ziro-core/src/ziro/core/config.py)
@@ -70,12 +76,32 @@ contract a new provider implements; the registry stores them.
 - **`Connection(api_key, base_url|None, headers)`** + **`ConnectionResolver`**
   Protocol (`resolve() -> Connection`) — per-provider credential resolution from
   env, at call time.
-- **`CapabilitySource`** Protocol — `context_length` / `max_completion_tokens` /
-  `supports_parameter` / `supports_multimodal`, per provider.
+- **`CapabilitySource`** Protocol — `list_models` / `context_length` /
+  `max_completion_tokens` / `supports_parameter` / `supports_multimodal`, per
+  provider, sourced **live** (see the principle below).
 - **`GenParams(max_tokens, reasoning_effort, temperature)`** — provider-neutral
   generation params.
 - **`ProviderSpec(name, adapter_cls, capabilities, connection, stub=False)`** —
   bundles one provider; the registry's unit.
+
+### Live source of truth (principle)
+
+Every provider's `CapabilitySource` reads from that provider's **own
+authoritative source**, TTL-cached, so new models and capability changes
+propagate **automatically** — we never hand-maintain a list that drifts:
+
+- **Model list** always live — OpenRouter `/models`, Anthropic `/v1/models`,
+  OpenAI `/v1/models`. `list_models()` is the one method every provider sources
+  live; the two TUI model pickers ([`app/tui/app.py`](../../app/tui/app.py),
+  [`app/tui/screens/info_modals.py`](../../app/tui/screens/info_modals.py)) route
+  through `capabilities.list_models(provider)` so they always show the *active
+  provider's* models.
+- **Per-model capabilities** live where the API exposes them. Anthropic/OpenAI
+  models endpoints don't return context-window/max-output → the method returns
+  `None` (permissive) or a **clearly-labeled documented fallback** — a static
+  value is a last resort for that one datum, never for the model list.
+- **The registry** (`_PROVIDERS`) is the source of truth for *which providers
+  exist* — distinct from OpenRouter's internal vendor prefixes.
 
 ---
 
@@ -96,7 +122,8 @@ ziro/llm/
     anthropic/           # inert reference scaffold — NOT registered
       __init__.py        # PROVIDER (stub=True); registry line stays commented
       adapter.py         # AnthropicAdapter skeleton — NotImplementedError + "# WIRE HERE"
-      catalog.py         # AnthropicCapabilities — small static table, no live fetch
+      catalog.py         # AnthropicCapabilities — list_models() = # WIRE HERE live /v1/models;
+                         #   documented fallback ONLY for context/max (API doesn't expose them)
   openrouter_catalog.py  # UNCHANGED low-level /models client (fetch, ModelSpec, disk cache, accessors)
   factory.py             # deprecated shim → registry.build_adapter
   openrouter_adapter.py  # deprecated shim → providers/openrouter/adapter.OpenrouterAdapter
@@ -148,6 +175,9 @@ anthropic/catalog}.py`. Tests: `test_llm_models`, `test_openrouter_capabilities`
 - `compaction/window.py` — budget math via the facade; trailing `provider=None`
   through the 8 budget functions.
 - `io/attachments.py` — `build_human_message(..., provider=None)` via the facade.
+- `app/tui/app.py`, `app/tui/screens/info_modals.py` — model pickers list via
+  `capabilities.list_models(provider)` (was `openrouter_catalog.list_model_ids()`);
+  default provider → OpenRouter → `test_tui` patches still fire.
 - Callers thread `provider`: `graph/graph.py` (×2), `runtime/runner.py` (×2),
   `queue/worker.py` (×1).
 - Two test helpers (`test_llm_adapter._build`, `test_llm_factory._kwargs`) move to
@@ -221,8 +251,8 @@ out with code in
 - [ ] **3. Connection resolver** — `llm/connection.py` (`OpenRouterConnection`, env at call time).
 - [ ] **4. Move adapter + normalized `build()`** — `providers/openrouter/adapter.py` + shim + transitional factory.
 - [ ] **5. Registry + provider descriptor + config cutover** — `llm/registry.py`, `providers/openrouter/__init__.py`, `factory.py` shim, `config.py`.
-- [ ] **6. Capability facade** — `llm/capabilities.py` (dispatch by provider, lazy registry import).
+- [ ] **6. Capability facade + TUI pickers** — `llm/capabilities.py` (dispatch incl. `list_models`); route `app/tui/app.py` + `app/tui/screens/info_modals.py` to `capabilities.list_models(provider)`.
 - [ ] **7. Compaction → facade + thread `provider`** — `compaction/window.py` + callers.
 - [ ] **8. Attachments → facade + thread `provider`** — `io/attachments.py` + callers.
-- [ ] **9. Inert anthropic scaffold** — `providers/anthropic/*` (unregistered, `stub=True`, `# WIRE HERE`).
+- [ ] **9. Inert anthropic scaffold** — `providers/anthropic/*` (unregistered, `stub=True`); `list_models()` is a `# WIRE HERE` live fetch, documented fallback for context/max only.
 - [ ] **10. Full verification + docs** — `uv run pytest` + `uv run mypy .` + `CLAUDE.md`.

@@ -46,6 +46,7 @@
 - `packages/ziro-core/src/ziro/graph/graph.py` → pass `provider` to window calls
 - `packages/ziro-core/src/ziro/runtime/runner.py` → pass `provider` to window + attachments calls
 - `packages/ziro-core/src/ziro/queue/worker.py` → pass `provider` to `build_human_message`
+- `app/tui/app.py`, `app/tui/screens/info_modals.py` → model pickers list via `capabilities.list_models(provider)`
 - `tests/test_llm_adapter.py` → `_build` helper to `Connection`/`GenParams`
 - `tests/test_llm_factory.py` → `_kwargs` helper + resolver monkeypatch
 - `tests/test_compaction.py` → 1 monkeypatch-lambda arity
@@ -65,7 +66,7 @@
   - `Connection(api_key: str, base_url: str | None = None, headers: dict[str,str] = {})` (frozen)
   - `GenParams(max_tokens: int | None = None, reasoning_effort: str | None = None, temperature: float | None = None)` (frozen)
   - `ConnectionResolver` Protocol: `resolve() -> Connection`
-  - `CapabilitySource` Protocol: `context_length(model) -> int|None`, `max_completion_tokens(model) -> int|None`, `supports_parameter(model, parameter) -> bool|None`, `supports_multimodal(model) -> bool|None`
+  - `CapabilitySource` Protocol: `list_models() -> list[str]`, `context_length(model) -> int|None`, `max_completion_tokens(model) -> int|None`, `supports_parameter(model, parameter) -> bool|None`, `supports_multimodal(model) -> bool|None`
   - `ProviderSpec(name: str, adapter_cls: type[LLMAdapter], capabilities: CapabilitySource, connection: ConnectionResolver, stub: bool = False)` (frozen)
 
 - [ ] **Step 1: Write the failing test**
@@ -99,6 +100,7 @@ def test_genparams_defaults():
 
 
 class _Caps:
+    def list_models(self): return ["a", "b"]
     def context_length(self, model): return 1
     def max_completion_tokens(self, model): return 2
     def supports_parameter(self, model, parameter): return True
@@ -176,8 +178,10 @@ class ConnectionResolver(Protocol):
 
 @runtime_checkable
 class CapabilitySource(Protocol):
-    """Per-model capability lookups for one provider."""
+    """Per-provider capability lookups, sourced LIVE from the provider's own
+    authoritative source (see the design spec's "Live source of truth")."""
 
+    def list_models(self) -> list[str]: ...  # the provider's own model list, live
     def context_length(self, model: str) -> int | None: ...
     def max_completion_tokens(self, model: str) -> int | None: ...
     def supports_parameter(self, model: str, parameter: str) -> bool | None: ...
@@ -218,7 +222,7 @@ git commit -m "feat(llm): normalized provider contracts (Connection/GenParams/Pr
 - Test: `tests/test_openrouter_capabilities.py`
 
 **Interfaces:**
-- Consumes: `ziro.llm.openrouter_catalog` module functions (`get_context_length`, `get_max_completion_tokens`, `supports_parameter`, `supports_multimodal`) — UNCHANGED client.
+- Consumes: `ziro.llm.openrouter_catalog` module functions (`list_model_ids`, `get_context_length`, `get_max_completion_tokens`, `supports_parameter`, `supports_multimodal`) — UNCHANGED client.
 - Produces: `OpenRouterCapabilities` (implements `CapabilitySource`); `CAPABILITIES = OpenRouterCapabilities()` singleton.
 
 - [ ] **Step 1: Write the failing test**
@@ -262,6 +266,11 @@ def test_delegates_supports_parameter():
 
 def test_delegates_supports_multimodal():
     assert CAPABILITIES.supports_multimodal("m") is True
+
+
+def test_delegates_list_models():
+    # list_models() is the provider's own live model list (here, the seeded catalog).
+    assert CAPABILITIES.list_models() == ["m"]
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
@@ -304,6 +313,9 @@ from ziro.llm import openrouter_catalog as _client
 class OpenRouterCapabilities:
     """Implements ``ziro.llm.models.CapabilitySource`` for OpenRouter."""
 
+    def list_models(self) -> list[str]:
+        return _client.list_model_ids()
+
     def context_length(self, model: str) -> int | None:
         return _client.get_context_length(model)
 
@@ -323,7 +335,7 @@ CAPABILITIES = OpenRouterCapabilities()
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_openrouter_capabilities.py -v`
-Expected: PASS (4 passed)
+Expected: PASS (5 passed)
 
 - [ ] **Step 5: Commit**
 
@@ -912,15 +924,17 @@ git commit -m "feat(llm): central provider registry; config builds via registry 
 
 ---
 
-### Task 6: Capability facade (`llm/capabilities.py`)
+### Task 6: Capability facade + route TUI model pickers (`llm/capabilities.py`)
 
 **Files:**
 - Create: `packages/ziro-core/src/ziro/llm/capabilities.py`
+- Modify: `app/tui/app.py`, `app/tui/screens/info_modals.py` (pickers → facade)
 - Test: `tests/test_llm_capabilities.py`
 
 **Interfaces:**
 - Consumes: `ziro.llm.registry.get_provider` (lazy import inside functions to avoid a cycle).
 - Produces (provider-neutral facade):
+  - `list_models(provider: str | None = None) -> list[str]`
   - `get_context_length(model: str | None, provider: str | None = None) -> int | None`
   - `get_max_completion_tokens(model: str | None, provider: str | None = None) -> int | None`
   - `supports_parameter(model: str | None, provider: str | None, parameter: str) -> bool | None`
@@ -974,6 +988,12 @@ def test_none_model_returns_none():
     assert capabilities.supports_multimodal(None) is None
 
 
+def test_list_models_dispatches_to_provider_source():
+    # The active provider's own model list (here, the seeded OpenRouter catalog).
+    assert capabilities.list_models() == ["m"]
+    assert capabilities.list_models("openrouter") == ["m"]
+
+
 def test_unknown_provider_raises():
     with pytest.raises(ValueError, match="Unknown LLM provider 'ghost'"):
         capabilities.get_context_length("m", "ghost")
@@ -1010,6 +1030,11 @@ def _caps(provider: str | None):
     return get_provider(provider).capabilities
 
 
+def list_models(provider: str | None = None) -> list[str]:
+    """The active provider's own model list, live from its source."""
+    return _caps(provider).list_models()
+
+
 def get_context_length(model: str | None, provider: str | None = None) -> int | None:
     if not model:
         return None
@@ -1041,13 +1066,68 @@ def supports_multimodal(model: str | None, provider: str | None = None) -> bool 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_llm_capabilities.py -v`
-Expected: PASS (6 passed)
+Expected: PASS (7 passed)
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add packages/ziro-core/src/ziro/llm/capabilities.py tests/test_llm_capabilities.py
 git commit -m "feat(llm): provider-neutral capability facade (dispatch by provider)"
+```
+
+- [ ] **Step 6: Route the two TUI model pickers through the facade**
+
+The model pickers currently call `openrouter_catalog.list_model_ids()` directly,
+hardcoding OpenRouter. Route them through the facade so they list the *active
+provider's* models from *its* source. For OpenRouter (default) the facade
+delegates to the unchanged `list_model_ids()`, so `test_tui`'s patches of
+`ziro.llm.openrouter_catalog.list_model_ids` still fire and behavior is identical.
+
+In `app/tui/app.py` (~lines 378-380), change:
+```python
+        from ziro.llm.openrouter_catalog import list_model_ids
+
+        return list_model_ids()
+```
+to:
+```python
+        from ziro.llm.capabilities import list_models
+
+        return list_models()
+```
+
+In `app/tui/screens/info_modals.py` (~lines 186-189), change:
+```python
+        from ziro.llm.openrouter_catalog import list_model_ids
+
+        ...
+            self._all_models = list_model_ids()
+```
+to:
+```python
+        from ziro.llm.capabilities import list_models
+
+        ...
+            self._all_models = list_models()
+```
+
+(Both default to `provider=None` → OpenRouter for now; a future active-provider
+selection passes it explicitly. The comment at `info_modals.py:149` about
+`list_model_ids` being disk-cached + torch-free still holds — the facade adds only
+a dict lookup over the same client.)
+
+- [ ] **Step 7: Verify the TUI tests still pass (delegation transparency)**
+
+Run: `uv run pytest tests/test_tui.py -v`
+Expected: PASS — `test_tui` patches `ziro.llm.openrouter_catalog.list_model_ids`,
+which the facade → `OpenRouterCapabilities.list_models()` → `_client.list_model_ids()`
+chain reads at call time, so the patches still take effect unchanged.
+
+- [ ] **Step 8: Commit the picker routing**
+
+```bash
+git add app/tui/app.py app/tui/screens/info_modals.py
+git commit -m "refactor(tui): model pickers list via the capability facade (provider-aware)"
 ```
 
 ---
@@ -1430,7 +1510,7 @@ git commit -m "refactor(io): multimodal gate via capability facade; thread provi
 - Test: `tests/test_anthropic_scaffold.py`
 
 **Interfaces:**
-- Produces (reference only — NOT registered): `AnthropicCapabilities` (static table), `AnthropicAdapter` (skeleton raising `NotImplementedError`), `PROVIDER` (`stub=True`).
+- Produces (reference only — NOT registered): `AnthropicCapabilities` (`list_models()` = `# WIRE HERE` live `/v1/models`; documented fallback for context/max only), `AnthropicAdapter` (skeleton raising `NotImplementedError`), `PROVIDER` (`stub=True`).
 - The registry line for anthropic stays commented (added in Task 5); this task asserts it is not registered.
 
 - [ ] **Step 1: Write the failing test**
@@ -1456,13 +1536,18 @@ def test_scaffold_modules_import():
     assert isinstance(PROVIDER.capabilities, AnthropicCapabilities)
 
 
-def test_static_capability_table_returns_values():
+def test_fallback_capabilities_and_live_list_shape():
     from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
     caps = AnthropicCapabilities()
-    # A known reference model has a context window; unknown → None.
+    # context/max come from the documented fallback (API doesn't expose them);
+    # unknown model → None.
     assert caps.context_length("claude-opus-4-8") == 200000
     assert caps.context_length("ghost-model") is None
+    # list_models() marks the live fetch (# WIRE HERE); while inert it returns the
+    # documented keys so the shape is a real list[str].
+    models = caps.list_models()
+    assert isinstance(models, list) and "claude-opus-4-8" in models
 
 
 def test_scaffold_is_not_registered():
@@ -1491,16 +1576,21 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'ziro.llm.providers.an
 Create `packages/ziro-core/src/ziro/llm/providers/anthropic/catalog.py`:
 
 ```python
-"""Anthropic capability source — a STATIC reference table (no live fetch).
+"""Anthropic capability source — INERT reference for the LIVE-first pattern.
 
-This is an inert developer reference. Fill in / extend the table when you wire the
-real Anthropic adapter. Values below are illustrative reference points.
+Per the design spec's "Live source of truth": the model list must come from
+Anthropic's OWN source, not a hand-maintained list. ``list_models()`` marks the
+live fetch with ``# WIRE HERE``. Anthropic's models endpoint does NOT return a
+context window or max-output, so ``_FALLBACK`` is the ONLY place a static value is
+acceptable — a documented last resort for a datum with no live source. Update it
+from Anthropic's published model docs, never as the model list itself.
 """
 
 from __future__ import annotations
 
-# model id → (context_length, max_output_tokens)
-_TABLE: dict[str, tuple[int, int]] = {
+# Documented FALLBACK — context/max are NOT in Anthropic's /v1/models response.
+# model id → (context_length, max_output_tokens). Update from published docs.
+_FALLBACK: dict[str, tuple[int, int]] = {
     "claude-opus-4-8": (200_000, 32_000),
     "claude-sonnet-5": (200_000, 64_000),
     "claude-haiku-4-5": (200_000, 32_000),
@@ -1508,14 +1598,26 @@ _TABLE: dict[str, tuple[int, int]] = {
 
 
 class AnthropicCapabilities:
-    """Implements ``ziro.llm.models.CapabilitySource`` from a static table."""
+    """Implements ``ziro.llm.models.CapabilitySource`` — live model list + a
+    documented fallback for the two capabilities the API doesn't expose."""
+
+    def list_models(self) -> list[str]:
+        # WIRE HERE: fetch Anthropic's own model list, TTL-cached like OpenRouter, e.g.
+        #   import httpx
+        #   resp = httpx.get("https://api.anthropic.com/v1/models",
+        #                    headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
+        #   return [m["id"] for m in resp.json()["data"]]
+        # While inert (no key/network), fall back to the documented keys so a
+        # developer sees the shape:
+        return sorted(_FALLBACK)
 
     def context_length(self, model: str) -> int | None:
-        row = _TABLE.get(model)
+        # No live source (not in /v1/models) → documented fallback; None if unknown.
+        row = _FALLBACK.get(model)
         return row[0] if row else None
 
     def max_completion_tokens(self, model: str) -> int | None:
-        row = _TABLE.get(model)
+        row = _FALLBACK.get(model)
         return row[1] if row else None
 
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
@@ -1712,15 +1814,20 @@ In `CLAUDE.md`, in the "### LLM Adapter & Provider Abstraction" section, add a p
   which resolves connection from the provider's own `ConnectionResolver`
   (`app/llm/connection.py`) — so `core/config.py` no longer hardcodes any
   OpenRouter connection detail. `app/llm/capabilities.py` is the provider-neutral
-  capability facade (`get_context_length` / `get_max_completion_tokens` /
-  `supports_parameter` / `supports_multimodal`, each `(model, provider=None)`)
-  that compaction + attachments call instead of importing a provider module;
-  `provider=None` → default (`openrouter`) → byte-identical to before. The
-  low-level `app/llm/openrouter_catalog.py` `/models` client stays put (the
-  provider folder's `catalog.py` wraps it); `app/llm/factory.py` +
-  `app/llm/openrouter_adapter.py` remain as deprecated re-export shims. An inert
-  `app/llm/providers/anthropic/` scaffold (unregistered, `stub=True`, `WIRE HERE`
-  markers) is the copy-me template for the next native provider. See
+  capability facade (`list_models` + `get_context_length` /
+  `get_max_completion_tokens` / `supports_parameter` / `supports_multimodal`, each
+  `(…, provider=None)`) that compaction + attachments + the TUI model pickers call
+  instead of importing a provider module; `provider=None` → default (`openrouter`)
+  → byte-identical to before. **Live source of truth:** each provider's
+  `CapabilitySource` reads from that provider's own authoritative source
+  (OpenRouter `/models`, Anthropic `/v1/models`, …), TTL-cached, so new
+  models/capabilities propagate automatically — a static value is a documented
+  last resort only for a datum a provider's API doesn't expose. The low-level
+  `app/llm/openrouter_catalog.py` `/models` client stays put (the provider folder's
+  `catalog.py` wraps it); `app/llm/factory.py` + `app/llm/openrouter_adapter.py`
+  remain as deprecated re-export shims. An inert `app/llm/providers/anthropic/`
+  scaffold (unregistered, `stub=True`, `WIRE HERE` live-fetch markers) is the
+  copy-me template for the next native provider. See
   `docs/superpowers/specs/2026-07-07-llm-provider-registry-design.md`.
 ```
 
@@ -1741,7 +1848,8 @@ git commit -m "docs: CLAUDE.md describes the LLM provider registry + capability 
 - Connection resolver → Task 3
 - Adapter move + `build()` generalization → Task 4
 - Registry + provider descriptor + `config.py` slim-down → Task 5
-- Capability facade → Task 6
+- Capability facade (incl. `list_models`) + TUI model pickers → the provider's own live source → Task 6
+- Live-source-of-truth principle (`CapabilitySource.list_models()` sourced live per provider; static values only for API-absent data) → Tasks 1 (protocol), 2 (OpenRouter → `/models`), 9 (anthropic `# WIRE HERE` `/v1/models` + documented fallback)
 - Consumers thread `provider` (compaction) → Task 7
 - Consumers thread `provider` (attachments) → Task 8
 - Inert anthropic scaffold → Task 9
