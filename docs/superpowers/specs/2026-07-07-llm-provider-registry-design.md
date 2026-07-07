@@ -53,16 +53,29 @@ ziro/llm/
     openrouter/
       __init__.py        # exports PROVIDER = ProviderSpec(name, adapter_cls, capabilities, connection)
       adapter.py         # OpenrouterAdapter (moved from llm/openrouter_adapter.py)
-      catalog.py         # OpenRouter /models CapabilitySource (moved from llm/openrouter_catalog.py)
+      catalog.py         # OpenRouterCapabilities — CapabilitySource WRAPPER over the low-level
+                         #   ziro.llm.openrouter_catalog client (which STAYS PUT, see note)
     anthropic/           # inert reference scaffold — NOT wired, NOT registered
       __init__.py        # PROVIDER descriptor present; NOT added to _PROVIDERS (commented line)
       adapter.py         # AnthropicAdapter skeleton; SDK calls are comment markers ("WIRE HERE")
       catalog.py         # small static capability table (a few Claude models), no live fetch
+  openrouter_catalog.py  # UNCHANGED — the low-level OpenRouter /models client (fetch, ModelSpec,
+                         #   disk cache, accessors). Kept in place because 6 test files monkeypatch
+                         #   its module globals (_CATALOG, _CATALOG_PATH, get_model_spec, …); moving
+                         #   it would break those patches. providers/openrouter/catalog.py wraps it.
   # back-compat shims (thin deprecated re-exports):
   factory.py             # re-exports build_adapter from registry.py
   openrouter_adapter.py  # re-exports OpenrouterAdapter from providers/openrouter/adapter.py
-  openrouter_catalog.py  # re-exports the public surface from providers/openrouter/catalog.py
 ```
+
+> **Catalog layering (why it is not "moved"):** the OpenRouter capability path is
+> two layers — a low-level **client** (`llm/openrouter_catalog.py`: the `/models`
+> fetch, `ModelSpec`, disk cache, module-level accessors) and a thin
+> **CapabilitySource adapter** (`providers/openrouter/catalog.py`) that implements
+> the protocol by delegating to the client. Only the adapter layer is new; the
+> client stays where it is so the 6 test files that patch its globals keep working
+> untouched, and the facade — delegating through the adapter to the client —
+> observes those patches transparently.
 
 ### Normalized interfaces (`llm/models.py`)
 
@@ -160,12 +173,16 @@ def supports_parameter(model, provider, parameter) -> bool | None: ...
 def supports_multimodal(model, provider=None) -> bool | None: ...
 ```
 
-Each resolves `get_provider(provider).capabilities` and delegates.
-`provider=None` → `DEFAULT_PROVIDER` (`"openrouter"`), so a single-provider
-deployment is **byte-identical** to today. The shared disk-cache machinery
-(`_read_disk_catalog` / `_write_disk_catalog` / 24h TTL / JSON (de)serialize)
-moves here as generic helpers; OpenRouter's `catalog.py` uses them, static
-providers don't.
+Each resolves `get_provider(provider).capabilities` and delegates to that
+provider's `CapabilitySource`. `provider=None` → `DEFAULT_PROVIDER`
+(`"openrouter"`), so a single-provider deployment is **byte-identical** to today.
+The facade is pure dispatch — no disk cache, no fetch. The OpenRouter disk cache
+stays inside `llm/openrouter_catalog.py` (it caches OpenRouter's `/models`
+specifically); a static provider like the anthropic stub needs none.
+
+`capabilities.py` imports the registry lazily inside each function
+(`from ziro.llm.registry import get_provider`) to avoid an import cycle
+(registry → providers → catalog; catalog does not import capabilities).
 
 ### Consumers thread `provider`
 
@@ -226,43 +243,60 @@ compaction / attachments ──► capabilities.get_*(model, provider) ──►
 
 ## Migration
 
-1. Create `llm/models.py`, `llm/connection.py`, `llm/capabilities.py`,
-   `llm/registry.py`, `llm/providers/__init__.py`.
-2. Move `openrouter_adapter.py` → `providers/openrouter/adapter.py` (adapt
-   `build()` to the `Connection`/`GenParams` signature); move
-   `openrouter_catalog.py` → `providers/openrouter/catalog.py` (wrap its lookups
-   in a `CapabilitySource` object; lift disk-cache helpers to `capabilities.py`).
-3. Write `providers/openrouter/__init__.py` exporting the `PROVIDER` descriptor +
-   its `ConnectionResolver`, which reproduces `get_api_key()` / `OPENROUTER_BASE_URL` /
-   `OPENROUTER_HEADERS`. **`resolve()` must read the API key at call time** (not at
-   import), preserving the existing "key read at call time" contract that
-   `test_config.py` asserts.
-4. Point `registry.build_adapter` at the descriptors; leave `llm/factory.py` as a
-   thin re-export shim.
-5. Leave `llm/openrouter_adapter.py` and `llm/openrouter_catalog.py` as thin
-   deprecated re-export shims (keeps the 9 test files + CLAUDE.md + `app.*`
-   aliases green).
-6. Update the 6 in-package consumers (`core/config.py`, `graph/nodes.py`,
-   `compaction/window.py`, `io/attachments.py`, `spec.py`, `agent.py`) to the
-   `capabilities` facade / new registry, threading `provider` where a profile is
-   in scope.
-7. Add the `providers/anthropic/` inert scaffold (unregistered).
+1. Create `llm/models.py`, `llm/providers/__init__.py`,
+   `llm/providers/openrouter/__init__.py`.
+2. Add `providers/openrouter/catalog.py` — `OpenRouterCapabilities` implementing
+   the `CapabilitySource` protocol by delegating to the **unchanged**
+   `ziro.llm.openrouter_catalog` client; export `CAPABILITIES`. (The client is not
+   moved — see the "Catalog layering" note.)
+3. Add `llm/connection.py` + OpenRouter `ConnectionResolver`, which reproduces
+   `get_api_key()` / `OPENROUTER_BASE_URL` / `OPENROUTER_HEADERS`. **`resolve()`
+   must read the API key at call time** (not at import), preserving the "key read
+   at call time" contract `test_config.py` asserts.
+4. Move `openrouter_adapter.py` → `providers/openrouter/adapter.py`, adapting
+   `build()` to `(model, connection, params, retry_cfg)`. Its internal capability
+   calls import from the unchanged `ziro.llm.openrouter_catalog` client (so
+   `test_llm_adapter`'s `_CATALOG` patches keep working). Leave a thin deprecated
+   re-export shim at `llm/openrouter_adapter.py`.
+5. Write `providers/openrouter/__init__.py` exporting
+   `PROVIDER = ProviderSpec(name="openrouter", adapter_cls=OpenrouterAdapter,
+   capabilities=CAPABILITIES, connection=OpenRouterConnection())`.
+6. Add `llm/registry.py` (`_PROVIDERS`, `get_provider`, new `build_adapter`
+   resolving connection); repoint `llm/factory.py` as a thin re-export shim; update
+   `core/config.py`'s `get_llm`/`get_summary_llm`/`get_reflection_llm` to call
+   `build_adapter` with `provider`+`model`+gen-params (no connection kwargs).
+7. Add `llm/capabilities.py` (facade, lazy registry import).
+8. Migrate the capability consumers (`compaction/window.py`, `io/attachments.py`)
+   to the facade, threading an optional `provider` from callers
+   (`core/config.py::get_agent_llm`, `runtime/runner.py`, `queue/worker.py`,
+   `graph/graph.py`). `graph/nodes.py`, `spec.py`, `agent.py` only import symbols
+   from `ziro.llm` (no capability-lookup logic) — update their import paths if
+   needed, no behavior change.
+9. Add the `providers/anthropic/` inert scaffold (unregistered).
 
 ## Testing
 
-- **Reuse unchanged** (behavior preserved via shims + preserved `get_llm`) —
-  `test_openrouter_catalog.py` (imports `ziro.llm.openrouter_catalog` → shim),
-  `test_llm_adapter.py` (imports `OpenrouterAdapter` → shim; monkeypatches
-  `ChatOpenAI` at `langchain_openai`, unaffected), `test_multimodal.py`,
-  `test_compaction.py`, `test_config.py` (calls the high-level `config.get_llm`,
-  not `build_adapter`; its "key read at call time" assertion is preserved by the
-  resolver).
-- **Rewrite** — `test_llm_factory.py` (title: "Tests for the LLM provider
-  registry") moves to the new registry surface: `build_adapter(provider, *,
-  model, …)` no longer takes `api_key`/`base_url`/`headers`. The test injects a
-  fake `Connection` by monkeypatching OpenRouter's `ConnectionResolver.resolve`,
-  so it needs no real env. (This is the one existing test the signature change
-  touches — it is the registry's own test and belongs to the new surface.)
+- **Reuse unchanged** (the low-level `openrouter_catalog` client stays put, so
+  every test that patches its globals keeps working; the facade delegates through
+  to it, observing the patches transparently) —
+  `test_openrouter_catalog.py`, `test_startup_perf.py`, `test_thinking.py`,
+  `test_tui.py` (all patch `ziro.llm.openrouter_catalog.*` — untouched),
+  `test_config.py` (calls high-level `config.get_llm`; its "key read at call time"
+  assertion is preserved by the resolver).
+- **Monkeypatch-arity touch only** — `test_compaction.py` and `test_multimodal.py`
+  keep every assertion and every `_CATALOG`/`get_model_spec` seed, but the
+  monkeypatch *lambdas* that stand in for a capability lookup gain a trailing
+  `provider=None` to match the newly-threaded signature: `test_compaction.py`'s
+  `window._lookup_openrouter_window` stub (1 line) and `test_multimodal.py`'s four
+  `ziro.io.attachments.supports_multimodal` stubs (4 lines). No behavior change.
+- **Update the construction helper only** (the two tests that call `build()` /
+  `build_adapter()` directly — both are the adapter/registry's own tests and must
+  track the new surface). The individual test bodies are unchanged:
+  - `test_llm_adapter.py` — its `_build(**kw)` helper switches from flat
+    `api_key`/`base_url` kwargs to `connection=Connection(...)` + `params=GenParams(...)`.
+  - `test_llm_factory.py` — its `_kwargs()` helper drops `api_key`/`base_url`;
+    the test injects a fake `Connection` by monkeypatching OpenRouter's
+    `ConnectionResolver.resolve`, so it needs no real env.
 - **New** —
   - `test_llm_registry.py`: `get_provider` resolves openrouter; unknown raises;
     `build_adapter` resolves connection + builds an `OpenrouterAdapter`; anthropic
