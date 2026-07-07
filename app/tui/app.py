@@ -375,9 +375,9 @@ class ZiroTUI(App):
 
     @staticmethod
     def _model_ids() -> list[str]:
-        from ziro.llm.openrouter_catalog import list_model_ids
+        from ziro.llm.capabilities import list_models
 
-        return list_model_ids()
+        return list_models()
 
     def compose(self) -> ComposeResult:
         # Argument providers power the context-aware suggestion list (/agent <id>,

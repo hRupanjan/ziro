@@ -183,10 +183,10 @@ class ModelPickerModal(ModalScreen[str | None]):
             yield Static("↑↓ pick · Enter apply · Esc cancel", classes="modal-hint")
 
     def on_mount(self) -> None:
-        from ziro.llm.openrouter_catalog import list_model_ids
+        from ziro.llm.capabilities import list_models
 
         try:
-            self._all_models = list_model_ids()
+            self._all_models = list_models()
         except Exception:  # noqa: BLE001 — offline/uncached catalog → empty list
             self._all_models = []
         self._refresh_options("")
