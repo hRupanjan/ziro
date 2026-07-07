@@ -45,8 +45,8 @@ ziro/llm/
   __init__.py            # public API re-exports (LLMAdapter, build_adapter, capabilities)
   adapter.py             # LLMAdapter ABC — normalized call interface (build() generalized, below)
   models.py              # NEW — ProviderSpec, Connection, GenParams dataclasses + protocols
-  capabilities.py        # NEW — CapabilitySource protocol + neutral facade (dispatch by provider)
-                         #        + shared disk-cache helpers (moved out of openrouter_catalog)
+  capabilities.py        # NEW — CapabilitySource protocol + neutral facade (dispatch by provider);
+                         #        pure dispatch — the OpenRouter disk cache stays in openrouter_catalog
   connection.py          # NEW — per-provider credential/base_url/header resolution from env
   registry.py            # NEW — the ONE central place: _PROVIDERS dict; build_adapter() lives here
   providers/
@@ -240,9 +240,11 @@ delegates to the unchanged `list_model_ids()`, so `test_tui`'s patches of
 their signatures but stop passing hardcoded `api_key` / `base_url` / `headers`
 to `build_adapter` — they pass `provider` + `model` + gen-params only. The
 OpenRouter connection constants (`OPENROUTER_BASE_URL`, `OPENROUTER_HEADERS`,
-`get_api_key()`) move behind OpenRouter's `ConnectionResolver`, with re-exports
-left in `config.py` for back-compat. Net: `config.py` no longer encodes any
-OpenRouter-specific connection detail.
+`get_api_key()`) stay defined in `config.py` but are now consumed only by
+OpenRouter's `ConnectionResolver` (`connection.py` imports them at `resolve()`
+time). Net: `build_adapter` no longer receives OpenRouter connection kwargs, and
+no other provider's path touches `config.py`'s OpenRouter constants — they are
+one provider's connection detail, read through that provider's resolver.
 
 ### Anthropic reference scaffold (inert)
 
@@ -261,8 +263,10 @@ is concrete, but **nothing is connected**:
   (the provider's own live model list). Because Anthropic's models endpoint does
   **not** expose context-window / max-output, those two methods use a small,
   clearly-labeled **documented fallback table** (the only place a static value is
-  acceptable — a datum with no live source), and `supports_*` return `None`
-  (permissive). While inert (no SDK/network), `list_models()` returns the fallback
+  acceptable — a datum with no live source); `supports_parameter` returns `None`
+  (permissive/unknown) and `supports_multimodal` returns `True` (Claude models take
+  image input; refine per-model when wiring for real). While inert (no SDK/network),
+  `list_models()` returns the fallback
   table's keys behind the `# WIRE HERE`, so a developer sees exactly where the live
   call goes. This is the reference for the **live-first** pattern, not a
   static-table pattern.
