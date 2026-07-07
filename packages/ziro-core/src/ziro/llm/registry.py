@@ -6,10 +6,17 @@ under ``ziro/llm/providers/<name>/`` and add one line to ``_PROVIDERS``.
 
 from __future__ import annotations
 
-from ziro.core.retry import RetryConfig
-from ziro.llm.adapter import LLMAdapter
+from typing import TYPE_CHECKING
+
 from ziro.llm.models import GenParams, ProviderSpec
 from ziro.llm.providers import openrouter
+
+if TYPE_CHECKING:
+    # Annotation-only here — importing the ABC pulls langchain_core (→ transformers
+    # → torch). Keeping it out of the runtime import path is what makes reading the
+    # registry / capability facade torch-free; only build_adapter loads an adapter.
+    from ziro.core.retry import RetryConfig
+    from ziro.llm.adapter import LLMAdapter
 
 # from ziro.llm.providers import anthropic  # inert scaffold — uncomment + wire to enable
 
@@ -52,6 +59,6 @@ def build_adapter(
         reasoning_effort=reasoning_effort,
         temperature=temperature,
     )
-    return spec.adapter_cls.build(
+    return spec.adapter_loader().build(
         model=model, connection=conn, params=params, retry_cfg=retry_cfg
     )

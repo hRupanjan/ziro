@@ -8,6 +8,7 @@ changes to add one.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -54,10 +55,18 @@ class CapabilitySource(Protocol):
 
 @dataclass(frozen=True)
 class ProviderSpec:
-    """Everything the registry needs to build and describe one provider."""
+    """Everything the registry needs to build and describe one provider.
+
+    ``adapter_loader`` is a thunk that imports and returns the adapter class on
+    demand, NOT the class itself — so constructing/reading a ``ProviderSpec`` (and
+    therefore every capability/registry lookup through the facade) stays free of
+    the adapter's heavy provider-SDK imports. Only ``build_adapter`` calls the
+    loader, so importing an LLM SDK (e.g. ``langchain_openai`` → torch) happens
+    exactly when a turn actually builds an adapter, never when reading a model's
+    capabilities."""
 
     name: str
-    adapter_cls: type["LLMAdapter"]
+    adapter_loader: Callable[[], type["LLMAdapter"]]
     capabilities: CapabilitySource
     connection: ConnectionResolver
     stub: bool = False

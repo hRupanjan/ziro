@@ -174,16 +174,22 @@ providers fail fast rather than silently falling back.
   resolved `Connection` + `GenParams`, not raw kwargs).
 - **`app/llm/models.py`** — the normalized contracts every provider fills in:
   `Connection`, `GenParams`, the `ConnectionResolver` + `CapabilitySource`
-  protocols, and `ProviderSpec(name, adapter_cls, capabilities, connection,
-  stub=False)`.
+  protocols, and `ProviderSpec(name, adapter_loader, capabilities, connection,
+  stub=False)`. **`adapter_loader` is a lazy thunk** (`Callable[[], type[LLMAdapter]]`),
+  not the class — so constructing/reading a `ProviderSpec` (hence every capability
+  lookup through the facade) never imports the adapter's heavy provider SDK
+  (`langchain_openai` → torch). Only `build_adapter` calls the loader.
 - **`app/llm/registry.py`** — the ONE central place: `_PROVIDERS: dict[str,
   ProviderSpec]` (anthropic's line commented out), `get_provider()` (unknown →
   `ValueError`, no silent fallback), and `build_adapter(provider, *, model,
   max_tokens=None, reasoning_effort=None, temperature=None, retry_cfg=None)` — it
   resolves the connection from the provider's own `ConnectionResolver`, builds
-  `GenParams`, and calls `adapter_cls.build(...)`. **Adding a provider = a new
-  folder + one line here.** Provider is selected per agent via `meta.yaml`'s
-  `provider:` field (`AgentProfile.provider`, default `None` → `openrouter`).
+  `GenParams`, and calls `adapter_loader().build(...)`. **Reading the registry /
+  capabilities is torch-free; only building an adapter loads the provider SDK** —
+  so the graph build (compaction budget) and the first-run wizard's live model
+  list stay off the ~5.7s torch path. **Adding a provider = a new folder + one line
+  here.** Provider is selected per agent via `meta.yaml`'s `provider:` field
+  (`AgentProfile.provider`, default `None` → `openrouter`).
 - **`app/llm/capabilities.py`** — the provider-neutral capability facade
   (`list_models` + `get_context_length` / `get_max_completion_tokens` /
   `supports_parameter(model, parameter, …)` / `supports_multimodal`, each with a

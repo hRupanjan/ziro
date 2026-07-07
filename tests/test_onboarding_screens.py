@@ -32,6 +32,15 @@ def iso(tmp_path, monkeypatch):
     return tmp_path
 
 
+@pytest.fixture(autouse=True)
+def _offline_model_catalog(monkeypatch):
+    """The wizard's model section now reads the live model catalog; stub it so
+    every test here stays offline + fast (a test may still override)."""
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.setattr(wz, "_load_model_ids", lambda: ["a/model-1", "b/model-2"])
+
+
 async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
     from app.onboarding import env_store
     from app.tui.screens import wizard as wz
@@ -506,9 +515,11 @@ async def test_settings_screen_menu_opens_section(iso, monkeypatch):
     assert app.result is None  # visited-but-not-edited → no spurious rebind
 
 
-async def test_settings_screen_edit_dismisses_section_name(iso, monkeypatch):
-    """A REAL edit (model picked from the wizard's list) must dismiss the edited
-    section's name so the caller applies the matching live rebind."""
+async def test_settings_screen_edit_dismisses_section_name(iso):
+    """A REAL edit (a model set via the wizard's model input) must dismiss the
+    edited section's name so the caller applies the matching live rebind."""
+    from textual.widgets import Input
+
     from app.onboarding import env_store
     from app.tui.screens import wizard as wz
 
@@ -518,12 +529,14 @@ async def test_settings_screen_edit_dismisses_section_name(iso, monkeypatch):
         await pilot.press("down", "enter")   # open the "model" section
         await pilot.pause()
         assert isinstance(app.screen, wz.WizardScreen)
-        await pilot.press("down", "enter")   # pick the 2nd model → persists + closes
+        # The model input is focused; set a custom id and submit → persists + closes.
+        app.screen.query_one("#wizard-model-input", Input).value = "my/custom-model"
+        await pilot.press("enter")
         await pilot.pause()
         await pilot.press("escape")          # close settings
         await pilot.pause()
     assert app.result == "model"
-    assert env_store.read_env_file()["OPENROUTER_MODEL"] == wz.WIZARD_MODELS[1]
+    assert env_store.read_env_file()["OPENROUTER_MODEL"] == "my/custom-model"
 
 
 async def test_thread_picker_handles_markup_like_titles(iso):

@@ -9,13 +9,19 @@ uncomment the registry line in ``ziro.llm.registry``.
 from __future__ import annotations
 
 from ziro.llm.models import ProviderSpec
-from ziro.llm.providers.anthropic.adapter import AnthropicAdapter
 from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 from ziro.llm.providers.anthropic.connection import AnthropicConnection
 
+
+def _load_adapter() -> type:
+    from ziro.llm.providers.anthropic.adapter import AnthropicAdapter
+
+    return AnthropicAdapter
+
+
 PROVIDER = ProviderSpec(
     name="anthropic",
-    adapter_cls=AnthropicAdapter,
+    adapter_loader=_load_adapter,
     capabilities=AnthropicCapabilities(),
     connection=AnthropicConnection(),
     stub=True,

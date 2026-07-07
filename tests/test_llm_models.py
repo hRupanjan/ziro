@@ -39,9 +39,10 @@ def test_provider_spec_fields_and_structural_protocols():
     class _Adapter: ...
 
     spec = ProviderSpec(
-        name="x", adapter_cls=_Adapter, capabilities=_Caps(), connection=_Conn()
+        name="x", adapter_loader=lambda: _Adapter, capabilities=_Caps(), connection=_Conn()
     )
     assert spec.name == "x"
+    assert spec.adapter_loader() is _Adapter
     assert spec.stub is False
     # Protocols are structural (runtime_checkable):
     assert isinstance(_Caps(), CapabilitySource)

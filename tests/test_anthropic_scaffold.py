@@ -12,7 +12,7 @@ def test_scaffold_modules_import():
     from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
     assert PROVIDER.stub is True
-    assert PROVIDER.adapter_cls is AnthropicAdapter
+    assert PROVIDER.adapter_loader() is AnthropicAdapter
     assert isinstance(PROVIDER.capabilities, AnthropicCapabilities)
 
 

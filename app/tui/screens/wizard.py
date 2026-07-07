@@ -22,14 +22,17 @@ from app.onboarding.validate import check_openrouter_key
 
 WIZARD_SECTIONS: tuple[str, ...] = ("key", "model", "theme", "advanced")
 
-# Curated, key-less shortlist (the OpenRouter catalog needs a working key).
-WIZARD_MODELS: list[str] = [
-    "google/gemini-2.5-flash-lite",
-    "google/gemini-2.5-flash",
-    "anthropic/claude-sonnet-4.5",
-    "openai/gpt-5-mini",
-    "deepseek/deepseek-chat-v3.1",
-]
+
+def _load_model_ids() -> list[str]:
+    """The live model list from the provider catalog — disk-cached and torch-free
+    (the capability facade never imports an adapter). Empty on an offline/uncached
+    first run, in which case the custom-id input still lets you set any model."""
+    try:
+        from ziro.llm.capabilities import list_models
+
+        return list_models()
+    except Exception:  # noqa: BLE001 — a catalog read must never block setup
+        return []
 
 _TITLES = {
     "key": "OpenRouter API key  ·  required",
@@ -88,6 +91,7 @@ class WizardScreen(ModalScreen[bool | str]):
         # to decide whether an edit warrants a live rebind (a mere look must not
         # trigger a spurious llm rebuild / langfuse reset).
         self.sections_changed: set[str] = set()
+        self._all_models: list[str] = []  # live model list for the model section's filter
         # Bug fix: the key section (mandatory, no key saved yet) has no other way
         # out — Esc there used to be a dead-end no-op. First Esc arms this flag and
         # shows a hint instead; a SECOND CONSECUTIVE Esc quits the app outright. ANY
@@ -132,13 +136,19 @@ class WizardScreen(ModalScreen[bool | str]):
             body.mount(Input(password=True, placeholder="sk-or-…",
                               id="wizard-key-input"))
         elif sec == "model":
-            ol = OptionList(*[Option(m, id=m) for m in WIZARD_MODELS],
-                             id="wizard-model-list")
-            body.mount(Static("Pick a default model, type a custom id, or Esc:"))
-            body.mount(ol)
-            body.mount(Input(placeholder="custom model id (optional) — Enter to set",
+            self._all_models = _load_model_ids()
+            hint = (
+                "Type to filter the live model list, pick one, or type a custom id — Enter:"
+                if self._all_models
+                else "Catalog unavailable — type a model id (Enter), or Esc to skip:"
+            )
+            body.mount(Static(hint))
+            body.mount(Input(placeholder="filter or custom model id",
                               id="wizard-model-input"))
-            ol.focus()
+            # markup=False: model ids are external catalog data, not code markup.
+            body.mount(OptionList(id="wizard-model-list", markup=False))
+            self._refresh_model_options("")
+            self.query_one("#wizard-model-input", Input).focus()
         elif sec == "theme":
             from app.tui.theme import active, discover_palettes
 
@@ -170,6 +180,19 @@ class WizardScreen(ModalScreen[bool | str]):
             self.dismiss(True)
             return
         self._show_section()
+
+    def _refresh_model_options(self, filt: str) -> None:
+        """Filter-as-you-type over the live model list (mirrors the in-chat
+        ModelPickerModal). Capped so a huge catalog stays responsive."""
+        ol = self.query_one("#wizard-model-list", OptionList)
+        ol.clear_options()
+        needle = filt.strip().lower()
+        shown = (
+            [m for m in self._all_models if needle in m.lower()]
+            if needle else self._all_models
+        )
+        for m in shown[:200]:
+            ol.add_option(Option(m, id=m))
 
     # ---- actions ------------------------------------------------------------
     def action_skip_section(self) -> None:
@@ -233,6 +256,8 @@ class WizardScreen(ModalScreen[bool | str]):
         # Typing — even a single character — is "any other interaction" and
         # disarms a pending double-Esc quit (see action_skip_section).
         self._esc_quit_armed = False
+        if event.input.id == "wizard-model-input" and self._section() == "model":
+            self._refresh_model_options(event.value)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         self._esc_quit_armed = False
