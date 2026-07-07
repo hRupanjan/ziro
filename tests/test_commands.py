@@ -278,52 +278,9 @@ def test_agent_no_arg_list_filters_to_active_flavour():
 
 
 # --------------------------------------------------------------------------- #
-# flavour-core (Phase C): /flavour + ChatSession.rebuild_for_flavour
+# flavour-core (Phase C): flavour is chosen once at launch and is NOT switchable
+# mid-chat — there is no /flavour command (see test_command_set_is_stable below).
 # --------------------------------------------------------------------------- #
-
-def test_flavour_no_arg_lists_flavours_and_current():
-    s = make_session(flavour="chat")
-    con = FakeConsole()
-    res = s.commands.get("flavour").handler(s, "", con)
-    assert s.pending_coro is None  # listing never queues a rebuild
-    assert "chat" in con.text and "research" in con.text and "safe" in con.text
-    assert "chat" in con.text.split("Current:")[-1]  # current flavour echoed
-
-
-def test_flavour_with_arg_queues_pending_coro():
-    s = make_session()
-    res = s.commands.get("flavour").handler(s, "research", FakeConsole())
-    assert s.pending_coro is not None
-    s.pending_coro.close()  # don't actually run the rebuild
-
-
-def test_rebuild_for_flavour_rescopes_session(monkeypatch):
-    """/flavour <name>: activates the flavour process-wide, rebuilds under its
-    default agent (a FRESH thread — a flavour switch is not sticky like
-    /agent), and persists it as the user's last flavour."""
-    calls: dict[str, Any] = {}
-
-    async def fake_rebuild_for_agent(self, agent_id):
-        calls["rebuild_agent"] = agent_id
-        self.profile = FakeProfile(agent_id=agent_id)
-
-    monkeypatch.setattr(ChatSession, "rebuild_for_agent", fake_rebuild_for_agent)
-    monkeypatch.setattr(
-        "ziro.state.users.set_last_flavour",
-        lambda user, name: calls.setdefault("last_flavour", (user, name)),
-    )
-
-    s = make_session()
-    old_thread = s.thread_id
-    asyncio.run(s.rebuild_for_flavour("research"))
-
-    assert s.flavour == "research"
-    from ziro.core import flavour_runtime as fr
-
-    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
-    assert calls["rebuild_agent"] == "researcher"  # research's default_agent
-    assert calls["last_flavour"] == ("u1", "research")
-    assert s.thread_id != old_thread  # fresh thread, unlike a sticky /agent switch
 
 
 def test_skills_lists_library_without_running_a_turn(monkeypatch):
@@ -558,11 +515,12 @@ def test_both_entry_points_use_register_builtins():
     register_builtins(r2)
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
     # the shipped set: /clear/theme retired, /threads collapsed into /thread as
-    # an alias — and flavour-core (Phase C) brings /flavour back (16 total).
+    # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
+    # so there is deliberately no /flavour command (15 total).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
-        "capability", "user", "settings", "flavour",
+        "capability", "user", "settings",
     }
 
 
@@ -605,9 +563,9 @@ def test_is_safe_while_busy_recognizes_popup_and_help():
     assert is_safe_while_busy("/model x")
     assert is_safe_while_busy("/capability")
     assert is_safe_while_busy("/cap")
-    # flavour-core (Phase C): /flavour opens a picker too — same contract.
-    assert is_safe_while_busy("/flavour")
-    assert is_safe_while_busy("/flavour research")  # arg form too — same command name
+    # flavour is launch-only — there is no /flavour command, so it is not a
+    # recognised safe-while-busy popup either.
+    assert not is_safe_while_busy("/flavour")
     # turn / session-mutating commands with no popup are NOT safe to run mid-turn
     assert not is_safe_while_busy("/clear")
     assert not is_safe_while_busy("hello")      # plain text

@@ -358,16 +358,16 @@ a policy file (contrast with `ziro init --flavour`, below).
   `threads.json.pre-flavour.bak` — an atomic rename, never a delete — so the
   flavour-scoped index starts clean. One-time and idempotent: once the `.bak`
   exists, later calls are a no-op regardless of what the live index looks like.
-- **`/flavour [name]`** — no-arg lists the configured flavours + the current
-  one; `<name>` re-scopes the WHOLE session: activates the flavour, rebuilds
-  under its `default_agent`, mints a **fresh thread** (unlike the sticky
-  `/agent` switch — a flavour switch is a new memory/thread world), and
-  persists it via `users.set_last_flavour`. `ChatSession.rebuild_for_flavour` /
-  `TurnRunner.rebuild_for_flavour` share the method name so the one builtin
-  handler (`app/commands/builtins.py`) drives either front-end unchanged.
-  Listed in `SAFE_WHILE_BUSY_COMMANDS`; the TUI opens `FlavourPickerScreen` for
-  the no-arg form instantly even mid-turn (mirrors `/agent`/`/user`), deferring
-  the actual switch to the turn-end boundary via `_defer_or_run`.
+- **No in-chat flavour switch** — a flavour is chosen **once at launch** (the
+  `--flavour` flag, `Step.FLAVOUR`, `FlavourPickerScreen` in the launch flow)
+  and is **not switchable mid-chat**: there is deliberately no `/flavour`
+  command. `flavour` is listed in `RETIRED_COMMANDS`
+  (`app/commands/registry.py`), so typing `/flavour` in the REPL or TUI prints a
+  one-line redirect hint ("a flavour is chosen once at launch") rather than
+  rebuilding the session. To move to a different flavour, relaunch (or use the
+  in-chat `/agent`/`/thread`/`/user` switches within the current flavour). This
+  is why there is no `rebuild_for_flavour` on `ChatSession`/`TurnRunner` and
+  `flavour` is absent from `SAFE_WHILE_BUSY_COMMANDS`.
 - **Known limitation** — `ziro init --flavour` (`app/cli/init.py`, F22's
   separate bake-into-a-project tool) only writes a flavour's per-agent
   `policies` into the scaffolded project; it does **not** apply
@@ -376,8 +376,9 @@ a policy file (contrast with `ziro init --flavour`, below).
   — `ziro init --flavour` remains a convenience seed, not a full bake.
 - See `docs/superpowers/specs/2026-07-05-flavour-core-design.md` and
   `docs/superpowers/plans/2026-07-05-flavour-core.md` (phases A: the flavour
-  object + runtime overlay; B: selecting a flavour; C: scoping, `/flavour`,
-  fresh start).
+  object + runtime overlay; B: selecting a flavour; C: scoping + fresh start).
+  Note: the design docs describe a `/flavour` in-chat switch command that has
+  since been **removed** — a flavour is launch-only (see above).
 
 **Shared persona.** A flavour is a **folder**, `app/flavours/<name>/`
 (`flavour.yaml` + an optional sibling `persona.md`) — mirroring
@@ -917,7 +918,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
 | `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek: `python -m app.tui.demo` / `textual serve "python -m app.tui.demo"` / `--real` |
 | `app/onboarding/` | F28: `env_store.py` (layered `.env` read/write, `load_env_layers()`), `users.py` (MRU users registry; flavour-core: `last_flavour`/`set_last_flavour`), `threads_index.py` (per-workspace thread metadata + one-time checkpoint backfill; flavour-core: `flavour` field on `record_turn`/`threads_for`, `_migrate_legacy_index()` safe `.bak` fresh start), `flow.py` (`FlowState`/`compute_steps()`/`finalize()`; flavour-core: `Step.FLAVOUR`/`apply_flavour_choice`), `prompts.py` (console renderer; flavour-core: `_flavour_console`), `validate.py` (`check_openrouter_key`) — torch-free, **config-free** (never imports `app.core.config`) |
-| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — theme + settings, live-swappable), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`/`FlavourPickerScreen`) — the first-run flow and the in-chat `/user`/`/thread`/`/agent`/`/flavour`/`/settings` commands |
+| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — theme + settings, live-swappable), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`/`FlavourPickerScreen` — the latter used by the launch flow only; flavour is not switchable mid-chat) — the first-run flow and the in-chat `/user`/`/thread`/`/agent`/`/settings` commands |
 
 ### Planning docs
 

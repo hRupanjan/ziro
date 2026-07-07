@@ -345,5 +345,6 @@ def test_help_grouped(iso):
     for section in ("session", "config", "tools", "transcript", "control"):
         assert out.count(section.capitalize()) == 1
     assert "/thread" in out and "/theme" not in out
-    # flavour-core (Phase C): /flavour is a real command again — it must show.
-    assert "/flavour" in out
+    # Flavour is chosen once at launch and is not switchable mid-chat: there is
+    # no /flavour command, so it must not appear in the help listing.
+    assert "/flavour" not in out

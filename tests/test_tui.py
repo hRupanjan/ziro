@@ -107,10 +107,10 @@ class _FakeRunner:
     active_flavour: str | None = None
     # B4: the capability-manager surface _toggle_voice's guided-setup path reads.
     capabilities: Any = field(default_factory=_FakeCapabilityManager)
-    # flavour-core (Phase C): the CURRENT flavour + call-recording for
-    # rebuild_for_flavour (distinct from the F22 active_flavour property above).
+    # flavour-core (Phase C): the CURRENT flavour (chosen at launch; read by the
+    # footer + threads_for — NOT switchable mid-chat). Distinct from the F22
+    # active_flavour property above.
     flavour: str | None = None
-    flavour_switches: list = field(default_factory=list)
     # Command consolidation: call-recording so a test can assert /thread new
     # actually triggered a fresh thread exactly once (vs. the retired /clear
     # merely falling through to a no-op hint).
@@ -173,13 +173,6 @@ class _FakeRunner:
         self.switches.append(("user", user_id))
         self.user_id = user_id
         self.thread_id = f"{user_id}-thread"
-
-    async def rebuild_for_flavour(self, name: str) -> None:
-        """flavour-core (Phase C): mirrors TurnRunner.rebuild_for_flavour —
-        records the call, sets the new flavour, and mints a fresh thread."""
-        self.flavour_switches.append(name)
-        self.flavour = name
-        self.thread_id = f"{name}-thread"
 
     async def get_state_messages(self) -> list:
         return []
@@ -1319,78 +1312,19 @@ async def test_capability_routes_through_registry():
         assert "Unknown command" not in text
 
 
-async def test_flavour_no_arg_opens_picker_instantly_when_busy():
-    """flavour-core (Phase C): /flavour (no arg) opens FlavourPickerScreen —
-    the same instant-open-while-busy contract as /agent/model/user/thread
-    (only a COMMITTED pick defers, per SAFE_WHILE_BUSY_COMMANDS)."""
+async def test_flavour_command_is_not_recognised_in_chat():
+    """Flavour is chosen once at launch and cannot be switched mid-chat: the
+    /flavour command was removed. It falls through to the retired-command
+    redirect hint rather than opening a picker or rebuilding the session."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        app._busy = True
-
-        from app.tui.screens.pickers import FlavourPickerScreen
-
-        assert await app._handle_command("/flavour") is True
-        await pilot.pause()
-        assert isinstance(app.screen, FlavourPickerScreen)
-        app.pop_screen()
-        await pilot.pause()
-
-        assert app._deferred_actions == []  # merely opening never defers
-
-
-async def test_flavour_picker_esc_closes_without_switching():
-    runner = _FakeRunner()
-    app = ZiroTUI(runner)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from app.tui.screens.pickers import FlavourPickerScreen
-
-        assert await app._handle_command("/flavour") is True
-        await pilot.pause()
-        assert isinstance(app.screen, FlavourPickerScreen)
-
-        await pilot.press("escape")
-        await pilot.pause()
-        assert not isinstance(app.screen, FlavourPickerScreen)   # closed
-        assert runner.flavour_switches == []
-
-
-async def test_flavour_picker_pick_switches_flavour():
-    """Picking a flavour from the in-chat /flavour (no-arg) picker triggers
-    TurnRunner.rebuild_for_flavour — mirrors /agent's and /user's picked-
-    dismiss wiring."""
-    runner = _FakeRunner()
-    app = ZiroTUI(runner)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from app.tui.screens.pickers import FlavourPickerScreen
-
-        assert await app._handle_command("/flavour") is True
-        await pilot.pause()
-        assert isinstance(app.screen, FlavourPickerScreen)
-
-        await pilot.press("enter")  # highlighted default = first flavour
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-
-        assert not isinstance(app.screen, FlavourPickerScreen)
-        assert len(runner.flavour_switches) == 1
-
-
-async def test_flavour_with_arg_falls_through_to_registry():
-    """/flavour <name> (not the bare no-arg form) is delegated to the shared
-    CommandRegistry's _flavour handler, which queues rebuild_for_flavour on
-    pending_coro — mirrors /capability add <id>."""
-    runner = _FakeRunner()
-    app = ZiroTUI(runner)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        assert await app._handle_command("/flavour research") is True
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert runner.flavour_switches == ["research"]
+        for line in ("/flavour", "/flavour research"):
+            assert await app._handle_command(line) is True
+        text = _transcript_text(app)
+        assert "/flavour was removed" in text
+        assert runner.flavour is None  # never switched
 
 
 async def test_voice_command_toggles_when_enabled():
