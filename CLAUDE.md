@@ -190,6 +190,29 @@ fast rather than silently falling back).
   plus a `provider` field on `ModelSpec` (parsed from the `id` vendor prefix) and
   `list_model_ids(provider=None)` / `list_providers()` filtering. Old disk caches
   without a `provider` key still load — `_spec_from_dict` derives it from `id`.
+- **Provider registry (2026-07-07)** — providers now live in per-provider folders
+  `app/llm/providers/<name>/` (`adapter.py` + `catalog.py`), bundled into a
+  `ProviderSpec` (`app/llm/models.py`: `Connection`, `GenParams`,
+  `ConnectionResolver`, `CapabilitySource`, `ProviderSpec`). `app/llm/registry.py`
+  holds the one `_PROVIDERS` dict (`name → ProviderSpec`) and `build_adapter`,
+  which resolves connection from the provider's own `ConnectionResolver`
+  (`app/llm/connection.py`) — so `core/config.py` no longer hardcodes any
+  OpenRouter connection detail. `app/llm/capabilities.py` is the provider-neutral
+  capability facade (`list_models` + `get_context_length` /
+  `get_max_completion_tokens` / `supports_parameter` / `supports_multimodal`, each
+  `(…, provider=None)`) that compaction + attachments + the TUI model pickers call
+  instead of importing a provider module; `provider=None` → default (`openrouter`)
+  → byte-identical to before. **Live source of truth:** each provider's
+  `CapabilitySource` reads from that provider's own authoritative source
+  (OpenRouter `/models`, Anthropic `/v1/models`, …), TTL-cached, so new
+  models/capabilities propagate automatically — a static value is a documented
+  last resort only for a datum a provider's API doesn't expose. The low-level
+  `app/llm/openrouter_catalog.py` `/models` client stays put (the provider folder's
+  `catalog.py` wraps it); `app/llm/factory.py` + `app/llm/openrouter_adapter.py`
+  remain as deprecated re-export shims. An inert `app/llm/providers/anthropic/`
+  scaffold (unregistered, `stub=True`, `WIRE HERE` live-fetch markers) is the
+  copy-me template for the next native provider. See
+  `docs/superpowers/specs/2026-07-07-llm-provider-registry-design.md`.
 - See `docs/superpowers/specs/2026-07-02-llm-adapter-design.md` and
   `docs/superpowers/specs/2026-07-03-catalog-provider-filter-design.md`.
 
