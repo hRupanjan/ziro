@@ -20,8 +20,8 @@ from ziro.compaction.window import (
     trigger_tokens,
     usable_input_budget,
 )
-from ziro.llm import openrouter_catalog as model_specs_mod
-from ziro.llm.openrouter_catalog import ModelSpec
+from ziro.llm.providers.openrouter import catalog as model_specs_mod
+from ziro.llm.providers.openrouter.catalog import ModelSpec
 
 
 # --------------------------------------------------------------------------- #

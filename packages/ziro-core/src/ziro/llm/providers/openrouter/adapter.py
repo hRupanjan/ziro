@@ -1,5 +1,5 @@
 """OpenrouterAdapter: the LLMAdapter backed by OpenRouter via langchain-openai's
-ChatOpenAI. Relocated from ``ziro.llm.openrouter_adapter`` (kept as a shim)."""
+ChatOpenAI."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class OpenrouterAdapter(LLMAdapter):
         """
         from langchain_openai import ChatOpenAI as _ChatOpenAI
 
-        from ziro.llm.openrouter_catalog import supports_parameter
+        from ziro.llm.providers.openrouter.catalog import supports_parameter
 
         kwargs: dict = {}
         if params.max_tokens and supports_parameter(model, "max_tokens") is not False:
@@ -112,16 +112,16 @@ class OpenrouterAdapter(LLMAdapter):
         return new
 
     def context_window(self) -> int | None:
-        from ziro.llm.openrouter_catalog import get_context_length
+        from ziro.llm.providers.openrouter.catalog import get_context_length
 
         return get_context_length(self.model)
 
     def max_output_tokens(self) -> int | None:
-        from ziro.llm.openrouter_catalog import get_max_completion_tokens
+        from ziro.llm.providers.openrouter.catalog import get_max_completion_tokens
 
         return get_max_completion_tokens(self.model)
 
     def supports(self, parameter: str) -> bool | None:
-        from ziro.llm.openrouter_catalog import supports_parameter
+        from ziro.llm.providers.openrouter.catalog import supports_parameter
 
         return supports_parameter(self.model, parameter)

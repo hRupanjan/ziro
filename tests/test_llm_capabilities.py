@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from ziro.llm import capabilities
-from ziro.llm import openrouter_catalog as client
-from ziro.llm.openrouter_catalog import ModelSpec
+from ziro.llm.providers.openrouter import catalog as client
+from ziro.llm.providers.openrouter.catalog import ModelSpec
 
 
 @pytest.fixture(autouse=True)

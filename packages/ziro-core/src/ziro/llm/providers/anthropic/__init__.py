@@ -8,21 +8,10 @@ uncomment the registry line in ``ziro.llm.registry``.
 
 from __future__ import annotations
 
-from ziro.llm.models import Connection, ProviderSpec
+from ziro.llm.models import ProviderSpec
 from ziro.llm.providers.anthropic.adapter import AnthropicAdapter
 from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
-
-
-class AnthropicConnection:
-    """Reference resolver — reads ``ANTHROPIC_API_KEY`` (no base_url for the
-    native SDK). Wired the same way as ``OpenRouterConnection`` when enabled."""
-
-    def resolve(self) -> Connection:
-        import os
-
-        # WIRE HERE: confirm the env var name your deployment uses.
-        return Connection(api_key=os.getenv("ANTHROPIC_API_KEY", ""), base_url=None)
-
+from ziro.llm.providers.anthropic.connection import AnthropicConnection
 
 PROVIDER = ProviderSpec(
     name="anthropic",

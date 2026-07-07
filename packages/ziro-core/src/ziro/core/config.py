@@ -406,7 +406,7 @@ def get_reflection_llm(
     precedence: ``cfg.reflect_model`` → ``model`` (the agent's ``meta.yaml``
     model) → ``OPENROUTER_MODEL``.
     """
-    from ziro.llm.factory import build_adapter
+    from ziro.llm.registry import build_adapter
 
     return build_adapter(
         provider,
@@ -455,7 +455,7 @@ def get_summary_llm(
     ``cfg.summary_model`` → ``model`` (the agent's ``meta.yaml`` model) →
     ``OPENROUTER_MODEL``.
     """
-    from ziro.llm.factory import build_adapter
+    from ziro.llm.registry import build_adapter
 
     return build_adapter(
         provider,
@@ -491,7 +491,7 @@ def get_llm(
             it. Sent only when the model advertises ``reasoning`` support (F15).
         retry_cfg: transport retry policy. ``None`` → ``RetryConfig()`` defaults
             (retry ON) — every adapter call is retried unless explicitly disabled.
-        provider: LLM provider id (``ziro.llm.factory``'s registry). ``None`` →
+        provider: LLM provider id (``ziro.llm.registry``). ``None`` →
             ``"openrouter"``.
 
     Request params (``max_tokens``, ``reasoning``) are gated by the model's
@@ -501,7 +501,7 @@ def get_llm(
     ``OpenrouterAdapter.build()`` — this function only resolves env-fallback
     precedence (model, reasoning effort) before delegating.
     """
-    from ziro.llm.factory import build_adapter
+    from ziro.llm.registry import build_adapter
 
     resolved_model = model or OPENROUTER_MODEL
     effort = (

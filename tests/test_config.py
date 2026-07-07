@@ -42,14 +42,14 @@ def test_load_agent_config_missing_key_returns_empty_string(tmp_path, monkeypatc
 def _reset_catalog(monkeypatch):
     """Every test below builds a real adapter; never hit the network for the
     OpenRouter model catalog — each test seeds what it needs."""
-    import ziro.llm.openrouter_catalog as catalog
+    import ziro.llm.providers.openrouter.catalog as catalog
 
     monkeypatch.setattr(catalog, "_CATALOG", {})
 
 
 def test_get_llm_returns_openrouter_adapter():
     import ziro.core.config as config
-    from ziro.llm.openrouter_adapter import OpenrouterAdapter
+    from ziro.llm.providers.openrouter.adapter import OpenrouterAdapter
 
     llm = config.get_llm("some/model")
     assert isinstance(llm, OpenrouterAdapter)
@@ -58,8 +58,8 @@ def test_get_llm_returns_openrouter_adapter():
 
 def test_get_llm_sets_max_tokens_when_supported(monkeypatch):
     import ziro.core.config as config
-    import ziro.llm.openrouter_catalog as catalog
-    from ziro.llm.openrouter_catalog import ModelSpec
+    import ziro.llm.providers.openrouter.catalog as catalog
+    from ziro.llm.providers.openrouter.catalog import ModelSpec
 
     monkeypatch.setattr(
         catalog, "_CATALOG",
@@ -71,8 +71,8 @@ def test_get_llm_sets_max_tokens_when_supported(monkeypatch):
 
 def test_get_llm_drops_max_tokens_when_unsupported(monkeypatch):
     import ziro.core.config as config
-    import ziro.llm.openrouter_catalog as catalog
-    from ziro.llm.openrouter_catalog import ModelSpec
+    import ziro.llm.providers.openrouter.catalog as catalog
+    from ziro.llm.providers.openrouter.catalog import ModelSpec
 
     monkeypatch.setattr(
         catalog, "_CATALOG",

@@ -1,7 +1,24 @@
 # LLM Provider Registry — Pluggable Adapters + Capability Facade
 
 **Date:** 2026-07-07
-**Status:** Approved design — ready for implementation plan
+**Status:** Implemented, then cleaned up (see amendment)
+
+> **Post-implementation amendment (2026-07-07).** This spec kept the low-level
+> `openrouter_catalog.py` client at the top of `llm/` and left `factory.py` /
+> `openrouter_adapter.py` as deprecated re-export shims — a *migration-convenience*
+> choice to avoid updating test monkeypatch targets, not a clean-architecture one.
+> A follow-up cleanup **superseded those two decisions**: the shims were removed
+> (all importers repointed to `ziro.llm.registry` / `ziro.llm.providers.openrouter.adapter`),
+> and the OpenRouter `/models` client was **moved into its folder**
+> (`providers/openrouter/catalog.py`, merged with the `CapabilitySource` wrapper),
+> with `OpenRouterConnection` likewise moved to `providers/openrouter/connection.py`
+> (and `AnthropicConnection` to `providers/anthropic/connection.py`). The ~10 test
+> files that patch the catalog's module globals were updated to the new path. End
+> state: the top `llm/` level holds only cross-provider infrastructure
+> (`adapter`/`models`/`registry`/`capabilities`); everything provider-specific is
+> self-contained under `providers/<name>/`. Sections below that say the client
+> "stays put" or that shims "remain" describe the as-shipped intermediate state,
+> not the final one.
 
 ## Goal
 

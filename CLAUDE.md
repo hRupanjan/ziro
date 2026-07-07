@@ -123,7 +123,7 @@ External MCP servers declared in `mcp_servers.yaml` are loaded at startup. Their
 
 Automatic conversation compaction keeps a turn's request under a configurable fraction of the model's context window (`app/compaction/`, gated by `compaction_policy.yaml` `enabled`). The `compaction` node runs once per turn at a clean turn boundary (between `input_guard` and `agent`); if the whole request (system + running summary + bound tool schemas + messages) exceeds `trigger_pct` of the *usable input budget*, it picks an orphan-safe split, folds the dropped span into a **running summary**, and emits `RemoveMessage` for the dropped IDs — shrinking both the in-flight request and the persisted checkpoint. Recent messages (`keep_recent_min`) are always kept verbatim.
 
-- **Budget math is model-aware** — `app/llm/openrouter_catalog.py` (formerly `app/core/model_specs.py`) fetches the OpenRouter `/models` catalog once per process (`context_length`, `max_completion_tokens`, `supported_parameters`, plus a parsed `provider` field for `list_model_ids(provider=...)` / `list_providers()` filtering) so triggers, the output reservation, and the `max_tokens` sent to the LLM all stay honest per model. Any catalog miss falls back to `default_context_window`.
+- **Budget math is model-aware** — `app/llm/providers/openrouter/catalog.py` (formerly `app/core/model_specs.py` → `app/llm/openrouter_catalog.py`) fetches the OpenRouter `/models` catalog once per process (`context_length`, `max_completion_tokens`, `supported_parameters`, plus a parsed `provider` field for `list_model_ids(provider=...)` / `list_providers()` filtering) so triggers, the output reservation, and the `max_tokens` sent to the LLM all stay honest per model. Any catalog miss falls back to `default_context_window`.
 - **Strategy** — `hybrid` (summarize dropped span via a clean tool-free summary LLM) or `trim` (drop only). The summary rides in the system prompt via `AgentState.running_summary`, so it survives trimming and `--thread` resume.
 - **Tool-output cap** — `max_tool_message_tokens` / `max_tool_message_pct` cap a single `ToolMessage` at ingestion (`_cap_tool_text` in `nodes.py`); this applies even when the master compaction flag is off.
 - See `docs/chat-compression.md` for the design rationale.
@@ -152,66 +152,75 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
   so `get_store()` never blocks; `build_graph` schedules the tool-description index on
   the warm thread (`_schedule_tool_index`). The keyword/substring fallbacks fire
   **only** on permanent `FAILED`, never during warmup.
-- **Disk-cached catalog** — `openrouter_catalog._catalog()` reads `data/model_catalog.json`
+- **Disk-cached catalog** — the OpenRouter catalog's `_catalog()` (`app/llm/providers/openrouter/catalog.py`) reads `data/model_catalog.json`
   (TTL 24h) before any network fetch, taking the OpenRouter `/models` call off the
   path; a miss stays conservative (permissive gating), never wrong sizing.
 - See `docs/planning/24-fast-startup.md`. (MCP connect backgrounding is F25.)
 
-### LLM Adapter & Provider Abstraction
+### LLM Adapter & Provider Registry
 
-`app/llm/` decouples the graph from OpenRouter specifically — step one toward
-multi-provider support (only `openrouter` ships today; unknown providers fail
-fast rather than silently falling back).
+`app/llm/` decouples the graph from any single provider via a clean registry: the
+top level holds only cross-provider infrastructure, and everything
+provider-specific lives in a self-contained folder under `app/llm/providers/<name>/`
+so a new native provider is drop-in (a new folder + one registry line). Only
+`openrouter` ships live today (`anthropic` is an inert reference scaffold); unknown
+providers fail fast rather than silently falling back.
 
-- **`LLMAdapter`** (`app/llm/adapter.py`) — an ABC wrapping a LangChain `Runnable`:
-  `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools(tools) -> LLMAdapter` (returns
-  a new immutable instance, never mutates in place), `model` property,
-  `context_window()` / `max_output_tokens()` / `supports(parameter)`, and
-  classmethod `build(*, model, api_key, base_url, headers=None, max_tokens=None,
-  reasoning_effort=None, temperature=None, retry_cfg=None)`.
-- **`app/llm/factory.py`** — `build_adapter(provider, *, model, ...)` is a thin
-  registry (`_ADAPTERS = {"openrouter": OpenrouterAdapter}`) dispatching to
-  `cls.build(...)`; unknown provider raises `ValueError`. Provider is selected
-  per agent via `meta.yaml`'s `provider:` field (`AgentProfile.provider`, default
-  `None` → `openrouter`).
-- **`app/llm/openrouter_adapter.py`** — the only shipped adapter; owns all the
-  OpenRouter-specific kwargs-gating logic (`max_completion_tokens`, `reasoning`
-  via `extra_body`, gated by `supports_parameter`) that used to live inline in
-  `app/core/config.py`.
-- **`app/core/config.py` is now a thin wrapper** — `get_llm()` / `get_agent_llm()`
-  / `get_summary_llm()` / `get_reflection_llm()` keep identical signatures and
-  call sites, resolve env-fallback precedence (model, reasoning effort), thread
-  `profile.load_retry_config()` and `profile.provider` through, then delegate to
-  `app.llm.factory.build_adapter(...)` — returning an `OpenrouterAdapter` instead
-  of a raw `ChatOpenAI`.
-- **`app/llm/openrouter_catalog.py`** — the renamed `app/core/model_specs.py`
-  (same `ModelSpec` / disk-cached `/models` fetch / `get_context_length` /
-  `get_max_completion_tokens` / `supports_parameter` / `supports_multimodal`),
-  plus a `provider` field on `ModelSpec` (parsed from the `id` vendor prefix) and
-  `list_model_ids(provider=None)` / `list_providers()` filtering. Old disk caches
-  without a `provider` key still load — `_spec_from_dict` derives it from `id`.
-- **Provider registry (2026-07-07)** — providers now live in per-provider folders
-  `app/llm/providers/<name>/` (`adapter.py` + `catalog.py`), bundled into a
-  `ProviderSpec` (`app/llm/models.py`: `Connection`, `GenParams`,
-  `ConnectionResolver`, `CapabilitySource`, `ProviderSpec`). `app/llm/registry.py`
-  holds the one `_PROVIDERS` dict (`name → ProviderSpec`) and `build_adapter`,
-  which resolves connection from the provider's own `ConnectionResolver`
-  (`app/llm/connection.py`) — so `build_adapter` no longer receives OpenRouter connection kwargs directly; `config.py`'s `OPENROUTER_BASE_URL`/`OPENROUTER_HEADERS` remain defined but are consumed only by the OpenRouter `ConnectionResolver`. `app/llm/capabilities.py` is the provider-neutral
-  capability facade (`list_models` + `get_context_length` /
-  `get_max_completion_tokens` / `supports_parameter(model, parameter, …)` /
-  `supports_multimodal`, each with a trailing `provider=None`) that compaction +
-  attachments + the TUI model pickers call
-  instead of importing a provider module; `provider=None` → default (`openrouter`)
-  → byte-identical to before. **Live source of truth:** each provider's
-  `CapabilitySource` reads from that provider's own authoritative source
-  (OpenRouter `/models`, Anthropic `/v1/models`, …), TTL-cached, so new
-  models/capabilities propagate automatically — a static value is a documented
-  last resort only for a datum a provider's API doesn't expose. The low-level
-  `app/llm/openrouter_catalog.py` `/models` client stays put (the provider folder's
-  `catalog.py` wraps it); `app/llm/factory.py` + `app/llm/openrouter_adapter.py`
-  remain as deprecated re-export shims. An inert `app/llm/providers/anthropic/`
-  scaffold (unregistered, `stub=True`, `WIRE HERE` live-fetch markers) is the
-  copy-me template for the next native provider. See
+- **`app/llm/adapter.py`** — the `LLMAdapter` ABC wrapping a LangChain `Runnable`:
+  `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools(tools) -> LLMAdapter` (a new
+  immutable instance, never mutates in place), `model` property, `context_window()`
+  / `max_output_tokens()` / `supports(parameter)`, and classmethod `build(*, model,
+  connection, params, retry_cfg=None)` — the normalized construction contract (a
+  resolved `Connection` + `GenParams`, not raw kwargs).
+- **`app/llm/models.py`** — the normalized contracts every provider fills in:
+  `Connection`, `GenParams`, the `ConnectionResolver` + `CapabilitySource`
+  protocols, and `ProviderSpec(name, adapter_cls, capabilities, connection,
+  stub=False)`.
+- **`app/llm/registry.py`** — the ONE central place: `_PROVIDERS: dict[str,
+  ProviderSpec]` (anthropic's line commented out), `get_provider()` (unknown →
+  `ValueError`, no silent fallback), and `build_adapter(provider, *, model,
+  max_tokens=None, reasoning_effort=None, temperature=None, retry_cfg=None)` — it
+  resolves the connection from the provider's own `ConnectionResolver`, builds
+  `GenParams`, and calls `adapter_cls.build(...)`. **Adding a provider = a new
+  folder + one line here.** Provider is selected per agent via `meta.yaml`'s
+  `provider:` field (`AgentProfile.provider`, default `None` → `openrouter`).
+- **`app/llm/capabilities.py`** — the provider-neutral capability facade
+  (`list_models` + `get_context_length` / `get_max_completion_tokens` /
+  `supports_parameter(model, parameter, …)` / `supports_multimodal`, each with a
+  trailing `provider=None`) that compaction + attachments + the TUI model pickers
+  call instead of importing a provider module. `provider=None` → default
+  (`openrouter`) → byte-identical. **Live source of truth:** each provider's
+  `CapabilitySource` reads from that provider's own authoritative source (OpenRouter
+  `/models`, Anthropic `/v1/models`, …), TTL-cached, so new models/capabilities
+  propagate automatically — a static value is a documented last resort only for a
+  datum a provider's API doesn't expose.
+- **Per-provider folders (self-contained)** — everything provider-specific lives in
+  `app/llm/providers/<name>/`: `adapter.py`, `catalog.py`, `connection.py`, and
+  `__init__.py` (the `PROVIDER` descriptor). The top `app/llm/` level holds only the
+  cross-provider infrastructure above (`adapter`/`models`/`registry`/`capabilities`)
+  — no provider-named modules. The shipped live provider is **`openrouter`**:
+  `catalog.py` is the low-level `/models` client (`ModelSpec`, disk-cached fetch,
+  `get_context_length`/`get_max_completion_tokens`/`supports_parameter`/
+  `supports_multimodal`/`list_model_ids`/`list_providers`; `ModelSpec` carries a
+  `provider` field parsed from the id vendor prefix) **plus** the
+  `OpenRouterCapabilities`/`CAPABILITIES` `CapabilitySource` over it; `adapter.py`
+  (`OpenrouterAdapter`) owns the OpenRouter kwargs-gating (`max_completion_tokens`,
+  `reasoning` via `extra_body`, gated by `supports_parameter`); `connection.py`
+  (`OpenRouterConnection`) reads `OPENROUTER_*` / `get_api_key()` at call time.
+- **`app/llm/providers/anthropic/`** — an inert copy-me scaffold (`adapter.py`
+  raising `NotImplementedError` with `# WIRE HERE` markers, `catalog.py` with a
+  live-fetch `list_models()` marker + a documented fallback table, `connection.py`,
+  `__init__.py` `stub=True`). NOT registered — its `_PROVIDERS` line stays commented,
+  so it is unselectable until wired.
+- **`app/core/config.py`** stays a thin wrapper — `get_llm()` / `get_agent_llm()` /
+  `get_summary_llm()` / `get_reflection_llm()` keep their signatures, resolve
+  env-fallback precedence, thread `profile.load_retry_config()` + `profile.provider`,
+  then delegate to `app.llm.registry.build_adapter(...)` (returning an
+  `OpenrouterAdapter`). It no longer passes connection kwargs;
+  `OPENROUTER_BASE_URL`/`OPENROUTER_HEADERS`/`get_api_key()` stay defined there but
+  are consumed only by `OpenRouterConnection`.
+- See `docs/superpowers/specs/2026-07-02-llm-adapter-design.md`,
+  `docs/superpowers/specs/2026-07-03-catalog-provider-filter-design.md`, and
   `docs/superpowers/specs/2026-07-07-llm-provider-registry-design.md`.
 - See `docs/superpowers/specs/2026-07-02-llm-adapter-design.md` and
   `docs/superpowers/specs/2026-07-03-catalog-provider-filter-design.md`.
@@ -765,8 +774,8 @@ tools (namespace `tasks`).
 ### Multimodal Input (F02)
 
 `app/io/attachments.py` — images attach via the `/img <path>` directive or CLI
-`--attach`. `build_human_message(text, paths, model, cfg)` checks
-`supports_multimodal(model)` (`app/llm/openrouter_catalog.py`): vision models get base64
+`--attach`. `build_human_message(text, paths, model, cfg, provider=None)` checks
+`supports_multimodal(model, provider)` (the `app/llm/capabilities.py` facade): vision models get base64
 data-URI image blocks in a multimodal `HumanMessage`; text-only models get a
 graceful notice. `AttachmentConfig` (`attachment_policy.yaml`): `enabled`,
 `max_image_bytes` (4MB default), `allowed_image_types`, notice strings. Loaded via
@@ -893,9 +902,11 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `ziro/spec.py` | Phase 3: `AgentSpec`/`ToolConfig`/`Guardrails` — the frozen object tree `create_agent` builds and `ziro.profiles.load` parses YAML into |
 | `ziro/profiles/` | Phase 3: `load(agent_id_or_path) -> AgentSpec` (YAML→spec) + `SpecProfile` (spec → `AgentProfile` duck-type; carries `extra_tool_entries()` / `guardrail_backend_objects()` injection hooks) |
 | `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()` (returns new instance), `context_window()`/`max_output_tokens()`/`supports()`, classmethod `build()` |
-| `app/llm/factory.py` | `build_adapter(provider, *, model, ...)` — provider registry (`_ADAPTERS`, `DEFAULT_PROVIDER = "openrouter"`); unknown provider raises `ValueError` |
-| `app/llm/openrouter_adapter.py` | `OpenrouterAdapter` — the shipped `LLMAdapter`; owns OpenRouter kwargs-gating (`max_completion_tokens`, `reasoning` via `extra_body`) |
-| `app/llm/openrouter_catalog.py` | OpenRouter `/models` catalog cache (renamed from `app/core/model_specs.py`): `context_length`, `max_completion_tokens`, `supported_parameters`, `provider`; `supports_parameter()` gating, `list_model_ids(provider=)`/`list_providers()` |
+| `app/llm/models.py` | Normalized provider contracts — `Connection`, `GenParams`, `ConnectionResolver`/`CapabilitySource` protocols, `ProviderSpec` |
+| `app/llm/registry.py` | Central provider registry — `_PROVIDERS`, `get_provider()` (unknown → `ValueError`), `build_adapter(provider, *, model, ...)` (resolves connection via the provider's own `ConnectionResolver`); `DEFAULT_PROVIDER = "openrouter"` |
+| `app/llm/capabilities.py` | Provider-neutral capability facade — `list_models`/`get_context_length`/`get_max_completion_tokens`/`supports_parameter`/`supports_multimodal`, dispatched by provider (`provider=None` → default) |
+| `app/llm/providers/openrouter/` | The live provider, self-contained: `adapter.py` (`OpenrouterAdapter` + OpenRouter kwargs-gating), `catalog.py` (the `/models` client — `ModelSpec`/disk cache/`list_model_ids`/`supports_parameter`/… — **plus** `OpenRouterCapabilities`/`CAPABILITIES`), `connection.py` (`OpenRouterConnection`), `__init__.py` (`PROVIDER` descriptor) |
+| `app/llm/providers/anthropic/` | Inert reference scaffold (unregistered, `stub=True`, `# WIRE HERE` markers) — copy-me template for the next native provider |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/node.py` | `make_compaction_node()`, `pick_split()` — orphan-safe boundary split + `RemoveMessage` emission |
 | `app/compaction/window.py` | `resolve_context_window` / `resolve_output_budget` / `usable_input_budget` / `trigger_tokens` / `target_tokens` |

@@ -163,8 +163,8 @@ def make_agent_node(
             pass
 
         # ``llm`` is an LLMAdapter — already retry-wrapped at construction (see
-        # ziro.llm.openrouter_adapter.OpenrouterAdapter.build). bind_tools re-applies
-        # that same retry policy to the tool-bound runnable.
+        # ziro.llm.providers.openrouter.adapter.OpenrouterAdapter.build). bind_tools
+        # re-applies that same retry policy to the tool-bound runnable.
         llm_with_tools = llm.bind_tools(tools)
 
         user_id = config["configurable"].get("user_id", "default")

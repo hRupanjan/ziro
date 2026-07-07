@@ -3,8 +3,8 @@ app/core/model_specs.py — see docs/superpowers/specs/2026-07-02-llm-adapter-de
 
 import pytest
 
-from ziro.llm import openrouter_catalog as ms
-from ziro.llm.openrouter_catalog import ModelSpec
+from ziro.llm.providers.openrouter import catalog as ms
+from ziro.llm.providers.openrouter.catalog import ModelSpec
 
 
 @pytest.fixture(autouse=True)

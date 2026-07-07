@@ -1972,7 +1972,7 @@ async def test_help_agent_model_capability_open_instantly_when_busy(monkeypatch)
     Mirrors test_settings_thread_user_open_instantly_when_busy for the new
     commands added to SAFE_WHILE_BUSY_COMMANDS in this batch."""
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner(capabilities=_FakeRichCapabilityManager())
@@ -2099,7 +2099,7 @@ async def test_capability_modal_opens_even_with_a_bare_status_only_manager():
 
 async def test_model_picker_filters_and_lists_catalog_ids(monkeypatch):
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z", "google/gemini-q"],
     )
     app = ZiroTUI(_FakeRunner())
@@ -2140,7 +2140,7 @@ async def test_agent_no_arg_opens_picker_and_pick_switches_when_idle():
 
 async def test_model_no_arg_opens_picker_and_pick_switches_when_idle(monkeypatch):
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner()
@@ -2195,7 +2195,7 @@ async def test_mid_busy_agent_pick_defers_then_applies_on_drain():
 
 async def test_mid_busy_model_pick_defers_then_applies_on_drain(monkeypatch):
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner()

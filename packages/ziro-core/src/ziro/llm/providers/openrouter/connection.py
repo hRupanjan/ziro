@@ -1,4 +1,4 @@
-"""Per-provider connection resolvers: env → ``Connection`` at call time."""
+"""OpenRouter connection resolver: env → ``Connection`` at call time."""
 
 from __future__ import annotations
 

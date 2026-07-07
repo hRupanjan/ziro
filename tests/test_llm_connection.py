@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ziro.llm.connection import OpenRouterConnection
+from ziro.llm.providers.openrouter.connection import OpenRouterConnection
 
 
 def test_resolve_reads_key_at_call_time(monkeypatch):
