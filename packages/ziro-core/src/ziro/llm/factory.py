@@ -36,13 +36,12 @@ def build_adapter(
         raise ValueError(
             f"Unknown LLM provider '{resolved}'. Available: {sorted(_ADAPTERS)}"
         )
-    return cls.build(
-        model=model,
-        api_key=api_key,
-        base_url=base_url,
-        headers=headers,
+    from ziro.llm.models import Connection, GenParams
+
+    conn = Connection(api_key=api_key, base_url=base_url, headers=headers or {})
+    params = GenParams(
         max_tokens=max_tokens,
         reasoning_effort=reasoning_effort,
         temperature=temperature,
-        retry_cfg=retry_cfg,
     )
+    return cls.build(model=model, connection=conn, params=params, retry_cfg=retry_cfg)

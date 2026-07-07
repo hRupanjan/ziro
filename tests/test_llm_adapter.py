@@ -44,12 +44,23 @@ def test_openrouter_adapter_is_an_llm_adapter():
 
 
 def _build(retry_cfg=None, **kw):
+    from ziro.llm.models import Connection, GenParams
     from ziro.llm.openrouter_adapter import OpenrouterAdapter
 
-    kw.setdefault("model", "test/model")
-    kw.setdefault("api_key", "test-key")
-    kw.setdefault("base_url", "https://example.invalid/v1")
-    return OpenrouterAdapter.build(retry_cfg=retry_cfg, **kw)
+    model = kw.pop("model", "test/model")
+    connection = Connection(
+        api_key=kw.pop("api_key", "test-key"),
+        base_url=kw.pop("base_url", "https://example.invalid/v1"),
+        headers=kw.pop("headers", {}),
+    )
+    params = GenParams(
+        max_tokens=kw.pop("max_tokens", None),
+        reasoning_effort=kw.pop("reasoning_effort", None),
+        temperature=kw.pop("temperature", None),
+    )
+    return OpenrouterAdapter.build(
+        model=model, connection=connection, params=params, retry_cfg=retry_cfg
+    )
 
 
 def test_build_returns_openrouter_adapter():
