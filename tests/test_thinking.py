@@ -599,6 +599,7 @@ def _make_runner_with_effort(monkeypatch, effort):
         model = None
         reasoning_effort = None
         enabled = True
+        provider = None
 
         def load_attachment_config(self):
             return object()
