@@ -256,7 +256,9 @@ class TurnRunner:
             from ziro.core.config import get_llm
 
             max_out = resolve_output_budget(
-                self.model_override, self.profile.load_compaction_config()
+                self.model_override,
+                self.profile.load_compaction_config(),
+                self.profile.provider,
             )
             return get_llm(self.model_override, max_tokens=max_out,
                            reasoning_effort=self.reasoning_effort)

@@ -56,7 +56,7 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
     from ziro.graph.nodes import BASE_SYSTEM
 
     model = profile.model or get_default_model()
-    window = resolve_context_window(model, cfg)
+    window = resolve_context_window(model, cfg, profile.provider)
 
     summarizer = None
     if cfg.strategy == "hybrid":
@@ -285,8 +285,10 @@ def build_graph(
         from ziro.core.config import get_default_model
 
         _model = profile.model or get_default_model()
-        _window = resolve_context_window(_model, _compaction_cfg)
-        _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model)
+        _window = resolve_context_window(_model, _compaction_cfg, profile.provider)
+        _tool_cap = resolve_tool_message_cap(
+            _window, _compaction_cfg, _model, profile.provider
+        )
     else:
         _tool_cap = None
 

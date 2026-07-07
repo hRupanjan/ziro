@@ -181,7 +181,9 @@ class _FakeProfile:
 def _patch_output_budget(monkeypatch):
     import ziro.compaction.window as window
 
-    monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
+    monkeypatch.setattr(
+        window, "resolve_output_budget", lambda model, cfg, provider=None: 1000
+    )
 
 
 def test_get_agent_llm_override_wins(monkeypatch):
@@ -484,6 +486,7 @@ def _make_runner(monkeypatch, *, model=None, profile_model=None,
         model = profile_model
         reasoning_effort = profile_effort
         enabled = True
+        provider = None
 
         def load_attachment_config(self):
             return object()
@@ -512,7 +515,9 @@ def test_runner_build_llm_threads_effort_override_path(monkeypatch):
     import ziro.core.config as config
     import ziro.compaction.window as window
 
-    monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
+    monkeypatch.setattr(
+        window, "resolve_output_budget", lambda model, cfg, provider=None: 1000
+    )
 
     def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None):
         captured["model"] = model

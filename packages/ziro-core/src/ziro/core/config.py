@@ -532,7 +532,9 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
     from ziro.compaction.window import resolve_output_budget
 
     cfg = profile.load_compaction_config()
-    max_out = resolve_output_budget(profile.model or OPENROUTER_MODEL, cfg)
+    max_out = resolve_output_budget(
+        profile.model or OPENROUTER_MODEL, cfg, profile.provider
+    )
     effort = (
         reasoning_effort if reasoning_effort is not None
         else getattr(profile, "reasoning_effort", None)
