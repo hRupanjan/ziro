@@ -201,7 +201,7 @@ def test_supports_multimodal_unknown_when_no_signal(monkeypatch):
 # ----------------------------------------------------------------------------
 
 def test_build_vision_model_list_content(monkeypatch, png_file: Path):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: True)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: True)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "vision-model", cfg)
     assert isinstance(hm, HumanMessage)
@@ -212,7 +212,7 @@ def test_build_vision_model_list_content(monkeypatch, png_file: Path):
 
 
 def test_build_text_only_model_drops_image(monkeypatch, png_file: Path):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: False)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: False)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "text-model", cfg)
     assert isinstance(hm.content, str)
@@ -221,7 +221,7 @@ def test_build_text_only_model_drops_image(monkeypatch, png_file: Path):
 
 
 def test_build_all_attachments_fail_text_plus_notes(monkeypatch):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: True)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: True)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", ["nope.png"], "vision-model", cfg)
     assert isinstance(hm.content, str)
@@ -244,7 +244,7 @@ def test_build_disabled_plain_string(monkeypatch, png_file: Path):
 
 def test_build_unknown_model_permissive(monkeypatch, png_file: Path):
     # None (unknown) → permissive: build the multimodal message
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: None)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: None)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "mystery", cfg)
     assert isinstance(hm.content, list)
@@ -255,7 +255,7 @@ def test_build_unknown_model_permissive(monkeypatch, png_file: Path):
 # ----------------------------------------------------------------------------
 
 def test_extract_text_skips_image_blocks(monkeypatch, png_file: Path):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m: True)
+    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: True)
     cfg = AttachmentConfig()
     hm = build_human_message("just the text", [str(png_file)], "vision-model", cfg)
     assert extract_text(hm.content) == "just the text"

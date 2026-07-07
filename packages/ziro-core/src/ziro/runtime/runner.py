@@ -566,7 +566,7 @@ class TurnRunner:
         clean_text, inline_paths = parse_attachments(raw_text)
         paths = (attach or []) + inline_paths
         human = build_human_message(
-            clean_text, paths, self.active_model, self.attach_cfg
+            clean_text, paths, self.active_model, self.attach_cfg, self.profile.provider
         )
         return human, paths
 
