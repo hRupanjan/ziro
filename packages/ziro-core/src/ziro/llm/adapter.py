@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
+from typing import TYPE_CHECKING
 
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import BaseMessage, BaseMessageChunk
@@ -19,6 +20,9 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool
 
 from ziro.core.retry import RetryConfig
+
+if TYPE_CHECKING:
+    from ziro.llm.models import Connection, GenParams
 
 
 class LLMAdapter(ABC):
@@ -75,12 +79,8 @@ class LLMAdapter(ABC):
         cls,
         *,
         model: str,
-        api_key: str,
-        base_url: str,
-        headers: dict[str, str] | None = None,
-        max_tokens: int | None = None,
-        reasoning_effort: str | None = None,
-        temperature: float | None = None,
+        connection: "Connection",
+        params: "GenParams",
         retry_cfg: RetryConfig | None = None,
     ) -> "LLMAdapter":
-        """Construct an adapter from raw provider connection parameters."""
+        """Construct an adapter from a resolved Connection + GenParams."""
