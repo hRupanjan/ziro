@@ -28,8 +28,8 @@ def test_max_completion_tokens():
 
 
 def test_supports_parameter():
-    assert capabilities.supports_parameter("m", "openrouter", "max_tokens") is True
-    assert capabilities.supports_parameter("m", None, "reasoning") is False
+    assert capabilities.supports_parameter("m", "max_tokens", "openrouter") is True
+    assert capabilities.supports_parameter("m", "reasoning") is False  # provider defaults to None
 
 
 def test_supports_multimodal():

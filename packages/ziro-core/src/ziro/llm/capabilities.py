@@ -39,7 +39,7 @@ def get_max_completion_tokens(
 
 
 def supports_parameter(
-    model: str | None, provider: str | None, parameter: str
+    model: str | None, parameter: str, provider: str | None = None
 ) -> bool | None:
     if not model:
         return None

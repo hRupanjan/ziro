@@ -198,8 +198,9 @@ fast rather than silently falling back).
   which resolves connection from the provider's own `ConnectionResolver`
   (`app/llm/connection.py`) — so `build_adapter` no longer receives OpenRouter connection kwargs directly; `config.py`'s `OPENROUTER_BASE_URL`/`OPENROUTER_HEADERS` remain defined but are consumed only by the OpenRouter `ConnectionResolver`. `app/llm/capabilities.py` is the provider-neutral
   capability facade (`list_models` + `get_context_length` /
-  `get_max_completion_tokens` / `supports_parameter` / `supports_multimodal`, each
-  `(…, provider=None)` except `supports_parameter(model, provider, parameter)`, where `provider` is a required positional) that compaction + attachments + the TUI model pickers call
+  `get_max_completion_tokens` / `supports_parameter(model, parameter, …)` /
+  `supports_multimodal`, each with a trailing `provider=None`) that compaction +
+  attachments + the TUI model pickers call
   instead of importing a provider module; `provider=None` → default (`openrouter`)
   → byte-identical to before. **Live source of truth:** each provider's
   `CapabilitySource` reads from that provider's own authoritative source
