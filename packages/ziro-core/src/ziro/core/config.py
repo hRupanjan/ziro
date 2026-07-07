@@ -411,9 +411,6 @@ def get_reflection_llm(
     return build_adapter(
         provider,
         model=cfg.reflect_model or model or OPENROUTER_MODEL,
-        api_key=get_api_key(),
-        base_url=OPENROUTER_BASE_URL,
-        headers=OPENROUTER_HEADERS,
         max_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -463,9 +460,6 @@ def get_summary_llm(
     return build_adapter(
         provider,
         model=cfg.summary_model or model or OPENROUTER_MODEL,
-        api_key=get_api_key(),
-        base_url=OPENROUTER_BASE_URL,
-        headers=OPENROUTER_HEADERS,
         max_tokens=cfg.summary_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -516,9 +510,6 @@ def get_llm(
     return build_adapter(
         provider,
         model=resolved_model,
-        api_key=get_api_key(),
-        base_url=OPENROUTER_BASE_URL,
-        headers=OPENROUTER_HEADERS,
         max_tokens=max_tokens,
         reasoning_effort=effort,
         retry_cfg=retry_cfg,
