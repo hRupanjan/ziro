@@ -148,6 +148,12 @@ class _FakeRunner:
         self.switches.append(("model", model))
         self.active_model = model
 
+    async def switch_provider(self, provider: str, model: str | None = None) -> None:
+        self.switches.append(("provider", provider, model))
+        self.active_provider = provider
+        if model is not None:
+            self.active_model = model
+
     async def switch_effort(self, effort: str) -> None:
         self.switches.append(("effort", effort))
         self.reasoning_effort = effort
@@ -1599,6 +1605,78 @@ async def test_settings_theme_edit_posts_theme_changed():
             assert app.store.theme == "nord"
         finally:
             theme_mod.set_active("carbon")
+
+
+async def test_settings_provider_edit_calls_switch_provider_with_compatible_model(
+    monkeypatch,
+):
+    """Direct regression test for the reported 404: a /settings → provider
+    edit must call ``runner.switch_provider(provider, model)`` where ``model``
+    belongs to the NEWLY selected provider — never the old buggy
+    ``runner.switch_agent(profile.agent_id)`` (which rebuilt the LLM off the
+    CURRENT agent's own possibly-mismatched pin and could hand the previous
+    provider's model to the new provider, 404-ing). The agent here pins an
+    unrelated (openrouter) model to prove it is never reused verbatim for the
+    switched-to (anthropic) provider."""
+
+    def _fake_default_model(provider: str | None = None) -> str:
+        if provider == "anthropic":
+            return "anthropic/claude-sonnet-4"
+        return "openrouter/x-ai/grok-4"  # wrong-provider control value
+
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
+
+    runner = _FakeRunner(profile=_FakeProfile(model="openrouter/some-pinned-model"))
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        assert await app._handle_command("/settings") is True
+        await pilot.pause()
+        from app.tui.screens.wizard import SettingsScreen
+
+        assert isinstance(app.screen, SettingsScreen)
+        app.screen.dismiss("provider")  # SettingsScreen dismisses the edited section
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert ("provider", "anthropic", "anthropic/claude-sonnet-4") in runner.switches
+        assert not any(s[0] == "agent" for s in runner.switches)  # NOT the old switch_agent bug
+
+
+async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_model(
+    monkeypatch,
+):
+    """A /settings → model edit must call ``runner.switch_model`` even when
+    the active agent pins its own model — the old code gated this branch on
+    ``profile.model is None`` and silently no-op'd (just a transcript note)
+    for a pinned agent. That guard was deliberately removed: a thread's
+    chosen default model overrides the agent's pin. The only remaining guard
+    is that the new default actually differs from the active model."""
+    monkeypatch.setattr(
+        "ziro.core.config.get_default_model",
+        lambda provider=None: "openrouter/new-default-model",
+    )
+
+    runner = _FakeRunner(
+        profile=_FakeProfile(model="openrouter/pinned-model"),
+        active_model="openrouter/old-model",
+    )
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        assert await app._handle_command("/settings") is True
+        await pilot.pause()
+        from app.tui.screens.wizard import SettingsScreen
+
+        assert isinstance(app.screen, SettingsScreen)
+        app.screen.dismiss("model")  # SettingsScreen dismisses the edited section
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert ("model", "openrouter/new-default-model") in runner.switches
 
 
 # ---------------------------------------------------------------------------
