@@ -100,24 +100,27 @@ class HeaderBar(Static):
                 model=store.model or "—",
                 effort=store.effort or None,
                 flavour=store.flavour or None,
+                provider=store.provider or None,
             )
-        for field in ("agent_name", "flavour", "model", "effort"):
+        for field in ("agent_name", "flavour", "model", "effort", "provider"):
             self.watch(store, field, _session, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into the markup, so we must re-run set_session on every change).
         self.watch(store, "theme", _session, init=False)
 
     def set_session(self, *, agent: str, model: str,
-                    effort: str | None = None, flavour: str | None = None) -> None:
+                    effort: str | None = None, flavour: str | None = None,
+                    provider: str | None = None) -> None:
         primary = active().primary
         steel = active().secondary
         eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
         # The flavour is the top-level container — show it as an amber badge before
         # the agent it scopes (``flavour › agent / model``). Omitted when unset.
         fl = f"[b][{primary}]{flavour}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
+        prov = f" [dim]({provider})[/dim]" if provider else ""
         text = (
             f"[b]ZIRO[/b]    {fl}"
-            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{eff}"
+            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{prov}{eff}"
         )
         self.last_text = text
         self.update(text)
@@ -560,10 +563,11 @@ class StatusFooter(Static):
                 thread=store.thread or "—",
                 model=store.model or "—",
                 effort=store.effort or "default",
+                provider=store.provider or None,
             )
             if store.used_tokens is not None:
                 self.update_usage({"usage": {"total_tokens": store.used_tokens}})
-        for field in ("agent_name", "thread", "model", "effort"):
+        for field in ("agent_name", "thread", "model", "effort", "provider"):
             self.watch(store, field, _session, init=False)
         def _on_tokens(_v: object = None) -> None:
             if store.used_tokens is not None:
@@ -583,10 +587,11 @@ class StatusFooter(Static):
         self.update(text)
 
     def set_session(self, *, agent: str, thread: str, model: str,
-                    effort: str | None = None) -> None:
+                    effort: str | None = None, provider: str | None = None) -> None:
         eff = f"  |  think: {effort or 'default'}"
+        prov = f" ({provider})" if provider else ""
         self._session_line = (
-            f"agent: {agent}  |  thread: {thread}  |  model: {model}{eff}"
+            f"agent: {agent}  |  thread: {thread}  |  model: {model}{prov}{eff}"
         )
         self._recompose()
 

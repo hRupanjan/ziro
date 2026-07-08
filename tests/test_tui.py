@@ -237,6 +237,37 @@ async def test_footer_and_header_show_meta_name():
         assert "Researcher" in header.last_text
 
 
+async def test_header_and_footer_show_provider_when_set():
+    """The active LLM provider renders in both HeaderBar and StatusFooter."""
+    from app.tui.widgets import HeaderBar
+
+    hb = HeaderBar()
+    hb.set_session(agent="researcher", model="claude-sonnet-5", provider="anthropic")
+    assert "claude-sonnet-5" in hb.last_text
+    assert "anthropic" in hb.last_text
+
+    sf = StatusFooter()
+    sf.set_session(agent="researcher", thread="t1", model="claude-sonnet-5",
+                    provider="anthropic")
+    assert "claude-sonnet-5" in sf.last_text
+    assert "anthropic" in sf.last_text
+
+
+async def test_header_and_footer_omit_provider_when_falsy():
+    """A missing/falsy provider renders exactly as before — no stray ``()``."""
+    from app.tui.widgets import HeaderBar
+
+    hb = HeaderBar()
+    hb.set_session(agent="researcher", model="claude-sonnet-5", provider=None)
+    assert "()" not in hb.last_text
+    assert "anthropic" not in hb.last_text
+
+    sf = StatusFooter()
+    sf.set_session(agent="researcher", thread="t1", model="claude-sonnet-5",
+                    provider="")
+    assert "()" not in sf.last_text
+
+
 async def test_footer_shows_generated_thread_title(tmp_path, monkeypatch):
     """F28 N1: once the threads index has a generated title for the thread,
     the footer shows it instead of the raw thread_id."""
