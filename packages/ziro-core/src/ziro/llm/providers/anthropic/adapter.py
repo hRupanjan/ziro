@@ -50,7 +50,7 @@ class AnthropicAdapter(LLMAdapter):
             # temperature is disallowed together with thinking, so only when off.
             kwargs["temperature"] = params.temperature
 
-        chat_client = ChatAnthropic(
+        chat_client = ChatAnthropic(  # type: ignore[call-arg]  # model/max_tokens are pydantic-aliased fields the stubs miss
             model=model,
             api_key=SecretStr(connection.api_key),
             max_tokens=max_tokens,

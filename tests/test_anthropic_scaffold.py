@@ -37,10 +37,3 @@ def test_scaffold_is_not_registered():
     with pytest.raises(ValueError, match="Unknown LLM provider 'anthropic'"):
         get_provider("anthropic")
 
-
-def test_adapter_methods_are_inert():
-    from ziro.llm.providers.anthropic.adapter import AnthropicAdapter
-
-    with pytest.raises(NotImplementedError):
-        # No connection/params needed — the guard fires immediately.
-        AnthropicAdapter(chat_client=None).invoke("hi")
