@@ -1,14 +1,13 @@
-"""Anthropic capability source — INERT reference for the LIVE-first pattern.
-
-Per the design spec's "Live source of truth": the model list must come from
-Anthropic's OWN source, not a hand-maintained list. ``list_models()`` marks the
-live fetch with ``# WIRE HERE``. Anthropic's models endpoint does NOT return a
-context window or max-output, so ``_FALLBACK`` is the ONLY place a static value is
-acceptable — a documented last resort for a datum with no live source. Update it
-from Anthropic's published model docs, never as the model list itself.
-"""
+"""Anthropic capability source — live model list (/v1/models) + a documented
+fallback for the two capabilities the API does not expose (context / max-output)."""
 
 from __future__ import annotations
+
+import json
+import os
+import time
+
+from ziro.core.paths import resolve_user_data_dir
 
 # Documented FALLBACK — context/max are NOT in Anthropic's /v1/models response.
 # model id → (context_length, max_output_tokens). Update from published docs.
@@ -18,23 +17,78 @@ _FALLBACK: dict[str, tuple[int, int]] = {
     "claude-haiku-4-5": (200_000, 32_000),
 }
 
+_CACHE_PATH = resolve_user_data_dir() / "anthropic_model_catalog.json"
+_CACHE_TTL_S = 24 * 3600
+_MODELS: list[str] | None = None  # process cache; None = not yet loaded
+
+
+def _fetch_models() -> list[str]:
+    """Fetch the live model id list from Anthropic (needs a key). Network-guarded."""
+    try:
+        import httpx
+
+        key = os.getenv("ANTHROPIC_API_KEY", "")
+        if not key:
+            return []
+        resp = httpx.get(
+            "https://api.anthropic.com/v1/models",
+            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
+            timeout=5.0,
+        )
+        resp.raise_for_status()
+        return [
+            m["id"] for m in resp.json().get("data", [])
+            if isinstance(m, dict) and isinstance(m.get("id"), str)
+        ]
+    except Exception:  # noqa: BLE001 — a catalog read must never crash a build/turn
+        return []
+
+
+def _read_disk() -> list[str] | None:
+    try:
+        if (time.time() - os.path.getmtime(_CACHE_PATH)) > _CACHE_TTL_S:
+            return None
+        return json.loads(_CACHE_PATH.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _write_disk(models: list[str]) -> None:
+    try:
+        _CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _CACHE_PATH.write_text(json.dumps(models), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def list_model_ids() -> list[str]:
+    """Sorted Anthropic model ids — disk-cached (24h), live fetch on miss, and the
+    documented fallback keys when offline / no key."""
+    global _MODELS
+    if _MODELS is None:
+        disk = _read_disk()
+        if disk is not None:
+            _MODELS = disk
+        else:
+            _MODELS = _fetch_models()
+            if _MODELS:
+                _write_disk(_MODELS)
+    return sorted(_MODELS) if _MODELS else sorted(_FALLBACK)
+
+
+def reset_cache() -> None:
+    global _MODELS
+    _MODELS = None
+
 
 class AnthropicCapabilities:
     """Implements ``ziro.llm.models.CapabilitySource`` — live model list + a
     documented fallback for the two capabilities the API doesn't expose."""
 
     def list_models(self) -> list[str]:
-        # WIRE HERE: fetch Anthropic's own model list, TTL-cached like OpenRouter, e.g.
-        #   import httpx
-        #   resp = httpx.get("https://api.anthropic.com/v1/models",
-        #                    headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
-        #   return [m["id"] for m in resp.json()["data"]]
-        # While inert (no key/network), fall back to the documented keys so a
-        # developer sees the shape:
-        return sorted(_FALLBACK)
+        return list_model_ids()
 
     def context_length(self, model: str) -> int | None:
-        # No live source (not in /v1/models) → documented fallback; None if unknown.
         row = _FALLBACK.get(model)
         return row[0] if row else None
 
@@ -43,10 +97,10 @@ class AnthropicCapabilities:
         return row[1] if row else None
 
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
-        # Reference stub: extend when wiring the real adapter. None = "unknown"
-        # so callers stay permissive, matching the OpenRouter convention.
+        # Anthropic always needs max_tokens and supports thinking (reasoning).
+        if parameter in ("max_tokens", "reasoning"):
+            return True
         return None
 
     def supports_multimodal(self, model: str) -> bool | None:
-        # Claude models accept image input; refine per-model when wiring for real.
         return True
