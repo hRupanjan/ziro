@@ -162,9 +162,9 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
 `app/llm/` decouples the graph from any single provider via a clean registry: the
 top level holds only cross-provider infrastructure, and everything
 provider-specific lives in a self-contained folder under `app/llm/providers/<name>/`
-so a new native provider is drop-in (a new folder + one registry line). Only
-`openrouter` ships live today (`anthropic` is an inert reference scaffold); unknown
-providers fail fast rather than silently falling back.
+so a new native provider is drop-in (a new folder + one registry line).
+`openrouter` and `anthropic` both ship live today; unknown providers fail fast
+rather than silently falling back.
 
 - **`app/llm/adapter.py`** — the `LLMAdapter` ABC wrapping a LangChain `Runnable`:
   `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools(tools) -> LLMAdapter` (a new
@@ -180,7 +180,8 @@ providers fail fast rather than silently falling back.
   lookup through the facade) never imports the adapter's heavy provider SDK
   (`langchain_openai` → torch). Only `build_adapter` calls the loader.
 - **`app/llm/registry.py`** — the ONE central place: `_PROVIDERS: dict[str,
-  ProviderSpec]` (anthropic's line commented out), `get_provider()` (unknown →
+  ProviderSpec]` (both `openrouter` and `anthropic` registered, `stub=False`),
+  `get_provider()` (unknown →
   `ValueError`, no silent fallback), and `build_adapter(provider, *, model,
   max_tokens=None, reasoning_effort=None, temperature=None, retry_cfg=None)` — it
   resolves the connection from the provider's own `ConnectionResolver`, builds
@@ -927,7 +928,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/llm/registry.py` | Central provider registry — `_PROVIDERS`, `get_provider()` (unknown → `ValueError`), `build_adapter(provider, *, model, ...)` (resolves connection via the provider's own `ConnectionResolver`); `DEFAULT_PROVIDER = "openrouter"` |
 | `app/llm/capabilities.py` | Provider-neutral capability facade — `list_models`/`get_context_length`/`get_max_completion_tokens`/`supports_parameter`/`supports_multimodal`, dispatched by provider (`provider=None` → default) |
 | `app/llm/providers/openrouter/` | The live provider, self-contained: `adapter.py` (`OpenrouterAdapter` + OpenRouter kwargs-gating), `catalog.py` (the `/models` client — `ModelSpec`/disk cache/`list_model_ids`/`supports_parameter`/… — **plus** `OpenRouterCapabilities`/`CAPABILITIES`), `connection.py` (`OpenRouterConnection`), `__init__.py` (`PROVIDER` descriptor) |
-| `app/llm/providers/anthropic/` | Inert reference scaffold (unregistered, `stub=True`, `# WIRE HERE` markers) — copy-me template for the next native provider |
+| `app/llm/providers/anthropic/` | Live registered provider (`stub=False`): `adapter.py` wraps `langchain_anthropic.ChatAnthropic` (forced `max_tokens`, reasoning→`thinking`), `catalog.py` live `/v1/models` + documented context/max fallback, `connection.py`, `__init__.py` `PROVIDER` |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/node.py` | `make_compaction_node()`, `pick_split()` — orphan-safe boundary split + `RemoveMessage` emission |
 | `app/compaction/window.py` | `resolve_context_window` / `resolve_output_budget` / `usable_input_budget` / `trigger_tokens` / `target_tokens` |
