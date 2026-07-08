@@ -10,7 +10,7 @@ import dataclasses
 import getpass
 import sys
 
-from ziro.state.env_store import persist_env, read_env_file
+from ziro.state.env_store import persist_env, resolve_api_key
 from app.onboarding.flow import (
     FlowState, Step, apply_flavour_choice, apply_thread_choice, apply_user,
     compute_steps, finalize,
@@ -72,7 +72,7 @@ def _wizard_console(state: FlowState) -> bool:
         model_env = PROVIDER_ENV[provider]["model"]
         went_back_to_provider = False
         while True:  # key+model loop for THIS provider
-            current = read_env_file().get(key_env, "")
+            current = resolve_api_key(provider)  # any env layer, not just the user file
             prompt = (
                 f"{provider} API key (Enter keeps ····{current[-4:]}, b=back): "
                 if current

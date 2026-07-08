@@ -16,7 +16,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from ziro.state.env_store import persist_env, read_env_file
+from ziro.state.env_store import persist_env, resolve_api_key
 from app.onboarding.flow import BACK
 from app.onboarding.validate import check_provider_key
 
@@ -87,9 +87,10 @@ class WizardScreen(ModalScreen[bool | str]):
         from ziro.core.config import get_default_provider
 
         self._provider = get_default_provider()
-        from ziro.state.env_store import PROVIDER_ENV
-
-        self._key_saved = bool(read_env_file().get(PROVIDER_ENV[self._provider]["key"]))
+        # Detect an already-configured key across ALL env layers (repo .env /
+        # exported vars / ~/.ziro/.env), not just the user file — so a dev-mode key
+        # already in the env isn't re-prompted when switching provider.
+        self._key_saved = bool(resolve_api_key(self._provider))
         self._network_soft_fail = False  # validation unreachable → allow save-anyway
         self._theme_before: str | None = None  # palette to restore on theme-skip
         # Sections that REALLY persisted something this run — populated only at the
@@ -143,10 +144,7 @@ class WizardScreen(ModalScreen[bool | str]):
                 ol.highlighted = names.index(self._provider)
             ol.focus()
         elif sec == "key":
-            from ziro.state.env_store import PROVIDER_ENV
-
-            key_env = PROVIDER_ENV[self._provider]["key"]
-            current = read_env_file().get(key_env, "")
+            current = resolve_api_key(self._provider)  # any env layer, not just the file
             hint = (
                 f"{self._provider} key — current: ····{current[-4:]}  (Enter keeps it)"
                 if current
@@ -283,12 +281,9 @@ class WizardScreen(ModalScreen[bool | str]):
         self._esc_quit_armed = False
         sec = self._section()
         if event.input.id == "wizard-key-input":
-            from ziro.state.env_store import PROVIDER_ENV
-
             key = event.value.strip()
-            saved = read_env_file().get(PROVIDER_ENV[self._provider]["key"], "")
-            if not key and saved:
-                self._advance()  # keeping the existing key
+            if not key and resolve_api_key(self._provider):
+                self._advance()  # keep the already-configured key (any env layer)
                 return
             if not key:
                 self.query_one("#wizard-status", Static).update("Paste a key first.")

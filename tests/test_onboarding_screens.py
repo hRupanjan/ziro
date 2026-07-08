@@ -41,6 +41,24 @@ def _offline_model_catalog(monkeypatch):
     monkeypatch.setattr(wz, "_load_model_ids", lambda provider=None: ["a/model-1", "b/model-2"])
 
 
+def test_wizard_detects_key_present_in_process_env(iso, monkeypatch):
+    """Dev mode: the provider's API key is in the PROCESS env (repo .env / exported),
+    NOT in ~/.ziro/.env. Switching provider must NOT re-ask for it — the wizard must
+    detect it across ALL env layers, not only via read_env_file() (the ~/.ziro/.env
+    file). Regression for 'it still asks for the api key even though it's in env'."""
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-in-process-env")
+    # the key is NOT in the user file — only in the process env (as in dev mode)
+    assert "OPENROUTER_API_KEY" not in env_store.read_env_file()
+
+    ws = wz.WizardScreen(sections=("key",))
+    assert ws._provider == "openrouter"
+    assert ws._key_saved is True  # detected across env layers, not just the user file
+
+
 async def test_wizard_provider_section_persists_and_leads(iso, monkeypatch):
     """The provider section is first, persists ZIRO_LLM_PROVIDER, and the key
     section then targets that provider's key env."""

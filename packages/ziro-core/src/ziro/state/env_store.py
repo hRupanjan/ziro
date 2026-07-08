@@ -106,9 +106,18 @@ def load_env_layers() -> None:
         load_dotenv(user_env)
 
 
+def resolve_api_key(provider: str | None = None) -> str:
+    """The API key for ``provider`` (default: the global default provider) resolved
+    from ANY env layer (project ``.env``, exported vars, ``~/.ziro/.env``) — not just
+    the user file ``read_env_file`` sees. Empty string when unset. Use THIS (not
+    ``read_env_file``) to detect an already-configured key, so a dev-mode key living
+    in the repo ``.env`` / the process env is honoured instead of re-prompted."""
+    load_env_layers()
+    prov = provider if provider in PROVIDER_ENV else default_provider()
+    return os.environ.get(PROVIDER_ENV[prov]["key"], "")
+
+
 def api_key_present(provider: str | None = None) -> bool:
     """True when the API key for ``provider`` (default: the global default
     provider) is resolvable from any env layer."""
-    load_env_layers()
-    prov = provider if provider in PROVIDER_ENV else default_provider()
-    return bool(os.environ.get(PROVIDER_ENV[prov]["key"]))
+    return bool(resolve_api_key(provider))
