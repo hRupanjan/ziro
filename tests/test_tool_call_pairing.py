@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from ziro.graph.nodes import _pair_tool_calls
+from ziro.graph.nodes import _pair_tool_calls, _strip_malformed_thinking
 
 
 def _ai(*ids: str) -> AIMessage:
@@ -53,3 +53,32 @@ def test_no_tool_calls_is_a_noop():
     msgs = [HumanMessage(content="hi"), AIMessage(content="hello")]
     out = _pair_tool_calls(msgs)
     assert len(out) == len(msgs) and all(a is b for a, b in zip(out, msgs))
+
+
+# --- _strip_malformed_thinking: streamed thinking blocks that lost their text ---
+
+def test_malformed_thinking_block_is_dropped_keeping_tool_use():
+    # a signed thinking block with NO 'thinking' text (streaming aggregation loss),
+    # alongside a tool_use — exactly the shape that 400s on Anthropic.
+    ai = AIMessage(content=[
+        {"type": "thinking", "signature": "abc", "index": 0},
+        {"type": "tool_use", "id": "t1", "name": "x", "input": {}},
+    ], tool_calls=[{"name": "x", "args": {}, "id": "t1"}])
+    out = _strip_malformed_thinking([ai])
+    assert [b["type"] for b in out[0].content] == ["tool_use"]     # thinking dropped
+    assert [tc["id"] for tc in out[0].tool_calls] == ["t1"]        # tool_calls intact
+
+
+def test_wellformed_thinking_block_is_kept():
+    ai = AIMessage(content=[
+        {"type": "thinking", "thinking": "let me reason...", "signature": "sig"},
+        {"type": "text", "text": "answer"},
+    ])
+    out = _strip_malformed_thinking([ai])
+    assert [b["type"] for b in out[0].content] == ["thinking", "text"]  # intact block kept
+
+
+def test_string_content_and_openrouter_are_untouched():
+    msgs = [HumanMessage(content="hi"), AIMessage(content="plain text reply")]
+    out = _strip_malformed_thinking(msgs)
+    assert all(a is b for a, b in zip(out, msgs))

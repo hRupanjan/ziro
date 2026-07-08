@@ -89,6 +89,27 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
     return agent_soul
 
 
+def _strip_malformed_thinking(messages: list) -> list:
+    """Drop MALFORMED Anthropic ``thinking`` content blocks — a signed block that
+    lost its ``thinking`` text during streamed chunk aggregation. Anthropic rejects
+    the history for it ("messages.N.content.0.thinking.thinking: Field required").
+    Only blocks missing/empty text are dropped; a well-formed thinking block (text +
+    signature) is kept so reasoning continuity survives. Non-destructive (shapes only
+    the in-flight request); a no-op for OpenRouter (no thinking content blocks)."""
+    out: list = []
+    for m in messages:
+        c = getattr(m, "content", None)
+        if isinstance(c, list):
+            kept = [
+                b for b in c
+                if not (isinstance(b, dict) and b.get("type") == "thinking" and not b.get("thinking"))
+            ]
+            if len(kept) != len(c) and hasattr(m, "model_copy"):
+                m = m.model_copy(update={"content": kept})
+        out.append(m)
+    return out
+
+
 def _pair_tool_calls(messages: list) -> list:
     """Ensure every AIMessage ``tool_call`` is immediately followed by a
     ``ToolMessage`` answering it — native Anthropic rejects any history with an
@@ -295,6 +316,7 @@ def make_agent_node(
         # silently tolerate the orphan; native Anthropic does not. Pair any unanswered
         # id with a synthetic error result so the request is always valid — and, since
         # this runs each turn, it also repairs an already-poisoned thread.
+        clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
