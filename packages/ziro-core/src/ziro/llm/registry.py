@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ziro.llm.models import GenParams, ProviderSpec
-from ziro.llm.providers import openrouter
+from ziro.llm.providers import anthropic, openrouter
 
 if TYPE_CHECKING:
     # Annotation-only here — importing the ABC pulls langchain_core (→ transformers
@@ -18,13 +18,11 @@ if TYPE_CHECKING:
     from ziro.core.retry import RetryConfig
     from ziro.llm.adapter import LLMAdapter
 
-# from ziro.llm.providers import anthropic  # inert scaffold — uncomment + wire to enable
-
 DEFAULT_PROVIDER = "openrouter"
 
 _PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": openrouter.PROVIDER,
-    # "anthropic": anthropic.PROVIDER,  # uncomment + wire when the SDK adapter is implemented
+    "anthropic": anthropic.PROVIDER,
 }
 
 

@@ -1,9 +1,7 @@
-"""The anthropic scaffold is an inert developer reference: importable, with a
-static capability table, but NOT registered and NOT wired to any SDK."""
+"""The anthropic provider: importable, with a static-fallback capability table,
+registered and wired to langchain-anthropic's ChatAnthropic."""
 
 from __future__ import annotations
-
-import pytest
 
 
 def test_scaffold_modules_import():
@@ -11,7 +9,7 @@ def test_scaffold_modules_import():
     from ziro.llm.providers.anthropic.adapter import AnthropicAdapter
     from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
-    assert PROVIDER.stub is True
+    assert PROVIDER.stub is False
     assert PROVIDER.adapter_loader() is AnthropicAdapter
     assert isinstance(PROVIDER.capabilities, AnthropicCapabilities)
 
@@ -28,12 +26,4 @@ def test_fallback_capabilities_and_live_list_shape():
     # documented keys so the shape is a real list[str].
     models = caps.list_models()
     assert isinstance(models, list) and "claude-opus-4-8" in models
-
-
-def test_scaffold_is_not_registered():
-    from ziro.llm.registry import _PROVIDERS, get_provider
-
-    assert "anthropic" not in _PROVIDERS
-    with pytest.raises(ValueError, match="Unknown LLM provider 'anthropic'"):
-        get_provider("anthropic")
 

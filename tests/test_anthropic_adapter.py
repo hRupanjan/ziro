@@ -21,6 +21,14 @@ class _FakeChatAnthropic:
     def bind_tools(self, tools):
         return self
 
+    def with_retry(self, **kwargs):
+        # Real ChatAnthropic is a langchain_core Runnable and gets with_retry for
+        # free; the fake needs its own no-op so apply_retry's default
+        # (RetryConfig(enabled=True)) path — exercised by
+        # test_llm_factory.py::test_build_adapter_anthropic, which doesn't pass
+        # retry_cfg — has something to call.
+        return self
+
 
 @pytest.fixture(autouse=True)
 def _fake(monkeypatch):

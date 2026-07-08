@@ -1,9 +1,7 @@
-"""The Anthropic provider — INERT reference scaffold, NOT registered.
+"""The Anthropic provider — registered and selectable.
 
-``PROVIDER`` is defined so a developer sees the full shape, but it is deliberately
-absent from ``ziro.llm.registry._PROVIDERS`` (that line is commented). To enable:
-implement ``adapter.py``'s WIRE HERE markers, set ``stub=False`` below, and
-uncomment the registry line in ``ziro.llm.registry``.
+``PROVIDER`` is wired into ``ziro.llm.registry._PROVIDERS`` and backed by
+``AnthropicAdapter`` over ``langchain_anthropic.ChatAnthropic``.
 """
 
 from __future__ import annotations
@@ -24,5 +22,5 @@ PROVIDER = ProviderSpec(
     adapter_loader=_load_adapter,
     capabilities=AnthropicCapabilities(),
     connection=AnthropicConnection(),
-    stub=True,
+    stub=False,
 )

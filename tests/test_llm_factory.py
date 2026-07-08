@@ -64,16 +64,20 @@ def test_get_provider_unknown_raises():
         get_provider("ghost")
 
 
-def test_anthropic_is_not_registered():
-    # The scaffold exists on disk but must not be selectable.
-    from ziro.llm.registry import _PROVIDERS
-
-    assert "anthropic" not in _PROVIDERS
-
-
 def test_available_providers_lists_registered_non_stub():
     from ziro.llm.registry import available_providers
 
-    provs = available_providers()
-    assert "openrouter" in provs
-    assert provs == sorted(provs)  # sorted
+    assert available_providers() == ["anthropic", "openrouter"]
+
+
+def test_build_adapter_anthropic(monkeypatch):
+    import langchain_anthropic
+    from tests.test_anthropic_adapter import _FakeChatAnthropic
+    from ziro.llm.providers.openrouter.connection import OpenRouterConnection  # noqa: F401 (fixture context)
+    from ziro.llm.registry import build_adapter
+    from ziro.llm.providers.anthropic.adapter import AnthropicAdapter
+
+    monkeypatch.setattr(langchain_anthropic, "ChatAnthropic", _FakeChatAnthropic)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant")
+    adapter = build_adapter("anthropic", model="claude-sonnet-5")
+    assert isinstance(adapter, AnthropicAdapter)

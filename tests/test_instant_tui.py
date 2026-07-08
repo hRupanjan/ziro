@@ -49,7 +49,7 @@ def test_resolving_a_provider_is_torch_free():
     code = (
         "import sys\n"
         "from ziro.llm.registry import get_provider\n"
-        "get_provider('openrouter')\n"
+        "get_provider('openrouter'); get_provider('anthropic')\n"
         "sys.exit(1 if 'torch' in sys.modules else 0)"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
