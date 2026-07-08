@@ -30,6 +30,7 @@ data/voices/
 data/mcp_oauth/
 data/model_catalog.json
 data/models/
+data/*
 *.log
 snapshot_report.html
 data/threads.json
