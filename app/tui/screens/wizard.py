@@ -1,8 +1,8 @@
 """F28 — the first-run setup wizard as a full-screen Textual screen.
 
-Sections: key (mandatory) → model → theme → advanced. Esc skips the current
-OPTIONAL section; Ctrl+A finishes early once the key is saved ("skip all").
-Each section persists atomically the moment it completes, so quitting
+Sections: provider → key (mandatory) → model → theme → advanced. Esc skips the
+current OPTIONAL section; Ctrl+A finishes early once the key is saved ("skip
+all"). Each section persists atomically the moment it completes, so quitting
 mid-wizard loses nothing already entered."""
 from __future__ import annotations
 
@@ -18,24 +18,25 @@ from textual.widgets.option_list import Option
 
 from ziro.state.env_store import persist_env, read_env_file
 from app.onboarding.flow import BACK
-from app.onboarding.validate import check_openrouter_key
+from app.onboarding.validate import check_provider_key
 
-WIZARD_SECTIONS: tuple[str, ...] = ("key", "model", "theme", "advanced")
+WIZARD_SECTIONS: tuple[str, ...] = ("provider", "key", "model", "theme", "advanced")
 
 
-def _load_model_ids() -> list[str]:
-    """The live model list from the provider catalog — disk-cached and torch-free
-    (the capability facade never imports an adapter). Empty on an offline/uncached
+def _load_model_ids(provider: str) -> list[str]:
+    """The live model list for ``provider`` (disk-cached, torch-free — the
+    capability facade never imports an adapter). Empty on an offline/uncached
     first run, in which case the custom-id input still lets you set any model."""
     try:
         from ziro.llm.capabilities import list_models
 
-        return list_models()
+        return list_models(provider)
     except Exception:  # noqa: BLE001 — a catalog read must never block setup
         return []
 
 _TITLES = {
-    "key": "OpenRouter API key  ·  required",
+    "provider": "LLM provider  ·  Esc to skip",
+    "key": "API key  ·  required",
     "model": "Default model  ·  Esc to skip",
     "theme": "Theme  ·  Esc to skip",
     "advanced": "Langfuse & database  ·  Esc to skip",
@@ -83,7 +84,12 @@ class WizardScreen(ModalScreen[bool | str]):
         super().__init__()
         self._sections = list(sections)
         self._idx = 0
-        self._key_saved = bool(read_env_file().get("OPENROUTER_API_KEY"))
+        from ziro.core.config import get_default_provider
+
+        self._provider = get_default_provider()
+        from ziro.state.env_store import PROVIDER_ENV
+
+        self._key_saved = bool(read_env_file().get(PROVIDER_ENV[self._provider]["key"]))
         self._network_soft_fail = False  # validation unreachable → allow save-anyway
         self._theme_before: str | None = None  # palette to restore on theme-skip
         # Sections that REALLY persisted something this run — populated only at the
@@ -125,18 +131,32 @@ class WizardScreen(ModalScreen[bool | str]):
         self.query_one("#wizard-dots", Static).update(dots)
         self.query_one("#wizard-title", Static).update(_TITLES[sec])
         self.query_one("#wizard-status", Static).update("")
-        if sec == "key":
-            current = read_env_file().get("OPENROUTER_API_KEY", "")
+        if sec == "provider":
+            from ziro.llm.registry import available_providers
+
+            names = available_providers()
+            ol = OptionList(*[Option(p, id=p) for p in names], id="wizard-provider-list")
+            body.mount(Static("Choose your LLM provider (Esc keeps the current default):"))
+            body.mount(ol)
+            # highlight the current default
+            if self._provider in names:
+                ol.highlighted = names.index(self._provider)
+            ol.focus()
+        elif sec == "key":
+            from ziro.state.env_store import PROVIDER_ENV
+
+            key_env = PROVIDER_ENV[self._provider]["key"]
+            current = read_env_file().get(key_env, "")
             hint = (
-                f"current: ····{current[-4:]}  (Enter keeps it)"
+                f"{self._provider} key — current: ····{current[-4:]}  (Enter keeps it)"
                 if current
-                else "Get one at openrouter.ai/keys — pasted input is hidden."
+                else f"{self._provider} API key — pasted input is hidden."
             )
             body.mount(Static(hint))
-            body.mount(Input(password=True, placeholder="sk-or-…",
+            body.mount(Input(password=True, placeholder="sk-…",
                               id="wizard-key-input"))
         elif sec == "model":
-            self._all_models = _load_model_ids()
+            self._all_models = _load_model_ids(self._provider)
             hint = (
                 "Type to filter the live model list, pick one, or type a custom id — Enter:"
                 if self._all_models
@@ -263,8 +283,11 @@ class WizardScreen(ModalScreen[bool | str]):
         self._esc_quit_armed = False
         sec = self._section()
         if event.input.id == "wizard-key-input":
+            from ziro.state.env_store import PROVIDER_ENV
+
             key = event.value.strip()
-            if not key and self._key_saved:
+            saved = read_env_file().get(PROVIDER_ENV[self._provider]["key"], "")
+            if not key and saved:
                 self._advance()  # keeping the existing key
                 return
             if not key:
@@ -272,19 +295,23 @@ class WizardScreen(ModalScreen[bool | str]):
                 return
             self._validate_key(key)
         elif event.input.id == "wizard-model-input" and sec == "model":
+            from ziro.state.env_store import PROVIDER_ENV
+
             model = event.value.strip()
             if model:
-                persist_env({"OPENROUTER_MODEL": model})
+                persist_env({PROVIDER_ENV[self._provider]["model"]: model})
                 self.sections_changed.add("model")
             self._advance()
 
     @work(exclusive=True)
     async def _validate_key(self, key: str) -> None:
+        from ziro.state.env_store import PROVIDER_ENV
+
         status = self.query_one("#wizard-status", Static)
         status.update("validating…")
-        verdict = await check_openrouter_key(key)
+        verdict = await check_provider_key(self._provider, key)
         if verdict == "ok" or (verdict == "network" and self._network_soft_fail):
-            persist_env({"OPENROUTER_API_KEY": key})
+            persist_env({PROVIDER_ENV[self._provider]["key"]: key})
             self._key_saved = True
             self.sections_changed.add("key")
             note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
@@ -292,15 +319,22 @@ class WizardScreen(ModalScreen[bool | str]):
             self._advance()
         elif verdict == "network":
             self._network_soft_fail = True
-            status.update("Could not reach openrouter.ai — press Enter again to save anyway.")
+            status.update("Could not reach the provider — press Enter again to save anyway.")
         else:
-            status.update("That key looks invalid (401 from OpenRouter) — check and retry.")
+            status.update("That key looks invalid — check it and retry.")
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self._esc_quit_armed = False
         sec = self._section()
-        if sec == "model" and event.option_list.id == "wizard-model-list":
-            persist_env({"OPENROUTER_MODEL": str(event.option.id)})
+        if sec == "provider" and event.option_list.id == "wizard-provider-list":
+            self._provider = str(event.option.id)
+            persist_env({"ZIRO_LLM_PROVIDER": self._provider})
+            self.sections_changed.add("provider")
+            self._advance()
+        elif sec == "model" and event.option_list.id == "wizard-model-list":
+            from ziro.state.env_store import PROVIDER_ENV
+
+            persist_env({PROVIDER_ENV[self._provider]["model"]: str(event.option.id)})
             self.sections_changed.add("model")
             self._advance()
         elif sec == "theme" and event.option_list.id == "wizard-theme-list":
@@ -337,8 +371,9 @@ class WizardScreen(ModalScreen[bool | str]):
 
 
 _SETTINGS_ROWS = [
-    ("key", "API key — OpenRouter credential (validated)"),
-    ("model", "Default model — used by agents without a pinned model"),
+    ("provider", "LLM provider — default provider + its key + model"),
+    ("key", "API key — the default provider's credential (validated)"),
+    ("model", "Default model — for the default provider"),
     ("theme", "Theme — live preview + persisted"),
     ("advanced", "Langfuse & database — DATABASE_URL applies next launch"),
 ]
@@ -377,15 +412,19 @@ class SettingsScreen(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         section = str(event.option.id)
-        screen = WizardScreen(sections=(section,))
+        # The "provider" row opens the full provider sub-flow (provider → key →
+        # model), since switching provider usually means entering a new key and
+        # picking a model for it too — not just the bare provider picker.
+        sections = ("provider", "key", "model") if section == "provider" else (section,)
+        screen = WizardScreen(sections=sections)
 
         def _done(_ok: bool | str | None) -> None:
             # Visited ≠ edited: an Esc-skipped section also dismisses True, and a
             # B2 Ctrl+B (BACK) from a single-section wizard behaves the same way —
             # both gate on the wizard's real-persist ledger, so merely opening or
             # backing out of a section never triggers a spurious rebind (llm
-            # rebuild / langfuse reset).
-            if section in screen.sections_changed:
+            # rebuild / langfuse reset). Any real persist in the sub-flow counts.
+            if screen.sections_changed:
                 self._edited = section
 
         self.app.push_screen(screen, _done)
