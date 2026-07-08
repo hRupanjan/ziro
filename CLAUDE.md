@@ -231,10 +231,12 @@ providers fail fast rather than silently falling back.
   `/`→openrouter, `claude-*`→anthropic heuristic backstop); otherwise
   provider-first: the provider decides and the model follows the agent pin only
   when compatible, else the provider default (`config.compatible_model`, shared
-  by `get_agent_llm` + `TurnRunner`). A `/model` or `/settings` provider switch
-  made in a thread overrides the agent's pinned model, persists to
-  `threads.json` (`threads_index.set_thread_llm`/`thread_llm`), and is restored
-  on resume. `/model` lists the *active* provider's catalog. See
+  by `get_agent_llm` + `TurnRunner`). In the TUI (the `TurnRunner` path), a
+  `/model` or `/settings` provider switch made in a thread overrides the agent's
+  pinned model, persists to `threads.json`
+  (`threads_index.set_thread_llm`/`thread_llm`), and is restored on resume; the
+  rich-REPL `ChatSession` is not yet provider-aware (deferred). `/model` lists
+  the *active* provider's catalog. See
   `docs/superpowers/specs/2026-07-08-provider-model-coupling-design.md`.
 - See `docs/superpowers/specs/2026-07-02-llm-adapter-design.md`,
   `docs/superpowers/specs/2026-07-03-catalog-provider-filter-design.md`, and
