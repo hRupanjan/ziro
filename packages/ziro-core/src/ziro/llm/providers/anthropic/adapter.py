@@ -1,14 +1,9 @@
-"""AnthropicAdapter — INERT reference scaffold. NOT wired to any SDK.
+"""AnthropicAdapter: the LLMAdapter backed by langchain-anthropic's ChatAnthropic.
 
-This file shows the exact shape a native Anthropic adapter takes so a developer
-can fill it in. Every real SDK touch-point is marked ``# WIRE HERE``. Nothing here
-runs: the class is not registered (see ``ziro.llm.registry._PROVIDERS``), and its
-call methods raise ``NotImplementedError``.
-
-To wire it: install the ``anthropic`` SDK, uncomment the ``# WIRE HERE`` blocks,
-implement the method bodies, set ``stub=False`` in ``__init__.py``'s ``PROVIDER``,
-and uncomment the registry line in ``ziro.llm.registry``.
-"""
+Mirrors OpenrouterAdapter (retry applied once at construction / re-applied on
+bind_tools). ``ChatAnthropic`` is imported function-locally in ``build()`` so the
+SDK loads only when a turn builds an adapter — reads of the registry / catalog
+stay torch-free."""
 
 from __future__ import annotations
 
@@ -16,66 +11,92 @@ from collections.abc import AsyncIterator, Iterator
 
 from langchain_core.language_models import LanguageModelInput
 from langchain_core.messages import BaseMessage, BaseMessageChunk
-from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
+from pydantic import SecretStr
 
-from ziro.core.retry import RetryConfig
+from ziro.core.retry import RetryConfig, apply_retry
 from ziro.llm.adapter import LLMAdapter
 from ziro.llm.models import Connection, GenParams
+from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
-_STUB_MSG = "anthropic adapter is a scaffold — see the WIRE HERE markers to implement"
+_CAPS = AnthropicCapabilities()
+_THINKING_BUDGET = {"low": 1024, "medium": 4096, "high": 16384}
 
 
 class AnthropicAdapter(LLMAdapter):
     def __init__(self, chat_client, retry_cfg: RetryConfig | None = None):
-        self._client = chat_client
+        self._chat_client = chat_client
         self._retry_cfg = retry_cfg or RetryConfig()
+        self._runnable: Runnable = apply_retry(chat_client, self._retry_cfg)
 
     @classmethod
     def build(
-        cls,
-        *,
-        model: str,
-        connection: Connection,
-        params: GenParams,
+        cls, *, model: str, connection: Connection, params: GenParams,
         retry_cfg: RetryConfig | None = None,
     ) -> "AnthropicAdapter":
-        # WIRE HERE: build the native client, e.g.
-        #   from langchain_anthropic import ChatAnthropic
-        #   client = ChatAnthropic(
-        #       model=model,
-        #       api_key=connection.api_key,
-        #       max_tokens=params.max_tokens,
-        #       thinking={"type": "enabled"} if params.reasoning_effort else None,
-        #   )
-        #   return cls(client, retry_cfg)
-        raise NotImplementedError(_STUB_MSG)
+        from langchain_anthropic import ChatAnthropic
+
+        # Anthropic REQUIRES max_tokens.
+        max_tokens = params.max_tokens or _CAPS.max_completion_tokens(model) or 4096
+        kwargs: dict = {}
+        effort = (params.reasoning_effort or "").strip().lower()
+        if effort in _THINKING_BUDGET:
+            budget = _THINKING_BUDGET[effort]
+            if max_tokens <= budget:
+                max_tokens = budget + 1024  # Anthropic requires max_tokens > budget
+            kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        elif params.temperature is not None:
+            # temperature is disallowed together with thinking, so only when off.
+            kwargs["temperature"] = params.temperature
+
+        chat_client = ChatAnthropic(
+            model=model,
+            api_key=SecretStr(connection.api_key),
+            max_tokens=max_tokens,
+            **kwargs,
+        )
+        return cls(chat_client, retry_cfg)
 
     @property
     def model(self) -> str:
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE: return self._client.model
+        return self._chat_client.model
+
+    @property
+    def chat_client(self):
+        """Escape hatch to the raw, un-retried client — for introspection/tests."""
+        return self._chat_client
+
+    @property
+    def runnable(self) -> Runnable:
+        return self._runnable
 
     def invoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE: return self._client.invoke(messages, config)
+        return self._runnable.invoke(messages, config)
 
     async def ainvoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE: return await self._client.ainvoke(...)
+        return await self._runnable.ainvoke(messages, config)
 
     def stream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> Iterator[BaseMessageChunk]:
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE: yield from self._client.stream(...)
+        yield from self._runnable.stream(messages, config)
 
-    def astream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> AsyncIterator[BaseMessageChunk]:
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE: async for c in self._client.astream(...): yield c
+    async def astream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> AsyncIterator[BaseMessageChunk]:
+        async for chunk in self._runnable.astream(messages, config):
+            yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "AnthropicAdapter":
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE: wrap self._client.bind_tools(tools)
+        bound = self._chat_client.bind_tools(tools)
+        new = AnthropicAdapter.__new__(AnthropicAdapter)
+        new._chat_client = self._chat_client
+        new._retry_cfg = self._retry_cfg
+        new._runnable = apply_retry(bound, self._retry_cfg)
+        return new
 
     def context_window(self) -> int | None:
-        # WIRE HERE (optional): delegate to AnthropicCapabilities().context_length(self.model)
-        raise NotImplementedError(_STUB_MSG)
+        return _CAPS.context_length(self.model)
 
     def max_output_tokens(self) -> int | None:
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE
+        return _CAPS.max_completion_tokens(self.model)
 
     def supports(self, parameter: str) -> bool | None:
-        raise NotImplementedError(_STUB_MSG)  # WIRE HERE
+        return _CAPS.supports_parameter(self.model, parameter)
