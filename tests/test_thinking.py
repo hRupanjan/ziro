@@ -331,6 +331,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
     class _Prof:
         agent_id = "a"
         model = profile_model
+        provider = None
         reasoning_effort = None
 
         def load_compaction_config(self):
@@ -340,6 +341,11 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
 
         def load_tool_policy(self):
             return {"core_tools": []}
+
+        def load_retry_config(self):
+            from ziro.core.retry import RetryConfig
+
+            return RetryConfig()
 
     sess = ChatSession(
         user_id="u", profile=_Prof(), thread_id="t",
@@ -351,14 +357,17 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
     calls: dict = {"get_llm": [], "get_agent_llm": [], "build_graph": 0,
                    "register": 0}
 
+    import app.commands.session as sess_mod
     import ziro.core.config as config
-    import ziro.graph.graph as graphmod
     import ziro.tools.bootstrap as bootstrap
     import ziro.compaction.window as window
 
-    monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
+    monkeypatch.setattr(
+        window, "resolve_output_budget", lambda model, cfg, provider=None: 1000
+    )
 
-    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None):
+    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None, provider=None,
+                      retry_cfg=None):
         calls["get_llm"].append((model, reasoning_effort))
         return "LLM"
 
@@ -368,7 +377,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
 
     monkeypatch.setattr(config, "get_llm", fake_get_llm)
     monkeypatch.setattr(config, "get_agent_llm", fake_get_agent_llm)
-    monkeypatch.setattr(graphmod, "build_graph",
+    monkeypatch.setattr(sess_mod, "build_graph",
                         lambda *a, **k: calls.__setitem__("build_graph",
                                                           calls["build_graph"] + 1) or "GRAPH")
     monkeypatch.setattr(bootstrap, "register_subagent_tools",

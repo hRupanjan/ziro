@@ -36,6 +36,9 @@ class FakeProfile:
     agent_id: str = "researcher"
     description: str = "a research aide"
     model: str | None = None
+    # F: provider↔model coupling — rebuild_for_agent/rebuild_for_model now read
+    # this (mirroring the real AgentProfile.provider field).
+    provider: str | None = None
     enabled: bool = True
     # B4: /voice's lazy-build + guided-setup path reads this.
     voice_enabled: bool = False
@@ -44,6 +47,11 @@ class FakeProfile:
         from ziro.voice.models import VoiceConfig
 
         return VoiceConfig(enabled=self.voice_enabled)
+
+    def load_retry_config(self):
+        from ziro.core.retry import RetryConfig
+
+        return RetryConfig()
 
 
 def make_session(**kw: Any) -> ChatSession:
@@ -425,8 +433,8 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
         lambda **kw: object(),
     )
     monkeypatch.setattr(
-        "ziro.graph.graph.build_graph",
-        lambda llm, store, cp, registry, profile: "NEW_GRAPH",
+        sess_mod, "build_graph",
+        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_GRAPH",
     )
 
     s = make_session()
@@ -438,6 +446,7 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     assert s.tool_registry == "NEW_REG"
     assert s.graph == "NEW_GRAPH"
     assert s.active_model == "env/model"
+    assert s.active_provider == "openrouter"  # new_profile.provider is None → global default
     # N2: switching agent KEEPS the current thread + its history (previously this
     # minted a fresh thread_id, throwing the conversation away).
     assert s.thread_id == old_thread
@@ -475,14 +484,18 @@ def test_rebuild_for_agent_rejects_disabled(monkeypatch):
 
 
 def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
+    import app.commands.session as sess_mod
+
     s = make_session(llm="OLD", tool_registry="REG", graph="OLD_G")
     s.profile.load_compaction_config = lambda: object()  # type: ignore[attr-defined]
     s.profile.load_tool_policy = lambda: {"core_tools": []}  # type: ignore[attr-defined]
 
-    monkeypatch.setattr("ziro.compaction.window.resolve_output_budget", lambda m, c: 1024)
+    monkeypatch.setattr(
+        "ziro.compaction.window.resolve_output_budget", lambda m, c, p=None: 1024
+    )
     monkeypatch.setattr(
         "ziro.core.config.get_llm",
-        lambda m, max_tokens, reasoning_effort=None: "NEW_LLM",
+        lambda m, max_tokens, reasoning_effort=None, provider=None, retry_cfg=None: "NEW_LLM",
     )
     monkeypatch.setattr(
         "ziro.tools.bootstrap.register_subagent_tools", lambda reg, ctx, prof: None
@@ -491,13 +504,14 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
         "ziro.subagents.orchestrator.SpawnContext", lambda **kw: object()
     )
     monkeypatch.setattr(
-        "ziro.graph.graph.build_graph",
-        lambda llm, store, cp, registry, profile: "NEW_G",
+        sess_mod, "build_graph",
+        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_G",
     )
 
     asyncio.run(s.rebuild_for_model("vendor/new-model"))
     assert s.llm == "NEW_LLM"
     assert s.active_model == "vendor/new-model"
+    assert s.active_provider == "openrouter"  # inferred from the "vendor/..." id
     assert s.tool_registry == "REG"  # registry identity unchanged
     assert s.graph == "NEW_G"
 
