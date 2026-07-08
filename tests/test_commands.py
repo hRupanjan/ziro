@@ -386,11 +386,32 @@ def test_save_on_unreadable_state_writes_empty(tmp_path):
 # ChatSession rebuilds (stubbed deps)
 # --------------------------------------------------------------------------- #
 
-def test_switch_and_clear_touch_only_thread_and_config():
+def test_clear_touches_only_thread_and_config():
     s = make_session(llm="LLM", tool_registry="REG", graph="GRAPH")
+    old_thread = s.thread_id
+    s.clear_thread()
+    assert s.thread_id != old_thread
+    # llm/registry/graph identity unchanged
+    assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
+
+
+def test_switch_thread_no_rebuild_when_resolved_pair_unchanged(monkeypatch):
+    """switch_thread resolves a no-choice thread's (provider, model) to the
+    agent's current default pair (F: switch_thread light rebind). When that
+    resolved pair equals the session's current pair, it's a config-only swap —
+    no llm/graph rebuild (mirrors TurnRunner.switch_thread's no-op branch)."""
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr(
+        "ziro.core.config.compatible_model", lambda pinned, provider: "default/model"
+    )
+    monkeypatch.setattr("ziro.state.threads_index.thread_llm", lambda tid: (None, None))
+    s = make_session(
+        llm="LLM", tool_registry="REG", graph="GRAPH",
+        active_provider="openrouter", active_model="default/model",
+    )
     s.switch_thread("newthread")
     assert s.thread_id == "newthread"
-    # llm/registry/graph identity unchanged
+    # resolved pair == current pair -> no rebuild
     assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
 
 

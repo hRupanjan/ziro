@@ -19,6 +19,10 @@ class _FakeProfile:
     agent_id: str = "researcher"
     name: str | None = "Researcher"
     model: str | None = None
+    # F: provider↔model coupling — ChatSession.switch_thread (and other rebuild
+    # paths) always reads this, even on a fake profile reused outside the TUI
+    # snapshot tests (e.g. tests/test_onboarding_commands.py's _session()).
+    provider: str | None = None
     description: str = "a fake agent"
     enabled: bool = True
     voice_enabled: bool = False
