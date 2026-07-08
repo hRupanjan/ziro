@@ -40,6 +40,7 @@ class _SnapRunner:
     profile: _FakeProfile = field(default_factory=_FakeProfile)
     thread_id: str = "t1"
     active_model: str = "anthropic/claude-x"
+    active_provider: str | None = None
     reasoning_effort: str | None = "medium"
 
     def startup_status(self) -> dict:

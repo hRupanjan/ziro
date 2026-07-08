@@ -68,6 +68,7 @@ class ScriptedRunner:
     profile: _DemoProfile = field(default_factory=_DemoProfile)
     thread_id: str = "demo-thread"
     active_model: str = "anthropic/claude-x"
+    active_provider: str | None = None
     reasoning_effort: str | None = "medium"
     runs: list[_DemoHuman] = field(default_factory=list)
 

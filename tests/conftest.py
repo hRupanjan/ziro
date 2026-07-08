@@ -28,6 +28,17 @@ def pytest_pyfunc_call(pyfuncitem):
 
 
 @pytest.fixture(autouse=True)
+def _neutralize_default_provider(monkeypatch):
+    """Isolate every test from a machine-level ``ZIRO_LLM_PROVIDER`` (e.g. a
+    developer's ``~/.ziro/.env`` pinning a non-openrouter default). Most tests
+    assume the OpenRouter default provider/model; a polluted env would flip
+    ``get_default_provider()`` and build an ``AnthropicAdapter`` where OpenRouter
+    is expected. A test that needs a specific default sets it via
+    ``monkeypatch.setenv``, which overrides this."""
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_active_flavour():
     """flavour-core: a leaked process-global active flavour would corrupt later
     tests in this session (policy overlays, agent filtering, ...). Reset it

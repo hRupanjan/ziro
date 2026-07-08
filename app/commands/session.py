@@ -379,9 +379,11 @@ class ChatSession:
         this can leave ``active_model``/``active_provider`` DISPLAYING a pair the
         live ``self.llm``/``self.graph`` weren't rebuilt for (see below).
         Deliberately does NOT rebuild llm/registry/graph here — this method stays
-        sync/light (unlike TurnRunner's async switch_thread, which conditionally
-        does a light graph-only rebind when the restored pair actually differs);
-        see the task report for why that's a known, accepted gap for now."""
+        sync/light (unlike TurnRunner's switch_thread, which conditionally does a
+        light graph-only rebind when the restored pair actually differs). The
+        restored pair takes effect on the next rebuild (/model, /agent, /think);
+        a REPL /thread resume onto a different sticky model shows the new pair but
+        keeps the prior llm until then — a known, accepted gap for the REPL path."""
         from ziro.state.threads_index import thread_llm
 
         self._close_bash_session()
