@@ -2,7 +2,7 @@
 name: Scout
 description: Focused research scout — gathers and reports grounded findings
 enabled: true
-model: deepseek/deepseek-v4-flash
+# model: inherited — subagents run on the active provider's <PROVIDER>_SUBAGENT_MODELS list
 tools:
   - rag:search_rag
   - rag:search_skills
