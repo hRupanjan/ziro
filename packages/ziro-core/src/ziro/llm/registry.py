@@ -40,6 +40,12 @@ def get_provider(provider: str | None) -> ProviderSpec:
     return spec
 
 
+def available_providers() -> list[str]:
+    """Sorted names of registered, non-stub providers (for the provider picker).
+    Torch-free — reads _PROVIDERS, never builds an adapter."""
+    return sorted(name for name, spec in _PROVIDERS.items() if not spec.stub)
+
+
 def build_adapter(
     provider: str | None,
     *,

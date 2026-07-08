@@ -69,3 +69,11 @@ def test_anthropic_is_not_registered():
     from ziro.llm.registry import _PROVIDERS
 
     assert "anthropic" not in _PROVIDERS
+
+
+def test_available_providers_lists_registered_non_stub():
+    from ziro.llm.registry import available_providers
+
+    provs = available_providers()
+    assert "openrouter" in provs
+    assert provs == sorted(provs)  # sorted
