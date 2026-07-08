@@ -19,13 +19,31 @@ from ziro.state.fileio import atomic_write_text
 # The keys the wizard / settings screen may write. Anything else in the file
 # is preserved verbatim on merge but never authored by us.
 USER_ENV_KEYS: tuple[str, ...] = (
+    "ZIRO_LLM_PROVIDER",
+    "ZIRO_REASONING_EFFORT",
     "OPENROUTER_API_KEY",
     "OPENROUTER_MODEL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
     "LANGFUSE_HOST",
     "DATABASE_URL",
 )
+
+# The global default-provider selector, and each provider's key/model env names.
+# This is the config-free single source of truth the wizard AND config read.
+DEFAULT_PROVIDER_ENV = "ZIRO_LLM_PROVIDER"
+PROVIDER_ENV: dict[str, dict[str, str]] = {
+    "openrouter": {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"},
+    "anthropic": {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"},
+}
+
+
+def default_provider() -> str:
+    """The global default provider from env; unknown → openrouter (never crash)."""
+    p = os.environ.get(DEFAULT_PROVIDER_ENV, "openrouter")
+    return p if p in PROVIDER_ENV else "openrouter"
 
 
 def user_env_path() -> Path:
@@ -88,7 +106,9 @@ def load_env_layers() -> None:
         load_dotenv(user_env)
 
 
-def api_key_present() -> bool:
-    """True when OPENROUTER_API_KEY is resolvable from any layer."""
+def api_key_present(provider: str | None = None) -> bool:
+    """True when the API key for ``provider`` (default: the global default
+    provider) is resolvable from any env layer."""
     load_env_layers()
-    return bool(os.environ.get("OPENROUTER_API_KEY"))
+    prov = provider if provider in PROVIDER_ENV else default_provider()
+    return bool(os.environ.get(PROVIDER_ENV[prov]["key"]))
