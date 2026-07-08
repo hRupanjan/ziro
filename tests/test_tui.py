@@ -2849,3 +2849,27 @@ async def test_model_picker_uses_active_provider(monkeypatch):
     modal._all_models = list_models(modal._provider)
     assert seen["provider"] == "anthropic"
     assert modal._all_models == ["claude-sonnet-5"]
+
+
+def test_context_meter_passes_active_provider(monkeypatch):
+    from app.tui.widgets import ContextMeter
+
+    seen = {}
+
+    def _fake_gauge(used, model, cfg, provider=None):
+        seen["provider"] = provider
+        from ziro.compaction.window import BudgetGauge
+
+        return BudgetGauge(used=used, usable=100, trigger=80, window=200)
+
+    monkeypatch.setattr("ziro.compaction.window.resolve_budget_gauge", _fake_gauge)
+
+    from ziro.compaction.models import CompactionConfig
+
+    m = ContextMeter()
+    m.configure(model="claude-sonnet-5", cfg=CompactionConfig(), provider="anthropic")
+    assert m._provider == "anthropic"
+    # simulate update_usage's gauge call (update_usage imports resolve_budget_gauge
+    # function-locally, so this exercises the same patched symbol it would use)
+    m.update_usage(10)
+    assert seen["provider"] == "anthropic"

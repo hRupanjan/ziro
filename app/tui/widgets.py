@@ -736,6 +736,7 @@ class ContextMeter(Static):
         super().__init__(*args, **kwargs)
         self._cfg: "CompactionConfig | None" = None
         self._model: str | None = None
+        self._provider: str | None = None
 
     def on_mount(self) -> None:
         self.display = False  # nothing to show until usage is known and >= 50%
@@ -748,11 +749,15 @@ class ContextMeter(Static):
             init=False,
         )
 
-    def configure(self, *, model: str | None, cfg: "CompactionConfig") -> None:
-        """Bind the active model + the agent's compaction config (called on mount and
-        on every /agent or /model switch, so the denominator tracks the session)."""
+    def configure(
+        self, *, model: str | None, cfg: "CompactionConfig", provider: str | None = None,
+    ) -> None:
+        """Bind the active model + provider + the agent's compaction config (called on
+        mount and on every /agent or /model switch, so the denominator tracks the
+        session)."""
         self._model = model
         self._cfg = cfg
+        self._provider = provider
 
     def update_usage(self, used_tokens: int | None) -> None:
         """Recompute + repaint from a usage total (or hide if usage is unknown).
@@ -764,7 +769,7 @@ class ContextMeter(Static):
         if used_tokens is None or self._cfg is None:
             self.display = False
             return
-        gauge = resolve_budget_gauge(used_tokens, self._model, self._cfg)
+        gauge = resolve_budget_gauge(used_tokens, self._model, self._cfg, self._provider)
         if gauge.used_pct < self.REVEAL_PCT:
             self.display = False
             return

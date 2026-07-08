@@ -572,7 +572,8 @@ class ZiroTUI(App):
         if cfg_loader is not None:
             try:
                 self.query_one(ContextMeter).configure(
-                    model=self.runner.active_model, cfg=cfg_loader())
+                    model=self.runner.active_model, cfg=cfg_loader(),
+                    provider=self.runner.active_provider)
             except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
                 pass
 
