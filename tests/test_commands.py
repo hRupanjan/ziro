@@ -178,6 +178,9 @@ def test_make_config_shape():
         # flavour-core (Phase C): no flavour was passed to make_session() here —
         # graph nodes fall back to keying memory on agent_id.
         "flavour": None,
+        # SF-Task 2: no active_provider was set on this fake session — subagents
+        # fall back to their own default when the parent carries none.
+        "provider": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 

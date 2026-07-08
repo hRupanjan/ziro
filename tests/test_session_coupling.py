@@ -109,9 +109,29 @@ def test_switch_thread_no_rebuild_when_stored_pair_matches_current(monkeypatch):
     assert calls == []  # no rebuild triggered
 
 
+def test_make_config_carries_active_provider():
+    """SF-Task 2: _make_config's configurable carries the session's live
+    active_provider, so run_subagent (SF-Task 3) can read it and hand it down
+    to a spawned child instead of the child pinning its own default."""
+    import app.commands.session as s
+
+    sess = s.ChatSession.__new__(s.ChatSession)  # bypass full __init__
+    sess.profile = _FakeProfile()
+    sess.user_id = "u1"
+    sess.thread_id = "u1_default_aa11"
+    sess.flavour = None
+    sess.langfuse_handler = None
+    sess.active_provider = "anthropic"
+
+    cfg = sess._make_config()
+
+    assert cfg["configurable"]["provider"] == sess.active_provider == "anthropic"
+
+
 class _FakeProfile:
     provider = None
     model = "minimax/minimax-m3"
+    agent_id = "default"
     def load_compaction_config(self):
         from ziro.compaction.models import CompactionConfig
         return CompactionConfig()

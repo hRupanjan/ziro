@@ -131,3 +131,11 @@ def test_switch_agent_keeps_explicit_model_override(monkeypatch):
     assert r.profile.agent_id == "other"          # the switch itself did happen
     assert r.model_override == "claude-opus-4-8"  # but the thread's explicit choice survived
     assert r.active_model == "claude-opus-4-8"
+
+
+def test_build_config_carries_active_provider(monkeypatch):
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    monkeypatch.setattr("ziro.core.config.get_default_model", lambda p=None: "claude-sonnet-5")
+    r = _runner(monkeypatch)  # the file's helper; default agent, no override
+    cfg = r._build_config()
+    assert cfg["configurable"]["provider"] == r.active_provider

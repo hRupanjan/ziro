@@ -176,6 +176,8 @@ class ChatSession:
                 # shares one memory), superseding the retired N2 agent-pinned
                 # memory-key mechanism. None (no flavour) falls back to agent_id.
                 "flavour": self.flavour,
+                # Subagents inherit the session's live provider (they never pin one).
+                "provider": self.active_provider,
             },
         }
         if self.langfuse_handler is not None:
