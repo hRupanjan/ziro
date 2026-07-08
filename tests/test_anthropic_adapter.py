@@ -54,12 +54,21 @@ def test_build_returns_adapter_and_forces_max_tokens():
     assert adapter.chat_client.kwargs["max_tokens"] == 64_000
 
 
-def test_reasoning_effort_maps_to_thinking_and_drops_temperature():
+def test_reasoning_effort_maps_to_adaptive_thinking_and_drops_temperature():
+    # Current Claude models (e.g. claude-sonnet-5) reject the old
+    # thinking={"type":"enabled","budget_tokens"} — use adaptive + output_config.effort.
     adapter = _build(reasoning_effort="high", temperature=0.7, max_tokens=1000)
     kw = adapter.chat_client.kwargs
-    assert kw["thinking"] == {"type": "enabled", "budget_tokens": 16384}
-    assert kw["max_tokens"] > 16384          # bumped above the budget
+    assert kw["thinking"] == {"type": "adaptive"}
+    assert kw["output_config"] == {"effort": "high"}
     assert "temperature" not in kw           # dropped when thinking is on
+
+
+def test_off_effort_sends_no_thinking():
+    adapter = _build(reasoning_effort="off", temperature=0.2, max_tokens=500)
+    kw = adapter.chat_client.kwargs
+    assert "thinking" not in kw and "output_config" not in kw
+    assert kw["temperature"] == 0.2          # temperature applies when thinking is off
 
 
 def test_temperature_passes_when_no_thinking():

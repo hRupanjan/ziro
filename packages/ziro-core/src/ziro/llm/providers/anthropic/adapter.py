@@ -21,7 +21,10 @@ from ziro.llm.models import Connection, GenParams
 from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
 _CAPS = AnthropicCapabilities()
-_THINKING_BUDGET = {"low": 1024, "medium": 4096, "high": 16384}
+# Current Anthropic thinking API (Claude 4.5/5): adaptive thinking + effort control
+# (output_config.effort). The older thinking={"type":"enabled","budget_tokens":N} is
+# REJECTED by these models ("thinking.type.enabled is not supported for this model").
+_THINKING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 class AnthropicAdapter(LLMAdapter):
@@ -41,11 +44,10 @@ class AnthropicAdapter(LLMAdapter):
         max_tokens = params.max_tokens or _CAPS.max_completion_tokens(model) or 4096
         kwargs: dict = {}
         effort = (params.reasoning_effort or "").strip().lower()
-        if effort in _THINKING_BUDGET:
-            budget = _THINKING_BUDGET[effort]
-            if max_tokens <= budget:
-                max_tokens = budget + 1024  # Anthropic requires max_tokens > budget
-            kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
+        if effort in _THINKING_EFFORTS:
+            # Adaptive thinking + effort control — the API these models accept.
+            kwargs["thinking"] = {"type": "adaptive"}
+            kwargs["output_config"] = {"effort": effort}
         elif params.temperature is not None:
             # temperature is disallowed together with thinking, so only when off.
             kwargs["temperature"] = params.temperature
