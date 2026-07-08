@@ -74,6 +74,22 @@ def _clear_reasoning_effort_env(monkeypatch):
     monkeypatch.delenv("ZIRO_REASONING_EFFORT", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _sandbox_state_files(tmp_path, monkeypatch):
+    """provider↔model coupling: TurnRunner.__init__/switch_model now read/write
+    the threads index (``thread_llm``/``set_thread_llm``) for the runner's
+    thread_id. The ``_make_runner*`` helpers below all use the generic
+    ``thread_id="t"`` with no per-test monkeypatch of the index — without this,
+    a real switch (e.g. ``test_runner_switch_model_preserves_effort``) writes an
+    actual entry to the dev checkout's ``data/threads.json`` under key "t",
+    which then leaks into every later run's ``thread_llm("t")`` read (a
+    resolved-pair-becomes-sticky order-dependent flake). Point the workspace/user
+    roots at a tmp dir so this module never touches real state."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    (tmp_path / "ws").mkdir()
+
+
 # ===========================================================================
 # get_llm — effort resolution matrix
 # ===========================================================================
@@ -512,6 +528,11 @@ def _make_runner(monkeypatch, *, model=None, profile_model=None,
 
             return CompactionConfig()
 
+        def load_retry_config(self):
+            from ziro.core.retry import RetryConfig
+
+            return RetryConfig()
+
     prof = _Prof()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
     monkeypatch.setattr(runner_mod, "select_profile",
@@ -535,14 +556,19 @@ def test_runner_build_llm_threads_effort_override_path(monkeypatch):
         window, "resolve_output_budget", lambda model, cfg, provider=None: 1000
     )
 
-    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None):
+    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None,
+                     provider=None, retry_cfg=None):
         captured["model"] = model
         captured["effort"] = reasoning_effort
+        captured["provider"] = provider
         return "LLM"
 
     monkeypatch.setattr(config, "get_llm", fake_get_llm)
     r._build_llm()
-    assert captured == {"model": "override/model", "effort": "high"}
+    # provider↔model coupling: an OpenRouter-shaped override ("vendor/slug")
+    # threads provider="openrouter" through to get_llm — the missing link that
+    # used to send an overridden model to the wrong API.
+    assert captured == {"model": "override/model", "effort": "high", "provider": "openrouter"}
 
 
 def test_runner_build_llm_threads_effort_agent_path(monkeypatch):

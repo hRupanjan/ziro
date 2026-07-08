@@ -46,7 +46,7 @@ from ziro.graph.interrupts import (
 from ziro.graph.state import collect_turn_reply, extract_text
 from ziro.io.attachments import build_human_message, parse_attachments
 from ziro.core.agent_profiles import select_profile
-from ziro.core.config import get_agent_llm, get_default_model, get_langfuse_handler
+from ziro.core.config import get_agent_llm, get_langfuse_handler
 from ziro.core.thread_titles import maybe_title_thread
 from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
@@ -154,6 +154,7 @@ class TurnRunner:
         thread_id: str | None,
         interactive: bool,
         model: str | None = None,
+        provider: str | None = None,
         reasoning_effort: str | None = None,
         flavour: str | None = None,
         profile=None,
@@ -194,12 +195,20 @@ class TurnRunner:
         self.thread_id = (
             thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
         )
-        # /model override (F14) takes precedence over the agent's pinned model.
-        self.model_override = model
+        # F: provider↔model coupling. Precedence for a thread's pair: an explicit
+        # --model/--provider flag, else a resumed thread's stored choice, else the
+        # agent/global defaults (resolved live in _resolve_provider_model). A
+        # /model or provider switch made in the thread overrides the agent pin and
+        # sticks (persisted to threads.json).
+        from ziro.state.threads_index import thread_llm
+
+        stored_provider, stored_model = thread_llm(self.thread_id)
+        self.model_override = model or stored_model
+        self.provider_override = provider or stored_provider
         # F15: live reasoning effort (None ⇒ env / meta.yaml default). /think + Ctrl+T
         # mutate it; /model and /agent preserve it (effort is orthogonal to model/agent).
         self.reasoning_effort = reasoning_effort
-        self.active_model = model or self.profile.model or get_default_model()
+        self.active_provider, self.active_model = self._resolve_provider_model()
         self.attach_cfg = self.profile.load_attachment_config()
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
@@ -246,23 +255,59 @@ class TurnRunner:
             }
         return cfg
 
+    def _resolve_provider_model(self) -> tuple[str, str]:
+        """The coupled (provider, model) for this thread. Explicit MODEL choice
+        wins and carries its provider (thread choice overrides the agent pin);
+        else provider-first — provider decides, model follows (agent pin when
+        compatible, else the provider default). Mirrors config.get_agent_llm."""
+        from ziro.core.config import compatible_model, get_default_provider
+        from ziro.llm.capabilities import provider_of_model
+
+        if self.model_override:
+            provider = (
+                self.provider_override
+                or provider_of_model(self.model_override)
+                or self.profile.provider
+                or get_default_provider()
+            )
+            return provider, self.model_override
+        provider = self.provider_override or self.profile.provider or get_default_provider()
+        return provider, compatible_model(self.profile.model, provider)
+
+    def _persist_thread_llm(self) -> None:
+        """Recompute + expose the active pair; persist it to the thread ONLY when
+        it's an explicit user choice (a default-following thread stores nothing so
+        it keeps tracking the defaults)."""
+        provider, model = self._resolve_provider_model()
+        self.active_provider, self.active_model = provider, model
+        if self.provider_override or self.model_override:
+            from ziro.state.threads_index import set_thread_llm
+
+            set_thread_llm(self.thread_id, provider, model)
+
     def _build_llm(self) -> "BaseChatModel":
-        """Injected adapter (create_agent), or agent llm, or an override-model llm
-        with the correct output budget."""
+        """Injected adapter (create_agent), or the coupled (provider, model) llm.
+
+        No runner-level override → the agent's own resolution (profile effort +
+        the config-layer compatibility backstop). WITH an override, build the
+        resolved pair explicitly, threading the provider — the missing link that
+        sent /model + provider-switch models to the wrong API."""
         if self._injected_llm is not None:
             return self._injected_llm
-        if self.model_override:
-            from ziro.compaction.window import resolve_output_budget
-            from ziro.core.config import get_llm
+        provider, model = self._resolve_provider_model()
+        self.active_provider, self.active_model = provider, model
+        if not self.model_override and not self.provider_override:
+            return get_agent_llm(self.profile, reasoning_effort=self.reasoning_effort)
+        from ziro.compaction.window import resolve_output_budget
+        from ziro.core.config import get_llm
 
-            max_out = resolve_output_budget(
-                self.model_override,
-                self.profile.load_compaction_config(),
-                self.profile.provider,
-            )
-            return get_llm(self.model_override, max_tokens=max_out,
-                           reasoning_effort=self.reasoning_effort)
-        return get_agent_llm(self.profile, reasoning_effort=self.reasoning_effort)
+        max_out = resolve_output_budget(
+            model, self.profile.load_compaction_config(), provider,
+        )
+        return get_llm(
+            model, max_tokens=max_out, reasoning_effort=self.reasoning_effort,
+            provider=provider, retry_cfg=self.profile.load_retry_config(),
+        )
 
     async def _rebuild(self) -> None:
         """Full (re)build: llm → registry (+MCP +F09 subagents) → graph for the
@@ -427,18 +472,30 @@ class TurnRunner:
         if safe_id != profile.agent_id:
             profile = get_agent_profile(safe_id)
         self.profile = profile
-        self.model_override = None
-        self.active_model = profile.model or get_default_model()
+        # Thread choice overrides the agent pin: keep any live /model or /provider
+        # choice across an in-thread agent switch (recomputes active_* for the new
+        # profile). The pin is only the default for a fresh thread.
+        self._persist_thread_llm()
         self.attach_cfg = profile.load_attachment_config()
         await self._rebuild()
 
     async def switch_model(self, model: str) -> None:
-        """/model <id>: override the model and rebind the graph to it. The tool
-        surface + MCP servers are profile-scoped (unchanged by a model swap), so this
-        reuses the live registry/connections — no MCP reconnect. Preserves the live
-        reasoning effort (F15 — effort is orthogonal to model)."""
+        """/model <id>: override the model and rebind the graph to it. The model
+        carries its provider (keeps the pair consistent even for a cross-provider
+        custom id); the choice persists to the thread. Tool surface + MCP are
+        profile-scoped (unchanged), so this reuses the live registry/connections."""
         self.model_override = model
-        self.active_model = model
+        self._persist_thread_llm()
+        self._rebuild_graph()
+
+    async def switch_provider(self, provider: str, model: str | None = None) -> None:
+        """/settings provider row: switch the active provider and land on a valid
+        model for it (``model`` if given, else the provider's compatible default).
+        A provider/model change doesn't touch the tool surface or MCP, so this
+        takes the light graph-only rebind (like /model)."""
+        self.provider_override = provider
+        self.model_override = model
+        self._persist_thread_llm()
         self._rebuild_graph()
 
     async def switch_effort(self, effort: str) -> None:
@@ -451,10 +508,20 @@ class TurnRunner:
         self._rebuild_graph()
 
     def switch_thread(self, thread_id: str) -> None:
-        """/thread <id>: swap the thread id (the checkpointer resumes by id — no
-        graph rebuild needed, same agent + model)."""
+        """/thread <id>: swap the thread id and restore that thread's stored
+        (provider, model) choice (the checkpointer resumes content by id). Same
+        agent + tool surface, so a light graph rebind — only when the pair
+        actually changed — never an MCP reconnect."""
+        from ziro.state.threads_index import thread_llm
+
+        prev = (self.active_provider, self.active_model)
         self.thread_id = thread_id
+        self.provider_override, self.model_override = thread_llm(thread_id)
+        provider, model = self._resolve_provider_model()
+        self.active_provider, self.active_model = provider, model
         self._config = self._build_config()
+        if (provider, model) != prev and self._registry is not None:
+            self._rebuild_graph()
 
     def reset_langfuse(self) -> None:
         """After a stopped turn, hand the next turn a clean langfuse handler. A run

@@ -79,6 +79,7 @@ class _FakeProfile:
     agent_id: str = "fake"
     model: str | None = None
     enabled: bool = True
+    provider: str | None = None
 
     def load_attachment_config(self):
         return _FakeAttachConfig()

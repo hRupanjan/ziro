@@ -8,6 +8,18 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _sandbox_state_files(tmp_path, monkeypatch):
+    """provider↔model coupling: TurnRunner.__init__ now reads the threads index
+    (``thread_llm``) for the runner's thread_id ("t" here, unmocked) — keep it
+    off the dev checkout's real ``data/threads.json``."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    (tmp_path / "ws").mkdir()
+
 
 def _make_runner(monkeypatch, *, interactive):
     import ziro.runtime.runner as runner_mod
@@ -18,6 +30,7 @@ def _make_runner(monkeypatch, *, interactive):
         model = None
         reasoning_effort = None
         enabled = True
+        provider = None
 
         def load_attachment_config(self):
             return object()
