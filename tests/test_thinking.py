@@ -561,6 +561,7 @@ def test_runner_build_llm_threads_effort_override_path(monkeypatch):
         captured["model"] = model
         captured["effort"] = reasoning_effort
         captured["provider"] = provider
+        captured["retry_cfg"] = retry_cfg
         return "LLM"
 
     monkeypatch.setattr(config, "get_llm", fake_get_llm)
@@ -568,7 +569,13 @@ def test_runner_build_llm_threads_effort_override_path(monkeypatch):
     # provider↔model coupling: an OpenRouter-shaped override ("vendor/slug")
     # threads provider="openrouter" through to get_llm — the missing link that
     # used to send an overridden model to the wrong API.
-    assert captured == {"model": "override/model", "effort": "high", "provider": "openrouter"}
+    assert captured["model"] == "override/model"
+    assert captured["effort"] == "high"
+    assert captured["provider"] == "openrouter"
+    # the override path must also thread the agent's retry policy through, not
+    # silently drop it (get_llm's default RetryConfig would mask a misconfigured
+    # per-agent retry policy).
+    assert captured["retry_cfg"] == r.profile.load_retry_config()
 
 
 def test_runner_build_llm_threads_effort_agent_path(monkeypatch):

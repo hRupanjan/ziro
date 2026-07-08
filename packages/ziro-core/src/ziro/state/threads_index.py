@@ -97,7 +97,7 @@ def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> N
     idx = load_index()
     entry = idx.setdefault(thread_id, {
         "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
-        "title_source": "fallback", "flavour": None,
+        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
     })
     entry["provider"] = provider
     entry["model"] = model
