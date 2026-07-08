@@ -1265,18 +1265,15 @@ class ZiroTUI(App):
                         return
                     self._switch(_apply_key(), notice, clear=False)
                 elif section == "provider":
-                    from ziro.core.config import get_default_provider
+                    from ziro.core.config import get_default_model, get_default_provider
 
                     prov = get_default_provider()
-                    notice = f"provider → {prov} (rebinding)"
+                    model = get_default_model(prov)  # the provider's (wizard-picked) default
+                    notice = f"provider → {prov} · {model}"
 
-                    async def _apply_provider() -> None:
+                    async def _apply_provider(p: str = prov, m: str = model) -> None:
                         assert self.runner is not None
-                        # Re-resolve the CURRENT agent so the LLM rebuilds via
-                        # get_agent_llm, which reads the new default provider + its
-                        # model. (The model-override path does not thread provider,
-                        # so switch_model would not pick the new provider up.)
-                        await self.runner.switch_agent(self.runner.profile.agent_id)
+                        await self.runner.switch_provider(p, m)
 
                     if self._defer_or_run(
                         f"[dim]{notice} — queued, applies when this turn "
@@ -1290,7 +1287,7 @@ class ZiroTUI(App):
                     from ziro.core.config import get_default_model
 
                     new_default = get_default_model()
-                    if new_default and self.runner.profile.model is None:
+                    if new_default and new_default != self.runner.active_model:
                         notice = f"model → {new_default}"
 
                         async def _apply_model(m: str = new_default) -> None:
@@ -1307,14 +1304,6 @@ class ZiroTUI(App):
                         ):
                             return
                         self._switch(_apply_model(), notice, clear=False)
-                    elif new_default:
-                        # Pinned agent: the new default doesn't apply here — say
-                        # so instead of silently doing nothing (mirrors the REPL).
-                        self.query_one(TranscriptLog).write(
-                            f"[dim]default model → {new_default} (this agent pins "
-                            f"{self.runner.profile.model}; default applies "
-                            f"elsewhere)[/dim]"
-                        )
                 elif section == "theme":
                     # The wizard theme section already applied the palette live
                     # (apply_theme) and persisted it (set_theme_pref) — but the
