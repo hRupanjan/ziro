@@ -178,3 +178,47 @@ def test_env_accessors_re_read_environment(monkeypatch):
 
     monkeypatch.delenv("DATABASE_URL")
     assert config.use_production() is bool(config.DATABASE_URL)  # falls back to frozen default
+
+
+def test_get_default_provider_env_and_fallback(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    assert config.get_default_provider() == "openrouter"
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "anthropic")
+    assert config.get_default_provider() == "anthropic"
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "bogus")
+    assert config.get_default_provider() == "openrouter"  # unknown degrades
+
+
+def test_get_default_model_is_provider_aware(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    assert config.get_default_model("openrouter") == "google/gemini-2.5-flash-lite"
+    assert config.get_default_model("anthropic") == "claude-sonnet-5"
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-8")
+    assert config.get_default_model("anthropic") == "claude-opus-4-8"
+    # no-arg follows the default provider
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "anthropic")
+    assert config.get_default_model() == "claude-opus-4-8"
+
+
+def test_reasoning_effort_ziro_wins_openrouter_fallback(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.delenv("ZIRO_REASONING_EFFORT", raising=False)
+    monkeypatch.setenv("OPENROUTER_REASONING_EFFORT", "low")
+    assert config.get_reasoning_effort_default() == "low"  # legacy fallback
+    monkeypatch.setenv("ZIRO_REASONING_EFFORT", "high")
+    assert config.get_reasoning_effort_default() == "high"  # new name wins
+
+
+def test_retry_config_ziro_wins_openrouter_fallback(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.setenv("OPENROUTER_MAX_RETRIES", "7")
+    assert config.load_retry_config().max_attempts == 7  # legacy fallback
+    monkeypatch.setenv("ZIRO_MAX_RETRIES", "2")
+    assert config.load_retry_config().max_attempts == 2  # new name wins

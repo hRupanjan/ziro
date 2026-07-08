@@ -58,6 +58,22 @@ def _patch_supports(monkeypatch, value):
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: value)
 
 
+@pytest.fixture(autouse=True)
+def _clear_reasoning_effort_env(monkeypatch):
+    """``get_reasoning_effort_default()`` (config.py) now re-reads
+    ``OPENROUTER_REASONING_EFFORT``/``ZIRO_REASONING_EFFORT`` from the real
+    process environment at call time, so a real ``OPENROUTER_REASONING_EFFORT``
+    set in the repo's ``.env`` (loaded by ``config._load_env()`` at import) would
+    otherwise win over these tests' ``monkeypatch.setattr(config,
+    "OPENROUTER_REASONING_EFFORT", ...)`` module-constant patches, which rely on
+    no real env var being set so the frozen-constant fallback in
+    ``get_reasoning_effort_default`` is reached. Clearing both real env vars here
+    restores that isolation for every test in this module.
+    """
+    monkeypatch.delenv("OPENROUTER_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("ZIRO_REASONING_EFFORT", raising=False)
+
+
 # ===========================================================================
 # get_llm — effort resolution matrix
 # ===========================================================================
