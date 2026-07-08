@@ -228,6 +228,17 @@ rather than silently falling back.
   `OpenrouterAdapter`). It no longer passes connection kwargs;
   `OPENROUTER_BASE_URL`/`OPENROUTER_HEADERS`/`get_api_key()` stay defined there but
   are consumed only by `OpenRouterConnection`.
+- **Global default provider** — `ZIRO_LLM_PROVIDER` (default `openrouter`) is the
+  provider an agent without a pinned `meta.yaml provider:` falls back to.
+  `config.get_default_provider()` / `get_default_model(provider)` /
+  `provider_api_key(provider)` resolve it, and each provider's key/model env names
+  (`OPENROUTER_API_KEY`/`ANTHROPIC_API_KEY`, `OPENROUTER_MODEL`/`ANTHROPIC_MODEL`)
+  live in `env_store.PROVIDER_ENV` — the config-free single source the wizard and
+  config both read. Cross-provider knobs are `ZIRO_*`
+  (`ZIRO_REASONING_EFFORT`/`ZIRO_MAX_RETRIES`/`ZIRO_RETRY_BASE_DELAY`), each with an
+  `OPENROUTER_*` back-compat fallback. An unknown `ZIRO_LLM_PROVIDER` degrades to
+  `openrouter` (never crashes). The provider-first wizard (`WizardScreen` +
+  `SettingsScreen` provider row) and the console `_wizard_console` both configure it.
 - **Provider↔model coupling** — provider and model resolve as ONE coupled pair,
   never independent axes (which caused a provider-switch 404). An explicit model
   choice wins and carries its provider (`capabilities.provider_of_model` — a
