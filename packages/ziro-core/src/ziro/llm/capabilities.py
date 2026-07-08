@@ -19,6 +19,22 @@ def _caps(provider: str | None):
     return get_provider(provider).capabilities
 
 
+def provider_of_model(model: str) -> str | None:
+    """Infer which provider owns a model id — the coupling backstop.
+
+    A deterministic, offline heuristic (NOT a catalog call): OpenRouter ids are
+    ``vendor/slug``; native Anthropic ids start with ``claude``. Unknown ids
+    return ``None`` (the caller keeps the explicit choice / falls back to a
+    default). Extend per provider as new native providers land."""
+    if not model:
+        return None
+    if "/" in model:
+        return "openrouter"
+    if model.lower().startswith("claude"):
+        return "anthropic"
+    return None
+
+
 def list_models(provider: str | None = None) -> list[str]:
     """The active provider's own model list, live from its source."""
     return _caps(provider).list_models()

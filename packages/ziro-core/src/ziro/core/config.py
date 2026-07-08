@@ -73,6 +73,19 @@ def get_default_model(provider: str | None = None) -> str:
     return os.getenv(entry["model"], fallback)
 
 
+def compatible_model(pinned: str | None, provider: str) -> str:
+    """The model to use for ``provider``: the pinned model when it belongs to
+    ``provider`` (or an unknown vendor), else the provider's default. The single
+    "pin-vs-provider-default" decision shared by ``get_agent_llm`` and the runner
+    — keeps provider+model from desyncing when an agent pins a model for a
+    different provider than the active one."""
+    from ziro.llm.capabilities import provider_of_model
+
+    if pinned and provider_of_model(pinned) in (None, provider):
+        return pinned
+    return get_default_model(provider)
+
+
 def get_reasoning_effort_default() -> str:
     # ZIRO_* (generic) wins; OPENROUTER_* kept as a back-compat fallback.
     return os.getenv(
@@ -571,7 +584,7 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
     from ziro.compaction.window import resolve_output_budget
 
     provider = profile.provider or get_default_provider()
-    model = profile.model or get_default_model(provider)
+    model = compatible_model(profile.model, provider)
     cfg = profile.load_compaction_config()
     max_out = resolve_output_budget(model, cfg, provider)
     effort = (
