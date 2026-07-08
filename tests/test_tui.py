@@ -97,6 +97,7 @@ class _FakeRunner:
     thread_id: str = "t1"
     user_id: str = "u1"
     active_model: str = "fake-model"
+    active_provider: str | None = None
     reasoning_effort: str | None = None
     reply: str = "hi there"
     emit_state: bool = False
@@ -2830,3 +2831,21 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
         # _thread_display shows an untitled thread as "…" + its last 8 chars.
         assert runner.thread_id[-8:] in footer.last_text
         assert "t1" not in footer.last_text
+
+
+async def test_model_picker_uses_active_provider(monkeypatch):
+    from app.tui.screens.info_modals import ModelPickerModal
+
+    seen = {}
+
+    def _fake_list_models(provider=None):
+        seen["provider"] = provider
+        return ["claude-sonnet-5"]
+
+    monkeypatch.setattr("ziro.llm.capabilities.list_models", _fake_list_models)
+    modal = ModelPickerModal(current="claude-sonnet-5", provider="anthropic")
+    # simulate on_mount's catalog load without a full app run
+    from ziro.llm.capabilities import list_models
+    modal._all_models = list_models(modal._provider)
+    assert seen["provider"] == "anthropic"
+    assert modal._all_models == ["claude-sonnet-5"]

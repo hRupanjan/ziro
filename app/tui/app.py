@@ -373,11 +373,12 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001
             pass
 
-    @staticmethod
-    def _model_ids() -> list[str]:
+    def _model_ids(self) -> list[str]:
         from ziro.llm.capabilities import list_models
 
-        return list_models()
+        if self.runner is None:
+            return []
+        return list_models(self.runner.active_provider)
 
     def compose(self) -> ComposeResult:
         # Argument providers power the context-aware suggestion list (/agent <id>,
@@ -1156,7 +1157,10 @@ class ZiroTUI(App):
                     self._switch(_apply_model_pick(), notice, clear=False)
 
                 self._hide_suggestions()
-                self.push_screen(ModelPickerModal(self.runner.active_model), _picked_model)
+                self.push_screen(
+                    ModelPickerModal(self.runner.active_model, self.runner.active_provider),
+                    _picked_model,
+                )
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
             return True

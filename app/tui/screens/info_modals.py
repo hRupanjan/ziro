@@ -162,9 +162,10 @@ class ModelPickerModal(ModalScreen[str | None]):
     #model-list { max-height: 14; margin: 1 0; }
     """
 
-    def __init__(self, current: str | None = None) -> None:
+    def __init__(self, current: str | None = None, provider: str | None = None) -> None:
         super().__init__()
         self._current = current
+        self._provider = provider
         self._all_models: list[str] = []
 
     def compose(self) -> ComposeResult:
@@ -186,7 +187,7 @@ class ModelPickerModal(ModalScreen[str | None]):
         from ziro.llm.capabilities import list_models
 
         try:
-            self._all_models = list_models()
+            self._all_models = list_models(self._provider)
         except Exception:  # noqa: BLE001 — offline/uncached catalog → empty list
             self._all_models = []
         self._refresh_options("")
