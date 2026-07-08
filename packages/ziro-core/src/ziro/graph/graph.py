@@ -283,6 +283,17 @@ def build_graph(
     # the concrete tools present in this registry/view before binding.
     core_tools = registry.get(registry.expand(policy["core_tools"]))
 
+    # Don't bind ``search_rag`` when the ``docs`` corpus is empty: an empty RAG index
+    # is useless, yet the persona tells the agent to search it, so the model burns a
+    # turn on "No documents indexed yet" unprompted. Dropping it here (bind-time)
+    # means the model never sees it. It reappears once documents are indexed
+    # (``python -m ziro.rag.indexer <path>``) and the graph is rebuilt. The check is
+    # a torch-free filesystem probe, so the build stays torch-free (F26).
+    from ziro.rag.retriever import rag_has_documents
+
+    if not rag_has_documents():
+        core_tools = [t for t in core_tools if t.name != "search_rag"]
+
     # Meta-tools: the discovery surface — always bound.
     meta_tools = make_meta_tools(
         registry,

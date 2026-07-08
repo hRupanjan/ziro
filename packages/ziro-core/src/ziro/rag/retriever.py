@@ -75,6 +75,22 @@ def _load_vectorstore(collection: str):
     return vs
 
 
+def rag_has_documents() -> bool:
+    """True when the ``docs`` corpus has been indexed — used to decide whether to
+    bind ``search_rag`` at all (an empty index just wastes a turn on "No documents
+    indexed yet", which the model reflexively calls anyway).
+
+    TORCH-FREE by design: a filesystem/env check only. It must NOT call
+    ``get_embeddings()``/``_load_vectorstore()`` because it runs on the torch-free
+    graph-build path (F26). Dev/FAISS: the ``faiss_docs`` directory exists once
+    ``python -m ziro.rag.indexer <path>`` has run. Prod/PGVector: emptiness isn't
+    cheap to check without a query, so assume present (don't gate)."""
+    if config.use_production():
+        return True
+    faiss_path = os.path.join(str(resolve_workspace_data_dir()), "faiss_docs")
+    return os.path.isdir(faiss_path)
+
+
 # F24: the standalone retrieval warmup was superseded by EmbeddingsProvider — the
 # model is warmed on the provider's daemon thread at launch, and _load_vectorstore
 # blocks-until-ready through get_embeddings(), so the first search waits for the real
