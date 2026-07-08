@@ -420,6 +420,7 @@ class TurnRunner:
         self.graph = build_graph(
             llm, self._store, self._checkpointer,
             registry=self._registry, profile=self.profile,
+            model=self.active_model, provider=self.active_provider,
         )
         self._config = self._build_config()
 

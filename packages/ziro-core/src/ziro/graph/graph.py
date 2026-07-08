@@ -37,12 +37,18 @@ from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
 
-def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
+def _build_compaction_node(
+    profile, registry, core_tools, meta_tools, store, model=None, provider=None
+):
     """Construct the compaction node, or return None when disabled.
 
     Window resolution and trigger/target math happen once here (graph build), so
     the per-turn path is count-only. The summarizer uses a clean, tool-free LLM
     on the agent's model (``meta.yaml`` ``model`` → ``OPENROUTER_MODEL``).
+
+    ``model``/``provider`` are the ACTIVE (possibly runtime-switched) pair; when
+    omitted they fall back to the agent's static pin (``profile.model`` /
+    ``profile.provider``), reproducing prior behavior exactly.
     """
     cfg = profile.load_compaction_config()
     if not cfg.enabled:
@@ -55,14 +61,15 @@ def _build_compaction_node(profile, registry, core_tools, meta_tools, store):
     from ziro.core.config import get_default_model, get_summary_llm
     from ziro.graph.nodes import BASE_SYSTEM
 
-    model = profile.model or get_default_model()
-    window = resolve_context_window(model, cfg, profile.provider)
+    _prov = provider or profile.provider
+    model = model or profile.model or get_default_model(_prov)
+    window = resolve_context_window(model, cfg, _prov)
 
     summarizer = None
     if cfg.strategy == "hybrid":
         summarizer = make_summarizer(
             get_summary_llm(
-                cfg, model, retry_cfg=profile.load_retry_config(), provider=profile.provider
+                cfg, model, retry_cfg=profile.load_retry_config(), provider=_prov
             ),
             cfg,
         )
@@ -226,6 +233,8 @@ def build_graph(
     checkpointer,
     registry: ToolRegistry | None = None,
     profile=None,
+    model=None,
+    provider=None,
 ):
     """Compile the agent graph.
 
@@ -239,6 +248,13 @@ def build_graph(
         profile: AgentProfile selecting per-agent config (persona, tool policy,
                  guardrails). If None, the default agent (project-root config
                  files) is used — identical to single-agent behavior.
+        model: ACTIVE model id sizing the compaction window (e.g. after a
+               runtime ``/model``/provider switch). None → falls back to
+               ``profile.model or get_default_model(provider)`` — identical to
+               pre-existing behavior.
+        provider: ACTIVE provider sizing the compaction window. None → falls
+                  back to ``profile.provider`` — identical to pre-existing
+                  behavior.
     """
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -284,11 +300,10 @@ def build_graph(
         from ziro.compaction.window import resolve_context_window, resolve_tool_message_cap
         from ziro.core.config import get_default_model
 
-        _model = profile.model or get_default_model()
-        _window = resolve_context_window(_model, _compaction_cfg, profile.provider)
-        _tool_cap = resolve_tool_message_cap(
-            _window, _compaction_cfg, _model, profile.provider
-        )
+        _prov = provider or profile.provider
+        _model = model or profile.model or get_default_model(_prov)
+        _window = resolve_context_window(_model, _compaction_cfg, _prov)
+        _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model, _prov)
     else:
         _tool_cap = None
 
@@ -318,7 +333,9 @@ def build_graph(
     )
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
-    compaction_node = _build_compaction_node(profile, registry, core_tools, meta_tools, store)
+    compaction_node = _build_compaction_node(
+        profile, registry, core_tools, meta_tools, store, model=model, provider=provider
+    )
 
     # --- Reflect-memory node (optional, gated by memory_policy.yaml `enabled`) ---
     # Self-Improving Memory: one node on the terminal reply edge before END. A
