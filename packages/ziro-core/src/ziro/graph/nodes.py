@@ -89,6 +89,44 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
     return agent_soul
 
 
+def _pair_tool_calls(messages: list) -> list:
+    """Ensure every AIMessage ``tool_call`` is immediately followed by a
+    ``ToolMessage`` answering it — native Anthropic rejects any history with an
+    unanswered ``tool_use`` block (OpenRouter tolerates it). For each tool-calling
+    AIMessage, keep the real ToolMessages that follow it and synthesize an error
+    ToolMessage, in place, for any of its ids they don't cover. Non-destructive: it
+    only shapes the in-flight request, so the persisted history is untouched and a
+    poisoned thread is re-repaired every turn."""
+    from langchain_core.messages import ToolMessage
+
+    out: list = []
+    i, n = 0, len(messages)
+    while i < n:
+        m = messages[i]
+        out.append(m)
+        ids = [tc["id"] for tc in (getattr(m, "tool_calls", None) or []) if tc.get("id")]
+        if not ids:
+            i += 1
+            continue
+        seen: set = set()
+        j = i + 1
+        while j < n and isinstance(messages[j], ToolMessage):
+            out.append(messages[j])
+            seen.add(getattr(messages[j], "tool_call_id", None))
+            j += 1
+        for tid in ids:
+            if tid not in seen:
+                out.append(
+                    ToolMessage(
+                        "Tool call did not complete (interrupted or cancelled).",
+                        tool_call_id=tid,
+                        status="error",
+                    )
+                )
+        i = j
+    return out
+
+
 def make_agent_node(
     llm,
     registry: ToolRegistry,
@@ -249,6 +287,15 @@ def make_agent_node(
                 and not getattr(m, "tool_calls", None)
             )
         ]
+        # Native Anthropic STRICTLY requires every tool_use block to be answered by a
+        # tool_result immediately after. An orphaned tool_call — an interrupted or
+        # abandoned tool (e.g. a subagent HITL that propagated up and was never
+        # resumed, or /stop mid-tool) — otherwise 400s EVERY later turn on the thread
+        # ("tool_use ids were found without tool_result blocks"). OpenRouter/OpenAI
+        # silently tolerate the orphan; native Anthropic does not. Pair any unanswered
+        # id with a synthetic error result so the request is always valid — and, since
+        # this runs each turn, it also repairs an already-poisoned thread.
+        clean_messages = _pair_tool_calls(clean_messages)
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
         # retried beneath this call. Do NOT add an inner retry loop here. The
