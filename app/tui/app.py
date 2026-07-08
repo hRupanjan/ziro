@@ -1260,6 +1260,28 @@ class ZiroTUI(App):
                     ):
                         return
                     self._switch(_apply_key(), notice, clear=False)
+                elif section == "provider":
+                    from ziro.core.config import get_default_provider
+
+                    prov = get_default_provider()
+                    notice = f"provider → {prov} (rebinding)"
+
+                    async def _apply_provider() -> None:
+                        assert self.runner is not None
+                        # Re-resolve the CURRENT agent so the LLM rebuilds via
+                        # get_agent_llm, which reads the new default provider + its
+                        # model. (The model-override path does not thread provider,
+                        # so switch_model would not pick the new provider up.)
+                        await self.runner.switch_agent(self.runner.profile.agent_id)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} — queued, applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(_apply_provider(), notice, clear=False),
+                    ):
+                        return
+                    self._switch(_apply_provider(), notice, clear=False)
                 elif section == "model":
                     from ziro.core.config import get_default_model
 
