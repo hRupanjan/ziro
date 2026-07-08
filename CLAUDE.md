@@ -213,11 +213,13 @@ providers fail fast rather than silently falling back.
   (`OpenrouterAdapter`) owns the OpenRouter kwargs-gating (`max_completion_tokens`,
   `reasoning` via `extra_body`, gated by `supports_parameter`); `connection.py`
   (`OpenRouterConnection`) reads `OPENROUTER_*` / `get_api_key()` at call time.
-- **`app/llm/providers/anthropic/`** — an inert copy-me scaffold (`adapter.py`
-  raising `NotImplementedError` with `# WIRE HERE` markers, `catalog.py` with a
-  live-fetch `list_models()` marker + a documented fallback table, `connection.py`,
-  `__init__.py` `stub=True`). NOT registered — its `_PROVIDERS` line stays commented,
-  so it is unselectable until wired.
+- **`app/llm/providers/anthropic/`** — a **live, registered provider** (`stub=False`
+  in `_PROVIDERS`); `adapter.py` (`AnthropicAdapter`) wraps
+  `langchain_anthropic.ChatAnthropic` (`max_tokens` forced — Anthropic requires it —
+  and reasoning effort maps to `thinking`); `catalog.py` fetches the live
+  `/v1/models` list with a documented fallback for context/max-output (capabilities
+  Anthropic's API doesn't expose). Selectable per agent via `meta.yaml`'s
+  `provider:` field or the global default provider.
 - **`app/core/config.py`** stays a thin wrapper — `get_llm()` / `get_agent_llm()` /
   `get_summary_llm()` / `get_reflection_llm()` keep their signatures, resolve
   env-fallback precedence, thread `profile.load_retry_config()` + `profile.provider`,
