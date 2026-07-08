@@ -85,6 +85,34 @@ def record_turn(
     atomic_write_json(index_path(), idx)
 
 
+def set_thread_llm(thread_id: str, provider: str | None, model: str | None) -> None:
+    """Persist a thread's explicit ``(provider, model)`` choice (coupling). Written
+    only on a live provider/model switch. Creates a minimal, flavour-aware entry
+    when the switch happens before the thread's first turn (``record_turn`` fills
+    user/agent/title later); ``"flavour": None`` keeps the pre-turn entry from
+    being mistaken for pre-flavour-core legacy data. Namespaced ids are never
+    indexed. Best-effort atomic write; never raises."""
+    if "::" in thread_id:
+        return
+    idx = load_index()
+    entry = idx.setdefault(thread_id, {
+        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+        "title_source": "fallback", "flavour": None,
+    })
+    entry["provider"] = provider
+    entry["model"] = model
+    atomic_write_json(index_path(), idx)
+
+
+def thread_llm(thread_id: str) -> tuple[str | None, str | None]:
+    """A thread's stored ``(provider, model)`` choice, or ``(None, None)`` when
+    unset/legacy (follow the agent/global defaults)."""
+    entry = load_index().get(thread_id)
+    if not isinstance(entry, dict):
+        return (None, None)
+    return (entry.get("provider"), entry.get("model"))
+
+
 def set_title(thread_id: str, title: str, *, source: str = "llm") -> bool:
     """Upgrade a fallback title (LLM-generated names, spec §6). Never overwrites
     an existing "llm" title; empty/unknown → no write. Returns True if applied."""

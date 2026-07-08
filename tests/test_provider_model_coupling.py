@@ -57,3 +57,30 @@ def test_get_agent_llm_pins_incompatible_model_falls_back(monkeypatch):
     config.get_agent_llm(_Profile())
     assert captured["provider"] == "anthropic"
     assert captured["model"] == "claude-sonnet-5"  # NOT minimax — the coupling backstop
+
+
+def test_thread_llm_roundtrip(tmp_path, monkeypatch):
+    from ziro.state import threads_index as ti
+
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+
+    assert ti.thread_llm("u_default_abcd1234") == (None, None)   # unset → default-following
+    ti.set_thread_llm("u_default_abcd1234", "anthropic", "claude-sonnet-5")
+    assert ti.thread_llm("u_default_abcd1234") == ("anthropic", "claude-sonnet-5")
+    # record_turn keeps the stored pair while filling user/agent/flavour
+    ti.record_turn("u_default_abcd1234", "u", "default", "hello", flavour=None)
+    assert ti.thread_llm("u_default_abcd1234") == ("anthropic", "claude-sonnet-5")
+    # namespaced (subagent/job) threads are never indexed
+    ti.set_thread_llm("u_default_abcd1234::sub::scout::1", "anthropic", "x")
+    assert ti.thread_llm("u_default_abcd1234::sub::scout::1") == (None, None)
+
+
+def test_set_thread_llm_creates_flavour_aware_entry(tmp_path, monkeypatch):
+    from ziro.state import threads_index as ti
+
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    # a pre-first-turn switch must not create a "legacy" (flavour-less) entry that
+    # _migrate_legacy_index would later archive.
+    ti.set_thread_llm("u_default_ffff0000", "anthropic", "claude-sonnet-5")
+    entry = ti.load_index()["u_default_ffff0000"]
+    assert "flavour" in entry   # flavour key present → not seen as pre-flavour legacy
