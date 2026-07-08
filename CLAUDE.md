@@ -598,6 +598,14 @@ keyed by `(agent_id, permission_fingerprint)`).
 - **Wiring** — `register_subagent_tools(registry, spawn_ctx, profile)` registers the
   tools in a second pass (after the registry exists) under namespace `subagent`; a
   late-bound `SpawnContext` carries `llm`/`store`/`checkpointer`/`registry`/`parent_core`.
+- **Provider-inherited model + failover** — a subagent runs on the session's
+  ACTIVE provider (carried in `RunnableConfig["configurable"]["provider"]`), not a
+  hardcoded/global one, and picks its model from `config.subagent_models(provider)`
+  (the ordered `<PROVIDER>_SUBAGENT_MODELS` env list, best-first; unset → the
+  provider default). `run_subagent` walks that list — building the child graph per
+  `(provider, model)` on a fresh per-attempt thread and **failing over** to the
+  next model when a call errors (`GraphRecursionError`/`GraphBubbleUp` excepted).
+  `.agent.md` files no longer pin `model:`.
 
 ### Web Fetch (F-webfetch)
 

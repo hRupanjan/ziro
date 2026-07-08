@@ -4,6 +4,8 @@ enabled: true
 # A more capable model for research-grade reasoning. Change to any OpenRouter
 # model id your key can access; omit to use the OPENROUTER_MODEL env default.
 model: google/gemini-2.5-flash
+# LLM provider for this agent (ziro.llm.registry). Omit to use ZIRO_LLM_PROVIDER.
+provider: openrouter
 
 # Transport retry for transient provider failures (timeout / 429 / 5xx).
 # Optional — omit the block to use OPENROUTER_* env / library defaults.
