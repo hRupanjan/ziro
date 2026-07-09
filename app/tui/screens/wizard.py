@@ -6,6 +6,7 @@ all"). Each section persists atomically the moment it completes, so quitting
 mid-wizard loses nothing already entered."""
 from __future__ import annotations
 
+import os
 from typing import ClassVar
 
 from textual import work
@@ -16,11 +17,25 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from ziro.state.env_store import persist_env, resolve_api_key
+from ziro.state.env_store import MODEL_TIERS, PROVIDER_ENV, persist_env, resolve_api_key, tier_env_var
 from app.onboarding.flow import BACK
 from app.onboarding.validate import check_provider_key
 
 WIZARD_SECTIONS: tuple[str, ...] = ("provider", "key", "model", "theme", "advanced")
+# Model-tier sections ("planning_model", "execution_model", "fast_execution_model")
+# are Settings-only — reachable via WizardScreen(sections=(tier_section,)) from
+# SettingsScreen (see _SETTINGS_ROWS below), never part of the default
+# first-run sequence above (keeps first-run setup short; tier defaults are an
+# advanced, later tweak).
+TIER_SECTIONS: tuple[str, ...] = tuple(f"{tier}_model" for tier in MODEL_TIERS)
+
+
+def _model_env_var(provider: str, sec: str) -> str:
+    """The env var a model-ish wizard section writes: "model" -> <PROVIDER>_MODEL,
+    "<tier>_model" -> <PROVIDER>_<TIER>_MODEL."""
+    if sec == "model":
+        return PROVIDER_ENV[provider]["model"]
+    return tier_env_var(provider, sec[: -len("_model")])
 
 
 def _load_model_ids(provider: str) -> list[str]:
@@ -38,6 +53,10 @@ _TITLES = {
     "provider": "LLM provider  ·  Esc to skip",
     "key": "API key  ·  required",
     "model": "Default model  ·  Esc to skip",
+    **{
+        f"{tier}_model": f"{tier.replace('_', ' ').title()} Model  ·  Esc to skip"
+        for tier in MODEL_TIERS
+    },
     "theme": "Theme  ·  Esc to skip",
     "advanced": "Langfuse & database  ·  Esc to skip",
 }
@@ -153,19 +172,30 @@ class WizardScreen(ModalScreen[bool | str]):
             body.mount(Static(hint))
             body.mount(Input(password=True, placeholder="sk-…",
                               id="wizard-key-input"))
-        elif sec == "model":
+        elif sec == "model" or sec in TIER_SECTIONS:
             self._all_models = _load_model_ids(self._provider)
-            hint = (
-                "Type to filter the live model list, pick one, or type a custom id — Enter:"
-                if self._all_models
-                else "Catalog unavailable — type a model id (Enter), or Esc to skip:"
-            )
+            env_var = _model_env_var(self._provider, sec)
+            current = os.environ.get(env_var, "")
+            if sec == "model":
+                hint = (
+                    "Type to filter the live model list, pick one, or type a custom id — Enter:"
+                    if self._all_models
+                    else "Catalog unavailable — type a model id (Enter), or Esc to skip:"
+                )
+            else:
+                from ziro.core.config import get_default_model
+
+                fallback = get_default_model(self._provider)
+                hint = (
+                    f"Optional — blank uses '{fallback}' (this provider's default model) "
+                    "for this tier. Type to filter, pick, or type a custom id — Enter:"
+                )
             body.mount(Static(hint))
-            body.mount(Input(placeholder="filter or custom model id",
+            body.mount(Input(value=current, placeholder="filter or custom model id",
                               id="wizard-model-input"))
             # markup=False: model ids are external catalog data, not code markup.
             body.mount(OptionList(id="wizard-model-list", markup=False))
-            self._refresh_model_options("")
+            self._refresh_model_options(current)
             self.query_one("#wizard-model-input", Input).focus()
         elif sec == "theme":
             from app.tui.theme import active, discover_palettes
@@ -274,7 +304,9 @@ class WizardScreen(ModalScreen[bool | str]):
         # Typing — even a single character — is "any other interaction" and
         # disarms a pending double-Esc quit (see action_skip_section).
         self._esc_quit_armed = False
-        if event.input.id == "wizard-model-input" and self._section() == "model":
+        if event.input.id == "wizard-model-input" and (
+            self._section() == "model" or self._section() in TIER_SECTIONS
+        ):
             self._refresh_model_options(event.value)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
@@ -289,13 +321,11 @@ class WizardScreen(ModalScreen[bool | str]):
                 self.query_one("#wizard-status", Static).update("Paste a key first.")
                 return
             self._validate_key(key)
-        elif event.input.id == "wizard-model-input" and sec == "model":
-            from ziro.state.env_store import PROVIDER_ENV
-
+        elif event.input.id == "wizard-model-input" and (sec == "model" or sec in TIER_SECTIONS):
             model = event.value.strip()
             if model:
-                persist_env({PROVIDER_ENV[self._provider]["model"]: model})
-                self.sections_changed.add("model")
+                persist_env({_model_env_var(self._provider, sec): model})
+                self.sections_changed.add(sec)
             self._advance()
 
     @work(exclusive=True)
@@ -326,11 +356,9 @@ class WizardScreen(ModalScreen[bool | str]):
             persist_env({"ZIRO_LLM_PROVIDER": self._provider})
             self.sections_changed.add("provider")
             self._advance()
-        elif sec == "model" and event.option_list.id == "wizard-model-list":
-            from ziro.state.env_store import PROVIDER_ENV
-
-            persist_env({PROVIDER_ENV[self._provider]["model"]: str(event.option.id)})
-            self.sections_changed.add("model")
+        elif (sec == "model" or sec in TIER_SECTIONS) and event.option_list.id == "wizard-model-list":
+            persist_env({_model_env_var(self._provider, sec): str(event.option.id)})
+            self.sections_changed.add(sec)
             self._advance()
         elif sec == "theme" and event.option_list.id == "wizard-theme-list":
             from ziro.core.ui_prefs import set_theme_pref
@@ -369,6 +397,13 @@ _SETTINGS_ROWS = [
     ("provider", "LLM provider — default provider + its key + model"),
     ("key", "API key — the default provider's credential (validated)"),
     ("model", "Default model — for the default provider"),
+    *[
+        (
+            f"{tier}_model",
+            f"{tier.replace('_', ' ').title()} model — tier override, blank uses the default model",
+        )
+        for tier in MODEL_TIERS
+    ],
     ("theme", "Theme — live preview + persisted"),
     ("advanced", "Langfuse & database — DATABASE_URL applies next launch"),
 ]

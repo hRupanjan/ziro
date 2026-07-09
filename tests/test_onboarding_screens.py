@@ -899,3 +899,69 @@ async def test_thread_picker_delete_without_on_delete_is_noop(iso):
         await pilot.press("delete")
         await pilot.pause()
         assert isinstance(app.screen, ThreadPickerScreen)  # no modal, no crash
+
+
+async def test_wizard_tier_section_prefills_from_env(iso, monkeypatch):
+    from textual.widgets import Input
+
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.setenv("OPENROUTER_EXECUTION_MODEL", "pre/filled")
+    app = _Host(lambda: wz.WizardScreen(sections=("execution_model",)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#wizard-model-input", Input).value == "pre/filled"
+
+
+async def test_wizard_tier_section_persists_custom_id(iso):
+    from textual.widgets import Input
+
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen(sections=("planning_model",)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-model-input", Input).value = "big/reasoner"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is True
+    assert env_store.read_env_file()["OPENROUTER_PLANNING_MODEL"] == "big/reasoner"
+
+
+async def test_wizard_tier_section_blank_leaves_env_unset(iso):
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen(sections=("fast_execution_model",)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # blank submit
+        await pilot.pause()
+    assert app.result is True
+    assert "OPENROUTER_FAST_EXECUTION_MODEL" not in env_store.read_env_file()
+
+
+async def test_wizard_default_flow_still_ends_at_advanced(iso, monkeypatch):
+    """Regression: tier sections must NOT be part of the default first-run
+    sequence — Esc through model must land on theme next, exactly as before."""
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(provider, key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (keeps default)
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        assert app.screen._section() == "model"
+        await pilot.press("escape")         # model → theme (UNCHANGED — no tier sections in between)
+        await pilot.pause()
+        assert app.screen._section() == "theme"
