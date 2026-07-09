@@ -598,14 +598,31 @@ keyed by `(agent_id, permission_fingerprint)`).
 - **Wiring** — `register_subagent_tools(registry, spawn_ctx, profile)` registers the
   tools in a second pass (after the registry exists) under namespace `subagent`; a
   late-bound `SpawnContext` carries `llm`/`store`/`checkpointer`/`registry`/`parent_core`.
-- **Provider-inherited model + failover** — a subagent runs on the session's
-  ACTIVE provider (carried in `RunnableConfig["configurable"]["provider"]`), not a
-  hardcoded/global one, and picks its model from `config.subagent_models(provider)`
-  (the ordered `<PROVIDER>_SUBAGENT_MODELS` env list, best-first; unset → the
-  provider default). `run_subagent` walks that list — building the child graph per
-  `(provider, model)` on a fresh per-attempt thread and **failing over** to the
-  next model when a call errors (`GraphRecursionError`/`GraphBubbleUp` excepted).
-  `.agent.md` files no longer pin `model:`.
+- **Provider-inherited model + policy-based failover** — a subagent runs on the
+  session's ACTIVE provider (carried in `RunnableConfig["configurable"]["provider"]`),
+  not a hardcoded/global one. Its model candidates + reasoning effort are resolved
+  by `orchestrator.resolve_subagent_run_config`: the subagent's own `*.agent.md`
+  `model:`/`reasoning_effort:` pin, else the parent's `subagent_policy.yaml`
+  `model_defaults[agent_id][provider]`, else `model_defaults["default"][provider]`,
+  else a `${EXECUTION_MODEL}` tier fallback (see Model Tiers below). `run_subagent`
+  walks the resulting candidate list — building the child graph per
+  `(provider, model, reasoning_effort)` on a fresh per-attempt thread and
+  **failing over** to the next candidate when a call errors
+  (`GraphRecursionError`/`GraphBubbleUp` excepted). The old `<PROVIDER>_SUBAGENT_MODELS`
+  CSV env var is retired.
+- **Model Tiers** — three role-based per-provider default models: `planning`,
+  `execution`, `fast_execution` (`ziro/state/env_store.py`'s `MODEL_TIERS`,
+  extensible by appending a tier name). Each resolves from
+  `<PROVIDER>_<TIER>_MODEL` (derived via `tier_env_var`, e.g.
+  `OPENROUTER_EXECUTION_MODEL`), collapsing to `<PROVIDER>_MODEL` when unset.
+  A `${TIER_MODEL}` token (e.g. `${EXECUTION_MODEL}`) is a whole-value match
+  usable in any `model:` field — a main agent's `meta.yaml`, a subagent's
+  `*.agent.md`, or code-first `AgentSpec.llm` — resolved against whichever
+  provider is active at build time (`ziro/llm/model_tiers.py`, wired through
+  `config.compatible_model`/`get_summary_llm`/`get_reflection_llm`). Reachable
+  in the TUI via `/settings` → Planning/Execution/Fast Execution Model rows
+  (prefilled from env, or pick from the live provider catalog); adding a
+  provider or a tier needs no per-name code anywhere in this chain.
 
 ### Web Fetch (F-webfetch)
 
