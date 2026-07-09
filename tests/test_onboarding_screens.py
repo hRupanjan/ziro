@@ -149,6 +149,39 @@ async def test_wizard_abandoned_flow_persists_nothing(iso, monkeypatch):
         os.environ.pop("ZIRO_LLM_PROVIDER", None)
 
 
+async def test_settings_provider_escape_cancels_without_persisting(iso, monkeypatch):
+    """/settings provider row: pick a provider, then Esc out through the remaining
+    key/model steps. Esc in settings is a plain modal-cancel — the provider must NOT
+    be persisted and SettingsScreen must report no edit (no live rebind). Regression
+    for 'pressed Enter once on provider, escaped the rest, but it still switched'."""
+    import os
+
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    try:
+        app = _Host(lambda: wz.SettingsScreen())
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")             # open the "provider" row → sub-wizard
+            await pilot.pause()
+            assert isinstance(app.screen, wz.WizardScreen)
+            assert app.screen._settings_mode is True
+            await pilot.press("down", "enter")     # stage provider=anthropic
+            await pilot.pause()
+            assert app.screen._section() == "key"
+            await pilot.press("escape")            # settings Esc = cancel the whole edit
+            await pilot.pause()
+            assert isinstance(app.screen, wz.SettingsScreen)  # back to the menu, not committed
+            await pilot.press("escape")            # close the settings menu
+            await pilot.pause()
+        assert app.result is None                  # no section edited → no live rebind
+        assert "ZIRO_LLM_PROVIDER" not in env_store.read_env_file()
+    finally:
+        os.environ.pop("ZIRO_LLM_PROVIDER", None)
+
+
 async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
     from app.onboarding import env_store
     from app.tui.screens import wizard as wz

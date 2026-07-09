@@ -104,9 +104,17 @@ class WizardScreen(ModalScreen[bool | str]):
     WizardScreen OptionList { max-height: 8; margin-bottom: 1; }
     """
 
-    def __init__(self, sections: tuple[str, ...] = WIZARD_SECTIONS) -> None:
+    def __init__(
+        self, sections: tuple[str, ...] = WIZARD_SECTIONS, *, settings_mode: bool = False
+    ) -> None:
         super().__init__()
         self._sections = list(sections)
+        # settings_mode flips Esc from "skip this section forward" (the first-run
+        # flow, where skipping optional tail sections still finishes and commits the
+        # mandatory key) to "cancel the whole edit" (the /settings flow, where Esc is
+        # the standard modal-dismiss and must persist NOTHING — even a section already
+        # Enter'd this run). Set by SettingsScreen; first-run leaves it False.
+        self._settings_mode = settings_mode
         self._idx = 0
         from ziro.core.config import get_default_provider
 
@@ -167,14 +175,21 @@ class WizardScreen(ModalScreen[bool | str]):
             for i, name in enumerate(self._sections)
         )
         self.query_one("#wizard-dots", Static).update(dots)
-        self.query_one("#wizard-title", Static).update(_TITLES[sec])
+        # /settings: Esc cancels the edit, it does not "skip" a section — say so.
+        title = _TITLES[sec].replace("Esc to skip", "Esc to cancel") if self._settings_mode else _TITLES[sec]
+        self.query_one("#wizard-title", Static).update(title)
         self.query_one("#wizard-status", Static).update("")
         if sec == "provider":
             from ziro.llm.registry import available_providers
 
             names = available_providers()
             ol = OptionList(*[Option(p, id=p) for p in names], id="wizard-provider-list")
-            body.mount(Static("Choose your LLM provider (Esc keeps the current default):"))
+            hint = (
+                "Choose your LLM provider (Esc cancels — nothing changes):"
+                if self._settings_mode
+                else "Choose your LLM provider (Esc keeps the current default):"
+            )
+            body.mount(Static(hint))
             body.mount(ol)
             # highlight the current default
             if self._provider in names:
@@ -194,7 +209,7 @@ class WizardScreen(ModalScreen[bool | str]):
         elif sec == "model" or sec in TIER_SECTIONS:
             self._all_models = _load_model_ids(self._provider)
             env_var = _model_env_var(self._provider, sec)
-            current = self._staged.get(env_var) or os.environ.get(env_var, "")
+            current = self._staged.get(env_var) or os.environ.get(env_var, "") or ""
             if sec == "model":
                 hint = (
                     "Type to filter the live model list, pick one, or type a custom id — Enter:"
@@ -275,7 +290,28 @@ class WizardScreen(ModalScreen[bool | str]):
             ol.add_option(Option(m, id=m))
 
     # ---- actions ------------------------------------------------------------
+    def _revert_theme_preview(self) -> None:
+        """Undo the live theme preview if we're on the theme section (a selection
+        keeps it; leaving without selecting must not strand an un-persisted palette)."""
+        if self._section() == "theme" and self._theme_before is not None:
+            try:
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block the exit
+                pass
+
     def action_skip_section(self) -> None:
+        # /settings: Esc is a plain modal-cancel — revert any live preview and close
+        # WITHOUT committing, even a section Enter'd earlier this run. Nothing the
+        # sub-flow staged reaches disk (fixes "escaped the modal but it still changed
+        # the provider"). To APPLY a change in settings, complete the flow (Enter
+        # through its sections) or Ctrl+A.
+        if self._settings_mode:
+            self._esc_quit_armed = False
+            self._revert_theme_preview()
+            self.dismiss(False)
+            return
         if self._section() == "key" and not self._key_saved:
             if self._esc_quit_armed:
                 self.app.exit()
@@ -286,13 +322,7 @@ class WizardScreen(ModalScreen[bool | str]):
             )
             return
         self._esc_quit_armed = False
-        if self._section() == "theme" and self._theme_before is not None:
-            try:  # "Esc reverts": undo the live preview (a selection keeps it)
-                from app.tui.theme import apply_theme
-
-                apply_theme(self.app, self._theme_before)
-            except Exception:  # noqa: BLE001 — revert must never block the skip
-                pass
+        self._revert_theme_preview()
         self._advance()
 
     def action_skip_all(self) -> None:
@@ -302,14 +332,7 @@ class WizardScreen(ModalScreen[bool | str]):
                 "Enter the API key first, then you can skip the rest."
             )
             return
-        if self._section() == "theme" and self._theme_before is not None:
-            try:  # same "Esc reverts" contract as action_skip_section: ctrl+a
-                # from the theme section must not leave an un-persisted preview live.
-                from app.tui.theme import apply_theme
-
-                apply_theme(self.app, self._theme_before)
-            except Exception:  # noqa: BLE001 — revert must never block skip-all
-                pass
+        self._revert_theme_preview()  # ctrl+a from theme must not strand a preview
         self._commit()
         self.dismiss(True)
 
@@ -477,7 +500,7 @@ class SettingsScreen(ModalScreen[str | None]):
         # model), since switching provider usually means entering a new key and
         # picking a model for it too — not just the bare provider picker.
         sections = ("provider", "key", "model") if section == "provider" else (section,)
-        screen = WizardScreen(sections=sections)
+        screen = WizardScreen(sections=sections, settings_mode=True)
 
         def _done(_ok: bool | str | None) -> None:
             # Visited ≠ edited. Persistence now happens only when the sub-wizard
