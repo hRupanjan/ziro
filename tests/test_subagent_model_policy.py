@@ -32,3 +32,57 @@ def test_spawn_policy_parses_model_defaults():
     default_entry = policy.model_defaults["default"]["openrouter"]
     assert default_entry.model == ["${EXECUTION_MODEL}"]
     assert default_entry.reasoning_effort is None
+
+
+def _profile(model=None, reasoning_effort=None):
+    return type("P", (), {"model": model, "reasoning_effort": reasoning_effort})()
+
+
+def test_resolve_prefers_subagent_own_pin(monkeypatch):
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.orchestrator import resolve_subagent_run_config
+
+    profile = _profile(model="literal/id", reasoning_effort="high")
+    policy = SpawnPolicy(model_defaults={
+        "scout": {"openrouter": {"model": ["${FAST_EXECUTION_MODEL}"], "reasoning_effort": "low"}},
+    })
+    models, effort = resolve_subagent_run_config("scout", "openrouter", profile, policy)
+    assert models == ["literal/id"]
+    assert effort == "high"
+
+
+def test_resolve_falls_back_to_agent_specific_policy_entry(monkeypatch):
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.orchestrator import resolve_subagent_run_config
+
+    monkeypatch.setenv("OPENROUTER_FAST_EXECUTION_MODEL", "cheap/model")
+    profile = _profile()
+    policy = SpawnPolicy(model_defaults={
+        "reflector": {"openrouter": {"model": ["${FAST_EXECUTION_MODEL}"], "reasoning_effort": "low"}},
+    })
+    models, effort = resolve_subagent_run_config("reflector", "openrouter", profile, policy)
+    assert models == ["cheap/model"]
+    assert effort == "low"
+
+
+def test_resolve_falls_back_to_default_policy_entry(monkeypatch):
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.orchestrator import resolve_subagent_run_config
+
+    monkeypatch.setenv("OPENROUTER_EXECUTION_MODEL", "std/model")
+    profile = _profile()
+    policy = SpawnPolicy(model_defaults={"default": {"openrouter": {"model": ["${EXECUTION_MODEL}"]}}})
+    models, effort = resolve_subagent_run_config("scout", "openrouter", profile, policy)
+    assert models == ["std/model"]
+    assert effort is None
+
+
+def test_resolve_falls_back_to_tier_when_no_policy(monkeypatch):
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.orchestrator import resolve_subagent_run_config
+
+    monkeypatch.delenv("OPENROUTER_EXECUTION_MODEL", raising=False)
+    monkeypatch.setenv("OPENROUTER_MODEL", "fallback/model")
+    models, effort = resolve_subagent_run_config("scout", "openrouter", _profile(), SpawnPolicy())
+    assert models == ["fallback/model"]
+    assert effort is None

@@ -19,9 +19,11 @@ Safety rails (all enforced here, before any compile/LLM where possible):
     across candidate models (see ``run_subagent``).
 
 Provider/model: a child runs on the session's ACTIVE provider
-(``config["provider"]``, falling back to ``get_default_provider()``) and walks the
-provider's ordered ``config.subagent_models(provider)`` candidate list, failing
-over to the next model on any non-recursion, non-interrupt exception.
+(``config["provider"]``, falling back to ``get_default_provider()``) and walks
+an ordered candidate list resolved by ``resolve_subagent_run_config`` — the
+subagent's own ``.agent.md`` pin, else the parent's ``subagent_policy.yaml``
+``model_defaults`` table, else a ``${EXECUTION_MODEL}`` tier fallback — failing
+over to the next candidate on any non-recursion, non-interrupt exception.
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ class SpawnContext:
 # risk (the XL concern). Keyed by (agent_id, permission_fingerprint, provider, model)
 # so repeat spawns under identical rights + provider/model are free, while distinct
 # rights or a different failover candidate compile distinctly.
-_GRAPH_CACHE: dict[tuple[str, str, "str | None", str], object] = {}
+_GRAPH_CACHE: dict[tuple[str, str, "str | None", str, "str | None"], object] = {}
 
 
 def reset_subagent_cache() -> None:
@@ -135,16 +137,19 @@ def get_child_graph(
     registry: "ToolRegistry",
     provider: str | None,
     model: str,
+    reasoning_effort: str | None = None,
 ):
     """An already-compiled child graph (cached) for ``agent_id`` under
     ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
     (the orchestrator walks the candidate list and rebuilds per model on failover).
-    Reuses the SINGLE ``build_graph`` entry point. Cache key includes provider+model."""
+    Reuses the SINGLE ``build_graph`` entry point. Cache key includes
+    provider+model+reasoning_effort — two runs on the same model but a
+    different resolved effort must not share a cached binding."""
     from ziro.compaction.window import resolve_output_budget
     from ziro.core.config import get_llm
 
     fp = _fingerprint(parent_rights)
-    key = (agent_id, fp, provider, model)
+    key = (agent_id, fp, provider, model, reasoning_effort)
     if key not in _GRAPH_CACHE:
         profile = get_subagent_profile(agent_id)
         allowed = resolve_child_allowed(registry, profile.load_tool_policy(), parent_rights)
@@ -152,7 +157,7 @@ def get_child_graph(
         max_out = resolve_output_budget(model, profile.load_compaction_config(), provider)
         child_llm = get_llm(
             model, max_tokens=max_out,
-            reasoning_effort=getattr(profile, "reasoning_effort", None),
+            reasoning_effort=reasoning_effort,
             provider=provider, retry_cfg=profile.load_retry_config(),
         )
         _GRAPH_CACHE[key] = build_graph(
@@ -233,6 +238,45 @@ def load_transcript(store, config: "RunnableConfig", run_id: str, max_chars: int
 
 
 # ---------------------------------------------------------------------------
+# Model + reasoning-effort resolution (policy table, not a CSV failover list)
+# ---------------------------------------------------------------------------
+
+def resolve_subagent_run_config(
+    agent_id: str, provider: str, profile, policy: SpawnPolicy,
+) -> tuple[list[str], str | None]:
+    """Ordered model candidates (tier tokens resolved) + reasoning effort for
+    spawning ``agent_id`` under ``provider``.
+
+    Precedence, independently for model and reasoning_effort:
+      1. The subagent's own ``.agent.md`` frontmatter field, if set (model ->
+         wrapped as a 1-item list).
+      2. ``policy.model_defaults[agent_id][provider]``.
+      3. ``policy.model_defaults["default"][provider]``.
+      4. Tier fallback: ``[resolve_tier_model("execution", provider)]`` for
+         model, ``None`` (-> the OPENROUTER_REASONING_EFFORT env default
+         inside get_llm) for reasoning_effort.
+    """
+    from ziro.llm.model_tiers import resolve_model_token, resolve_tier_model
+
+    entry = (
+        policy.model_defaults.get(agent_id) or policy.model_defaults.get("default") or {}
+    ).get(provider)
+
+    if profile.model:
+        candidates = [resolve_model_token(profile.model, provider) or profile.model]
+    elif entry and entry.model:
+        candidates = [resolve_model_token(m, provider) or m for m in entry.model]
+    else:
+        candidates = [resolve_tier_model("execution", provider)]
+
+    reasoning_effort = getattr(profile, "reasoning_effort", None)
+    if reasoning_effort is None and entry is not None:
+        reasoning_effort = entry.reasoning_effort
+
+    return candidates, reasoning_effort
+
+
+# ---------------------------------------------------------------------------
 # The core: run a single child
 # ---------------------------------------------------------------------------
 
@@ -274,22 +318,25 @@ async def run_subagent(
     )
 
     # --- active-provider inheritance + ordered-model failover ---
-    from ziro.core.config import get_default_provider, subagent_models
+    from ziro.core.config import get_default_provider
 
     run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
     active_provider = cfg.get("provider") or get_default_provider()
-    candidates = subagent_models(active_provider)
+    child_profile = get_subagent_profile(agent_id)
+    candidates, reasoning_effort = resolve_subagent_run_config(
+        agent_id, active_provider, child_profile, policy
+    )
     # Skill scope (subagent-only): a child defined via ``*.agent.md`` may declare a
     # ``skills:`` allowlist. Threaded into the child config so its search_skills /
     # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
-    child_skills = list(getattr(get_subagent_profile(agent_id), "skills", []) or [])
+    child_skills = list(getattr(child_profile, "skills", []) or [])
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
         # --- cached compile + isolated, per-attempt thread ---
         child_graph = get_child_graph(
             agent_id, parent_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
-            provider=active_provider, model=model,
+            provider=active_provider, model=model, reasoning_effort=reasoning_effort,
         )
         child_config: "RunnableConfig" = {
             "configurable": {

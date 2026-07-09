@@ -73,18 +73,6 @@ def get_default_model(provider: str | None = None) -> str:
     return os.getenv(entry["model"], fallback)
 
 
-def subagent_models(provider: str | None = None) -> list[str]:
-    """Ordered candidate models for a subagent under ``provider`` (default: the
-    global default provider), best-first. Reads ``<PROVIDER>_SUBAGENT_MODELS``
-    (comma-separated) from env; empty/unset → ``[get_default_model(provider)]`` so
-    there is always at least one. This list is both the model preference and the
-    failover chain the orchestrator walks."""
-    prov = provider or get_default_provider()
-    raw = os.getenv(f"{prov.upper()}_SUBAGENT_MODELS", "")
-    models = [m.strip() for m in raw.split(",") if m.strip()]
-    return models or [get_default_model(prov)]
-
-
 def compatible_model(pinned: str | None, provider: str) -> str:
     """The model to use for ``provider``: the pinned model when it belongs to
     ``provider`` (or an unknown vendor), else the provider's default.

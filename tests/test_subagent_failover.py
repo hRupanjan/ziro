@@ -20,7 +20,8 @@ class _Graph:
 @pytest.fixture
 def _wire(monkeypatch):
     built = []
-    def _fake_child_graph(agent_id, parent_rights, *, store, checkpointer, registry, provider, model):
+    def _fake_child_graph(agent_id, parent_rights, *, store, checkpointer, registry,
+                          provider, model, reasoning_effort=None):
         built.append((provider, model))
         # first model errors, the rest succeed
         return _Graph(model, boom=(model == "m/fail"))
@@ -28,13 +29,16 @@ def _wire(monkeypatch):
     monkeypatch.setattr("ziro.subagents.orchestrator.resolve_parent_rights", lambda *a, **k: set())
     monkeypatch.setattr("ziro.subagents.orchestrator._is_allowed_child", lambda *a, **k: True)
     monkeypatch.setattr("ziro.subagents.orchestrator.get_subagent_profile",
-                        lambda aid: type("P", (), {"skills": []})())
+                        lambda aid: type("P", (), {"skills": [], "model": None, "reasoning_effort": None})())
     monkeypatch.setattr("ziro.subagents.orchestrator._persist_transcript", lambda *a, **k: None)
     return built
 
 
 async def test_failover_to_second_model(_wire, monkeypatch):
-    monkeypatch.setattr("ziro.core.config.subagent_models", lambda prov: ["m/fail", "m/ok"])
+    monkeypatch.setattr(
+        "ziro.subagents.orchestrator.resolve_subagent_run_config",
+        lambda *a, **k: (["m/fail", "m/ok"], None),
+    )
     ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=object(), parent_core=[])
     cfg = {"configurable": {"thread_id": "t", "provider": "openrouter"}}
     res = await run_subagent("scout", "do it", state={}, config=cfg,
@@ -45,7 +49,10 @@ async def test_failover_to_second_model(_wire, monkeypatch):
 
 
 async def test_all_models_fail_returns_error(_wire, monkeypatch):
-    monkeypatch.setattr("ziro.core.config.subagent_models", lambda prov: ["m/fail", "m/fail"])
+    monkeypatch.setattr(
+        "ziro.subagents.orchestrator.resolve_subagent_run_config",
+        lambda *a, **k: (["m/fail", "m/fail"], None),
+    )
     ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=object(), parent_core=[])
     cfg = {"configurable": {"thread_id": "t", "provider": "openrouter"}}
     res = await run_subagent("scout", "do it", state={}, config=cfg,
@@ -62,7 +69,10 @@ async def test_provider_round_trips_from_a_real_runner_config(_wire, monkeypatch
     each hardcode ``"provider"``) would still pass."""
     monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
     monkeypatch.setattr("ziro.core.config.get_default_model", lambda p=None: "x/default")
-    monkeypatch.setattr("ziro.core.config.subagent_models", lambda prov: ["m/ok"])
+    monkeypatch.setattr(
+        "ziro.subagents.orchestrator.resolve_subagent_run_config",
+        lambda *a, **k: (["m/ok"], None),
+    )
     monkeypatch.setattr("ziro.state.threads_index.thread_llm", lambda tid: (None, None))
 
     from ziro.io.attachments import AttachmentConfig
