@@ -469,11 +469,13 @@ def get_reflection_llm(
     precedence: ``cfg.reflect_model`` → ``model`` (the agent's ``meta.yaml``
     model) → ``OPENROUTER_MODEL``.
     """
+    from ziro.llm.model_tiers import resolve_model_token
     from ziro.llm.registry import build_adapter
 
+    resolved_provider = provider or get_default_provider()
     return build_adapter(
         provider,
-        model=cfg.reflect_model or model or OPENROUTER_MODEL,
+        model=resolve_model_token(cfg.reflect_model or model, resolved_provider) or OPENROUTER_MODEL,
         max_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -525,11 +527,13 @@ def get_summary_llm(
     ``cfg.summary_model`` → ``model`` (the agent's ``meta.yaml`` model) →
     ``OPENROUTER_MODEL``.
     """
+    from ziro.llm.model_tiers import resolve_model_token
     from ziro.llm.registry import build_adapter
 
+    resolved_provider = provider or get_default_provider()
     return build_adapter(
         provider,
-        model=cfg.summary_model or model or OPENROUTER_MODEL,
+        model=resolve_model_token(cfg.summary_model or model, resolved_provider) or OPENROUTER_MODEL,
         max_tokens=cfg.summary_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,

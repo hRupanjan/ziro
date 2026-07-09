@@ -222,3 +222,101 @@ def test_retry_config_ziro_wins_openrouter_fallback(monkeypatch):
     assert config.load_retry_config().max_attempts == 7  # legacy fallback
     monkeypatch.setenv("ZIRO_MAX_RETRIES", "2")
     assert config.load_retry_config().max_attempts == 2  # new name wins
+
+
+
+def test_get_summary_llm_resolves_tier_token(monkeypatch):
+    import ziro.core.config as config
+    from ziro.compaction.models import CompactionConfig
+
+    monkeypatch.setenv("OPENROUTER_FAST_EXECUTION_MODEL", "cheap/summarizer")
+    captured = {}
+
+    def _fake_build_adapter(provider, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", _fake_build_adapter)
+    cfg = CompactionConfig(summary_model="${FAST_EXECUTION_MODEL}")
+    config.get_summary_llm(cfg, provider="openrouter")
+    assert captured["model"] == "cheap/summarizer"
+
+
+def test_get_reflection_llm_resolves_tier_token(monkeypatch):
+    import ziro.core.config as config
+    from ziro.memory.models import MemoryConfig
+
+    monkeypatch.setenv("ANTHROPIC_FAST_EXECUTION_MODEL", "claude-cheap")
+    captured = {}
+
+    def _fake_build_adapter(provider, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", _fake_build_adapter)
+    cfg = MemoryConfig(reflect_model="${FAST_EXECUTION_MODEL}")
+    config.get_reflection_llm(cfg, provider="anthropic")
+    assert captured["model"] == "claude-cheap"
+
+
+def test_get_summary_llm_literal_model_passes_through(monkeypatch):
+    import ziro.core.config as config
+    from ziro.compaction.models import CompactionConfig
+
+    captured = {}
+    monkeypatch.setattr(
+        "ziro.llm.registry.build_adapter",
+        lambda provider, **kwargs: captured.update(kwargs) or object(),
+    )
+    cfg = CompactionConfig(summary_model="literal/id")
+    config.get_summary_llm(cfg, provider="openrouter")
+    assert captured["model"] == "literal/id"
+
+
+
+def test_get_summary_llm_resolves_tier_token(monkeypatch):
+    import ziro.core.config as config
+    from ziro.compaction.models import CompactionConfig
+
+    monkeypatch.setenv("OPENROUTER_FAST_EXECUTION_MODEL", "cheap/summarizer")
+    captured = {}
+
+    def _fake_build_adapter(provider, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", _fake_build_adapter)
+    cfg = CompactionConfig(summary_model="${FAST_EXECUTION_MODEL}")
+    config.get_summary_llm(cfg, provider="openrouter")
+    assert captured["model"] == "cheap/summarizer"
+
+
+def test_get_reflection_llm_resolves_tier_token(monkeypatch):
+    import ziro.core.config as config
+    from ziro.memory.models import MemoryConfig
+
+    monkeypatch.setenv("ANTHROPIC_FAST_EXECUTION_MODEL", "claude-cheap")
+    captured = {}
+
+    def _fake_build_adapter(provider, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", _fake_build_adapter)
+    cfg = MemoryConfig(reflect_model="${FAST_EXECUTION_MODEL}")
+    config.get_reflection_llm(cfg, provider="anthropic")
+    assert captured["model"] == "claude-cheap"
+
+
+def test_get_summary_llm_literal_model_passes_through(monkeypatch):
+    import ziro.core.config as config
+    from ziro.compaction.models import CompactionConfig
+
+    captured = {}
+    monkeypatch.setattr(
+        "ziro.llm.registry.build_adapter",
+        lambda provider, **kwargs: captured.update(kwargs) or object(),
+    )
+    cfg = CompactionConfig(summary_model="literal/id")
+    config.get_summary_llm(cfg, provider="openrouter")
+    assert captured["model"] == "literal/id"
