@@ -86,3 +86,21 @@ def test_resolve_falls_back_to_tier_when_no_policy(monkeypatch):
     models, effort = resolve_subagent_run_config("scout", "openrouter", _profile(), SpawnPolicy())
     assert models == ["fallback/model"]
     assert effort is None
+
+
+def test_resolve_falls_through_to_default_when_agent_entry_missing_provider(monkeypatch):
+    """A partial model_defaults[agent_id] (only some providers) must still
+    fall through to model_defaults["default"][provider] for a provider it
+    doesn't cover — not collapse straight to the tier fallback."""
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.subagents.orchestrator import resolve_subagent_run_config
+
+    monkeypatch.setenv("OPENROUTER_EXECUTION_MODEL", "default/openrouter-model")
+    profile = _profile()
+    policy = SpawnPolicy(model_defaults={
+        "scout": {"anthropic": {"model": ["claude-scout"], "reasoning_effort": "high"}},
+        "default": {"openrouter": {"model": ["${EXECUTION_MODEL}"], "reasoning_effort": "low"}},
+    })
+    models, effort = resolve_subagent_run_config("scout", "openrouter", profile, policy)
+    assert models == ["default/openrouter-model"]
+    assert effort == "low"

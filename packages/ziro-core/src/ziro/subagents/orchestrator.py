@@ -40,7 +40,7 @@ from loguru import logger
 from ziro.core.agent_profiles import get_subagent_profile
 from ziro.graph.graph import build_graph
 from ziro.graph.state import extract_text
-from ziro.subagents.models import SpawnPolicy, SubagentRunResult
+from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -258,9 +258,10 @@ def resolve_subagent_run_config(
     """
     from ziro.llm.model_tiers import resolve_model_token, resolve_tier_model
 
-    entry = (
-        policy.model_defaults.get(agent_id) or policy.model_defaults.get("default") or {}
-    ).get(provider)
+    def _entry(key: str) -> SubagentModelDefault | None:
+        return (policy.model_defaults.get(key) or {}).get(provider)
+
+    entry = _entry(agent_id) or _entry("default")
 
     if profile.model:
         candidates = [resolve_model_token(profile.model, provider) or profile.model]

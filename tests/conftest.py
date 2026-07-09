@@ -40,8 +40,6 @@ def _neutralize_llm_env(monkeypatch):
         "ZIRO_LLM_PROVIDER",
         "ZIRO_REASONING_EFFORT",
         "OPENROUTER_REASONING_EFFORT",
-        "OPENROUTER_SUBAGENT_MODELS",
-        "ANTHROPIC_SUBAGENT_MODELS",
     ):
         monkeypatch.delenv(_var, raising=False)
 
