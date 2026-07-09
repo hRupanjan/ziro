@@ -12,8 +12,18 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import sys
+from pathlib import Path
 
 import pytest
+
+# Worktree-specific path setup: ensure this worktree's packages are importable.
+# In a git worktree, the shared venv points to the root's packages, so we need
+# to insert the worktree's packages directory first in sys.path.
+_worktree_root = Path(__file__).parent.parent
+_worktree_packages_src = _worktree_root / "packages" / "ziro-core" / "src"
+if _worktree_packages_src.exists() and str(_worktree_packages_src) not in sys.path:
+    sys.path.insert(0, str(_worktree_packages_src))
 
 
 @pytest.hookimpl(tryfirst=True)
