@@ -330,8 +330,6 @@ class WizardScreen(ModalScreen[bool | str]):
 
     @work(exclusive=True)
     async def _validate_key(self, key: str) -> None:
-        from ziro.state.env_store import PROVIDER_ENV
-
         status = self.query_one("#wizard-status", Static)
         status.update("validating…")
         verdict = await check_provider_key(self._provider, key)

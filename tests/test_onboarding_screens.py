@@ -965,3 +965,30 @@ async def test_wizard_default_flow_still_ends_at_advanced(iso, monkeypatch):
         await pilot.press("escape")         # model → theme (UNCHANGED — no tier sections in between)
         await pilot.pause()
         assert app.screen._section() == "theme"
+
+
+async def test_settings_screen_opens_tier_row(iso):
+    """SettingsScreen's _SETTINGS_ROWS must include tier rows (planning_model,
+    execution_model, fast_execution_model) positioned between model and theme.
+    Pressing down/down/down/enter from a fresh SettingsScreen() opens the
+    first tier row and closes back to the menu only when an edit is made."""
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        # Start at index 0 ("provider").
+        # down x3 → index 3 (first tier row = "planning_model").
+        await pilot.press("down", "down", "down", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        # The single-section wizard should have loaded the "planning_model" section.
+        assert app.screen._section() == "planning_model"
+        # Esc-skip (visit without edit) must return to the settings menu.
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, wz.SettingsScreen)
+        # The SettingsScreen must dismiss None (no edit).
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None
