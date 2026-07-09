@@ -97,6 +97,7 @@ class _FakeRunner:
     thread_id: str = "t1"
     user_id: str = "u1"
     active_model: str = "fake-model"
+    active_provider: str | None = None
     reasoning_effort: str | None = None
     reply: str = "hi there"
     emit_state: bool = False
@@ -107,10 +108,10 @@ class _FakeRunner:
     active_flavour: str | None = None
     # B4: the capability-manager surface _toggle_voice's guided-setup path reads.
     capabilities: Any = field(default_factory=_FakeCapabilityManager)
-    # flavour-core (Phase C): the CURRENT flavour + call-recording for
-    # rebuild_for_flavour (distinct from the F22 active_flavour property above).
+    # flavour-core (Phase C): the CURRENT flavour (chosen at launch; read by the
+    # footer + threads_for — NOT switchable mid-chat). Distinct from the F22
+    # active_flavour property above.
     flavour: str | None = None
-    flavour_switches: list = field(default_factory=list)
     # Command consolidation: call-recording so a test can assert /thread new
     # actually triggered a fresh thread exactly once (vs. the retired /clear
     # merely falling through to a no-op hint).
@@ -147,6 +148,12 @@ class _FakeRunner:
         self.switches.append(("model", model))
         self.active_model = model
 
+    async def switch_provider(self, provider: str, model: str | None = None) -> None:
+        self.switches.append(("provider", provider, model))
+        self.active_provider = provider
+        if model is not None:
+            self.active_model = model
+
     async def switch_effort(self, effort: str) -> None:
         self.switches.append(("effort", effort))
         self.reasoning_effort = effort
@@ -173,13 +180,6 @@ class _FakeRunner:
         self.switches.append(("user", user_id))
         self.user_id = user_id
         self.thread_id = f"{user_id}-thread"
-
-    async def rebuild_for_flavour(self, name: str) -> None:
-        """flavour-core (Phase C): mirrors TurnRunner.rebuild_for_flavour —
-        records the call, sets the new flavour, and mints a fresh thread."""
-        self.flavour_switches.append(name)
-        self.flavour = name
-        self.thread_id = f"{name}-thread"
 
     async def get_state_messages(self) -> list:
         return []
@@ -235,6 +235,37 @@ async def test_footer_and_header_show_meta_name():
         assert "Researcher" in footer.last_text   # meta.yaml name
         assert "agent: researcher" not in footer.last_text  # not the bare id
         assert "Researcher" in header.last_text
+
+
+async def test_header_and_footer_show_provider_when_set():
+    """The active LLM provider renders in both HeaderBar and StatusFooter."""
+    from app.tui.widgets import HeaderBar
+
+    hb = HeaderBar()
+    hb.set_session(agent="researcher", model="claude-sonnet-5", provider="anthropic")
+    assert "claude-sonnet-5" in hb.last_text
+    assert "anthropic" in hb.last_text
+
+    sf = StatusFooter()
+    sf.set_session(agent="researcher", thread="t1", model="claude-sonnet-5",
+                    provider="anthropic")
+    assert "claude-sonnet-5" in sf.last_text
+    assert "anthropic" in sf.last_text
+
+
+async def test_header_and_footer_omit_provider_when_falsy():
+    """A missing/falsy provider renders exactly as before — no stray ``()``."""
+    from app.tui.widgets import HeaderBar
+
+    hb = HeaderBar()
+    hb.set_session(agent="researcher", model="claude-sonnet-5", provider=None)
+    assert "()" not in hb.last_text
+    assert "anthropic" not in hb.last_text
+
+    sf = StatusFooter()
+    sf.set_session(agent="researcher", thread="t1", model="claude-sonnet-5",
+                    provider="")
+    assert "()" not in sf.last_text
 
 
 async def test_footer_shows_generated_thread_title(tmp_path, monkeypatch):
@@ -1319,78 +1350,19 @@ async def test_capability_routes_through_registry():
         assert "Unknown command" not in text
 
 
-async def test_flavour_no_arg_opens_picker_instantly_when_busy():
-    """flavour-core (Phase C): /flavour (no arg) opens FlavourPickerScreen —
-    the same instant-open-while-busy contract as /agent/model/user/thread
-    (only a COMMITTED pick defers, per SAFE_WHILE_BUSY_COMMANDS)."""
+async def test_flavour_command_is_not_recognised_in_chat():
+    """Flavour is chosen once at launch and cannot be switched mid-chat: the
+    /flavour command was removed. It falls through to the retired-command
+    redirect hint rather than opening a picker or rebuilding the session."""
     runner = _FakeRunner()
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        app._busy = True
-
-        from app.tui.screens.pickers import FlavourPickerScreen
-
-        assert await app._handle_command("/flavour") is True
-        await pilot.pause()
-        assert isinstance(app.screen, FlavourPickerScreen)
-        app.pop_screen()
-        await pilot.pause()
-
-        assert app._deferred_actions == []  # merely opening never defers
-
-
-async def test_flavour_picker_esc_closes_without_switching():
-    runner = _FakeRunner()
-    app = ZiroTUI(runner)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from app.tui.screens.pickers import FlavourPickerScreen
-
-        assert await app._handle_command("/flavour") is True
-        await pilot.pause()
-        assert isinstance(app.screen, FlavourPickerScreen)
-
-        await pilot.press("escape")
-        await pilot.pause()
-        assert not isinstance(app.screen, FlavourPickerScreen)   # closed
-        assert runner.flavour_switches == []
-
-
-async def test_flavour_picker_pick_switches_flavour():
-    """Picking a flavour from the in-chat /flavour (no-arg) picker triggers
-    TurnRunner.rebuild_for_flavour — mirrors /agent's and /user's picked-
-    dismiss wiring."""
-    runner = _FakeRunner()
-    app = ZiroTUI(runner)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        from app.tui.screens.pickers import FlavourPickerScreen
-
-        assert await app._handle_command("/flavour") is True
-        await pilot.pause()
-        assert isinstance(app.screen, FlavourPickerScreen)
-
-        await pilot.press("enter")  # highlighted default = first flavour
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-
-        assert not isinstance(app.screen, FlavourPickerScreen)
-        assert len(runner.flavour_switches) == 1
-
-
-async def test_flavour_with_arg_falls_through_to_registry():
-    """/flavour <name> (not the bare no-arg form) is delegated to the shared
-    CommandRegistry's _flavour handler, which queues rebuild_for_flavour on
-    pending_coro — mirrors /capability add <id>."""
-    runner = _FakeRunner()
-    app = ZiroTUI(runner)
-    async with app.run_test() as pilot:
-        await pilot.pause()
-        assert await app._handle_command("/flavour research") is True
-        await app.workers.wait_for_complete()
-        await pilot.pause()
-        assert runner.flavour_switches == ["research"]
+        for line in ("/flavour", "/flavour research"):
+            assert await app._handle_command(line) is True
+        text = _transcript_text(app)
+        assert "/flavour was removed" in text
+        assert runner.flavour is None  # never switched
 
 
 async def test_voice_command_toggles_when_enabled():
@@ -1664,6 +1636,78 @@ async def test_settings_theme_edit_posts_theme_changed():
             assert app.store.theme == "nord"
         finally:
             theme_mod.set_active("carbon")
+
+
+async def test_settings_provider_edit_calls_switch_provider_with_compatible_model(
+    monkeypatch,
+):
+    """Direct regression test for the reported 404: a /settings → provider
+    edit must call ``runner.switch_provider(provider, model)`` where ``model``
+    belongs to the NEWLY selected provider — never the old buggy
+    ``runner.switch_agent(profile.agent_id)`` (which rebuilt the LLM off the
+    CURRENT agent's own possibly-mismatched pin and could hand the previous
+    provider's model to the new provider, 404-ing). The agent here pins an
+    unrelated (openrouter) model to prove it is never reused verbatim for the
+    switched-to (anthropic) provider."""
+
+    def _fake_default_model(provider: str | None = None) -> str:
+        if provider == "anthropic":
+            return "anthropic/claude-sonnet-4"
+        return "openrouter/x-ai/grok-4"  # wrong-provider control value
+
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
+
+    runner = _FakeRunner(profile=_FakeProfile(model="openrouter/some-pinned-model"))
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        assert await app._handle_command("/settings") is True
+        await pilot.pause()
+        from app.tui.screens.wizard import SettingsScreen
+
+        assert isinstance(app.screen, SettingsScreen)
+        app.screen.dismiss("provider")  # SettingsScreen dismisses the edited section
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert ("provider", "anthropic", "anthropic/claude-sonnet-4") in runner.switches
+        assert not any(s[0] == "agent" for s in runner.switches)  # NOT the old switch_agent bug
+
+
+async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_model(
+    monkeypatch,
+):
+    """A /settings → model edit must call ``runner.switch_model`` even when
+    the active agent pins its own model — the old code gated this branch on
+    ``profile.model is None`` and silently no-op'd (just a transcript note)
+    for a pinned agent. That guard was deliberately removed: a thread's
+    chosen default model overrides the agent's pin. The only remaining guard
+    is that the new default actually differs from the active model."""
+    monkeypatch.setattr(
+        "ziro.core.config.get_default_model",
+        lambda provider=None: "openrouter/new-default-model",
+    )
+
+    runner = _FakeRunner(
+        profile=_FakeProfile(model="openrouter/pinned-model"),
+        active_model="openrouter/old-model",
+    )
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        assert await app._handle_command("/settings") is True
+        await pilot.pause()
+        from app.tui.screens.wizard import SettingsScreen
+
+        assert isinstance(app.screen, SettingsScreen)
+        app.screen.dismiss("model")  # SettingsScreen dismisses the edited section
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert ("model", "openrouter/new-default-model") in runner.switches
 
 
 # ---------------------------------------------------------------------------
@@ -2038,7 +2082,7 @@ async def test_help_agent_model_capability_open_instantly_when_busy(monkeypatch)
     Mirrors test_settings_thread_user_open_instantly_when_busy for the new
     commands added to SAFE_WHILE_BUSY_COMMANDS in this batch."""
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner(capabilities=_FakeRichCapabilityManager())
@@ -2165,7 +2209,7 @@ async def test_capability_modal_opens_even_with_a_bare_status_only_manager():
 
 async def test_model_picker_filters_and_lists_catalog_ids(monkeypatch):
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z", "google/gemini-q"],
     )
     app = ZiroTUI(_FakeRunner())
@@ -2206,7 +2250,7 @@ async def test_agent_no_arg_opens_picker_and_pick_switches_when_idle():
 
 async def test_model_no_arg_opens_picker_and_pick_switches_when_idle(monkeypatch):
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner()
@@ -2261,7 +2305,7 @@ async def test_mid_busy_agent_pick_defers_then_applies_on_drain():
 
 async def test_mid_busy_model_pick_defers_then_applies_on_drain(monkeypatch):
     monkeypatch.setattr(
-        "ziro.llm.openrouter_catalog.list_model_ids",
+        "ziro.llm.providers.openrouter.catalog.list_model_ids",
         lambda: ["anthropic/claude-x", "openai/gpt-z"],
     )
     runner = _FakeRunner()
@@ -2896,3 +2940,45 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
         # _thread_display shows an untitled thread as "…" + its last 8 chars.
         assert runner.thread_id[-8:] in footer.last_text
         assert "t1" not in footer.last_text
+
+
+async def test_model_picker_uses_active_provider(monkeypatch):
+    from app.tui.screens.info_modals import ModelPickerModal
+
+    seen = {}
+
+    def _fake_list_models(provider=None):
+        seen["provider"] = provider
+        return ["claude-sonnet-5"]
+
+    monkeypatch.setattr("ziro.llm.capabilities.list_models", _fake_list_models)
+    modal = ModelPickerModal(current="claude-sonnet-5", provider="anthropic")
+    # simulate on_mount's catalog load without a full app run
+    from ziro.llm.capabilities import list_models
+    modal._all_models = list_models(modal._provider)
+    assert seen["provider"] == "anthropic"
+    assert modal._all_models == ["claude-sonnet-5"]
+
+
+def test_context_meter_passes_active_provider(monkeypatch):
+    from app.tui.widgets import ContextMeter
+
+    seen = {}
+
+    def _fake_gauge(used, model, cfg, provider=None):
+        seen["provider"] = provider
+        from ziro.compaction.window import BudgetGauge
+
+        return BudgetGauge(used=used, usable=100, trigger=80, window=200)
+
+    monkeypatch.setattr("ziro.compaction.window.resolve_budget_gauge", _fake_gauge)
+
+    from ziro.compaction.models import CompactionConfig
+
+    m = ContextMeter()
+    m.configure(model="claude-sonnet-5", cfg=CompactionConfig(), provider="anthropic")
+    assert m._provider == "anthropic"
+    # simulate update_usage's gauge call (update_usage imports resolve_budget_gauge
+    # function-locally, so this exercises the same patched symbol it would use)
+    m.update_usage(10)
+    assert seen["provider"] == "anthropic"

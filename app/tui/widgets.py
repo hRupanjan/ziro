@@ -100,24 +100,27 @@ class HeaderBar(Static):
                 model=store.model or "—",
                 effort=store.effort or None,
                 flavour=store.flavour or None,
+                provider=store.provider or None,
             )
-        for field in ("agent_name", "flavour", "model", "effort"):
+        for field in ("agent_name", "flavour", "model", "effort", "provider"):
             self.watch(store, field, _session, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into the markup, so we must re-run set_session on every change).
         self.watch(store, "theme", _session, init=False)
 
     def set_session(self, *, agent: str, model: str,
-                    effort: str | None = None, flavour: str | None = None) -> None:
+                    effort: str | None = None, flavour: str | None = None,
+                    provider: str | None = None) -> None:
         primary = active().primary
         steel = active().secondary
         eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
         # The flavour is the top-level container — show it as an amber badge before
         # the agent it scopes (``flavour › agent / model``). Omitted when unset.
         fl = f"[b][{primary}]{flavour}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
+        prov = f" [dim]({provider})[/dim]" if provider else ""
         text = (
             f"[b]ZIRO[/b]    {fl}"
-            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{eff}"
+            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{prov}{eff}"
         )
         self.last_text = text
         self.update(text)
@@ -560,10 +563,11 @@ class StatusFooter(Static):
                 thread=store.thread or "—",
                 model=store.model or "—",
                 effort=store.effort or "default",
+                provider=store.provider or None,
             )
             if store.used_tokens is not None:
                 self.update_usage({"usage": {"total_tokens": store.used_tokens}})
-        for field in ("agent_name", "thread", "model", "effort"):
+        for field in ("agent_name", "thread", "model", "effort", "provider"):
             self.watch(store, field, _session, init=False)
         def _on_tokens(_v: object = None) -> None:
             if store.used_tokens is not None:
@@ -583,10 +587,11 @@ class StatusFooter(Static):
         self.update(text)
 
     def set_session(self, *, agent: str, thread: str, model: str,
-                    effort: str | None = None) -> None:
+                    effort: str | None = None, provider: str | None = None) -> None:
         eff = f"  |  think: {effort or 'default'}"
+        prov = f" ({provider})" if provider else ""
         self._session_line = (
-            f"agent: {agent}  |  thread: {thread}  |  model: {model}{eff}"
+            f"agent: {agent}  |  thread: {thread}  |  model: {model}{prov}{eff}"
         )
         self._recompose()
 
@@ -736,6 +741,7 @@ class ContextMeter(Static):
         super().__init__(*args, **kwargs)
         self._cfg: "CompactionConfig | None" = None
         self._model: str | None = None
+        self._provider: str | None = None
 
     def on_mount(self) -> None:
         self.display = False  # nothing to show until usage is known and >= 50%
@@ -748,11 +754,15 @@ class ContextMeter(Static):
             init=False,
         )
 
-    def configure(self, *, model: str | None, cfg: "CompactionConfig") -> None:
-        """Bind the active model + the agent's compaction config (called on mount and
-        on every /agent or /model switch, so the denominator tracks the session)."""
+    def configure(
+        self, *, model: str | None, cfg: "CompactionConfig", provider: str | None = None,
+    ) -> None:
+        """Bind the active model + provider + the agent's compaction config (called on
+        mount and on every /agent or /model switch, so the denominator tracks the
+        session)."""
         self._model = model
         self._cfg = cfg
+        self._provider = provider
 
     def update_usage(self, used_tokens: int | None) -> None:
         """Recompute + repaint from a usage total (or hide if usage is unknown).
@@ -764,7 +774,7 @@ class ContextMeter(Static):
         if used_tokens is None or self._cfg is None:
             self.display = False
             return
-        gauge = resolve_budget_gauge(used_tokens, self._model, self._cfg)
+        gauge = resolve_budget_gauge(used_tokens, self._model, self._cfg, self._provider)
         if gauge.used_pct < self.REVEAL_PCT:
             self.display = False
             return

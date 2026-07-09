@@ -1,4 +1,4 @@
-from typing import Annotated, Literal, Union
+from typing import Annotated, Literal, Protocol, Union, runtime_checkable
 
 from pydantic import BaseModel, Field
 
@@ -123,3 +123,14 @@ class GuardrailDecision(BaseModel):
     allowed: bool
     reason: str
     category: str
+
+
+@runtime_checkable
+class GuardrailBackend(Protocol):
+    """Structural contract for a guardrail backend — what ``GuardrailEvaluator``
+    actually calls. Built-in backends (``make_backend``) satisfy it; SDK consumers
+    implement it directly and inject instances via ``ziro.spec.Guardrails``."""
+
+    def prepare_input(self, rule: "PolicyRule", text: str) -> object: ...
+
+    def batch(self, inputs: list) -> "list[GuardrailDecision]": ...

@@ -122,6 +122,13 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
             getattr(profile, "agent_id", "?"),
             scfg.mode,
         )
+    # Monorepo phase 3 (create_agent): a SpecProfile carries consumer-supplied
+    # BaseTool objects; register them under their declared namespaces. Plain
+    # AgentProfiles don't have the hook — duck-typed, zero cost for YAML agents.
+    extra = getattr(profile, "extra_tool_entries", None)
+    if callable(extra):
+        for tool_obj, namespace in extra():
+            registry.register(tool_obj, namespace)
     return registry
 
 

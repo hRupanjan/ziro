@@ -20,7 +20,7 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage
 from loguru import logger
 
-from ziro.llm.openrouter_catalog import supports_multimodal
+from ziro.llm.capabilities import supports_multimodal
 
 # Inline directive: "/img path/to/file.png" (quoted paths with spaces supported).
 _IMG_DIRECTIVE = re.compile(r'/img\s+("[^"]+"|\S+)')
@@ -111,6 +111,7 @@ def build_human_message(
     paths: list[str],
     model: str | None,
     cfg: AttachmentConfig,
+    provider: str | None = None,
 ) -> HumanMessage:
     """Construct the turn's ``HumanMessage`` — multimodal when possible, text otherwise.
 
@@ -124,7 +125,7 @@ def build_human_message(
     if not paths or not cfg.enabled:
         return HumanMessage(content=text)
 
-    vision = supports_multimodal(model)  # True / False / None(unknown)
+    vision = supports_multimodal(model, provider)  # True / False / None(unknown)
     if vision is False:
         # Text-only model: keep the turn, drop the images, tell the user once.
         logger.info(

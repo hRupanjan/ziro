@@ -42,14 +42,14 @@ def test_load_agent_config_missing_key_returns_empty_string(tmp_path, monkeypatc
 def _reset_catalog(monkeypatch):
     """Every test below builds a real adapter; never hit the network for the
     OpenRouter model catalog — each test seeds what it needs."""
-    import ziro.llm.openrouter_catalog as catalog
+    import ziro.llm.providers.openrouter.catalog as catalog
 
     monkeypatch.setattr(catalog, "_CATALOG", {})
 
 
 def test_get_llm_returns_openrouter_adapter():
     import ziro.core.config as config
-    from ziro.llm.openrouter_adapter import OpenrouterAdapter
+    from ziro.llm.providers.openrouter.adapter import OpenrouterAdapter
 
     llm = config.get_llm("some/model")
     assert isinstance(llm, OpenrouterAdapter)
@@ -58,8 +58,8 @@ def test_get_llm_returns_openrouter_adapter():
 
 def test_get_llm_sets_max_tokens_when_supported(monkeypatch):
     import ziro.core.config as config
-    import ziro.llm.openrouter_catalog as catalog
-    from ziro.llm.openrouter_catalog import ModelSpec
+    import ziro.llm.providers.openrouter.catalog as catalog
+    from ziro.llm.providers.openrouter.catalog import ModelSpec
 
     monkeypatch.setattr(
         catalog, "_CATALOG",
@@ -71,8 +71,8 @@ def test_get_llm_sets_max_tokens_when_supported(monkeypatch):
 
 def test_get_llm_drops_max_tokens_when_unsupported(monkeypatch):
     import ziro.core.config as config
-    import ziro.llm.openrouter_catalog as catalog
-    from ziro.llm.openrouter_catalog import ModelSpec
+    import ziro.llm.providers.openrouter.catalog as catalog
+    from ziro.llm.providers.openrouter.catalog import ModelSpec
 
     monkeypatch.setattr(
         catalog, "_CATALOG",
@@ -178,3 +178,95 @@ def test_env_accessors_re_read_environment(monkeypatch):
 
     monkeypatch.delenv("DATABASE_URL")
     assert config.use_production() is bool(config.DATABASE_URL)  # falls back to frozen default
+
+
+def test_get_default_provider_env_and_fallback(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    assert config.get_default_provider() == "openrouter"
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "anthropic")
+    assert config.get_default_provider() == "anthropic"
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "bogus")
+    assert config.get_default_provider() == "openrouter"  # unknown degrades
+
+
+def test_get_default_model_is_provider_aware(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.delenv("OPENROUTER_MODEL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    assert config.get_default_model("openrouter") == "google/gemini-2.5-flash-lite"
+    assert config.get_default_model("anthropic") == "claude-sonnet-5"
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-4-8")
+    assert config.get_default_model("anthropic") == "claude-opus-4-8"
+    # no-arg follows the default provider
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "anthropic")
+    assert config.get_default_model() == "claude-opus-4-8"
+
+
+def test_reasoning_effort_ziro_wins_openrouter_fallback(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.delenv("ZIRO_REASONING_EFFORT", raising=False)
+    monkeypatch.setenv("OPENROUTER_REASONING_EFFORT", "low")
+    assert config.get_reasoning_effort_default() == "low"  # legacy fallback
+    monkeypatch.setenv("ZIRO_REASONING_EFFORT", "high")
+    assert config.get_reasoning_effort_default() == "high"  # new name wins
+
+
+def test_retry_config_ziro_wins_openrouter_fallback(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.setenv("OPENROUTER_MAX_RETRIES", "7")
+    assert config.load_retry_config().max_attempts == 7  # legacy fallback
+    monkeypatch.setenv("ZIRO_MAX_RETRIES", "2")
+    assert config.load_retry_config().max_attempts == 2  # new name wins
+
+
+def test_get_summary_llm_resolves_tier_token(monkeypatch):
+    import ziro.core.config as config
+    from ziro.compaction.models import CompactionConfig
+
+    monkeypatch.setenv("OPENROUTER_FAST_EXECUTION_MODEL", "cheap/summarizer")
+    captured = {}
+
+    def _fake_build_adapter(provider, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", _fake_build_adapter)
+    cfg = CompactionConfig(summary_model="${FAST_EXECUTION_MODEL}")
+    config.get_summary_llm(cfg, provider="openrouter")
+    assert captured["model"] == "cheap/summarizer"
+
+
+def test_get_reflection_llm_resolves_tier_token(monkeypatch):
+    import ziro.core.config as config
+    from ziro.memory.models import MemoryConfig
+
+    monkeypatch.setenv("ANTHROPIC_FAST_EXECUTION_MODEL", "claude-cheap")
+    captured = {}
+
+    def _fake_build_adapter(provider, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", _fake_build_adapter)
+    cfg = MemoryConfig(reflect_model="${FAST_EXECUTION_MODEL}")
+    config.get_reflection_llm(cfg, provider="anthropic")
+    assert captured["model"] == "claude-cheap"
+
+
+def test_get_summary_llm_literal_model_passes_through(monkeypatch):
+    import ziro.core.config as config
+    from ziro.compaction.models import CompactionConfig
+
+    captured = {}
+    monkeypatch.setattr(
+        "ziro.llm.registry.build_adapter",
+        lambda provider, **kwargs: captured.update(kwargs) or object(),
+    )
+    cfg = CompactionConfig(summary_model="literal/id")
+    config.get_summary_llm(cfg, provider="openrouter")
+    assert captured["model"] == "literal/id"

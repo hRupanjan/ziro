@@ -2,7 +2,8 @@
 name: Reflector
 description: Reflection coach — structures experiences into actionable insight
 enabled: true
-model: deepseek/deepseek-v4-flash
+model: ${FAST_EXECUTION_MODEL}
+reasoning_effort: low
 # Demonstrates the namespace form: whole `rag` + `memory` namespaces are expanded
 # to all their tools at bind time (vs. scout's explicit qualified `tools:` list).
 namespaces:

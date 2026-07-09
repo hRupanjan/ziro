@@ -81,13 +81,23 @@ def _config(thread_id="parent-1", depth=0, **extra):
 def _fake_profile(agent_id: str):
     """A minimal stand-in for a ``.subagents/<id>.agent.md`` profile: enabled, no
     skill scope, empty tool policy. Children are resolved via ``get_subagent_profile``
-    now, so the orchestrator tests stub that lookup rather than touch the filesystem."""
+    now, so the orchestrator tests stub that lookup rather than touch the filesystem.
+
+    ``get_child_graph`` also reads ``load_compaction_config``/``load_retry_config``
+    (to size the child LLM's output budget + retry policy) — stubbed here with
+    library defaults so tests that exercise the real ``get_child_graph`` don't hit
+    the filesystem."""
+    from ziro.compaction.models import CompactionConfig
+    from ziro.core.retry import RetryConfig
+
     return type(
         "P", (),
         {
             "agent_id": agent_id, "name": agent_id, "description": "", "model": None,
             "enabled": True, "skills": [],
             "load_tool_policy": lambda self: {"core_tools": []},
+            "load_compaction_config": lambda self: CompactionConfig(),
+            "load_retry_config": lambda self: RetryConfig(),
         },
     )()
 
@@ -321,9 +331,9 @@ async def test_run_subagent_thread_is_namespaced(monkeypatch):
         config=_config(thread_id="parent-XYZ"), spawn_ctx=_spawn_ctx(), policy=_policy(),
     )
     assert result.run_id == "parent-XYZ::sub::researcher::1"
-    # the child was invoked on the namespaced thread, depth+1, child agent_id
+    # the child was invoked on a per-attempt namespaced thread, depth+1, child agent_id
     _, child_cfg = fake.calls[0]
-    assert child_cfg["configurable"]["thread_id"] == "parent-XYZ::sub::researcher::1"
+    assert child_cfg["configurable"]["thread_id"] == "parent-XYZ::sub::researcher::1::m0"
     assert child_cfg["configurable"]["subagent_depth"] == 1
     assert child_cfg["configurable"]["agent_id"] == "researcher"
 
@@ -463,14 +473,16 @@ def test_graph_cache_reuses_compiled_graph(monkeypatch):
 
     monkeypatch.setattr(orchestrator, "build_graph", _fake_build)
     monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
-    monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
+    monkeypatch.setattr("ziro.core.config.get_llm", lambda *a, **k: object())
 
     ctx = _spawn_ctx()
     rights = {"rag:search_rag"}
-    g1 = orchestrator.get_child_graph("researcher", rights, llm=ctx.llm, store=ctx.store,
-                                      checkpointer=ctx.checkpointer, registry=ctx.registry)
-    g2 = orchestrator.get_child_graph("researcher", rights, llm=ctx.llm, store=ctx.store,
-                                      checkpointer=ctx.checkpointer, registry=ctx.registry)
+    g1 = orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                      checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                      provider="openrouter", model="test/model")
+    g2 = orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                      checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                      provider="openrouter", model="test/model")
     assert g1 is g2
     assert build_calls["n"] == 1
 
@@ -485,13 +497,40 @@ def test_graph_cache_distinct_for_different_rights(monkeypatch):
         lambda *a, **k: (build_calls.__setitem__("n", build_calls["n"] + 1), _FakeChildGraph())[1],
     )
     monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
-    monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
+    monkeypatch.setattr("ziro.core.config.get_llm", lambda *a, **k: object())
 
     ctx = _spawn_ctx()
-    orchestrator.get_child_graph("researcher", {"rag:search_rag"}, llm=ctx.llm, store=ctx.store,
-                                 checkpointer=ctx.checkpointer, registry=ctx.registry)
-    orchestrator.get_child_graph("researcher", {"rag:search_rag", "memory:save_memory"}, llm=ctx.llm,
-                                 store=ctx.store, checkpointer=ctx.checkpointer, registry=ctx.registry)
+    orchestrator.get_child_graph("researcher", {"rag:search_rag"}, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="test/model")
+    orchestrator.get_child_graph("researcher", {"rag:search_rag", "memory:save_memory"}, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="test/model")
+    assert build_calls["n"] == 2
+
+
+def test_graph_cache_distinct_for_different_model(monkeypatch):
+    """A different failover candidate (same rights, different model) must NOT
+    reuse a cached compile — cache key includes (provider, model)."""
+    from ziro.subagents import orchestrator
+
+    orchestrator.reset_subagent_cache()
+    build_calls = {"n": 0}
+    monkeypatch.setattr(
+        orchestrator, "build_graph",
+        lambda *a, **k: (build_calls.__setitem__("n", build_calls["n"] + 1), _FakeChildGraph())[1],
+    )
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
+    monkeypatch.setattr("ziro.core.config.get_llm", lambda *a, **k: object())
+
+    ctx = _spawn_ctx()
+    rights = {"rag:search_rag"}
+    orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="model/a")
+    orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="model/b")
     assert build_calls["n"] == 2
 
 

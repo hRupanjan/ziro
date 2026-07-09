@@ -20,8 +20,8 @@
 #
 # Transport coverage below (one live + one template per transport):
 #   stdio           -> filesystem (live), github/brave/fetch (templates)
-#   streamable_http -> tavily-search (live), deepwiki-http (live), custom (template)
-#   sse             -> deepwiki-sse (live), custom-sse (template)
+#   streamable_http -> tavily-search / deepwiki / github-pat (live), custom (template)
+#   sse             -> custom-sse (template; DeepWiki's sse endpoint is 410 Gone)
 #   websocket       -> custom-ws (template)
 
 servers:
@@ -60,11 +60,12 @@ servers:
     url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
     enabled: true
 
-  # sse transport — DeepWiki, public, no key required.
-  # Same server over the SSE endpoint to exercise the sse path.
-  deepwiki-sse:
-    transport: sse
-    url: "https://mcp.deepwiki.com/sse"
+  # DeepWiki — public, no key required. NOTE: the old SSE endpoint
+  # (https://mcp.deepwiki.com/sse) now returns 410 Gone — DeepWiki retired SSE
+  # in favor of streamable_http. Use custom-sse below to exercise the sse path.
+  deepwiki:
+    transport: streamable_http
+    url: "https://mcp.deepwiki.com/mcp"
     enabled: true
 
   # --- Auth kind: static headers (Bearer PAT) ---------------------------------

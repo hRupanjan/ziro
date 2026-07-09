@@ -220,7 +220,7 @@ class WorkerPool:
 
             clean, paths = parse_attachments(job.message)
             human = build_human_message(
-                clean, paths, profile.model, profile.load_attachment_config()
+                clean, paths, profile.model, profile.load_attachment_config(), profile.provider
             )
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.

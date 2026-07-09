@@ -13,3 +13,13 @@ max_parallel: 3             # concurrency cap when parallel is on
 inherit_permissions: true   # child rights = intersection(child policy, parent rights)
 child_recursion_count_default: 25
 transcript_max_chars: 20000
+
+# Per-subagent-type, per-provider model + reasoning-effort defaults, used only
+# when a subagent's own *.agent.md doesn't pin a model (scout/reflector above
+# already pin one — this is a fallback for future/custom subagents spawned
+# under this agent that don't). "default" applies to any subagent id not
+# listed explicitly.
+model_defaults:
+  default:
+    openrouter: { model: ["${EXECUTION_MODEL}"] }
+    anthropic: { model: ["${EXECUTION_MODEL}"] }

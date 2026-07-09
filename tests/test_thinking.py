@@ -53,9 +53,41 @@ def _patch_chatopenai(monkeypatch):
 
 def _patch_supports(monkeypatch, value):
     """Force ``supports_parameter`` to a fixed verdict (True/False/None)."""
-    import ziro.llm.openrouter_catalog as ms
+    import ziro.llm.providers.openrouter.catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: value)
+
+
+@pytest.fixture(autouse=True)
+def _clear_reasoning_effort_env(monkeypatch):
+    """``get_reasoning_effort_default()`` (config.py) now re-reads
+    ``OPENROUTER_REASONING_EFFORT``/``ZIRO_REASONING_EFFORT`` from the real
+    process environment at call time, so a real ``OPENROUTER_REASONING_EFFORT``
+    set in the repo's ``.env`` (loaded by ``config._load_env()`` at import) would
+    otherwise win over these tests' ``monkeypatch.setattr(config,
+    "OPENROUTER_REASONING_EFFORT", ...)`` module-constant patches, which rely on
+    no real env var being set so the frozen-constant fallback in
+    ``get_reasoning_effort_default`` is reached. Clearing both real env vars here
+    restores that isolation for every test in this module.
+    """
+    monkeypatch.delenv("OPENROUTER_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("ZIRO_REASONING_EFFORT", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _sandbox_state_files(tmp_path, monkeypatch):
+    """provider↔model coupling: TurnRunner.__init__/switch_model now read/write
+    the threads index (``thread_llm``/``set_thread_llm``) for the runner's
+    thread_id. The ``_make_runner*`` helpers below all use the generic
+    ``thread_id="t"`` with no per-test monkeypatch of the index — without this,
+    a real switch (e.g. ``test_runner_switch_model_preserves_effort``) writes an
+    actual entry to the dev checkout's ``data/threads.json`` under key "t",
+    which then leaks into every later run's ``thread_llm("t")`` read (a
+    resolved-pair-becomes-sticky order-dependent flake). Point the workspace/user
+    roots at a tmp dir so this module never touches real state."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    (tmp_path / "ws").mkdir()
 
 
 # ===========================================================================
@@ -181,7 +213,9 @@ class _FakeProfile:
 def _patch_output_budget(monkeypatch):
     import ziro.compaction.window as window
 
-    monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
+    monkeypatch.setattr(
+        window, "resolve_output_budget", lambda model, cfg, provider=None: 1000
+    )
 
 
 def test_get_agent_llm_override_wins(monkeypatch):
@@ -297,6 +331,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
     class _Prof:
         agent_id = "a"
         model = profile_model
+        provider = None
         reasoning_effort = None
 
         def load_compaction_config(self):
@@ -306,6 +341,11 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
 
         def load_tool_policy(self):
             return {"core_tools": []}
+
+        def load_retry_config(self):
+            from ziro.core.retry import RetryConfig
+
+            return RetryConfig()
 
     sess = ChatSession(
         user_id="u", profile=_Prof(), thread_id="t",
@@ -317,14 +357,17 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
     calls: dict = {"get_llm": [], "get_agent_llm": [], "build_graph": 0,
                    "register": 0}
 
+    import app.commands.session as sess_mod
     import ziro.core.config as config
-    import ziro.graph.graph as graphmod
     import ziro.tools.bootstrap as bootstrap
     import ziro.compaction.window as window
 
-    monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
+    monkeypatch.setattr(
+        window, "resolve_output_budget", lambda model, cfg, provider=None: 1000
+    )
 
-    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None):
+    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None, provider=None,
+                      retry_cfg=None):
         calls["get_llm"].append((model, reasoning_effort))
         return "LLM"
 
@@ -334,7 +377,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
 
     monkeypatch.setattr(config, "get_llm", fake_get_llm)
     monkeypatch.setattr(config, "get_agent_llm", fake_get_agent_llm)
-    monkeypatch.setattr(graphmod, "build_graph",
+    monkeypatch.setattr(sess_mod, "build_graph",
                         lambda *a, **k: calls.__setitem__("build_graph",
                                                           calls["build_graph"] + 1) or "GRAPH")
     monkeypatch.setattr(bootstrap, "register_subagent_tools",
@@ -421,7 +464,7 @@ def test_think_bare_prints_current(monkeypatch):
 
 
 def test_think_valid_queues_coro(monkeypatch):
-    import ziro.llm.openrouter_catalog as ms
+    import ziro.llm.providers.openrouter.catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: True)
     from app.commands.builtins import _think
@@ -446,7 +489,7 @@ def test_think_invalid_does_not_queue(monkeypatch):
 
 
 def test_think_unsupported_model_warns_but_queues(monkeypatch):
-    import ziro.llm.openrouter_catalog as ms
+    import ziro.llm.providers.openrouter.catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: False)
     from app.commands.builtins import _think
@@ -484,6 +527,7 @@ def _make_runner(monkeypatch, *, model=None, profile_model=None,
         model = profile_model
         reasoning_effort = profile_effort
         enabled = True
+        provider = None
 
         def load_attachment_config(self):
             return object()
@@ -492,6 +536,11 @@ def _make_runner(monkeypatch, *, model=None, profile_model=None,
             from ziro.compaction.models import CompactionConfig
 
             return CompactionConfig()
+
+        def load_retry_config(self):
+            from ziro.core.retry import RetryConfig
+
+            return RetryConfig()
 
     prof = _Prof()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
@@ -512,16 +561,30 @@ def test_runner_build_llm_threads_effort_override_path(monkeypatch):
     import ziro.core.config as config
     import ziro.compaction.window as window
 
-    monkeypatch.setattr(window, "resolve_output_budget", lambda model, cfg: 1000)
+    monkeypatch.setattr(
+        window, "resolve_output_budget", lambda model, cfg, provider=None: 1000
+    )
 
-    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None):
+    def fake_get_llm(model=None, max_tokens=None, reasoning_effort=None,
+                     provider=None, retry_cfg=None):
         captured["model"] = model
         captured["effort"] = reasoning_effort
+        captured["provider"] = provider
+        captured["retry_cfg"] = retry_cfg
         return "LLM"
 
     monkeypatch.setattr(config, "get_llm", fake_get_llm)
     r._build_llm()
-    assert captured == {"model": "override/model", "effort": "high"}
+    # provider↔model coupling: an OpenRouter-shaped override ("vendor/slug")
+    # threads provider="openrouter" through to get_llm — the missing link that
+    # used to send an overridden model to the wrong API.
+    assert captured["model"] == "override/model"
+    assert captured["effort"] == "high"
+    assert captured["provider"] == "openrouter"
+    # the override path must also thread the agent's retry policy through, not
+    # silently drop it (get_llm's default RetryConfig would mask a misconfigured
+    # per-agent retry policy).
+    assert captured["retry_cfg"] == r.profile.load_retry_config()
 
 
 def test_runner_build_llm_threads_effort_agent_path(monkeypatch):
@@ -594,6 +657,7 @@ def _make_runner_with_effort(monkeypatch, effort):
         model = None
         reasoning_effort = None
         enabled = True
+        provider = None
 
         def load_attachment_config(self):
             return object()

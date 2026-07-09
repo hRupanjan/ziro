@@ -1,5 +1,5 @@
-"""OpenrouterAdapter: the LLMAdapter implementation backed by OpenRouter via
-langchain-openai's ChatOpenAI."""
+"""OpenrouterAdapter: the LLMAdapter backed by OpenRouter via langchain-openai's
+ChatOpenAI."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pydantic import SecretStr
 
 from ziro.core.retry import RetryConfig, apply_retry
 from ziro.llm.adapter import LLMAdapter
+from ziro.llm.models import Connection, GenParams
 
 
 class OpenrouterAdapter(LLMAdapter):
@@ -30,44 +31,38 @@ class OpenrouterAdapter(LLMAdapter):
         cls,
         *,
         model: str,
-        api_key: str,
-        base_url: str,
-        headers: dict[str, str] | None = None,
-        max_tokens: int | None = None,
-        reasoning_effort: str | None = None,
-        temperature: float | None = None,
+        connection: Connection,
+        params: GenParams,
         retry_cfg: RetryConfig | None = None,
     ) -> "OpenrouterAdapter":
         """Construct the underlying ``ChatOpenAI`` with OpenRouter-catalog-gated
-        kwargs, then wrap it. Mirrors the pre-adapter ``get_llm()`` kwargs logic:
-        ``max_tokens``/``reasoning`` are sent only when the model's OpenRouter
-        catalog entry advertises support (or the catalog is unavailable, in which
-        case we stay permissive).
+        kwargs, then wrap it. ``max_tokens``/``reasoning`` are sent only when the
+        model's OpenRouter catalog entry advertises support (or the catalog is
+        unavailable, in which case we stay permissive).
 
         ``ChatOpenAI`` and ``supports_parameter`` are imported here (not at module
-        top) so tests can monkeypatch them at their source module on every call —
-        mirrors the pre-adapter ``ziro.core.config.get_llm`` pattern exactly.
+        top) so tests can monkeypatch them at their source on every call.
         """
         from langchain_openai import ChatOpenAI as _ChatOpenAI
 
-        from ziro.llm.openrouter_catalog import supports_parameter
+        from ziro.llm.providers.openrouter.catalog import supports_parameter
 
         kwargs: dict = {}
-        if max_tokens and supports_parameter(model, "max_tokens") is not False:
-            kwargs["max_completion_tokens"] = max_tokens
-        effort = (reasoning_effort or "").strip().lower()
+        if params.max_tokens and supports_parameter(model, "max_tokens") is not False:
+            kwargs["max_completion_tokens"] = params.max_tokens
+        effort = (params.reasoning_effort or "").strip().lower()
         if effort == "off":
             effort = ""
         if effort and supports_parameter(model, "reasoning") is not False:
             kwargs["extra_body"] = {"reasoning": {"effort": effort}}
-        if temperature is not None:
-            kwargs["temperature"] = temperature
+        if params.temperature is not None:
+            kwargs["temperature"] = params.temperature
 
         chat_model = _ChatOpenAI(
             model=model,
-            api_key=SecretStr(api_key),
-            base_url=base_url,
-            default_headers=headers or {},
+            api_key=SecretStr(connection.api_key),
+            base_url=connection.base_url,
+            default_headers=connection.headers or {},
             **kwargs,
         )
         return cls(chat_model, retry_cfg)
@@ -79,7 +74,7 @@ class OpenrouterAdapter(LLMAdapter):
     @property
     def chat_model(self) -> ChatOpenAI:
         """Escape hatch to the raw, un-retried ``ChatOpenAI`` — for introspection
-        and tests. Application code should use ``invoke``/``stream`` instead."""
+        and tests. Application code should use ``invoke``/``stream``."""
         return self._chat_model
 
     @property
@@ -117,16 +112,16 @@ class OpenrouterAdapter(LLMAdapter):
         return new
 
     def context_window(self) -> int | None:
-        from ziro.llm.openrouter_catalog import get_context_length
+        from ziro.llm.providers.openrouter.catalog import get_context_length
 
         return get_context_length(self.model)
 
     def max_output_tokens(self) -> int | None:
-        from ziro.llm.openrouter_catalog import get_max_completion_tokens
+        from ziro.llm.providers.openrouter.catalog import get_max_completion_tokens
 
         return get_max_completion_tokens(self.model)
 
     def supports(self, parameter: str) -> bool | None:
-        from ziro.llm.openrouter_catalog import supports_parameter
+        from ziro.llm.providers.openrouter.catalog import supports_parameter
 
         return supports_parameter(self.model, parameter)

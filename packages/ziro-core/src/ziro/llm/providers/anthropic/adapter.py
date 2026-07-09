@@ -1,0 +1,104 @@
+"""AnthropicAdapter: the LLMAdapter backed by langchain-anthropic's ChatAnthropic.
+
+Mirrors OpenrouterAdapter (retry applied once at construction / re-applied on
+bind_tools). ``ChatAnthropic`` is imported function-locally in ``build()`` so the
+SDK loads only when a turn builds an adapter — reads of the registry / catalog
+stay torch-free."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Iterator
+
+from langchain_core.language_models import LanguageModelInput
+from langchain_core.messages import BaseMessage, BaseMessageChunk
+from langchain_core.runnables import Runnable, RunnableConfig
+from langchain_core.tools import BaseTool
+from pydantic import SecretStr
+
+from ziro.core.retry import RetryConfig, apply_retry
+from ziro.llm.adapter import LLMAdapter
+from ziro.llm.models import Connection, GenParams
+from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
+
+_CAPS = AnthropicCapabilities()
+# Current Anthropic thinking API (Claude 4.5/5): adaptive thinking + effort control
+# (output_config.effort). The older thinking={"type":"enabled","budget_tokens":N} is
+# REJECTED by these models ("thinking.type.enabled is not supported for this model").
+_THINKING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+
+
+class AnthropicAdapter(LLMAdapter):
+    def __init__(self, chat_client, retry_cfg: RetryConfig | None = None):
+        self._chat_client = chat_client
+        self._retry_cfg = retry_cfg or RetryConfig()
+        self._runnable: Runnable = apply_retry(chat_client, self._retry_cfg)
+
+    @classmethod
+    def build(
+        cls, *, model: str, connection: Connection, params: GenParams,
+        retry_cfg: RetryConfig | None = None,
+    ) -> "AnthropicAdapter":
+        from langchain_anthropic import ChatAnthropic
+
+        # Anthropic REQUIRES max_tokens.
+        max_tokens = params.max_tokens or _CAPS.max_completion_tokens(model) or 4096
+        kwargs: dict = {}
+        effort = (params.reasoning_effort or "").strip().lower()
+        if effort in _THINKING_EFFORTS:
+            # Adaptive thinking + effort control — the API these models accept.
+            kwargs["thinking"] = {"type": "adaptive"}
+            kwargs["output_config"] = {"effort": effort}
+        elif params.temperature is not None:
+            # temperature is disallowed together with thinking, so only when off.
+            kwargs["temperature"] = params.temperature
+
+        chat_client = ChatAnthropic(  # type: ignore[call-arg]  # model/max_tokens are pydantic-aliased fields the stubs miss
+            model=model,
+            api_key=SecretStr(connection.api_key),
+            max_tokens=max_tokens,
+            **kwargs,
+        )
+        return cls(chat_client, retry_cfg)
+
+    @property
+    def model(self) -> str:
+        return self._chat_client.model
+
+    @property
+    def chat_client(self):
+        """Escape hatch to the raw, un-retried client — for introspection/tests."""
+        return self._chat_client
+
+    @property
+    def runnable(self) -> Runnable:
+        return self._runnable
+
+    def invoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
+        return self._runnable.invoke(messages, config)
+
+    async def ainvoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
+        return await self._runnable.ainvoke(messages, config)
+
+    def stream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> Iterator[BaseMessageChunk]:
+        yield from self._runnable.stream(messages, config)
+
+    async def astream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> AsyncIterator[BaseMessageChunk]:
+        async for chunk in self._runnable.astream(messages, config):
+            yield chunk
+
+    def bind_tools(self, tools: list[BaseTool]) -> "AnthropicAdapter":
+        bound = self._chat_client.bind_tools(tools)
+        new = AnthropicAdapter.__new__(AnthropicAdapter)
+        new._chat_client = self._chat_client
+        new._retry_cfg = self._retry_cfg
+        new._runnable = apply_retry(bound, self._retry_cfg)
+        return new
+
+    def context_window(self) -> int | None:
+        return _CAPS.context_length(self.model)
+
+    def max_output_tokens(self) -> int | None:
+        return _CAPS.max_completion_tokens(self.model)
+
+    def supports(self, parameter: str) -> bool | None:
+        return _CAPS.supports_parameter(self.model, parameter)

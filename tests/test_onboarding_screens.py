@@ -28,20 +28,172 @@ def iso(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
     (tmp_path / "ws").mkdir()
     monkeypatch.chdir(tmp_path)  # dev-checkout load_dotenv() reads .env from CWD
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # persist_env() writes os.environ directly (not via monkeypatch), so a wizard
+    # completed in ANY earlier test leaks its keys process-wide and bleeds into
+    # section prefills here (a leaked *_MODEL makes a "blank" model submit re-persist
+    # the leaked value). Clear every wizard-owned key so each test starts from a
+    # genuinely-unset env; monkeypatch.delenv restores it after the test.
+    from ziro.state.env_store import USER_ENV_KEYS
+
+    for _key in USER_ENV_KEYS:
+        monkeypatch.delenv(_key, raising=False)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def _offline_model_catalog(monkeypatch):
+    """The wizard's model section now reads the live model catalog; stub it so
+    every test here stays offline + fast (a test may still override)."""
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.setattr(wz, "_load_model_ids", lambda provider=None: ["a/model-1", "b/model-2"])
+
+
+def test_wizard_detects_key_present_in_process_env(iso, monkeypatch):
+    """Dev mode: the provider's API key is in the PROCESS env (repo .env / exported),
+    NOT in ~/.ziro/.env. Switching provider must NOT re-ask for it — the wizard must
+    detect it across ALL env layers, not only via read_env_file() (the ~/.ziro/.env
+    file). Regression for 'it still asks for the api key even though it's in env'."""
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "openrouter")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-in-process-env")
+    # the key is NOT in the user file — only in the process env (as in dev mode)
+    assert "OPENROUTER_API_KEY" not in env_store.read_env_file()
+
+    ws = wz.WizardScreen(sections=("key",))
+    assert ws._provider == "openrouter"
+    assert ws._key_saved is True  # detected across env layers, not just the user file
+
+
+async def test_wizard_provider_section_stages_then_persists_on_completion(iso, monkeypatch):
+    """The provider section is first and LEADS the key section to that provider's
+    key env — but nothing is written to disk until the wizard COMPLETES. Picking
+    a provider only stages it (drives the flow live); the file is written once,
+    on completion. Regression for the 'provider persisted mid-flow then desynced
+    when the run was abandoned' bug."""
+    import os
+
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    # persist_env() applies to os.environ directly (not just the env FILE) so the
+    # current process sees it immediately — monkeypatch.setenv/delenv can't track
+    # that mutation, so it must be popped explicitly or ZIRO_LLM_PROVIDER leaks
+    # into every later test in this session (get_default_provider() would then
+    # return "anthropic" instead of the expected "openrouter").
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    try:
+        async def _ok(provider, key, *, transport=None):
+            return "ok"
+        monkeypatch.setattr(wz, "check_provider_key", _ok)
+
+        app = _Host(lambda: wz.WizardScreen())
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            assert app.screen._section() == "provider"
+            # pick "anthropic" (down to it, enter). available_providers() is sorted →
+            # ["anthropic", "openrouter"], so anthropic is the FIRST option — but the
+            # OptionList opens highlighting the CURRENT default ("openrouter", the
+            # 2nd/last option) per the "Esc keeps the current default" hint, so a
+            # single "down" (wraps from last to first) reaches anthropic first.
+            await pilot.press("down")              # openrouter (current default) → anthropic
+            await pilot.press("enter")             # select anthropic
+            await pilot.pause()
+            assert app.screen._section() == "key"
+            assert app.screen._provider == "anthropic"       # leads the flow live
+            assert app.screen._staged["ZIRO_LLM_PROVIDER"] == "anthropic"  # staged…
+            assert "ZIRO_LLM_PROVIDER" not in env_store.read_env_file()    # …NOT yet on disk
+            # finish the flow: enter a key, then Ctrl+A skip-all → completion → commit
+            app.screen.query_one("#wizard-key-input").focus()
+            for ch in "sk-x":
+                await pilot.press(ch)
+            await pilot.press("enter")             # key validated + staged → model section
+            await pilot.pause()
+            await pilot.press("ctrl+a")            # skip-all after key → completes the wizard
+            await pilot.pause()
+        assert app.result is True
+        assert env_store.read_env_file()["ZIRO_LLM_PROVIDER"] == "anthropic"   # persisted on completion
+    finally:
+        os.environ.pop("ZIRO_LLM_PROVIDER", None)
+
+
+async def test_wizard_abandoned_flow_persists_nothing(iso, monkeypatch):
+    """The reported bug: pick a provider, then abandon the wizard before finishing
+    its key/model. Nothing must reach disk — an Enter'd-but-abandoned provider used
+    to persist without its key/model, desyncing the global provider from its model."""
+    import os
+
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    try:
+        app = _Host(lambda: wz.WizardScreen())
+        # stub app.exit so the double-Esc abandon doesn't tear down the test runner
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            app.exit = lambda *a, **k: None  # type: ignore[method-assign]
+            assert app.screen._section() == "provider"
+            await pilot.press("down", "enter")     # stage provider=anthropic
+            await pilot.pause()
+            assert app.screen._section() == "key"
+            assert app.screen._staged["ZIRO_LLM_PROVIDER"] == "anthropic"
+            await pilot.press("escape")            # 1st Esc on mandatory key: arms quit
+            await pilot.press("escape")            # 2nd Esc: abandons (app.exit stubbed)
+            await pilot.pause()
+        # nothing committed — the staged provider never reached disk or the env file
+        assert "ZIRO_LLM_PROVIDER" not in env_store.read_env_file()
+    finally:
+        os.environ.pop("ZIRO_LLM_PROVIDER", None)
+
+
+async def test_settings_provider_escape_cancels_without_persisting(iso, monkeypatch):
+    """/settings provider row: pick a provider, then Esc out through the remaining
+    key/model steps. Esc in settings is a plain modal-cancel — the provider must NOT
+    be persisted and SettingsScreen must report no edit (no live rebind). Regression
+    for 'pressed Enter once on provider, escaped the rest, but it still switched'."""
+    import os
+
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    try:
+        app = _Host(lambda: wz.SettingsScreen())
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            await pilot.press("enter")             # open the "provider" row → sub-wizard
+            await pilot.pause()
+            assert isinstance(app.screen, wz.WizardScreen)
+            assert app.screen._settings_mode is True
+            await pilot.press("down", "enter")     # stage provider=anthropic
+            await pilot.pause()
+            assert app.screen._section() == "key"
+            await pilot.press("escape")            # settings Esc = cancel the whole edit
+            await pilot.pause()
+            assert isinstance(app.screen, wz.SettingsScreen)  # back to the menu, not committed
+            await pilot.press("escape")            # close the settings menu
+            await pilot.pause()
+        assert app.result is None                  # no section edited → no live rebind
+        assert "ZIRO_LLM_PROVIDER" not in env_store.read_env_file()
+    finally:
+        os.environ.pop("ZIRO_LLM_PROVIDER", None)
 
 
 async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
     from app.onboarding import env_store
     from app.tui.screens import wizard as wz
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "ok"
 
-    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (keeps default: openrouter)
         await pilot.pause()
         key_input = app.screen.query_one("#wizard-key-input")
         key_input.focus()
@@ -59,12 +211,14 @@ async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
 async def test_wizard_invalid_key_blocks(iso, monkeypatch):
     from app.tui.screens import wizard as wz
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "invalid"
 
-    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (keeps default)
         await pilot.pause()
         app.screen.query_one("#wizard-key-input").focus()
         await pilot.pause()
@@ -83,12 +237,14 @@ async def test_wizard_ctrl_a_works_while_input_focused(iso, monkeypatch):
     ``priority=True`` — exactly where skip-all is most wanted."""
     from app.tui.screens import wizard as wz
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "ok"
 
-    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (keeps default)
         await pilot.pause()
         app.screen.query_one("#wizard-key-input").focus()
         await pilot.pause()
@@ -112,14 +268,16 @@ async def test_wizard_theme_esc_reverts_preview(iso, monkeypatch):
     from app.tui.screens import wizard as wz
     from app.tui.theme import active, set_active
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "ok"
 
-    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
     set_active("carbon")  # pin the global singleton — deterministic across the suite
     before = active().name
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (keeps default)
         await pilot.pause()
         app.screen.query_one("#wizard-key-input").focus()
         await pilot.pause()
@@ -144,14 +302,16 @@ async def test_wizard_skip_all_from_theme_reverts_preview(iso, monkeypatch):
     from app.tui.screens import wizard as wz
     from app.tui.theme import active, set_active
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "ok"
 
-    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
     set_active("carbon")  # pin the global singleton — deterministic across the suite
     before = active().name
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (keeps default)
         await pilot.pause()
         app.screen.query_one("#wizard-key-input").focus()
         await pilot.pause()
@@ -173,14 +333,17 @@ async def test_wizard_skip_all_from_theme_reverts_preview(iso, monkeypatch):
 async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
     from app.tui.screens import wizard as wz
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "ok"
 
-    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        await pilot.press("escape")         # on the KEY section: no-op
+        await pilot.press("escape")         # skip provider (optional) → key
+        await pilot.pause()
+        assert app.screen._section() == "key"
+        await pilot.press("escape")         # on the KEY section: no-op (armed hint)
         await pilot.pause()
         assert app.result == "UNSET"
         app.screen.query_one("#wizard-key-input").focus()
@@ -205,6 +368,9 @@ async def test_wizard_esc_hint_then_second_esc_quits(iso, monkeypatch):
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
+        await pilot.press("escape")         # skip provider (optional) → key
+        await pilot.pause()
+        assert app.screen._section() == "key"
         await pilot.press("escape")
         await pilot.pause()
         status = app.screen.query_one("#wizard-status")
@@ -224,6 +390,8 @@ async def test_wizard_esc_disarm_resets_on_other_keypress(iso, monkeypatch):
 
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (optional) → key
         await pilot.pause()
         app.screen.query_one("#wizard-key-input").focus()
         await pilot.pause()
@@ -245,24 +413,26 @@ async def test_wizard_ctrl_b_goes_back_one_section(iso, monkeypatch):
     of dismissing."""
     from app.tui.screens import wizard as wz
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "ok"
 
-    monkeypatch.setattr(wz, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (idx 0) → key (idx=1)
         await pilot.pause()
         app.screen.query_one("#wizard-key-input").focus()
         await pilot.pause()
         for ch in "sk-x":
             await pilot.press(ch)
-        await pilot.press("enter")          # key saved → model section (idx=1)
+        await pilot.press("enter")          # key saved → model section (idx=2)
         await pilot.pause()
         assert app.screen._section() == "model"
-        await pilot.press("escape")         # model → theme (idx=2)
+        await pilot.press("escape")         # model → theme (idx=3)
         await pilot.pause()
         assert app.screen._section() == "theme"
-        await pilot.press("ctrl+b")         # back to model (idx=1)
+        await pilot.press("ctrl+b")         # back to model (idx=2)
         await pilot.pause()
         assert app.screen._section() == "model"
     assert app.result == "UNSET"            # never dismissed
@@ -496,7 +666,7 @@ async def test_settings_screen_menu_opens_section(iso, monkeypatch):
     app = _Host(lambda: wz.SettingsScreen())
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        await pilot.press("down", "enter")  # 2nd row = "model"
+        await pilot.press("down", "down", "enter")  # 3rd row = "model"
         await pilot.pause()
         assert isinstance(app.screen, wz.WizardScreen)
         await pilot.press("escape")          # skip the section (no edit) → back to menu
@@ -506,24 +676,28 @@ async def test_settings_screen_menu_opens_section(iso, monkeypatch):
     assert app.result is None  # visited-but-not-edited → no spurious rebind
 
 
-async def test_settings_screen_edit_dismisses_section_name(iso, monkeypatch):
-    """A REAL edit (model picked from the wizard's list) must dismiss the edited
-    section's name so the caller applies the matching live rebind."""
+async def test_settings_screen_edit_dismisses_section_name(iso):
+    """A REAL edit (a model set via the wizard's model input) must dismiss the
+    edited section's name so the caller applies the matching live rebind."""
+    from textual.widgets import Input
+
     from app.onboarding import env_store
     from app.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.SettingsScreen())
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
-        await pilot.press("down", "enter")   # open the "model" section
+        await pilot.press("down", "down", "enter")   # open the "model" section (3rd row)
         await pilot.pause()
         assert isinstance(app.screen, wz.WizardScreen)
-        await pilot.press("down", "enter")   # pick the 2nd model → persists + closes
+        # The model input is focused; set a custom id and submit → persists + closes.
+        app.screen.query_one("#wizard-model-input", Input).value = "my/custom-model"
+        await pilot.press("enter")
         await pilot.pause()
         await pilot.press("escape")          # close settings
         await pilot.pause()
     assert app.result == "model"
-    assert env_store.read_env_file()["OPENROUTER_MODEL"] == wz.WIZARD_MODELS[1]
+    assert env_store.read_env_file()["OPENROUTER_MODEL"] == "my/custom-model"
 
 
 async def test_thread_picker_handles_markup_like_titles(iso):
@@ -810,3 +984,96 @@ async def test_thread_picker_delete_without_on_delete_is_noop(iso):
         await pilot.press("delete")
         await pilot.pause()
         assert isinstance(app.screen, ThreadPickerScreen)  # no modal, no crash
+
+
+async def test_wizard_tier_section_prefills_from_env(iso, monkeypatch):
+    from textual.widgets import Input
+
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.setenv("OPENROUTER_EXECUTION_MODEL", "pre/filled")
+    app = _Host(lambda: wz.WizardScreen(sections=("execution_model",)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#wizard-model-input", Input).value == "pre/filled"
+
+
+async def test_wizard_tier_section_persists_custom_id(iso):
+    from textual.widgets import Input
+
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen(sections=("planning_model",)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        app.screen.query_one("#wizard-model-input", Input).value = "big/reasoner"
+        await pilot.press("enter")
+        await pilot.pause()
+    assert app.result is True
+    assert env_store.read_env_file()["OPENROUTER_PLANNING_MODEL"] == "big/reasoner"
+
+
+async def test_wizard_tier_section_blank_leaves_env_unset(iso):
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen(sections=("fast_execution_model",)))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("enter")  # blank submit
+        await pilot.pause()
+    assert app.result is True
+    assert "OPENROUTER_FAST_EXECUTION_MODEL" not in env_store.read_env_file()
+
+
+async def test_wizard_default_flow_still_ends_at_advanced(iso, monkeypatch):
+    """Regression: tier sections must NOT be part of the default first-run
+    sequence — Esc through model must land on theme next, exactly as before."""
+    from app.tui.screens import wizard as wz
+
+    async def fake_check(provider, key, *, transport=None):
+        return "ok"
+
+    monkeypatch.setattr(wz, "check_provider_key", fake_check)
+    app = _Host(lambda: wz.WizardScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("escape")         # skip provider (keeps default)
+        await pilot.pause()
+        app.screen.query_one("#wizard-key-input").focus()
+        for ch in "sk-x":
+            await pilot.press(ch)
+        await pilot.press("enter")          # key saved → model section
+        await pilot.pause()
+        assert app.screen._section() == "model"
+        await pilot.press("escape")         # model → theme (UNCHANGED — no tier sections in between)
+        await pilot.pause()
+        assert app.screen._section() == "theme"
+
+
+async def test_settings_screen_opens_tier_row(iso):
+    """SettingsScreen's _SETTINGS_ROWS must include tier rows (planning_model,
+    execution_model, fast_execution_model) positioned between model and theme.
+    Pressing down/down/down/enter from a fresh SettingsScreen() opens the
+    first tier row and closes back to the menu only when an edit is made."""
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        # Start at index 0 ("provider").
+        # down x3 → index 3 (first tier row = "planning_model").
+        await pilot.press("down", "down", "down", "enter")
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        # The single-section wizard should have loaded the "planning_model" section.
+        assert app.screen._section() == "planning_model"
+        # Esc-skip (visit without edit) must return to the settings menu.
+        await pilot.press("escape")
+        await pilot.pause()
+        assert isinstance(app.screen, wz.SettingsScreen)
+        # The SettingsScreen must dismiss None (no edit).
+        await pilot.press("escape")
+        await pilot.pause()
+    assert app.result is None

@@ -20,8 +20,8 @@ from ziro.compaction.window import (
     trigger_tokens,
     usable_input_budget,
 )
-from ziro.llm import openrouter_catalog as model_specs_mod
-from ziro.llm.openrouter_catalog import ModelSpec
+from ziro.llm.providers.openrouter import catalog as model_specs_mod
+from ziro.llm.providers.openrouter.catalog import ModelSpec
 
 
 # --------------------------------------------------------------------------- #
@@ -121,7 +121,8 @@ def test_resolve_window_uses_override():
 def test_resolve_window_falls_back_to_default(monkeypatch):
     # Force the OpenRouter lookup to return nothing → default.
     monkeypatch.setattr(
-        "ziro.compaction.window._lookup_openrouter_window", lambda model: None
+        "ziro.compaction.window._lookup_openrouter_window",
+        lambda model, provider=None: None,
     )
     cfg = CompactionConfig(default_context_window=9000)
     assert resolve_context_window("any/model", cfg) == 9000

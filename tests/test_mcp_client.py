@@ -303,6 +303,33 @@ def test_build_mcp_tools_all_servers_fail_returns_empty(caplog):
         assert tools == []
 
 
+# ---------------------------------------------------------------------------
+# stdio errlog binding — Textual's _PrintCapture has fileno() == -1, which kills
+# the stdio server spawn with EBADF; _build_connection must bind a real-fd errlog.
+# ---------------------------------------------------------------------------
+
+def test_stdio_connection_binds_real_fd_errlog(monkeypatch):
+    import functools as ft
+
+    import ziro.tools.mcp_client as mc
+    from langchain_mcp_adapters import sessions as adapter_sessions
+
+    monkeypatch.setattr(mc, "_STDIO_ERRLOG_BOUND", False)
+    asyncio.run(_build_connection({"transport": "stdio", "command": "npx", "args": []}))
+    bound = adapter_sessions.stdio_client
+    assert isinstance(bound, ft.partial)
+    assert bound.keywords["errlog"].fileno() >= 0  # a real fd, not Textual's -1
+
+
+def test_stdio_errlog_binding_idempotent():
+    from langchain_mcp_adapters import sessions as adapter_sessions
+
+    asyncio.run(_build_connection({"transport": "stdio", "command": "npx", "args": []}))
+    first = adapter_sessions.stdio_client
+    asyncio.run(_build_connection({"transport": "stdio", "command": "npx", "args": []}))
+    assert adapter_sessions.stdio_client is first  # bound once, not re-wrapped
+
+
 def test_build_mcp_tools_invalid_config_skips_server(caplog):
     """A server with missing 'command' for stdio is skipped without crashing."""
     import logging

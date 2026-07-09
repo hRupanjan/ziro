@@ -373,11 +373,12 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001
             pass
 
-    @staticmethod
-    def _model_ids() -> list[str]:
-        from ziro.llm.openrouter_catalog import list_model_ids
+    def _model_ids(self) -> list[str]:
+        from ziro.llm.capabilities import list_models
 
-        return list_model_ids()
+        if self.runner is None:
+            return []
+        return list_models(self.runner.active_provider)
 
     def compose(self) -> ComposeResult:
         # Argument providers power the context-aware suggestion list (/agent <id>,
@@ -447,6 +448,7 @@ class ZiroTUI(App):
         self.store.agent_id = msg.agent_id
         self.store.flavour = msg.flavour
         self.store.model = msg.model
+        self.store.provider = msg.provider
         self.store.thread = msg.thread
         self.store.effort = msg.effort
 
@@ -553,7 +555,7 @@ class ZiroTUI(App):
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
             self.post_message(SessionSwitched(
                 agent_name="—", agent_id="—", model="starting…",
-                thread="—", effort="default", flavour=""))
+                thread="—", effort="default", flavour="", provider=""))
             return
         # Display the meta.yaml name (the source of truth); fall back to the id for
         # degraded/fake profiles that carry no name.
@@ -563,7 +565,8 @@ class ZiroTUI(App):
             model=self.runner.active_model or "env default",
             thread=self._thread_display(self.runner.thread_id),
             effort=self.runner.reasoning_effort or "default",
-            flavour=getattr(self.runner, "flavour", None) or ""))
+            flavour=getattr(self.runner, "flavour", None) or "",
+            provider=self.runner.active_provider or ""))
         # F16: re-bind the meter's denominator to the (possibly new) model + config so
         # the budget tracks the live session. Defensive: a minimal/fake profile may
         # omit load_compaction_config — skip configuring rather than crash the UI.
@@ -571,7 +574,8 @@ class ZiroTUI(App):
         if cfg_loader is not None:
             try:
                 self.query_one(ContextMeter).configure(
-                    model=self.runner.active_model, cfg=cfg_loader())
+                    model=self.runner.active_model, cfg=cfg_loader(),
+                    provider=self.runner.active_provider)
             except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
                 pass
 
@@ -1130,43 +1134,6 @@ class ZiroTUI(App):
             self._reset_voice()
             self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
             return True
-        # arg form (/flavour <name>) falls through to the shared CommandRegistry
-        # handler below (_flavour in app/commands/builtins.py), which queues
-        # pending_coro — mirrors /capability add <id>.
-        if name == "flavour" and not arg:
-            from app.onboarding.flow import BACK
-            from app.tui.screens.pickers import FlavourPickerScreen
-
-            def _picked_flavour(fname: str | None) -> None:
-                assert self.runner is not None
-                # None = Esc/cancel; BACK = Ctrl+B (a launch-flow sentinel — in-chat
-                # there is no "previous step", so it just closes; unguarded it would
-                # attempt rebuild_for_flavour("__back__")).
-                if not fname or fname == BACK or fname == self.runner.flavour:
-                    return
-                notice = f"flavour → {fname}"
-
-                async def _apply_flavour_pick() -> None:
-                    assert self.runner is not None
-                    # A new flavour's default agent may have a different voice
-                    # policy — drop the old session (mirrors /agent's pick).
-                    self._reset_voice()
-                    await self.runner.rebuild_for_flavour(fname)
-
-                if self._defer_or_run(
-                    f"[dim]{notice} queued — applies when this turn "
-                    f"finishes[/dim]",
-                    notice,
-                    lambda: self._switch_worker(
-                        _apply_flavour_pick(), notice, clear=True,
-                    ),
-                ):
-                    return
-                self._switch(_apply_flavour_pick(), notice, clear=True)
-
-            self._hide_suggestions()
-            self.push_screen(FlavourPickerScreen(), _picked_flavour)
-            return True
         if name == "model":
             if not arg:
                 from app.tui.screens.info_modals import ModelPickerModal
@@ -1193,7 +1160,10 @@ class ZiroTUI(App):
                     self._switch(_apply_model_pick(), notice, clear=False)
 
                 self._hide_suggestions()
-                self.push_screen(ModelPickerModal(self.runner.active_model), _picked_model)
+                self.push_screen(
+                    ModelPickerModal(self.runner.active_model, self.runner.active_provider),
+                    _picked_model,
+                )
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
             return True
@@ -1297,11 +1267,30 @@ class ZiroTUI(App):
                     ):
                         return
                     self._switch(_apply_key(), notice, clear=False)
+                elif section == "provider":
+                    from ziro.core.config import get_default_model, get_default_provider
+
+                    prov = get_default_provider()
+                    model = get_default_model(prov)  # the provider's (wizard-picked) default
+                    notice = f"provider → {prov} · {model}"
+
+                    async def _apply_provider(p: str = prov, m: str = model) -> None:
+                        assert self.runner is not None
+                        await self.runner.switch_provider(p, m)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} — queued, applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(_apply_provider(), notice, clear=False),
+                    ):
+                        return
+                    self._switch(_apply_provider(), notice, clear=False)
                 elif section == "model":
                     from ziro.core.config import get_default_model
 
                     new_default = get_default_model()
-                    if new_default and self.runner.profile.model is None:
+                    if new_default and new_default != self.runner.active_model:
                         notice = f"model → {new_default}"
 
                         async def _apply_model(m: str = new_default) -> None:
@@ -1318,14 +1307,6 @@ class ZiroTUI(App):
                         ):
                             return
                         self._switch(_apply_model(), notice, clear=False)
-                    elif new_default:
-                        # Pinned agent: the new default doesn't apply here — say
-                        # so instead of silently doing nothing (mirrors the REPL).
-                        self.query_one(TranscriptLog).write(
-                            f"[dim]default model → {new_default} (this agent pins "
-                            f"{self.runner.profile.model}; default applies "
-                            f"elsewhere)[/dim]"
-                        )
                 elif section == "theme":
                     # The wizard theme section already applied the palette live
                     # (apply_theme) and persisted it (set_theme_pref) — but the

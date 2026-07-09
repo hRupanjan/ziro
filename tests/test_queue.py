@@ -170,6 +170,7 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
         def __init__(self, agent_id):
             self.agent_id = agent_id
             self.model = None
+            self.provider = None
 
         def load_mcp_config(self):
             return {}
@@ -208,7 +209,7 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
     monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
     monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
     monkeypatch.setattr(attach_mod, "build_human_message",
-                        lambda clean, paths, model, cfg: AIMessage(content=clean))
+                        lambda clean, paths, model, cfg, provider=None: AIMessage(content=clean))
 
     store = FakeStore()
     reg = JobRegistry(store)
@@ -244,6 +245,7 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
         def __init__(self, agent_id):
             self.agent_id = agent_id
             self.model = None
+            self.provider = None
 
         def load_mcp_config(self):
             return {}
@@ -277,7 +279,7 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
                         lambda llm, store, cp, *, registry, profile: _FakeGraph())
     monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
     monkeypatch.setattr(attach_mod, "build_human_message",
-                        lambda clean, paths, model, cfg: AIMessage(content=clean))
+                        lambda clean, paths, model, cfg, provider=None: AIMessage(content=clean))
 
     store = FakeStore()
     reg = JobRegistry(store)

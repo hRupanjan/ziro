@@ -114,7 +114,7 @@ def is_stop_command(line: str) -> bool:
 # Shared so every front-end agrees on the set.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
-    "user", "voice", "agent", "model", "capability", "cap", "flavour",
+    "user", "voice", "agent", "model", "capability", "cap",
 })
 
 
@@ -162,24 +162,6 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
         return CommandResult()
     session.pending_coro = session.rebuild_for_agent(arg)
     console.print(f"[green]Switching to agent '{arg}' (fresh thread)…[/green]")
-    return CommandResult()
-
-
-def _flavour(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/flavour [name]: list the configured flavours (no arg) or re-scope the
-    WHOLE session to one — a heavier switch than /agent (fresh thread, own
-    memory/thread world). flavour-core, Phase C."""
-    from ziro.core.agent_profiles import all_flavours
-
-    if not arg:
-        console.print("[bold]Flavours:[/bold]")
-        for m in all_flavours():
-            marker = " [dim](current)[/dim]" if m.name == session.flavour else ""
-            console.print(f"  [cyan]{m.name}[/cyan]{marker} — {m.description}")
-        console.print(f"[dim]Current: {session.flavour or 'none'}[/dim]")
-        return CommandResult()
-    session.pending_coro = session.rebuild_for_flavour(arg)
-    console.print(f"[green]Switching to flavour '{arg}' (fresh thread)…[/green]")
     return CommandResult()
 
 
@@ -516,7 +498,7 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
         )
         return CommandResult()
     # Graceful degrade: warn (don't block) when the live model can't reason.
-    from ziro.llm.openrouter_catalog import supports_parameter
+    from ziro.llm.providers.openrouter.catalog import supports_parameter
 
     model = session.active_model or session.profile.model
     if effort != "off" and supports_parameter(model, "reasoning") is False:
@@ -666,10 +648,6 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("agent", "Switch agent (rebuilds the session).", _agent,
                 usage="/agent [id]", category="session")
-    )
-    registry.register(
-        Command("flavour", "List / switch flavour (fresh thread, own memory).",
-                _flavour, usage="/flavour [name]", category="session")
     )
     registry.register(
         Command("thread", "Browse / resume / start / delete threads.", _thread,

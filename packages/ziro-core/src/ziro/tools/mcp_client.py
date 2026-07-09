@@ -19,7 +19,7 @@ import asyncio
 import functools
 import os
 from loguru import logger
-from typing import TYPE_CHECKING, Any, Union, cast
+from typing import TYPE_CHECKING, Any, TextIO, Union, cast
 
 if TYPE_CHECKING:
     from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -62,6 +62,56 @@ def _adapter_supports_native_auth() -> bool:
     return _NATIVE_AUTH_SUPPORT
 
 
+# Set once _ensure_stdio_errlog has rebound the adapter's stdio_client.
+_STDIO_ERRLOG_BOUND = False
+
+
+def _open_stdio_errlog() -> TextIO:
+    """Open a real-fd text sink for stdio MCP servers' stderr.
+
+    Prefers a log file under the workspace logs dir (keeps npx/server stderr noise
+    off the TUI and preserves it for debugging); falls back to devnull.
+    """
+    try:
+        from ziro.core.paths import resolve_workspace_data_dir
+
+        log_dir = resolve_workspace_data_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        return open(  # noqa: SIM115 — held open for the process lifetime by design
+            log_dir / "mcp_stdio.log",
+            "a",
+            buffering=1,
+            encoding="utf-8",
+            errors="backslashreplace",
+        )
+    except Exception:  # noqa: BLE001 — read-only fs etc.: never block the connect
+        return open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+
+
+def _ensure_stdio_errlog() -> None:
+    """Bind an explicit ``errlog`` for every stdio server spawn.
+
+    The MCP SDK's ``stdio_client`` defaults ``errlog`` to whatever ``sys.stderr``
+    was at *import* time and passes it as the child process's stderr. Under the
+    Textual TUI that's Textual's ``_PrintCapture``, whose ``fileno()`` returns -1
+    by design — the spawn then dies with ``OSError: [Errno 9] Bad file descriptor``
+    before the server ever starts (the "connected, 0 tools" symptom).
+    langchain-mcp-adapters exposes no errlog passthrough, so the adapter module's
+    imported ``stdio_client`` name is rebound to a partial carrying a real-fd sink.
+    Idempotent; the partial always wraps the pristine SDK function, never itself.
+    """
+    global _STDIO_ERRLOG_BOUND
+    if _STDIO_ERRLOG_BOUND:
+        return
+    from langchain_mcp_adapters import sessions as _adapter_sessions
+    from mcp.client.stdio import stdio_client as _sdk_stdio_client
+
+    _adapter_sessions.stdio_client = functools.partial(  # type: ignore[assignment]
+        _sdk_stdio_client, errlog=_open_stdio_errlog()
+    )
+    _STDIO_ERRLOG_BOUND = True
+
+
 async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     """Convert one mcp_servers.yaml server entry to a langchain-mcp-adapters connection dict.
 
@@ -72,6 +122,7 @@ async def _build_connection(cfg: dict[str, Any]) -> _MCPConnection:
     transport = cfg.get("transport", "stdio")
     conn: _MCPConnection
     if transport == "stdio":
+        _ensure_stdio_errlog()  # real-fd stderr sink; see the function docstring
         # Pass the full current environment so the subprocess (e.g. npx) has
         # access to PATH, npm config, APPDATA, etc. — the MCP SDK's default
         # get_default_environment() strips too many vars and can cause process

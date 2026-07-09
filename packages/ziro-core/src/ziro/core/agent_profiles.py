@@ -115,7 +115,7 @@ class AgentProfile:
     config_dir: Path | None
     enabled: bool = True
     model: str | None = None  # OpenRouter model id; None → OPENROUTER_MODEL env default
-    provider: str | None = None  # LLM provider id (ziro.llm.factory registry); None → "openrouter"
+    provider: str | None = None  # LLM provider id (ziro.llm.registry); None → "openrouter"
     # Optional per-agent reasoning effort default (high|medium|low|off). None ⇒ the
     # OPENROUTER_REASONING_EFFORT env default. The runtime /think switch overrides it (F15).
     reasoning_effort: str | None = None

@@ -170,6 +170,7 @@ class McpManager:
             timeout_s = _server_timeout(cfg)
             # Persistent session first; fall back to per-call fetch if it can't open
             # (so a connection never regresses to no-MCP).
+            persist_error: Exception | None = None
             try:
                 tools = await self._open_persistent_session(server_name, client, timeout_s)
             except Exception as exc:
@@ -182,7 +183,17 @@ class McpManager:
                 # Drop only the (already-finished) owner task; reuse the same client
                 # for the per-call path so teardown still closes exactly one client.
                 await self._stop_owner(server_name)
+                persist_error = exc
                 tools = await _fetch_one(client, server_name)  # [] on failure (non-fatal)
+            if persist_error is not None and not tools:
+                # _fetch_one swallows its own errors and returns [] — an empty
+                # fallback right after a persistent-session failure means BOTH
+                # paths died. Surface it as an error state instead of the
+                # misleading "connected, 0 tools" the panel used to show; the
+                # outer handler does the teardown + stale-tool removal.
+                raise RuntimeError(
+                    f"{type(persist_error).__name__}: {persist_error}"
+                ) from persist_error
             tools = _apply_allowlist(tools, cfg.get("allowlist") or None)
             # New generation for this (re)connect; tools bind to it so a stale-call
             # retry can tell whether someone else already reconnected (dedup).

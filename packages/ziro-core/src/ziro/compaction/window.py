@@ -26,24 +26,25 @@ from ziro.compaction.models import CompactionConfig
 DEFAULT_RESERVED_OUTPUT = 4096
 
 
-def _lookup_openrouter_window(model: str) -> int | None:
-    """Best-effort fetch of a model's context_length from OpenRouter.
+def _lookup_openrouter_window(model: str, provider: str | None = None) -> int | None:
+    """Best-effort fetch of a model's context_length via the capability facade.
 
-    Thin wrapper over the shared, cached model catalog
-    (``ziro.llm.openrouter_catalog``). Network-guarded there: any failure (no
-    key, offline, unknown alias) yields ``None`` so the caller falls through
-    to the configured default.
+    Provider-neutral (``provider=None`` → the default provider). Network-guarded
+    in the underlying catalog: any failure yields ``None`` so the caller falls
+    through to the configured default.
     """
-    from ziro.llm.openrouter_catalog import get_context_length
+    from ziro.llm.capabilities import get_context_length
 
-    return get_context_length(model)
+    return get_context_length(model, provider)
 
 
-def resolve_context_window(model: str, cfg: CompactionConfig) -> int:
+def resolve_context_window(
+    model: str, cfg: CompactionConfig, provider: str | None = None
+) -> int:
     """Resolve the active model's context window (override → lookup → default)."""
     if cfg.model_context_window is not None:
         return cfg.model_context_window
-    looked_up = _lookup_openrouter_window(model)
+    looked_up = _lookup_openrouter_window(model, provider)
     if looked_up is not None:
         return looked_up
     logger.info(
@@ -54,7 +55,9 @@ def resolve_context_window(model: str, cfg: CompactionConfig) -> int:
     return cfg.default_context_window
 
 
-def resolve_output_budget(model: str | None, cfg: CompactionConfig) -> int:
+def resolve_output_budget(
+    model: str | None, cfg: CompactionConfig, provider: str | None = None
+) -> int:
     """Tokens to reserve for the model's reply — and the ``max_tokens`` to send it.
 
     One number drives both sides so what we carve out of the input budget equals
@@ -70,9 +73,9 @@ def resolve_output_budget(model: str | None, cfg: CompactionConfig) -> int:
     - **Unknown model** (catalog miss / offline): explicit value as-is, else the
       conservative ``DEFAULT_RESERVED_OUTPUT``.
     """
-    from ziro.llm.openrouter_catalog import get_max_completion_tokens
+    from ziro.llm.capabilities import get_max_completion_tokens
 
-    model_max = get_max_completion_tokens(model) if model else None
+    model_max = get_max_completion_tokens(model, provider) if model else None
 
     if cfg.reserved_output_tokens is not None:
         if model_max:
@@ -85,7 +88,10 @@ def resolve_output_budget(model: str | None, cfg: CompactionConfig) -> int:
 
 
 def resolve_tool_message_cap(
-    window: int, cfg: CompactionConfig, model: str | None = None
+    window: int,
+    cfg: CompactionConfig,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> int | None:
     """Effective per-ToolMessage ingestion cap, tightened for the model's window.
 
@@ -97,31 +103,46 @@ def resolve_tool_message_cap(
     if cfg.max_tool_message_tokens:
         caps.append(cfg.max_tool_message_tokens)
     if cfg.max_tool_message_pct:
-        caps.append(int(usable_input_budget(window, cfg, model) * cfg.max_tool_message_pct))
+        caps.append(
+            int(usable_input_budget(window, cfg, model, provider) * cfg.max_tool_message_pct)
+        )
     caps = [c for c in caps if c > 0]
     return min(caps) if caps else None
 
 
 def usable_input_budget(
-    window: int, cfg: CompactionConfig, model: str | None = None
+    window: int,
+    cfg: CompactionConfig,
+    model: str | None = None,
+    provider: str | None = None,
 ) -> int:
     """Window minus the room the reply and non-``messages`` request parts need."""
-    reserved = resolve_output_budget(model, cfg)
+    reserved = resolve_output_budget(model, cfg, provider)
     headroom = math.ceil(window * cfg.schema_headroom_pct)
     return max(0, window - reserved - headroom)
 
 
-def trigger_tokens(window: int, cfg: CompactionConfig, model: str | None = None) -> int:
+def trigger_tokens(
+    window: int,
+    cfg: CompactionConfig,
+    model: str | None = None,
+    provider: str | None = None,
+) -> int:
     """High-water mark: compact when the whole request exceeds this."""
-    pct_budget = int(usable_input_budget(window, cfg, model) * cfg.trigger_pct)
+    pct_budget = int(usable_input_budget(window, cfg, model, provider) * cfg.trigger_pct)
     if cfg.absolute_trigger_cap:
         return min(pct_budget, cfg.absolute_trigger_cap)
     return pct_budget
 
 
-def target_tokens(window: int, cfg: CompactionConfig, model: str | None = None) -> int:
+def target_tokens(
+    window: int,
+    cfg: CompactionConfig,
+    model: str | None = None,
+    provider: str | None = None,
+) -> int:
     """Low-water mark: drop oldest messages until the retained request is under this."""
-    return int(usable_input_budget(window, cfg, model) * cfg.target_pct)
+    return int(usable_input_budget(window, cfg, model, provider) * cfg.target_pct)
 
 
 # --- F16 Context Progress Bar: a read-only budget snapshot for the TUI meter. ---
@@ -154,18 +175,18 @@ class BudgetGauge:
 
 
 def resolve_budget_gauge(
-    used_tokens: int, model: str | None, cfg: CompactionConfig
+    used_tokens: int,
+    model: str | None,
+    cfg: CompactionConfig,
+    provider: str | None = None,
 ) -> BudgetGauge:
     """Bundle the meter's denominator + trip-line for ``used_tokens``.
 
-    Pure + cheap: one window resolution (cached after first lookup via
-    ``openrouter_catalog``) + arithmetic. NO tokenizing — ``used_tokens`` is supplied by
-    the caller (the stream's usage total). Safe to call once per stream tick.
-
-    Shares this file (and therefore the resolution order) with the real trigger, so
-    the bar's red line is exactly ``trigger_tokens`` — single source of truth (F16).
+    Pure + cheap: one window resolution (cached after first lookup) + arithmetic.
+    Shares this file (and therefore the resolution order) with the real trigger,
+    so the bar's red line is exactly ``trigger_tokens`` — single source of truth.
     """
-    window = resolve_context_window(model or "", cfg)
-    usable = usable_input_budget(window, cfg, model)
-    trigger = trigger_tokens(window, cfg, model)
+    window = resolve_context_window(model or "", cfg, provider)
+    usable = usable_input_budget(window, cfg, model, provider)
+    trigger = trigger_tokens(window, cfg, model, provider)
     return BudgetGauge(used=used_tokens, usable=usable, trigger=trigger, window=window)

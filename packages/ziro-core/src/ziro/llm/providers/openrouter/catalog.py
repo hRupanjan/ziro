@@ -264,3 +264,28 @@ def reset_cache() -> None:
     """Drop the cached catalog (tests + long-lived processes that swap keys)."""
     global _CATALOG
     _CATALOG = None
+
+
+class OpenRouterCapabilities:
+    """The OpenRouter ``CapabilitySource`` (see ``ziro.llm.models``), backed by the
+    ``/models`` catalog client above. The methods call the module-level functions
+    directly (same module), so a monkeypatch on any of them — or on ``_CATALOG`` —
+    is observed here transparently."""
+
+    def list_models(self) -> list[str]:
+        return list_model_ids()
+
+    def context_length(self, model: str) -> int | None:
+        return get_context_length(model)
+
+    def max_completion_tokens(self, model: str) -> int | None:
+        return get_max_completion_tokens(model)
+
+    def supports_parameter(self, model: str, parameter: str) -> bool | None:
+        return supports_parameter(model, parameter)
+
+    def supports_multimodal(self, model: str) -> bool | None:
+        return supports_multimodal(model)
+
+
+CAPABILITIES = OpenRouterCapabilities()

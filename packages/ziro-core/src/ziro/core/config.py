@@ -31,6 +31,13 @@ def get_api_key() -> str:
 
 
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "")
+# Bootstrap fallbacks only — the live catalog is authoritative; the wizard writes
+# the real <PROVIDER>_MODEL once the user picks.
+PROVIDER_DEFAULT_MODEL: dict[str, str] = {
+    "openrouter": "google/gemini-2.5-flash-lite",
+    "anthropic": "claude-sonnet-5",
+}
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
 # A small whitelist so a typo'd /think value can't reach the provider. Empty / "off"
@@ -40,14 +47,58 @@ DATABASE_URL = os.getenv("DATABASE_URL", "")
 USE_PRODUCTION = bool(DATABASE_URL)
 
 
-def get_default_model() -> str:
-    """The CURRENT default model — re-read from os.environ so an in-session
-    change (/settings) takes effect without process restart."""
-    return os.getenv("OPENROUTER_MODEL", OPENROUTER_MODEL)
+def get_default_provider() -> str:
+    """The global default provider for agents that don't pin their own."""
+    from ziro.state.env_store import default_provider
+
+    return default_provider()
+
+
+def provider_api_key(provider: str) -> str:
+    """The current API key for ``provider`` (re-read from env at call time)."""
+    from ziro.state.env_store import PROVIDER_ENV
+
+    entry = PROVIDER_ENV.get(provider, PROVIDER_ENV["openrouter"])
+    return os.getenv(entry["key"], "")
+
+
+def get_default_model(provider: str | None = None) -> str:
+    """The CURRENT default model for ``provider`` (default: the global default
+    provider) — re-read from os.environ so an in-session change takes effect."""
+    from ziro.state.env_store import PROVIDER_ENV
+
+    prov = provider or get_default_provider()
+    entry = PROVIDER_ENV.get(prov, PROVIDER_ENV["openrouter"])
+    fallback = PROVIDER_DEFAULT_MODEL.get(prov, PROVIDER_DEFAULT_MODEL["openrouter"])
+    return os.getenv(entry["model"], fallback)
+
+
+def compatible_model(pinned: str | None, provider: str) -> str:
+    """The model to use for ``provider``: the pinned model when it belongs to
+    ``provider`` (or an unknown vendor), else the provider's default.
+    ``pinned`` is resolved through the model-tier token map FIRST (e.g.
+    ``"${EXECUTION_MODEL}"`` -> a concrete id for ``provider``), so a tier
+    token in a meta.yaml / AgentSpec.llm model field always resolves against
+    the ACTIVE provider's own tier default before the provider-match check
+    below runs. The single "pin-vs-provider-default" decision shared by
+    ``get_agent_llm`` and the runner — keeps provider+model from desyncing
+    when an agent pins a model for a different provider than the active one.
+    """
+    from ziro.llm.capabilities import provider_of_model
+    from ziro.llm.model_tiers import resolve_model_token
+
+    pinned = resolve_model_token(pinned, provider)
+    if pinned and provider_of_model(pinned) in (None, provider):
+        return pinned
+    return get_default_model(provider)
 
 
 def get_reasoning_effort_default() -> str:
-    return os.getenv("OPENROUTER_REASONING_EFFORT", OPENROUTER_REASONING_EFFORT)
+    # ZIRO_* (generic) wins; OPENROUTER_* kept as a back-compat fallback.
+    return os.getenv(
+        "ZIRO_REASONING_EFFORT",
+        os.getenv("OPENROUTER_REASONING_EFFORT", OPENROUTER_REASONING_EFFORT),
+    )
 
 
 def get_database_url() -> str:
@@ -406,14 +457,13 @@ def get_reflection_llm(
     precedence: ``cfg.reflect_model`` → ``model`` (the agent's ``meta.yaml``
     model) → ``OPENROUTER_MODEL``.
     """
-    from ziro.llm.factory import build_adapter
+    from ziro.llm.model_tiers import resolve_model_token
+    from ziro.llm.registry import build_adapter
 
+    resolved_provider = provider or get_default_provider()
     return build_adapter(
         provider,
-        model=cfg.reflect_model or model or OPENROUTER_MODEL,
-        api_key=get_api_key(),
-        base_url=OPENROUTER_BASE_URL,
-        headers=OPENROUTER_HEADERS,
+        model=resolve_model_token(cfg.reflect_model or model, resolved_provider) or OPENROUTER_MODEL,
         max_tokens=cfg.reflect_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -438,8 +488,15 @@ def load_retry_config(path: str | Path | None = None):
         data = doc.get("retry", {}) or {}
 
     # Env fallback fills any field the YAML omits (operator-global override).
-    data.setdefault("max_attempts", int(os.getenv("OPENROUTER_MAX_RETRIES", "3")))
-    data.setdefault("base_delay", float(os.getenv("OPENROUTER_RETRY_BASE_DELAY", "1.0")))
+    # ZIRO_* (generic) wins; OPENROUTER_* kept as a back-compat fallback.
+    data.setdefault(
+        "max_attempts",
+        int(os.getenv("ZIRO_MAX_RETRIES", os.getenv("OPENROUTER_MAX_RETRIES", "3"))),
+    )
+    data.setdefault(
+        "base_delay",
+        float(os.getenv("ZIRO_RETRY_BASE_DELAY", os.getenv("OPENROUTER_RETRY_BASE_DELAY", "1.0"))),
+    )
     return RetryConfig(**data)
 
 
@@ -458,14 +515,13 @@ def get_summary_llm(
     ``cfg.summary_model`` → ``model`` (the agent's ``meta.yaml`` model) →
     ``OPENROUTER_MODEL``.
     """
-    from ziro.llm.factory import build_adapter
+    from ziro.llm.model_tiers import resolve_model_token
+    from ziro.llm.registry import build_adapter
 
+    resolved_provider = provider or get_default_provider()
     return build_adapter(
         provider,
-        model=cfg.summary_model or model or OPENROUTER_MODEL,
-        api_key=get_api_key(),
-        base_url=OPENROUTER_BASE_URL,
-        headers=OPENROUTER_HEADERS,
+        model=resolve_model_token(cfg.summary_model or model, resolved_provider) or OPENROUTER_MODEL,
         max_tokens=cfg.summary_max_tokens,
         temperature=0.0,
         retry_cfg=retry_cfg,
@@ -497,7 +553,7 @@ def get_llm(
             it. Sent only when the model advertises ``reasoning`` support (F15).
         retry_cfg: transport retry policy. ``None`` → ``RetryConfig()`` defaults
             (retry ON) — every adapter call is retried unless explicitly disabled.
-        provider: LLM provider id (``ziro.llm.factory``'s registry). ``None`` →
+        provider: LLM provider id (``ziro.llm.registry``). ``None`` →
             ``"openrouter"``.
 
     Request params (``max_tokens``, ``reasoning``) are gated by the model's
@@ -507,18 +563,16 @@ def get_llm(
     ``OpenrouterAdapter.build()`` — this function only resolves env-fallback
     precedence (model, reasoning effort) before delegating.
     """
-    from ziro.llm.factory import build_adapter
+    from ziro.llm.registry import build_adapter
 
     resolved_model = model or OPENROUTER_MODEL
     effort = (
-        reasoning_effort if reasoning_effort is not None else OPENROUTER_REASONING_EFFORT
+        reasoning_effort if reasoning_effort is not None
+        else get_reasoning_effort_default()
     )
     return build_adapter(
         provider,
         model=resolved_model,
-        api_key=get_api_key(),
-        base_url=OPENROUTER_BASE_URL,
-        headers=OPENROUTER_HEADERS,
         max_tokens=max_tokens,
         reasoning_effort=effort,
         retry_cfg=retry_cfg,
@@ -540,18 +594,20 @@ def get_agent_llm(profile, reasoning_effort: str | None = None):
     """
     from ziro.compaction.window import resolve_output_budget
 
+    provider = profile.provider or get_default_provider()
+    model = compatible_model(profile.model, provider)
     cfg = profile.load_compaction_config()
-    max_out = resolve_output_budget(profile.model or OPENROUTER_MODEL, cfg)
+    max_out = resolve_output_budget(model, cfg, provider)
     effort = (
         reasoning_effort if reasoning_effort is not None
         else getattr(profile, "reasoning_effort", None)
     )
     return get_llm(
-        profile.model,
+        model,
         max_tokens=max_out,
         reasoning_effort=effort,
         retry_cfg=profile.load_retry_config(),
-        provider=profile.provider,
+        provider=provider,
     )
 
 

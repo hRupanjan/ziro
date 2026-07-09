@@ -16,16 +16,53 @@ from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 from ziro.state.fileio import atomic_write_text
 
+# The global default-provider selector, and each provider's key/model env names.
+# This is the config-free single source of truth the wizard AND config read.
+DEFAULT_PROVIDER_ENV = "ZIRO_LLM_PROVIDER"
+PROVIDER_ENV: dict[str, dict[str, str]] = {
+    "openrouter": {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"},
+    "anthropic": {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"},
+}
+
+# Model tiers: role-based per-provider defaults. Append here to add a tier —
+# the env var name (tier_env_var) and every consumer (token map, wizard
+# sections) derive from this list; nothing else names a tier by string
+# literal.
+MODEL_TIERS: tuple[str, ...] = ("planning", "execution", "fast_execution")
+
+
+def tier_env_var(provider: str, tier: str) -> str:
+    """The env var a model tier reads, e.g. tier_env_var("openrouter", "planning")
+    -> "OPENROUTER_PLANNING_MODEL". Pattern-derived so a new provider (already
+    requires a PROVIDER_ENV entry) or a new MODEL_TIERS entry needs no other
+    code change."""
+    return f"{provider.upper()}_{tier.upper()}_MODEL"
+
+
 # The keys the wizard / settings screen may write. Anything else in the file
 # is preserved verbatim on merge but never authored by us.
 USER_ENV_KEYS: tuple[str, ...] = (
+    "ZIRO_LLM_PROVIDER",
+    "ZIRO_REASONING_EFFORT",
     "OPENROUTER_API_KEY",
     "OPENROUTER_MODEL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
     "LANGFUSE_HOST",
     "DATABASE_URL",
+) + tuple(
+    tier_env_var(provider, tier)
+    for provider in PROVIDER_ENV
+    for tier in MODEL_TIERS
 )
+
+
+def default_provider() -> str:
+    """The global default provider from env; unknown → openrouter (never crash)."""
+    p = os.environ.get(DEFAULT_PROVIDER_ENV, "openrouter")
+    return p if p in PROVIDER_ENV else "openrouter"
 
 
 def user_env_path() -> Path:
@@ -88,7 +125,18 @@ def load_env_layers() -> None:
         load_dotenv(user_env)
 
 
-def api_key_present() -> bool:
-    """True when OPENROUTER_API_KEY is resolvable from any layer."""
+def resolve_api_key(provider: str | None = None) -> str:
+    """The API key for ``provider`` (default: the global default provider) resolved
+    from ANY env layer (project ``.env``, exported vars, ``~/.ziro/.env``) — not just
+    the user file ``read_env_file`` sees. Empty string when unset. Use THIS (not
+    ``read_env_file``) to detect an already-configured key, so a dev-mode key living
+    in the repo ``.env`` / the process env is honoured instead of re-prompted."""
     load_env_layers()
-    return bool(os.environ.get("OPENROUTER_API_KEY"))
+    prov = provider if provider in PROVIDER_ENV else default_provider()
+    return os.environ.get(PROVIDER_ENV[prov]["key"], "")
+
+
+def api_key_present(provider: str | None = None) -> bool:
+    """True when the API key for ``provider`` (default: the global default
+    provider) is resolvable from any env layer."""
+    return bool(resolve_api_key(provider))

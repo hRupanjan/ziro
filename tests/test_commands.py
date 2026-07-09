@@ -36,6 +36,9 @@ class FakeProfile:
     agent_id: str = "researcher"
     description: str = "a research aide"
     model: str | None = None
+    # F: provider↔model coupling — rebuild_for_agent/rebuild_for_model now read
+    # this (mirroring the real AgentProfile.provider field).
+    provider: str | None = None
     enabled: bool = True
     # B4: /voice's lazy-build + guided-setup path reads this.
     voice_enabled: bool = False
@@ -44,6 +47,11 @@ class FakeProfile:
         from ziro.voice.models import VoiceConfig
 
         return VoiceConfig(enabled=self.voice_enabled)
+
+    def load_retry_config(self):
+        from ziro.core.retry import RetryConfig
+
+        return RetryConfig()
 
 
 def make_session(**kw: Any) -> ChatSession:
@@ -170,6 +178,9 @@ def test_make_config_shape():
         # flavour-core (Phase C): no flavour was passed to make_session() here —
         # graph nodes fall back to keying memory on agent_id.
         "flavour": None,
+        # SF-Task 2: no active_provider was set on this fake session — subagents
+        # fall back to their own default when the parent carries none.
+        "provider": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 
@@ -278,52 +289,9 @@ def test_agent_no_arg_list_filters_to_active_flavour():
 
 
 # --------------------------------------------------------------------------- #
-# flavour-core (Phase C): /flavour + ChatSession.rebuild_for_flavour
+# flavour-core (Phase C): flavour is chosen once at launch and is NOT switchable
+# mid-chat — there is no /flavour command (see test_command_set_is_stable below).
 # --------------------------------------------------------------------------- #
-
-def test_flavour_no_arg_lists_flavours_and_current():
-    s = make_session(flavour="chat")
-    con = FakeConsole()
-    res = s.commands.get("flavour").handler(s, "", con)
-    assert s.pending_coro is None  # listing never queues a rebuild
-    assert "chat" in con.text and "research" in con.text and "safe" in con.text
-    assert "chat" in con.text.split("Current:")[-1]  # current flavour echoed
-
-
-def test_flavour_with_arg_queues_pending_coro():
-    s = make_session()
-    res = s.commands.get("flavour").handler(s, "research", FakeConsole())
-    assert s.pending_coro is not None
-    s.pending_coro.close()  # don't actually run the rebuild
-
-
-def test_rebuild_for_flavour_rescopes_session(monkeypatch):
-    """/flavour <name>: activates the flavour process-wide, rebuilds under its
-    default agent (a FRESH thread — a flavour switch is not sticky like
-    /agent), and persists it as the user's last flavour."""
-    calls: dict[str, Any] = {}
-
-    async def fake_rebuild_for_agent(self, agent_id):
-        calls["rebuild_agent"] = agent_id
-        self.profile = FakeProfile(agent_id=agent_id)
-
-    monkeypatch.setattr(ChatSession, "rebuild_for_agent", fake_rebuild_for_agent)
-    monkeypatch.setattr(
-        "ziro.state.users.set_last_flavour",
-        lambda user, name: calls.setdefault("last_flavour", (user, name)),
-    )
-
-    s = make_session()
-    old_thread = s.thread_id
-    asyncio.run(s.rebuild_for_flavour("research"))
-
-    assert s.flavour == "research"
-    from ziro.core import flavour_runtime as fr
-
-    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
-    assert calls["rebuild_agent"] == "researcher"  # research's default_agent
-    assert calls["last_flavour"] == ("u1", "research")
-    assert s.thread_id != old_thread  # fresh thread, unlike a sticky /agent switch
 
 
 def test_skills_lists_library_without_running_a_turn(monkeypatch):
@@ -421,11 +389,32 @@ def test_save_on_unreadable_state_writes_empty(tmp_path):
 # ChatSession rebuilds (stubbed deps)
 # --------------------------------------------------------------------------- #
 
-def test_switch_and_clear_touch_only_thread_and_config():
+def test_clear_touches_only_thread_and_config():
     s = make_session(llm="LLM", tool_registry="REG", graph="GRAPH")
+    old_thread = s.thread_id
+    s.clear_thread()
+    assert s.thread_id != old_thread
+    # llm/registry/graph identity unchanged
+    assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
+
+
+def test_switch_thread_no_rebuild_when_resolved_pair_unchanged(monkeypatch):
+    """switch_thread resolves a no-choice thread's (provider, model) to the
+    agent's current default pair (F: switch_thread light rebind). When that
+    resolved pair equals the session's current pair, it's a config-only swap —
+    no llm/graph rebuild (mirrors TurnRunner.switch_thread's no-op branch)."""
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    monkeypatch.setattr(
+        "ziro.core.config.compatible_model", lambda pinned, provider: "default/model"
+    )
+    monkeypatch.setattr("ziro.state.threads_index.thread_llm", lambda tid: (None, None))
+    s = make_session(
+        llm="LLM", tool_registry="REG", graph="GRAPH",
+        active_provider="openrouter", active_model="default/model",
+    )
     s.switch_thread("newthread")
     assert s.thread_id == "newthread"
-    # llm/registry/graph identity unchanged
+    # resolved pair == current pair -> no rebuild
     assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
 
 
@@ -468,8 +457,8 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
         lambda **kw: object(),
     )
     monkeypatch.setattr(
-        "ziro.graph.graph.build_graph",
-        lambda llm, store, cp, registry, profile: "NEW_GRAPH",
+        sess_mod, "build_graph",
+        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_GRAPH",
     )
 
     s = make_session()
@@ -481,6 +470,7 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     assert s.tool_registry == "NEW_REG"
     assert s.graph == "NEW_GRAPH"
     assert s.active_model == "env/model"
+    assert s.active_provider == "openrouter"  # new_profile.provider is None → global default
     # N2: switching agent KEEPS the current thread + its history (previously this
     # minted a fresh thread_id, throwing the conversation away).
     assert s.thread_id == old_thread
@@ -518,14 +508,18 @@ def test_rebuild_for_agent_rejects_disabled(monkeypatch):
 
 
 def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
+    import app.commands.session as sess_mod
+
     s = make_session(llm="OLD", tool_registry="REG", graph="OLD_G")
     s.profile.load_compaction_config = lambda: object()  # type: ignore[attr-defined]
     s.profile.load_tool_policy = lambda: {"core_tools": []}  # type: ignore[attr-defined]
 
-    monkeypatch.setattr("ziro.compaction.window.resolve_output_budget", lambda m, c: 1024)
+    monkeypatch.setattr(
+        "ziro.compaction.window.resolve_output_budget", lambda m, c, p=None: 1024
+    )
     monkeypatch.setattr(
         "ziro.core.config.get_llm",
-        lambda m, max_tokens, reasoning_effort=None: "NEW_LLM",
+        lambda m, max_tokens, reasoning_effort=None, provider=None, retry_cfg=None: "NEW_LLM",
     )
     monkeypatch.setattr(
         "ziro.tools.bootstrap.register_subagent_tools", lambda reg, ctx, prof: None
@@ -534,13 +528,14 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
         "ziro.subagents.orchestrator.SpawnContext", lambda **kw: object()
     )
     monkeypatch.setattr(
-        "ziro.graph.graph.build_graph",
-        lambda llm, store, cp, registry, profile: "NEW_G",
+        sess_mod, "build_graph",
+        lambda llm, store, cp, registry, profile, model=None, provider=None: "NEW_G",
     )
 
     asyncio.run(s.rebuild_for_model("vendor/new-model"))
     assert s.llm == "NEW_LLM"
     assert s.active_model == "vendor/new-model"
+    assert s.active_provider == "openrouter"  # inferred from the "vendor/..." id
     assert s.tool_registry == "REG"  # registry identity unchanged
     assert s.graph == "NEW_G"
 
@@ -558,11 +553,12 @@ def test_both_entry_points_use_register_builtins():
     register_builtins(r2)
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
     # the shipped set: /clear/theme retired, /threads collapsed into /thread as
-    # an alias — and flavour-core (Phase C) brings /flavour back (16 total).
+    # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
+    # so there is deliberately no /flavour command (15 total).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
-        "capability", "user", "settings", "flavour",
+        "capability", "user", "settings",
     }
 
 
@@ -605,9 +601,9 @@ def test_is_safe_while_busy_recognizes_popup_and_help():
     assert is_safe_while_busy("/model x")
     assert is_safe_while_busy("/capability")
     assert is_safe_while_busy("/cap")
-    # flavour-core (Phase C): /flavour opens a picker too — same contract.
-    assert is_safe_while_busy("/flavour")
-    assert is_safe_while_busy("/flavour research")  # arg form too — same command name
+    # flavour is launch-only — there is no /flavour command, so it is not a
+    # recognised safe-while-busy popup either.
+    assert not is_safe_while_busy("/flavour")
     # turn / session-mutating commands with no popup are NOT safe to run mid-turn
     assert not is_safe_while_busy("/clear")
     assert not is_safe_while_busy("hello")      # plain text

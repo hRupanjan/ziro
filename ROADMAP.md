@@ -1308,6 +1308,46 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
+### F29 — LLM Provider Registry (Pluggable Adapters + Capability Facade)  *(Track A/LLM · post-adapter refactor · standalone)*
+
+- **Goal:** Standardize the LLM layer into a **clean per-provider registry + normalized
+  interface** so a new native-SDK provider (Anthropic, OpenAI, Codex, …) is *drop-in a
+  folder + one registry line* — no reshaping of adapters, no touching the consumers.
+  Ships **one live provider** (OpenRouter, byte-identical) + an **inert `anthropic`
+  reference scaffold**.
+- **Codebase impact:** Low/moderate, LLM-layer-local; **no graph/`AgentState` change**.
+  Continues the F-adapter refactor (2026-07-02): the `LLMAdapter` seam exists, but the
+  catalog (`ziro/llm/openrouter_catalog.py`) is OpenRouter-shaped yet consumed generically
+  by `compaction/window.py` + `io/attachments.py`, and `core/config.py` hardcodes one
+  OpenRouter connection.
+- **Files:** new `ziro/llm/models.py` (`Connection`/`GenParams`/`ProviderSpec` + protocols),
+  `ziro/llm/connection.py`, `ziro/llm/registry.py`, `ziro/llm/capabilities.py`, and per-provider
+  folders `ziro/llm/providers/openrouter/` + `ziro/llm/providers/anthropic/`; `openrouter_adapter.py`
+  + `factory.py` become deprecated shims; the low-level `openrouter_catalog.py` client **stays put**
+  (6 test files patch its globals). `core/config.py`, `compaction/window.py`, `io/attachments.py`,
+  and the `graph/graph.py`/`runtime/runner.py`/`queue/worker.py` callers thread `provider`. Full
+  plans: [`docs/planning/29-llm-provider-registry.md`](docs/planning/29-llm-provider-registry.md)
+  + [`docs/superpowers/specs/2026-07-07-llm-provider-registry-design.md`](docs/superpowers/specs/2026-07-07-llm-provider-registry-design.md).
+- **Approach:** A `ProviderSpec` (adapter class + `CapabilitySource` + `ConnectionResolver`)
+  per provider, bundled in one central `registry.py` (`_PROVIDERS` dict). `build_adapter`
+  resolves connection from the provider's own resolver; a neutral `capabilities.py` facade
+  dispatches per-model lookups by provider so compaction/attachments never import a provider
+  module. `provider=None` → default (`openrouter`) → byte-identical. `build()` generalizes to
+  `(model, connection, params, retry_cfg)`. The anthropic folder is a copy-me template with
+  `# WIRE HERE` markers and its registry line commented out (not selectable).
+- **Depends on:** F-adapter (2026-07-02, shipped) + catalog `provider` field (2026-07-03,
+  shipped). No hard deps on other roadmap features.
+- **Parallel-safe:** Yes — owns the `ziro/llm/` layer; no graph topology or `AgentState` change.
+- **Risks:** Catalog global-patching (mitigated: client stays in place, folder wraps it);
+  `build()` signature change (2 test helpers only); provider-threading arity (5 monkeypatch
+  lambdas gain `provider=None`).
+- **Acceptance:** Single-provider (OpenRouter) run byte-identical; `build_adapter` builds via
+  the registry; unknown provider → `ValueError`; `anthropic` not resolvable; consumers off
+  direct catalog imports; `uv run pytest` + `uv run mypy .` clean.
+- **Size:** M.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -1373,6 +1413,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 > | 9 | F21 Capability Registry+Manager (rescoped: uv-aware, scoped policy writes) | H | 9 | F19b, F19c | XL |
 > | 10 | F22 Flavours (owns flavour API + `/flavour`) | H | 10 | F21 | M |
 > | 10 | F23 Capability TUI+Cmds (store-plumbed footer) | H | 10 | F21, F20 | M |
+> | 11 | F29 LLM Provider Registry (pluggable adapters + capability facade) | A/LLM | 11 | F-adapter (shipped) | M |
 
 | Order | Feature | Track | Wave | Hard deps | Size |
 |-------|---------|-------|------|-----------|------|

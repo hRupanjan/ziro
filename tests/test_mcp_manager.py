@@ -152,14 +152,48 @@ def test_connect_ingests_and_marks_connected():
 
 
 def test_connect_zero_tools_is_connected_not_error():
+    """A HEALTHY server that genuinely exposes zero tools stays connected."""
+    import contextlib
+
     reg = _registry()
     mgr = McpManager(reg, _config("empty"))
-    p1, p2, p3 = _patched({"empty": []})
-    with p1, p2, p3:
+
+    class _Client:
+        @contextlib.asynccontextmanager
+        async def session(self, name, *, auto_initialize=True):
+            yield object()
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    async def fake_load(session, *, server_name=None, **kw):
+        return []
+
+    with patch("ziro.tools.mcp_manager._build_connection", side_effect=fake_build), \
+        patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=_Client()), \
+        patch("langchain_mcp_adapters.tools.load_mcp_tools", side_effect=fake_load):
         st = asyncio.run(mgr.connect("empty"))
+        asyncio.run(mgr.aclose())
     assert st.state == "connected"
     assert st.tool_count == 0
     assert st.last_error is None
+
+
+def test_persist_failure_with_empty_fallback_is_error():
+    """Persistent session fails AND the per-call fallback comes back empty → the
+    server is dead. This used to render as "connected, 0 tools" in the panel
+    (the EBADF / 410-Gone mask) because _fetch_one swallows its own errors."""
+    reg = _registry()
+    mgr = McpManager(reg, _config("dead"))
+    # _patched's object() client has no .session → persistent open fails; the
+    # stubbed _fetch_one then returns [] — both paths dead.
+    p1, p2, p3 = _patched({"dead": []})
+    with p1, p2, p3:
+        st = asyncio.run(mgr.connect("dead"))
+    assert st.state == "error"
+    assert st.last_error
+    assert st.tool_count == 0
+    assert reg.all_descriptors() == []
 
 
 def test_disconnect_removes_tools():

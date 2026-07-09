@@ -10,12 +10,12 @@ import dataclasses
 import getpass
 import sys
 
-from ziro.state.env_store import persist_env, read_env_file
+from ziro.state.env_store import persist_env, resolve_api_key
 from app.onboarding.flow import (
     FlowState, Step, apply_flavour_choice, apply_thread_choice, apply_user,
     compute_steps, finalize,
 )
-from app.onboarding.validate import check_openrouter_key
+from app.onboarding.validate import check_provider_key
 
 # B2: sentinel input recognised at the user/thread/agent numbered prompts (case-
 # insensitive). Mirrors the TUI's Ctrl+B — a pure-python "go back one step".
@@ -27,56 +27,100 @@ from app.onboarding.validate import check_openrouter_key
 _BACK_INPUT = "b"
 
 
+def _load_console_models(provider: str) -> list[str]:
+    """The live model list for ``provider`` (disk-cached, torch-free — mirrors
+    WizardScreen's ``_load_model_ids``). Empty on an offline/uncached first
+    run; the custom-id input still lets you set any model."""
+    try:
+        from ziro.llm.capabilities import list_models
+
+        return list_models(provider)
+    except Exception:  # noqa: BLE001 — a catalog read must never block setup
+        return []
+
+
 def _wizard_console(state: FlowState) -> bool:
-    """Runs the wizard's key + model prompts. Internal-only back-nav: 'b' at
-    the model prompt loops back to the key prompt; 'b' at the key prompt is a
-    no-op (it's already the first section — mirrors WizardScreen's action_back
-    on idx==0, except the console wizard has nothing to dismiss BACK to, since
-    it is always the console flow's first step whenever it runs at all — so a
-    no-op here and a bubbled-up-then-popped-empty-history BACK there are
-    observably identical). Returns False: the console wizard never signals
+    """Runs the wizard's provider + key + model prompts (parity with
+    WizardScreen's provider → key → model section order). Internal-only
+    back-nav: 'b' at the key prompt returns to the provider prompt; 'b' at the
+    model prompt loops back to the key prompt (same provider); 'b' at the
+    provider prompt (the first field) is a no-op (mirrors WizardScreen's
+    action_back on idx==0, except the console wizard has nothing to dismiss
+    BACK to, since it is always the console flow's first step whenever it
+    runs at all — so a no-op here and a bubbled-up-then-popped-empty-history
+    BACK there are observably identical). A blank Enter on an already-saved
+    key keeps it and skips the model prompt entirely (no re-validation of a
+    key that already worked). Returns False: the console wizard never signals
     BACK to the OUTER run_flow_console loop."""
-    while True:
+    from ziro.core.config import get_default_provider
+    from ziro.llm.registry import available_providers
+    from ziro.state.env_store import PROVIDER_ENV
+
+    provider = get_default_provider()
+    while True:  # provider loop
         print("\n-- Ziro setup --")
-        current = read_env_file().get("OPENROUTER_API_KEY", "")
-        prompt = (
-            f"OpenRouter API key (Enter keeps ····{current[-4:]}): " if current
-            else "OpenRouter API key (input hidden): "
-        )
-        saved_anyway = False
-        while True:
-            key = getpass.getpass(prompt).strip()
-            if key.lower() == _BACK_INPUT:
-                print("Already at the first step.")
-                continue
-            if not key:
-                if current:
-                    # Parity with the TUI wizard: blank Enter keeps the saved key
-                    # (no re-validation of a key that already worked).
+        provs = available_providers()
+        raw = input(f"LLM provider {provs} [Enter keeps {provider}]: ").strip().lower()
+        if raw == _BACK_INPUT:
+            print("Already at the first step.")
+            continue
+        if raw in provs:
+            provider = raw
+        persist_env({"ZIRO_LLM_PROVIDER": provider})
+
+        key_env = PROVIDER_ENV[provider]["key"]
+        model_env = PROVIDER_ENV[provider]["model"]
+        went_back_to_provider = False
+        while True:  # key+model loop for THIS provider
+            current = resolve_api_key(provider)  # any env layer, not just the user file
+            prompt = (
+                f"{provider} API key (Enter keeps ····{current[-4:]}, b=back): "
+                if current
+                else f"{provider} API key (input hidden, b=back): "
+            )
+            saved_anyway = False
+            while True:  # key retry loop
+                key = getpass.getpass(prompt).strip()
+                if key.lower() == _BACK_INPUT:
+                    went_back_to_provider = True
+                    break
+                if not key:
+                    if current:
+                        # Parity with the TUI wizard: blank Enter keeps the
+                        # saved key (no re-validation of a key that already
+                        # worked) — and, like the pre-provider console wizard,
+                        # skips straight past the model prompt.
+                        state.key_present = True
+                        state.setup_forced = False
+                        return False
+                    print("The API key is required.")
+                    continue
+                verdict = asyncio.run(check_provider_key(provider, key))
+                if verdict == "ok" or (verdict == "network" and saved_anyway):
+                    persist_env({key_env: key})
                     state.key_present = True
-                    state.setup_forced = False
-                    return False
-                print("The API key is required — get one at openrouter.ai/keys.")
-                continue
-            verdict = asyncio.run(check_openrouter_key(key))
-            if verdict == "ok" or (verdict == "network" and saved_anyway):
-                persist_env({"OPENROUTER_API_KEY": key})
-                break
-            if verdict == "network":
-                saved_anyway = True
-                print("Could not reach openrouter.ai — enter it again to save unverified.")
-            else:
-                print("That key looks invalid (401) — check it and try again.")
-        model = input(
-            "Default model [Enter keeps google/gemini-2.5-flash-lite, b=back]: "
-        ).strip()
-        if model.lower() == _BACK_INPUT:
-            continue  # restart at the key prompt
-        if model:
-            persist_env({"OPENROUTER_MODEL": model})
-        state.key_present = True
-        state.setup_forced = False
-        return False
+                    break
+                if verdict == "network":
+                    saved_anyway = True
+                    print(f"Could not reach {provider} — enter it again to save unverified.")
+                else:
+                    print("That key looks invalid — check it and try again.")
+            if went_back_to_provider:
+                break  # out of the key+model loop -> re-prompt provider
+
+            models = _load_console_models(provider)
+            hint = f" e.g. {models[0]}" if models else ""
+            model = input(
+                f"Default model for {provider}{hint} [Enter skips, b=back]: "
+            ).strip()
+            if model.lower() == _BACK_INPUT:
+                continue  # restart at the key prompt (same provider)
+            if model:
+                persist_env({model_env: model})
+            state.key_present = True
+            state.setup_forced = False
+            return False
+        # went_back_to_provider: loop back to the provider prompt
 
 
 def _user_console(state: FlowState) -> bool:

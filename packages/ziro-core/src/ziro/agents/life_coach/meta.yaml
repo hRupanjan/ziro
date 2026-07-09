@@ -4,6 +4,8 @@ enabled: true
 # OpenRouter model for this agent. Omit (or set to null) to use the
 # OPENROUTER_MODEL env default instead.
 model: google/gemini-2.5-flash-lite-preview-09-2025
+# LLM provider for this agent (ziro.llm.registry). Omit to use ZIRO_LLM_PROVIDER.
+provider: openrouter
 
 # Transport retry for transient provider failures (timeout / 429 / 5xx).
 # Optional — omit the block to use OPENROUTER_* env / library defaults.

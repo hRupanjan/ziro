@@ -17,6 +17,17 @@ from typing_extensions import TypedDict
 Status = Literal["completed", "error", "depth_blocked", "denied", "cap", "recursion"]
 
 
+class SubagentModelDefault(BaseModel):
+    """A provider's default model candidates + reasoning effort for one
+    subagent id (or the ``"default"`` fallback key) in ``model_defaults``.
+    ``model`` is ordered, first-preferred; each entry may be a ${TIER_MODEL}
+    token or a literal model id (resolved by
+    ``orchestrator.resolve_subagent_run_config``)."""
+
+    model: list[str] = []
+    reasoning_effort: str | None = None
+
+
 class SpawnPolicy(BaseModel):
     """Per-parent subagent rails (``ziro/agents/<id>/subagent_policy.yaml``).
 
@@ -34,6 +45,11 @@ class SpawnPolicy(BaseModel):
     inherit_permissions: bool = True     # intersect child rights with parent's (F06)
     child_recursion_count_default: int = 25  # child graph recursion_limit (ainvoke)
     transcript_max_chars: int = 20000    # cap returned by get_subagent_transcript
+    # subagent_id (or "default") -> provider -> model candidates + reasoning
+    # effort. Precedence in orchestrator.resolve_subagent_run_config: the
+    # subagent's own .agent.md field > model_defaults[agent_id][provider] >
+    # model_defaults["default"][provider] > tier fallback (${EXECUTION_MODEL}).
+    model_defaults: dict[str, dict[str, SubagentModelDefault]] = {}
 
     @field_validator("allowed_children", "denylist")
     @classmethod

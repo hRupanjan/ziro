@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Awaitable
+from typing import TYPE_CHECKING, Any, Awaitable
 
 from langchain_core.runnables import RunnableConfig
 
@@ -43,6 +43,24 @@ def _short_uuid() -> str:
 
 def _empty_config() -> RunnableConfig:
     return {}
+
+
+def build_graph(*args: Any, **kwargs: Any) -> Any:
+    """Thin, lazily-importing forwarder to ``ziro.graph.graph.build_graph``.
+
+    A REAL module-level name (unlike the function-local imports the rest of
+    this file deliberately keeps — see the module docstring) so tests can
+    ``monkeypatch.setattr(app.commands.session, "build_graph", ...)`` the way
+    they already do for ``ziro.core.config``/``ziro.tools.bootstrap`` symbols.
+    The import itself stays deferred to CALL time: merely importing this
+    module (as ``app.commands.builtins`` does, and — critically — the TUI's
+    ``ZiroTUI._register_commands()``, called eagerly whenever a runner is
+    provided at construction, e.g. the demo app / tests) must stay torch-free
+    (F26) — ``ziro.graph.graph`` pulls in the graph stack (→ torch) the moment
+    it's actually imported, not merely referenced."""
+    from ziro.graph.graph import build_graph as _build_graph
+
+    return _build_graph(*args, **kwargs)
 
 
 @dataclass
@@ -73,6 +91,11 @@ class ChatSession:
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
     active_model: str | None = None
+    # F: provider↔model coupling (REPL parity with TurnRunner) — the provider the
+    # CURRENT active_model actually belongs to. Set by rebuild_for_agent/
+    # rebuild_for_model (inferred/resolved) and restored by switch_thread from the
+    # thread's persisted choice (threads_index.set_thread_llm/thread_llm).
+    active_provider: str | None = None
     # F15: live reasoning effort (None ⇒ env / meta.yaml default). The /think command
     # mutates this and rebuilds; /model and /agent preserve it across their rebuilds.
     reasoning_effort: str | None = None
@@ -153,6 +176,8 @@ class ChatSession:
                 # shares one memory), superseding the retired N2 agent-pinned
                 # memory-key mechanism. None (no flavour) falls back to agent_id.
                 "flavour": self.flavour,
+                # Subagents inherit the session's live provider (they never pin one).
+                "provider": self.active_provider,
             },
         }
         if self.langfuse_handler is not None:
@@ -162,6 +187,45 @@ class ChatSession:
                 "langfuse_session_id": self.thread_id,
             }
         return cfg
+
+    # ---- shared build helpers (DRY tail for rebuild_for_agent/_model/_effort
+    # and switch_thread's light restore-rebind) ----
+
+    def _build_override_llm(self, model: str, provider: str | None) -> None:
+        """Build ``self.llm`` for an explicit (model, provider) pair: model-aware
+        output budget + the CURRENT reasoning effort + the agent's retry policy.
+        Shared by rebuild_for_model, rebuild_for_effort, and switch_thread's
+        restore-rebind."""
+        from ziro.compaction.window import resolve_output_budget
+        from ziro.core.config import get_llm
+
+        max_out = resolve_output_budget(model, self.profile.load_compaction_config(), provider)
+        self.llm = get_llm(
+            model, max_tokens=max_out, reasoning_effort=self.reasoning_effort,
+            provider=provider, retry_cfg=self.profile.load_retry_config(),
+        )
+
+    def _bind_graph(self) -> None:
+        """(Re)bind the F09 subagent SpawnContext to ``self.llm`` + rebuild the graph
+        over the live tool_registry, then refresh the RunnableConfig. The identical
+        tail shared by rebuild_for_agent / rebuild_for_model / rebuild_for_effort and
+        switch_thread's restore. Sync (no MCP touch) — safe on the light path."""
+        from ziro.subagents.orchestrator import SpawnContext
+        from ziro.tools.bootstrap import register_subagent_tools
+
+        assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
+        spawn_ctx = SpawnContext(
+            llm=self.llm, store=self.store, checkpointer=self.checkpointer,
+            registry=self.tool_registry,
+            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+        )
+        register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
+        self.graph = build_graph(
+            self.llm, self.store, self.checkpointer,
+            registry=self.tool_registry, profile=self.profile,
+            model=self.active_model, provider=self.active_provider,
+        )
+        self.config = self._make_config()
 
     # ---- builders (the heart of "full session control") ----
 
@@ -175,13 +239,8 @@ class ChatSession:
         flavour already shares one memory and the new agent never cross-
         contaminates with (or loses) those memories."""
         from ziro.core.agent_profiles import get_agent_profile
-        from ziro.core.config import get_agent_llm, get_default_model
-        from ziro.graph.graph import build_graph
-        from ziro.subagents.orchestrator import SpawnContext
-        from ziro.tools.bootstrap import (
-            build_local_registry,
-            register_subagent_tools,
-        )
+        from ziro.core.config import compatible_model, get_agent_llm, get_default_provider
+        from ziro.tools.bootstrap import build_local_registry
         from ziro.tools.mcp_manager import McpManager
 
         profile = get_agent_profile(agent_id)  # raises ValueError if unknown
@@ -202,7 +261,12 @@ class ChatSession:
         # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.
         self.llm = get_agent_llm(profile, reasoning_effort=self.reasoning_effort)
         self.attach_cfg = profile.load_attachment_config()
-        self.active_model = profile.model or get_default_model()
+        # F: provider↔model coupling — resolve the SAME pair get_agent_llm just
+        # built the llm from (provider = the agent's pin or the global default;
+        # model = the agent's pin if compatible with that provider, else the
+        # provider's default), so the displayed active_* always matches self.llm.
+        self.active_provider = profile.provider or get_default_provider()
+        self.active_model = compatible_model(profile.model, self.active_provider)
 
         self.tool_registry = build_local_registry(self.store, profile=profile)
         # F24: warm the embedding model on the provider's daemon thread so the first
@@ -218,75 +282,49 @@ class ChatSession:
             await self.mcp_manager.aclose()
         self.mcp_manager = McpManager(self.tool_registry, profile.load_mcp_config())
         await self.mcp_manager.connect_all()
-        spawn_ctx = SpawnContext(
-            llm=self.llm, store=self.store, checkpointer=self.checkpointer,
-            registry=self.tool_registry,
-            parent_core=list(profile.load_tool_policy().get("core_tools", [])),
-        )
-        register_subagent_tools(self.tool_registry, spawn_ctx, profile)
-        self.graph = build_graph(
-            self.llm, self.store, self.checkpointer,
-            registry=self.tool_registry, profile=profile,
-        )
-        self.config = self._make_config()
+        self._bind_graph()
 
     async def rebuild_for_model(self, model: str) -> None:
         """/model <id>: change the model -> rebuild the llm (and the graph that binds
-        it). Tool-registry is unchanged; only the bound model differs."""
-        from ziro.compaction.window import resolve_output_budget
-        from ziro.core.config import get_llm
-        from ziro.graph.graph import build_graph
-        from ziro.subagents.orchestrator import SpawnContext
-        from ziro.tools.bootstrap import register_subagent_tools
+        it). Tool-registry is unchanged; only the bound model + provider differ.
 
-        # Mirror get_agent_llm's budget math, but for an OVERRIDE model id.
-        cfg = self.profile.load_compaction_config()
-        max_out = resolve_output_budget(model, cfg)
-        # F15: thread the CURRENT effort so a /model swap preserves the chosen effort.
-        self.llm = get_llm(model, max_tokens=max_out,
-                           reasoning_effort=self.reasoning_effort)
+        F: provider↔model coupling (REPL parity with TurnRunner) — an explicit
+        model choice carries its OWN provider (inferred from the id), overriding
+        the agent's pin/default, and persists to the thread so a later /thread
+        switch or resume restores it (mirrors TurnRunner._resolve_provider_model /
+        switch_model)."""
+        from ziro.core.config import get_default_provider
+        from ziro.llm.capabilities import provider_of_model
+
+        provider = (
+            provider_of_model(model) or self.active_provider
+            or self.profile.provider or get_default_provider()
+        )
+        # F15: _build_override_llm threads the CURRENT effort so a /model swap
+        # preserves the chosen effort.
+        self._build_override_llm(model, provider)
         self.active_model = model
-        # Re-bind the subagent SpawnContext to the new llm, then rebuild the graph.
-        assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
-        spawn_ctx = SpawnContext(
-            llm=self.llm, store=self.store, checkpointer=self.checkpointer,
-            registry=self.tool_registry,
-            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
-        )
-        register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
-        self.graph = build_graph(
-            self.llm, self.store, self.checkpointer,
-            registry=self.tool_registry, profile=self.profile,
-        )
-        self.config = self._make_config()
+        self.active_provider = provider
+        from ziro.state.threads_index import set_thread_llm
+
+        set_thread_llm(self.thread_id, provider, model)
+        self._bind_graph()
 
     async def rebuild_for_effort(self, effort: str) -> None:
         """/think <high|medium|low|off>: re-bind the LLM at a new reasoning effort and
         rebuild the graph that binds it. Tool-registry unchanged (mirrors
         rebuild_for_model). Re-binds the CURRENT model (active_model override > the
-        agent's pinned model > env) so /think and /model compose (F15)."""
-        from ziro.compaction.window import resolve_output_budget
-        from ziro.core.config import get_default_model, get_llm
-        from ziro.graph.graph import build_graph
-        from ziro.subagents.orchestrator import SpawnContext
-        from ziro.tools.bootstrap import register_subagent_tools
+        agent's pinned model > env) so /think and /model compose (F15). Re-binds
+        under the CURRENT active_provider (set by the rebuild_for_agent/
+        rebuild_for_model that must already have run) — effort is orthogonal to
+        provider, so it's threaded through unchanged, never re-derived here."""
+        from ziro.core.config import get_default_model
 
         self.reasoning_effort = effort
         model = self.active_model or self.profile.model or get_default_model()
-        max_out = resolve_output_budget(model, self.profile.load_compaction_config())
-        self.llm = get_llm(model, max_tokens=max_out, reasoning_effort=effort)
-        assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
-        spawn_ctx = SpawnContext(
-            llm=self.llm, store=self.store, checkpointer=self.checkpointer,
-            registry=self.tool_registry,
-            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
-        )
-        register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
-        self.graph = build_graph(
-            self.llm, self.store, self.checkpointer,
-            registry=self.tool_registry, profile=self.profile,
-        )
-        self.config = self._make_config()
+        self._build_override_llm(model, self.active_provider)
+        self.active_model = model
+        self._bind_graph()
 
     # ---- flavours (F22 — this feature OWNS the flavour session API) ----
 
@@ -315,32 +353,33 @@ class ChatSession:
         self._last_flavour = await apply_flavour(manifest, self, manager, mode="auto")
         return self._last_flavour
 
-    async def rebuild_for_flavour(self, name: str) -> None:
-        """/flavour <name> (flavour-core, Phase C): re-scope the WHOLE session to
-        a different flavour — a heavier switch than /agent. Activates the
-        flavour process-wide, rebuilds under its default agent, starts a FRESH
-        thread (a flavour switch is a new memory/thread world, not sticky like
-        an in-flavour /agent switch), and remembers it as the user's last
-        flavour. Distinct from ``use_flavour`` (F22's project-bake capability
-        system) — this is the scope-only runtime overlay (flavour_runtime)."""
-        from ziro.core.agent_profiles import get_flavour
-        from ziro.core.flavour_runtime import set_active_flavour
-        from ziro.state.users import set_last_flavour
-
-        manifest = get_flavour(name)  # raises ValueError if unknown
-        set_active_flavour(manifest)
-        self.flavour = name
-        await self.rebuild_for_agent(manifest.default_agent)
-        self.clear_thread()  # a flavour switch always starts fresh
-        set_last_flavour(self.user_id, name)
-
     def switch_thread(self, thread_id: str) -> None:
-        """/thread <id>: resume/switch a thread. The checkpointer already persists
-        per-thread state; we only swap the id in the RunnableConfig — no rebuild of
-        llm/registry/graph needed (same agent, same model)."""
+        """/thread <id>: resume/switch a thread — restore its stored (provider,
+        model) choice AND rebind the llm/graph to it when the pair actually
+        changed (mirrors TurnRunner.switch_thread; light — reuses the live
+        tool_registry, no MCP reconnect). A thread with no explicit choice
+        (stored (None, None)) resolves to the agent's current default pair."""
+        from ziro.core.config import compatible_model, get_default_provider
+        from ziro.llm.capabilities import provider_of_model
+        from ziro.state.threads_index import thread_llm
+
+        prev = (self.active_provider, self.active_model)
         self._close_bash_session()
         self.thread_id = thread_id
-        self.config = self._make_config()
+        stored_provider, stored_model = thread_llm(thread_id)
+        if stored_model:
+            provider = (stored_provider or provider_of_model(stored_model)
+                        or self.profile.provider or get_default_provider())
+            model = stored_model
+        else:
+            provider = self.profile.provider or get_default_provider()
+            model = compatible_model(self.profile.model, provider)
+        self.active_provider, self.active_model = provider, model
+        if (provider, model) != prev and self.tool_registry is not None:
+            self._build_override_llm(model, provider)
+            self._bind_graph()
+        else:
+            self.config = self._make_config()
 
     def clear_thread(self) -> None:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
