@@ -2,8 +2,13 @@
 
 Sections: provider → key (mandatory) → model → theme → advanced. Esc skips the
 current OPTIONAL section; Ctrl+A finishes early once the key is saved ("skip
-all"). Each section persists atomically the moment it completes, so quitting
-mid-wizard loses nothing already entered."""
+all"). Edits are STAGED, not written per-section: each section's Enter/select
+only stages its value (applying live, reversible effects like the theme preview
+and the provider that drives the model list) and nothing is written to disk until
+the wizard COMPLETES (_commit, from the two dismiss(True) sites). Abandoning the
+flow — double-Esc quit on the mandatory key, or Ctrl+B back off section one —
+never reaches _commit, so a half-finished run leaves the on-disk config
+untouched (no provider/model desync from an Enter'd-then-abandoned section)."""
 from __future__ import annotations
 
 import os
@@ -117,6 +122,19 @@ class WizardScreen(ModalScreen[bool | str]):
         # to decide whether an edit warrants a live rebind (a mere look must not
         # trigger a spurious llm rebuild / langfuse reset).
         self.sections_changed: set[str] = set()
+        # Staged edits — nothing is written to ~/.ziro/.env (or os.environ, or the
+        # theme pref file) until the wizard genuinely COMPLETES (_commit, called
+        # from the two dismiss(True) sites). A section's Enter/select stages here
+        # and applies only LIVE, reversible effects (the theme preview, self._provider
+        # driving the model list). Abandoning the flow — double-Esc quit on the
+        # mandatory key, or Ctrl+B BACK off the first section — never reaches _commit,
+        # so a half-finished run leaves the on-disk config untouched (fixes the
+        # provider/model desync where an Enter'd-then-abandoned provider used to
+        # persist without its key/model). Live catalog reads for a freshly-picked
+        # provider whose key is only staged (not yet in env) degrade to the
+        # custom-id input — an accepted first-run tradeoff of "nothing until submit".
+        self._staged: dict[str, str] = {}
+        self._staged_theme: str | None = None
         self._all_models: list[str] = []  # live model list for the model section's filter
         # Bug fix: the key section (mandatory, no key saved yet) has no other way
         # out — Esc there used to be a dead-end no-op. First Esc arms this flag and
@@ -163,7 +181,8 @@ class WizardScreen(ModalScreen[bool | str]):
                 ol.highlighted = names.index(self._provider)
             ol.focus()
         elif sec == "key":
-            current = resolve_api_key(self._provider)  # any env layer, not just the file
+            # a key staged earlier this run (then backed into) wins over the on-disk one
+            current = self._staged.get(PROVIDER_ENV[self._provider]["key"]) or resolve_api_key(self._provider)
             hint = (
                 f"{self._provider} key — current: ····{current[-4:]}  (Enter keeps it)"
                 if current
@@ -175,7 +194,7 @@ class WizardScreen(ModalScreen[bool | str]):
         elif sec == "model" or sec in TIER_SECTIONS:
             self._all_models = _load_model_ids(self._provider)
             env_var = _model_env_var(self._provider, sec)
-            current = os.environ.get(env_var, "")
+            current = self._staged.get(env_var) or os.environ.get(env_var, "")
             if sec == "model":
                 hint = (
                     "Type to filter the live model list, pick one, or type a custom id — Enter:"
@@ -222,9 +241,22 @@ class WizardScreen(ModalScreen[bool | str]):
         if sec == "key":
             self.query_one("#wizard-key-input", Input).focus()
 
+    def _commit(self) -> None:
+        """Write everything staged this run to disk — the SINGLE persistence point,
+        reached only when the wizard completes normally (advancing past the last
+        section, or Ctrl+A skip-all after the key is set). Abandoning the flow never
+        calls this, so nothing is persisted."""
+        if self._staged:
+            persist_env(self._staged)
+        if self._staged_theme is not None:
+            from ziro.core.ui_prefs import set_theme_pref
+
+            set_theme_pref(self._staged_theme)
+
     def _advance(self) -> None:
         self._idx += 1
         if self._idx >= len(self._sections):
+            self._commit()
             self.dismiss(True)
             return
         self._show_section()
@@ -278,6 +310,7 @@ class WizardScreen(ModalScreen[bool | str]):
                 apply_theme(self.app, self._theme_before)
             except Exception:  # noqa: BLE001 — revert must never block skip-all
                 pass
+        self._commit()
         self.dismiss(True)
 
     def action_back(self) -> None:
@@ -324,7 +357,7 @@ class WizardScreen(ModalScreen[bool | str]):
         elif event.input.id == "wizard-model-input" and (sec == "model" or sec in TIER_SECTIONS):
             model = event.value.strip()
             if model:
-                persist_env({_model_env_var(self._provider, sec): model})
+                self._staged[_model_env_var(self._provider, sec)] = model
                 self.sections_changed.add(sec)
             self._advance()
 
@@ -334,7 +367,7 @@ class WizardScreen(ModalScreen[bool | str]):
         status.update("validating…")
         verdict = await check_provider_key(self._provider, key)
         if verdict == "ok" or (verdict == "network" and self._network_soft_fail):
-            persist_env({PROVIDER_ENV[self._provider]["key"]: key})
+            self._staged[PROVIDER_ENV[self._provider]["key"]] = key
             self._key_saved = True
             self.sections_changed.add("key")
             note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
@@ -350,18 +383,18 @@ class WizardScreen(ModalScreen[bool | str]):
         self._esc_quit_armed = False
         sec = self._section()
         if sec == "provider" and event.option_list.id == "wizard-provider-list":
-            self._provider = str(event.option.id)
-            persist_env({"ZIRO_LLM_PROVIDER": self._provider})
+            self._provider = str(event.option.id)  # live: drives the model section's list
+            self._staged["ZIRO_LLM_PROVIDER"] = self._provider
             self.sections_changed.add("provider")
             self._advance()
         elif (sec == "model" or sec in TIER_SECTIONS) and event.option_list.id == "wizard-model-list":
-            persist_env({_model_env_var(self._provider, sec): str(event.option.id)})
+            self._staged[_model_env_var(self._provider, sec)] = str(event.option.id)
             self.sections_changed.add(sec)
             self._advance()
         elif sec == "theme" and event.option_list.id == "wizard-theme-list":
-            from ziro.core.ui_prefs import set_theme_pref
-
-            set_theme_pref(str(event.option.id))
+            # the palette is already applied LIVE (on_option_list_option_highlighted);
+            # stage the pref so it persists only if the wizard completes.
+            self._staged_theme = str(event.option.id)
             self.sections_changed.add("theme")
             self._advance()
 
@@ -385,7 +418,7 @@ class WizardScreen(ModalScreen[bool | str]):
                 "DATABASE_URL": self.query_one("#wizard-db-url", Input).value.strip(),
             }
             filled = {k: v for k, v in updates.items() if v}
-            persist_env(filled)
+            self._staged.update(filled)
             if filled:
                 self.sections_changed.add("advanced")
             self._advance()
@@ -447,12 +480,12 @@ class SettingsScreen(ModalScreen[str | None]):
         screen = WizardScreen(sections=sections)
 
         def _done(_ok: bool | str | None) -> None:
-            # Visited ≠ edited: an Esc-skipped section also dismisses True, and a
-            # B2 Ctrl+B (BACK) from a single-section wizard behaves the same way —
-            # both gate on the wizard's real-persist ledger, so merely opening or
-            # backing out of a section never triggers a spurious rebind (llm
-            # rebuild / langfuse reset). Any real persist in the sub-flow counts.
-            if screen.sections_changed:
+            # Visited ≠ edited. Persistence now happens only when the sub-wizard
+            # COMPLETES (dismiss(True)); a Ctrl+B BACK returns the BACK sentinel with
+            # nothing written to disk, so it must never trigger a rebind even if a
+            # section was Enter'd-then-backed-out (its edit was staged, not committed).
+            # Gate on both a real completion AND the real-persist ledger.
+            if _ok is True and screen.sections_changed:
                 self._edited = section
 
         self.app.push_screen(screen, _done)

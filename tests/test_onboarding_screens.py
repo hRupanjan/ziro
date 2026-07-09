@@ -28,7 +28,15 @@ def iso(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
     (tmp_path / "ws").mkdir()
     monkeypatch.chdir(tmp_path)  # dev-checkout load_dotenv() reads .env from CWD
-    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # persist_env() writes os.environ directly (not via monkeypatch), so a wizard
+    # completed in ANY earlier test leaks its keys process-wide and bleeds into
+    # section prefills here (a leaked *_MODEL makes a "blank" model submit re-persist
+    # the leaked value). Clear every wizard-owned key so each test starts from a
+    # genuinely-unset env; monkeypatch.delenv restores it after the test.
+    from ziro.state.env_store import USER_ENV_KEYS
+
+    for _key in USER_ENV_KEYS:
+        monkeypatch.delenv(_key, raising=False)
     return tmp_path
 
 
@@ -59,9 +67,12 @@ def test_wizard_detects_key_present_in_process_env(iso, monkeypatch):
     assert ws._key_saved is True  # detected across env layers, not just the user file
 
 
-async def test_wizard_provider_section_persists_and_leads(iso, monkeypatch):
-    """The provider section is first, persists ZIRO_LLM_PROVIDER, and the key
-    section then targets that provider's key env."""
+async def test_wizard_provider_section_stages_then_persists_on_completion(iso, monkeypatch):
+    """The provider section is first and LEADS the key section to that provider's
+    key env — but nothing is written to disk until the wizard COMPLETES. Picking
+    a provider only stages it (drives the flow live); the file is written once,
+    on completion. Regression for the 'provider persisted mid-flow then desynced
+    when the run was abandoned' bug."""
     import os
 
     from app.onboarding import env_store
@@ -91,8 +102,49 @@ async def test_wizard_provider_section_persists_and_leads(iso, monkeypatch):
             await pilot.press("enter")             # select anthropic
             await pilot.pause()
             assert app.screen._section() == "key"
-            assert app.screen._provider == "anthropic"
-        assert env_store.read_env_file()["ZIRO_LLM_PROVIDER"] == "anthropic"
+            assert app.screen._provider == "anthropic"       # leads the flow live
+            assert app.screen._staged["ZIRO_LLM_PROVIDER"] == "anthropic"  # staged…
+            assert "ZIRO_LLM_PROVIDER" not in env_store.read_env_file()    # …NOT yet on disk
+            # finish the flow: enter a key, then Ctrl+A skip-all → completion → commit
+            app.screen.query_one("#wizard-key-input").focus()
+            for ch in "sk-x":
+                await pilot.press(ch)
+            await pilot.press("enter")             # key validated + staged → model section
+            await pilot.pause()
+            await pilot.press("ctrl+a")            # skip-all after key → completes the wizard
+            await pilot.pause()
+        assert app.result is True
+        assert env_store.read_env_file()["ZIRO_LLM_PROVIDER"] == "anthropic"   # persisted on completion
+    finally:
+        os.environ.pop("ZIRO_LLM_PROVIDER", None)
+
+
+async def test_wizard_abandoned_flow_persists_nothing(iso, monkeypatch):
+    """The reported bug: pick a provider, then abandon the wizard before finishing
+    its key/model. Nothing must reach disk — an Enter'd-but-abandoned provider used
+    to persist without its key/model, desyncing the global provider from its model."""
+    import os
+
+    from app.onboarding import env_store
+    from app.tui.screens import wizard as wz
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    try:
+        app = _Host(lambda: wz.WizardScreen())
+        # stub app.exit so the double-Esc abandon doesn't tear down the test runner
+        async with app.run_test(size=(100, 32)) as pilot:
+            await pilot.pause()
+            app.exit = lambda *a, **k: None  # type: ignore[method-assign]
+            assert app.screen._section() == "provider"
+            await pilot.press("down", "enter")     # stage provider=anthropic
+            await pilot.pause()
+            assert app.screen._section() == "key"
+            assert app.screen._staged["ZIRO_LLM_PROVIDER"] == "anthropic"
+            await pilot.press("escape")            # 1st Esc on mandatory key: arms quit
+            await pilot.press("escape")            # 2nd Esc: abandons (app.exit stubbed)
+            await pilot.pause()
+        # nothing committed — the staged provider never reached disk or the env file
+        assert "ZIRO_LLM_PROVIDER" not in env_store.read_env_file()
     finally:
         os.environ.pop("ZIRO_LLM_PROVIDER", None)
 
