@@ -16,6 +16,29 @@ from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 from ziro.state.fileio import atomic_write_text
 
+# The global default-provider selector, and each provider's key/model env names.
+# This is the config-free single source of truth the wizard AND config read.
+DEFAULT_PROVIDER_ENV = "ZIRO_LLM_PROVIDER"
+PROVIDER_ENV: dict[str, dict[str, str]] = {
+    "openrouter": {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"},
+    "anthropic": {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"},
+}
+
+# Model tiers: role-based per-provider defaults. Append here to add a tier —
+# the env var name (tier_env_var) and every consumer (token map, wizard
+# sections) derive from this list; nothing else names a tier by string
+# literal.
+MODEL_TIERS: tuple[str, ...] = ("planning", "execution", "fast_execution")
+
+
+def tier_env_var(provider: str, tier: str) -> str:
+    """The env var a model tier reads, e.g. tier_env_var("openrouter", "planning")
+    -> "OPENROUTER_PLANNING_MODEL". Pattern-derived so a new provider (already
+    requires a PROVIDER_ENV entry) or a new MODEL_TIERS entry needs no other
+    code change."""
+    return f"{provider.upper()}_{tier.upper()}_MODEL"
+
+
 # The keys the wizard / settings screen may write. Anything else in the file
 # is preserved verbatim on merge but never authored by us.
 USER_ENV_KEYS: tuple[str, ...] = (
@@ -29,15 +52,11 @@ USER_ENV_KEYS: tuple[str, ...] = (
     "LANGFUSE_SECRET_KEY",
     "LANGFUSE_HOST",
     "DATABASE_URL",
+) + tuple(
+    tier_env_var(provider, tier)
+    for provider in PROVIDER_ENV
+    for tier in MODEL_TIERS
 )
-
-# The global default-provider selector, and each provider's key/model env names.
-# This is the config-free single source of truth the wizard AND config read.
-DEFAULT_PROVIDER_ENV = "ZIRO_LLM_PROVIDER"
-PROVIDER_ENV: dict[str, dict[str, str]] = {
-    "openrouter": {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"},
-    "anthropic": {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"},
-}
 
 
 def default_provider() -> str:
