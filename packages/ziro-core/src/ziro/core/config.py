@@ -87,12 +87,19 @@ def subagent_models(provider: str | None = None) -> list[str]:
 
 def compatible_model(pinned: str | None, provider: str) -> str:
     """The model to use for ``provider``: the pinned model when it belongs to
-    ``provider`` (or an unknown vendor), else the provider's default. The single
-    "pin-vs-provider-default" decision shared by ``get_agent_llm`` and the runner
-    — keeps provider+model from desyncing when an agent pins a model for a
-    different provider than the active one."""
+    ``provider`` (or an unknown vendor), else the provider's default.
+    ``pinned`` is resolved through the model-tier token map FIRST (e.g.
+    ``"${EXECUTION_MODEL}"`` -> a concrete id for ``provider``), so a tier
+    token in a meta.yaml / AgentSpec.llm model field always resolves against
+    the ACTIVE provider's own tier default before the provider-match check
+    below runs. The single "pin-vs-provider-default" decision shared by
+    ``get_agent_llm`` and the runner — keeps provider+model from desyncing
+    when an agent pins a model for a different provider than the active one.
+    """
     from ziro.llm.capabilities import provider_of_model
+    from ziro.llm.model_tiers import resolve_model_token
 
+    pinned = resolve_model_token(pinned, provider)
     if pinned and provider_of_model(pinned) in (None, provider):
         return pinned
     return get_default_model(provider)

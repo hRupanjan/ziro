@@ -84,3 +84,20 @@ def test_set_thread_llm_creates_flavour_aware_entry(tmp_path, monkeypatch):
     ti.set_thread_llm("u_default_ffff0000", "anthropic", "claude-sonnet-5")
     entry = ti.load_index()["u_default_ffff0000"]
     assert "flavour" in entry   # flavour key present → not seen as pre-flavour legacy
+
+
+def test_compatible_model_resolves_tier_token(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.setenv("OPENROUTER_EXECUTION_MODEL", "openrouter/exec-model")
+    monkeypatch.setenv("ANTHROPIC_EXECUTION_MODEL", "claude-exec-model")
+    assert config.compatible_model("${EXECUTION_MODEL}", "openrouter") == "openrouter/exec-model"
+    assert config.compatible_model("${EXECUTION_MODEL}", "anthropic") == "claude-exec-model"
+
+
+def test_compatible_model_tier_token_unset_collapses_to_provider_default(monkeypatch):
+    import ziro.core.config as config
+
+    monkeypatch.delenv("ANTHROPIC_PLANNING_MODEL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_MODEL", raising=False)
+    assert config.compatible_model("${PLANNING_MODEL}", "anthropic") == "claude-sonnet-5"
