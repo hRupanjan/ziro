@@ -2,7 +2,7 @@
 name: Scout
 description: Focused research scout — gathers and reports grounded findings
 enabled: true
-# model: inherited — subagents run on the active provider's <PROVIDER>_SUBAGENT_MODELS list
+model: ${EXECUTION_MODEL}
 tools:
   - rag:search_rag
   - rag:search_skills

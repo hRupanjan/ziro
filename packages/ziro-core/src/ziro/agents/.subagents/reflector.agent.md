@@ -2,7 +2,8 @@
 name: Reflector
 description: Reflection coach — structures experiences into actionable insight
 enabled: true
-# model: inherited — subagents run on the active provider's <PROVIDER>_SUBAGENT_MODELS list
+model: ${FAST_EXECUTION_MODEL}
+reasoning_effort: low
 # Demonstrates the namespace form: whole `rag` + `memory` namespaces are expanded
 # to all their tools at bind time (vs. scout's explicit qualified `tools:` list).
 namespaces:
