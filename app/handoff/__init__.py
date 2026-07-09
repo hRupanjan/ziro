@@ -1,7 +1,0 @@
-"""F07 Human Handoff — agent-initiated escalation to a human operator.
-
-Built on the shared F02 HITL interrupt mechanism (``app/graph/interrupts.py``,
-``kind="handoff"``). The ``request_handoff`` core tool raises the interrupt; the
-existing drivers (``app/main.py`` interactive, ``app/cli/chat_once.py``
-non-interactive ``__queue__`` auto-resolve) render and resume it.
-"""

@@ -8,7 +8,7 @@ writing another one instead of re-deriving them from scratch:
 
 1. ``httpx`` is imported LAZILY inside ``web_fetch`` (``app/webfetch/tool.py``),
    not at module scope. ``monkeypatch.setattr(webtool.httpx, "Client", ...)``
-   fails with ``AttributeError: module 'app.webfetch.tool' has no attribute
+   fails with ``AttributeError: module 'ziro.webfetch.tool' has no attribute
    'httpx'``. Patch the real module globally instead — the lazy ``import httpx``
    binds the same object: ``monkeypatch.setattr("httpx.Client", ...)`` (see
    ``test_redirect_to_private_host_is_refused`` below).
@@ -25,8 +25,8 @@ from __future__ import annotations
 import os
 import tempfile
 
-from app.webfetch.models import WebFetchConfig
-from app.webfetch.tool import _html_to_text, _validate, make_webfetch_tools
+from ziro.webfetch.models import WebFetchConfig
+from ziro.webfetch.tool import _html_to_text, _validate, make_webfetch_tools
 
 
 # --------------------------------------------------------------------------- #
@@ -50,7 +50,7 @@ def test_webfetch_config_override():
 # load_webfetch_config — per-file fallback (mirrors load_handoff_config)
 # --------------------------------------------------------------------------- #
 def test_load_webfetch_config_missing_file_yields_defaults():
-    from app.core.config import load_webfetch_config
+    from ziro.core.config import load_webfetch_config
 
     cfg = load_webfetch_config("definitely_missing_webfetch_policy.yaml")
     assert isinstance(cfg, WebFetchConfig)
@@ -58,7 +58,7 @@ def test_load_webfetch_config_missing_file_yields_defaults():
 
 
 def test_load_webfetch_config_reads_file():
-    from app.core.config import load_webfetch_config
+    from ziro.core.config import load_webfetch_config
 
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", delete=False, encoding="utf-8"
@@ -74,7 +74,7 @@ def test_load_webfetch_config_reads_file():
 
 
 def test_profile_load_webfetch_config():
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     profile = get_agent_profile("researcher")
     cfg = profile.load_webfetch_config()
@@ -152,7 +152,7 @@ def test_host_block_unwraps_ipv4_mapped_ipv6(monkeypatch):
     for it, so we unwrap to the mapped v4 address first)."""
     import socket as _socket
 
-    from app.webfetch import tool as webtool
+    from ziro.webfetch import tool as webtool
 
     def fake_getaddrinfo(host, *a, **k):
         # AF_INET6 sockaddr is (addr, port, flowinfo, scopeid)
@@ -165,7 +165,7 @@ def test_host_block_unwraps_ipv4_mapped_ipv6(monkeypatch):
 def test_redirect_to_private_host_is_refused(monkeypatch):
     """A 30x to a private host must be refused — each hop is validated BEFORE the
     request fires, so the private target is never actually fetched."""
-    from app.webfetch import tool as webtool
+    from ziro.webfetch import tool as webtool
 
     class _FakeResp:
         is_redirect = True
@@ -205,7 +205,7 @@ def test_redirect_to_private_host_is_refused(monkeypatch):
 def test_bootstrap_registers_webfetch_tool():
     from langgraph.store.memory import InMemoryStore
 
-    from app.tools.bootstrap import build_local_registry
+    from ziro.tools.bootstrap import build_local_registry
 
     registry = build_local_registry(InMemoryStore())
     names = [d.qualified_name for d in registry.all_descriptors()]
@@ -215,7 +215,7 @@ def test_bootstrap_registers_webfetch_tool():
 def test_bootstrap_skips_webfetch_tool_when_disabled(monkeypatch):
     from langgraph.store.memory import InMemoryStore
 
-    from app.tools import bootstrap
+    from ziro.tools import bootstrap
 
     monkeypatch.setattr(
         bootstrap, "load_webfetch_config", lambda: WebFetchConfig(enabled=False)

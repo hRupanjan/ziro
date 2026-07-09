@@ -13,7 +13,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command
 
-from app.graph.interrupts import (
+from ziro.graph.interrupts import (
     MAX_INTERRUPT_ROUNDS,
     InterruptKind,
     InterruptRequest,
@@ -75,7 +75,7 @@ def test_response_default_source_is_human():
 # --------------------------------------------------------------------------- #
 def test_raise_interrupt_rehydrates_dict(monkeypatch):
     resume = {"action": "allow", "source": "human"}
-    monkeypatch.setattr("app.graph.interrupts.interrupt", lambda payload: resume)
+    monkeypatch.setattr("ziro.graph.interrupts.interrupt", lambda payload: resume)
     out = raise_interrupt(InterruptRequest(kind=InterruptKind.VALIDATION, reason="r"))
     assert isinstance(out, InterruptResponse)
     assert out.action == "allow"
@@ -84,13 +84,13 @@ def test_raise_interrupt_rehydrates_dict(monkeypatch):
 
 def test_raise_interrupt_passes_through_typed_response(monkeypatch):
     typed = InterruptResponse(action="deny", source="auto_deny")
-    monkeypatch.setattr("app.graph.interrupts.interrupt", lambda payload: typed)
+    monkeypatch.setattr("ziro.graph.interrupts.interrupt", lambda payload: typed)
     out = raise_interrupt(InterruptRequest(kind=InterruptKind.VALIDATION, reason="r"))
     assert out is typed
 
 
 def test_raise_interrupt_handles_bare_string(monkeypatch):
-    monkeypatch.setattr("app.graph.interrupts.interrupt", lambda payload: "allow")
+    monkeypatch.setattr("ziro.graph.interrupts.interrupt", lambda payload: "allow")
     out = raise_interrupt(InterruptRequest(kind=InterruptKind.VALIDATION, reason="r"))
     assert out.action == "allow"
     assert out.source == "human"
@@ -103,7 +103,7 @@ def test_raise_interrupt_passes_dumped_request_to_interrupt(monkeypatch):
         captured["payload"] = payload
         return {"action": "deny"}
 
-    monkeypatch.setattr("app.graph.interrupts.interrupt", fake_interrupt)
+    monkeypatch.setattr("ziro.graph.interrupts.interrupt", fake_interrupt)
     raise_interrupt(
         InterruptRequest(kind=InterruptKind.TOOL_PERMISSION, reason="approve x")
     )
@@ -119,7 +119,7 @@ def test_raise_interrupt_passes_dumped_request_to_interrupt(monkeypatch):
 def test_request_permission_builds_correct_request(monkeypatch):
     captured = {}
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: captured.update(payload) or {"action": "allow"},
     )
     out = request_permission("demo_tool", {"q": "hi"})
@@ -133,7 +133,7 @@ def test_request_permission_builds_correct_request(monkeypatch):
 def test_request_handoff_builds_correct_request(monkeypatch):
     captured = {}
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: captured.update(payload) or {"action": "ok"},
     )
     out = request_handoff("need a human", {"ctx": 1})
@@ -426,11 +426,11 @@ def test_non_interactive_loop_is_bounded():
 # Ask-user-question (Task 3)
 # --------------------------------------------------------------------------- #
 def test_request_ask_user_question_builds_correct_request(monkeypatch):
-    from app.graph.interrupts import request_ask_user_question
+    from ziro.graph.interrupts import request_ask_user_question
 
     captured = {}
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: captured.update(payload) or {"action": "answered", "payload": {"answers": {}}},
     )
     questions = [{"header": "Auth", "question": "Which?", "options": [{"label": "OAuth", "description": ""}], "multi_select": False}]

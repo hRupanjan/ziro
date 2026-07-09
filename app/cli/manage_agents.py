@@ -34,7 +34,7 @@ from pathlib import Path
 
 import yaml
 
-from app.core.agent_profiles import (
+from ziro.core.agent_profiles import (
     AGENTS_DIR,
     MANIFEST,
     SUBAGENTS_DIR,

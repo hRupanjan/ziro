@@ -18,9 +18,9 @@ from pathlib import Path
 import httpx
 import pytest
 
-from app.tools import oauth as oauth_mod
-from app.tools.mcp_models import OAuthConfig
-from app.tools.oauth import BearerAuth, OAuthBroker, _pkce_pair
+from ziro.tools import oauth as oauth_mod
+from ziro.tools.mcp_models import OAuthConfig
+from ziro.tools.oauth import BearerAuth, OAuthBroker, _pkce_pair
 
 
 @pytest.fixture(autouse=True)
@@ -374,7 +374,7 @@ def test_bearer_auth_reads_refreshed_token():
 # ---------------------------------------------------------------------------
 
 def test_build_connection_oauth_native_auth(monkeypatch):
-    from app.tools import mcp_client
+    from ziro.tools import mcp_client
 
     async def fake_token(self):
         return "TOK"
@@ -394,7 +394,7 @@ def test_build_connection_oauth_native_auth(monkeypatch):
 
 
 def test_build_connection_oauth_header_fallback(monkeypatch):
-    from app.tools import mcp_client
+    from ziro.tools import mcp_client
 
     async def fake_token(self):
         return "TOK"
@@ -414,7 +414,7 @@ def test_build_connection_oauth_header_fallback(monkeypatch):
 
 
 def test_build_connection_oauth_on_stdio_raises():
-    from app.tools import mcp_client
+    from ziro.tools import mcp_client
 
     cfg = {
         "transport": "stdio",

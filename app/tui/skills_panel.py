@@ -2,7 +2,7 @@
 
 Opened by ``/skills`` (or :meth:`ZiroTUI.action_open_skills`). A
 :class:`textual.screen.ModalScreen` that lists every skill the agent can reach
-(``app.core.skills_catalog.list_skills``) with its name + description. It is
+(``ziro.core.skills_catalog.list_skills``) with its name + description. It is
 purely informational — it never runs a turn or mutates state — so it is safe to
 open while a turn is in flight.
 """
@@ -19,7 +19,7 @@ from textual.widgets import Button, Markdown, Static
 from app.tui.theme import active
 
 if TYPE_CHECKING:
-    from app.core.skills_catalog import SkillInfo
+    from ziro.core.skills_catalog import SkillInfo
 
 
 class SkillsModal(ModalScreen[None]):

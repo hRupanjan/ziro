@@ -28,7 +28,7 @@ class _StubCheckpointer:
 
 
 async def test_delete_thread_purges_and_removes_entry(ws):
-    from app.memory.checkpointer import delete_thread
+    from ziro.memory.checkpointer import delete_thread
     from app.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
@@ -44,7 +44,7 @@ async def test_delete_thread_purges_and_removes_entry(ws):
 async def test_delete_thread_swallows_checkpointer_errors(ws):
     """A raising checkpointer must not prevent (or crash) the entry removal —
     best-effort purge + entry drop."""
-    from app.memory.checkpointer import delete_thread
+    from ziro.memory.checkpointer import delete_thread
     from app.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
@@ -57,7 +57,7 @@ async def test_delete_thread_swallows_checkpointer_errors(ws):
 
 
 async def test_delete_thread_missing_entry_returns_false(ws):
-    from app.memory.checkpointer import delete_thread
+    from ziro.memory.checkpointer import delete_thread
 
     stub = _StubCheckpointer()
     result = await delete_thread("nope", checkpointer=stub)
@@ -67,7 +67,7 @@ async def test_delete_thread_missing_entry_returns_false(ws):
 
 
 async def test_purge_thread_uses_get_checkpointer(ws, monkeypatch):
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     stub = _StubCheckpointer()
 
@@ -83,7 +83,7 @@ async def test_purge_thread_uses_get_checkpointer(ws, monkeypatch):
 
 
 async def test_purge_thread_never_raises(ws, monkeypatch):
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     @asynccontextmanager
     async def fake_get_checkpointer():

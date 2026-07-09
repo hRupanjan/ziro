@@ -170,7 +170,7 @@ def _deep_redact(value: Any) -> Any:
     only masks top-level string values, so a nested {"config": {"api_key": ...}}
     would otherwise reach the transcript verbatim."""
     # Function-local import keeps `import app.tui.turn_stream` torch/config-free.
-    from app.permissions.gate import redact_args
+    from ziro.permissions.gate import redact_args
     if isinstance(value, dict):
         return {k: _deep_redact(v) for k, v in redact_args(value).items()}
     if isinstance(value, list):

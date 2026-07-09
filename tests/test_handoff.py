@@ -19,14 +19,14 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.types import Command
 
-from app.graph.interrupts import (
+from ziro.graph.interrupts import (
     InterruptKind,
     InterruptRequest,
     InterruptResponse,
     render_non_interactive,
 )
-from app.handoff.models import HandoffConfig
-from app.handoff.tools import make_handoff_tools
+from ziro.handoff.models import HandoffConfig
+from ziro.handoff.tools import make_handoff_tools
 
 
 # --------------------------------------------------------------------------- #
@@ -49,7 +49,7 @@ def test_handoff_config_override():
 # load_handoff_config — per-file fallback (mirrors load_compaction_config)
 # --------------------------------------------------------------------------- #
 def test_load_handoff_config_missing_file_yields_defaults():
-    from app.core.config import load_handoff_config
+    from ziro.core.config import load_handoff_config
 
     cfg = load_handoff_config("definitely_missing_handoff_policy.yaml")
     assert isinstance(cfg, HandoffConfig)
@@ -57,7 +57,7 @@ def test_load_handoff_config_missing_file_yields_defaults():
 
 
 def test_load_handoff_config_reads_file():
-    from app.core.config import load_handoff_config
+    from ziro.core.config import load_handoff_config
 
     with tempfile.NamedTemporaryFile(
         "w", suffix=".yaml", delete=False, encoding="utf-8"
@@ -73,7 +73,7 @@ def test_load_handoff_config_reads_file():
 
 
 def test_profile_load_handoff_config():
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     profile = get_agent_profile("researcher")
     cfg = profile.load_handoff_config()
@@ -98,7 +98,7 @@ def test_request_handoff_tool_raises_handoff_interrupt(monkeypatch):
         captured.update(payload)
         return {"action": "Here is your human answer.", "source": "human"}
 
-    monkeypatch.setattr("app.graph.interrupts.interrupt", fake_interrupt)
+    monkeypatch.setattr("ziro.graph.interrupts.interrupt", fake_interrupt)
     tool = _get_tool()
     # The InjectedToolArg RunnableConfig is delivered via invoke(config=...), the
     # same way the DynamicToolNode passes the runtime config.
@@ -117,7 +117,7 @@ def test_request_handoff_tool_raises_handoff_interrupt(monkeypatch):
 def test_request_handoff_tool_falls_back_on_blank_reply(monkeypatch):
     cfg = HandoffConfig(fallback_message="FALLBACK")
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: {"action": "", "source": "human"},
     )
     tool = make_handoff_tools(cfg)[0]
@@ -130,7 +130,7 @@ def test_request_handoff_tool_queue_returns_fallback(monkeypatch):
     usable reply (the fallback) rather than the bare sentinel."""
     cfg = HandoffConfig(fallback_message="A team member will follow up.")
     monkeypatch.setattr(
-        "app.graph.interrupts.interrupt",
+        "ziro.graph.interrupts.interrupt",
         lambda payload: {"action": "__queue__", "source": "auto_deny"},
     )
     tool = make_handoff_tools(cfg)[0]
@@ -235,7 +235,7 @@ def test_resume_after_restart_sqlite():
 # AgentState handoff fields
 # --------------------------------------------------------------------------- #
 def test_agent_state_has_handoff_fields():
-    from app.graph.state import AgentState
+    from ziro.graph.state import AgentState
 
     annotations = AgentState.__annotations__
     assert "handoff_active" in annotations
@@ -248,7 +248,7 @@ def test_agent_state_has_handoff_fields():
 def test_bootstrap_registers_handoff_tool():
     from langgraph.store.memory import InMemoryStore
 
-    from app.tools.bootstrap import build_local_registry
+    from ziro.tools.bootstrap import build_local_registry
 
     registry = build_local_registry(InMemoryStore())
     names = [d.qualified_name for d in registry.all_descriptors()]
@@ -258,7 +258,7 @@ def test_bootstrap_registers_handoff_tool():
 def test_bootstrap_skips_handoff_tool_when_disabled(monkeypatch):
     from langgraph.store.memory import InMemoryStore
 
-    from app.tools import bootstrap
+    from ziro.tools import bootstrap
 
     monkeypatch.setattr(
         bootstrap, "load_handoff_config", lambda: HandoffConfig(enabled=False)

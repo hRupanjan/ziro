@@ -21,7 +21,7 @@ def user_home(tmp_path, monkeypatch):
 
 
 def test_persist_env_creates_file_and_sets_environ(user_home, monkeypatch):
-    from app.onboarding.env_store import persist_env, read_env_file, user_env_path
+    from ziro.state.env_store import persist_env, read_env_file, user_env_path
 
     path = persist_env({"OPENROUTER_API_KEY": "sk-or-test123"})
     assert path == user_env_path()
@@ -30,7 +30,7 @@ def test_persist_env_creates_file_and_sets_environ(user_home, monkeypatch):
 
 
 def test_persist_env_merges_and_clears(user_home):
-    from app.onboarding.env_store import persist_env, read_env_file
+    from ziro.state.env_store import persist_env, read_env_file
 
     persist_env({"OPENROUTER_API_KEY": "k1", "OPENROUTER_MODEL": "m1"})
     persist_env({"OPENROUTER_MODEL": "m2"})
@@ -43,14 +43,14 @@ def test_persist_env_merges_and_clears(user_home):
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX perms only")
 def test_persist_env_is_0600(user_home):
-    from app.onboarding.env_store import persist_env
+    from ziro.state.env_store import persist_env
 
     path = persist_env({"OPENROUTER_API_KEY": "secret"})
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_load_env_layers_user_layer_never_overrides(user_home, monkeypatch):
-    from app.onboarding.env_store import load_env_layers, persist_env
+    from ziro.state.env_store import load_env_layers, persist_env
 
     persist_env({"OPENROUTER_API_KEY": "from-file"})
     monkeypatch.setenv("OPENROUTER_API_KEY", "from-env")
@@ -67,7 +67,7 @@ def test_api_key_present(user_home, monkeypatch):
 
 
 def test_load_json_tolerates_corrupt(tmp_path):
-    from app.onboarding.fileio import atomic_write_json, load_json
+    from ziro.state.fileio import atomic_write_json, load_json
 
     p = tmp_path / "x.json"
     assert load_json(p) == {}
@@ -78,7 +78,7 @@ def test_load_json_tolerates_corrupt(tmp_path):
 
 
 def test_config_get_api_key_reads_environ_dynamically(monkeypatch):
-    from app.core import config
+    from ziro.core import config
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-live-rotated")
     assert config.get_api_key() == "sk-live-rotated"

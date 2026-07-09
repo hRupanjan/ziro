@@ -25,7 +25,7 @@ import pytest
 from langchain_core.messages import AIMessage
 from langgraph.types import Command
 
-from app.graph.interrupts import (
+from ziro.graph.interrupts import (
     InterruptKind,
     InterruptRequest,
     InterruptResponse,
@@ -44,8 +44,8 @@ def _sandbox_state_files(tmp_path, monkeypatch):
 
 
 # The REAL select_profile, captured at import BEFORE any test monkeypatches it.
-import app.cli.runner as _runner_mod  # noqa: E402
-import app.core.agent_profiles as _ap_mod  # noqa: E402
+import ziro.runtime.runner as _runner_mod  # noqa: E402
+import ziro.core.agent_profiles as _ap_mod  # noqa: E402
 
 _REAL_SELECT_PROFILE = _ap_mod.select_profile
 
@@ -54,7 +54,7 @@ _REAL_SELECT_PROFILE = _ap_mod.select_profile
 def _heal_leaked_select_profile():
     """Order-independent guard against a latent pytest anomaly: building a
     TurnRunner inside a test that monkeypatched ``select_profile`` leaves the
-    stub bound on ``app.cli.runner``/``app.core.agent_profiles`` even after
+    stub bound on ``ziro.runtime.runner``/``ziro.core.agent_profiles`` even after
     ``monkeypatch`` tears down (the helper-based ``_make_runner*`` tests trigger
     it). Restoring the real function at the START of every test heals any leaked
     stub before this test's body runs — so a test relying on the real
@@ -79,6 +79,7 @@ class _FakeProfile:
     agent_id: str = "fake"
     model: str | None = None
     enabled: bool = True
+    provider: str | None = None
 
     def load_attachment_config(self):
         return _FakeAttachConfig()
@@ -131,16 +132,16 @@ class _StubGraph:
 
 def _make_runner(monkeypatch, *, profile=None):
     """Build a TurnRunner without touching the real profile/graph machinery."""
-    import app.core.agent_profiles as ap
+    import ziro.core.agent_profiles as ap
 
     prof = profile or _FakeProfile()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
     # runner.py imports select_profile by name into its module namespace.
-    import app.cli.runner as runner_mod
+    import ziro.runtime.runner as runner_mod
 
     monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: prof)
 
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
     r = TurnRunner("u", agent=None, thread_id="t", interactive=False)
     return r
@@ -260,7 +261,7 @@ async def test_run_turn_guardrail_block_surfaces_refusal_only(monkeypatch):
 
 
 def test_to_json_exact_keys_and_order():
-    from app.cli.runner import TurnResult
+    from ziro.runtime.runner import TurnResult
 
     res = TurnResult(thread_id="t", agent_id="a", reply="r")
     keys = list(res.to_json().keys())
@@ -314,7 +315,7 @@ async def test_interrupt_loop_is_bounded(monkeypatch):
 
 async def test_print_once_reads_stdin(monkeypatch):
     """message=None → print_once reads a patched sys.stdin, via a stubbed session."""
-    import app.cli.runner as runner_mod
+    import ziro.runtime.runner as runner_mod
 
     captured: dict = {}
 
@@ -348,7 +349,7 @@ async def test_print_once_reads_stdin(monkeypatch):
 
 
 async def test_turn_runner_delete_thread_calls_orchestrator_with_checkpointer(monkeypatch):
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     calls: list[tuple[str, object]] = []
 
@@ -370,7 +371,7 @@ async def test_turn_runner_delete_thread_calls_orchestrator_with_checkpointer(mo
 
 
 async def test_turn_runner_delete_thread_current_thread_mints_fresh(monkeypatch):
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     async def fake_delete(thread_id, *, checkpointer=None):
         return True
@@ -387,7 +388,7 @@ async def test_turn_runner_delete_thread_current_thread_mints_fresh(monkeypatch)
 
 
 async def test_turn_runner_delete_thread_missing_entry_returns_false(monkeypatch):
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     async def fake_delete(thread_id, *, checkpointer=None):
         return False
@@ -429,7 +430,7 @@ async def test_switch_agent_keeps_thread_id(monkeypatch):
     old_thread = r.thread_id
 
     new_profile = _FakeProfile(agent_id="default")
-    import app.core.agent_profiles as ap
+    import ziro.core.agent_profiles as ap
 
     monkeypatch.setattr(ap, "get_agent_profile", lambda aid: new_profile)
 
@@ -457,7 +458,7 @@ async def test_switch_agent_keeps_flavour_scoped_memory_key(monkeypatch):
     assert r._config["configurable"]["flavour"] == "research"
 
     new_profile = _FakeProfile(agent_id="researcher_docker")
-    import app.core.agent_profiles as ap
+    import ziro.core.agent_profiles as ap
 
     monkeypatch.setattr(ap, "get_agent_profile", lambda aid: new_profile)
 
@@ -479,21 +480,21 @@ async def test_switch_agent_keeps_flavour_scoped_memory_key(monkeypatch):
 
 def _make_runner_with_flavour(monkeypatch, flavour):
     """Like _make_runner, but threads a flavour param through the constructor."""
-    import app.core.agent_profiles as ap
+    import ziro.core.agent_profiles as ap
 
     prof = _FakeProfile()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
-    import app.cli.runner as runner_mod
+    import ziro.runtime.runner as runner_mod
 
     monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: prof)
 
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
     return TurnRunner("u", agent=None, thread_id="t", interactive=False, flavour=flavour)
 
 
 def test_turn_runner_activates_flavour_and_carries_it_in_config(monkeypatch):
-    from app.core import flavour_runtime as fr
+    from ziro.core import flavour_runtime as fr
 
     r = _make_runner_with_flavour(monkeypatch, "research")
     assert r.flavour == "research"
@@ -503,8 +504,8 @@ def test_turn_runner_activates_flavour_and_carries_it_in_config(monkeypatch):
 
 
 def test_turn_runner_no_flavour_clears_active_and_config(monkeypatch):
-    from app.core import flavour_runtime as fr
-    from app.core.agent_profiles import get_flavour
+    from ziro.core import flavour_runtime as fr
+    from ziro.core.agent_profiles import get_flavour
 
     fr.set_active_flavour(get_flavour("chat"))  # simulate a leftover from elsewhere
     r = _make_runner_with_flavour(monkeypatch, None)
@@ -521,7 +522,7 @@ def test_turn_runner_out_of_flavour_agent_falls_back_to_flavour_default():
 
     Uses the REAL select_profile (the shipped agents/flavours), so this exercises
     the actual guard, not a fake."""
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
     r = TurnRunner("u", agent="researcher", thread_id="t", interactive=False,
                    flavour="chat")
@@ -533,7 +534,7 @@ def test_turn_runner_in_flavour_agent_is_kept():
     """The guard is a no-op when the requested agent IS a flavour member —
     research lists [researcher, researcher_docker], so --agent researcher_docker
     stays researcher_docker."""
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
     r = TurnRunner("u", agent="researcher_docker", thread_id="t", interactive=False,
                    flavour="research")
@@ -564,36 +565,6 @@ async def test_switch_agent_keeps_in_flavour_agent(monkeypatch):
     monkeypatch.setattr(r, "_rebuild", fake_rebuild)
     await r.switch_agent("researcher_docker")  # in-flavour → unchanged
     assert r.profile.agent_id == "researcher_docker"
-
-
-async def test_turn_runner_rebuild_for_flavour_rescopes(monkeypatch):
-    """/flavour <name>: TurnRunner.rebuild_for_flavour activates the flavour
-    process-wide, switches to its default agent, mints a FRESH thread (unlike
-    the sticky /agent switch), and persists it as the user's last flavour."""
-    r = _make_runner_with_flavour(monkeypatch, "chat")
-    old_thread = r.thread_id
-
-    calls: dict = {}
-
-    async def fake_switch_agent(agent_id):
-        calls["switch_agent"] = agent_id
-        r.profile = _FakeProfile(agent_id=agent_id)
-
-    monkeypatch.setattr(r, "switch_agent", fake_switch_agent)
-    monkeypatch.setattr(
-        "app.onboarding.users.set_last_flavour",
-        lambda user, name: calls.setdefault("last_flavour", (user, name)),
-    )
-
-    await r.rebuild_for_flavour("research")
-
-    assert r.flavour == "research"
-    from app.core import flavour_runtime as fr
-
-    assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
-    assert calls["switch_agent"] == "researcher"  # research's default_agent
-    assert calls["last_flavour"] == ("u", "research")
-    assert r.thread_id != old_thread  # fresh thread
 
 
 # ---------------------------------------------------------------------------

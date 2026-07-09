@@ -15,7 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from app import _hf_bootstrap as boot
-from app.core.embeddings import EmbState, EmbeddingsProvider
+from ziro.core.embeddings import EmbState, EmbeddingsProvider
 
 
 # --------------------------------------------------------------------------- #
@@ -206,8 +206,8 @@ def test_index_task_may_call_get_without_deadlock(monkeypatch):
 # get_embeddings() delegation
 # --------------------------------------------------------------------------- #
 def test_get_embeddings_delegates_to_provider(monkeypatch):
-    from app.core import config as config_mod
-    from app.core import embeddings as emb_mod
+    from ziro.core import config as config_mod
+    from ziro.core import embeddings as emb_mod
 
     model = _Sentinel()
 
@@ -250,14 +250,14 @@ class _FakeProvider:
 
 
 def _patch_provider(monkeypatch, provider):
-    from app.core import embeddings as emb_mod
+    from ziro.core import embeddings as emb_mod
 
     monkeypatch.setattr(emb_mod, "get_provider", lambda: provider)
 
 
 # ---- graph._schedule_tool_index: index is scheduled, not run inline ---------
 def test_schedule_tool_index_defers_not_inline(monkeypatch):
-    from app.graph import graph as graph_mod
+    from ziro.graph import graph as graph_mod
 
     provider = _FakeProvider(EmbState.COLD)
     _patch_provider(monkeypatch, provider)
@@ -279,7 +279,7 @@ def test_schedule_tool_index_defers_not_inline(monkeypatch):
 # ---- registry.search: wait during warm, keyword only on FAILED --------------
 def _registry_with_one_tool():
     from langchain_core.tools import tool
-    from app.tools.registry import ToolRegistry
+    from ziro.tools.registry import ToolRegistry
 
     @tool
     def weather_api(query: str) -> str:
@@ -312,7 +312,7 @@ def test_search_waits_during_warm_then_semantic(monkeypatch):
     provider = _FakeProvider(EmbState.WARMING, becomes=EmbState.READY)
     _patch_provider(monkeypatch, provider)
 
-    with patch("app.rag.retriever._load_vectorstore",
+    with patch("ziro.rag.retriever._load_vectorstore",
                return_value=_mock_vs_returning_weather()) as load:
         hits = reg.search("forecast", k=3)
 
@@ -327,7 +327,7 @@ def test_search_keyword_fallback_only_on_failed(monkeypatch):
     provider = _FakeProvider(EmbState.FAILED)
     _patch_provider(monkeypatch, provider)
 
-    with patch("app.rag.retriever._load_vectorstore",
+    with patch("ziro.rag.retriever._load_vectorstore",
                return_value=_mock_vs_returning_weather()) as load:
         hits = reg.search("weather", k=3)
 
@@ -340,7 +340,7 @@ def test_search_ready_uses_semantic_without_waiting(monkeypatch):
     provider = _FakeProvider(EmbState.READY)
     _patch_provider(monkeypatch, provider)
 
-    with patch("app.rag.retriever._load_vectorstore",
+    with patch("ziro.rag.retriever._load_vectorstore",
                return_value=_mock_vs_returning_weather()) as load:
         hits = reg.search("forecast", k=3)
 
@@ -351,7 +351,7 @@ def test_search_ready_uses_semantic_without_waiting(monkeypatch):
 
 # ---- memory store: lazy index proxy, substring only on FAILED ---------------
 def test_build_index_is_lazy_and_does_not_load_at_build(monkeypatch):
-    from app.memory import store as store_mod
+    from ziro.memory import store as store_mod
 
     _patch_provider(monkeypatch, _FakeProvider(EmbState.COLD))
     called = {"n": 0}
@@ -366,14 +366,14 @@ def test_build_index_is_lazy_and_does_not_load_at_build(monkeypatch):
 
 
 def test_build_index_none_when_failed(monkeypatch):
-    from app.memory import store as store_mod
+    from ziro.memory import store as store_mod
 
     _patch_provider(monkeypatch, _FakeProvider(EmbState.FAILED))
     assert store_mod._build_index() is None   # permanent failure ⇒ substring dedup
 
 
 def test_lazy_embeddings_resolves_through_get_embeddings(monkeypatch):
-    from app.memory import store as store_mod
+    from ziro.memory import store as store_mod
 
     class _Model:
         def embed_query(self, text):
@@ -382,7 +382,7 @@ def test_lazy_embeddings_resolves_through_get_embeddings(monkeypatch):
         def embed_documents(self, texts):
             return [[0.1, 0.2] for _ in texts]
 
-    monkeypatch.setattr("app.core.config.get_embeddings", lambda: _Model())
+    monkeypatch.setattr("ziro.core.config.get_embeddings", lambda: _Model())
     le = store_mod._LazyEmbeddings()
     assert le.embed_query("hi") == [0.1, 0.2]
     assert le.embed_documents(["a", "b"]) == [[0.1, 0.2], [0.1, 0.2]]
@@ -392,14 +392,14 @@ def test_lazy_embeddings_resolves_through_get_embeddings(monkeypatch):
 # Phase 3 — disk-cached model catalog (off the critical path)
 # =========================================================================== #
 def _spec(mid="m"):
-    from app.llm.openrouter_catalog import ModelSpec
+    from ziro.llm.providers.openrouter.catalog import ModelSpec
 
     return ModelSpec(mid, 128000, 8192, frozenset({"max_tokens", "reasoning"}),
                      frozenset({"text", "image"}))
 
 
 def test_spec_dict_roundtrip():
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     s = _spec()
     s2 = ms._spec_from_dict(ms._spec_to_dict(s))
@@ -407,7 +407,7 @@ def test_spec_dict_roundtrip():
 
 
 def test_read_disk_catalog_missing(tmp_path, monkeypatch):
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "nope.json")
     assert ms._read_disk_catalog() is None
@@ -416,7 +416,7 @@ def test_read_disk_catalog_missing(tmp_path, monkeypatch):
 def test_read_disk_catalog_stale_is_ignored(tmp_path, monkeypatch):
     import os
     import time
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     path = tmp_path / "model_catalog.json"
     monkeypatch.setattr(ms, "_CATALOG_PATH", path)
@@ -427,7 +427,7 @@ def test_read_disk_catalog_stale_is_ignored(tmp_path, monkeypatch):
 
 
 def test_read_disk_catalog_fresh_roundtrips(tmp_path, monkeypatch):
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG_PATH", tmp_path / "model_catalog.json")
     ms._write_disk_catalog({"m": _spec()})
@@ -437,7 +437,7 @@ def test_read_disk_catalog_fresh_roundtrips(tmp_path, monkeypatch):
 
 
 def test_catalog_uses_disk_without_fetching(tmp_path, monkeypatch):
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
     monkeypatch.setattr(ms, "_read_disk_catalog", lambda: {"m": _spec()})
@@ -450,7 +450,7 @@ def test_catalog_uses_disk_without_fetching(tmp_path, monkeypatch):
 
 
 def test_catalog_fetches_and_writes_when_cold(tmp_path, monkeypatch):
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
     monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
@@ -465,7 +465,7 @@ def test_catalog_fetches_and_writes_when_cold(tmp_path, monkeypatch):
 def test_catalog_miss_stays_conservative(monkeypatch):
     """An empty catalog (offline, no disk cache) must yield permissive gating, never
     a wrong/fabricated value."""
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     monkeypatch.setattr(ms, "_CATALOG", None)
     monkeypatch.setattr(ms, "_read_disk_catalog", lambda: None)
@@ -475,7 +475,7 @@ def test_catalog_miss_stays_conservative(monkeypatch):
 
 
 def test_fetch_catalog_uses_short_timeout(monkeypatch):
-    from app.llm import openrouter_catalog as ms
+    from ziro.llm.providers.openrouter import catalog as ms
 
     captured = {}
 

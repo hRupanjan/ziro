@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from app.tui.app import ZiroTUI
 
 if TYPE_CHECKING:
-    from app.cli.runner import TurnResult
+    from ziro.runtime.runner import TurnResult
 
 
 @dataclass
@@ -31,11 +31,11 @@ class _DemoProfile:
     voice_enabled: bool = False
 
     def load_voice_config(self):
-        from app.voice.models import VoiceConfig
+        from ziro.voice.models import VoiceConfig
         return VoiceConfig(enabled=self.voice_enabled)
 
     def load_compaction_config(self):
-        from app.compaction.models import CompactionConfig
+        from ziro.compaction.models import CompactionConfig
         return CompactionConfig(
             model_context_window=10000, reserved_output_tokens=1000,
             schema_headroom_pct=0.05, trigger_pct=0.75,
@@ -68,6 +68,7 @@ class ScriptedRunner:
     profile: _DemoProfile = field(default_factory=_DemoProfile)
     thread_id: str = "demo-thread"
     active_model: str = "anthropic/claude-x"
+    active_provider: str | None = None
     reasoning_effort: str | None = "medium"
     runs: list[_DemoHuman] = field(default_factory=list)
 
@@ -80,7 +81,7 @@ class ScriptedRunner:
 
     async def run_turn(self, human: _DemoHuman, *, renderer: object,
                        on_event: "Callable[[dict], None] | None" = None) -> "TurnResult":
-        from app.cli.runner import TurnResult
+        from ziro.runtime.runner import TurnResult
         self.runs.append(human)
         if on_event is not None:
             for r in ("The user is asking about ", "the loader experience — ",

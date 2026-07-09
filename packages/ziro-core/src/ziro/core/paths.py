@@ -1,0 +1,183 @@
+"""Filesystem locations — the three-root model (F19a).
+
+Three roots replace the single repo-anchored ``PROJECT_ROOT``:
+
+- ``PACKAGE_ROOT`` — the bundled code root. ``ZIRO_PKG_DIR`` (this module's
+  grandparent, i.e. ``packages/ziro-core/src/ziro``) is always the engine
+  package dir; ``_find_repo_root()`` walks up from there for the nearest
+  ancestor holding both ``pyproject.toml`` and a ``packages/`` dir. In a
+  source checkout that ancestor is the monorepo root and becomes
+  ``PACKAGE_ROOT`` (bundled defaults live under it: agents (``ziro/agents``),
+  skills (``skills/``), themes). In an installed wheel no such ancestor exists,
+  so ``PACKAGE_ROOT`` falls back to ``ZIRO_PKG_DIR.parent`` (site-packages).
+  This is the old ``PROJECT_ROOT`` value.
+- ``WORKSPACE_ROOT`` — the project / working directory. The **confinement
+  anchor** for the fs tools, ``ShellGate``, and RAG, and the home of
+  *per-project* data (checkpoints, FAISS, audit, logs, transcripts).
+- ``USER_ROOT`` — ``~/.ziro``. *Per-user* data that follows the user across
+  projects: memories, MCP OAuth tokens, the model catalog, UI prefs, and
+  downloaded models.
+
+**Dev-checkout invariant:** when ``PACKAGE_ROOT`` holds a ``pyproject.toml``
+(a source checkout) and no env override is set, all three roots collapse to the
+repo root and every data dir resolves to the repo ``./data`` / ``./models`` —
+so F19a is a zero-behavior-change refactor in dev. Overrides ``ZIRO_HOME`` and
+``ZIRO_WORKSPACE`` opt into the split for tests and installed use.
+
+Layered ``.ziro/`` config discovery, folder trust, and ``ziro init`` are F19b;
+this module only introduces the roots and the data partition.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+CONFIG_DIRNAME = ".ziro"
+
+# ziro/core/paths.py -> parents[0]=core parents[1]=ziro (the package dir)
+ZIRO_PKG_DIR = Path(__file__).resolve().parents[1]
+
+
+def _find_repo_root() -> Path | None:
+    """The Ziro monorepo root when running from a source checkout: the ancestor
+    whose packages/ziro-core/src/ziro IS this package. Installed wheels
+    (site-packages, or a consumer repo's .venv) find nothing and return None."""
+    for d in ZIRO_PKG_DIR.parents:
+        if (d / "pyproject.toml").is_file() and ZIRO_PKG_DIR == d / "packages" / "ziro-core" / "src" / "ziro":
+            return d
+    return None
+
+
+_REPO_ROOT = _find_repo_root()
+
+# The bundled-defaults root: the monorepo root in a dev checkout (skills/ etc.
+# live there), site-packages when installed (the root dist ships skills/ there).
+PACKAGE_ROOT = _REPO_ROOT if _REPO_ROOT is not None else ZIRO_PKG_DIR.parent
+# Back-compat alias — many importers still reference PROJECT_ROOT.
+PROJECT_ROOT = PACKAGE_ROOT
+
+# Back-compat alias: the bundled data root (was the app/ dir; data moved into
+# the ziro package itself).
+APP_DIR = ZIRO_PKG_DIR
+
+# Bundled defaults.
+AGENTS_DIR = ZIRO_PKG_DIR / "agents"
+BUNDLED_AGENTS_DIR = AGENTS_DIR
+BUNDLED_SKILLS_DIR = PACKAGE_ROOT / "skills"
+SKILLS_DIR = BUNDLED_SKILLS_DIR
+BUNDLED_FLAVOURS_DIR = ZIRO_PKG_DIR / "flavours"
+
+
+def _is_dev_checkout() -> bool:
+    """True when running from the monorepo source checkout."""
+    return _REPO_ROOT is not None
+
+
+def resolve_user_root() -> Path:
+    """The per-user root (``~/.ziro``), overridable with ``ZIRO_HOME``."""
+    override = os.environ.get("ZIRO_HOME")
+    return Path(override).resolve() if override else (Path.home() / CONFIG_DIRNAME)
+
+
+def find_project_root(start: Path | None = None) -> Path | None:
+    """Nearest ancestor of ``start`` (default cwd) that contains a ``.ziro/``
+    directory — a git-style walk-up, so running in a subdirectory of a project
+    still finds it. ``ZIRO_WORKSPACE`` / ``ZIRO_PROJECT`` force an explicit root.
+    Returns ``None`` when no project layer exists anywhere up the tree."""
+    override = os.environ.get("ZIRO_WORKSPACE") or os.environ.get("ZIRO_PROJECT")
+    if override:
+        return Path(override).resolve()
+    cur = (start or Path.cwd()).resolve()
+    for d in (cur, *cur.parents):
+        if (d / CONFIG_DIRNAME).is_dir():
+            return d
+    return None
+
+
+def project_config_dir() -> Path | None:
+    """The project ``.ziro/`` directory (``find_project_root()/.ziro``) or None."""
+    root = find_project_root()
+    return (root / CONFIG_DIRNAME) if root is not None else None
+
+
+def resolve_workspace_root() -> Path:
+    """The project / working directory — the confinement anchor for fs, shell,
+    and RAG. Precedence: an explicit ``ZIRO_WORKSPACE`` / a discovered project
+    root (``.ziro`` walk-up) → a dev checkout's PACKAGE_ROOT → the cwd."""
+    override = os.environ.get("ZIRO_WORKSPACE")
+    if override:
+        return Path(override).resolve()
+    proj = find_project_root()
+    if proj is not None:
+        return proj
+    if _is_dev_checkout():
+        return PACKAGE_ROOT
+    return Path.cwd().resolve()
+
+
+def resolve_config_layers() -> list[Path]:
+    """Ordered config roots, **most-specific first**:
+
+        [ <project>/.ziro , <user>/.ziro (~/.ziro) , PACKAGE_ROOT ]
+
+    Non-existent project/user layers are dropped; ``PACKAGE_ROOT`` (the bundled
+    defaults) is **always** last, so there is always a complete config. A file /
+    agent / skill lookup walks this list and takes the first hit; discovery
+    merges across it with the most-specific layer shadowing lower ones."""
+    layers: list[Path] = []
+    proj = project_config_dir()
+    if proj is not None and proj.is_dir():
+        layers.append(proj)
+    user = resolve_user_root()
+    if user.is_dir():
+        layers.append(user)
+    layers.append(PACKAGE_ROOT)
+    return layers
+
+
+def resolve_workspace_data_dir() -> Path:
+    """Per-project data (checkpoints, FAISS, audit, logs, transcripts).
+
+    - explicit ``ZIRO_WORKSPACE`` or a discovered project ``.ziro`` →
+      ``<workspace>/.ziro/data``;
+    - dev checkout (no project) → repo ``./data`` (zero change);
+    - installed with no project → per-user ``~/.ziro/data`` (a global run keeps
+      its threads under the user root, not the launch directory)."""
+    if os.environ.get("ZIRO_WORKSPACE") or find_project_root() is not None:
+        return resolve_workspace_root() / CONFIG_DIRNAME / "data"
+    if _is_dev_checkout():
+        return PACKAGE_ROOT / "data"
+    return resolve_user_root() / "data"
+
+
+def resolve_user_data_dir() -> Path:
+    """Per-user data (memories, OAuth tokens, model catalog, UI prefs).
+
+    Secrets never live inside a repo — they follow the user under ``~/.ziro``.
+    Dev checkout (no ``ZIRO_HOME``) → repo ``./data`` (zero change)."""
+    if _is_dev_checkout() and not os.environ.get("ZIRO_HOME"):
+        return PACKAGE_ROOT / "data"
+    return resolve_user_root()
+
+
+def resolve_models_dir() -> Path:
+    """Downloaded model artifacts (Llama-Guard GGUF, Piper voices) — large and
+    user-global. Dev checkout (no ``ZIRO_HOME``) → repo ``./data/models``
+    (consolidated under ``data/`` with the other runtime artifacts); otherwise
+    ``~/.ziro/models``."""
+    if _is_dev_checkout() and not os.environ.get("ZIRO_HOME"):
+        return PACKAGE_ROOT / "data" / "models"
+    return resolve_user_root() / "models"
+
+
+# Import-time snapshots of the roots (dev: all == repo root). Hot / cwd-sensitive
+# call sites should prefer the resolve_*() functions, which re-read the env.
+WORKSPACE_ROOT = resolve_workspace_root()
+USER_ROOT = resolve_user_root()
+
+# Back-compat data constants. Their *value* now honors the partition (DATA_DIR is
+# per-project workspace data; MODELS_DIR is per-user), but in a dev checkout both
+# resolve to the repo dirs exactly as before. Per-USER sinks (ui_prefs, model
+# catalog, OAuth tokens) import resolve_user_data_dir() directly, not DATA_DIR.
+DATA_DIR = resolve_workspace_data_dir()
+MODELS_DIR = resolve_models_dir()

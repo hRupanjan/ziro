@@ -1,5 +1,5 @@
-import app.fs.tools as fs_tools
-from app.fs.models import FsConfig
+import ziro.fs.tools as fs_tools
+from ziro.fs.models import FsConfig
 
 
 def _tools(monkeypatch, tmp_path):

@@ -10,7 +10,7 @@ import importlib
 
 
 def test_manifest_has_empty_persona_by_default(tmp_path):
-    from app.core.flavours import load_flavour
+    from ziro.core.flavours import load_flavour
 
     d = tmp_path / "x"
     d.mkdir()
@@ -23,7 +23,7 @@ def test_manifest_has_empty_persona_by_default(tmp_path):
 
 
 def test_manifest_loads_sibling_persona_md(tmp_path):
-    from app.core.flavours import load_flavour
+    from ziro.core.flavours import load_flavour
 
     d = tmp_path / "x"
     d.mkdir()
@@ -38,7 +38,7 @@ def test_manifest_loads_sibling_persona_md(tmp_path):
 
 def test_bundled_flavours_resolve_from_folders(monkeypatch, tmp_path):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "nouser"))
-    from app.core.agent_profiles import all_flavours
+    from ziro.core.agent_profiles import all_flavours
 
     assert {f.name for f in all_flavours()} >= {"chat", "research", "safe"}
 
@@ -48,7 +48,7 @@ def test_persona_with_invalid_utf8_bytes_degrades(tmp_path):
     Windows) must NOT raise — the module's contract is "parsing degrades,
     never raises". read_text(encoding='utf-8') raises UnicodeDecodeError
     (a ValueError subclass, not OSError) on such bytes."""
-    from app.core.flavours import load_flavour
+    from ziro.core.flavours import load_flavour
 
     d = tmp_path / "x"
     d.mkdir()
@@ -73,7 +73,7 @@ def test_persona_with_invalid_utf8_bytes_degrades(tmp_path):
 
 
 def _flavour(persona: str = "You are a rigorous research assistant.", name: str = "research"):
-    from app.core.flavours import FlavourManifest
+    from ziro.core.flavours import FlavourManifest
 
     return FlavourManifest(
         name=name,
@@ -84,7 +84,7 @@ def _flavour(persona: str = "You are a rigorous research assistant.", name: str 
 
 
 def test_compose_soul_flavour_leads_with_role_note():
-    from app.graph.nodes import compose_soul
+    from ziro.graph.nodes import compose_soul
 
     fl = _flavour()
     result = compose_soul("You are a helpful life coach.", fl, True)
@@ -97,7 +97,7 @@ def test_compose_soul_flavour_leads_with_role_note():
 
 
 def test_compose_soul_no_flavour_returns_agent_soul_unchanged():
-    from app.graph.nodes import compose_soul
+    from ziro.graph.nodes import compose_soul
 
     result = compose_soul("You are a helpful life coach.", None, True)
 
@@ -107,7 +107,7 @@ def test_compose_soul_no_flavour_returns_agent_soul_unchanged():
 def test_compose_soul_no_flavour_ctx_returns_agent_soul_unchanged():
     """Subagent child configs never carry `flavour` — even with a persona'd
     flavour active process-wide, a subagent keeps its own soul."""
-    from app.graph.nodes import compose_soul
+    from ziro.graph.nodes import compose_soul
 
     fl = _flavour()
     result = compose_soul("You are a helpful life coach.", fl, False)
@@ -116,7 +116,7 @@ def test_compose_soul_no_flavour_ctx_returns_agent_soul_unchanged():
 
 
 def test_compose_soul_empty_agent_soul_omits_role_line():
-    from app.graph.nodes import compose_soul
+    from ziro.graph.nodes import compose_soul
 
     fl = _flavour()
     result = compose_soul("", fl, True)
@@ -127,7 +127,7 @@ def test_compose_soul_empty_agent_soul_omits_role_line():
 
 def test_compose_soul_flavour_without_persona_returns_agent_soul_unchanged():
     """A flavour with no persona.md (persona == "") behaves like no flavour."""
-    from app.graph.nodes import compose_soul
+    from ziro.graph.nodes import compose_soul
 
     fl = _flavour(persona="")
     result = compose_soul("You are a helpful life coach.", fl, True)
@@ -145,11 +145,11 @@ def test_make_agent_node_prompt_uses_flavour_persona_on_top_level_turn(
 
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    import app.core.config as config
+    import ziro.core.config as config
 
     importlib.reload(config)
 
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
 
     importlib.reload(nodes_mod)
 
@@ -161,7 +161,7 @@ def test_make_agent_node_prompt_uses_flavour_persona_on_top_level_turn(
         agent_config={"soul_prompt": "You are a helpful life coach."},
     )
 
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
 
     set_active_flavour(_flavour())
 

@@ -1,7 +1,7 @@
 from pathlib import Path
 
-from app.core.config import load_fs_config
-from app.fs.models import FsConfig
+from ziro.core.config import load_fs_config
+from ziro.fs.models import FsConfig
 
 
 def test_defaults_feature_on():

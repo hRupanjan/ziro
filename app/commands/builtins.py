@@ -16,9 +16,9 @@ from rich.console import Console
 
 from app.commands.registry import Command, CommandRegistry, CommandResult
 from app.commands.session import ChatSession
-from app.core.agent_profiles import list_agent_profiles
-from app.graph.state import extract_text
-from app.io.attachments import build_human_message, parse_attachments
+from ziro.core.agent_profiles import list_agent_profiles
+from ziro.graph.state import extract_text
+from ziro.io.attachments import build_human_message, parse_attachments
 
 
 # ----- non-mutating utilities -----
@@ -63,7 +63,7 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
     Reads the checkpointed messages via the graph state. No store schema change;
     an empty/locked thread writes an empty list rather than raising."""
-    from app.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import resolve_workspace_data_dir
 
     target = (
         Path(arg.strip())
@@ -114,7 +114,7 @@ def is_stop_command(line: str) -> bool:
 # Shared so every front-end agrees on the set.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
-    "user", "voice", "agent", "model", "capability", "cap", "flavour",
+    "user", "voice", "agent", "model", "capability", "cap",
 })
 
 
@@ -148,7 +148,7 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
     if not arg:
         # flavour-core invariant: scope the list to the active flavour's members
         # (an out-of-flavour agent is never surfaced mid-session).
-        from app.core.flavour_runtime import active_flavour
+        from ziro.core.flavour_runtime import active_flavour
 
         man = active_flavour()
         flavour_name = man.name if man is not None else None
@@ -165,30 +165,12 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-def _flavour(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/flavour [name]: list the configured flavours (no arg) or re-scope the
-    WHOLE session to one — a heavier switch than /agent (fresh thread, own
-    memory/thread world). flavour-core, Phase C."""
-    from app.core.agent_profiles import all_flavours
-
-    if not arg:
-        console.print("[bold]Flavours:[/bold]")
-        for m in all_flavours():
-            marker = " [dim](current)[/dim]" if m.name == session.flavour else ""
-            console.print(f"  [cyan]{m.name}[/cyan]{marker} — {m.description}")
-        console.print(f"[dim]Current: {session.flavour or 'none'}[/dim]")
-        return CommandResult()
-    session.pending_coro = session.rebuild_for_flavour(arg)
-    console.print(f"[green]Switching to flavour '{arg}' (fresh thread)…[/green]")
-    return CommandResult()
-
-
 def _capability(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/capability [list|status] | /capability add|remove <id>: manage capabilities (F23).
 
     Reads/writes through the F21 CapabilityManager bound to the live session. ``add``/
     ``remove`` run synchronously (the manager is sync + serialized by its own lock)."""
-    from app.capabilities.manager import build_session_manager
+    from ziro.capabilities.manager import build_session_manager
 
     if session.tool_registry is None:
         console.print("[yellow]Session not ready.[/yellow]")
@@ -259,7 +241,7 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
     deletes (index + checkpoint, confirmed) — the current thread following with
     a fresh one — a digit or indexed id resumes, and an UNindexed id falls back
     to a raw switch (the old /thread behavior)."""
-    from app.onboarding.threads_index import threads_for
+    from ziro.state.threads_index import threads_for
 
     if arg == "new":
         session.clear_thread()
@@ -320,7 +302,7 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 
 def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    from app.onboarding.users import list_users, validate_user_id
+    from ziro.state.users import list_users, validate_user_id
 
     if not arg:
         console.print("[bold]Users:[/bold]")
@@ -391,7 +373,7 @@ def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
         cfg = session.profile.load_voice_config()
         if cfg.enabled:
             try:
-                from app.voice.pipeline import VoiceSession
+                from ziro.voice.pipeline import VoiceSession
 
                 session.voice_session = VoiceSession.build(cfg)
             except Exception:  # noqa: BLE001 — fall through to the setup offer
@@ -422,7 +404,7 @@ def _offer_voice_setup(session: ChatSession, console: Console) -> None:
             "voice_policy.yaml.[/yellow]"
         )
         return
-    from app.capabilities.manager import build_session_manager
+    from ziro.capabilities.manager import build_session_manager
 
     manager = build_session_manager(session.profile, session.tool_registry, session.store)
     missing = manager.describe_missing("voice-local") or ["voice needs setup"]
@@ -472,7 +454,7 @@ def _offer_voice_setup(session: ChatSession, console: Console) -> None:
             )
             return
         try:
-            from app.voice.pipeline import VoiceSession
+            from ziro.voice.pipeline import VoiceSession
 
             session.voice_session = VoiceSession.build(cfg)
         except Exception as exc:  # noqa: BLE001
@@ -516,7 +498,7 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
         )
         return CommandResult()
     # Graceful degrade: warn (don't block) when the live model can't reason.
-    from app.llm.openrouter_catalog import supports_parameter
+    from ziro.llm.providers.openrouter.catalog import supports_parameter
 
     model = session.active_model or session.profile.model
     if effort != "off" and supports_parameter(model, "reasoning") is False:
@@ -535,7 +517,7 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
     reset handler; DATABASE_URL → next-launch notice)."""
     import getpass as _getpass
 
-    from app.onboarding.env_store import persist_env, read_env_file
+    from ziro.state.env_store import persist_env, read_env_file
 
     console.print("[bold]Settings[/bold]  1. api key  2. default model  "
                   "3. langfuse  4. database url  (Enter = done)")
@@ -639,7 +621,7 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     REPL surface (the TUI opens a popup instead — see ZiroTUI.action_open_skills).
     Reads the on-disk skills library directly, so it is honest regardless of whether
     the vector index has been built. No graph/model call."""
-    from app.core.skills_catalog import list_skills
+    from ziro.core.skills_catalog import list_skills
 
     # A scoped subagent persona limits which skills it can see; the top-level agent
     # is unscoped (sees the whole library). profile.skills is empty for top-level.
@@ -666,10 +648,6 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("agent", "Switch agent (rebuilds the session).", _agent,
                 usage="/agent [id]", category="session")
-    )
-    registry.register(
-        Command("flavour", "List / switch flavour (fresh thread, own memory).",
-                _flavour, usage="/flavour [name]", category="session")
     )
     registry.register(
         Command("thread", "Browse / resume / start / delete threads.", _thread,

@@ -11,11 +11,13 @@ from textual.message import Message
 
 class SessionSwitched(Message):
     def __init__(self, *, agent_name: str, agent_id: str, model: str,
-                 thread: str, effort: str, flavour: str = "") -> None:
+                 thread: str, effort: str, flavour: str = "",
+                 provider: str = "") -> None:
         self.agent_name = agent_name
         self.agent_id = agent_id
         self.flavour = flavour
         self.model = model
+        self.provider = provider
         self.thread = thread
         self.effort = effort
         super().__init__()

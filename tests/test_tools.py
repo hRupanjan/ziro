@@ -8,8 +8,8 @@ from langchain_core.documents import Document
 from langchain_core.tools import StructuredTool
 from langgraph.store.memory import InMemoryStore
 
-from app.graph.state import _merge_unique
-from app.tools.registry import ToolDescriptor, ToolRegistry
+from ziro.graph.state import _merge_unique
+from ziro.tools.registry import ToolDescriptor, ToolRegistry
 
 
 # ---------------------------------------------------------------------------
@@ -28,7 +28,7 @@ def test_args_summary_from_dict_args_schema_mcp_shape():
     """langchain_mcp_adapters sets args_schema to the raw JSON-schema *dict*
     (tool.inputSchema). _build_args_summary must read args off that dict, not
     collapse to '(no args)'."""
-    from app.tools.registry import _build_args_summary
+    from ziro.tools.registry import _build_args_summary
 
     class _PydModel:
         @staticmethod
@@ -215,7 +215,7 @@ def test_merge_unique_rejects_non_string():
 def test_dynamic_tool_node_calls_activated_tool():
     from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     activated_tool = _make_tool("greet", "Greet someone.")
@@ -250,7 +250,7 @@ def test_dynamic_tool_node_flattens_content_block_result():
     from langchain_core.messages.tool import tool_call
     from langchain_core.tools import StructuredTool
 
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     def blocky(query: str) -> list:
         # A StructuredTool returning content blocks → ainvoke wraps it in a
@@ -269,7 +269,7 @@ def test_dynamic_tool_node_flattens_content_block_result():
 
 
 def test_tool_content_text_helper():
-    from app.graph.nodes import _tool_content_text
+    from ziro.graph.nodes import _tool_content_text
 
     assert _tool_content_text("plain") == "plain"
     assert _tool_content_text([{"type": "text", "text": "a"},
@@ -281,7 +281,7 @@ def test_tool_content_text_helper():
 def test_dynamic_tool_node_rejects_unactivated_tool():
     from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     reg.register(_make_tool("secret", "Secret tool."), "demo")
@@ -325,8 +325,8 @@ def test_dynamic_tool_node_propagates_graph_interrupt():
     from langgraph.checkpoint.memory import InMemorySaver
     from langgraph.graph import END, StateGraph
     from langgraph.types import interrupt
-    from app.graph.nodes import make_dynamic_tool_node
-    from app.graph.state import AgentState
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.state import AgentState
 
     def _pausing_fn(query: str) -> str:
         interrupt({"reason": "needs clarification"})
@@ -386,8 +386,8 @@ def test_index_descriptions_builds_correct_documents():
         return len(docs)
 
     # patch index_raw_documents where it's imported inside the method
-    with patch("app.rag.retriever._CACHE", {}):
-        with patch("app.rag.indexer.index_raw_documents", side_effect=fake_index) as mock_idx:
+    with patch("ziro.rag.retriever._CACHE", {}):
+        with patch("ziro.rag.indexer.index_raw_documents", side_effect=fake_index) as mock_idx:
             reg.index_descriptions(collection="tools")
 
     assert mock_idx.called
@@ -412,8 +412,8 @@ def test_index_descriptions_invalidates_retriever_cache():
 
     fake_cache: dict = {"tools": None}  # stale None entry
 
-    with patch("app.rag.indexer.index_raw_documents", return_value=1):
-        with patch("app.rag.retriever._CACHE", fake_cache):
+    with patch("ziro.rag.indexer.index_raw_documents", return_value=1):
+        with patch("ziro.rag.retriever._CACHE", fake_cache):
             reg.index_descriptions(collection="tools")
 
     assert "tools" not in fake_cache
@@ -434,7 +434,7 @@ def test_search_uses_semantic_when_vectorstore_available():
     mock_vs = MagicMock()
     mock_vs.similarity_search.return_value = [mock_doc]
 
-    with patch("app.rag.retriever._load_vectorstore", return_value=mock_vs):
+    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
         hits = reg.search("weather forecast", k=3)
 
     assert len(hits) == 1
@@ -448,7 +448,7 @@ def test_search_falls_back_to_keyword_when_vectorstore_unavailable():
     reg = ToolRegistry()
     reg.register(_make_tool("invoice_tool", "Fetch invoice data from ERP."), "erp")
 
-    with patch("app.rag.retriever._load_vectorstore", return_value=None):
+    with patch("ziro.rag.retriever._load_vectorstore", return_value=None):
         hits = reg.search("invoice", k=5)
 
     assert any(d.name == "invoice_tool" for d in hits)
@@ -466,7 +466,7 @@ def test_search_falls_back_to_keyword_when_vectorstore_returns_unknown_names():
     mock_vs = MagicMock()
     mock_vs.similarity_search.return_value = [stale_doc]
 
-    with patch("app.rag.retriever._load_vectorstore", return_value=mock_vs):
+    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
         hits = reg.search("known", k=5)
 
     # Fell back to keyword; finds known_tool by name match
@@ -481,7 +481,7 @@ def test_search_respects_k_with_vectorstore():
     mock_vs = MagicMock()
     mock_vs.similarity_search.return_value = []
 
-    with patch("app.rag.retriever._load_vectorstore", return_value=mock_vs):
+    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
         reg.search("anything", k=7)
 
     # over-fetch factor of 3 (see ToolRegistry.search)
@@ -493,7 +493,7 @@ def test_search_respects_k_with_vectorstore():
 # ---------------------------------------------------------------------------
 
 def test_merge_unique_handles_replace():
-    from app.graph.state import ReplaceActiveTools
+    from ziro.graph.state import ReplaceActiveTools
     old = ["a:x", "a:y"]
     new = ReplaceActiveTools(["a:z"])
     result = _merge_unique(old, new)
@@ -501,14 +501,14 @@ def test_merge_unique_handles_replace():
 
 
 def test_merge_unique_replace_filters_non_strings():
-    from app.graph.state import ReplaceActiveTools
+    from ziro.graph.state import ReplaceActiveTools
     result = _merge_unique(["a:x"], ReplaceActiveTools(["a:y", 99, "a:z"]))  # type: ignore[list-item]
     assert 99 not in result
     assert "a:y" in result and "a:z" in result
 
 
 def test_merge_unique_replace_empty_clears_list():
-    from app.graph.state import ReplaceActiveTools
+    from ziro.graph.state import ReplaceActiveTools
     result = _merge_unique(["a:x", "a:y"], ReplaceActiveTools([]))
     assert result == []
 
@@ -518,7 +518,7 @@ def test_merge_unique_replace_empty_clears_list():
 # ---------------------------------------------------------------------------
 
 def test_list_tools_returns_all_namespaces():
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha desc."), "ns1")
     reg.register(_make_tool("beta", "Beta desc."), "ns2")
@@ -532,7 +532,7 @@ def test_list_tools_returns_all_namespaces():
 
 
 def test_list_tools_filters_by_namespace():
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha desc."), "ns1")
     reg.register(_make_tool("beta", "Beta desc."), "ns2")
@@ -544,7 +544,7 @@ def test_list_tools_filters_by_namespace():
 
 
 def test_list_tools_unknown_namespace_returns_hint():
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha."), "ns1")
     meta = make_meta_tools(reg)
@@ -554,7 +554,7 @@ def test_list_tools_unknown_namespace_returns_hint():
 
 
 def test_list_tools_empty_registry_returns_hint():
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
     reg = ToolRegistry()
     meta = make_meta_tools(reg)
     list_t = next(t for t in meta if t.name == "list_tools")
@@ -578,8 +578,8 @@ def _tc(tool, args: dict, tc_id: str, state: dict):
 
 def test_unload_tools_removes_from_active():
     from langgraph.types import Command
-    from app.tools.meta_tools import make_meta_tools
-    from app.graph.state import ReplaceActiveTools
+    from ziro.tools.meta_tools import make_meta_tools
+    from ziro.graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha."), "ns")
@@ -599,8 +599,8 @@ def test_unload_tools_removes_from_active():
 
 def test_unload_tools_not_active_is_skipped():
     from langgraph.types import Command
-    from app.tools.meta_tools import make_meta_tools
-    from app.graph.state import ReplaceActiveTools
+    from ziro.tools.meta_tools import make_meta_tools
+    from ziro.graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha."), "ns")
@@ -618,7 +618,7 @@ def test_unload_tools_not_active_is_skipped():
 
 
 def test_unload_tools_reducer_applies():
-    from app.graph.state import ReplaceActiveTools
+    from ziro.graph.state import ReplaceActiveTools
     old = ["ns:alpha", "ns:beta"]
     replace = ReplaceActiveTools(["ns:beta"])
     result = _merge_unique(old, replace)
@@ -632,7 +632,7 @@ def test_unload_tools_reducer_applies():
 
 def test_load_tools_denylist_blocks_activation():
     from langgraph.types import Command
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     reg.register(_make_tool("dangerous", "Dangerous tool."), "ns")
@@ -649,7 +649,7 @@ def test_load_tools_denylist_blocks_activation():
 
 def test_load_tools_denylist_allows_non_denied():
     from langgraph.types import Command
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     reg.register(_make_tool("safe", "Safe tool."), "ns")
@@ -671,8 +671,8 @@ def test_load_tools_denylist_allows_non_denied():
 
 def test_load_tools_evicts_oldest_when_max_active_exceeded():
     from langgraph.types import Command
-    from app.tools.meta_tools import make_meta_tools
-    from app.graph.state import ReplaceActiveTools
+    from ziro.tools.meta_tools import make_meta_tools
+    from ziro.graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     for i in range(5):
@@ -695,8 +695,8 @@ def test_load_tools_evicts_oldest_when_max_active_exceeded():
 
 def test_load_tools_no_eviction_within_max_active():
     from langgraph.types import Command
-    from app.tools.meta_tools import make_meta_tools
-    from app.graph.state import ReplaceActiveTools
+    from ziro.tools.meta_tools import make_meta_tools
+    from ziro.graph.state import ReplaceActiveTools
 
     reg = ToolRegistry()
     for i in range(3):
@@ -717,7 +717,7 @@ def test_load_tools_no_eviction_within_max_active():
 
 def test_load_tools_idempotent_already_active():
     from langgraph.types import Command
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     reg.register(_make_tool("alpha", "Alpha."), "ns")
@@ -745,8 +745,8 @@ def test_dynamic_tool_node_load_tools_activates():
     from langchain_core.messages import AIMessage
     from langchain_core.messages.tool import tool_call
     from langgraph.types import Command
-    from app.graph.nodes import make_dynamic_tool_node
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     reg.register(_make_tool("my_tool", "A test tool."), "test_ns")
@@ -770,8 +770,8 @@ def test_dynamic_tool_node_unknown_plus_known_answers_both():
     from langchain_core.messages import AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
     from langgraph.types import Command
-    from app.graph.nodes import make_dynamic_tool_node
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     reg.register(_make_tool("my_tool", "A test tool."), "test_ns")
@@ -805,9 +805,9 @@ async def _run_active_tools_integration(db_path):
     from langchain_core.messages.tool import tool_call
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
     from langgraph.graph import END, StateGraph
-    from app.graph.nodes import make_dynamic_tool_node
-    from app.graph.state import AgentState
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.graph.state import AgentState
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     reg.register(_make_tool("my_tool", "My test tool."), "test_ns")
@@ -875,7 +875,7 @@ def test_active_tools_integration_with_checkpointer(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_ingest_mcp_tools_registers_under_server_namespace():
-    from app.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.bootstrap import ingest_mcp_tools
 
     reg = ToolRegistry()
     mcp_tool = _make_tool("read_file")
@@ -887,7 +887,7 @@ def test_ingest_mcp_tools_registers_under_server_namespace():
 
 
 def test_ingest_mcp_tools_multiple_servers():
-    from app.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.bootstrap import ingest_mcp_tools
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {
@@ -901,7 +901,7 @@ def test_ingest_mcp_tools_multiple_servers():
 
 
 def test_ingest_mcp_tools_empty_list_skipped():
-    from app.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.bootstrap import ingest_mcp_tools
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": []})
@@ -909,7 +909,7 @@ def test_ingest_mcp_tools_empty_list_skipped():
 
 
 def test_ingest_mcp_tools_source_is_mcp():
-    from app.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.bootstrap import ingest_mcp_tools
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"srv": [_make_tool("alpha")]})
@@ -917,8 +917,8 @@ def test_ingest_mcp_tools_source_is_mcp():
 
 
 def test_mcp_tool_discoverable_via_search_tools():
-    from app.tools.bootstrap import ingest_mcp_tools
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file from disk.")]})
@@ -931,8 +931,8 @@ def test_mcp_tool_discoverable_via_search_tools():
 
 def test_mcp_tool_activatable_via_load_tools():
     from langgraph.types import Command
-    from app.tools.bootstrap import ingest_mcp_tools
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file from disk.")]})
@@ -950,9 +950,9 @@ def test_mcp_tool_dispatched_by_dynamic_tool_node():
     """DynamicToolNode can call an MCP tool once activated."""
     from langchain_core.messages import AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
-    from app.tools.bootstrap import ingest_mcp_tools
-    from app.tools.meta_tools import make_meta_tools
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.meta_tools import make_meta_tools
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file.")]})
@@ -974,9 +974,9 @@ def test_mcp_tool_dispatched_by_dynamic_tool_node_with_qualified_name():
     """DynamicToolNode accepts qualified active tool names shown by search_tools/load_tools."""
     from langchain_core.messages import AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
-    from app.tools.bootstrap import ingest_mcp_tools
-    from app.tools.meta_tools import make_meta_tools
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.meta_tools import make_meta_tools
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("list_allowed_directories", "List allowed dirs.")]})
@@ -999,9 +999,9 @@ def test_mcp_tool_not_bound_before_activation():
     """MCP tool registered in registry but NOT in active_tools → DynamicToolNode returns error."""
     from langchain_core.messages import AIMessage, ToolMessage
     from langchain_core.messages.tool import tool_call
-    from app.tools.bootstrap import ingest_mcp_tools
-    from app.tools.meta_tools import make_meta_tools
-    from app.graph.nodes import make_dynamic_tool_node
+    from ziro.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.meta_tools import make_meta_tools
+    from ziro.graph.nodes import make_dynamic_tool_node
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {"filesystem": [_make_tool("read_file", "Read a file.")]})
@@ -1024,8 +1024,8 @@ def test_mcp_tool_not_bound_before_activation():
 def test_mcp_tool_search_then_load_pipeline():
     """Full search→load pipeline: search_tools finds MCP tool, load_tools activates it."""
     from langgraph.types import Command
-    from app.tools.bootstrap import ingest_mcp_tools
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.bootstrap import ingest_mcp_tools
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = ToolRegistry()
     ingest_mcp_tools(reg, {

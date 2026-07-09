@@ -54,7 +54,7 @@ def _no_backoff_sleep(monkeypatch):
 # Classification
 # --------------------------------------------------------------------------
 def test_retryable_exceptions_includes_transient():
-    from app.core.retry import retryable_exceptions
+    from ziro.core.retry import retryable_exceptions
 
     types = retryable_exceptions()
     assert httpx.TimeoutException in types
@@ -68,7 +68,7 @@ def test_retryable_exceptions_includes_transient():
 
 
 def test_retryable_exceptions_excludes_terminal():
-    from app.core.retry import retryable_exceptions
+    from ziro.core.retry import retryable_exceptions
 
     types = retryable_exceptions()
 
@@ -81,7 +81,7 @@ def test_retryable_exceptions_excludes_terminal():
 
 def test_retryable_exceptions_never_empty(monkeypatch):
     """Import-guard floor: if neither lib resolves, fall back to (Exception,)."""
-    import app.core.retry as retry
+    import ziro.core.retry as retry
 
     monkeypatch.setattr(retry, "_httpx_types", lambda: [])
     monkeypatch.setattr(retry, "_openai_types", lambda: [])
@@ -92,21 +92,21 @@ def test_retryable_exceptions_never_empty(monkeypatch):
 # RetryConfig validation
 # --------------------------------------------------------------------------
 def test_retryconfig_rejects_zero_attempts():
-    from app.core.retry import RetryConfig
+    from ziro.core.retry import RetryConfig
 
     with pytest.raises(ValueError):
         RetryConfig(max_attempts=0)
 
 
 def test_retryconfig_rejects_inverted_delays():
-    from app.core.retry import RetryConfig
+    from ziro.core.retry import RetryConfig
 
     with pytest.raises(ValueError):
         RetryConfig(base_delay=10.0, max_delay=1.0)
 
 
 def test_retryconfig_defaults_sane():
-    from app.core.retry import RetryConfig
+    from ziro.core.retry import RetryConfig
 
     cfg = RetryConfig()
     assert cfg.enabled is True
@@ -117,21 +117,21 @@ def test_retryconfig_defaults_sane():
 # apply_retry identity / wrap
 # --------------------------------------------------------------------------
 def test_apply_retry_disabled_is_identity():
-    from app.core.retry import RetryConfig, apply_retry
+    from ziro.core.retry import RetryConfig, apply_retry
 
     r = RunnableLambda(lambda x: x)
     assert apply_retry(r, RetryConfig(enabled=False)) is r
 
 
 def test_apply_retry_single_attempt_is_identity():
-    from app.core.retry import RetryConfig, apply_retry
+    from ziro.core.retry import RetryConfig, apply_retry
 
     r = RunnableLambda(lambda x: x)
     assert apply_retry(r, RetryConfig(max_attempts=1)) is r
 
 
 def test_apply_retry_enabled_wraps():
-    from app.core.retry import RetryConfig, apply_retry
+    from ziro.core.retry import RetryConfig, apply_retry
 
     r = RunnableLambda(lambda x: x)
     wrapped = apply_retry(r, RetryConfig(max_attempts=3))
@@ -142,7 +142,7 @@ def test_apply_retry_enabled_wraps():
 # Behavior: recovery / fail-fast / exhaustion
 # --------------------------------------------------------------------------
 def test_recovers_from_transient_timeout():
-    from app.core.retry import RetryConfig, apply_retry
+    from ziro.core.retry import RetryConfig, apply_retry
 
     flaky = Flaky(fails=2, exc=httpx.ReadTimeout("stall"), result="answer")
     wrapped = apply_retry(RunnableLambda(flaky), RetryConfig(max_attempts=3))
@@ -154,7 +154,7 @@ def test_recovers_from_transient_timeout():
 def test_recovers_from_rate_limit():
     import openai
 
-    from app.core.retry import RetryConfig, apply_retry
+    from ziro.core.retry import RetryConfig, apply_retry
 
     resp = httpx.Response(429, request=httpx.Request("POST", "http://x"))
     exc = openai.RateLimitError("429", response=resp, body=None)
@@ -167,7 +167,7 @@ def test_recovers_from_rate_limit():
 
 def test_terminal_error_fails_fast():
     """A non-retryable exception raises on the first attempt, no backoff loop."""
-    from app.core.retry import RetryConfig, apply_retry
+    from ziro.core.retry import RetryConfig, apply_retry
 
     flaky = Flaky(fails=99, exc=ValueError("terminal"))
     wrapped = apply_retry(RunnableLambda(flaky), RetryConfig(max_attempts=3))
@@ -178,7 +178,7 @@ def test_terminal_error_fails_fast():
 
 
 def test_exhaustion_raises_after_max_attempts():
-    from app.core.retry import RetryConfig, apply_retry
+    from ziro.core.retry import RetryConfig, apply_retry
 
     flaky = Flaky(fails=99, exc=httpx.ReadTimeout("always"))
     wrapped = apply_retry(RunnableLambda(flaky), RetryConfig(max_attempts=3))
@@ -192,7 +192,7 @@ def test_exhaustion_raises_after_max_attempts():
 # load_retry_config precedence: meta field > env > default
 # --------------------------------------------------------------------------
 def test_load_retry_config_meta_beats_env(tmp_path, monkeypatch):
-    import app.core.config as config
+    import ziro.core.config as config
 
     importlib.reload(config)
     monkeypatch.setenv("OPENROUTER_MAX_RETRIES", "7")
@@ -204,7 +204,7 @@ def test_load_retry_config_meta_beats_env(tmp_path, monkeypatch):
 
 
 def test_load_retry_config_env_when_no_meta_field(tmp_path, monkeypatch):
-    import app.core.config as config
+    import ziro.core.config as config
 
     importlib.reload(config)
     monkeypatch.setenv("OPENROUTER_MAX_RETRIES", "7")
@@ -217,7 +217,7 @@ def test_load_retry_config_env_when_no_meta_field(tmp_path, monkeypatch):
 
 
 def test_load_retry_config_default_when_missing(tmp_path, monkeypatch):
-    import app.core.config as config
+    import ziro.core.config as config
 
     importlib.reload(config)
     monkeypatch.delenv("OPENROUTER_MAX_RETRIES", raising=False)

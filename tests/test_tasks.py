@@ -17,7 +17,7 @@ from langgraph.types import Command
 # ---------------------------------------------------------------------------
 
 def test_replace_todos_returns_list_verbatim():
-    from app.tasks.reducer import ReplaceTodos, _merge_todos
+    from ziro.tasks.reducer import ReplaceTodos, _merge_todos
 
     new = ReplaceTodos([{"id": "t1", "content": "a", "status": "pending"}])
     out = _merge_todos([{"id": "old"}], new)
@@ -25,7 +25,7 @@ def test_replace_todos_returns_list_verbatim():
 
 
 def test_replace_todos_drops_items_without_id():
-    from app.tasks.reducer import ReplaceTodos, _merge_todos
+    from ziro.tasks.reducer import ReplaceTodos, _merge_todos
 
     new = ReplaceTodos([{"id": "t1", "content": "a"}, {"content": "no id"}])
     out = _merge_todos([], new)
@@ -33,7 +33,7 @@ def test_replace_todos_drops_items_without_id():
 
 
 def test_merge_patches_only_matching_id_preserves_others_and_order():
-    from app.tasks.reducer import _merge_todos
+    from ziro.tasks.reducer import _merge_todos
 
     old = [
         {"id": "t1", "content": "first", "status": "pending"},
@@ -49,7 +49,7 @@ def test_merge_patches_only_matching_id_preserves_others_and_order():
 
 
 def test_merge_appends_new_id():
-    from app.tasks.reducer import _merge_todos
+    from ziro.tasks.reducer import _merge_todos
 
     old = [{"id": "t1", "content": "first"}]
     out = _merge_todos(old, [{"id": "t2", "content": "second"}])
@@ -57,14 +57,14 @@ def test_merge_appends_new_id():
 
 
 def test_merge_insert_into_empty():
-    from app.tasks.reducer import _merge_todos
+    from ziro.tasks.reducer import _merge_todos
 
     out = _merge_todos([], [{"id": "t1", "content": "first"}])
     assert out == [{"id": "t1", "content": "first"}]
 
 
 def test_merge_ignores_patch_without_id():
-    from app.tasks.reducer import _merge_todos
+    from ziro.tasks.reducer import _merge_todos
 
     old = [{"id": "t1", "content": "first"}]
     out = _merge_todos(old, [{"status": "done"}])
@@ -72,7 +72,7 @@ def test_merge_ignores_patch_without_id():
 
 
 def test_merge_does_not_mutate_old():
-    from app.tasks.reducer import _merge_todos
+    from ziro.tasks.reducer import _merge_todos
 
     old = [{"id": "t1", "content": "first", "status": "pending"}]
     _merge_todos(old, [{"id": "t1", "status": "done"}])
@@ -80,7 +80,7 @@ def test_merge_does_not_mutate_old():
 
 
 def test_merge_preserves_reserved_fields_for_plan_09():
-    from app.tasks.reducer import _merge_todos
+    from ziro.tasks.reducer import _merge_todos
 
     old = [{"id": "t1", "content": "c", "status": "pending"}]
     out = _merge_todos(old, [{"id": "t1", "status": "done", "result": "ok", "agent_id": "child"}])
@@ -93,7 +93,7 @@ def test_merge_preserves_reserved_fields_for_plan_09():
 # ---------------------------------------------------------------------------
 
 def _get_tools():
-    from app.tasks.tools import make_todo_tools
+    from ziro.tasks.tools import make_todo_tools
 
     tools = {t.name: t for t in make_todo_tools()}
     return tools["write_todos"], tools["update_todo"]
@@ -110,7 +110,7 @@ def _invoke(tool, args, call_id="call-1", state=None):
 
 
 def test_write_todos_assigns_missing_ids():
-    from app.tasks.reducer import ReplaceTodos
+    from ziro.tasks.reducer import ReplaceTodos
 
     write_todos, _ = _get_tools()
     cmd = _invoke(write_todos, {"todos": [{"content": "a"}, {"content": "b"}]})
@@ -212,10 +212,10 @@ def test_tool_node_merges_two_update_todos_in_one_batch():
     from langchain_core.messages.tool import tool_call
     from langgraph.types import Command
 
-    from app.graph.nodes import make_dynamic_tool_node
-    from app.tasks.reducer import _merge_todos
-    from app.tasks.tools import make_todo_tools
-    from app.tools.registry import ToolRegistry
+    from ziro.graph.nodes import make_dynamic_tool_node
+    from ziro.tasks.reducer import _merge_todos
+    from ziro.tasks.tools import make_todo_tools
+    from ziro.tools.registry import ToolRegistry
 
     reg = ToolRegistry()
     for t in make_todo_tools():
@@ -254,13 +254,13 @@ def test_tool_node_merges_two_update_todos_in_one_batch():
 # ---------------------------------------------------------------------------
 
 def test_render_empty_returns_blank():
-    from app.tasks.render import render_todos
+    from ziro.tasks.render import render_todos
 
     assert render_todos([]) == ""
 
 
 def test_render_status_glyphs():
-    from app.tasks.render import render_todos
+    from ziro.tasks.render import render_todos
 
     out = render_todos([
         {"id": "t1", "content": "todo", "status": "pending"},
@@ -276,14 +276,14 @@ def test_render_status_glyphs():
 
 
 def test_render_shows_result_for_done():
-    from app.tasks.render import render_todos
+    from ziro.tasks.render import render_todos
 
     out = render_todos([{"id": "t1", "content": "x", "status": "done", "result": "shipped it"}])
     assert "shipped it" in out
 
 
 def test_render_max_items_cap():
-    from app.tasks.render import render_todos
+    from ziro.tasks.render import render_todos
 
     todos = [{"id": f"t{i}", "content": f"c{i}", "status": "pending"} for i in range(10)]
     out = render_todos(todos, max_items=3)
@@ -291,7 +291,7 @@ def test_render_max_items_cap():
 
 
 def test_render_max_chars_cap():
-    from app.tasks.render import render_todos
+    from ziro.tasks.render import render_todos
 
     todos = [{"id": f"t{i}", "content": "x" * 100, "status": "pending"} for i in range(50)]
     out = render_todos(todos, max_chars=200)
@@ -305,8 +305,8 @@ def test_render_max_chars_cap():
 
 def _build_node(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    from app.tools.registry import ToolRegistry
-    import app.graph.nodes as nodes_mod
+    from ziro.tools.registry import ToolRegistry
+    import ziro.graph.nodes as nodes_mod
 
     store = InMemoryStore()
     fake_llm = MagicMock()
@@ -362,7 +362,7 @@ def test_agent_node_todo_block_size_capped(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_bootstrap_registers_todo_tools_under_tasks_ns():
-    from app.tools.bootstrap import build_local_registry
+    from ziro.tools.bootstrap import build_local_registry
 
     reg = build_local_registry(InMemoryStore())
     assert "tasks:write_todos" in reg._tools
@@ -381,8 +381,8 @@ def test_todos_survive_checkpoint_resume(monkeypatch, tmp_path):
     from langgraph.checkpoint.memory import InMemorySaver
     from langgraph.graph import START, StateGraph
 
-    from app.graph.state import AgentState
-    from app.tasks.reducer import ReplaceTodos
+    from ziro.graph.state import AgentState
+    from ziro.tasks.reducer import ReplaceTodos
 
     def writer(state: AgentState):
         return {"todos": ReplaceTodos([{"id": "t1", "content": "plan", "status": "pending"}])}

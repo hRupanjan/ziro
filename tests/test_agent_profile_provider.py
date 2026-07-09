@@ -6,7 +6,7 @@ import yaml
 
 
 def test_profile_loads_provider_from_meta(tmp_path):
-    from app.core.agent_profiles import _load_profile_dir
+    from ziro.core.agent_profiles import _load_profile_dir
 
     agent_dir = tmp_path / "myagent"
     agent_dir.mkdir()
@@ -16,7 +16,7 @@ def test_profile_loads_provider_from_meta(tmp_path):
 
 
 def test_profile_provider_absent_is_none(tmp_path):
-    from app.core.agent_profiles import _load_profile_dir
+    from ziro.core.agent_profiles import _load_profile_dir
 
     agent_dir = tmp_path / "myagent"
     agent_dir.mkdir()
@@ -26,7 +26,7 @@ def test_profile_provider_absent_is_none(tmp_path):
 
 
 def test_subagent_md_loads_provider(tmp_path):
-    from app.core.agent_profiles import _load_subagent_md
+    from ziro.core.agent_profiles import _load_subagent_md
 
     md_path = tmp_path / "scout.agent.md"
     md_path.write_text("---\nname: Scout\nprovider: openrouter\n---\nBody text.\n")
@@ -35,7 +35,7 @@ def test_subagent_md_loads_provider(tmp_path):
 
 
 def test_subagent_md_provider_absent_is_none(tmp_path):
-    from app.core.agent_profiles import _load_subagent_md
+    from ziro.core.agent_profiles import _load_subagent_md
 
     md_path = tmp_path / "scout.agent.md"
     md_path.write_text("---\nname: Scout\n---\nBody text.\n")

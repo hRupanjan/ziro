@@ -120,9 +120,9 @@ python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>        # set an age
 python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag --skills x  # scaffold a single-file subagent
 python -m app.cli.manage_agents remove-subagent <AGENT_ID>          # delete a subagent definition
 python -m app.cli.run_scenarios                                      # replay scenario files in tmp/
-python -m app.rag.indexer <path>                                     # index docs (dir, .txt, or .pdf)
+python -m ziro.rag.indexer <path>                                    # index docs (dir, .txt, or .pdf)
 python -m skills.loader                                              # index all SKILL.md files
-python -m app.tools.indexer                                          # re-index tool descriptions
+python -m ziro.tools.indexer                                         # re-index tool descriptions
 python -m app.tui.demo                                               # scripted TUI demo (UI peek); textual serve "python -m app.tui.demo" for a browser demo
 mypy .                                                               # type check
 pytest tests/test_tui_snapshots.py --snapshot-update                 # regenerate TUI SVG snapshot baselines after a UI change
@@ -294,7 +294,7 @@ Images attach via the `/img <path>` directive or the CLI `--attach` flag (`app/i
 
 ### LLM Adapter
 
-`app/llm/` wraps LangChain's `Runnable` behind an `LLMAdapter` ABC (`invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `context_window()`/`supports()`), decoupling the graph from OpenRouter specifically. `app/llm/factory.py` resolves a provider (`meta.yaml`'s `provider:` field, default `openrouter`) to an adapter — only `OpenrouterAdapter` ships today, but unknown providers fail fast rather than silently falling back, and `get_llm()`/`get_agent_llm()`/`get_summary_llm()` in `app/core/config.py` are now thin wrappers over `build_adapter()` rather than constructing `ChatOpenAI` directly. This is step one toward multi-provider support.
+`app/llm/` wraps LangChain's `Runnable` behind an `LLMAdapter` ABC (`invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `context_window()`/`supports()`), decoupling the graph from any single provider. `app/llm/registry.py` resolves a provider (`meta.yaml`'s `provider:` field, default `openrouter`) to a `ProviderSpec` and `build_adapter()` builds the adapter after resolving its connection — only `openrouter` ships live today (`anthropic` is an inert scaffold), unknown providers fail fast, and `get_llm()`/`get_agent_llm()`/`get_summary_llm()` in `app/core/config.py` are thin wrappers over `build_adapter()`. Everything provider-specific lives in a self-contained `app/llm/providers/<name>/` folder (adapter + catalog + connection); a neutral `app/llm/capabilities.py` facade serves per-model capability lookups so consumers never import a provider module.
 
 ### Context Compaction
 
@@ -343,12 +343,12 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/graph/graph.py` | Builds LangGraph state machine; wires nodes + routing (including guardrail nodes) |
 | `app/graph/nodes.py` | `make_agent_node()`, `make_dynamic_tool_node()`, `make_memory_tools()` |
 | `app/graph/state.py` | `AgentState` TypedDict — `messages`, `guardrail_*`, `active_tools` (+`ReplaceActiveTools` for LRU), `running_summary`, `last_compaction_index`; `extract_text()` for reasoning-block content |
-| `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` — thin wrappers over `app.llm.factory.build_adapter()` (model-aware `max_tokens`), embeddings, Langfuse handler; `load_*` for agent/tool/mcp/compaction configs |
+| `app/core/config.py` | Reads `.env`; LLM factories `get_llm()` / `get_agent_llm()` / `get_summary_llm()` — thin wrappers over `app.llm.registry.build_adapter()` (model-aware `max_tokens`), embeddings, Langfuse handler; `load_*` for agent/tool/mcp/compaction configs |
 | `app/core/agent_profiles.py` | `AgentProfile` — resolves per-agent config files + model; `select_profile()`, `list_agent_profiles()`, `all_agent_profiles()`, `get_agent_profile()`; subagent resolution (`SUBAGENTS_DIR`, `*_subagent_profile(s)`) |
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (frontmatter + Markdown body) |
-| `app/llm/openrouter_catalog.py` | OpenRouter `/models` catalog cache (renamed from `app/core/model_specs.py`): `context_length`, `max_completion_tokens`, `supported_parameters`, `provider`; `supports_parameter()` gating, `list_model_ids(provider=)`/`list_providers()` |
-| `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `build()` classmethod |
-| `app/llm/factory.py` | `build_adapter(provider, ...)` — provider registry (only `openrouter` shipped; unknown provider errors) |
+| `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `build(model, connection, params, ...)` classmethod |
+| `app/llm/models.py` / `registry.py` / `capabilities.py` | Normalized contracts (`Connection`/`GenParams`/`ProviderSpec` + protocols); central `_PROVIDERS` registry + `build_adapter`; provider-neutral capability facade |
+| `app/llm/providers/openrouter/` | The live provider, self-contained — `adapter.py`, `catalog.py` (the `/models` client + `OpenRouterCapabilities`), `connection.py`, `__init__.py` (`PROVIDER`). `app/llm/providers/anthropic/` is the inert copy-me scaffold |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/` | `node.py` (`make_compaction_node`, `pick_split`), `window.py` (budget/trigger math), `summarizer.py`, `tokenizer.py`, `models.py` (`CompactionConfig` / `CompactionResult`) |
 | `app/memory/store.py` | `save_memory` / `load_memories` — user-scoped long-term facts |
@@ -425,7 +425,7 @@ Policies are declared in the agent's `guardrails_policy.yaml`. Each rule referen
 
 **Add documents:**
 ```bash
-python -m app.rag.indexer ./my-docs/
+python -m ziro.rag.indexer ./my-docs/
 ```
 
 **Add a skill:**

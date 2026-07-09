@@ -60,7 +60,7 @@ def render_banner(
 
 def _resolve_initial_theme(flag: str | None) -> str:
     """Startup theme precedence: --theme flag > saved pref > 'carbon'."""
-    from app.core.ui_prefs import get_theme_pref
+    from ziro.core.ui_prefs import get_theme_pref
 
     return flag or get_theme_pref() or "carbon"
 
@@ -72,13 +72,13 @@ def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
     today's pre-flavour behavior)."""
     if flag:
         return flag
-    from app.onboarding.users import last_flavour
+    from ziro.state.users import last_flavour
 
     resolved = last_flavour(user_id)
     if resolved:
         return resolved
     try:
-        from app.core.agent_profiles import list_flavour_names
+        from ziro.core.agent_profiles import list_flavour_names
 
         names = list_flavour_names()
     except Exception:  # noqa: BLE001 — a broken flavour layer must not kill headless
@@ -101,14 +101,14 @@ async def chat(
     from app.commands.builtins import _print_resume_history, is_stop_command, register_builtins
     from app.commands.registry import CommandRegistry
     from app.commands.session import ChatSession
-    from app.core.agent_profiles import select_profile
-    from app.core.config import get_langfuse_handler
-    from app.graph.interrupts import InterruptRequest, render_interactive
-    from app.graph.state import collect_turn_reply, extract_text
-    from app.io.attachments import build_human_message, parse_attachments
-    from app.memory.checkpointer import get_checkpointer
-    from app.memory.store import get_store
-    from app.queue.inflight import InflightBuffer
+    from ziro.core.agent_profiles import select_profile
+    from ziro.core.config import get_langfuse_handler
+    from ziro.graph.interrupts import InterruptRequest, render_interactive
+    from ziro.graph.state import collect_turn_reply, extract_text
+    from ziro.io.attachments import build_human_message, parse_attachments
+    from ziro.memory.checkpointer import get_checkpointer
+    from ziro.memory.store import get_store
+    from ziro.queue.inflight import InflightBuffer
 
     profile = select_profile(agent, interactive=True)
     # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
@@ -150,7 +150,7 @@ async def chat(
             # ---- F11 Voice I/O: build the session once, default OFF ----
             voice_cfg = profile.load_voice_config()
             if voice and voice_cfg.enabled:
-                from app.voice.pipeline import VoiceSession
+                from ziro.voice.pipeline import VoiceSession
                 session.voice_session = VoiceSession.build(voice_cfg)
                 session.voice_on = True
                 print("Voice: push-to-talk ON. Type /voice off to disable.")
@@ -322,7 +322,7 @@ async def chat(
 
                 # F28: index this thread for the pickers (best-effort metadata).
                 try:
-                    from app.onboarding.threads_index import record_turn
+                    from ziro.state.threads_index import record_turn
 
                     record_turn(session.thread_id, session.user_id,
                                 session.profile.agent_id, human.content,
@@ -334,8 +334,8 @@ async def chat(
                 # background — the REPL is always interactive. Import stays
                 # function-local so `import app.main` stays config-free/torch-free.
                 try:
-                    from app.core.thread_titles import maybe_title_thread
-                    from app.onboarding.threads_index import title_from_content
+                    from ziro.core.thread_titles import maybe_title_thread
+                    from ziro.state.threads_index import title_from_content
 
                     task = asyncio.get_running_loop().create_task(maybe_title_thread(
                         session.thread_id, session.profile,
@@ -400,7 +400,7 @@ def _silence_ml_output() -> None:
     """Quiet ML-library progress/log output (transformers "Loading weights", tqdm)
     so a model load can't scribble on the TUI's alt-screen. Env vars must be set
     before transformers/huggingface_hub import, so this runs at launch. (llama.cpp's
-    native logs are silenced in app.guardrails.backends._silence_llama_cpp_logging.)"""
+    native logs are silenced in ziro.guardrails.backends._silence_llama_cpp_logging.)"""
     import os
 
     import sys
@@ -493,7 +493,7 @@ def _silence_console_logging() -> None:
 
     from loguru import logger
 
-    from app.core.paths import resolve_workspace_data_dir
+    from ziro.core.paths import resolve_workspace_data_dir
 
     _silence_ml_output()
 
@@ -584,7 +584,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
             # the engine builds torch-free and fast; torch loads lazily on the warm
             # thread (embeddings) / first guarded turn.
             with _defer_transformers():
-                from app.cli.runner import TurnRunner  # heavy import — off the UI thread
+                from ziro.runtime.runner import TurnRunner  # heavy import — off the UI thread
 
             try:
                 runner = TurnRunner(
@@ -646,8 +646,8 @@ def _maybe_prompt_trust() -> None:
     import sys
 
     try:
-        from app.core.paths import find_project_root
-        from app.core import trust
+        from ziro.core.paths import find_project_root
+        from ziro.core import trust
     except Exception:  # noqa: BLE001
         return
     proj = find_project_root()
@@ -755,9 +755,9 @@ def main() -> None:
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
-        from app.cli.runner import print_once
-        from app.onboarding.env_store import load_env_layers
-        from app.onboarding.users import last_user
+        from ziro.runtime.runner import print_once
+        from ziro.state.env_store import load_env_layers
+        from ziro.state.users import last_user
 
         # Resolve the user + key BEFORE any engine work — a fresh install with no
         # --user and no prior session must fail fast and cheap, not half-build the

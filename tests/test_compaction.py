@@ -8,10 +8,10 @@ from langchain_core.messages import (
     ToolMessage,
 )
 
-from app.compaction import node as node_mod
-from app.compaction.models import CompactionConfig
-from app.compaction.node import make_compaction_node, pick_split
-from app.compaction.window import (
+from ziro.compaction import node as node_mod
+from ziro.compaction.models import CompactionConfig
+from ziro.compaction.node import make_compaction_node, pick_split
+from ziro.compaction.window import (
     DEFAULT_RESERVED_OUTPUT,
     resolve_context_window,
     resolve_output_budget,
@@ -20,8 +20,8 @@ from app.compaction.window import (
     trigger_tokens,
     usable_input_budget,
 )
-from app.llm import openrouter_catalog as model_specs_mod
-from app.llm.openrouter_catalog import ModelSpec
+from ziro.llm.providers.openrouter import catalog as model_specs_mod
+from ziro.llm.providers.openrouter.catalog import ModelSpec
 
 
 # --------------------------------------------------------------------------- #
@@ -121,7 +121,8 @@ def test_resolve_window_uses_override():
 def test_resolve_window_falls_back_to_default(monkeypatch):
     # Force the OpenRouter lookup to return nothing → default.
     monkeypatch.setattr(
-        "app.compaction.window._lookup_openrouter_window", lambda model: None
+        "ziro.compaction.window._lookup_openrouter_window",
+        lambda model, provider=None: None,
     )
     cfg = CompactionConfig(default_context_window=9000)
     assert resolve_context_window("any/model", cfg) == 9000
@@ -361,7 +362,7 @@ def test_node_trim_strategy_drops_without_summary():
 
 
 def test_cap_tool_text_truncates_oversized_output():
-    from app.graph.nodes import _cap_tool_text
+    from ziro.graph.nodes import _cap_tool_text
 
     text = "y" * 100
     capped = _cap_tool_text(text, max_tokens=5)  # 5 tokens → 20 char cap
@@ -371,7 +372,7 @@ def test_cap_tool_text_truncates_oversized_output():
 
 
 def test_cap_tool_text_passes_small_output_and_disabled():
-    from app.graph.nodes import _cap_tool_text
+    from ziro.graph.nodes import _cap_tool_text
 
     assert _cap_tool_text("small", max_tokens=100) == "small"  # under cap → verbatim
     assert _cap_tool_text("x" * 1000, max_tokens=None) == "x" * 1000  # disabled → verbatim

@@ -28,12 +28,29 @@ def pytest_pyfunc_call(pyfuncitem):
 
 
 @pytest.fixture(autouse=True)
+def _neutralize_llm_env(monkeypatch):
+    """Isolate every test from machine-level *or* cross-test-leaked LLM env vars
+    (a developer's ``~/.ziro/.env`` pinning a non-openrouter default; a test that
+    sets one via ``os.environ``/``persist_env`` without cleanup). Most tests
+    assume the OpenRouter default provider and no reasoning effort; a polluted env
+    would flip ``get_default_provider()`` (→ an ``AnthropicAdapter`` where
+    OpenRouter is expected) or ``get_reasoning_effort_default()``. A test that
+    needs a specific value sets it via ``monkeypatch.setenv``, which overrides."""
+    for _var in (
+        "ZIRO_LLM_PROVIDER",
+        "ZIRO_REASONING_EFFORT",
+        "OPENROUTER_REASONING_EFFORT",
+    ):
+        monkeypatch.delenv(_var, raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _reset_active_flavour():
     """flavour-core: a leaked process-global active flavour would corrupt later
     tests in this session (policy overlays, agent filtering, ...). Reset it
     after every test, regardless of how it was set (set_active_flavour directly,
     apply_flavour_choice, an engine build, ...)."""
     yield
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
 
     set_active_flavour(None)

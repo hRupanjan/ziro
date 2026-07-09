@@ -1,0 +1,75 @@
+"""Models for F13 Chat Queue.
+
+``QueuedJob`` is the JSON-serializable record of one unit of background work — one
+``build_graph`` invocation on one thread — that round-trips through the store
+(Sqlite dev / Postgres prod) unchanged, mirroring the F09 ``SubagentRunRef`` /
+``MemoryRecord`` precedent. ``QueueConfig`` is the per-agent ``queue_policy.yaml``
+record, fail-safe-off like ``ShellConfig`` / ``WebFetchConfig`` (worker disabled
+unless an agent opts in; the inflight buffer is always available in interactive
+mode and only reads ``inflight_max_depth``).
+"""
+
+from __future__ import annotations
+
+from enum import Enum
+
+from langgraph.store.base import Item
+from pydantic import BaseModel, Field
+
+
+class JobStatus(str, Enum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    DONE = "done"
+    ERROR = "error"
+    REJECTED = "rejected"  # enqueue refused (queue full / backpressure)
+
+
+class QueuedJob(BaseModel):
+    """A unit of background work = one ``build_graph`` invocation on one thread.
+
+    JSON-serializable end-to-end so it round-trips through the store
+    (Sqlite dev / Postgres prod) unchanged — the F09 ``SubagentRunRef`` precedent.
+    """
+
+    job_id: str  # uuid4 hex
+    user_id: str  # store namespace key: ("jobs", user_id)
+    agent_id: str  # which profile to run (resolved at dequeue)
+    thread_id: str  # the conversation thread this job runs on
+    message: str  # the user turn to send
+    # flavour-core: the flavour to scope this job's build to (None ⇒ no scoping).
+    # A legacy stored job lacking the key loads as None (pydantic default), so the
+    # store round-trip stays backward-compatible.
+    flavour: str | None = None
+    status: JobStatus = JobStatus.QUEUED
+    created_at: str  # iso8601 utc
+    started_at: str | None = None
+    finished_at: str | None = None
+    result: str | None = None  # the agent reply (extract_text of the tail)
+    error: str | None = None
+    interrupts: list[dict] = Field(default_factory=list)  # auto-resolved (chat_once parity)
+
+    def to_value(self) -> dict:
+        """``store.put`` payload (mirrors ``MemoryRecord.to_value``)."""
+        return self.model_dump()
+
+    @classmethod
+    def from_item(cls, item: Item) -> "QueuedJob":
+        return cls(**item.value)
+
+
+class QueueConfig(BaseModel):
+    """``ziro/agents/<id>/queue_policy.yaml`` — per-agent rails (per-file fallback,
+    DEFAULT OFF for the worker, like ``ShellConfig`` / ``WebFetchConfig``).
+
+    Note: the inflight buffer is a session convenience and is ALWAYS available in
+    interactive mode; ``enabled`` here gates only the cross-thread WORKER queue.
+    """
+
+    enabled: bool = False  # worker queue off unless an agent opts in
+    workers: int = 2  # asyncio worker-pool size (concurrency)
+    max_depth: int = 32  # bound on QUEUED jobs (backpressure threshold)
+    inflight_max_depth: int = 16  # bound on the per-thread inflight buffer
+    job_recursion_limit: int = 50  # recursion_limit passed to a job's ainvoke
+    requeue_running_on_start: bool = True  # recover orphaned RUNNING jobs after a crash
+    result_ttl_days: int = 7  # reap DONE/ERROR job rows older than this

@@ -16,7 +16,7 @@ from typing import Any
 
 from typing import cast
 
-from app.tools.mcp_models import AuthKind, ServerStatus, Transport
+from ziro.tools.mcp_models import AuthKind, ServerStatus, Transport
 
 
 # --------------------------------------------------------------------------- #
@@ -211,7 +211,7 @@ async def test_table_is_focused_on_mount():
 
 
 async def test_enter_opens_tools_modal_with_specs():
-    from app.tools.mcp_models import ServerStatus, ToolSpec
+    from ziro.tools.mcp_models import ServerStatus, ToolSpec
     from app.tui.mcp_panel import McpPanel, McpToolsModal
 
     st = ServerStatus(
@@ -262,7 +262,7 @@ async def test_tools_modal_falls_back_to_bare_names_without_specs():
 async def test_enter_key_on_focused_table_opens_modal():
     """Pressing Enter (DataTable consumes it as RowSelected) must still open the
     peek modal — the panel handles RowSelected, not just the screen binding."""
-    from app.tools.mcp_models import ServerStatus, ToolSpec
+    from ziro.tools.mcp_models import ServerStatus, ToolSpec
     from app.tui.mcp_panel import McpToolsModal
 
     st = ServerStatus(

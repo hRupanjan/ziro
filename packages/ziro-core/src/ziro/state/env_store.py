@@ -1,0 +1,142 @@
+"""The user env layer: ``~/.ziro/.env`` (F28).
+
+Owns the full layered env load (dev repo ``.env`` / trusted project ``.env`` /
+user ``~/.ziro/.env``) so both onboarding and ``ziro.core.config._load_env``
+resolve identically. Precedence: real env vars > project > user — enforced by
+load order, because ``load_dotenv`` never overrides an existing variable.
+
+MUST NOT import ``ziro.core.config`` (it freezes env at import; the wizard has
+to be able to run before config is ever imported)."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+from dotenv import dotenv_values, find_dotenv, load_dotenv
+
+from ziro.state.fileio import atomic_write_text
+
+# The global default-provider selector, and each provider's key/model env names.
+# This is the config-free single source of truth the wizard AND config read.
+DEFAULT_PROVIDER_ENV = "ZIRO_LLM_PROVIDER"
+PROVIDER_ENV: dict[str, dict[str, str]] = {
+    "openrouter": {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"},
+    "anthropic": {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"},
+}
+
+# Model tiers: role-based per-provider defaults. Append here to add a tier —
+# the env var name (tier_env_var) and every consumer (token map, wizard
+# sections) derive from this list; nothing else names a tier by string
+# literal.
+MODEL_TIERS: tuple[str, ...] = ("planning", "execution", "fast_execution")
+
+
+def tier_env_var(provider: str, tier: str) -> str:
+    """The env var a model tier reads, e.g. tier_env_var("openrouter", "planning")
+    -> "OPENROUTER_PLANNING_MODEL". Pattern-derived so a new provider (already
+    requires a PROVIDER_ENV entry) or a new MODEL_TIERS entry needs no other
+    code change."""
+    return f"{provider.upper()}_{tier.upper()}_MODEL"
+
+
+# The keys the wizard / settings screen may write. Anything else in the file
+# is preserved verbatim on merge but never authored by us.
+USER_ENV_KEYS: tuple[str, ...] = (
+    "ZIRO_LLM_PROVIDER",
+    "ZIRO_REASONING_EFFORT",
+    "OPENROUTER_API_KEY",
+    "OPENROUTER_MODEL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_MODEL",
+    "LANGFUSE_PUBLIC_KEY",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_HOST",
+    "DATABASE_URL",
+) + tuple(
+    tier_env_var(provider, tier)
+    for provider in PROVIDER_ENV
+    for tier in MODEL_TIERS
+)
+
+
+def default_provider() -> str:
+    """The global default provider from env; unknown → openrouter (never crash)."""
+    p = os.environ.get(DEFAULT_PROVIDER_ENV, "openrouter")
+    return p if p in PROVIDER_ENV else "openrouter"
+
+
+def user_env_path() -> Path:
+    from ziro.core.paths import resolve_user_root
+
+    return resolve_user_root() / ".env"
+
+
+def read_env_file(path: Path | None = None) -> dict[str, str]:
+    p = path or user_env_path()
+    if not p.is_file():
+        return {}
+    return {k: v for k, v in dotenv_values(p).items() if v is not None}
+
+
+def persist_env(updates: dict[str, str], *, path: Path | None = None) -> Path:
+    """Merge ``updates`` into the user env file (atomic) AND apply them to
+    ``os.environ`` so the current process sees them immediately (the engine
+    build imports config later and reads correct values). An empty-string
+    value clears the key from both."""
+    p = path or user_env_path()
+    data = read_env_file(p)
+    for key, value in updates.items():
+        if value:
+            data[key] = value
+            os.environ[key] = value
+        else:
+            data.pop(key, None)
+            os.environ.pop(key, None)
+    lines = "".join(f"{k}={v}\n" for k, v in data.items())
+    atomic_write_text(p, lines, secret=True)
+    return p
+
+
+def load_env_layers() -> None:
+    """The single layered env load (F19b trust rules + the F28 user layer).
+
+    Dev checkout → the nearest ``.env`` walking up from the CWD (so dev runs
+    from repo subdirectories still find the repo ``.env``; a chdir'd tmp dir
+    with no ``.env`` up its tree loads nothing — test isolation); installed →
+    the trusted project's ``.env`` if any; then ALWAYS the user ``~/.ziro/.env``
+    as the lowest file layer. Real env vars beat every file (no-override)."""
+    from ziro.core.paths import _is_dev_checkout, find_project_root
+
+    if _is_dev_checkout():
+        # Walk up from the CWD (not the module location) so tests that chdir
+        # into a tmp dir stay isolated while repo-subdir runs still find .env.
+        found = find_dotenv(usecwd=True)
+        if found:
+            load_dotenv(found)
+    else:
+        proj = find_project_root()
+        if proj is not None:
+            from ziro.core import trust
+
+            if trust.is_trusted(proj):
+                load_dotenv(proj / ".env")
+    user_env = user_env_path()
+    if user_env.is_file():
+        load_dotenv(user_env)
+
+
+def resolve_api_key(provider: str | None = None) -> str:
+    """The API key for ``provider`` (default: the global default provider) resolved
+    from ANY env layer (project ``.env``, exported vars, ``~/.ziro/.env``) — not just
+    the user file ``read_env_file`` sees. Empty string when unset. Use THIS (not
+    ``read_env_file``) to detect an already-configured key, so a dev-mode key living
+    in the repo ``.env`` / the process env is honoured instead of re-prompted."""
+    load_env_layers()
+    prov = provider if provider in PROVIDER_ENV else default_provider()
+    return os.environ.get(PROVIDER_ENV[prov]["key"], "")
+
+
+def api_key_present(provider: str | None = None) -> bool:
+    """True when the API key for ``provider`` (default: the global default
+    provider) is resolvable from any env layer."""
+    return bool(resolve_api_key(provider))

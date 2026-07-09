@@ -53,8 +53,8 @@ class _FakeChildGraph:
 
 
 def _spawn_ctx(store=None):
-    from app.subagents.orchestrator import SpawnContext
-    from app.tools.registry import ToolRegistry
+    from ziro.subagents.orchestrator import SpawnContext
+    from ziro.tools.registry import ToolRegistry
 
     return SpawnContext(
         llm=object(),
@@ -65,7 +65,7 @@ def _spawn_ctx(store=None):
 
 
 def _policy(**over):
-    from app.subagents.models import SpawnPolicy
+    from ziro.subagents.models import SpawnPolicy
 
     base = dict(max_depth=1, max_spawns_per_thread=8, enabled=True)
     base.update(over)
@@ -81,13 +81,23 @@ def _config(thread_id="parent-1", depth=0, **extra):
 def _fake_profile(agent_id: str):
     """A minimal stand-in for a ``.subagents/<id>.agent.md`` profile: enabled, no
     skill scope, empty tool policy. Children are resolved via ``get_subagent_profile``
-    now, so the orchestrator tests stub that lookup rather than touch the filesystem."""
+    now, so the orchestrator tests stub that lookup rather than touch the filesystem.
+
+    ``get_child_graph`` also reads ``load_compaction_config``/``load_retry_config``
+    (to size the child LLM's output budget + retry policy) — stubbed here with
+    library defaults so tests that exercise the real ``get_child_graph`` don't hit
+    the filesystem."""
+    from ziro.compaction.models import CompactionConfig
+    from ziro.core.retry import RetryConfig
+
     return type(
         "P", (),
         {
             "agent_id": agent_id, "name": agent_id, "description": "", "model": None,
             "enabled": True, "skills": [],
             "load_tool_policy": lambda self: {"core_tools": []},
+            "load_compaction_config": lambda self: CompactionConfig(),
+            "load_retry_config": lambda self: RetryConfig(),
         },
     )()
 
@@ -99,7 +109,7 @@ def _stub_subagent_profile(monkeypatch):
     Deny/allowlist gating runs *before* this lookup, so a permissive stub leaves
     those paths intact; tests that need a different profile override it locally.
     """
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile, raising=False)
 
@@ -109,7 +119,7 @@ def _stub_subagent_profile(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_append_runs_appends_and_dedupes_by_run_id():
-    from app.graph.state import _append_runs
+    from ziro.graph.state import _append_runs
 
     old = [{"run_id": "a", "agent_id": "x", "status": "completed", "summary": "1"}]
     new = [{"run_id": "b", "agent_id": "y", "status": "completed", "summary": "2"}]
@@ -118,7 +128,7 @@ def test_append_runs_appends_and_dedupes_by_run_id():
 
 
 def test_append_runs_last_write_wins_on_same_id():
-    from app.graph.state import _append_runs
+    from ziro.graph.state import _append_runs
 
     old = [{"run_id": "a", "agent_id": "x", "status": "error", "summary": "old"}]
     new = [{"run_id": "a", "agent_id": "x", "status": "completed", "summary": "new"}]
@@ -129,7 +139,7 @@ def test_append_runs_last_write_wins_on_same_id():
 
 
 def test_replace_runs_resets():
-    from app.graph.state import _ReplaceRuns, _append_runs
+    from ziro.graph.state import _ReplaceRuns, _append_runs
 
     old = [{"run_id": "a", "agent_id": "x", "status": "completed", "summary": "1"}]
     out = _append_runs(old, _ReplaceRuns([{"run_id": "z", "agent_id": "q", "status": "completed", "summary": "z"}]))
@@ -137,7 +147,7 @@ def test_replace_runs_resets():
 
 
 def test_agentstate_has_subagent_runs_channel():
-    from app.graph.state import AgentState
+    from ziro.graph.state import AgentState
 
     assert "subagent_runs" in AgentState.__annotations__
 
@@ -147,7 +157,7 @@ def test_agentstate_has_subagent_runs_channel():
 # ---------------------------------------------------------------------------
 
 def test_spawn_policy_defaults():
-    from app.subagents.models import SpawnPolicy
+    from ziro.subagents.models import SpawnPolicy
 
     p = SpawnPolicy()
     assert p.enabled is True
@@ -158,7 +168,7 @@ def test_spawn_policy_defaults():
 
 
 def test_load_subagent_policy_missing_file_defaults(tmp_path):
-    from app.core.config import load_subagent_policy
+    from ziro.core.config import load_subagent_policy
 
     p = load_subagent_policy(tmp_path / "nope.yaml")
     assert p.enabled is True
@@ -166,7 +176,7 @@ def test_load_subagent_policy_missing_file_defaults(tmp_path):
 
 
 def test_load_subagent_policy_reads_yaml(tmp_path):
-    from app.core.config import load_subagent_policy
+    from ziro.core.config import load_subagent_policy
 
     f = tmp_path / "subagent_policy.yaml"
     f.write_text("enabled: false\nmax_depth: 3\nmax_spawns_per_thread: 2\n")
@@ -177,7 +187,7 @@ def test_load_subagent_policy_reads_yaml(tmp_path):
 
 
 def test_agent_profile_load_subagent_policy_falls_back_to_defaults():
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     prof = get_agent_profile("researcher")
     pol = prof.load_subagent_policy()
@@ -199,7 +209,7 @@ class _T(BaseTool):
 
 
 def _registry_with(*qnames):
-    from app.tools.registry import ToolRegistry
+    from ziro.tools.registry import ToolRegistry
 
     reg = ToolRegistry()
     for q in qnames:
@@ -209,7 +219,7 @@ def _registry_with(*qnames):
 
 
 def test_registry_view_intersects_parent_rights_and_child_policy():
-    from app.subagents.orchestrator import resolve_child_allowed
+    from ziro.subagents.orchestrator import resolve_child_allowed
 
     reg = _registry_with("rag:search_rag", "rag:search_skills", "playwright:browser")
     # parent currently holds search_rag + browser; child policy wants search_rag + search_skills.
@@ -222,7 +232,7 @@ def test_registry_view_intersects_parent_rights_and_child_policy():
 
 def test_registry_view_child_cannot_widen_beyond_parent():
     """A tool in the child profile but NOT in the parent's rights is excluded."""
-    from app.subagents.orchestrator import resolve_child_allowed
+    from ziro.subagents.orchestrator import resolve_child_allowed
 
     reg = _registry_with("rag:search_rag", "playwright:browser")
     parent_rights = {"rag:search_rag"}  # parent does NOT hold playwright:browser
@@ -250,7 +260,7 @@ def test_view_search_respects_allow_predicate():
 
 def test_meta_tools_load_blocked_outside_allow():
     """A child's load_tools cannot activate a tool outside its intersected rights."""
-    from app.tools.meta_tools import make_meta_tools
+    from ziro.tools.meta_tools import make_meta_tools
 
     reg = _registry_with("rag:search_rag", "playwright:browser")
     allow = lambda q: q == "rag:search_rag"
@@ -277,7 +287,7 @@ def test_meta_tools_load_blocked_outside_allow():
 # ---------------------------------------------------------------------------
 
 def test_resolve_parent_rights_is_bound_plus_active():
-    from app.subagents.orchestrator import resolve_parent_rights
+    from ziro.subagents.orchestrator import resolve_parent_rights
 
     reg = _registry_with("rag:search_rag", "memory:save_memory", "playwright:browser")
     state = {"active_tools": ["playwright:browser"], "tool_permissions": []}
@@ -296,7 +306,7 @@ def test_resolve_parent_rights_is_bound_plus_active():
 # ---------------------------------------------------------------------------
 
 async def test_run_subagent_returns_child_summary(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     fake = _FakeChildGraph(reply="The capital of France is Paris.")
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
@@ -311,7 +321,7 @@ async def test_run_subagent_returns_child_summary(monkeypatch):
 
 
 async def test_run_subagent_thread_is_namespaced(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     fake = _FakeChildGraph()
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
@@ -321,16 +331,16 @@ async def test_run_subagent_thread_is_namespaced(monkeypatch):
         config=_config(thread_id="parent-XYZ"), spawn_ctx=_spawn_ctx(), policy=_policy(),
     )
     assert result.run_id == "parent-XYZ::sub::researcher::1"
-    # the child was invoked on the namespaced thread, depth+1, child agent_id
+    # the child was invoked on a per-attempt namespaced thread, depth+1, child agent_id
     _, child_cfg = fake.calls[0]
-    assert child_cfg["configurable"]["thread_id"] == "parent-XYZ::sub::researcher::1"
+    assert child_cfg["configurable"]["thread_id"] == "parent-XYZ::sub::researcher::1::m0"
     assert child_cfg["configurable"]["subagent_depth"] == 1
     assert child_cfg["configurable"]["agent_id"] == "researcher"
 
 
 async def test_run_subagent_child_state_is_empty(monkeypatch):
     """The child starts with ONLY the task as a HumanMessage — no parent history."""
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     fake = _FakeChildGraph()
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
@@ -347,7 +357,7 @@ async def test_run_subagent_child_state_is_empty(monkeypatch):
 
 async def test_depth_limit_blocks_too_deep_spawn(monkeypatch):
     """At depth == max_depth, no child graph is compiled and status is depth_blocked."""
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     called = {"n": 0}
 
@@ -366,7 +376,7 @@ async def test_depth_limit_blocks_too_deep_spawn(monkeypatch):
 
 
 async def test_spawn_cap_rejects_when_budget_exhausted(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     called = {"n": 0}
     monkeypatch.setattr(
@@ -385,7 +395,7 @@ async def test_spawn_cap_rejects_when_budget_exhausted(monkeypatch):
 
 
 async def test_disabled_policy_refuses(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _FakeChildGraph())
     result = await orchestrator.run_subagent(
@@ -396,7 +406,7 @@ async def test_disabled_policy_refuses(monkeypatch):
 
 
 async def test_denylisted_child_denied(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _FakeChildGraph())
     result = await orchestrator.run_subagent(
@@ -408,7 +418,7 @@ async def test_denylisted_child_denied(monkeypatch):
 
 
 async def test_allowed_children_allowlist_enforced(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: _FakeChildGraph())
     result = await orchestrator.run_subagent(
@@ -420,7 +430,7 @@ async def test_allowed_children_allowlist_enforced(monkeypatch):
 
 
 async def test_recursion_error_surfaces_as_status(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     fake = _FakeChildGraph(raise_recursion=True)
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
@@ -432,7 +442,7 @@ async def test_recursion_error_surfaces_as_status(monkeypatch):
 
 
 async def test_child_exception_surfaces_as_error(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     class _Boom(_FakeChildGraph):
         async def ainvoke(self, state, config):
@@ -452,7 +462,7 @@ async def test_child_exception_surfaces_as_error(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_graph_cache_reuses_compiled_graph(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     orchestrator.reset_subagent_cache()
     build_calls = {"n": 0}
@@ -463,20 +473,22 @@ def test_graph_cache_reuses_compiled_graph(monkeypatch):
 
     monkeypatch.setattr(orchestrator, "build_graph", _fake_build)
     monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
-    monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
+    monkeypatch.setattr("ziro.core.config.get_llm", lambda *a, **k: object())
 
     ctx = _spawn_ctx()
     rights = {"rag:search_rag"}
-    g1 = orchestrator.get_child_graph("researcher", rights, llm=ctx.llm, store=ctx.store,
-                                      checkpointer=ctx.checkpointer, registry=ctx.registry)
-    g2 = orchestrator.get_child_graph("researcher", rights, llm=ctx.llm, store=ctx.store,
-                                      checkpointer=ctx.checkpointer, registry=ctx.registry)
+    g1 = orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                      checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                      provider="openrouter", model="test/model")
+    g2 = orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                      checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                      provider="openrouter", model="test/model")
     assert g1 is g2
     assert build_calls["n"] == 1
 
 
 def test_graph_cache_distinct_for_different_rights(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     orchestrator.reset_subagent_cache()
     build_calls = {"n": 0}
@@ -485,13 +497,40 @@ def test_graph_cache_distinct_for_different_rights(monkeypatch):
         lambda *a, **k: (build_calls.__setitem__("n", build_calls["n"] + 1), _FakeChildGraph())[1],
     )
     monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
-    monkeypatch.setattr(orchestrator, "get_agent_llm", lambda profile: object())
+    monkeypatch.setattr("ziro.core.config.get_llm", lambda *a, **k: object())
 
     ctx = _spawn_ctx()
-    orchestrator.get_child_graph("researcher", {"rag:search_rag"}, llm=ctx.llm, store=ctx.store,
-                                 checkpointer=ctx.checkpointer, registry=ctx.registry)
-    orchestrator.get_child_graph("researcher", {"rag:search_rag", "memory:save_memory"}, llm=ctx.llm,
-                                 store=ctx.store, checkpointer=ctx.checkpointer, registry=ctx.registry)
+    orchestrator.get_child_graph("researcher", {"rag:search_rag"}, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="test/model")
+    orchestrator.get_child_graph("researcher", {"rag:search_rag", "memory:save_memory"}, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="test/model")
+    assert build_calls["n"] == 2
+
+
+def test_graph_cache_distinct_for_different_model(monkeypatch):
+    """A different failover candidate (same rights, different model) must NOT
+    reuse a cached compile — cache key includes (provider, model)."""
+    from ziro.subagents import orchestrator
+
+    orchestrator.reset_subagent_cache()
+    build_calls = {"n": 0}
+    monkeypatch.setattr(
+        orchestrator, "build_graph",
+        lambda *a, **k: (build_calls.__setitem__("n", build_calls["n"] + 1), _FakeChildGraph())[1],
+    )
+    monkeypatch.setattr(orchestrator, "get_subagent_profile", _fake_profile)
+    monkeypatch.setattr("ziro.core.config.get_llm", lambda *a, **k: object())
+
+    ctx = _spawn_ctx()
+    rights = {"rag:search_rag"}
+    orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="model/a")
+    orchestrator.get_child_graph("researcher", rights, store=ctx.store,
+                                 checkpointer=ctx.checkpointer, registry=ctx.registry,
+                                 provider="openrouter", model="model/b")
     assert build_calls["n"] == 2
 
 
@@ -500,7 +539,7 @@ def test_graph_cache_distinct_for_different_rights(monkeypatch):
 # ---------------------------------------------------------------------------
 
 async def test_transcript_persisted_and_not_auto_injected(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     store = InMemoryStore()
     fake = _FakeChildGraph(reply="the answer")
@@ -517,7 +556,7 @@ async def test_transcript_persisted_and_not_auto_injected(monkeypatch):
 
 
 def test_load_transcript_respects_cap():
-    from app.subagents.orchestrator import load_transcript
+    from ziro.subagents.orchestrator import load_transcript
 
     store = InMemoryStore()
     long_text = "x" * 5000
@@ -531,8 +570,8 @@ def test_load_transcript_respects_cap():
 # ---------------------------------------------------------------------------
 
 async def test_spawn_subagent_tool_returns_toolmessage(monkeypatch):
-    from app.subagents import orchestrator, tool as subtool
-    from app.subagents.models import SubagentRunResult
+    from ziro.subagents import orchestrator, tool as subtool
+    from ziro.subagents.models import SubagentRunResult
 
     async def _fake_run(agent_id, task, **k):
         return SubagentRunResult(run_id="P::sub::researcher::1", agent_id=agent_id,
@@ -568,7 +607,7 @@ async def test_spawn_subagent_tool_returns_toolmessage(monkeypatch):
 # ---------------------------------------------------------------------------
 
 async def test_dispatch_refuses_when_parallel_disabled(monkeypatch):
-    from app.subagents import tool as subtool
+    from ziro.subagents import tool as subtool
 
     tools = subtool.make_subagent_tools(_spawn_ctx(), _policy(enable_parallel=False))
     dispatch = next(t for t in tools if t.name == "dispatch_subagents")
@@ -587,7 +626,7 @@ async def test_dispatch_refuses_when_parallel_disabled(monkeypatch):
 
 
 async def test_run_subagents_parallel_gather(monkeypatch):
-    from app.subagents import orchestrator
+    from ziro.subagents import orchestrator
 
     fake = _FakeChildGraph(reply="ok")
     monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
@@ -608,8 +647,8 @@ async def test_run_subagents_executes_concurrently(monkeypatch):
     siblings start. Peak observed concurrency >= 2 proves real fan-out — this
     assertion would fail (peak == 1) if run_subagents awaited children serially.
     """
-    from app.subagents import orchestrator
-    from app.subagents.models import SubagentRunResult
+    from ziro.subagents import orchestrator
+    from ziro.subagents.models import SubagentRunResult
 
     active = 0
     peak = 0
@@ -642,8 +681,8 @@ async def test_run_subagents_respects_max_parallel_cap(monkeypatch):
 
     Four children, ``max_parallel=2`` → peak concurrency is exactly 2, never 4.
     """
-    from app.subagents import orchestrator
-    from app.subagents.models import SubagentRunResult
+    from ziro.subagents import orchestrator
+    from ziro.subagents.models import SubagentRunResult
 
     active = 0
     peak = 0
@@ -676,7 +715,7 @@ async def test_run_subagents_respects_max_parallel_cap(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_extract_handoff_prefers_handoff_block():
-    from app.subagents.orchestrator import _extract_handoff
+    from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="thinking...\nHANDOFF: The capital is Paris.")
     summary, _ = _extract_handoff(msg)
@@ -684,7 +723,7 @@ def test_extract_handoff_prefers_handoff_block():
 
 
 def test_extract_handoff_falls_back_to_text():
-    from app.subagents.orchestrator import _extract_handoff
+    from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="Just the plain final answer.")
     summary, _ = _extract_handoff(msg)
@@ -692,7 +731,7 @@ def test_extract_handoff_falls_back_to_text():
 
 
 def test_extract_handoff_never_empty():
-    from app.subagents.orchestrator import _extract_handoff
+    from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="")
     summary, _ = _extract_handoff(msg)
@@ -704,8 +743,8 @@ def test_extract_handoff_never_empty():
 # ---------------------------------------------------------------------------
 
 def test_bootstrap_registers_spawn_subagent():
-    from app.tools.bootstrap import build_local_registry, register_subagent_tools
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.tools.bootstrap import build_local_registry, register_subagent_tools
+    from ziro.core.agent_profiles import get_agent_profile
 
     store = InMemoryStore()
     profile = get_agent_profile("default")

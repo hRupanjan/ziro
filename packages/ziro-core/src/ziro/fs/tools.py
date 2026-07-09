@@ -1,0 +1,264 @@
+"""Cross-platform local file tools: read_file, grep, glob_files (read-only) plus
+write_file, edit_file (F27, mutating).
+
+Pure stdlib (pathlib, re, os, fnmatch) — no new dependency, no shelling out, so
+behavior is identical on Windows and POSIX. Read tools register under the ``fs``
+namespace and the mutating tools under ``fs_write`` in ``build_local_registry``
+(so F06 can ``ask`` on writes while reads stay ``allow``). Every path is resolved
+against ``WORKSPACE_ROOT`` (the project directory, F19a) and (when ``cfg.confine``)
+refused if it escapes it. Tools return strings and never raise, matching the
+``web_fetch`` refusal pattern.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+from langchain_core.tools import tool
+
+from ziro.core.paths import WORKSPACE_ROOT
+from ziro.fs.models import FsConfig
+
+
+def _resolve(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
+    """Resolve ``path`` against WORKSPACE_ROOT. Returns (resolved, "") or
+    (None, reason) when confinement is on and the path escapes the root."""
+    root = WORKSPACE_ROOT.resolve()
+    candidate = Path(path)
+    target = candidate if candidate.is_absolute() else root / candidate
+    target = target.resolve()
+    if cfg.confine:
+        try:
+            target.relative_to(root)
+        except ValueError:
+            return None, f"[refused: path escapes project root: {path}]"
+    return target, ""
+
+
+def _looks_binary(data: bytes) -> bool:
+    return b"\x00" in data
+
+
+def make_fs_tools(cfg: FsConfig) -> list:
+    """Build the cross-platform fs tools (read_file, grep, glob_files) bound to ``cfg``."""
+
+    @tool
+    def read_file(path: str, offset: int | None = None, limit: int | None = None) -> str:
+        """Read a UTF-8 text file from the project and return numbered lines
+        (``lineno\\tline``). ``offset`` is the 1-based first line (default 1);
+        ``limit`` caps the number of lines returned. Use to inspect source,
+        configs, or docs by path relative to the project root."""
+        target, reason = _resolve(path, cfg)
+        if target is None:
+            return reason
+        if not target.is_file():
+            return f"[error: no such file: {path}]"
+        raw = target.read_bytes()[: cfg.max_read_bytes]
+        if _looks_binary(raw[:1024]):
+            return f"[binary file not shown: {path}]"
+        text = raw.decode("utf-8", "replace")
+        lines = text.splitlines()
+        start = max(1, offset or 1)
+        count = limit if limit is not None else cfg.max_read_lines
+        window = lines[start - 1 : start - 1 + count]
+        numbered = "\n".join(f"{start + i}\t{ln}" for i, ln in enumerate(window))
+        truncated = (start - 1 + count) < len(lines)
+        if truncated:
+            numbered += (
+                f"\n[...truncated: showing lines {start}-{start + len(window) - 1} "
+                f"of {len(lines)}...]"
+            )
+        if not numbered:
+            return f"[empty file: {path}]"
+        return numbered
+
+    @tool
+    def grep(
+        pattern: str,
+        path: str = ".",
+        glob: str | None = None,
+        output_mode: str = "content",
+        case_insensitive: bool = False,
+    ) -> str:
+        """Search file contents by regular expression under ``path`` (a directory
+        or file, relative to the project root). ``glob`` filters filenames (e.g.
+        ``*.py``). ``output_mode`` is ``content`` (``file:line:text``), ``files``
+        (matching paths), or ``count`` (per-file counts). Skips binary files and
+        ignored dirs (.git, node_modules, …)."""
+        flags = re.IGNORECASE if case_insensitive else 0
+        try:
+            rx = re.compile(pattern, flags)
+        except re.error as exc:
+            return f"[error: invalid pattern: {exc}]"
+        base, reason = _resolve(path, cfg)
+        if base is None:
+            return reason
+        if not base.exists():
+            return f"[error: no such path: {path}]"
+
+        root = WORKSPACE_ROOT.resolve()
+
+        def _iter_files() -> Iterator[Path]:
+            if base.is_file():
+                yield base
+                return
+            for dirpath, dirnames, filenames in os.walk(base):
+                dirnames[:] = [d for d in dirnames if d not in cfg.ignore_dirs]
+                for fn in filenames:
+                    if glob and not fnmatch.fnmatch(fn, glob):
+                        continue
+                    yield Path(dirpath) / fn
+
+        content_hits: list[str] = []
+        file_hits: list[str] = []
+        counts: dict[str, int] = {}
+        capped = False
+        for fp in _iter_files():
+            try:
+                data = fp.read_bytes()
+            except OSError:
+                continue
+            if _looks_binary(data[:1024]):
+                continue
+            rel = fp.resolve().relative_to(root).as_posix()
+            n = 0
+            for i, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+                if rx.search(line):
+                    n += 1
+                    if output_mode == "content":
+                        content_hits.append(f"{rel}:{i}:{line}")
+                        if len(content_hits) >= cfg.max_grep_matches:
+                            capped = True
+                            break
+            if n:
+                file_hits.append(rel)
+                counts[rel] = n
+            if capped:
+                break
+
+        if output_mode == "files":
+            body = "\n".join(file_hits)
+        elif output_mode == "count":
+            body = "\n".join(f"{f}:{c}" for f, c in counts.items())
+        else:
+            body = "\n".join(content_hits)
+            if capped:
+                body += f"\n[...truncated at {cfg.max_grep_matches} matches...]"
+        return body or f"[no matches for {pattern!r}]"
+
+    @tool
+    def glob_files(pattern: str, path: str = ".") -> str:
+        """Find files by glob pattern (e.g. ``**/*.py``, ``src/*.ts``) under
+        ``path`` relative to the project root. Returns matching repo-relative
+        paths sorted by modification time (newest first)."""
+        base, reason = _resolve(path, cfg)
+        if base is None:
+            return reason
+        if not base.is_dir():
+            return f"[error: not a directory: {path}]"
+        root = WORKSPACE_ROOT.resolve()
+        matches = [p for p in base.glob(pattern) if p.is_file()]
+        matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        rels = [
+            p.resolve().relative_to(root).as_posix()
+            for p in matches[: cfg.max_glob_results]
+        ]
+        if not rels:
+            return f"[no files matching {pattern!r}]"
+        body = "\n".join(rels)
+        if len(matches) > cfg.max_glob_results:
+            body += f"\n[...truncated at {cfg.max_glob_results} of {len(matches)} results...]"
+        return body
+
+    return [read_file, grep, glob_files]
+
+
+def make_fs_write_tools(cfg: FsConfig) -> list:
+    """Build the mutating fs tools (write_file, edit_file) bound to ``cfg``.
+
+    Registered under the ``fs_write`` namespace so the F06 permission gate can
+    ``ask`` (HITL) on every write while leaving read tools on ``allow``. Both
+    reuse ``_resolve`` for project-root confinement and never raise.
+    """
+
+    @tool
+    def write_file(path: str, content: str, overwrite: bool = True) -> str:
+        """Create or replace a UTF-8 text file under the project root. Writes
+        ``content`` verbatim — no shell, no quoting. PREFER THIS over
+        ``run_shell`` with ``python -c`` or shell heredocs for creating scripts,
+        configs, reports, or data files. Parent directories are created. Set
+        ``overwrite=False`` to refuse an existing file."""
+        if not cfg.allow_write:
+            return "[refused: file writing disabled for this agent]"
+        target, reason = _resolve(path, cfg)
+        if target is None:
+            return reason
+        if target.exists() and target.is_dir():
+            return f"[error: path is a directory: {path}]"
+        if target.exists() and not overwrite:
+            return f"[refused: file exists (overwrite=False): {path}]"
+        data = content.encode("utf-8")
+        if len(data) > cfg.max_write_bytes:
+            return (
+                f"[refused: {len(data)} bytes exceeds "
+                f"max_write_bytes={cfg.max_write_bytes}]"
+            )
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Atomic: write a temp sibling then replace, so a failure never leaves
+            # a half-written file in place.
+            tmp = target.with_name(target.name + ".da-tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        except OSError as exc:
+            return f"[error: could not write {path}: {exc}]"
+        return f"[wrote {len(data)} bytes to {path}]"
+
+    @tool
+    def edit_file(path: str, old: str, new: str, count: int = 1) -> str:
+        """Replace an exact substring ``old`` with ``new`` in a UTF-8 text file.
+        Default replaces the first occurrence; ``count<=0`` replaces all. ``old``
+        must match exactly; when ``count==1`` it must be unique. Use for surgical
+        edits instead of rewriting the whole file."""
+        if not cfg.allow_write:
+            return "[refused: file writing disabled for this agent]"
+        target, reason = _resolve(path, cfg)
+        if target is None:
+            return reason
+        if not target.is_file():
+            return f"[error: no such file: {path}]"
+        if old == "":
+            return "[refused: `old` must be a non-empty string]"
+        raw = target.read_bytes()
+        if _looks_binary(raw[:1024]):
+            return f"[refused: binary file: {path}]"
+        text = raw.decode("utf-8", "replace")
+        occurrences = text.count(old)
+        if occurrences == 0:
+            return f"[error: `old` not found in {path}]"
+        if count == 1 and occurrences > 1:
+            return (
+                f"[refused: `old` matches {occurrences}x in {path} — make it unique "
+                f"or pass count<=0 to replace all]"
+            )
+        replaced = occurrences if count <= 0 else min(count, occurrences)
+        text = text.replace(old, new) if count <= 0 else text.replace(old, new, count)
+        data = text.encode("utf-8")
+        if len(data) > cfg.max_write_bytes:
+            return (
+                f"[refused: result {len(data)} bytes exceeds "
+                f"max_write_bytes={cfg.max_write_bytes}]"
+            )
+        try:
+            tmp = target.with_name(target.name + ".da-tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        except OSError as exc:
+            return f"[error: could not edit {path}: {exc}]"
+        return f"[edited {path}: replaced {replaced} occurrence(s)]"
+
+    return [write_file, edit_file]

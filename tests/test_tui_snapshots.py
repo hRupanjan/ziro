@@ -19,16 +19,20 @@ class _FakeProfile:
     agent_id: str = "researcher"
     name: str | None = "Researcher"
     model: str | None = None
+    # F: provider↔model coupling — ChatSession.switch_thread (and other rebuild
+    # paths) always reads this, even on a fake profile reused outside the TUI
+    # snapshot tests (e.g. tests/test_onboarding_commands.py's _session()).
+    provider: str | None = None
     description: str = "a fake agent"
     enabled: bool = True
     voice_enabled: bool = False
 
     def load_voice_config(self):
-        from app.voice.models import VoiceConfig
+        from ziro.voice.models import VoiceConfig
         return VoiceConfig(enabled=self.voice_enabled)
 
     def load_compaction_config(self):
-        from app.compaction.models import CompactionConfig
+        from ziro.compaction.models import CompactionConfig
         return CompactionConfig(
             model_context_window=10000, reserved_output_tokens=1000,
             schema_headroom_pct=0.05, trigger_pct=0.75,
@@ -40,6 +44,7 @@ class _SnapRunner:
     profile: _FakeProfile = field(default_factory=_FakeProfile)
     thread_id: str = "t1"
     active_model: str = "anthropic/claude-x"
+    active_provider: str | None = None
     reasoning_effort: str | None = "medium"
 
     def startup_status(self) -> dict:
@@ -90,7 +95,7 @@ def test_context_meter_hot(snap_compare):
 
 
 def test_approval_modal(snap_compare):
-    from app.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
 
     async def run_before(pilot):
         req = InterruptRequest(
@@ -112,7 +117,7 @@ def test_approval_modal(snap_compare):
 
 
 def test_question_modal(snap_compare):
-    from app.graph.interrupts import InterruptKind, InterruptRequest
+    from ziro.graph.interrupts import InterruptKind, InterruptRequest
 
     async def run_before(pilot):
         req = InterruptRequest(
@@ -198,7 +203,7 @@ def test_live_stream_midturn(snap_compare):
 
 
 def test_live_stream_completed(snap_compare):
-    from app.cli.runner import TurnResult
+    from ziro.runtime.runner import TurnResult
 
     async def run_before(pilot):
         app = pilot.app

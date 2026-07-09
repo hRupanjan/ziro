@@ -1,6 +1,6 @@
 """Ziro terminal UI (Textual) — F12.
 
-A thin front-end over :class:`app.cli.runner.TurnRunner`: read input →
+A thin front-end over :class:`ziro.runtime.runner.TurnRunner`: read input →
 ``run_turn`` with an async approval-modal renderer + an event sink → paint the
 transcript, side pane (todos + active tools), and status footer.
 
@@ -31,15 +31,15 @@ if TYPE_CHECKING:
     from langchain_core.messages import HumanMessage
     from textual.timer import Timer
 
-    from app.cli.runner import TurnResult, TurnRunner
+    from ziro.runtime.runner import TurnResult, TurnRunner
     from app.commands.registry import Command, CommandRegistry
     from app.onboarding.flow import FlowState
-    from app.voice.pipeline import Recorder, VoiceSession
+    from ziro.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
 from textual.markup import escape as markup_escape
 
-from app.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
     SessionSwitched,
@@ -199,8 +199,8 @@ class ZiroTUI(App):
         session actually built under — and follows a live ``/flavour`` switch.
         The dropdown shows the meta.yaml name but inserts the stable id (which
         ``/agent`` + ``--agent`` also accept by name)."""
-        from app.core.agent_profiles import list_agent_profiles
-        from app.core.flavour_runtime import active_flavour
+        from ziro.core.agent_profiles import list_agent_profiles
+        from ziro.core.flavour_runtime import active_flavour
 
         man = active_flavour()
         name = man.name if man is not None else None
@@ -278,7 +278,7 @@ class ZiroTUI(App):
                     self._flow_back()
                     return
                 self._flow_history.append(dataclasses.replace(state))
-                from app.onboarding.env_store import api_key_present
+                from ziro.state.env_store import api_key_present
 
                 state.key_present = api_key_present()
                 state.setup_forced = False
@@ -313,7 +313,7 @@ class ZiroTUI(App):
 
             self.push_screen(FlavourPickerScreen(), _flavour_done)
         elif step is Step.THREAD:
-            from app.onboarding.threads_index import threads_for
+            from ziro.state.threads_index import threads_for
             from app.tui.screens.pickers import ThreadPickerScreen
 
             def _thread_done(tid: str | None) -> None:
@@ -327,7 +327,7 @@ class ZiroTUI(App):
             async def _launch_delete(tid: str) -> bool:
                 # No live engine yet (brief-open purge): open a checkpointer just
                 # for this delete, then drop the index entry.
-                from app.memory.checkpointer import delete_thread
+                from ziro.memory.checkpointer import delete_thread
 
                 return await delete_thread(tid)
 
@@ -373,11 +373,12 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001
             pass
 
-    @staticmethod
-    def _model_ids() -> list[str]:
-        from app.llm.openrouter_catalog import list_model_ids
+    def _model_ids(self) -> list[str]:
+        from ziro.llm.capabilities import list_models
 
-        return list_model_ids()
+        if self.runner is None:
+            return []
+        return list_models(self.runner.active_provider)
 
     def compose(self) -> ComposeResult:
         # Argument providers power the context-aware suggestion list (/agent <id>,
@@ -447,6 +448,7 @@ class ZiroTUI(App):
         self.store.agent_id = msg.agent_id
         self.store.flavour = msg.flavour
         self.store.model = msg.model
+        self.store.provider = msg.provider
         self.store.thread = msg.thread
         self.store.effort = msg.effort
 
@@ -540,7 +542,7 @@ class ZiroTUI(App):
         Config-free (function-local ``load_index``) and never raises — a
         missing/corrupt index just falls back to the id suffix."""
         try:
-            from app.onboarding.threads_index import load_index
+            from ziro.state.threads_index import load_index
 
             title = load_index().get(thread_id, {}).get("title")
             if title:
@@ -553,7 +555,7 @@ class ZiroTUI(App):
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
             self.post_message(SessionSwitched(
                 agent_name="—", agent_id="—", model="starting…",
-                thread="—", effort="default", flavour=""))
+                thread="—", effort="default", flavour="", provider=""))
             return
         # Display the meta.yaml name (the source of truth); fall back to the id for
         # degraded/fake profiles that carry no name.
@@ -563,7 +565,8 @@ class ZiroTUI(App):
             model=self.runner.active_model or "env default",
             thread=self._thread_display(self.runner.thread_id),
             effort=self.runner.reasoning_effort or "default",
-            flavour=getattr(self.runner, "flavour", None) or ""))
+            flavour=getattr(self.runner, "flavour", None) or "",
+            provider=self.runner.active_provider or ""))
         # F16: re-bind the meter's denominator to the (possibly new) model + config so
         # the budget tracks the live session. Defensive: a minimal/fake profile may
         # omit load_compaction_config — skip configuring rather than crash the UI.
@@ -571,7 +574,8 @@ class ZiroTUI(App):
         if cfg_loader is not None:
             try:
                 self.query_one(ContextMeter).configure(
-                    model=self.runner.active_model, cfg=cfg_loader())
+                    model=self.runner.active_model, cfg=cfg_loader(),
+                    provider=self.runner.active_provider)
             except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
                 pass
 
@@ -606,7 +610,7 @@ class ZiroTUI(App):
             return
         from langchain_core.messages import AIMessage, HumanMessage
 
-        from app.graph.state import extract_text
+        from ziro.graph.state import extract_text
 
         try:
             msgs = await self._submit(self.runner.get_state_messages())
@@ -704,7 +708,7 @@ class ZiroTUI(App):
         Reads the on-disk skills library (torch-free, no graph/model call), so it is
         safe to open even while a turn is in flight (issue: popup commands mid-turn).
         A scoped persona narrows the list; the top-level agent sees the whole library."""
-        from app.core.skills_catalog import list_skills
+        from ziro.core.skills_catalog import list_skills
         from app.tui.skills_panel import SkillsModal
 
         scope = None
@@ -970,7 +974,7 @@ class ZiroTUI(App):
         if name == "img":
             return False  # fall through — make_human extracts the /img attachment
         if name in ("thread", "threads", "resume"):
-            from app.onboarding.threads_index import threads_for
+            from ziro.state.threads_index import threads_for
 
             if arg == "new":
                 # Absorbs the retired /clear: start a fresh thread, same agent/model.
@@ -1130,43 +1134,6 @@ class ZiroTUI(App):
             self._reset_voice()
             self._switch(self.runner.switch_agent(arg), f"agent → {arg}", clear=True)
             return True
-        # arg form (/flavour <name>) falls through to the shared CommandRegistry
-        # handler below (_flavour in app/commands/builtins.py), which queues
-        # pending_coro — mirrors /capability add <id>.
-        if name == "flavour" and not arg:
-            from app.onboarding.flow import BACK
-            from app.tui.screens.pickers import FlavourPickerScreen
-
-            def _picked_flavour(fname: str | None) -> None:
-                assert self.runner is not None
-                # None = Esc/cancel; BACK = Ctrl+B (a launch-flow sentinel — in-chat
-                # there is no "previous step", so it just closes; unguarded it would
-                # attempt rebuild_for_flavour("__back__")).
-                if not fname or fname == BACK or fname == self.runner.flavour:
-                    return
-                notice = f"flavour → {fname}"
-
-                async def _apply_flavour_pick() -> None:
-                    assert self.runner is not None
-                    # A new flavour's default agent may have a different voice
-                    # policy — drop the old session (mirrors /agent's pick).
-                    self._reset_voice()
-                    await self.runner.rebuild_for_flavour(fname)
-
-                if self._defer_or_run(
-                    f"[dim]{notice} queued — applies when this turn "
-                    f"finishes[/dim]",
-                    notice,
-                    lambda: self._switch_worker(
-                        _apply_flavour_pick(), notice, clear=True,
-                    ),
-                ):
-                    return
-                self._switch(_apply_flavour_pick(), notice, clear=True)
-
-            self._hide_suggestions()
-            self.push_screen(FlavourPickerScreen(), _picked_flavour)
-            return True
         if name == "model":
             if not arg:
                 from app.tui.screens.info_modals import ModelPickerModal
@@ -1193,7 +1160,10 @@ class ZiroTUI(App):
                     self._switch(_apply_model_pick(), notice, clear=False)
 
                 self._hide_suggestions()
-                self.push_screen(ModelPickerModal(self.runner.active_model), _picked_model)
+                self.push_screen(
+                    ModelPickerModal(self.runner.active_model, self.runner.active_provider),
+                    _picked_model,
+                )
                 return True
             self._switch(self.runner.switch_model(arg), f"model → {arg}", clear=False)
             return True
@@ -1297,11 +1267,30 @@ class ZiroTUI(App):
                     ):
                         return
                     self._switch(_apply_key(), notice, clear=False)
-                elif section == "model":
-                    import os as _os
+                elif section == "provider":
+                    from ziro.core.config import get_default_model, get_default_provider
 
-                    new_default = _os.getenv("OPENROUTER_MODEL")
-                    if new_default and self.runner.profile.model is None:
+                    prov = get_default_provider()
+                    model = get_default_model(prov)  # the provider's (wizard-picked) default
+                    notice = f"provider → {prov} · {model}"
+
+                    async def _apply_provider(p: str = prov, m: str = model) -> None:
+                        assert self.runner is not None
+                        await self.runner.switch_provider(p, m)
+
+                    if self._defer_or_run(
+                        f"[dim]{notice} — queued, applies when this turn "
+                        f"finishes[/dim]",
+                        notice,
+                        lambda: self._switch_worker(_apply_provider(), notice, clear=False),
+                    ):
+                        return
+                    self._switch(_apply_provider(), notice, clear=False)
+                elif section == "model":
+                    from ziro.core.config import get_default_model
+
+                    new_default = get_default_model()
+                    if new_default and new_default != self.runner.active_model:
                         notice = f"model → {new_default}"
 
                         async def _apply_model(m: str = new_default) -> None:
@@ -1318,14 +1307,6 @@ class ZiroTUI(App):
                         ):
                             return
                         self._switch(_apply_model(), notice, clear=False)
-                    elif new_default:
-                        # Pinned agent: the new default doesn't apply here — say
-                        # so instead of silently doing nothing (mirrors the REPL).
-                        self.query_one(TranscriptLog).write(
-                            f"[dim]default model → {new_default} (this agent pins "
-                            f"{self.runner.profile.model}; default applies "
-                            f"elsewhere)[/dim]"
-                        )
                 elif section == "theme":
                     # The wizard theme section already applied the palette live
                     # (apply_theme) and persisted it (set_theme_pref) — but the
@@ -1424,7 +1405,7 @@ class ZiroTUI(App):
             return
         if self._voice_session is None:
             try:
-                from app.voice.pipeline import VoiceSession
+                from ziro.voice.pipeline import VoiceSession
 
                 self._voice_session = VoiceSession.build(cfg)
             except Exception as exc:  # noqa: BLE001
@@ -1530,7 +1511,7 @@ class ZiroTUI(App):
             )
             return
         try:
-            from app.voice.pipeline import VoiceSession
+            from ziro.voice.pipeline import VoiceSession
 
             self._voice_session = VoiceSession.build(cfg)
         except Exception as exc:  # noqa: BLE001
@@ -1776,8 +1757,8 @@ class ZiroTUI(App):
         import json
         from pathlib import Path
 
-        from app.graph.state import extract_text
-        from app.core.paths import resolve_workspace_data_dir
+        from ziro.graph.state import extract_text
+        from ziro.core.paths import resolve_workspace_data_dir
 
         assert self.runner is not None  # /save command handler — reached when build_ready
         log = self.query_one(TranscriptLog)
@@ -1872,7 +1853,7 @@ class ZiroTUI(App):
             if self._build_ready and self._pending_input:
                 self.call_after_refresh(self._drain_pending)
             # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
-            # first turn (app.core.thread_titles, via run_turn) — refresh the
+            # first turn (ziro.core.thread_titles, via run_turn) — refresh the
             # footer once more so the generated name appears without waiting for
             # the next turn. Idempotent (a no-op if the title is still the
             # fallback). Guarded: no runner yet (boot mode) → nothing to refresh.

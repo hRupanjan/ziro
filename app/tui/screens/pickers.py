@@ -70,7 +70,7 @@ class UserPickerScreen(ModalScreen[str | None]):
         self.dismiss(BACK)
 
     def compose(self) -> ComposeResult:
-        from app.onboarding.users import list_users, suggest_user_id
+        from ziro.state.users import list_users, suggest_user_id
 
         existing = list_users()
         options = [Option(f"+ New user  ({suggest_user_id()})", id=self._NEW)]
@@ -87,7 +87,7 @@ class UserPickerScreen(ModalScreen[str | None]):
         self.query_one("#user-list", OptionList).focus()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        from app.onboarding.users import suggest_user_id
+        from ziro.state.users import suggest_user_id
 
         if event.option.id == self._NEW:
             box = self.query_one("#user-new-input", Input)
@@ -98,7 +98,7 @@ class UserPickerScreen(ModalScreen[str | None]):
             self.dismiss(str(event.option.id))
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
-        from app.onboarding.users import validate_user_id
+        from ziro.state.users import validate_user_id
 
         uid = event.value.strip()
         if validate_user_id(uid):
@@ -230,8 +230,8 @@ class AgentPickerScreen(ModalScreen[str | None]):
         # flavour-core invariant: scope the list to the active flavour's members
         # (an out-of-flavour agent is never selectable). flavour_runtime is
         # config-free, so this keeps the screen torch/config-free.
-        from app.core.agent_profiles import list_agent_profiles
-        from app.core.flavour_runtime import active_flavour
+        from ziro.core.agent_profiles import list_agent_profiles
+        from ziro.core.flavour_runtime import active_flavour
 
         man = active_flavour()
         name = man.name if man is not None else None
@@ -270,7 +270,7 @@ class FlavourPickerScreen(ModalScreen[str | None]):
         self.dismiss(BACK)
 
     def compose(self) -> ComposeResult:
-        from app.core.agent_profiles import all_flavours
+        from ziro.core.agent_profiles import all_flavours
 
         options = []
         for m in all_flavours():

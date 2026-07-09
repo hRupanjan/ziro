@@ -18,6 +18,7 @@ class UIStore(Static):
     agent_id: reactive[str] = reactive("")
     flavour: reactive[str] = reactive("")
     model: reactive[str] = reactive("")
+    provider: reactive[str] = reactive("")
     thread: reactive[str] = reactive("")
     effort: reactive[str] = reactive("")
     # lifecycle — busy drives WorkingIndicator; startup drives StatusFooter.set_startup

@@ -9,8 +9,8 @@ import uuid
 
 import pytest
 
-from app.memory.models import MemoryConfig, MemoryRecord
-from app.memory.store import MemoryStore, load_memories, save_memory
+from ziro.memory.models import MemoryConfig, MemoryRecord
+from ziro.memory.store import MemoryStore, load_memories, save_memory
 
 
 # --------------------------------------------------------------------------- #
@@ -246,7 +246,7 @@ class StubLLM:
 
 
 def test_reflector_supersede_contradiction():
-    from app.memory.reflection import make_reflector
+    from ziro.memory.reflection import make_reflector
 
     recs = [
         MemoryRecord(id="berlin", content="User lives in Berlin"),
@@ -267,7 +267,7 @@ def test_reflector_supersede_contradiction():
 
 
 def test_reflector_malformed_json_returns_originals():
-    from app.memory.reflection import make_reflector
+    from ziro.memory.reflection import make_reflector
 
     recs = [MemoryRecord(id="x", content="A fact")]
     reflect = make_reflector(StubLLM("not json at all {{{"), MemoryConfig())
@@ -279,7 +279,7 @@ def test_reflector_malformed_json_returns_originals():
 
 
 def test_reflector_handles_code_fence():
-    from app.memory.reflection import make_reflector
+    from ziro.memory.reflection import make_reflector
 
     recs = [MemoryRecord(id="x", content="A fact")]
     fenced = '```json\n[{"id":"x","content":"A fact","salience":0.8,"superseded_by":null}]\n```'
@@ -290,7 +290,7 @@ def test_reflector_handles_code_fence():
 
 def test_reflection_consolidates_merge_via_store():
     """End-to-end: reflector consolidation written back to store."""
-    from app.memory.reflection import make_reflector
+    from ziro.memory.reflection import make_reflector
 
     store = FakeStore(semantic=False)
     cfg = MemoryConfig()
@@ -320,7 +320,7 @@ def _config(user="u1", agent="default"):
 
 
 def test_node_disabled_returns_empty():
-    from app.memory.node import make_reflect_memory_node
+    from ziro.memory.node import make_reflect_memory_node
 
     store = FakeStore(semantic=False)
     cfg = MemoryConfig(enabled=False)
@@ -329,7 +329,7 @@ def test_node_disabled_returns_empty():
 
 
 def test_node_under_cadence_counts_only_no_llm():
-    from app.memory.node import make_reflect_memory_node
+    from ziro.memory.node import make_reflect_memory_node
 
     store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=6, reflect_record_threshold=100)
@@ -346,7 +346,7 @@ def test_node_under_cadence_counts_only_no_llm():
 
 
 def test_node_due_turn_invokes_reflector_and_writes():
-    from app.memory.node import make_reflect_memory_node
+    from ziro.memory.node import make_reflect_memory_node
 
     store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=2, reflect_record_threshold=100)
@@ -371,7 +371,7 @@ def test_node_due_turn_invokes_reflector_and_writes():
 
 
 def test_node_reflector_raises_turn_still_succeeds():
-    from app.memory.node import make_reflect_memory_node
+    from ziro.memory.node import make_reflect_memory_node
 
     store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=1, reflect_record_threshold=100)
@@ -388,7 +388,7 @@ def test_node_reflector_raises_turn_still_succeeds():
 
 
 def test_node_due_by_record_threshold():
-    from app.memory.node import make_reflect_memory_node
+    from ziro.memory.node import make_reflect_memory_node
 
     store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=100, reflect_record_threshold=2)

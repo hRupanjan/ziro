@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import tempfile
 
-from app.core.config import load_mcp_config
+from ziro.core.config import load_mcp_config
 
 
 def _write(yaml_text: str) -> str:
@@ -79,7 +79,7 @@ def test_unset_env_var_left_literal_and_warns(monkeypatch, caplog):
 
 
 def test_path_tokens_still_interpolated():
-    from app.core.paths import PROJECT_ROOT
+    from ziro.core.paths import PROJECT_ROOT
 
     path = _write(
         "servers:\n"

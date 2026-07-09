@@ -1,0 +1,633 @@
+"""Multi-agent profiles: per-agent config discovery and selection.
+
+Each agent lives in its own folder under ``agents/<agent_id>/`` and carries its
+own config set:
+
+    agents/<id>/meta.yaml              # name, description, enabled (per-agent on/off)
+    agents/<id>/agent_config.yaml      # persona (system_prompt, soul_prompt, ...)
+    agents/<id>/tool_policy.yaml       # core_tools, search_k, max_active, denylist
+    agents/<id>/mcp_servers.yaml       # MCP server declarations
+    agents/<id>/guardrails_policy.yaml # guardrail backends + rules
+
+Each agent folder is self-contained. If an agent omits a config file, the loader
+falls back to a project-root file of the same name when one exists, and otherwise
+to built-in defaults (empty persona / default tool policy / no MCP servers /
+permissive guardrails). The shipped agents each carry their own full config set.
+
+Per-agent plug-and-play: every agent has its own ``enabled`` flag in ``meta.yaml``.
+A disabled agent is hidden from the picker and cannot be selected — turning an
+individual agent on or off requires no code changes. ``agents/registry.yaml`` holds
+only ``default`` (the agent used when none is named).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import yaml
+
+if TYPE_CHECKING:
+    from ziro.clarify.models import ClarifyConfig
+    from ziro.compaction.models import CompactionConfig
+    from ziro.core.flavours import FlavourManifest
+    from ziro.core.retry import RetryConfig
+    from ziro.fs.models import FsConfig
+    from ziro.handoff.models import HandoffConfig
+    from ziro.guardrails.models import PolicyConfig
+    from ziro.hooks.models import HooksConfig
+    from ziro.io.attachments import AttachmentConfig
+    from ziro.memory.models import MemoryConfig
+    from ziro.permissions.models import PermissionPolicy
+    from ziro.queue.models import QueueConfig
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.tools.shell_models import ShellConfig
+    from ziro.voice.models import VoiceConfig
+    from ziro.webfetch.models import WebFetchConfig
+
+from ziro.core.paths import (
+    AGENTS_DIR,
+    BUNDLED_FLAVOURS_DIR,
+    BUNDLED_SKILLS_DIR,
+    PACKAGE_ROOT,
+    find_project_root,
+    project_config_dir,
+    resolve_config_layers,
+)
+
+MANIFEST = AGENTS_DIR / "registry.yaml"
+
+
+def _agents_root(layer: Path) -> Path:
+    """The agents directory for a config layer. The bundled layer keeps agents
+    inside the package (``ziro/agents``); project/user layers use ``<layer>/agents``."""
+    return AGENTS_DIR if layer == PACKAGE_ROOT else layer / "agents"
+
+
+def _subagents_root(layer: Path) -> Path:
+    """The ``.subagents/`` directory for a config layer (bundled: ``ziro/agents/.subagents``)."""
+    return SUBAGENTS_DIR if layer == PACKAGE_ROOT else layer / ".subagents"
+
+
+def _is_within(child: Path, parent: Path | None) -> bool:
+    """True if ``child`` is ``parent`` or lives under it (both resolved)."""
+    if parent is None:
+        return False
+    try:
+        child.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _untrusted_project_ziro() -> Path | None:
+    """The project ``.ziro`` dir *iff* it exists and is NOT trusted — the layer
+    from which dangerous config files (permissions/mcp/hooks) must be ignored.
+    Returns None when there is no project layer or it is trusted."""
+    proj_root = find_project_root()
+    if proj_root is None:
+        return None
+    from ziro.core import trust
+
+    if trust.is_trusted(proj_root):
+        return None
+    return project_config_dir()
+# Subagents are single-file ``*.agent.md`` definitions housed here, kept separate
+# from the top-level agent folders. A dot-prefixed dir, so the agent-folder
+# enumeration (``all_agent_profiles``) skips it and subagents never appear in the
+# top-level picker — they are spawn-only.
+SUBAGENTS_DIR = AGENTS_DIR / ".subagents"
+
+
+@dataclass
+class AgentProfile:
+    """Resolved configuration source for a single agent.
+
+    ``config_dir is None`` means "use the project-root config files" — a safety
+    fallback used only when no agent folders exist. Otherwise config is read from
+    ``config_dir`` with per-file fallback to the project root.
+    """
+
+    agent_id: str
+    name: str
+    description: str
+    config_dir: Path | None
+    enabled: bool = True
+    model: str | None = None  # OpenRouter model id; None → OPENROUTER_MODEL env default
+    provider: str | None = None  # LLM provider id (ziro.llm.registry); None → "openrouter"
+    # Optional per-agent reasoning effort default (high|medium|low|off). None ⇒ the
+    # OPENROUTER_REASONING_EFFORT env default. The runtime /think switch overrides it (F15).
+    reasoning_effort: str | None = None
+    # Single-file subagent definition (``.subagents/<id>.agent.md``). When set, the
+    # persona + tool policy are read from this file's frontmatter/body instead of the
+    # split YAML files; all other policy files fall back to library defaults.
+    agent_md_path: Path | None = None
+    # Scoped skill names (subdirs under skills/) declared in the ``*.agent.md``
+    # frontmatter. Empty = unscoped. Enforced for *subagents* only: the orchestrator
+    # passes this into the child config so the child's search_skills / load_skill_ref
+    # see only these skills. The top-level agent loop never sets the scope.
+    skills: list[str] = field(default_factory=list)
+
+    def _resolve(self, filename: str) -> Path:
+        """First existing copy of ``filename``, searching most-specific first:
+        the explicit per-agent ``config_dir`` → each config layer's
+        ``agents/<id>/filename`` then ``<layer>/filename`` → (nothing → a
+        cwd-relative path, so the loader degrades to built-in defaults).
+
+        Trust gate (F19b): a *dangerous* file (permissions / mcp / hooks) is
+        never read from an **untrusted** project ``.ziro`` layer — it falls
+        through to the user / bundled layers, so an untrusted project can neither
+        widen permissions nor launch stdio MCP / shell hooks."""
+        from ziro.core.trust import DANGEROUS_PROJECT_FILES
+
+        untrusted = _untrusted_project_ziro() if filename in DANGEROUS_PROJECT_FILES else None
+        if self.config_dir is not None and not _is_within(self.config_dir, untrusted):
+            candidate = self.config_dir / filename
+            if candidate.exists():
+                return candidate
+        for layer in resolve_config_layers():
+            if untrusted is not None and layer == untrusted:
+                continue  # skip the dangerous file from the untrusted project layer
+            scoped = _agents_root(layer) / self.agent_id / filename
+            if scoped.exists():
+                return scoped
+            root = layer / filename
+            if root.exists():
+                return root
+        return Path(filename)
+
+    def load_agent_config(self) -> dict:
+        """Persona dict. A single-file ``*.agent.md`` (subagent format) takes
+        precedence: its Markdown body becomes ``system_prompt`` and its frontmatter
+        ``soul`` becomes ``soul_prompt``. Otherwise the split ``agent_config.yaml``."""
+        if self.agent_md_path is not None:
+            from ziro.core.agent_md import parse_agent_md
+
+            frontmatter, body = parse_agent_md(self.agent_md_path)
+            cfg: dict = {}
+            if body:
+                cfg["system_prompt"] = body
+            if frontmatter.get("soul"):
+                cfg["soul_prompt"] = str(frontmatter["soul"])
+            if frontmatter.get("fallback_messages"):
+                cfg["fallback_messages"] = frontmatter["fallback_messages"]
+            return cfg
+        from ziro.core.config import load_agent_config
+
+        return load_agent_config(self._resolve("agent_config.yaml"))
+
+    def load_tool_policy(self) -> dict:
+        """Tool policy. A subagent ``*.agent.md`` declares its allowed surface in
+        frontmatter via ``tools`` (qualified names and/or ``ns:*``) and/or
+        ``namespaces`` (bare namespace names); both feed ``core_tools`` and are
+        expanded against the registry at bind time. Otherwise ``tool_policy.yaml``."""
+        if self.agent_md_path is not None:
+            from ziro.core.agent_md import parse_agent_md
+
+            frontmatter, _ = parse_agent_md(self.agent_md_path)
+            core = list(frontmatter.get("tools", []) or [])
+            core += list(frontmatter.get("namespaces", []) or [])
+            return {
+                "core_tools": core,
+                "search_k": int(frontmatter.get("search_k", 5)),
+                "max_active": int(frontmatter.get("max_active", 20)),
+                "denylist": list(frontmatter.get("denylist", []) or []),
+            }
+        from ziro.core.config import load_tool_policy
+
+        return load_tool_policy(self._resolve("tool_policy.yaml"))
+
+    def load_mcp_config(self) -> dict:
+        from ziro.core.config import load_mcp_config
+
+        return load_mcp_config(self._resolve("mcp_servers.yaml"))
+
+    def load_policies(self) -> "PolicyConfig":
+        from ziro.core.flavour_runtime import flavour_overrides
+        from ziro.guardrails.policy_loader import load_policies
+
+        return load_policies(
+            self._resolve("guardrails_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "guardrails_policy.yaml"),
+        )
+
+    def load_compaction_config(self) -> "CompactionConfig":
+        from ziro.core.config import load_compaction_config
+
+        return load_compaction_config(self._resolve("compaction_policy.yaml"))
+
+    def load_attachment_config(self) -> "AttachmentConfig":
+        from ziro.core.config import load_attachment_config
+
+        return load_attachment_config(self._resolve("attachment_policy.yaml"))
+
+    def load_hooks_config(self) -> "HooksConfig":
+        from ziro.core.config import load_hooks_config
+
+        return load_hooks_config(self._resolve("hooks.yaml"))
+
+    def load_permissions(self) -> "PermissionPolicy":
+        from ziro.core.config import load_permissions_policy
+
+        return load_permissions_policy(self._resolve("permissions.yaml"))
+
+    def load_handoff_config(self) -> "HandoffConfig":
+        from ziro.core.config import load_handoff_config
+
+        return load_handoff_config(self._resolve("handoff_policy.yaml"))
+
+    def load_memory_config(self) -> "MemoryConfig":
+        from ziro.core.config import load_memory_config
+
+        return load_memory_config(self._resolve("memory_policy.yaml"))
+
+    def load_retry_config(self) -> "RetryConfig":
+        from ziro.core.config import load_retry_config
+
+        return load_retry_config(self._resolve("meta.yaml"))
+
+    def load_subagent_policy(self) -> "SpawnPolicy":
+        from ziro.core.config import load_subagent_policy
+
+        return load_subagent_policy(self._resolve("subagent_policy.yaml"))
+
+    def load_webfetch_config(self) -> "WebFetchConfig":
+        from ziro.core.config import load_webfetch_config
+        from ziro.core.flavour_runtime import flavour_overrides
+
+        return load_webfetch_config(
+            self._resolve("webfetch_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "webfetch_policy.yaml"),
+        )
+
+    def load_clarify_config(self) -> "ClarifyConfig":
+        from ziro.core.config import load_clarify_config
+
+        return load_clarify_config(self._resolve("clarify_policy.yaml"))
+
+    def load_fs_config(self) -> "FsConfig":
+        from ziro.core.config import load_fs_config
+
+        return load_fs_config(self._resolve("fs_policy.yaml"))
+
+    def load_shell_config(self) -> "ShellConfig":
+        from ziro.core.config import load_shell_config
+        from ziro.core.flavour_runtime import flavour_overrides
+
+        return load_shell_config(
+            self._resolve("shell_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "shell_policy.yaml"),
+        )
+
+    def load_voice_config(self) -> "VoiceConfig":
+        from ziro.core.config import load_voice_config
+        from ziro.core.flavour_runtime import flavour_overrides
+
+        return load_voice_config(
+            self._resolve("voice_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "voice_policy.yaml"),
+        )
+
+    def load_queue_config(self) -> "QueueConfig":
+        from ziro.core.config import load_queue_config
+
+        return load_queue_config(self._resolve("queue_policy.yaml"))
+
+
+def _read_manifest() -> dict:
+    """The default-agent manifest, resolved most-specific-first across layers so a
+    project (or user) can pick its own default agent."""
+    for layer in resolve_config_layers():
+        mp = _agents_root(layer) / "registry.yaml"
+        if mp.exists():
+            with mp.open() as f:
+                return yaml.safe_load(f) or {}
+    return {}
+
+
+def default_agent_id() -> str:
+    return _read_manifest().get("default", "default")
+
+
+def _root_fallback_profile() -> AgentProfile:
+    """Single profile reading project-root config files.
+
+    Used only when no agent folders exist, so the system still runs.
+    """
+    return AgentProfile(
+        agent_id="default",
+        name="Default",
+        description="Default agent (project-root config files).",
+        config_dir=None,
+        enabled=True,
+    )
+
+
+def _load_profile_dir(agent_dir: Path) -> AgentProfile:
+    """Build a profile from a single agent dir (no layering) — used directly by
+    tests and internally by the layered builder for the single-layer case."""
+    meta: dict = {}
+    meta_path = agent_dir / "meta.yaml"
+    if meta_path.exists():
+        with meta_path.open() as f:
+            meta = yaml.safe_load(f) or {}
+    agent_id = agent_dir.name
+    return _profile_from_meta(agent_id, meta, config_dir=agent_dir)
+
+
+def _profile_from_meta(agent_id: str, meta: dict, config_dir: Path) -> AgentProfile:
+    return AgentProfile(
+        agent_id=agent_id,
+        name=meta.get("name", agent_id),
+        description=meta.get("description", ""),
+        config_dir=config_dir,
+        enabled=bool(meta.get("enabled", True)),
+        model=(meta.get("model") or None),
+        provider=(meta.get("provider") or None),
+        reasoning_effort=(meta.get("reasoning_effort") or None),
+    )
+
+
+def _layer_agent_dirs(agent_id: str) -> list[Path]:
+    """Every existing ``agents/<id>`` dir across layers, most-specific first."""
+    dirs: list[Path] = []
+    for layer in resolve_config_layers():
+        d = _agents_root(layer) / agent_id
+        if d.is_dir():
+            dirs.append(d)
+    return dirs
+
+
+def _build_layered_profile(agent_id: str) -> AgentProfile:
+    """Merge an agent's ``meta.yaml`` across layers (lower layers fill unset keys);
+    ``config_dir`` = the most-specific layer's dir, so ``_resolve`` reads that
+    layer's policy files first and inherits the rest from lower layers."""
+    dirs = _layer_agent_dirs(agent_id)
+    if not dirs:
+        return _root_fallback_profile()
+    meta: dict = {}
+    for d in reversed(dirs):  # lowest layer first; higher layers override
+        mp = d / "meta.yaml"
+        if mp.exists():
+            with mp.open() as f:
+                meta.update(yaml.safe_load(f) or {})
+    return _profile_from_meta(agent_id, meta, config_dir=dirs[0])
+
+
+def all_agent_profiles() -> list[AgentProfile]:
+    """Every agent across all config layers (project → user → bundled), regardless
+    of its enabled flag. A higher layer's ``<id>`` shadows a lower one; a project
+    can add new agents or override bundled ones (whole dir or a single policy)."""
+    ordered_ids: list[str] = []
+    seen: set[str] = set()
+    for layer in resolve_config_layers():
+        root = _agents_root(layer)
+        if not root.exists():
+            continue
+        for child in sorted(root.iterdir()):
+            if child.is_dir() and not child.name.startswith((".", "_")):
+                if child.name not in seen:
+                    seen.add(child.name)
+                    ordered_ids.append(child.name)
+    if not ordered_ids:
+        # No agent folders anywhere → fall back to a single root-config agent.
+        return [_root_fallback_profile()]
+    return [_build_layered_profile(aid) for aid in ordered_ids]
+
+
+def list_agent_profiles(
+    include_disabled: bool = False, flavour: str | None = None
+) -> list[AgentProfile]:
+    """Selectable agents. Disabled agents are excluded unless ``include_disabled``.
+
+    ``flavour`` (flavour-core, Task A4), when named, filters the result down to
+    that flavour's ``agents`` — an out-of-flavour agent is never returned. The
+    no-flavour path (``flavour=None``) is unchanged from before this parameter.
+    """
+    profiles = all_agent_profiles()
+    if not include_disabled:
+        profiles = [p for p in profiles if p.enabled]
+    if flavour is not None:
+        allowed = set(flavour_agents(flavour))
+        profiles = [p for p in profiles if p.agent_id in allowed]
+    return profiles
+
+
+def get_agent_profile(agent_id: str | None) -> AgentProfile:
+    """Resolve a profile by **id or meta.yaml name**, ignoring the enabled flag.
+
+    ``None`` resolves to the manifest default. Selection accepts either the folder
+    id (``default``) or the display name from meta.yaml (``Generalist``), matched
+    exact-first then case-insensitively — so ``--agent Generalist`` and
+    ``/agent default`` both work. Raises if neither matches. The enabled flag is
+    enforced by ``select_profile``, not here, so internal callers (graph build
+    fallback) can always resolve the default.
+    """
+    if agent_id is None:
+        agent_id = default_agent_id()
+    profiles = all_agent_profiles()
+    # Exact id → exact name → case-insensitive id/name (id wins on a tie).
+    for profile in profiles:
+        if profile.agent_id == agent_id:
+            return profile
+    for profile in profiles:
+        if profile.name == agent_id:
+            return profile
+    key = agent_id.casefold()
+    for profile in profiles:
+        if profile.agent_id.casefold() == key or profile.name.casefold() == key:
+            return profile
+    available = ", ".join(f"{p.name} ({p.agent_id})" for p in profiles)
+    raise ValueError(f"Unknown agent '{agent_id}'. Available: {available}")
+
+
+# ---------------------------------------------------------------------------
+# Subagent profiles — single-file ``*.agent.md`` in ``.subagents/`` (spawn-only)
+# ---------------------------------------------------------------------------
+
+def _load_subagent_md(md_path: Path) -> AgentProfile:
+    """Build an ``AgentProfile`` from a standalone ``.subagents/<id>.agent.md``.
+
+    ``config_dir`` is None, so every policy file (guardrails, compaction, mcp, …)
+    falls back to library defaults; only the persona, tool surface, and skill scope
+    come from the file. ``agent_id`` is the filename without the ``.agent.md`` suffix.
+    """
+    from ziro.core.agent_md import parse_agent_md, subagent_id_from_path
+
+    frontmatter, _ = parse_agent_md(md_path)
+    agent_id = subagent_id_from_path(md_path)
+    return AgentProfile(
+        agent_id=agent_id,
+        name=frontmatter.get("name", agent_id),
+        description=frontmatter.get("description", ""),
+        config_dir=None,
+        enabled=bool(frontmatter.get("enabled", True)),
+        model=(frontmatter.get("model") or None),
+        provider=(frontmatter.get("provider") or None),
+        reasoning_effort=(frontmatter.get("reasoning_effort") or None),
+        agent_md_path=md_path,
+        skills=list(frontmatter.get("skills", []) or []),
+    )
+
+
+def all_subagent_profiles() -> list[AgentProfile]:
+    """Every ``.subagents/*.agent.md`` across layers (project → user → bundled),
+    regardless of its enabled flag. A higher layer's ``<id>`` shadows a lower one."""
+    from ziro.core.agent_md import find_agent_mds, subagent_id_from_path
+
+    profiles: list[AgentProfile] = []
+    seen: set[str] = set()
+    for layer in resolve_config_layers():
+        root = _subagents_root(layer)
+        if not root.exists():
+            continue
+        for md_path in find_agent_mds(root):
+            sid = subagent_id_from_path(md_path)
+            if sid not in seen:
+                seen.add(sid)
+                profiles.append(_load_subagent_md(md_path))
+    return profiles
+
+
+def list_subagent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
+    """Spawnable subagents. Disabled ones excluded unless ``include_disabled``."""
+    profiles = all_subagent_profiles()
+    if include_disabled:
+        return profiles
+    return [p for p in profiles if p.enabled]
+
+
+def get_subagent_profile(agent_id: str) -> AgentProfile:
+    """Resolve a subagent profile by id (ignores the enabled flag). Raises if unknown."""
+    for profile in all_subagent_profiles():
+        if profile.agent_id == agent_id:
+            return profile
+    available = ", ".join(p.agent_id for p in all_subagent_profiles()) or "(none)"
+    raise ValueError(f"Unknown subagent '{agent_id}'. Available: {available}")
+
+
+# ---------------------------------------------------------------------------
+# Flavours — preset capability bundles (F22), resolved over the same layer chain
+# ---------------------------------------------------------------------------
+
+
+def _flavours_root(layer: Path) -> Path:
+    """The flavours dir for a config layer. The bundled layer keeps flavours
+    inside the package (``ziro/flavours``, like agents); project/user layers use
+    ``<layer>/flavours``."""
+    return BUNDLED_FLAVOURS_DIR if layer == PACKAGE_ROOT else layer / "flavours"
+
+
+def all_flavours() -> list["FlavourManifest"]:
+    """Every flavour across all layers; a higher layer's ``<name>`` shadows a lower
+    one. Mirrors ``all_agent_profiles``: walk ``resolve_config_layers``, first wins.
+
+    A flavour is a **folder** ``<flavours-root>/<name>/`` containing ``flavour.yaml``
+    (mirrors ``ziro/agents/<id>/``); ``load_flavour`` also reads that folder's sibling
+    ``persona.md`` into ``.persona``, if present."""
+    from ziro.core.flavours import load_flavour
+
+    seen: dict[str, "FlavourManifest"] = {}
+    for layer in resolve_config_layers():
+        root = _flavours_root(layer)
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if not (child.is_dir() and (child / "flavour.yaml").is_file()):
+                continue
+            man = load_flavour(child / "flavour.yaml", source_layer=layer)
+            if man.name not in seen:  # first (most-specific) wins
+                seen[man.name] = man
+    return list(seen.values())
+
+
+def get_flavour(name: str) -> "FlavourManifest":
+    """Resolve a flavour by name across the layer chain. Raises on a miss."""
+    flavours = all_flavours()
+    for man in flavours:
+        if man.name == name:
+            return man
+    available = ", ".join(m.name for m in flavours) or "(none)"
+    raise ValueError(f"Unknown flavour '{name}'. Available: {available}")
+
+
+def flavour_agents(name: str) -> list[str]:
+    """The agent ids a named flavour scopes to, or ``[]`` if the flavour is unknown."""
+    try:
+        return list(get_flavour(name).agents)
+    except ValueError:
+        return []
+
+
+def list_flavour_names() -> list[str]:
+    return sorted(m.name for m in all_flavours())
+
+
+def select_profile(agent_arg: str | None, interactive: bool) -> AgentProfile:
+    """Decide which agent to run for a session, enforcing per-agent enable flags.
+
+    - ``agent_arg`` set -> that agent (error if it is disabled).
+    - interactive + no arg -> prompt the picker (enabled agents only).
+    - non-interactive + no arg -> manifest default (or first enabled if default off).
+    """
+    enabled = list_agent_profiles()
+    if not enabled:
+        raise RuntimeError(
+            "No agents are enabled. Enable one with: python manage_agents.py enable <id>"
+        )
+
+    if agent_arg:
+        profile = get_agent_profile(agent_arg)  # accepts id or meta.yaml name
+        if not profile.enabled:
+            raise ValueError(
+                f"Agent '{profile.name}' is disabled. "
+                f"Enable it with: python manage_agents.py enable {profile.agent_id}"
+            )
+        return profile
+
+    if interactive:
+        return _prompt_picker(enabled)
+
+    # Non-interactive: prefer the manifest default if it is enabled.
+    default_id = default_agent_id()
+    for profile in enabled:
+        if profile.agent_id == default_id:
+            return profile
+    fallback = enabled[0]
+    print(
+        f"[agents] Default agent '{default_id}' is unavailable/disabled; "
+        f"using '{fallback.agent_id}'."
+    )
+    return fallback
+
+
+def _prompt_picker(enabled: list[AgentProfile]) -> AgentProfile:
+    if len(enabled) == 1:
+        return enabled[0]
+    default_id = default_agent_id()
+    print("Available agents:")
+    for idx, profile in enumerate(enabled, 1):
+        marker = "  (default)" if profile.agent_id == default_id else ""
+        desc = f" - {profile.description}" if profile.description else ""
+        model = f" (model: {profile.model})" if profile.model else ""
+        print(f"  {idx}. {profile.name} [{profile.agent_id}]{marker}{desc}{model}")
+    while True:
+        try:
+            raw = input(f"Select agent [1-{len(enabled)}, Enter={default_id}]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return get_agent_profile(default_id)
+        if not raw:
+            for profile in enabled:
+                if profile.agent_id == default_id:
+                    return profile
+            return enabled[0]
+        if raw.isdigit() and 1 <= int(raw) <= len(enabled):
+            return enabled[int(raw) - 1]
+        # Accept the id or the meta.yaml name (case-insensitive).
+        key = raw.casefold()
+        for profile in enabled:
+            if key in (profile.agent_id.casefold(), profile.name.casefold()):
+                return profile
+        print("Invalid selection, try again.")

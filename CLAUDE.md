@@ -31,9 +31,9 @@ python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>  # set an agent's m
 python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag,memory --skills x,y  # scaffold a single-file subagent (.subagents/<id>.agent.md)
 python -m app.cli.manage_agents remove-subagent <AGENT_ID>  # delete a subagent definition
 python -m app.cli.run_scenarios            # replay scenario files in tmp/
-python -m app.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
+python -m ziro.rag.indexer <path>         # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files (skills/ stays at repo root)
-python -m app.tools.indexer               # re-index tool descriptions
+python -m ziro.tools.indexer              # re-index tool descriptions
 python -m app.cli.startup                 # download embeddings + spaCy + Llama Guard models if absent (F24: pre-cache so launches go HF-offline)
 python -m app.cli.show_graph              # visualize the graph (ASCII; --format mermaid|png)
 python -m app.tui.demo                    # scripted TUI demo (torch-free fake runner, UI peek); textual serve "python -m app.tui.demo" for a live browser demo
@@ -44,6 +44,32 @@ docker compose build pdf-sandbox          # build the F10 sandbox image (ziro-pd
 ```
 
 ## Architecture
+
+**Monorepo layout** — the engine lives in `packages/ziro-core` (import package
+`ziro`; a `uv.workspace` member with its own `pyproject.toml`/wheel); the root
+project (`app/`) holds the frontends — `main.py`, `tui/`, `commands/`,
+`onboarding/` (minus four state-file modules), `cli/` (minus the `runner.py`
+shim) — and stays there until phase 4 moves them to a `ziro-tui` package. A
+meta-path alias finder in `app/__init__.py` redirects every `app.<moved>`
+import (any depth) to the identical `ziro.<moved>` module object — one
+identity, no double execution — so existing `app.*` imports (user configs,
+hooks.yaml dotted paths written before this migration, back-compat scripts)
+keep working unchanged. New code should import `ziro.*` directly; `python -m
+app.<moved>` no longer executes `__main__` blocks through the alias (`-m`
+needs the real module), which is why the indexer commands above are spelled
+`python -m ziro.rag.indexer` / `python -m ziro.tools.indexer`.
+
+Phase 3 (`create_agent`) has shipped: `ziro.create_agent(...)` builds a
+code-first agent from pluggable objects (`LLMAdapter`, `GuardrailBackend`s,
+`BaseTool`s, `BaseStore`, `BaseCheckpointSaver`, policy configs) via the frozen
+`AgentSpec` tree (`ziro/spec.py`); `SpecProfile`
+(`ziro/profiles/spec_profile.py`) adapts a spec to the `AgentProfile` duck-type
+the engine consumes, and `ziro.profiles.load(<agent-id-or-path>)` parses a YAML
+agent into an `AgentSpec` (loader-equivalence tested against the shipped
+agents). The old `Ziro` class is a deprecated alias for the spec-driven
+`Agent`; `user` may now bind at chat time (`agent.chat("hi", user="alice")`).
+Spec-driven agents never read project config layers (spec fields or library
+defaults only) and run outside flavours.
 
 LangGraph agent with persistent memory, RAG, progressive tool loading, MCP support, skills library, guardrails, and automatic context compaction. Two runtime modes selected by `DATABASE_URL` env var:
 
@@ -97,7 +123,7 @@ External MCP servers declared in `mcp_servers.yaml` are loaded at startup. Their
 
 Automatic conversation compaction keeps a turn's request under a configurable fraction of the model's context window (`app/compaction/`, gated by `compaction_policy.yaml` `enabled`). The `compaction` node runs once per turn at a clean turn boundary (between `input_guard` and `agent`); if the whole request (system + running summary + bound tool schemas + messages) exceeds `trigger_pct` of the *usable input budget*, it picks an orphan-safe split, folds the dropped span into a **running summary**, and emits `RemoveMessage` for the dropped IDs — shrinking both the in-flight request and the persisted checkpoint. Recent messages (`keep_recent_min`) are always kept verbatim.
 
-- **Budget math is model-aware** — `app/llm/openrouter_catalog.py` (formerly `app/core/model_specs.py`) fetches the OpenRouter `/models` catalog once per process (`context_length`, `max_completion_tokens`, `supported_parameters`, plus a parsed `provider` field for `list_model_ids(provider=...)` / `list_providers()` filtering) so triggers, the output reservation, and the `max_tokens` sent to the LLM all stay honest per model. Any catalog miss falls back to `default_context_window`.
+- **Budget math is model-aware** — `app/llm/providers/openrouter/catalog.py` (formerly `app/core/model_specs.py` → `app/llm/openrouter_catalog.py`) fetches the OpenRouter `/models` catalog once per process (`context_length`, `max_completion_tokens`, `supported_parameters`, plus a parsed `provider` field for `list_model_ids(provider=...)` / `list_providers()` filtering) so triggers, the output reservation, and the `max_tokens` sent to the LLM all stay honest per model. Any catalog miss falls back to `default_context_window`.
 - **Strategy** — `hybrid` (summarize dropped span via a clean tool-free summary LLM) or `trim` (drop only). The summary rides in the system prompt via `AgentState.running_summary`, so it survives trimming and `--thread` resume.
 - **Tool-output cap** — `max_tool_message_tokens` / `max_tool_message_pct` cap a single `ToolMessage` at ingestion (`_cap_tool_text` in `nodes.py`); this applies even when the master compaction flag is off.
 - See `docs/chat-compression.md` for the design rationale.
@@ -126,44 +152,109 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
   so `get_store()` never blocks; `build_graph` schedules the tool-description index on
   the warm thread (`_schedule_tool_index`). The keyword/substring fallbacks fire
   **only** on permanent `FAILED`, never during warmup.
-- **Disk-cached catalog** — `openrouter_catalog._catalog()` reads `data/model_catalog.json`
+- **Disk-cached catalog** — the OpenRouter catalog's `_catalog()` (`app/llm/providers/openrouter/catalog.py`) reads `data/model_catalog.json`
   (TTL 24h) before any network fetch, taking the OpenRouter `/models` call off the
   path; a miss stays conservative (permissive gating), never wrong sizing.
 - See `docs/planning/24-fast-startup.md`. (MCP connect backgrounding is F25.)
 
-### LLM Adapter & Provider Abstraction
+### LLM Adapter & Provider Registry
 
-`app/llm/` decouples the graph from OpenRouter specifically — step one toward
-multi-provider support (only `openrouter` ships today; unknown providers fail
-fast rather than silently falling back).
+`app/llm/` decouples the graph from any single provider via a clean registry: the
+top level holds only cross-provider infrastructure, and everything
+provider-specific lives in a self-contained folder under `app/llm/providers/<name>/`
+so a new native provider is drop-in (a new folder + one registry line).
+`openrouter` and `anthropic` both ship live today; unknown providers fail fast
+rather than silently falling back.
 
-- **`LLMAdapter`** (`app/llm/adapter.py`) — an ABC wrapping a LangChain `Runnable`:
-  `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools(tools) -> LLMAdapter` (returns
-  a new immutable instance, never mutates in place), `model` property,
-  `context_window()` / `max_output_tokens()` / `supports(parameter)`, and
-  classmethod `build(*, model, api_key, base_url, headers=None, max_tokens=None,
-  reasoning_effort=None, temperature=None, retry_cfg=None)`.
-- **`app/llm/factory.py`** — `build_adapter(provider, *, model, ...)` is a thin
-  registry (`_ADAPTERS = {"openrouter": OpenrouterAdapter}`) dispatching to
-  `cls.build(...)`; unknown provider raises `ValueError`. Provider is selected
-  per agent via `meta.yaml`'s `provider:` field (`AgentProfile.provider`, default
-  `None` → `openrouter`).
-- **`app/llm/openrouter_adapter.py`** — the only shipped adapter; owns all the
-  OpenRouter-specific kwargs-gating logic (`max_completion_tokens`, `reasoning`
-  via `extra_body`, gated by `supports_parameter`) that used to live inline in
-  `app/core/config.py`.
-- **`app/core/config.py` is now a thin wrapper** — `get_llm()` / `get_agent_llm()`
-  / `get_summary_llm()` / `get_reflection_llm()` keep identical signatures and
-  call sites, resolve env-fallback precedence (model, reasoning effort), thread
-  `profile.load_retry_config()` and `profile.provider` through, then delegate to
-  `app.llm.factory.build_adapter(...)` — returning an `OpenrouterAdapter` instead
-  of a raw `ChatOpenAI`.
-- **`app/llm/openrouter_catalog.py`** — the renamed `app/core/model_specs.py`
-  (same `ModelSpec` / disk-cached `/models` fetch / `get_context_length` /
-  `get_max_completion_tokens` / `supports_parameter` / `supports_multimodal`),
-  plus a `provider` field on `ModelSpec` (parsed from the `id` vendor prefix) and
-  `list_model_ids(provider=None)` / `list_providers()` filtering. Old disk caches
-  without a `provider` key still load — `_spec_from_dict` derives it from `id`.
+- **`app/llm/adapter.py`** — the `LLMAdapter` ABC wrapping a LangChain `Runnable`:
+  `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools(tools) -> LLMAdapter` (a new
+  immutable instance, never mutates in place), `model` property, `context_window()`
+  / `max_output_tokens()` / `supports(parameter)`, and classmethod `build(*, model,
+  connection, params, retry_cfg=None)` — the normalized construction contract (a
+  resolved `Connection` + `GenParams`, not raw kwargs).
+- **`app/llm/models.py`** — the normalized contracts every provider fills in:
+  `Connection`, `GenParams`, the `ConnectionResolver` + `CapabilitySource`
+  protocols, and `ProviderSpec(name, adapter_loader, capabilities, connection,
+  stub=False)`. **`adapter_loader` is a lazy thunk** (`Callable[[], type[LLMAdapter]]`),
+  not the class — so constructing/reading a `ProviderSpec` (hence every capability
+  lookup through the facade) never imports the adapter's heavy provider SDK
+  (`langchain_openai` → torch). Only `build_adapter` calls the loader.
+- **`app/llm/registry.py`** — the ONE central place: `_PROVIDERS: dict[str,
+  ProviderSpec]` (both `openrouter` and `anthropic` registered, `stub=False`),
+  `get_provider()` (unknown →
+  `ValueError`, no silent fallback), and `build_adapter(provider, *, model,
+  max_tokens=None, reasoning_effort=None, temperature=None, retry_cfg=None)` — it
+  resolves the connection from the provider's own `ConnectionResolver`, builds
+  `GenParams`, and calls `adapter_loader().build(...)`. **Reading the registry /
+  capabilities is torch-free; only building an adapter loads the provider SDK** —
+  so the graph build (compaction budget) and the first-run wizard's live model
+  list stay off the ~5.7s torch path. **Adding a provider = a new folder + one line
+  here.** Provider is selected per agent via `meta.yaml`'s `provider:` field
+  (`AgentProfile.provider`, default `None` → `openrouter`).
+- **`app/llm/capabilities.py`** — the provider-neutral capability facade
+  (`list_models` + `get_context_length` / `get_max_completion_tokens` /
+  `supports_parameter(model, parameter, …)` / `supports_multimodal`, each with a
+  trailing `provider=None`) that compaction + attachments + the TUI model pickers
+  call instead of importing a provider module. `provider=None` → default
+  (`openrouter`) → byte-identical. **Live source of truth:** each provider's
+  `CapabilitySource` reads from that provider's own authoritative source (OpenRouter
+  `/models`, Anthropic `/v1/models`, …), TTL-cached, so new models/capabilities
+  propagate automatically — a static value is a documented last resort only for a
+  datum a provider's API doesn't expose.
+- **Per-provider folders (self-contained)** — everything provider-specific lives in
+  `app/llm/providers/<name>/`: `adapter.py`, `catalog.py`, `connection.py`, and
+  `__init__.py` (the `PROVIDER` descriptor). The top `app/llm/` level holds only the
+  cross-provider infrastructure above (`adapter`/`models`/`registry`/`capabilities`)
+  — no provider-named modules. The shipped live provider is **`openrouter`**:
+  `catalog.py` is the low-level `/models` client (`ModelSpec`, disk-cached fetch,
+  `get_context_length`/`get_max_completion_tokens`/`supports_parameter`/
+  `supports_multimodal`/`list_model_ids`/`list_providers`; `ModelSpec` carries a
+  `provider` field parsed from the id vendor prefix) **plus** the
+  `OpenRouterCapabilities`/`CAPABILITIES` `CapabilitySource` over it; `adapter.py`
+  (`OpenrouterAdapter`) owns the OpenRouter kwargs-gating (`max_completion_tokens`,
+  `reasoning` via `extra_body`, gated by `supports_parameter`); `connection.py`
+  (`OpenRouterConnection`) reads `OPENROUTER_*` / `get_api_key()` at call time.
+- **`app/llm/providers/anthropic/`** — a **live, registered provider** (`stub=False`
+  in `_PROVIDERS`); `adapter.py` (`AnthropicAdapter`) wraps
+  `langchain_anthropic.ChatAnthropic` (`max_tokens` forced — Anthropic requires it —
+  and reasoning effort maps to `thinking`); `catalog.py` fetches the live
+  `/v1/models` list with a documented fallback for context/max-output (capabilities
+  Anthropic's API doesn't expose). Selectable per agent via `meta.yaml`'s
+  `provider:` field or the global default provider.
+- **`app/core/config.py`** stays a thin wrapper — `get_llm()` / `get_agent_llm()` /
+  `get_summary_llm()` / `get_reflection_llm()` keep their signatures, resolve
+  env-fallback precedence, thread `profile.load_retry_config()` + `profile.provider`,
+  then delegate to `app.llm.registry.build_adapter(...)` (returning an
+  `OpenrouterAdapter`). It no longer passes connection kwargs;
+  `OPENROUTER_BASE_URL`/`OPENROUTER_HEADERS`/`get_api_key()` stay defined there but
+  are consumed only by `OpenRouterConnection`.
+- **Global default provider** — `ZIRO_LLM_PROVIDER` (default `openrouter`) is the
+  provider an agent without a pinned `meta.yaml provider:` falls back to.
+  `config.get_default_provider()` / `get_default_model(provider)` /
+  `provider_api_key(provider)` resolve it, and each provider's key/model env names
+  (`OPENROUTER_API_KEY`/`ANTHROPIC_API_KEY`, `OPENROUTER_MODEL`/`ANTHROPIC_MODEL`)
+  live in `env_store.PROVIDER_ENV` — the config-free single source the wizard and
+  config both read. Cross-provider knobs are `ZIRO_*`
+  (`ZIRO_REASONING_EFFORT`/`ZIRO_MAX_RETRIES`/`ZIRO_RETRY_BASE_DELAY`), each with an
+  `OPENROUTER_*` back-compat fallback. An unknown `ZIRO_LLM_PROVIDER` degrades to
+  `openrouter` (never crashes). The provider-first wizard (`WizardScreen` +
+  `SettingsScreen` provider row) and the console `_wizard_console` both configure it.
+- **Provider↔model coupling** — provider and model resolve as ONE coupled pair,
+  never independent axes (which caused a provider-switch 404). An explicit model
+  choice wins and carries its provider (`capabilities.provider_of_model` — a
+  `/`→openrouter, `claude-*`→anthropic heuristic backstop); otherwise
+  provider-first: the provider decides and the model follows the agent pin only
+  when compatible, else the provider default (`config.compatible_model`, shared
+  by `get_agent_llm` + `TurnRunner`). In the TUI (the `TurnRunner` path), a
+  `/model` or `/settings` provider switch made in a thread overrides the agent's
+  pinned model, persists to `threads.json`
+  (`threads_index.set_thread_llm`/`thread_llm`), and is restored on resume; the
+  rich-REPL `ChatSession` is not yet provider-aware (deferred). `/model` lists
+  the *active* provider's catalog. See
+  `docs/superpowers/specs/2026-07-08-provider-model-coupling-design.md`.
+- See `docs/superpowers/specs/2026-07-02-llm-adapter-design.md`,
+  `docs/superpowers/specs/2026-07-03-catalog-provider-filter-design.md`, and
+  `docs/superpowers/specs/2026-07-07-llm-provider-registry-design.md`.
 - See `docs/superpowers/specs/2026-07-02-llm-adapter-design.md` and
   `docs/superpowers/specs/2026-07-03-catalog-provider-filter-design.md`.
 
@@ -332,16 +423,16 @@ a policy file (contrast with `ziro init --flavour`, below).
   `threads.json.pre-flavour.bak` — an atomic rename, never a delete — so the
   flavour-scoped index starts clean. One-time and idempotent: once the `.bak`
   exists, later calls are a no-op regardless of what the live index looks like.
-- **`/flavour [name]`** — no-arg lists the configured flavours + the current
-  one; `<name>` re-scopes the WHOLE session: activates the flavour, rebuilds
-  under its `default_agent`, mints a **fresh thread** (unlike the sticky
-  `/agent` switch — a flavour switch is a new memory/thread world), and
-  persists it via `users.set_last_flavour`. `ChatSession.rebuild_for_flavour` /
-  `TurnRunner.rebuild_for_flavour` share the method name so the one builtin
-  handler (`app/commands/builtins.py`) drives either front-end unchanged.
-  Listed in `SAFE_WHILE_BUSY_COMMANDS`; the TUI opens `FlavourPickerScreen` for
-  the no-arg form instantly even mid-turn (mirrors `/agent`/`/user`), deferring
-  the actual switch to the turn-end boundary via `_defer_or_run`.
+- **No in-chat flavour switch** — a flavour is chosen **once at launch** (the
+  `--flavour` flag, `Step.FLAVOUR`, `FlavourPickerScreen` in the launch flow)
+  and is **not switchable mid-chat**: there is deliberately no `/flavour`
+  command. `flavour` is listed in `RETIRED_COMMANDS`
+  (`app/commands/registry.py`), so typing `/flavour` in the REPL or TUI prints a
+  one-line redirect hint ("a flavour is chosen once at launch") rather than
+  rebuilding the session. To move to a different flavour, relaunch (or use the
+  in-chat `/agent`/`/thread`/`/user` switches within the current flavour). This
+  is why there is no `rebuild_for_flavour` on `ChatSession`/`TurnRunner` and
+  `flavour` is absent from `SAFE_WHILE_BUSY_COMMANDS`.
 - **Known limitation** — `ziro init --flavour` (`app/cli/init.py`, F22's
   separate bake-into-a-project tool) only writes a flavour's per-agent
   `policies` into the scaffolded project; it does **not** apply
@@ -350,8 +441,9 @@ a policy file (contrast with `ziro init --flavour`, below).
   — `ziro init --flavour` remains a convenience seed, not a full bake.
 - See `docs/superpowers/specs/2026-07-05-flavour-core-design.md` and
   `docs/superpowers/plans/2026-07-05-flavour-core.md` (phases A: the flavour
-  object + runtime overlay; B: selecting a flavour; C: scoping, `/flavour`,
-  fresh start).
+  object + runtime overlay; B: selecting a flavour; C: scoping + fresh start).
+  Note: the design docs describe a `/flavour` in-chat switch command that has
+  since been **removed** — a flavour is launch-only (see above).
 
 **Shared persona.** A flavour is a **folder**, `app/flavours/<name>/`
 (`flavour.yaml` + an optional sibling `persona.md`) — mirroring
@@ -506,6 +598,31 @@ keyed by `(agent_id, permission_fingerprint)`).
 - **Wiring** — `register_subagent_tools(registry, spawn_ctx, profile)` registers the
   tools in a second pass (after the registry exists) under namespace `subagent`; a
   late-bound `SpawnContext` carries `llm`/`store`/`checkpointer`/`registry`/`parent_core`.
+- **Provider-inherited model + policy-based failover** — a subagent runs on the
+  session's ACTIVE provider (carried in `RunnableConfig["configurable"]["provider"]`),
+  not a hardcoded/global one. Its model candidates + reasoning effort are resolved
+  by `orchestrator.resolve_subagent_run_config`: the subagent's own `*.agent.md`
+  `model:`/`reasoning_effort:` pin, else the parent's `subagent_policy.yaml`
+  `model_defaults[agent_id][provider]`, else `model_defaults["default"][provider]`,
+  else a `${EXECUTION_MODEL}` tier fallback (see Model Tiers below). `run_subagent`
+  walks the resulting candidate list — building the child graph per
+  `(provider, model, reasoning_effort)` on a fresh per-attempt thread and
+  **failing over** to the next candidate when a call errors
+  (`GraphRecursionError`/`GraphBubbleUp` excepted). The old `<PROVIDER>_SUBAGENT_MODELS`
+  CSV env var is retired.
+- **Model Tiers** — three role-based per-provider default models: `planning`,
+  `execution`, `fast_execution` (`ziro/state/env_store.py`'s `MODEL_TIERS`,
+  extensible by appending a tier name). Each resolves from
+  `<PROVIDER>_<TIER>_MODEL` (derived via `tier_env_var`, e.g.
+  `OPENROUTER_EXECUTION_MODEL`), collapsing to `<PROVIDER>_MODEL` when unset.
+  A `${TIER_MODEL}` token (e.g. `${EXECUTION_MODEL}`) is a whole-value match
+  usable in any `model:` field — a main agent's `meta.yaml`, a subagent's
+  `*.agent.md`, or code-first `AgentSpec.llm` — resolved against whichever
+  provider is active at build time (`ziro/llm/model_tiers.py`, wired through
+  `config.compatible_model`/`get_summary_llm`/`get_reflection_llm`). Reachable
+  in the TUI via `/settings` → Planning/Execution/Fast Execution Model rows
+  (prefilled from env, or pick from the live provider catalog); adding a
+  provider or a tier needs no per-name code anywhere in this chain.
 
 ### Web Fetch (F-webfetch)
 
@@ -715,8 +832,8 @@ tools (namespace `tasks`).
 ### Multimodal Input (F02)
 
 `app/io/attachments.py` — images attach via the `/img <path>` directive or CLI
-`--attach`. `build_human_message(text, paths, model, cfg)` checks
-`supports_multimodal(model)` (`app/llm/openrouter_catalog.py`): vision models get base64
+`--attach`. `build_human_message(text, paths, model, cfg, provider=None)` checks
+`supports_multimodal(model, provider)` (the `app/llm/capabilities.py` facade): vision models get base64
 data-URI image blocks in a multimodal `HumanMessage`; text-only models get a
 graceful notice. `AttachmentConfig` (`attachment_policy.yaml`): `enabled`,
 `max_image_bytes` (4MB default), `allowed_image_types`, notice strings. Loaded via
@@ -840,10 +957,14 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (`find_agent_mds`, `subagent_id_from_path`, `parse_agent_md` → frontmatter dict + Markdown body) |
 | `app/core/flavours.py` | `FlavourManifest` (`agents`, `default_agent`, `policies`, `shared_policies`, `persona`) + `load_flavour()` — the bundled `chat`/`research`/`safe` flavours (folder-per-flavour: `app/flavours/<name>/flavour.yaml` + sibling `persona.md`) and any project/user override |
 | `app/core/flavour_runtime.py` | Flavour-core: the process-level active flavour (`set_active_flavour`/`active_flavour`) + `flavour_overrides(agent_id, filename)` (in-memory `shared_policies`+`policies` merge, scope-only — never writes a file) |
+| `ziro/spec.py` | Phase 3: `AgentSpec`/`ToolConfig`/`Guardrails` — the frozen object tree `create_agent` builds and `ziro.profiles.load` parses YAML into |
+| `ziro/profiles/` | Phase 3: `load(agent_id_or_path) -> AgentSpec` (YAML→spec) + `SpecProfile` (spec → `AgentProfile` duck-type; carries `extra_tool_entries()` / `guardrail_backend_objects()` injection hooks) |
 | `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()` (returns new instance), `context_window()`/`max_output_tokens()`/`supports()`, classmethod `build()` |
-| `app/llm/factory.py` | `build_adapter(provider, *, model, ...)` — provider registry (`_ADAPTERS`, `DEFAULT_PROVIDER = "openrouter"`); unknown provider raises `ValueError` |
-| `app/llm/openrouter_adapter.py` | `OpenrouterAdapter` — the shipped `LLMAdapter`; owns OpenRouter kwargs-gating (`max_completion_tokens`, `reasoning` via `extra_body`) |
-| `app/llm/openrouter_catalog.py` | OpenRouter `/models` catalog cache (renamed from `app/core/model_specs.py`): `context_length`, `max_completion_tokens`, `supported_parameters`, `provider`; `supports_parameter()` gating, `list_model_ids(provider=)`/`list_providers()` |
+| `app/llm/models.py` | Normalized provider contracts — `Connection`, `GenParams`, `ConnectionResolver`/`CapabilitySource` protocols, `ProviderSpec` |
+| `app/llm/registry.py` | Central provider registry — `_PROVIDERS`, `get_provider()` (unknown → `ValueError`), `build_adapter(provider, *, model, ...)` (resolves connection via the provider's own `ConnectionResolver`); `DEFAULT_PROVIDER = "openrouter"` |
+| `app/llm/capabilities.py` | Provider-neutral capability facade — `list_models`/`get_context_length`/`get_max_completion_tokens`/`supports_parameter`/`supports_multimodal`, dispatched by provider (`provider=None` → default) |
+| `app/llm/providers/openrouter/` | The live provider, self-contained: `adapter.py` (`OpenrouterAdapter` + OpenRouter kwargs-gating), `catalog.py` (the `/models` client — `ModelSpec`/disk cache/`list_model_ids`/`supports_parameter`/… — **plus** `OpenRouterCapabilities`/`CAPABILITIES`), `connection.py` (`OpenRouterConnection`), `__init__.py` (`PROVIDER` descriptor) |
+| `app/llm/providers/anthropic/` | Live registered provider (`stub=False`): `adapter.py` wraps `langchain_anthropic.ChatAnthropic` (forced `max_tokens`, reasoning→`thinking`), `catalog.py` live `/v1/models` + documented context/max fallback, `connection.py`, `__init__.py` `PROVIDER` |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/node.py` | `make_compaction_node()`, `pick_split()` — orphan-safe boundary split + `RemoveMessage` emission |
 | `app/compaction/window.py` | `resolve_context_window` / `resolve_output_budget` / `usable_input_budget` / `trigger_tokens` / `target_tokens` |
@@ -889,7 +1010,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
 | `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek: `python -m app.tui.demo` / `textual serve "python -m app.tui.demo"` / `--real` |
 | `app/onboarding/` | F28: `env_store.py` (layered `.env` read/write, `load_env_layers()`), `users.py` (MRU users registry; flavour-core: `last_flavour`/`set_last_flavour`), `threads_index.py` (per-workspace thread metadata + one-time checkpoint backfill; flavour-core: `flavour` field on `record_turn`/`threads_for`, `_migrate_legacy_index()` safe `.bak` fresh start), `flow.py` (`FlowState`/`compute_steps()`/`finalize()`; flavour-core: `Step.FLAVOUR`/`apply_flavour_choice`), `prompts.py` (console renderer; flavour-core: `_flavour_console`), `validate.py` (`check_openrouter_key`) — torch-free, **config-free** (never imports `app.core.config`) |
-| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — theme + settings, live-swappable), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`/`FlavourPickerScreen`) — the first-run flow and the in-chat `/user`/`/thread`/`/agent`/`/flavour`/`/settings` commands |
+| `app/tui/screens/` | F28: `wizard.py` (`WizardScreen` — key/model/theme/advanced sections; `SettingsScreen` — theme + settings, live-swappable), `pickers.py` (`UserPickerScreen`/`ThreadPickerScreen`/`AgentPickerScreen`/`FlavourPickerScreen` — the latter used by the launch flow only; flavour is not switchable mid-chat) — the first-run flow and the in-chat `/user`/`/thread`/`/agent`/`/settings` commands |
 
 ### Planning docs
 

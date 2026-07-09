@@ -11,31 +11,70 @@ def iso(tmp_path, monkeypatch):
     (tmp_path / "ws").mkdir()
     monkeypatch.chdir(tmp_path)  # dev-checkout load_dotenv() reads .env from CWD
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    # persist_env() writes straight to os.environ (bypassing monkeypatch's own
+    # tracking) so a provider persisted mid-test would otherwise leak into
+    # every later test in the session — see test_onboarding_screens.py's same
+    # note for ZIRO_LLM_PROVIDER.
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
     return tmp_path
 
 
+def test_wizard_console_persists_provider_key_model(iso, monkeypatch):
+    """Console-wizard provider parity: provider → key → model, provider-aware
+    persistence (mirrors WizardScreen's provider/key/model section order)."""
+    import os
+
+    from app.onboarding import env_store, prompts
+    from app.onboarding.flow import FlowState
+
+    inputs = iter(["anthropic", "sk-ant", "claude-sonnet-5"])
+    monkeypatch.setattr("builtins.input", lambda *a: next(inputs))
+    monkeypatch.setattr(prompts.getpass, "getpass", lambda *a: next(inputs))
+
+    async def _ok(provider, key, *, transport=None):
+        return "ok"
+    monkeypatch.setattr(prompts, "check_provider_key", _ok)
+    monkeypatch.setattr(prompts, "_load_console_models", lambda p: ["claude-sonnet-5"])
+
+    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None)
+    try:
+        prompts._wizard_console(state)
+
+        env = env_store.read_env_file()
+        assert env["ZIRO_LLM_PROVIDER"] == "anthropic"
+        assert env["ANTHROPIC_API_KEY"] == "sk-ant"
+        assert env["ANTHROPIC_MODEL"] == "claude-sonnet-5"
+    finally:
+        os.environ.pop("ZIRO_LLM_PROVIDER", None)
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        os.environ.pop("ANTHROPIC_MODEL", None)
+
+
 def test_console_flow_first_run(iso, monkeypatch):
-    """Wizard key prompt (getpass) → user prompt → flavour pick → agent pick →
-    done. (Picking the "research" flavour keeps 2 agents in play, so the agent
-    step still runs — "chat"/"safe" would skip it, having only 1.)"""
+    """Wizard provider/key prompt (getpass) → user prompt → flavour pick →
+    agent pick → done. (Picking the "research" flavour keeps 2 agents in
+    play, so the agent step still runs — "chat"/"safe" would skip it, having
+    only 1.)"""
     from app.onboarding import prompts
     from app.onboarding.flow import build_initial_state
 
-    async def fake_check(key, *, transport=None):
+    async def fake_check(provider, key, *, transport=None):
         return "ok"
 
-    monkeypatch.setattr(prompts, "check_openrouter_key", fake_check)
+    monkeypatch.setattr(prompts, "check_provider_key", fake_check)
+    monkeypatch.setattr(prompts, "_load_console_models", lambda p: [])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-or-console")
-    # Enter skips the model prompt; "ribhu" = user id; "2" = the "research"
-    # flavour (chat, research, safe — alphabetical); "1" = first agent.
-    answers = iter(["", "ribhu", "2", "1"])
+    # Enter keeps the default "openrouter" provider; Enter skips the model
+    # prompt; "ribhu" = user id; "2" = the "research" flavour (chat, research,
+    # safe — alphabetical); "1" = first agent.
+    answers = iter(["", "", "ribhu", "2", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
     user, flavour, agent, thread = prompts.run_flow_console(state)
     assert user == "ribhu" and thread is None and agent and flavour == "research"
 
-    from app.onboarding.env_store import read_env_file
+    from ziro.state.env_store import read_env_file
 
     assert read_env_file()["OPENROUTER_API_KEY"] == "sk-or-console"
 
@@ -129,17 +168,20 @@ def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
     user env file → blank Enter keeps it, skipping validation entirely (the
     validator stub fails the test if called)."""
     from app.onboarding import prompts, users
-    from app.onboarding.env_store import persist_env, read_env_file
+    from ziro.state.env_store import persist_env, read_env_file
     from app.onboarding.flow import build_initial_state
 
     persist_env({"OPENROUTER_API_KEY": "sk-or-old1234"})
     users.touch_user("ribhu")  # last_user auto-applies → no USER step
 
-    async def boom(key, *, transport=None):
+    async def boom(provider, key, *, transport=None):
         raise AssertionError("validator must not run when keeping the saved key")
 
-    monkeypatch.setattr(prompts, "check_openrouter_key", boom)
+    monkeypatch.setattr(prompts, "check_provider_key", boom)
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "")
+    # Enter keeps the default "openrouter" provider (matches the saved key's
+    # provider); the blank-key shortcut returns before any model prompt.
+    monkeypatch.setattr("builtins.input", lambda prompt="": "")
 
     # flavour_flag pins the flavour (like agent_flag pins the agent) so the
     # FLAVOUR step — unresolved for a brand-new "ribhu" — doesn't need a
@@ -209,8 +251,8 @@ def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):
     """flavour-core invariant: the agent console prompt lists ONLY the active
     flavour's member agents, and the resolved pick is always one of them —
     an out-of-flavour agent is never offered."""
-    from app.core.agent_profiles import get_flavour
-    from app.core.flavour_runtime import set_active_flavour
+    from ziro.core.agent_profiles import get_flavour
+    from ziro.core.flavour_runtime import set_active_flavour
     from app.onboarding import prompts
     from app.onboarding.flow import FlowState
 

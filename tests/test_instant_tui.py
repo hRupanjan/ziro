@@ -39,6 +39,25 @@ def test_main_import_is_torch_free():
     )
 
 
+def test_resolving_a_provider_is_torch_free():
+    """Resolving a provider / reading capabilities must NOT pull torch. The registry
+    and capability facade reference the adapter through a lazy ``adapter_loader``
+    thunk, so only ``build_adapter`` loads a provider SDK (langchain_openai → torch).
+    This is what lets the first-run wizard show a live model list, and the graph
+    build size its compaction budget, without the 5.7s torch import. Fresh
+    subprocess so a session-loaded torch can't mask a regression."""
+    code = (
+        "import sys\n"
+        "from ziro.llm.registry import get_provider\n"
+        "get_provider('openrouter'); get_provider('anthropic')\n"
+        "sys.exit(1 if 'torch' in sys.modules else 0)"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, (
+        f"resolving a provider pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
+    )
+
+
 def test_silence_console_logging_does_not_import_transformers():
     """Regression: _silence_console_logging() (called before app.run paints) must NOT
     trigger the transformers import — that package init costs seconds and blocked the
@@ -60,7 +79,7 @@ def test_silence_console_logging_does_not_import_transformers():
 def test_startup_status_build_ready(monkeypatch):
     r = _make_runner(monkeypatch, interactive=True)
 
-    from app.core import embeddings as emb
+    from ziro.core import embeddings as emb
 
     class _Prov:
         def is_ready(self):

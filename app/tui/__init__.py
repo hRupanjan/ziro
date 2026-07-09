@@ -1,6 +1,6 @@
 """Ziro Textual TUI front-end (F12).
 
-A thin, long-lived front-end over :class:`app.cli.runner.TurnRunner`: read input
+A thin, long-lived front-end over :class:`ziro.runtime.runner.TurnRunner`: read input
 → ``run_turn`` with an async approval-modal renderer + an event sink → paint the
 transcript, side pane (todos + active tools), and status footer.
 
@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from app.cli.runner import TurnRunner
+    from ziro.runtime.runner import TurnRunner
 
 __all__ = ["run_app", "run_tui"]
 

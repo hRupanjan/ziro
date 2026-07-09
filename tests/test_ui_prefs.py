@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import app.core.ui_prefs as ui_prefs
+import ziro.core.ui_prefs as ui_prefs
 
 
 def test_theme_pref_round_trips(tmp_path, monkeypatch):

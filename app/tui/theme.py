@@ -23,7 +23,7 @@ from textual.theme import Theme
 if TYPE_CHECKING:
     from textual.app import App
 
-from app.core.paths import APP_DIR, PROJECT_ROOT
+from ziro.core.paths import PROJECT_ROOT
 
 # Back-compat carbon literals (some tests + the carbon palette reference these).
 AMBER = "#E8A33D"
@@ -112,8 +112,10 @@ def to_rich_theme(p: Palette) -> RichTheme:
 # The legacy carbon Textual Theme — seed the cache so to_textual_theme(carbon) is it.
 CARBON = to_textual_theme(BUILTIN_CARBON)
 
-# Discovery roots (module-level so tests can monkeypatch them).
-BUNDLED_THEMES = APP_DIR / "tui" / "themes"
+# Discovery roots (module-level so tests can monkeypatch them). Bundled themes
+# ship next to this module (app/tui/themes/) — file-relative, independent of
+# APP_DIR's bundled-data-root meaning (which now points at the ziro package).
+BUNDLED_THEMES = Path(__file__).resolve().parent / "themes"
 HOME_THEMES = Path.home() / ".ziro" / "themes"
 
 

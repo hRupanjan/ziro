@@ -13,13 +13,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.core import paths
+from ziro.core import paths
 
 
 def test_package_root_is_repo_root() -> None:
-    # parents[2] of app/core/paths.py == repo root, and it holds pyproject.toml.
+    # PACKAGE_ROOT is the monorepo root (holds pyproject.toml + packages/).
+    # APP_DIR is the bundled-data root — the ziro package dir post-move, no
+    # longer literally PACKAGE_ROOT / "app" (src-layout, see ZIRO_PKG_DIR).
     assert (paths.PACKAGE_ROOT / "pyproject.toml").is_file()
-    assert paths.APP_DIR == paths.PACKAGE_ROOT / "app"
+    assert paths.APP_DIR == paths.ZIRO_PKG_DIR
 
 
 def test_project_root_is_package_root_alias() -> None:
@@ -72,12 +74,51 @@ def test_user_root_honors_ziro_home(monkeypatch, tmp_path: Path) -> None:
 
 def test_fs_tools_anchor_to_workspace_root() -> None:
     # Confinement re-anchored from PROJECT_ROOT to WORKSPACE_ROOT (C2).
-    from app.fs import tools as fs_tools
+    from ziro.fs import tools as fs_tools
 
     assert hasattr(fs_tools, "WORKSPACE_ROOT")
 
 
 def test_shell_gate_anchors_to_workspace_root() -> None:
-    import app.tools.shell as shell
+    import ziro.tools.shell as shell
 
     assert hasattr(shell, "WORKSPACE_ROOT")
+
+
+def test_pkg_dir_is_the_ziro_package():
+    from ziro.core import paths
+
+    assert paths.ZIRO_PKG_DIR.name == "ziro"
+    assert (paths.ZIRO_PKG_DIR / "core" / "paths.py").is_file()
+
+
+def test_dev_checkout_roots_collapse_to_repo_root():
+    from ziro.core import paths
+
+    # Dev invariant: PACKAGE_ROOT is the workspace repo root (holds skills/).
+    assert (paths.PACKAGE_ROOT / "pyproject.toml").is_file()
+    assert (paths.PACKAGE_ROOT / "skills").is_dir()
+    assert paths.BUNDLED_SKILLS_DIR == paths.PACKAGE_ROOT / "skills"
+
+
+def test_bundled_data_lives_inside_the_package():
+    from ziro.core import paths
+
+    assert paths.AGENTS_DIR == paths.ZIRO_PKG_DIR / "agents"
+    assert (paths.AGENTS_DIR / "registry.yaml").is_file()
+    assert paths.BUNDLED_FLAVOURS_DIR == paths.ZIRO_PKG_DIR / "flavours"
+
+
+def test_find_repo_root_requires_this_monorepo(tmp_path, monkeypatch):
+    """A consumer repo with pyproject.toml + packages/ must NOT be detected as
+    the Ziro dev checkout when ziro is installed under its .venv."""
+    from ziro.core import paths
+
+    consumer = tmp_path / "userproj"
+    (consumer / "packages").mkdir(parents=True)
+    (consumer / "pyproject.toml").write_text("[project]\nname='x'\n")
+    fake_pkg = consumer / ".venv" / "Lib" / "site-packages" / "ziro"
+    fake_pkg.mkdir(parents=True)
+
+    monkeypatch.setattr(paths, "ZIRO_PKG_DIR", fake_pkg)
+    assert paths._find_repo_root() is None

@@ -60,6 +60,7 @@ acceptance criteria, testing, and a phased task checklist.
 | 25 | [Background MCP Connect + Startup Indicator](25-background-mcp-connect.md) — **SHIPPED** | I | — | 24 | M |
 | 26 | [Instant Usable TUI](26-instant-usable-tui.md) | I | — | 25 | M/L |
 | 27 | [Bash-Parity Shell + `write_file`](27-bash-parity-shell-and-write-file.md) | B | — (post-incident) | 10 (shipped) | M/L |
+| 29 | [LLM Provider Registry (pluggable adapters + capability facade)](29-llm-provider-registry.md) | A/LLM | 11 | F-adapter (shipped) | M |
 
 > **Batch 2 (15–19)** adds two new tracks — **F** (MCP & Connectivity, plan 18)
 > and **G** (Distribution & Packaging, plan 19) — plus three Track-E TUI add-ons
@@ -78,6 +79,15 @@ acceptance criteria, testing, and a phased task checklist.
 > Full design (shared by all four cards):
 > [`../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md`](../superpowers/specs/2026-06-26-sdk-capability-plane-flavours-design.md).
 > Per-feature plans (`20`–`23`) to be written via the writing-plans flow.
+
+> **Numbering note (28–29)** — plan **28** is intentionally absent: First-Run
+> Onboarding & Session Pickers (F28) shipped as a superpowers spec
+> ([`../superpowers/specs/2026-07-04-first-run-onboarding-design.md`](../superpowers/specs/2026-07-04-first-run-onboarding-design.md)),
+> not a numbered planning doc. **Batch 4 (29)** — **LLM Provider Registry** (F29):
+> pluggable per-provider adapters + a capability facade over the shipped LLM adapter
+> layer. Design + TDD plan:
+> [`../superpowers/specs/2026-07-07-llm-provider-registry-design.md`](../superpowers/specs/2026-07-07-llm-provider-registry-design.md)
+> · [`../superpowers/plans/2026-07-07-llm-provider-registry.md`](../superpowers/plans/2026-07-07-llm-provider-registry.md).
 
 ## Build order
 

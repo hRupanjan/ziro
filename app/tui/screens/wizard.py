@@ -1,11 +1,17 @@
 """F28 — the first-run setup wizard as a full-screen Textual screen.
 
-Sections: key (mandatory) → model → theme → advanced. Esc skips the current
-OPTIONAL section; Ctrl+A finishes early once the key is saved ("skip all").
-Each section persists atomically the moment it completes, so quitting
-mid-wizard loses nothing already entered."""
+Sections: provider → key (mandatory) → model → theme → advanced. Esc skips the
+current OPTIONAL section; Ctrl+A finishes early once the key is saved ("skip
+all"). Edits are STAGED, not written per-section: each section's Enter/select
+only stages its value (applying live, reversible effects like the theme preview
+and the provider that drives the model list) and nothing is written to disk until
+the wizard COMPLETES (_commit, from the two dismiss(True) sites). Abandoning the
+flow — double-Esc quit on the mandatory key, or Ctrl+B back off section one —
+never reaches _commit, so a half-finished run leaves the on-disk config
+untouched (no provider/model desync from an Enter'd-then-abandoned section)."""
 from __future__ import annotations
 
+import os
 from typing import ClassVar
 
 from textual import work
@@ -16,24 +22,46 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from app.onboarding.env_store import persist_env, read_env_file
+from ziro.state.env_store import MODEL_TIERS, PROVIDER_ENV, persist_env, resolve_api_key, tier_env_var
 from app.onboarding.flow import BACK
-from app.onboarding.validate import check_openrouter_key
+from app.onboarding.validate import check_provider_key
 
-WIZARD_SECTIONS: tuple[str, ...] = ("key", "model", "theme", "advanced")
+WIZARD_SECTIONS: tuple[str, ...] = ("provider", "key", "model", "theme", "advanced")
+# Model-tier sections ("planning_model", "execution_model", "fast_execution_model")
+# are Settings-only — reachable via WizardScreen(sections=(tier_section,)) from
+# SettingsScreen (see _SETTINGS_ROWS below), never part of the default
+# first-run sequence above (keeps first-run setup short; tier defaults are an
+# advanced, later tweak).
+TIER_SECTIONS: tuple[str, ...] = tuple(f"{tier}_model" for tier in MODEL_TIERS)
 
-# Curated, key-less shortlist (the OpenRouter catalog needs a working key).
-WIZARD_MODELS: list[str] = [
-    "google/gemini-2.5-flash-lite",
-    "google/gemini-2.5-flash",
-    "anthropic/claude-sonnet-4.5",
-    "openai/gpt-5-mini",
-    "deepseek/deepseek-chat-v3.1",
-]
+
+def _model_env_var(provider: str, sec: str) -> str:
+    """The env var a model-ish wizard section writes: "model" -> <PROVIDER>_MODEL,
+    "<tier>_model" -> <PROVIDER>_<TIER>_MODEL."""
+    if sec == "model":
+        return PROVIDER_ENV[provider]["model"]
+    return tier_env_var(provider, sec[: -len("_model")])
+
+
+def _load_model_ids(provider: str) -> list[str]:
+    """The live model list for ``provider`` (disk-cached, torch-free — the
+    capability facade never imports an adapter). Empty on an offline/uncached
+    first run, in which case the custom-id input still lets you set any model."""
+    try:
+        from ziro.llm.capabilities import list_models
+
+        return list_models(provider)
+    except Exception:  # noqa: BLE001 — a catalog read must never block setup
+        return []
 
 _TITLES = {
-    "key": "OpenRouter API key  ·  required",
+    "provider": "LLM provider  ·  Esc to skip",
+    "key": "API key  ·  required",
     "model": "Default model  ·  Esc to skip",
+    **{
+        f"{tier}_model": f"{tier.replace('_', ' ').title()} Model  ·  Esc to skip"
+        for tier in MODEL_TIERS
+    },
     "theme": "Theme  ·  Esc to skip",
     "advanced": "Langfuse & database  ·  Esc to skip",
 }
@@ -76,11 +104,25 @@ class WizardScreen(ModalScreen[bool | str]):
     WizardScreen OptionList { max-height: 8; margin-bottom: 1; }
     """
 
-    def __init__(self, sections: tuple[str, ...] = WIZARD_SECTIONS) -> None:
+    def __init__(
+        self, sections: tuple[str, ...] = WIZARD_SECTIONS, *, settings_mode: bool = False
+    ) -> None:
         super().__init__()
         self._sections = list(sections)
+        # settings_mode flips Esc from "skip this section forward" (the first-run
+        # flow, where skipping optional tail sections still finishes and commits the
+        # mandatory key) to "cancel the whole edit" (the /settings flow, where Esc is
+        # the standard modal-dismiss and must persist NOTHING — even a section already
+        # Enter'd this run). Set by SettingsScreen; first-run leaves it False.
+        self._settings_mode = settings_mode
         self._idx = 0
-        self._key_saved = bool(read_env_file().get("OPENROUTER_API_KEY"))
+        from ziro.core.config import get_default_provider
+
+        self._provider = get_default_provider()
+        # Detect an already-configured key across ALL env layers (repo .env /
+        # exported vars / ~/.ziro/.env), not just the user file — so a dev-mode key
+        # already in the env isn't re-prompted when switching provider.
+        self._key_saved = bool(resolve_api_key(self._provider))
         self._network_soft_fail = False  # validation unreachable → allow save-anyway
         self._theme_before: str | None = None  # palette to restore on theme-skip
         # Sections that REALLY persisted something this run — populated only at the
@@ -88,6 +130,20 @@ class WizardScreen(ModalScreen[bool | str]):
         # to decide whether an edit warrants a live rebind (a mere look must not
         # trigger a spurious llm rebuild / langfuse reset).
         self.sections_changed: set[str] = set()
+        # Staged edits — nothing is written to ~/.ziro/.env (or os.environ, or the
+        # theme pref file) until the wizard genuinely COMPLETES (_commit, called
+        # from the two dismiss(True) sites). A section's Enter/select stages here
+        # and applies only LIVE, reversible effects (the theme preview, self._provider
+        # driving the model list). Abandoning the flow — double-Esc quit on the
+        # mandatory key, or Ctrl+B BACK off the first section — never reaches _commit,
+        # so a half-finished run leaves the on-disk config untouched (fixes the
+        # provider/model desync where an Enter'd-then-abandoned provider used to
+        # persist without its key/model). Live catalog reads for a freshly-picked
+        # provider whose key is only staged (not yet in env) degrade to the
+        # custom-id input — an accepted first-run tradeoff of "nothing until submit".
+        self._staged: dict[str, str] = {}
+        self._staged_theme: str | None = None
+        self._all_models: list[str] = []  # live model list for the model section's filter
         # Bug fix: the key section (mandatory, no key saved yet) has no other way
         # out — Esc there used to be a dead-end no-op. First Esc arms this flag and
         # shows a hint instead; a SECOND CONSECUTIVE Esc quits the app outright. ANY
@@ -119,26 +175,62 @@ class WizardScreen(ModalScreen[bool | str]):
             for i, name in enumerate(self._sections)
         )
         self.query_one("#wizard-dots", Static).update(dots)
-        self.query_one("#wizard-title", Static).update(_TITLES[sec])
+        # /settings: Esc cancels the edit, it does not "skip" a section — say so.
+        title = _TITLES[sec].replace("Esc to skip", "Esc to cancel") if self._settings_mode else _TITLES[sec]
+        self.query_one("#wizard-title", Static).update(title)
         self.query_one("#wizard-status", Static).update("")
-        if sec == "key":
-            current = read_env_file().get("OPENROUTER_API_KEY", "")
+        if sec == "provider":
+            from ziro.llm.registry import available_providers
+
+            names = available_providers()
+            ol = OptionList(*[Option(p, id=p) for p in names], id="wizard-provider-list")
             hint = (
-                f"current: ····{current[-4:]}  (Enter keeps it)"
-                if current
-                else "Get one at openrouter.ai/keys — pasted input is hidden."
+                "Choose your LLM provider (Esc cancels — nothing changes):"
+                if self._settings_mode
+                else "Choose your LLM provider (Esc keeps the current default):"
             )
             body.mount(Static(hint))
-            body.mount(Input(password=True, placeholder="sk-or-…",
-                              id="wizard-key-input"))
-        elif sec == "model":
-            ol = OptionList(*[Option(m, id=m) for m in WIZARD_MODELS],
-                             id="wizard-model-list")
-            body.mount(Static("Pick a default model, type a custom id, or Esc:"))
             body.mount(ol)
-            body.mount(Input(placeholder="custom model id (optional) — Enter to set",
-                              id="wizard-model-input"))
+            # highlight the current default
+            if self._provider in names:
+                ol.highlighted = names.index(self._provider)
             ol.focus()
+        elif sec == "key":
+            # a key staged earlier this run (then backed into) wins over the on-disk one
+            current = self._staged.get(PROVIDER_ENV[self._provider]["key"]) or resolve_api_key(self._provider)
+            hint = (
+                f"{self._provider} key — current: ····{current[-4:]}  (Enter keeps it)"
+                if current
+                else f"{self._provider} API key — pasted input is hidden."
+            )
+            body.mount(Static(hint))
+            body.mount(Input(password=True, placeholder="sk-…",
+                              id="wizard-key-input"))
+        elif sec == "model" or sec in TIER_SECTIONS:
+            self._all_models = _load_model_ids(self._provider)
+            env_var = _model_env_var(self._provider, sec)
+            current = self._staged.get(env_var) or os.environ.get(env_var, "") or ""
+            if sec == "model":
+                hint = (
+                    "Type to filter the live model list, pick one, or type a custom id — Enter:"
+                    if self._all_models
+                    else "Catalog unavailable — type a model id (Enter), or Esc to skip:"
+                )
+            else:
+                from ziro.core.config import get_default_model
+
+                fallback = get_default_model(self._provider)
+                hint = (
+                    f"Optional — blank uses '{fallback}' (this provider's default model) "
+                    "for this tier. Type to filter, pick, or type a custom id — Enter:"
+                )
+            body.mount(Static(hint))
+            body.mount(Input(value=current, placeholder="filter or custom model id",
+                              id="wizard-model-input"))
+            # markup=False: model ids are external catalog data, not code markup.
+            body.mount(OptionList(id="wizard-model-list", markup=False))
+            self._refresh_model_options(current)
+            self.query_one("#wizard-model-input", Input).focus()
         elif sec == "theme":
             from app.tui.theme import active, discover_palettes
 
@@ -164,15 +256,62 @@ class WizardScreen(ModalScreen[bool | str]):
         if sec == "key":
             self.query_one("#wizard-key-input", Input).focus()
 
+    def _commit(self) -> None:
+        """Write everything staged this run to disk — the SINGLE persistence point,
+        reached only when the wizard completes normally (advancing past the last
+        section, or Ctrl+A skip-all after the key is set). Abandoning the flow never
+        calls this, so nothing is persisted."""
+        if self._staged:
+            persist_env(self._staged)
+        if self._staged_theme is not None:
+            from ziro.core.ui_prefs import set_theme_pref
+
+            set_theme_pref(self._staged_theme)
+
     def _advance(self) -> None:
         self._idx += 1
         if self._idx >= len(self._sections):
+            self._commit()
             self.dismiss(True)
             return
         self._show_section()
 
+    def _refresh_model_options(self, filt: str) -> None:
+        """Filter-as-you-type over the live model list (mirrors the in-chat
+        ModelPickerModal). Capped so a huge catalog stays responsive."""
+        ol = self.query_one("#wizard-model-list", OptionList)
+        ol.clear_options()
+        needle = filt.strip().lower()
+        shown = (
+            [m for m in self._all_models if needle in m.lower()]
+            if needle else self._all_models
+        )
+        for m in shown[:200]:
+            ol.add_option(Option(m, id=m))
+
     # ---- actions ------------------------------------------------------------
+    def _revert_theme_preview(self) -> None:
+        """Undo the live theme preview if we're on the theme section (a selection
+        keeps it; leaving without selecting must not strand an un-persisted palette)."""
+        if self._section() == "theme" and self._theme_before is not None:
+            try:
+                from app.tui.theme import apply_theme
+
+                apply_theme(self.app, self._theme_before)
+            except Exception:  # noqa: BLE001 — revert must never block the exit
+                pass
+
     def action_skip_section(self) -> None:
+        # /settings: Esc is a plain modal-cancel — revert any live preview and close
+        # WITHOUT committing, even a section Enter'd earlier this run. Nothing the
+        # sub-flow staged reaches disk (fixes "escaped the modal but it still changed
+        # the provider"). To APPLY a change in settings, complete the flow (Enter
+        # through its sections) or Ctrl+A.
+        if self._settings_mode:
+            self._esc_quit_armed = False
+            self._revert_theme_preview()
+            self.dismiss(False)
+            return
         if self._section() == "key" and not self._key_saved:
             if self._esc_quit_armed:
                 self.app.exit()
@@ -183,13 +322,7 @@ class WizardScreen(ModalScreen[bool | str]):
             )
             return
         self._esc_quit_armed = False
-        if self._section() == "theme" and self._theme_before is not None:
-            try:  # "Esc reverts": undo the live preview (a selection keeps it)
-                from app.tui.theme import apply_theme
-
-                apply_theme(self.app, self._theme_before)
-            except Exception:  # noqa: BLE001 — revert must never block the skip
-                pass
+        self._revert_theme_preview()
         self._advance()
 
     def action_skip_all(self) -> None:
@@ -199,14 +332,8 @@ class WizardScreen(ModalScreen[bool | str]):
                 "Enter the API key first, then you can skip the rest."
             )
             return
-        if self._section() == "theme" and self._theme_before is not None:
-            try:  # same "Esc reverts" contract as action_skip_section: ctrl+a
-                # from the theme section must not leave an un-persisted preview live.
-                from app.tui.theme import apply_theme
-
-                apply_theme(self.app, self._theme_before)
-            except Exception:  # noqa: BLE001 — revert must never block skip-all
-                pass
+        self._revert_theme_preview()  # ctrl+a from theme must not strand a preview
+        self._commit()
         self.dismiss(True)
 
     def action_back(self) -> None:
@@ -233,33 +360,37 @@ class WizardScreen(ModalScreen[bool | str]):
         # Typing — even a single character — is "any other interaction" and
         # disarms a pending double-Esc quit (see action_skip_section).
         self._esc_quit_armed = False
+        if event.input.id == "wizard-model-input" and (
+            self._section() == "model" or self._section() in TIER_SECTIONS
+        ):
+            self._refresh_model_options(event.value)
 
     async def on_input_submitted(self, event: Input.Submitted) -> None:
         self._esc_quit_armed = False
         sec = self._section()
         if event.input.id == "wizard-key-input":
             key = event.value.strip()
-            if not key and self._key_saved:
-                self._advance()  # keeping the existing key
+            if not key and resolve_api_key(self._provider):
+                self._advance()  # keep the already-configured key (any env layer)
                 return
             if not key:
                 self.query_one("#wizard-status", Static).update("Paste a key first.")
                 return
             self._validate_key(key)
-        elif event.input.id == "wizard-model-input" and sec == "model":
+        elif event.input.id == "wizard-model-input" and (sec == "model" or sec in TIER_SECTIONS):
             model = event.value.strip()
             if model:
-                persist_env({"OPENROUTER_MODEL": model})
-                self.sections_changed.add("model")
+                self._staged[_model_env_var(self._provider, sec)] = model
+                self.sections_changed.add(sec)
             self._advance()
 
     @work(exclusive=True)
     async def _validate_key(self, key: str) -> None:
         status = self.query_one("#wizard-status", Static)
         status.update("validating…")
-        verdict = await check_openrouter_key(key)
+        verdict = await check_provider_key(self._provider, key)
         if verdict == "ok" or (verdict == "network" and self._network_soft_fail):
-            persist_env({"OPENROUTER_API_KEY": key})
+            self._staged[PROVIDER_ENV[self._provider]["key"]] = key
             self._key_saved = True
             self.sections_changed.add("key")
             note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
@@ -267,21 +398,26 @@ class WizardScreen(ModalScreen[bool | str]):
             self._advance()
         elif verdict == "network":
             self._network_soft_fail = True
-            status.update("Could not reach openrouter.ai — press Enter again to save anyway.")
+            status.update("Could not reach the provider — press Enter again to save anyway.")
         else:
-            status.update("That key looks invalid (401 from OpenRouter) — check and retry.")
+            status.update("That key looks invalid — check it and retry.")
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self._esc_quit_armed = False
         sec = self._section()
-        if sec == "model" and event.option_list.id == "wizard-model-list":
-            persist_env({"OPENROUTER_MODEL": str(event.option.id)})
-            self.sections_changed.add("model")
+        if sec == "provider" and event.option_list.id == "wizard-provider-list":
+            self._provider = str(event.option.id)  # live: drives the model section's list
+            self._staged["ZIRO_LLM_PROVIDER"] = self._provider
+            self.sections_changed.add("provider")
+            self._advance()
+        elif (sec == "model" or sec in TIER_SECTIONS) and event.option_list.id == "wizard-model-list":
+            self._staged[_model_env_var(self._provider, sec)] = str(event.option.id)
+            self.sections_changed.add(sec)
             self._advance()
         elif sec == "theme" and event.option_list.id == "wizard-theme-list":
-            from app.core.ui_prefs import set_theme_pref
-
-            set_theme_pref(str(event.option.id))
+            # the palette is already applied LIVE (on_option_list_option_highlighted);
+            # stage the pref so it persists only if the wizard completes.
+            self._staged_theme = str(event.option.id)
             self.sections_changed.add("theme")
             self._advance()
 
@@ -305,15 +441,23 @@ class WizardScreen(ModalScreen[bool | str]):
                 "DATABASE_URL": self.query_one("#wizard-db-url", Input).value.strip(),
             }
             filled = {k: v for k, v in updates.items() if v}
-            persist_env(filled)
+            self._staged.update(filled)
             if filled:
                 self.sections_changed.add("advanced")
             self._advance()
 
 
 _SETTINGS_ROWS = [
-    ("key", "API key — OpenRouter credential (validated)"),
-    ("model", "Default model — used by agents without a pinned model"),
+    ("provider", "LLM provider — default provider + its key + model"),
+    ("key", "API key — the default provider's credential (validated)"),
+    ("model", "Default model — for the default provider"),
+    *[
+        (
+            f"{tier}_model",
+            f"{tier.replace('_', ' ').title()} model — tier override, blank uses the default model",
+        )
+        for tier in MODEL_TIERS
+    ],
     ("theme", "Theme — live preview + persisted"),
     ("advanced", "Langfuse & database — DATABASE_URL applies next launch"),
 ]
@@ -352,15 +496,19 @@ class SettingsScreen(ModalScreen[str | None]):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         section = str(event.option.id)
-        screen = WizardScreen(sections=(section,))
+        # The "provider" row opens the full provider sub-flow (provider → key →
+        # model), since switching provider usually means entering a new key and
+        # picking a model for it too — not just the bare provider picker.
+        sections = ("provider", "key", "model") if section == "provider" else (section,)
+        screen = WizardScreen(sections=sections, settings_mode=True)
 
         def _done(_ok: bool | str | None) -> None:
-            # Visited ≠ edited: an Esc-skipped section also dismisses True, and a
-            # B2 Ctrl+B (BACK) from a single-section wizard behaves the same way —
-            # both gate on the wizard's real-persist ledger, so merely opening or
-            # backing out of a section never triggers a spurious rebind (llm
-            # rebuild / langfuse reset).
-            if section in screen.sections_changed:
+            # Visited ≠ edited. Persistence now happens only when the sub-wizard
+            # COMPLETES (dismiss(True)); a Ctrl+B BACK returns the BACK sentinel with
+            # nothing written to disk, so it must never trigger a rebind even if a
+            # section was Enter'd-then-backed-out (its edit was staged, not committed).
+            # Gate on both a real completion AND the real-persist ledger.
+            if _ok is True and screen.sections_changed:
                 self._edited = section
 
         self.app.push_screen(screen, _done)

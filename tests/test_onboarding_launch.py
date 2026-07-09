@@ -71,7 +71,7 @@ async def test_tui_down_arrow_moves_selection_on_user_picker(iso, monkeypatch):
     from textual.widgets import OptionList
 
     from app.onboarding import users
-    from app.onboarding.fileio import atomic_write_json
+    from ziro.state.fileio import atomic_write_json
     from app.onboarding.flow import build_initial_state
     from app.tui.app import ZiroTUI
     from app.tui.screens.pickers import UserPickerScreen
@@ -222,7 +222,7 @@ def test_chat_once_requires_user_and_key(iso):
 
 async def test_tui_flow_thread_picker_delete_purges_via_checkpointer(iso, monkeypatch):
     """The launch-time ThreadPickerScreen wires on_delete to the brief-open
-    purge (app.memory.checkpointer.delete_thread, no live engine/session yet)
+    purge (ziro.memory.checkpointer.delete_thread, no live engine/session yet)
     — Del there still removes both the checkpoint (via a freshly-opened
     checkpointer) and the threads.json entry."""
     from contextlib import asynccontextmanager
@@ -250,7 +250,7 @@ async def test_tui_flow_thread_picker_delete_purges_via_checkpointer(iso, monkey
 
     stub = _StubCheckpointer()
 
-    import app.memory.checkpointer as cp_mod
+    import ziro.memory.checkpointer as cp_mod
 
     @asynccontextmanager
     async def fake_get_checkpointer():
@@ -316,7 +316,7 @@ def test_onboarding_imports_are_torch_and_config_free():
         "s = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)\n"
         "s.user_id = 'u'\n"
         "finalize(s)  # flow completion itself must also stay config-free\n"
-        "bad = [m for m in ('torch', 'app.core.config') if m in sys.modules]\n"
+        "bad = [m for m in ('torch', 'ziro.core.config') if m in sys.modules]\n"
         "sys.exit(1 if bad else 0)\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)

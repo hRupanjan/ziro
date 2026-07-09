@@ -4,7 +4,7 @@ from unittest.mock import MagicMock
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.store.memory import InMemoryStore
 
-from app.tools.registry import ToolRegistry
+from ziro.tools.registry import ToolRegistry
 
 
 def _make_config(user_id="test_user"):
@@ -19,7 +19,7 @@ def _make_node(nodes_mod, tmp_path, agent_config=None):
     custom system_prompt we pass an explicit default profile whose
     load_agent_config is overridden to return ``agent_config``.
     """
-    from app.core.agent_profiles import get_agent_profile
+    from ziro.core.agent_profiles import get_agent_profile
 
     store = InMemoryStore()
     fake_llm = MagicMock()
@@ -41,10 +41,10 @@ def test_agent_node_includes_custom_system_prompt(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     custom = "Always respond with exactly one sentence."
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
 
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, fake_llm = _make_node(nodes_mod, tmp_path, agent_config={"system_prompt": custom})
@@ -59,10 +59,10 @@ def test_agent_node_includes_custom_system_prompt(monkeypatch, tmp_path):
 def test_agent_node_no_custom_prompt_uses_base_system(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
 
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, fake_llm = _make_node(nodes_mod, tmp_path)
@@ -77,10 +77,10 @@ def test_agent_node_no_custom_prompt_uses_base_system(monkeypatch, tmp_path):
 def test_agent_node_binds_active_tools(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
 
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     from langchain_core.tools import tool
@@ -120,10 +120,10 @@ def test_agent_node_memory_key_flavour_beats_agent_id(monkeypatch, tmp_path):
     called with the flavour, not the live agent_id."""
     monkeypatch.chdir(tmp_path)
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
 
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, _fake_llm = _make_node(nodes_mod, tmp_path)
@@ -150,10 +150,10 @@ def test_agent_node_memory_key_falls_back_to_agent_id(monkeypatch, tmp_path):
     still gets agent_id, exactly like today."""
     monkeypatch.chdir(tmp_path)
 
-    import app.core.config as config
+    import ziro.core.config as config
     importlib.reload(config)
 
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
     importlib.reload(nodes_mod)
 
     node, _fake_llm = _make_node(nodes_mod, tmp_path)
@@ -175,7 +175,7 @@ def test_agent_node_memory_key_falls_back_to_agent_id(monkeypatch, tmp_path):
 def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
     """Same resolution at the save_memory tool site: flavour beats the live
     agent_id when both are present in the config."""
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
 
     store = InMemoryStore()
     recorded: dict = {}
@@ -197,7 +197,7 @@ def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
 def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
     """Backward compat: no flavour in config → save_memory still gets
     agent_id, exactly like today."""
-    import app.graph.nodes as nodes_mod
+    import ziro.graph.nodes as nodes_mod
 
     store = InMemoryStore()
     recorded: dict = {}

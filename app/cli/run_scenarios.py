@@ -27,13 +27,13 @@ import traceback
 from langchain_core.messages import HumanMessage
 from langchain_core.runnables import RunnableConfig
 
-from app.graph.graph import build_graph
-from app.graph.state import collect_turn_reply, extract_text
-from app.core.config import get_langfuse_handler, get_llm
-from app.memory.checkpointer import get_checkpointer
-from app.memory.store import get_store
-from app.tools.bootstrap import build_local_registry, ingest_mcp_tools
-from app.tools.mcp_client import build_mcp_tools
+from ziro.graph.graph import build_graph
+from ziro.graph.state import collect_turn_reply, extract_text
+from ziro.core.config import get_langfuse_handler, get_llm
+from ziro.memory.checkpointer import get_checkpointer
+from ziro.memory.store import get_store
+from ziro.tools.bootstrap import build_local_registry, ingest_mcp_tools
+from ziro.tools.mcp_client import build_mcp_tools
 
 
 def _user_turns(conv: list[dict]) -> list[dict]:

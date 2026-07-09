@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import pytest
 
-from app.core import agent_profiles as ap
-from app.core.agent_profiles import AgentProfile, get_agent_profile
+from ziro.core import agent_profiles as ap
+from ziro.core.agent_profiles import AgentProfile, get_agent_profile
 
 
 def _fakes() -> list[AgentProfile]:
@@ -55,7 +55,7 @@ def test_unknown_lists_names_and_ids(monkeypatch):
 
 
 def test_list_agent_profiles_filtered_by_flavour():
-    from app.core.agent_profiles import list_agent_profiles
+    from ziro.core.agent_profiles import list_agent_profiles
     ids = {p.agent_id for p in list_agent_profiles(flavour="research")}
     assert ids == {"researcher", "researcher_docker"}
     ids_chat = {p.agent_id for p in list_agent_profiles(flavour="chat")}

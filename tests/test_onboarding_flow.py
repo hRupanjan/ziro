@@ -137,7 +137,7 @@ def test_apply_flavour_choice_activates_and_refreshes_agent_count(iso):
     """apply_flavour_choice sets the process-wide active flavour (so downstream
     policy overlays/agent filtering see it) and refreshes agent_count to that
     flavour's OWN member-agent count, not the full agent tally."""
-    from app.core import flavour_runtime as fr
+    from ziro.core import flavour_runtime as fr
     from app.onboarding.flow import apply_flavour_choice
 
     s = _state(user_id="u", agent_count=5)  # pretend the unfiltered tally was 5
@@ -153,7 +153,7 @@ def test_apply_flavour_choice_scopes_thread_count(iso):
     flavour must not count, so the THREAD step is never offered/skipped on a
     stale, unfiltered tally."""
     from app.onboarding.flow import apply_flavour_choice
-    from app.onboarding.threads_index import record_turn
+    from ziro.state.threads_index import record_turn
 
     record_turn("u_default_aaaa0001", "u", "default", "hi", flavour="chat")
     record_turn("u_researcher_bbbb0002", "u", "researcher", "hi", flavour="research")
@@ -169,7 +169,7 @@ def test_apply_flavour_choice_persists_last_flavour(iso):
     persisted it, so ``apply_flavour_choice`` (the launch-flow path) re-asked
     every time."""
     from app.onboarding.flow import apply_flavour_choice
-    from app.onboarding.users import last_flavour
+    from ziro.state.users import last_flavour
 
     s = _state(user_id="u")
     apply_flavour_choice(s, "research")

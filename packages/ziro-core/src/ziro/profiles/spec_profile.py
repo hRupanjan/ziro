@@ -1,0 +1,241 @@
+"""``SpecProfile`` — adapt an ``AgentSpec`` to the ``AgentProfile`` duck-type.
+
+The engine consumes agents through ``profile.load_*()`` + a handful of
+attributes; this class serves those from spec objects instead of YAML files.
+Invariant: a ``SpecProfile`` NEVER reads project config layers — every ``load_*``
+returns the spec's object or a **library default** (loaders called with a
+guaranteed-missing sentinel path), so a spec-driven agent behaves identically
+regardless of cwd. Flavour overlays deliberately do not apply here.
+"""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from ziro.spec import AgentSpec
+
+if TYPE_CHECKING:
+    from langchain_core.tools import BaseTool
+
+    from ziro.clarify.models import ClarifyConfig
+    from ziro.compaction.models import CompactionConfig
+    from ziro.fs.models import FsConfig
+    from ziro.guardrails.models import GuardrailBackend, PolicyConfig
+    from ziro.handoff.models import HandoffConfig
+    from ziro.hooks.models import HooksConfig
+    from ziro.memory.models import MemoryConfig
+    from ziro.permissions.models import PermissionPolicy
+    from ziro.queue.models import QueueConfig
+    from ziro.subagents.models import SpawnPolicy
+    from ziro.tools.shell_models import ShellConfig
+    from ziro.voice.models import VoiceConfig
+    from ziro.webfetch.models import WebFetchConfig
+
+__all__ = ["SpecProfile", "CUSTOM_NAMESPACE"]
+
+# Injected BaseTool objects register under this namespace; their qualified
+# names are ``custom:<tool.name>``.
+CUSTOM_NAMESPACE = "custom"
+
+# Never exists on disk → every ziro.core.config loader takes its missing-file
+# branch and returns pure library defaults (no project-layer fallback). Anchored
+# to this file's own location (not cwd) so a coincidentally-named file in the
+# caller's working directory can never be picked up as config.
+_MISSING = Path(__file__).resolve().parent / "__ziro_missing__" / "__ziro_spec_defaults__.yaml"
+
+
+def _slug(name: str) -> str:
+    slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
+    return slug or "custom"
+
+
+class SpecProfile:
+    """Profile duck-type over an ``AgentSpec`` (see ``AgentProfile`` for the
+    contract). Plus two injection hooks the engine seams consume:
+    ``extra_tool_entries()`` and ``guardrail_backend_objects()``."""
+
+    provider: str | None = None
+    enabled: bool = True
+    config_dir: Path | None = None
+    agent_md_path: Path | None = None
+
+    def __init__(self, spec: AgentSpec) -> None:
+        self.spec = spec
+        self.agent_id = _slug(spec.name)
+        self.name = spec.name
+        self.description = spec.description
+        self.model = spec.llm if isinstance(spec.llm, str) else None
+        self.reasoning_effort = spec.reasoning_effort
+        self.skills: list[str] = []
+
+    # ---- persona / tools -------------------------------------------------
+
+    def load_agent_config(self) -> dict:
+        s = self.spec
+        cfg: dict = {}
+        if s.system_prompt:
+            cfg["system_prompt"] = s.system_prompt
+        if s.soul_prompt:
+            cfg["soul_prompt"] = s.soul_prompt
+        if s.intro:
+            cfg["intro"] = s.intro
+        if s.fallback_messages:
+            cfg["fallback_messages"] = list(s.fallback_messages)
+        return cfg
+
+    def load_tool_policy(self) -> dict:
+        t = self.spec.tools
+        core = [
+            entry if isinstance(entry, str) else f"{CUSTOM_NAMESPACE}:{entry.name}"
+            for entry in t.core
+        ]
+        return {
+            "core_tools": core,
+            "search_k": t.search_k,
+            "max_active": t.max_active,
+            "denylist": list(t.denylist),
+        }
+
+    def extra_tool_entries(self) -> "list[tuple[BaseTool, str]]":
+        t = self.spec.tools
+        objs = [entry for entry in t.core if not isinstance(entry, str)]
+        return [(obj, CUSTOM_NAMESPACE) for obj in objs] + [
+            (obj, CUSTOM_NAMESPACE) for obj in t.deferred
+        ]
+
+    # ---- guardrails --------------------------------------------------------
+
+    def load_policies(self) -> "PolicyConfig":
+        s = self.spec
+        if s.guardrails is not None:
+            return self._synthesized_policy()
+        if s.guardrail_policy is not None:
+            return s.guardrail_policy
+        from ziro.guardrails.policy_loader import load_policies
+
+        return load_policies(_MISSING)
+
+    def _synthesized_policy(self) -> "PolicyConfig":
+        from ziro.guardrails.models import PolicyConfig, PolicyRule
+
+        g = self.spec.guardrails
+        assert g is not None
+
+        def rules(side: str, count: int) -> list[PolicyRule]:
+            return [
+                PolicyRule(
+                    name=f"{side}_{i}",
+                    description=f"injected {side} backend {i}",
+                    refusal_message=g.refusal_message,
+                    backend=f"{side}_{i}",
+                )
+                for i in range(count)
+            ]
+
+        return PolicyConfig(
+            enable_input_guard=bool(g.input),
+            enable_output_guard=bool(g.output),
+            backends={},
+            input_rules=rules("custom_input", len(g.input)),
+            output_rules=rules("custom_output", len(g.output)),
+        )
+
+    def guardrail_backend_objects(self) -> "dict[str, GuardrailBackend]":
+        g = self.spec.guardrails
+        if g is None:
+            return {}
+        out: "dict[str, GuardrailBackend]" = {
+            f"custom_input_{i}": b for i, b in enumerate(g.input)
+        }
+        out.update({f"custom_output_{i}": b for i, b in enumerate(g.output)})
+        return out
+
+    # ---- policy objects: spec override or library default ------------------
+
+    def load_mcp_config(self) -> dict:
+        return {"servers": dict(self.spec.mcp_servers or {})}
+
+    def load_compaction_config(self) -> "CompactionConfig":
+        if self.spec.compaction is not None:
+            return self.spec.compaction
+        from ziro.core.config import load_compaction_config
+
+        return load_compaction_config(_MISSING)
+
+    def load_permissions(self) -> "PermissionPolicy":
+        if self.spec.permissions is not None:
+            return self.spec.permissions
+        from ziro.core.config import load_permissions_policy
+
+        return load_permissions_policy(_MISSING)
+
+    def load_hooks_config(self) -> "HooksConfig":
+        if self.spec.hooks is not None:
+            return self.spec.hooks
+        from ziro.core.config import load_hooks_config
+
+        return load_hooks_config(_MISSING)
+
+    def load_subagent_policy(self) -> "SpawnPolicy":
+        if self.spec.subagents is not None:
+            return self.spec.subagents
+        from ziro.core.config import load_subagent_policy
+
+        return load_subagent_policy(_MISSING)
+
+    def load_memory_config(self) -> "MemoryConfig":
+        from ziro.memory.models import MemoryConfig
+
+        if isinstance(self.spec.memory, MemoryConfig):
+            return self.spec.memory
+        from ziro.core.config import load_memory_config
+
+        return load_memory_config(_MISSING)
+
+    # ---- pure library defaults (not modeled on AgentSpec) -------------------
+
+    def load_attachment_config(self):
+        from ziro.core.config import load_attachment_config
+
+        return load_attachment_config(_MISSING)
+
+    def load_retry_config(self):
+        from ziro.core.config import load_retry_config
+
+        return load_retry_config(_MISSING)
+
+    def load_webfetch_config(self) -> "WebFetchConfig":
+        from ziro.core.config import load_webfetch_config
+
+        return load_webfetch_config(_MISSING)
+
+    def load_clarify_config(self) -> "ClarifyConfig":
+        from ziro.core.config import load_clarify_config
+
+        return load_clarify_config(_MISSING)
+
+    def load_fs_config(self) -> "FsConfig":
+        from ziro.core.config import load_fs_config
+
+        return load_fs_config(_MISSING)
+
+    def load_shell_config(self) -> "ShellConfig":
+        from ziro.core.config import load_shell_config
+
+        return load_shell_config(_MISSING)
+
+    def load_voice_config(self) -> "VoiceConfig":
+        from ziro.core.config import load_voice_config
+
+        return load_voice_config(_MISSING)
+
+    def load_queue_config(self) -> "QueueConfig":
+        from ziro.core.config import load_queue_config
+
+        return load_queue_config(_MISSING)
+
+    def load_handoff_config(self) -> "HandoffConfig":
+        from ziro.core.config import load_handoff_config
+
+        return load_handoff_config(_MISSING)

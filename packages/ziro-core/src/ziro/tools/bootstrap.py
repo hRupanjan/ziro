@@ -1,0 +1,197 @@
+"""Registry bootstrap — wire local tools + MCP tools into one ToolRegistry.
+
+Usage pattern (in main.py):
+
+    registry = build_local_registry(store)
+    mcp_tools = await build_mcp_tools()    # tools/mcp_client.py
+    ingest_mcp_tools(registry, mcp_tools)
+    graph = build_graph(llm, store, checkpointer, registry=registry)
+
+build_graph() also calls this automatically when no registry is passed,
+producing a local-only registry (useful for tests and offline runs).
+"""
+
+from __future__ import annotations
+
+from langchain_core.tools import BaseTool
+from langgraph.store.base import BaseStore
+
+from ziro.core.config import (
+    load_clarify_config,
+    load_fs_config,
+    load_handoff_config,
+    load_shell_config,
+    load_webfetch_config,
+)
+from ziro.tools.registry import ToolRegistry
+
+
+def register_optional_tool(registry: ToolRegistry, profile, namespace: str) -> None:
+    """Register a policy-gated optional tool into a live registry iff its policy is
+    enabled. Single source of truth for the bootstrap conditional AND the F21
+    capability ``on_enable`` hook. Idempotent: re-registering a present namespace
+    is a no-op."""
+    if namespace in registry.namespaces():
+        return
+    if namespace == "webfetch":
+        wcfg = profile.load_webfetch_config() if profile else load_webfetch_config()
+        if wcfg.enabled:
+            from ziro.webfetch.tool import make_webfetch_tools
+
+            for t in make_webfetch_tools(wcfg):
+                registry.register(t, "webfetch")
+    elif namespace == "shell":
+        scfg = profile.load_shell_config() if profile else load_shell_config()
+        if scfg.enabled:
+            from ziro.tools.shell import make_shell_tool
+
+            for t in make_shell_tool(scfg):
+                registry.register(t, "shell")
+    elif namespace == "fs_write":
+        fcfg = profile.load_fs_config() if profile else load_fs_config()
+        if fcfg.enabled and fcfg.allow_write:
+            from ziro.fs.tools import make_fs_write_tools
+
+            for t in make_fs_write_tools(fcfg):
+                registry.register(t, "fs_write")
+
+
+def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
+    """Create a ToolRegistry populated with all local (non-MCP) tools.
+
+    ``profile`` (optional ``AgentProfile``) selects per-agent config; without it
+    the project-root config files / library defaults are used.
+    """
+    from ziro.graph.nodes import make_memory_tools
+    from ziro.handoff.tools import make_handoff_tools
+    from ziro.rag.retriever import make_rag_tools
+    from ziro.tasks.tools import make_todo_tools
+
+    registry = ToolRegistry()
+    for t in make_rag_tools():
+        registry.register(t, "rag")
+    for t in make_memory_tools(store):
+        registry.register(t, "memory")
+    for t in make_todo_tools():
+        registry.register(t, "tasks")
+    # read_file / grep / glob_files: cross-platform local file tools under "fs".
+    # On by default (FsConfig.enabled), path-confined to the project root.
+    fcfg = profile.load_fs_config() if profile is not None else load_fs_config()
+    if fcfg.enabled:
+        from ziro.fs.tools import make_fs_tools
+
+        for t in make_fs_tools(fcfg):
+            registry.register(t, "fs")
+        # F27: mutating file tools under a SEPARATE "fs_write" namespace so the F06
+        # permission gate can `ask` (HITL) on writes while reads stay `allow`.
+        if fcfg.allow_write:
+            from ziro.fs.tools import make_fs_write_tools
+
+            for t in make_fs_write_tools(fcfg):
+                registry.register(t, "fs_write")
+    # F07 Human Handoff: register request_handoff under "handoff", gated by the
+    # per-agent handoff_policy.yaml `enabled` flag (off → tool unregistered).
+    hcfg = profile.load_handoff_config() if profile is not None else load_handoff_config()
+    if hcfg.enabled:
+        for t in make_handoff_tools(hcfg):
+            registry.register(t, "handoff")
+    # F-webfetch: register web_fetch under "webfetch" (deferred tool), gated by the
+    # per-agent webfetch_policy.yaml `enabled` flag. Single source of truth for the
+    # gate + the F21 capability on_enable hook (register_optional_tool).
+    register_optional_tool(registry, profile, "webfetch")
+    # ask_user_question: register under "clarify" (core tool), gated by the
+    # per-agent clarify_policy.yaml `enabled` flag (off → tool unregistered).
+    ccfg = profile.load_clarify_config() if profile is not None else load_clarify_config()
+    if ccfg.enabled:
+        from ziro.clarify.tools import make_clarify_tools
+
+        for t in make_clarify_tools(ccfg):
+            registry.register(t, "clarify")
+    # F10 Shell: registered ONLY when the agent's policy enables it. Off by default,
+    # so the tool is not even discoverable. Qualified name "shell:run_shell" (F06
+    # default-deny key). Single source of truth (register_optional_tool) shared with
+    # the F21 capability on_enable hook.
+    scfg = profile.load_shell_config() if profile is not None else load_shell_config()
+    register_optional_tool(registry, profile, "shell")
+    if scfg.enabled:
+        from loguru import logger
+
+        logger.warning(
+            "run_shell REGISTERED for agent '{}' (mode={}). Ensure permissions.yaml "
+            "allow+ask gates shell:run_shell.",
+            getattr(profile, "agent_id", "?"),
+            scfg.mode,
+        )
+    # Monorepo phase 3 (create_agent): a SpecProfile carries consumer-supplied
+    # BaseTool objects; register them under their declared namespaces. Plain
+    # AgentProfiles don't have the hook — duck-typed, zero cost for YAML agents.
+    extra = getattr(profile, "extra_tool_entries", None)
+    if callable(extra):
+        for tool_obj, namespace in extra():
+            registry.register(tool_obj, namespace)
+    return registry
+
+
+def register_subagent_tools(registry: ToolRegistry, spawn_ctx, profile=None) -> None:
+    """Register the F09 subagent tools under the ``subagent`` namespace.
+
+    Called in a *second* pass after the registry + parent graph exist (the
+    bootstrap chicken-and-egg: ``spawn_subagent`` needs the registry it lives in).
+    A no-op when the parent's ``subagent_policy.yaml`` has ``enabled: false``, so
+    callers that don't want subagents (tests, indexer CLI) get them simply absent.
+    """
+    from ziro.core.config import load_subagent_policy
+    from ziro.subagents.tool import make_subagent_tools
+
+    policy = profile.load_subagent_policy() if profile is not None else load_subagent_policy()
+    if not policy.enabled:
+        return
+    for t in make_subagent_tools(spawn_ctx, policy):
+        registry.register(t, "subagent")
+
+
+def ingest_mcp_tools(
+    registry: ToolRegistry,
+    mcp_tools_by_server: dict[str, list[BaseTool]],
+) -> None:
+    """Register MCP tools into an existing registry under their server namespaces.
+
+    Skips servers with empty tool lists (already handled by mcp_client).
+    """
+    for server_name, tools in mcp_tools_by_server.items():
+        for tool in tools:
+            registry.register(tool, namespace=server_name, source="mcp")
+        if tools:
+            from loguru import logger
+            logger.info(
+                "Registered {} MCP tool(s) from server '{}'", len(tools), server_name
+            )
+
+
+def reingest_mcp_server(
+    registry: ToolRegistry,
+    server_name: str,
+    tools: list[BaseTool],
+) -> tuple[int, int]:
+    """Replace a single MCP server's tools in the registry, idempotently (F18).
+
+    Unregisters every tool currently under ``server_name`` then registers the
+    freshly fetched ``tools`` under the same namespace with ``source="mcp"``.
+    Re-runnable: calling twice with the same tools yields the same registry state
+    (no duplicates). Pass ``tools=[]`` to disconnect (pure removal).
+
+    Returns (removed_count, added_count).
+    """
+    removed = registry.unregister_namespace(server_name)
+    for tool in tools:
+        registry.register(tool, namespace=server_name, source="mcp")
+    if tools:
+        from loguru import logger
+
+        logger.info(
+            "Re-ingested {} MCP tool(s) for server '{}' (removed {} stale)",
+            len(tools),
+            server_name,
+            len(removed),
+        )
+    return len(removed), len(tools)

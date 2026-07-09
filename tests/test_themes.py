@@ -77,10 +77,10 @@ def test_load_palette_rejects_missing_slot(tmp_path: Path):
 
 
 def test_bundled_theme_files_load():
-    from app.core.paths import APP_DIR
+    from app.tui.theme import BUNDLED_THEMES
 
     for name in ("carbon", "nord", "gruvbox"):
-        p = load_palette(APP_DIR / "tui" / "themes" / f"{name}.yaml")
+        p = load_palette(BUNDLED_THEMES / f"{name}.yaml")
         assert p.name == name
 
 
@@ -195,7 +195,7 @@ def test_sidepane_recolors_on_theme_switch():
 
 
 def test_resolve_initial_theme_precedence(monkeypatch):
-    import app.core.ui_prefs as ui_prefs
+    import ziro.core.ui_prefs as ui_prefs
     from app.main import _resolve_initial_theme
 
     monkeypatch.setattr(ui_prefs, "get_theme_pref", lambda: "nord")

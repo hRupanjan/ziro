@@ -1,0 +1,416 @@
+"""Subagent orchestration — build (cached), isolate, run, persist (F09).
+
+A subagent is a child agent profile run behind the ``spawn_subagent`` tool. The
+orchestrator drives a *plain* ``build_graph`` output imperatively via ``ainvoke``
+(the tool node is already async), so the parent graph topology is unchanged.
+
+Safety rails (all enforced here, before any compile/LLM where possible):
+
+  * **Depth limit** — ``config["subagent_depth"] >= policy.max_depth`` → ``depth_blocked``;
+    the child config carries ``depth + 1`` so grandchildren are bounded.
+  * **Spawn cap** — ``len(state["subagent_runs"]) >= policy.max_spawns_per_thread`` → ``cap``.
+  * **Allow/deny** — denylist + (optional) allowlist + disabled child profile → ``denied``.
+  * **Permission inheritance** — child tool rights = intersection of the child
+    profile's tool policy and the parent's *current* rights (inherit, never widen).
+  * **Recursion bound** — the child graph runs with ``recursion_limit`` so a stuck
+    child surfaces as ``recursion`` instead of hanging.
+  * **Thread namespacing** — child runs on ``f"{parent_thread}::sub::{agent_id}::{n}"``,
+    with a fresh per-attempt suffix (``::m{i}``) when the orchestrator fails over
+    across candidate models (see ``run_subagent``).
+
+Provider/model: a child runs on the session's ACTIVE provider
+(``config["provider"]``, falling back to ``get_default_provider()``) and walks
+an ordered candidate list resolved by ``resolve_subagent_run_config`` — the
+subagent's own ``.agent.md`` pin, else the parent's ``subagent_policy.yaml``
+``model_defaults`` table, else a ``${EXECUTION_MODEL}`` tier fallback — failing
+over to the next candidate on any non-recursion, non-interrupt exception.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+from langchain_core.messages import HumanMessage
+from langgraph.errors import GraphBubbleUp, GraphRecursionError
+from loguru import logger
+
+from ziro.core.agent_profiles import get_subagent_profile
+from ziro.graph.graph import build_graph
+from ziro.graph.state import extract_text
+from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
+
+if TYPE_CHECKING:
+    from langchain_core.runnables import RunnableConfig
+    from langgraph.store.base import BaseStore
+
+    from ziro.tools.registry import ToolRegistry
+
+
+@dataclass
+class SpawnContext:
+    """Shared deps the orchestrator needs to build & run a child graph.
+
+    Late-bound: populated after the registry + parent graph exist (see
+    ``bootstrap.register_subagent_tools`` / ``main.py``). The ``store`` and
+    ``checkpointer`` are the SAME backend instances the parent uses (Sqlite/FAISS in
+    Dev, Postgres/PGVector in Prod); only ``thread_id`` differs per child.
+    """
+
+    llm: object
+    store: "BaseStore"
+    checkpointer: object
+    registry: "ToolRegistry"
+    parent_core: list[str] = field(default_factory=list)
+
+
+# Process-lifetime cache: compiling a child graph per spawn is the dominant cost
+# risk (the XL concern). Keyed by (agent_id, permission_fingerprint, provider, model)
+# so repeat spawns under identical rights + provider/model are free, while distinct
+# rights or a different failover candidate compile distinctly.
+_GRAPH_CACHE: dict[tuple[str, str, "str | None", str, "str | None"], object] = {}
+
+
+def reset_subagent_cache() -> None:
+    """Dev hook: clear the compiled-graph cache (e.g. after editing a child config)."""
+    _GRAPH_CACHE.clear()
+
+
+def _fingerprint(rights: set[str]) -> str:
+    """Order-insensitive, stable hash of the restricted rights set (cache key)."""
+    joined = "|".join(sorted(rights))
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+
+
+# ---------------------------------------------------------------------------
+# Permission inheritance (F06 dependency): inherit, never widen
+# ---------------------------------------------------------------------------
+
+def resolve_parent_rights(
+    state: dict,
+    config: "RunnableConfig",
+    *,
+    parent_core: list[str] | None = None,
+    registry: "ToolRegistry | None" = None,
+) -> set[str]:
+    """The parent's *current* tool rights — the hard ceiling for any child.
+
+    Until plan 06's formal ``Rights`` lands, the ceiling is the parent's bound +
+    active set: its profile core tools (``parent_core``), its active deferred tools
+    (``state["active_tools"]``), and any thread-granted permissions
+    (``state["tool_permissions"]``). A child can only *narrow* this.
+    """
+    rights: set[str] = set(parent_core or [])
+    rights.update(state.get("active_tools", []) or [])
+    rights.update(state.get("tool_permissions", []) or [])
+    return rights
+
+
+def resolve_child_allowed(
+    registry: "ToolRegistry",
+    child_policy: dict,
+    parent_rights: set[str],
+) -> set[str]:
+    """Intersection of the child profile's tool policy and the parent's rights.
+
+    The child's declared core tools are its *requested* surface; the parent's rights
+    are the ceiling. The result is what the child may bind / discover / load — never
+    wider than what the parent currently holds. Namespace tokens (``rag`` / ``rag:*``)
+    in the child's policy are expanded against the full registry first.
+    """
+    child_requested = set(registry.expand(list(child_policy.get("core_tools", []) or [])))
+    return {q for q in child_requested if q in parent_rights}
+
+
+# ---------------------------------------------------------------------------
+# Cached child-graph build (reuses build_graph verbatim)
+# ---------------------------------------------------------------------------
+
+def get_child_graph(
+    agent_id: str,
+    parent_rights: set[str],
+    *,
+    store: "BaseStore",
+    checkpointer,
+    registry: "ToolRegistry",
+    provider: str | None,
+    model: str,
+    reasoning_effort: str | None = None,
+):
+    """An already-compiled child graph (cached) for ``agent_id`` under
+    ``parent_rights``, built on the ACTIVE ``provider`` + a specific ``model``
+    (the orchestrator walks the candidate list and rebuilds per model on failover).
+    Reuses the SINGLE ``build_graph`` entry point. Cache key includes
+    provider+model+reasoning_effort — two runs on the same model but a
+    different resolved effort must not share a cached binding."""
+    from ziro.compaction.window import resolve_output_budget
+    from ziro.core.config import get_llm
+
+    fp = _fingerprint(parent_rights)
+    key = (agent_id, fp, provider, model, reasoning_effort)
+    if key not in _GRAPH_CACHE:
+        profile = get_subagent_profile(agent_id)
+        allowed = resolve_child_allowed(registry, profile.load_tool_policy(), parent_rights)
+        child_registry = registry.view(allowed)
+        max_out = resolve_output_budget(model, profile.load_compaction_config(), provider)
+        child_llm = get_llm(
+            model, max_tokens=max_out,
+            reasoning_effort=reasoning_effort,
+            provider=provider, retry_cfg=profile.load_retry_config(),
+        )
+        _GRAPH_CACHE[key] = build_graph(
+            child_llm, store, checkpointer, registry=child_registry, profile=profile,
+            model=model, provider=provider,
+        )
+    return _GRAPH_CACHE[key]
+
+
+# ---------------------------------------------------------------------------
+# Allow / deny gating
+# ---------------------------------------------------------------------------
+
+def _is_allowed_child(agent_id: str, policy: SpawnPolicy) -> bool:
+    if agent_id in policy.denylist:
+        return False
+    if policy.allowed_children and agent_id not in policy.allowed_children:
+        return False
+    # Disabled child profiles (or unknown ids) are rejected.
+    try:
+        profile = get_subagent_profile(agent_id)
+    except Exception:
+        return False
+    return bool(getattr(profile, "enabled", True))
+
+
+# ---------------------------------------------------------------------------
+# Handoff extraction + transcript persistence
+# ---------------------------------------------------------------------------
+
+def _extract_handoff(last_message) -> tuple[str, list[str]]:
+    """Parse a trailing ``HANDOFF:`` block if present; else fall back to the last AI
+    message text. Never returns empty (resilience over a strict-JSON contract)."""
+    text = extract_text(getattr(last_message, "content", "")) if last_message is not None else ""
+    text = (text or "").strip()
+    if "HANDOFF:" in text:
+        summary = text.split("HANDOFF:", 1)[1].strip()
+        if summary:
+            return summary, []
+    if text:
+        return text, []
+    return "(subagent returned no textual answer)", []
+
+
+def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, messages: list) -> None:
+    """Persist the child's full transcript under ("subagent_runs", parent_thread).
+
+    Parent state holds only short refs, so checkpoints stay small. Best-effort —
+    a store failure must not fail the spawn (the summary already returned)."""
+    try:
+        rendered = []
+        for m in messages:
+            role = getattr(m, "type", "?")
+            rendered.append(f"[{role}] {extract_text(getattr(m, 'content', ''))}")
+        store.put(
+            ("subagent_runs", parent_thread),
+            run_id,
+            {"agent_id": agent_id, "run_id": run_id, "transcript": "\n".join(rendered)},
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("subagent transcript persist failed for {}: {}", run_id, exc)
+
+
+def load_transcript(store, config: "RunnableConfig", run_id: str, max_chars: int) -> str:
+    """Pull a past child run's full transcript by run_id (capped). Keyed by the
+    parent thread, so a child can only read transcripts under its own parent."""
+    parent_thread = config["configurable"]["thread_id"]
+    try:
+        item = store.get(("subagent_runs", parent_thread), run_id)
+    except Exception:
+        item = None
+    if item is None:
+        return f"No transcript found for run_id '{run_id}'."
+    text = str((item.value or {}).get("transcript", ""))
+    if len(text) > max_chars:
+        return text[:max_chars] + f"\n…(truncated at {max_chars} chars)"
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Model + reasoning-effort resolution (policy table, not a CSV failover list)
+# ---------------------------------------------------------------------------
+
+def resolve_subagent_run_config(
+    agent_id: str, provider: str, profile, policy: SpawnPolicy,
+) -> tuple[list[str], str | None]:
+    """Ordered model candidates (tier tokens resolved) + reasoning effort for
+    spawning ``agent_id`` under ``provider``.
+
+    Precedence, independently for model and reasoning_effort:
+      1. The subagent's own ``.agent.md`` frontmatter field, if set (model ->
+         wrapped as a 1-item list).
+      2. ``policy.model_defaults[agent_id][provider]``.
+      3. ``policy.model_defaults["default"][provider]``.
+      4. Tier fallback: ``[resolve_tier_model("execution", provider)]`` for
+         model, ``None`` (-> the OPENROUTER_REASONING_EFFORT env default
+         inside get_llm) for reasoning_effort.
+    """
+    from ziro.llm.model_tiers import resolve_model_token, resolve_tier_model
+
+    def _entry(key: str) -> SubagentModelDefault | None:
+        return (policy.model_defaults.get(key) or {}).get(provider)
+
+    entry = _entry(agent_id) or _entry("default")
+
+    if profile.model:
+        candidates = [resolve_model_token(profile.model, provider) or profile.model]
+    elif entry and entry.model:
+        candidates = [resolve_model_token(m, provider) or m for m in entry.model]
+    else:
+        candidates = [resolve_tier_model("execution", provider)]
+
+    reasoning_effort = getattr(profile, "reasoning_effort", None)
+    if reasoning_effort is None and entry is not None:
+        reasoning_effort = entry.reasoning_effort
+
+    return candidates, reasoning_effort
+
+
+# ---------------------------------------------------------------------------
+# The core: run a single child
+# ---------------------------------------------------------------------------
+
+async def run_subagent(
+    agent_id: str,
+    task: str,
+    *,
+    state: dict,
+    config: "RunnableConfig",
+    spawn_ctx: SpawnContext,
+    policy: SpawnPolicy,
+) -> SubagentRunResult:
+    cfg = config["configurable"]
+    depth = cfg.get("subagent_depth", 0)
+    parent_thread = cfg["thread_id"]
+    spawns_used = len(state.get("subagent_runs", []) or [])
+
+    # --- gating (cheap, before any compile/LLM) ---
+    if not policy.enabled or depth >= policy.max_depth:
+        return SubagentRunResult(
+            run_id="-", agent_id=agent_id, status="depth_blocked",
+            summary="Subagent dispatch not permitted at this depth.",
+        )
+    if not _is_allowed_child(agent_id, policy):
+        return SubagentRunResult(
+            run_id="-", agent_id=agent_id, status="denied",
+            summary=f"'{agent_id}' may not be spawned here (denylist/allowlist/disabled).",
+        )
+    if spawns_used >= policy.max_spawns_per_thread:
+        return SubagentRunResult(
+            run_id="-", agent_id=agent_id, status="cap",
+            summary="Spawn budget exhausted for this thread.",
+        )
+
+    # --- permission inheritance: child can only NARROW parent rights ---
+    parent_core = list(getattr(spawn_ctx, "parent_core", []) or [])
+    parent_rights = resolve_parent_rights(
+        state, config, parent_core=parent_core, registry=spawn_ctx.registry
+    )
+
+    # --- active-provider inheritance + ordered-model failover ---
+    from ziro.core.config import get_default_provider
+
+    run_id = f"{parent_thread}::sub::{agent_id}::{spawns_used + 1}"
+    active_provider = cfg.get("provider") or get_default_provider()
+    child_profile = get_subagent_profile(agent_id)
+    candidates, reasoning_effort = resolve_subagent_run_config(
+        agent_id, active_provider, child_profile, policy
+    )
+    # Skill scope (subagent-only): a child defined via ``*.agent.md`` may declare a
+    # ``skills:`` allowlist. Threaded into the child config so its search_skills /
+    # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
+    child_skills = list(getattr(child_profile, "skills", []) or [])
+    last_error: Exception | None = None
+    for i, model in enumerate(candidates):
+        # --- cached compile + isolated, per-attempt thread ---
+        child_graph = get_child_graph(
+            agent_id, parent_rights, store=spawn_ctx.store,
+            checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
+            provider=active_provider, model=model, reasoning_effort=reasoning_effort,
+        )
+        child_config: "RunnableConfig" = {
+            "configurable": {
+                "thread_id": f"{run_id}::m{i}",   # FRESH thread per attempt — no cross-attempt resume
+                "user_id": cfg.get("user_id", "default"),
+                "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
+                "subagent_depth": depth + 1,
+                "scoped_skills": child_skills,
+            },
+            "recursion_limit": policy.child_recursion_count_default,
+            "callbacks": config.get("callbacks", []),
+            "metadata": {**config.get("metadata", {}), "subagent_run_id": run_id, "subagent_depth": depth + 1},
+        }
+
+        try:
+            # Fresh, EMPTY child state — parent history never crosses the boundary.
+            final = await child_graph.ainvoke({"messages": [HumanMessage(content=task)]}, child_config)
+        except GraphRecursionError:
+            return SubagentRunResult(
+                run_id=run_id, agent_id=agent_id, status="recursion",
+                summary="Child hit its step limit before finishing.",
+            )
+        except GraphBubbleUp:
+            raise   # HITL interrupt / command — propagate, never fail over
+        except Exception as exc:  # noqa: BLE001 — a provider/model error → try the next candidate
+            last_error = exc
+            logger.warning("subagent run {} on model {} failed: {}; failing over", run_id, model, exc)
+            continue
+
+        messages = final.get("messages", []) if isinstance(final, dict) else []
+        last = messages[-1] if messages else None
+        summary, artifacts = _extract_handoff(last)
+        _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
+        return SubagentRunResult(
+            run_id=run_id, agent_id=agent_id, status="completed",
+            summary=summary, artifacts=artifacts,
+        )
+
+    return SubagentRunResult(
+        run_id=run_id, agent_id=agent_id, status="error",
+        summary=f"All {len(candidates)} candidate model(s) failed.",
+        error=str(last_error) if last_error else "unknown",
+    )
+
+
+async def run_subagents(
+    tasks: list[dict],
+    *,
+    state: dict,
+    config: "RunnableConfig",
+    spawn_ctx: SpawnContext,
+    policy: SpawnPolicy,
+) -> list[SubagentRunResult]:
+    """Parallel fan-out: run several children concurrently under a semaphore.
+
+    Gather-and-batch (no mid-run dribble); ordered by input. Each child still counts
+    toward the per-thread cap via the shared ``state["subagent_runs"]`` length plus
+    its index, so the batch cannot blow past ``max_spawns_per_thread``.
+    """
+    sem = asyncio.Semaphore(max(1, policy.max_parallel))
+    base_used = len(state.get("subagent_runs", []) or [])
+
+    async def _one(i: int, t: dict) -> SubagentRunResult:
+        async with sem:
+            # Synthesize a per-task spawns_used offset so namespacing + cap stay sane.
+            local_state = dict(state)
+            local_state["subagent_runs"] = list(state.get("subagent_runs", []) or []) + [
+                {"run_id": f"__pending_{j}", "agent_id": "?", "status": "pending", "summary": ""}
+                for j in range(i)
+            ]
+            return await run_subagent(
+                t["agent_id"], t["task"], state=local_state, config=config,
+                spawn_ctx=spawn_ctx, policy=policy,
+            )
+
+    return list(await asyncio.gather(*[_one(i, t) for i, t in enumerate(tasks)]))
