@@ -449,9 +449,33 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                self._fire_session_end()  # F30: teardown hook, before MCP cleanup
                 await self._cancel_mcp_task()  # F25: stop a bg connect first
                 if self.mcp_manager is not None:
                     await self.mcp_manager.aclose()
+
+    def _fire_session_end(self) -> None:
+        """F30: fire the ``session_end`` hook event once during ``session()``
+        teardown. Extracted from the ``finally`` block so it can be unit-tested
+        without a full graph build. Must never raise — a broken/misconfigured
+        hook must not break cleanup."""
+        try:
+            from ziro.hooks import HookRegistry, HookRunner
+            from ziro.hooks.models import HookContext, HookEvent
+
+            hook_runner = HookRunner(
+                HookRegistry.from_config(self.profile.load_hooks_config())
+            )
+            hook_runner.run(
+                HookEvent.session_end,
+                HookContext(
+                    event=HookEvent.session_end,
+                    state={},
+                    config={"agent_id": getattr(self.profile, "agent_id", None)},
+                ),
+            )
+        except Exception:  # noqa: BLE001 — teardown hook must never break cleanup
+            pass
 
     # ---- live session control (TUI /agent · /model · /thread) ----
 
