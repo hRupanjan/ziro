@@ -126,6 +126,12 @@ Screen {
     padding-top: 1;
 }
 .modal-actions Button { margin: 0 0 0 2; min-width: 10; }
+/* Flatten Textual's default 3-row Button (its `border-top/bottom: tall` fakes a
+   raised edge — the darker "extended bottom") into a clean single-row
+   typographic button across EVERY modal, same discipline as the
+   RadioButton/Checkbox flattening below. The variant fill (primary/error) stays;
+   only the fake bevel rows go. */
+ModalScreen Button { height: 1; border: none; }
 /* Visible keyboard focus on whichever control is active. */
 ModalScreen Button:focus { text-style: bold reverse; }
 
@@ -244,15 +250,7 @@ ApprovalModal, QuestionModal, SkillsModal, McpPanel, McpToolsModal, OAuthPromptM
 #mcp-table { height: auto; max-height: 12; background: $surface; margin-top: 1; }
 #mcp-detail { color: $secondary; padding: 1 0 0 0; }
 #mcp-actions { height: auto; padding-top: 1; align-horizontal: right; }
-/* Flatten Textual's default 3-row Button (its `border-top/bottom: tall` fakes a
-   raised edge — the "extended bottom") into a clean single-row typographic
-   button, same discipline as the RadioButton/Checkbox flattening above. */
-#mcp-actions Button {
-    margin: 0 0 0 2;
-    min-width: 10;
-    height: 1;
-    border: none;
-}
+#mcp-actions Button { margin: 0 0 0 2; min-width: 10; }  /* flatten via ModalScreen Button above */
 /* F17 tool-peek modal — scrollable list of one server's tools. */
 #mcp-tools {
     align: center middle;
