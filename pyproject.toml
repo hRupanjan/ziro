@@ -41,6 +41,7 @@ all = ["ziro-core[all]"]
 dev = [
     "mypy~=2.1.0",
     "pytest~=9.0.3",
+    "pytest-cov~=7.0.0",
     "types-pyyaml~=6.0.12",
     "grandalf~=0.8.0",
     "textual-dev~=1.8.0",
@@ -86,6 +87,27 @@ allow-direct-references = true
 # SCRIPT `ziro` (root package) and the import PACKAGE `ziro` (ziro-core)
 # coexist under the same distribution name by design.
 packages = ["app", "skills"]
+
+[tool.coverage.run]
+branch = true
+source = ["ziro", "app"]
+# The tests import the engine via the `ziro` package (ziro-core) and the
+# frontend via `app`; measure both. Omit generated + non-runtime files.
+omit = [
+    "*/_version.py",
+    "*/tests/*",
+    "*/__main__.py",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
