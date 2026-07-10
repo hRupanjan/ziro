@@ -104,3 +104,45 @@ def test_notification_dedupes_identical_repeated_payload(monkeypatch):
 
     assert len(fired) == 1  # identical payload repeated → dedupe still collapses to one
     I.set_interrupt_hook_runner(None)  # cleanup
+
+
+def test_child_build_graph_does_not_clobber_parent_interrupt_runner(monkeypatch):
+    """Regression: get_child_graph (spawn_subagent) calls build_graph synchronously
+    inside the parent turn's context. build_graph used to call
+    set_interrupt_hook_runner(runner) unconditionally on EVERY build, so building a
+    child graph overwrote the parent's already-registered runner (and reset its
+    notification dedupe set) with no restore — a later parent HITL interrupt would
+    then fire `notification` via the wrong (child) runner.
+
+    build_graph(..., register_interrupt_runner=False) — what get_child_graph now
+    passes — must leave the active interrupt-hook runner untouched."""
+    import ziro.graph.graph as g
+    import ziro.graph.interrupts as I
+
+    sentinel = object()
+    I.set_interrupt_hook_runner(sentinel)
+    try:
+        from ziro.core.agent_profiles import get_agent_profile
+        from ziro.memory.store import get_store
+
+        profile = get_agent_profile("default")
+        with get_store() as store:
+            import ziro.memory.checkpointer as cp  # noqa: F401
+
+            try:
+                # Mirrors get_child_graph's call: a bare object() llm is enough —
+                # set_interrupt_hook_runner (or its absence) happens early in
+                # build_graph, well before any LLM call; later wiring may fail on
+                # the fake llm and is irrelevant to this assertion.
+                g.build_graph(
+                    object(), store, None, profile=profile,
+                    register_interrupt_runner=False,
+                )
+            except Exception:
+                pass  # only the interrupt-runner registration matters here
+
+        # The module's active interrupt runner is still the parent's sentinel —
+        # the child build must not have replaced it.
+        assert I._hook_runner_var.get() is sentinel
+    finally:
+        I.set_interrupt_hook_runner(None)  # cleanup

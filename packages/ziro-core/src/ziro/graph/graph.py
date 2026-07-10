@@ -244,6 +244,7 @@ def build_graph(
     profile=None,
     model=None,
     provider=None,
+    register_interrupt_runner: bool = True,
 ):
     """Compile the agent graph.
 
@@ -264,6 +265,14 @@ def build_graph(
         provider: ACTIVE provider sizing the compaction window. None → falls
                   back to ``profile.provider`` — identical to pre-existing
                   behavior.
+        register_interrupt_runner: whether this build should become the
+                  process's active interrupt-hook runner (F30's
+                  ``set_interrupt_hook_runner``). Default True for every
+                  top-level build. A *child* build (``get_child_graph``, called
+                  synchronously inside a running parent turn) passes False so
+                  spawning a subagent never clobbers the parent's registered
+                  runner — otherwise a later parent HITL interrupt would fire
+                  `notification` via the wrong (child) runner.
     """
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -279,10 +288,12 @@ def build_graph(
 
     # F30: register this build's runner so raise_interrupt (interrupts.py) can
     # fire `notification` on a HITL pause — see the ContextVar-propagation
-    # caveat documented there.
-    from ziro.graph.interrupts import set_interrupt_hook_runner
+    # caveat documented there. Skipped for child builds (register_interrupt_runner
+    # =False) so spawning a subagent never overwrites the parent's active runner.
+    if register_interrupt_runner:
+        from ziro.graph.interrupts import set_interrupt_hook_runner
 
-    set_interrupt_hook_runner(runner)
+        set_interrupt_hook_runner(runner)
 
     if registry is None:
         # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.

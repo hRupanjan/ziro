@@ -255,11 +255,16 @@ def make_agent_node(
         intro = (agent_cfg.get("intro") or DEFAULT_INTRO).strip()
 
         # AGENTS.md (F31): fold the workspace's project instructions into the
-        # system prompt, top-level turns only — subagents set `scoped_skills`
-        # and must not inherit the parent workspace's instructions. Never break
-        # a turn on this: a load/parse failure degrades to no block.
+        # system prompt, top-level turns only — subagents must not inherit the
+        # parent workspace's instructions. Gate on `subagent_depth` (the
+        # orchestrator sets it to depth+1, i.e. >=1, on every child config;
+        # top-level configs never set it) rather than `scoped_skills`, which a
+        # subagent declaring no `skills:` also sets to an empty list — under
+        # the old `not cfg.get("scoped_skills")` gate that falsy `[]` let
+        # AGENTS.md leak into skill-less subagents. Never break a turn on
+        # this: a load/parse failure degrades to no block.
         project_instructions = ""
-        if not cfg.get("scoped_skills"):
+        if not cfg.get("subagent_depth"):
             try:
                 md = load_agents_md(profile.load_agents_md_config())
             except Exception:  # noqa: BLE001 — never break a turn on AGENTS.md

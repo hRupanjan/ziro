@@ -164,7 +164,7 @@ def get_child_graph(
         )
         _GRAPH_CACHE[key] = build_graph(
             child_llm, store, checkpointer, registry=child_registry, profile=profile,
-            model=model, provider=provider,
+            model=model, provider=provider, register_interrupt_runner=False,
         )
     return _GRAPH_CACHE[key]
 
