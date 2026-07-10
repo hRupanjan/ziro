@@ -589,3 +589,12 @@ def test_post_turn_does_not_fire_on_tool_call_reply():
     node(state, {"configurable": {"user_id": "u", "agent_id": "default"}})
 
     assert fired == []  # not a final reply
+
+
+def test_new_hook_events_exist_and_are_non_tool():
+    from ziro.hooks.models import HookEvent, TOOL_EVENTS
+
+    for name in ("session_end", "pre_compact", "subagent_stop", "notification"):
+        member = HookEvent(name)  # value == name
+        assert member.value == name
+        assert member not in TOOL_EVENTS  # non-tool: matcher ignored

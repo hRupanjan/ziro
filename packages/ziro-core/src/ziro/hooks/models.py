@@ -21,6 +21,10 @@ class HookEvent(str, Enum):
     post_tool = "post_tool"
     pre_model = "pre_model"
     post_model = "post_model"
+    session_end = "session_end"       # F30: session teardown
+    pre_compact = "pre_compact"       # F30: before compaction folds/drops
+    subagent_stop = "subagent_stop"   # F30: after a child subagent run
+    notification = "notification"     # F30: agent needs human attention (HITL raised)
 
 
 # Events for which a matcher (tool/namespace glob) is meaningful.
