@@ -12,5 +12,13 @@ from ziro.plugins.models import (
     PluginComponent,
     PluginSource,
 )
+from ziro.plugins.registry import PluginRegistry
 
-__all__ = ["Grant", "Marketplace", "Plugin", "PluginComponent", "PluginSource"]
+__all__ = [
+    "Grant",
+    "Marketplace",
+    "Plugin",
+    "PluginComponent",
+    "PluginRegistry",
+    "PluginSource",
+]
