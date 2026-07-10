@@ -38,7 +38,7 @@ from ziro.tools.registry import ToolRegistry
 
 
 def _build_compaction_node(
-    profile, registry, core_tools, meta_tools, store, model=None, provider=None
+    profile, registry, core_tools, meta_tools, store, model=None, provider=None, runner=None
 ):
     """Construct the compaction node, or return None when disabled.
 
@@ -49,6 +49,10 @@ def _build_compaction_node(
     ``model``/``provider`` are the ACTIVE (possibly runtime-switched) pair; when
     omitted they fall back to the agent's static pin (``profile.model`` /
     ``profile.provider``), reproducing prior behavior exactly.
+
+    ``runner`` (F30) is the build's ``HookRunner``, forwarded into the compaction
+    node so it can fire ``pre_compact``. ``None`` keeps the pre-existing no-op
+    fast path.
     """
     cfg = profile.load_compaction_config()
     if not cfg.enabled:
@@ -107,7 +111,8 @@ def _build_compaction_node(
         base_system_tokens = 0
 
     return make_compaction_node(
-        summarizer, cfg, model, window, schema_bytes_fn, store, base_system_tokens
+        summarizer, cfg, model, window, schema_bytes_fn, store, base_system_tokens,
+        runner=runner,
     )
 
 
@@ -351,7 +356,8 @@ def build_graph(
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
     compaction_node = _build_compaction_node(
-        profile, registry, core_tools, meta_tools, store, model=model, provider=provider
+        profile, registry, core_tools, meta_tools, store,
+        model=model, provider=provider, runner=runner,
     )
 
     # --- Reflect-memory node (optional, gated by memory_policy.yaml `enabled`) ---

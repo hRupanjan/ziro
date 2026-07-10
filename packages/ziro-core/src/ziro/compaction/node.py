@@ -99,6 +99,7 @@ def make_compaction_node(
     schema_bytes_fn: Callable[[list[str]], int],
     store=None,
     base_system_tokens: int = 0,
+    runner=None,
 ) -> Callable[[AgentState, RunnableConfig], dict]:
     """Factory for the compaction node.
 
@@ -110,6 +111,10 @@ def make_compaction_node(
     prompt (BASE_SYSTEM + soul + custom instructions), counted once at build so
     the trigger sees the *whole* request — not just the running summary. Without
     it the largest fixed component is invisible and the trigger fires late.
+    ``runner`` (F30) is an optional ``HookRunner``: when set, ``pre_compact``
+    fires right after a non-empty drop set is confirmed, before the
+    summarizer/``RemoveMessage`` emission. ``None`` (the default) is the
+    pre-existing fast path — zero overhead, nothing fires.
     """
     trig = trigger_tokens(window, cfg, model)
     targ = target_tokens(window, cfg, model)
@@ -144,6 +149,23 @@ def make_compaction_node(
         to_drop = [m for m in msgs[:split] if getattr(m, "id", None)]
         if not to_drop:
             return {}  # no removable IDs (defensive)
+
+        if runner is not None:
+            try:
+                from ziro.hooks.models import HookContext, HookEvent
+
+                cfgd = config.get("configurable", {}) if isinstance(config, dict) else {}
+                runner.run(
+                    HookEvent.pre_compact,
+                    HookContext(
+                        event=HookEvent.pre_compact,
+                        state=dict(state),
+                        config={k: cfgd.get(k) for k in ("user_id", "agent_id", "thread_id")},
+                        tool_result={"drop_count": len(to_drop)},
+                    ),
+                )
+            except Exception:  # noqa: BLE001 — a hook must never break compaction
+                pass
 
         new_summary: str = summary
         if cfg.strategy == "hybrid" and summarizer is not None:
