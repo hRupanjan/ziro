@@ -1,6 +1,6 @@
 """Pure permission evaluation — no I/O, fully unit-testable offline.
 
-The 7-step precedence (the safety core):
+The 8-step precedence (the safety core):
 
   1. ``enabled is False``                                 → allow (feature bypassed)
   2. dangerous_default_deny match AND not in ``allow``    → deny (deny-unless-allowlisted)
@@ -8,11 +8,14 @@ The 7-step precedence (the safety core):
   4. ``deny`` glob match                                  → deny
   5. ``ask`` glob match                                   → ask
   6. ``allow`` glob match                                 → allow
-  7. otherwise                                            → ``default_action``
+  7. source is ``mcp`` AND ``mcp_default_ask``            → ask (untrusted third-party server)
+  8. otherwise                                            → ``default_action``
 
 ``deny > ask > allow`` so a broad ``ask`` can't be silently overridden by a narrow
 ``allow``. Step 2 is *above* the remembered-grant check so a dangerous tool can
 never be permanently allow-always'd unless it is **also** explicitly allow-listed.
+Step 7 keeps a freshly-connected MCP server's tools out of the silent-``allow``
+default: an explicit ``allow`` glob (step 6) opts a specific MCP tool back in.
 """
 
 from __future__ import annotations
@@ -68,7 +71,15 @@ def evaluate(
     if (p := _matches(qname, policy.allow)):
         return PermissionDecision(action="allow", reason=f"allowed by rule '{p}'", matched_pattern=p)
 
-    # (7) default
+    # (7) untrusted MCP tool with no explicit rule → ask, don't silently allow
+    if source == "mcp" and policy.mcp_default_ask:
+        return PermissionDecision(
+            action="ask",
+            reason="MCP tool (third-party server) defaults to ask",
+            scope=policy.remember_default_scope,
+        )
+
+    # (8) default
     return PermissionDecision(
         action=policy.default_action, reason=f"default action ({policy.default_action})"
     )

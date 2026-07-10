@@ -13,6 +13,33 @@ from pydantic import BaseModel
 class FsConfig(BaseModel):
     enabled: bool = True  # master flag — off → fs tools not registered
     confine: bool = True  # resolve + confine every path under PROJECT_ROOT
+    # Honor .gitignore: gitignored files may be LISTED (glob_files) but never
+    # READ (read_file refuses; grep skips them). Respects .gitignore at every
+    # directory level in the workspace (nearest level wins, negation `!`
+    # supported), matching git semantics. Set false to disable.
+    respect_gitignore: bool = True
+    # Sensitive-path denylist (security). A file is refused for BOTH read and
+    # write — and skipped by grep / hidden from glob — when ANY component of its
+    # resolved path (a parent dir name or the filename) matches one of these
+    # globs. This is a hard refusal, not a HITL prompt: it stops prompt-injected
+    # attempts to read secrets (`.env`, keys) and exfiltrate them, and to tamper
+    # with the agent's own guardrail/permission config or git internals. Applies
+    # even inside the workspace root, so it is orthogonal to `confine`. Override
+    # per agent to widen or tighten; keep the secret entries.
+    deny_paths: list[str] = [
+        ".env",           # secrets: OPENROUTER_API_KEY, DATABASE_URL, …
+        ".env.*",         # .env.local, .env.production, …
+        "*.pem",          # private keys / certs
+        "*.key",
+        "id_rsa",         # ssh keys
+        "id_rsa.*",
+        "id_ed25519",
+        "id_ed25519.*",
+        "*_policy.yaml",  # the agent's own guardrail/permission/tool policy
+        "permissions.yaml",
+        ".git",           # git internals: hooks (RCE-on-commit), config, objects
+        ".ziro",          # ~/.ziro state (key, users, token cache)
+    ]
     max_read_bytes: int = 256_000
     max_read_lines: int = 2000
     max_grep_matches: int = 200

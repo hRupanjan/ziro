@@ -88,9 +88,19 @@ def find_project_root(start: Path | None = None) -> Path | None:
     if override:
         return Path(override).resolve()
     cur = (start or Path.cwd()).resolve()
+    # The per-user config dir (``~/.ziro`` / ``ZIRO_HOME``) is NOT a project
+    # workspace. On CI the checkout lives under ``$HOME`` (e.g.
+    # ``/home/runner/work/...``), so a naive walk-up would find ``~/.ziro`` and
+    # mistake the user root for a project root.
+    home = Path.home()
+    user_cfg = resolve_user_root().resolve()
     for d in (cur, *cur.parents):
-        if (d / CONFIG_DIRNAME).is_dir():
-            return d
+        cfg = d / CONFIG_DIRNAME
+        if not cfg.is_dir():
+            continue
+        if d == home or cfg.resolve() == user_cfg:
+            continue
+        return d
     return None
 
 

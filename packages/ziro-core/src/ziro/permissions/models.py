@@ -37,6 +37,11 @@ class PermissionPolicy(BaseModel):
     allow: list[str] = []  # globs explicitly allowed (lowest precedence)
     # always-deny unless explicitly allow-listed — even a remembered grant can't lift it
     dangerous_default_deny: list[str] = ["shell:*"]
+    # MCP tools (third-party servers, untrusted per the threat model) default to
+    # `ask` (HITL) instead of falling through to ``default_action`` — so a newly
+    # connected server's tools can't run silently. An explicit ``allow`` glob still
+    # allows a specific MCP tool; set false to restore old default_action behavior.
+    mcp_default_ask: bool = True
     remember_default_scope: Scope = "thread"  # default remembered scope on approval
 
     @field_validator("deny", "ask", "allow", "dangerous_default_deny")

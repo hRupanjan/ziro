@@ -8,5 +8,17 @@
             "Read(./.env.test)",
             "Read(./.env.uat)"
         ]
+    },
+    "hooks": {
+        "Stop": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python3 ~/.claude/hooks/langfuse_hook.py"
+                    }
+                ]
+            }
+        ]
     }
 }

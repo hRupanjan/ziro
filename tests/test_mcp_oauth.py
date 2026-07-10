@@ -57,6 +57,40 @@ def test_pkce_challenge_is_s256_of_verifier():
 
 
 # ---------------------------------------------------------------------------
+# state (anti-CSRF) verification — the callback check (advisory R3)
+# ---------------------------------------------------------------------------
+
+def test_verify_callback_state_match_returns_code():
+    from ziro.tools.oauth import _verify_callback
+
+    assert _verify_callback({"code": "abc", "state": "S"}, "S") == "abc"
+
+
+def test_verify_callback_state_mismatch_rejected():
+    from ziro.tools.oauth import _verify_callback
+
+    with pytest.raises(ValueError, match="state mismatch"):
+        _verify_callback({"code": "abc", "state": "ATTACKER"}, "S")
+
+
+def test_verify_callback_missing_state_rejected():
+    """A callback that dropped the state param must not pass against a real state."""
+    from ziro.tools.oauth import _verify_callback
+
+    with pytest.raises(ValueError, match="state mismatch"):
+        _verify_callback({"code": "abc", "state": ""}, "S")
+    with pytest.raises(ValueError, match="state mismatch"):
+        _verify_callback({"code": "abc"}, "S")
+
+
+def test_verify_callback_missing_code_rejected():
+    from ziro.tools.oauth import _verify_callback
+
+    with pytest.raises(ValueError, match="did not capture a code"):
+        _verify_callback({"state": "S"}, "S")
+
+
+# ---------------------------------------------------------------------------
 # Token cache
 # ---------------------------------------------------------------------------
 
