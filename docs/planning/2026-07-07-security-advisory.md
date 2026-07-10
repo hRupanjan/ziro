@@ -227,9 +227,15 @@ between "model wants to run X" and "X runs."
 ## 4. Phased mitigation plan
 
 ### Phase 1 — Config-load invariants (low effort, high value)
-- [ ] Validator: `shell:run_shell` allowed ⇒ must be `ask` (reject build otherwise). (R1)
-- [ ] Validator: `confine: false` OR `allow_write: true` co-existing with any
-      untrusted-content tool (`web_fetch`, `search_rag`, MCP) ⇒ warn loudly. (R2, R4)
+- [x] Validator: `shell:run_shell` allowed ⇒ must be `ask`. (R1) — *done 2026-07-10*
+      `ziro/permissions/validate.py::validate_agent_security`, wired in `build_graph`.
+      **Warns by default; raises `InsecureAgentConfig` under `ZIRO_STRICT_SECURITY=1`**
+      (a hard reject would break the shipped `researcher`, which intentionally uses
+      allow-only shell for non-interactive trusted-dev runs). Flip researcher to
+      `ask:` + strict for a locked-down deployment.
+- [x] Validator: `confine: false` (with untrusted-content tool) hard-warns/strict-raises;
+      writes resolving to `allow` with untrusted content warn. (R2, R4) — *done 2026-07-10*
+      Same module; "untrusted content" = web_fetch / RAG / any MCP namespace.
 - [x] **Sensitive-path denylist for read AND write** (`FsConfig.deny_paths`, enforced in
       `_resolve` + grep/glob): `.git`, `.env`, `.env.*`, `*.pem`, `*.key`, `id_rsa*`,
       `id_ed25519*`, `*_policy.yaml`, `permissions.yaml`, `.ziro`. (R4, R7) — *done 2026-07-10*
@@ -252,7 +258,8 @@ between "model wants to run X" and "X runs."
 - [x] Test: `fs` refuses sensitive read/write + gitignored read; lists gitignored.
       (`tests/test_fs_tools.py`, R4/R7) — *done 2026-07-10*
 - [ ] Test: `fs_write` refuses a symlink-escape. (R4)
-- [ ] Test: the Phase-1 config validators reject the unsafe combinations. (R1, R2, R4)
+- [x] Test: the Phase-1 config validators warn/strict-raise on the unsafe combinations.
+      (`tests/test_security_validate.py`, R1/R2/R4) — *done 2026-07-10*
 
 ---
 

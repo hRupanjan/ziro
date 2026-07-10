@@ -273,6 +273,12 @@ def build_graph(
         from ziro.tools.bootstrap import build_local_registry
         registry = build_local_registry(store, profile=profile)
 
+    # Security invariants (advisory R1/R2/R4): warn on an insecure permission/fs
+    # combination — or raise under ZIRO_STRICT_SECURITY. Cheap, build-time only.
+    from ziro.permissions.validate import validate_agent_security
+
+    validate_agent_security(profile, registry)
+
     # F24: index tool descriptions on the embeddings warm thread (not inline) so the
     # build doesn't block on the model load; search_tools waits for the real index
     # during warmup rather than degrading to keyword search.
