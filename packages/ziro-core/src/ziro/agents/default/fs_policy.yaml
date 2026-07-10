@@ -9,6 +9,30 @@ enabled: true
 # Keep ON unless the agent must read outside the repo.
 confine: true
 
+# Honor .gitignore at every directory level: gitignored files may be LISTED
+# (glob_files) but never READ (read_file refuses, grep skips them). Nearest
+# level wins; `!` negation supported. Turn OFF only for a trusted dev agent.
+respect_gitignore: true
+
+# Sensitive-path denylist (security). ANY path component (dir name or filename)
+# matching one of these globs is refused for BOTH read and write, skipped by
+# grep, and hidden from glob — a hard refusal, not a HITL prompt. Stops a
+# prompt-injected agent from reading secrets and exfiltrating them, or tampering
+# with its own guardrail/permission config or git internals. Keep the secrets.
+deny_paths:
+  - ".env"
+  - ".env.*"
+  - "*.pem"
+  - "*.key"
+  - "id_rsa"
+  - "id_rsa.*"
+  - "id_ed25519"
+  - "id_ed25519.*"
+  - "*_policy.yaml"
+  - "permissions.yaml"
+  - ".git"
+  - ".ziro"
+
 # read_file caps.
 max_read_bytes: 256000   # hard byte ceiling per read
 max_read_lines: 2000     # default line window when `limit` is omitted

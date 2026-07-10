@@ -1,13 +1,20 @@
 """Cross-platform local file tools: read_file, grep, glob_files (read-only) plus
 write_file, edit_file (F27, mutating).
 
-Pure stdlib (pathlib, re, os, fnmatch) — no new dependency, no shelling out, so
-behavior is identical on Windows and POSIX. Read tools register under the ``fs``
-namespace and the mutating tools under ``fs_write`` in ``build_local_registry``
-(so F06 can ``ask`` on writes while reads stay ``allow``). Every path is resolved
-against ``WORKSPACE_ROOT`` (the project directory, F19a) and (when ``cfg.confine``)
-refused if it escapes it. Tools return strings and never raise, matching the
-``web_fetch`` refusal pattern.
+Cross-platform (Windows + POSIX), no shelling out, so behavior is identical
+everywhere. Read tools register under the ``fs`` namespace and the mutating
+tools under ``fs_write`` in ``build_local_registry`` (so F06 can ``ask`` on
+writes while reads stay ``allow``). Every path is resolved against
+``WORKSPACE_ROOT`` (the project directory, F19a) and (when ``cfg.confine``)
+refused if it escapes it. Two security layers sit on top of confinement:
+
+- a **sensitive-path denylist** (``cfg.deny_paths``) that hard-refuses secrets,
+  the agent's own policy config, and git internals for read AND write; and
+- **.gitignore honoring** (``cfg.respect_gitignore``) so gitignored files can be
+  listed (``glob_files``) but never read (``read_file`` refuses, ``grep`` skips)
+  — respecting ``.gitignore`` at every directory level (``pathspec``).
+
+Tools return strings and never raise, matching the ``web_fetch`` refusal pattern.
 """
 
 from __future__ import annotations
@@ -18,15 +25,75 @@ import re
 from collections.abc import Iterator
 from pathlib import Path
 
+import pathspec
 from langchain_core.tools import tool
 
 from ziro.core.paths import WORKSPACE_ROOT
 from ziro.fs.models import FsConfig
 
 
+class _GitignoreOracle:
+    """Answers "is this path gitignored?" honoring ``.gitignore`` at every
+    directory level from the workspace root down to the file, with git's
+    nearest-level-wins + negation semantics. Specs are cached per directory so a
+    grep walk pays each ``.gitignore`` read once."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._cache: dict[Path, pathspec.PathSpec | None] = {}
+
+    def _spec_for_dir(self, d: Path) -> pathspec.PathSpec | None:
+        if d not in self._cache:
+            gi = d / ".gitignore"
+            spec: pathspec.PathSpec | None = None
+            if gi.is_file():
+                try:
+                    lines = gi.read_text("utf-8", "replace").splitlines()
+                    spec = pathspec.PathSpec.from_lines("gitignore", lines)
+                except OSError:
+                    spec = None
+            self._cache[d] = spec
+        return self._cache[d]
+
+    def ignored(self, target: Path) -> bool:
+        try:
+            rel_to_root = target.relative_to(self.root)
+        except ValueError:
+            return False  # outside root → git has no opinion
+        # Ancestor dirs shallow → deep (root, root/a, …, target.parent).
+        chain = [self.root]
+        cur = self.root
+        for part in rel_to_root.parts[:-1]:
+            cur = cur / part
+            chain.append(cur)
+        include: bool | None = None
+        for d in chain:
+            spec = self._spec_for_dir(d)
+            if spec is None:
+                continue
+            rel = target.relative_to(d).as_posix()
+            res = spec.check_file(rel)
+            if res.include is not None:  # deeper level overrides shallower
+                include = res.include
+        return bool(include)
+
+
+def _denied_component(target: Path, cfg: FsConfig) -> str | None:
+    """Return the deny glob that a component of ``target`` (a parent dir name or
+    the filename) matches, or None. Security backstop: refuses secrets, the
+    agent's own policy config, and git internals for BOTH read and write, even
+    inside the workspace root."""
+    for part in target.parts:
+        for pat in cfg.deny_paths:
+            if fnmatch.fnmatchcase(part, pat):
+                return pat
+    return None
+
+
 def _resolve(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
     """Resolve ``path`` against WORKSPACE_ROOT. Returns (resolved, "") or
-    (None, reason) when confinement is on and the path escapes the root."""
+    (None, reason) when confinement is on and the path escapes the root, or when
+    the path hits the sensitive-path denylist (read or write)."""
     root = WORKSPACE_ROOT.resolve()
     candidate = Path(path)
     target = candidate if candidate.is_absolute() else root / candidate
@@ -36,6 +103,8 @@ def _resolve(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
             target.relative_to(root)
         except ValueError:
             return None, f"[refused: path escapes project root: {path}]"
+    if (pat := _denied_component(target, cfg)) is not None:
+        return None, f"[refused: sensitive path (matched deny rule '{pat}'): {path}]"
     return target, ""
 
 
@@ -45,6 +114,9 @@ def _looks_binary(data: bytes) -> bool:
 
 def make_fs_tools(cfg: FsConfig) -> list:
     """Build the cross-platform fs tools (read_file, grep, glob_files) bound to ``cfg``."""
+
+    def _gitignore() -> _GitignoreOracle | None:
+        return _GitignoreOracle(WORKSPACE_ROOT.resolve()) if cfg.respect_gitignore else None
 
     @tool
     def read_file(path: str, offset: int | None = None, limit: int | None = None) -> str:
@@ -57,6 +129,9 @@ def make_fs_tools(cfg: FsConfig) -> list:
             return reason
         if not target.is_file():
             return f"[error: no such file: {path}]"
+        gi = _gitignore()
+        if gi is not None and gi.ignored(target):
+            return f"[refused: gitignored file (listable, not readable): {path}]"
         raw = target.read_bytes()[: cfg.max_read_bytes]
         if _looks_binary(raw[:1024]):
             return f"[binary file not shown: {path}]"
@@ -101,17 +176,29 @@ def make_fs_tools(cfg: FsConfig) -> list:
             return f"[error: no such path: {path}]"
 
         root = WORKSPACE_ROOT.resolve()
+        gi = _gitignore()
 
         def _iter_files() -> Iterator[Path]:
             if base.is_file():
-                yield base
+                # a single denied/gitignored file target still gets skipped
+                if _denied_component(base, cfg) is None and not (gi and gi.ignored(base)):
+                    yield base
                 return
             for dirpath, dirnames, filenames in os.walk(base):
-                dirnames[:] = [d for d in dirnames if d not in cfg.ignore_dirs]
+                dirnames[:] = [
+                    d
+                    for d in dirnames
+                    if d not in cfg.ignore_dirs and d not in cfg.deny_paths
+                ]
                 for fn in filenames:
                     if glob and not fnmatch.fnmatch(fn, glob):
                         continue
-                    yield Path(dirpath) / fn
+                    fp = Path(dirpath) / fn
+                    if _denied_component(fp, cfg) is not None:
+                        continue  # never read secrets / policy / git
+                    if gi is not None and gi.ignored(fp):
+                        continue  # gitignored → skipped by grep (never read)
+                    yield fp
 
         content_hits: list[str] = []
         file_hits: list[str] = []
@@ -161,7 +248,13 @@ def make_fs_tools(cfg: FsConfig) -> list:
         if not base.is_dir():
             return f"[error: not a directory: {path}]"
         root = WORKSPACE_ROOT.resolve()
-        matches = [p for p in base.glob(pattern) if p.is_file()]
+        # Gitignored files remain listable here (by design); only the sensitive
+        # denylist (secrets / policy / git internals) is hidden from listings.
+        matches = [
+            p
+            for p in base.glob(pattern)
+            if p.is_file() and _denied_component(p, cfg) is None
+        ]
         matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         rels = [
             p.resolve().relative_to(root).as_posix()
