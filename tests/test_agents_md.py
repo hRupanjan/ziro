@@ -40,3 +40,27 @@ def test_load_caps_size(tmp_path: Path):
     out = load_agents_md(AgentsMdConfig(max_tokens=10), root=tmp_path)  # ~40 chars
     assert len(out) < 200
     assert "truncated" in out
+
+
+def test_config_loader_missing_file_defaults():
+    from ziro.core.config import load_agents_md_config
+
+    c = load_agents_md_config("does_not_exist_agents_md_policy.yaml")
+    assert c.enabled is True and c.max_tokens == 2000
+
+
+def test_config_loader_reads_yaml(tmp_path):
+    import yaml
+    from ziro.core.config import load_agents_md_config
+
+    p = tmp_path / "agents_md_policy.yaml"
+    p.write_text(yaml.safe_dump({"enabled": False, "max_tokens": 500}), encoding="utf-8")
+    c = load_agents_md_config(p)
+    assert c.enabled is False and c.max_tokens == 500
+
+
+def test_profile_resolves_agents_md_config():
+    from ziro.core.agent_profiles import get_agent_profile
+
+    c = get_agent_profile("default").load_agents_md_config()
+    assert c.enabled in (True, False)  # returns a real config (defaults when no file)

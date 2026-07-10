@@ -280,6 +280,25 @@ def load_webfetch_config(path: str | Path | None = None, overrides: dict | None 
     return WebFetchConfig(**data)
 
 
+def load_agents_md_config(path: str | Path | None = None, overrides: dict | None = None):
+    """Load ``agents_md_policy.yaml`` → ``AgentsMdConfig`` (F31).
+
+    Mirrors ``load_webfetch_config()``: a missing file yields library defaults
+    (feature on). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_agents_md_config``.
+    """
+    from ziro.agents_md import AgentsMdConfig
+
+    path = Path(path) if path is not None else Path("agents_md_policy.yaml")
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
+    return AgentsMdConfig(**data)
+
+
 def load_clarify_config(path: str | Path | None = None):
     """Load ``clarify_policy.yaml`` → ``ClarifyConfig`` (ask_user_question tool).
 

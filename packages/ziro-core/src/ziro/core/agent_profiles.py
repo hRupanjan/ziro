@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import yaml
 
 if TYPE_CHECKING:
+    from ziro.agents_md import AgentsMdConfig
     from ziro.clarify.models import ClarifyConfig
     from ziro.compaction.models import CompactionConfig
     from ziro.core.flavours import FlavourManifest
@@ -265,6 +266,11 @@ class AgentProfile:
         from ziro.core.config import load_clarify_config
 
         return load_clarify_config(self._resolve("clarify_policy.yaml"))
+
+    def load_agents_md_config(self) -> "AgentsMdConfig":
+        from ziro.core.config import load_agents_md_config
+
+        return load_agents_md_config(self._resolve("agents_md_policy.yaml"))
 
     def load_fs_config(self) -> "FsConfig":
         from ziro.core.config import load_fs_config
