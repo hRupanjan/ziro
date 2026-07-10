@@ -87,10 +87,25 @@ def _hooks(plugin_dir: Path) -> list[PluginComponent]:
         data = json.loads(hooks_json.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return out
-    for event, entries in (data.get("hooks") or {}).items():
-        for entry in entries or []:
-            for h in entry.get("hooks", []) or []:
+    if not isinstance(data, dict):
+        return out
+    hooks_field = data.get("hooks")
+    if not isinstance(hooks_field, dict):
+        return out
+    for event, entries in hooks_field.items():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            inner_hooks = entry.get("hooks", [])
+            if not isinstance(inner_hooks, list):
+                continue
+            for h in inner_hooks:
+                if not isinstance(h, dict):
+                    continue
                 cmd = h.get("command", "")
+                cmd = cmd if isinstance(cmd, str) else ""
                 grants = [Grant(kind="shell_exec", detail=cmd[:60])] if cmd else []
                 out.append(PluginComponent(
                     kind="hook", name=f"{event}:{cmd[:20]}",
@@ -111,10 +126,20 @@ def _mcp_servers(plugin_dir: Path) -> list[PluginComponent]:
         data = json.loads(mcp_json.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return out
-    for name, cfg in (data.get("mcpServers") or {}).items():
+    if not isinstance(data, dict):
+        return out
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return out
+    for name, cfg in servers.items():
+        if not isinstance(cfg, dict):
+            cfg = {}
         grants = []
         if cfg.get("command"):
-            spawn = " ".join([cfg["command"], *cfg.get("args", [])])
+            args = cfg.get("args", [])
+            if not isinstance(args, list):
+                args = []
+            spawn = " ".join([str(cfg["command"]), *(str(a) for a in args)])
             grants.append(Grant(kind="process_spawn", detail=spawn))
         out.append(PluginComponent(
             kind="mcp_server", name=name, path=".mcp.json",
@@ -131,9 +156,10 @@ def import_claude_code(
     manifest: dict = {}
     if manifest_path.is_file():
         try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            manifest = {}
+            loaded = {}
+        manifest = loaded if isinstance(loaded, dict) else {}
     name = str(manifest.get("name") or plugin_dir.name)
     owner = (source.locator.rstrip("/").split("/")[-2]
              if source and source.kind == "git" and "/" in source.locator else "local")
