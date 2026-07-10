@@ -14,6 +14,7 @@ by a *different* process reading the shared Postgres checkpoint).
 
 from __future__ import annotations
 
+import json
 import os
 from contextvars import ContextVar
 from enum import Enum
@@ -44,7 +45,7 @@ MAX_INTERRUPT_ROUNDS = 8
 # does not). When that happens the lookup below returns None and the fire
 # safely no-ops — never raises, never blocks the interrupt.
 _hook_runner_var: ContextVar[object | None] = ContextVar("_interrupt_hook_runner", default=None)
-_notified_var: ContextVar[set | None] = ContextVar("_interrupt_notified", default=None)
+_notified_var: ContextVar[set[str] | None] = ContextVar("_interrupt_notified", default=None)
 
 
 def set_interrupt_hook_runner(runner: object | None) -> None:
@@ -62,9 +63,17 @@ def _fire_notification(req: "InterruptRequest") -> None:
 
     LangGraph re-runs the code *before* interrupt() on every resume (see
     raise_interrupt's docstring), so a naive fire here would re-fire on every
-    resume of the same request. The dedupe set (keyed on kind+reason) makes
-    this fire exactly once per unique request, regardless of how many times
-    raise_interrupt is re-entered for it.
+    resume of the same request. The dedupe set is keyed on kind+reason+payload
+    (not kind+reason alone) — `reason` is a constant, templated string for
+    several request kinds (e.g. every `request_ask_user_question` call shares
+    "Agent needs clarification"; every `request_permission` for the same tool
+    shares "Approve tool call: <tool>" regardless of args), so kind+reason
+    would collapse genuinely distinct interrupts into one signature and
+    silently drop every notification but the first. Including a stable
+    serialization of `req.payload` makes this fire exactly once per unique
+    request (a resume-rerun rebuilds the identical payload → same signature →
+    deduped), while a new/different request (different questions, different
+    tool args) gets a different signature and still fires.
     """
     runner = _hook_runner_var.get()
     if runner is None:  # no runner registered → zero-cost no-op
@@ -73,7 +82,12 @@ def _fire_notification(req: "InterruptRequest") -> None:
     if seen is None:
         seen = set()
         _notified_var.set(seen)
-    sig = (str(getattr(req.kind, "value", req.kind)), req.reason)
+    kind = str(getattr(req.kind, "value", req.kind))
+    try:
+        payload_key = json.dumps(req.payload, sort_keys=True, default=str)
+        sig = f"{kind}|{req.reason}|{payload_key}"
+    except Exception:  # noqa: BLE001 — never let payload serialization skip the pause
+        sig = f"{kind}|{req.reason}"
     if sig in seen:  # resume re-runs the pre-interrupt code — fire once per request
         return
     seen.add(sig)
@@ -87,7 +101,7 @@ def _fire_notification(req: "InterruptRequest") -> None:
                 state={},
                 config={},
                 tool_result={
-                    "kind": str(getattr(req.kind, "value", req.kind)),
+                    "kind": kind,
                     "reason": req.reason,
                 },
             ),
