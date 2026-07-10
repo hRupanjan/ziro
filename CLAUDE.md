@@ -860,6 +860,18 @@ persona/soul, before memories, **top-level turns only** (gated on
 fixed system content. Distinct from `ziro.core.agent_md` (which parses
 `*.agent.md` subagent definitions).
 
+### Plugins — Canonical Model + CC Import (F32, Track J)
+
+`ziro/plugins/` reads Claude-Code plugins into a canonical, provider-neutral
+model. `models.py` — `Plugin`/`PluginComponent`/`PluginSource`/`Marketplace`/
+`Grant` (pydantic). `adapters/import_claude_code.py` — parses `.claude-plugin/
+plugin.json` + `skills/`/`agents/`/`commands/`/`hooks/hooks.json`/`.mcp.json`
+into components, extracting `Grant`s (`shell_exec` per hook command / inline-bash
+command, `process_spawn` per stdio-MCP). `registry.py` — `PluginRegistry`
+enumerate-by-kind (disabled plugins contribute nothing). Surfacing into the
+running registries is F33; installer/marketplace F34/F35. Read-foreign /
+keep-native; the package is import-light (no torch/graph).
+
 ### Track E — Interface & UX (F11–F14)
 
 The driver-loop / front-end layer. **No graph topology or `AgentState` change** —
