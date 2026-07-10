@@ -273,6 +273,13 @@ def build_graph(
 
     runner = HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
 
+    # F30: register this build's runner so raise_interrupt (interrupts.py) can
+    # fire `notification` on a HITL pause — see the ContextVar-propagation
+    # caveat documented there.
+    from ziro.graph.interrupts import set_interrupt_hook_runner
+
+    set_interrupt_hook_runner(runner)
+
     if registry is None:
         # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.
         from ziro.tools.bootstrap import build_local_registry
