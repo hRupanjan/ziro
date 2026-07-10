@@ -297,7 +297,7 @@ Folding `existing_summary + dropped` is what makes it a **running** summary: eac
 ### `app/compaction/node.py` — the node + split logic
 
 ```python
-def make_compaction_node(summarizer, cfg, model, window, schema_bytes_fn, store=None):
+def make_compaction_node(summarizer, cfg, model, window, schema_bytes_fn, store=None, base_system_tokens=0, runner=None):
     trig = trigger_tokens(window, cfg)                 # resolved once at build
     targ = target_tokens(window, cfg)
 
@@ -308,9 +308,9 @@ def make_compaction_node(summarizer, cfg, model, window, schema_bytes_fn, store=
         # Defer if mid-tool-cycle: last msg is an AIMessage with pending tool_calls.
         if msgs and getattr(msgs[-1], "tool_calls", None):
             return {}
-        # Whole-request count: messages + running_summary (rides in system) + bound schemas.
+        # Whole-request count: base system tokens + messages + running_summary (rides in system) + bound schemas.
         schema_bytes = schema_bytes_fn(state.get("active_tools", []))
-        total = count_request_tokens(
+        total = base_system_tokens + count_request_tokens(
             state.get("running_summary",""), schema_bytes, msgs, model
         )
         if total <= trig:
@@ -319,19 +319,21 @@ def make_compaction_node(summarizer, cfg, model, window, schema_bytes_fn, store=
         if split == 0:
             return {}                                  # nothing safely droppable this turn
         to_drop, keep = msgs[:split], msgs[split:]
+        # (F30) if `runner` (a HookRunner) is wired, `pre_compact` fires here — right after
+        # a non-empty drop set is confirmed, before the summarizer/RemoveMessage emission.
         try:
             new_summary = summarizer(state.get("running_summary",""), to_drop)
         except Exception:
             new_summary = state.get("running_summary","")   # fallback → trim-only (drop without summary)
         return {
-            "messages": [RemoveMessage(id=m.id) for m in to_drop],
+            "messages": [RemoveMessage(id=str(m.id)) for m in to_drop],
             "running_summary": new_summary,
             "last_compaction_index": state.get("last_compaction_index",0) + len(to_drop),
         }
     return compaction_node
 ```
 
-`schema_bytes_fn` wraps the existing `_schema_bytes()` + registry lookup from `app/graph/nodes.py`, so the trigger sees the same schema cost the agent will actually bind. `window`, `trig`, and `targ` are computed at graph build via `compaction/window.py`; the per-turn path stays count-only when under threshold.
+`schema_bytes_fn` wraps the existing `_schema_bytes()` + registry lookup from `app/graph/nodes.py`, so the trigger sees the same schema cost the agent will actually bind. `window`, `trig`, and `targ` are computed at graph build via `compaction/window.py`; the per-turn path stays count-only when under threshold. `base_system_tokens` is the once-per-build cost of the rendered persona/system prompt, so the trigger sees the whole request rather than missing its largest fixed component.
 
 **`pick_split(msgs, cfg, target_tokens, model)` rules (the safety core):**
 - Walk oldest→newest accumulating tokens until the *remaining* (kept) set would fall under `target_tokens` (the percentage-derived low-water, passed in).

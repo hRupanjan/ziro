@@ -740,9 +740,11 @@ defaults). Registered in `build_local_registry` and added to each shipped agent'
 `app/hooks/` is a declarative lifecycle-interception layer — clean plugin points
 for permission gating, shell audit, memory reflection, retry telemetry. Events:
 `session_start`, `pre_turn`/`post_turn`, `pre_tool`/`post_tool`, `pre_model`/
-`post_model`. An agent's `hooks.yaml` lists `HookSpec` entries (`name`, `event`,
-`matcher` glob, a Python dotted path **or** shell command, `timeout_s`, `on_error`
-[allow|deny]).
+`post_model`, plus (F30) `session_end` (TurnRunner.session teardown), `pre_compact`
+(before compaction folds/drops), `subagent_stop` (after a child subagent run),
+`notification` (a HITL interrupt was raised; deduped per request on resume). An
+agent's `hooks.yaml` lists `HookSpec` entries (`name`, `event`, `matcher` glob, a
+Python dotted path **or** shell command, `timeout_s`, `on_error` [allow|deny]).
 
 - **Modules** — `models.py` (`HookEvent`, `HookSpec`, `HooksConfig`, `HookContext`
   snapshot, `HookDecision` allow|deny|modify|interrupt, `HookOutcome`),

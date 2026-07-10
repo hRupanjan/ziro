@@ -13,6 +13,7 @@ human turn) sidesteps the whole class of ``ToolMessage`` orphaning bugs.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
 
 from langchain_core.messages import BaseMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
@@ -23,6 +24,9 @@ from ziro.compaction.summarizer import SummarizeFn
 from ziro.compaction.tokenizer import count_request_tokens, count_tokens
 from ziro.compaction.window import target_tokens, trigger_tokens
 from ziro.graph.state import AgentState
+
+if TYPE_CHECKING:
+    from ziro.hooks.runner import HookRunner
 
 
 def _is_tool_message(m: BaseMessage) -> bool:
@@ -99,7 +103,7 @@ def make_compaction_node(
     schema_bytes_fn: Callable[[list[str]], int],
     store=None,
     base_system_tokens: int = 0,
-    runner=None,
+    runner: "HookRunner | None" = None,
 ) -> Callable[[AgentState, RunnableConfig], dict]:
     """Factory for the compaction node.
 
