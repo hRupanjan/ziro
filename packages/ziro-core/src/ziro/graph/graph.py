@@ -102,6 +102,10 @@ def _build_compaction_node(
             memories="None yet.",
             namespaces=namespace_str,
             soul_prompt=agent_cfg.get("soul_prompt", "").strip(),
+            # Approximation like memories="None yet." above — the actual
+            # AGENTS.md block size (F31) isn't counted here, mirroring the
+            # pre-existing simplification for per-user memories.
+            project_instructions="",
         )
         custom = agent_cfg.get("system_prompt", "")
         if custom:
