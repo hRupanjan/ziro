@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 
 import pytest
 
@@ -42,6 +43,18 @@ def _neutralize_llm_env(monkeypatch):
         "OPENROUTER_REASONING_EFFORT",
     ):
         monkeypatch.delenv(_var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _dummy_llm_credentials(monkeypatch):
+    """Building a real adapter (``langchain_openai.ChatOpenAI`` /
+    ``langchain_anthropic.ChatAnthropic``) requires an ``api_key`` at construction
+    time. Tests that build adapters stub the model catalog and never reach the
+    network, so a placeholder key keeps them hermetic on a keyless CI runner (a
+    developer's ``.env`` supplies a real one locally, hence green there only)."""
+    for _var in ("OPENROUTER_API_KEY", "ANTHROPIC_API_KEY"):
+        if not os.environ.get(_var):
+            monkeypatch.setenv(_var, "test-placeholder-key")
 
 
 @pytest.fixture(autouse=True)
