@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -2471,19 +2472,28 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
     try:
         app = ZiroTUI(_ErroringWhileModalOpenRunner(), graph_loop=loop)
         async with app.run_test() as pilot:
+            # Wall-clock bounded waits: the runner sleeps 0.3s of REAL time before it
+            # raises, so a fixed frame count (100 `pilot.pause()`s) can elapse before
+            # the turn even errors on a fast machine — poll against a real deadline.
+            async def _wait_until(pred, timeout: float = 5.0) -> bool:
+                deadline = time.monotonic() + timeout
+                while time.monotonic() < deadline:
+                    await pilot.pause()
+                    if pred():
+                        return True
+                    await asyncio.sleep(0.02)
+                return False
+
             await pilot.pause()
             app.query_one(ChatInput).value = "use the shell"
             await pilot.press("enter")
-            for _ in range(100):
-                if isinstance(app.screen, ApprovalModal):
-                    break
-                await pilot.pause()
-            assert isinstance(app.screen, ApprovalModal), "approval modal never shown"
+            assert await _wait_until(lambda: isinstance(app.screen, ApprovalModal)), \
+                "approval modal never shown"
 
-            for _ in range(100):
-                await pilot.pause()
-                if not app._turn_active and not isinstance(app.screen, ApprovalModal):
-                    break
+            # Then the turn errors (mid-modal) and _drive's finally must pop the modal.
+            await _wait_until(
+                lambda: not app._turn_active and not isinstance(app.screen, ApprovalModal)
+            )
 
             assert not isinstance(app.screen, ApprovalModal), \
                 "modal orphaned after the turn errored"
