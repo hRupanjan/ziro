@@ -71,7 +71,7 @@ class McpPanel(ModalScreen[None]):
         self._last_sig: tuple | None = None  # last rendered status signature (diff poll)
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="mcp-panel"):
+        with VerticalScroll(id="mcp-panel"):
             yield Static("MCP servers", id="mcp-title", classes="modal-title")
             table: DataTable = DataTable(id="mcp-table", cursor_type="row")
             table.add_columns("server", "state", "transport", "auth", "tools")
