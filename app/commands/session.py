@@ -214,6 +214,10 @@ class ChatSession:
         from ziro.tools.bootstrap import register_subagent_tools
 
         assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
+        # F30: NOT wired here (unlike TurnRunner._wire_graph) — a `_FakeProfile` test
+        # double used across test_session_coupling.py lacks `load_hooks_config`, so
+        # wiring this legacy REPL path would require test-fixture plumbing outside
+        # this task's scope. runner stays None: safe, behavior-identical to today.
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,

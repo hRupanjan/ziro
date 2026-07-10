@@ -405,6 +405,7 @@ class TurnRunner:
         """Bind ``llm`` into the F09 subagent spawn context and (re)build the graph
         over the live ``self._registry``. Re-registering subagent tools is idempotent
         (the registry keys by qualified name), so this is safe to call repeatedly."""
+        from ziro.hooks import HookRegistry, HookRunner
         from ziro.subagents.orchestrator import SpawnContext
         from ziro.tools.bootstrap import register_subagent_tools
 
@@ -413,10 +414,14 @@ class TurnRunner:
         assert self._store is not None
         assert self._checkpointer is not None
         assert self._registry is not None
+        # F30: same construction pattern as _fire_session_end — a fresh HookRunner
+        # off the parent's own hooks.yaml, so a completed child run fires subagent_stop.
+        hook_runner = HookRunner(HookRegistry.from_config(self.profile.load_hooks_config()))
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
             registry=self._registry,
             parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+            runner=hook_runner,
         )
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(

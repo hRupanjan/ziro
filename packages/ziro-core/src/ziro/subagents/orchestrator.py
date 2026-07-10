@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.store.base import BaseStore
 
+    from ziro.hooks import HookRunner
     from ziro.tools.registry import ToolRegistry
 
 
@@ -64,6 +65,7 @@ class SpawnContext:
     checkpointer: object
     registry: "ToolRegistry"
     parent_core: list[str] = field(default_factory=list)
+    runner: "HookRunner | None" = None  # F30: optional HookRunner for subagent_stop
 
 
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost
@@ -371,6 +373,23 @@ async def run_subagent(
         last = messages[-1] if messages else None
         summary, artifacts = _extract_handoff(last)
         _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
+        if spawn_ctx.runner is not None:
+            try:
+                from ziro.hooks.models import HookContext, HookEvent
+
+                spawn_ctx.runner.run(
+                    HookEvent.subagent_stop,
+                    HookContext(
+                        event=HookEvent.subagent_stop,
+                        state=dict(state) if isinstance(state, dict) else {},
+                        config={k: config.get("configurable", {}).get(k)
+                                for k in ("user_id", "agent_id", "thread_id")},
+                        tool_name=agent_id,
+                        tool_result={"run_id": run_id, "status": "completed"},
+                    ),
+                )
+            except Exception:  # noqa: BLE001 — a hook must never break a subagent run
+                pass
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
             summary=summary, artifacts=artifacts,
