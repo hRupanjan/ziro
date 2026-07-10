@@ -848,6 +848,18 @@ reflected into the long-term store (keyed `("memory", user_id, agent_id)`). Load
 via `AgentProfile.load_memory_config()`; the store/tool layer stays
 `app/memory/store.py` (`save_memory` / `load_memories`).
 
+### AGENTS.md Ingestion (F31)
+
+`ziro/agents_md.py` reads a workspace `AGENTS.md` (fallback `CLAUDE.md`), size-caps
+it (`AgentsMdConfig.max_tokens`, chars/4 proxy), and injects it as a "Project
+instructions (AGENTS.md)" block in `make_agent_node`'s system prompt — after
+persona/soul, before memories, **top-level turns only** (gated on
+`not cfg.get("scoped_skills")`; subagents skip). Config `agents_md_policy.yaml`
+(`enabled` default on, `max_tokens`, `fallback`) via
+`AgentProfile.load_agents_md_config()`. Counts against the compaction budget as
+fixed system content. Distinct from `ziro.core.agent_md` (which parses
+`*.agent.md` subagent definitions).
+
 ### Track E — Interface & UX (F11–F14)
 
 The driver-loop / front-end layer. **No graph topology or `AgentState` change** —
