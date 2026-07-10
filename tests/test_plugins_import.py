@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 FIXTURE = Path(__file__).parent / "fixtures" / "cc_plugin"
@@ -44,3 +45,132 @@ def test_import_skill_payload_has_frontmatter():
     skill = next(c for c in plugin.components if c.kind == "skill")
     assert skill.name == "summarize"
     assert "Summarize a git diff" in skill.payload["description"]
+
+
+# --- Review-fix regression tests: malformed input must never raise ---------
+
+
+def test_import_adversarial_git_locator_short_segments_no_index_error():
+    """Git locators that reduce to <2 segments after stripping must not IndexError."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+
+    for locator in ("acme/", "/", "a///"):
+        source = PluginSource(kind="git", locator=locator)
+        plugin = import_claude_code(FIXTURE, source=source)
+        assert plugin is not None
+        # All three locators reduce to <2 non-trailing-slash segments, so owner
+        # falls back to "local" (no IndexError).
+        assert plugin.id.split("/")[0] == "local"
+
+
+def test_import_normal_git_url_still_yields_expected_owner():
+    """Normal git URLs (>=2 path segments) still resolve the owner correctly."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+    from ziro.plugins.models import PluginSource
+
+    source = PluginSource(kind="git", locator="https://github.com/acme/git-tools")
+    plugin = import_claude_code(FIXTURE, source=source)
+    assert plugin.id.startswith("acme/")
+
+
+def test_import_list_shaped_plugin_json_degrades_gracefully(tmp_path: Path):
+    """A .claude-plugin/plugin.json that is a JSON array (not an object) must not raise."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    plugin_dir = tmp_path / "weird-plugin"
+    (plugin_dir / ".claude-plugin").mkdir(parents=True)
+    (plugin_dir / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps(["not", "a", "dict"]), encoding="utf-8"
+    )
+
+    plugin = import_claude_code(plugin_dir)
+    assert plugin is not None
+    assert plugin.name == "weird-plugin"  # falls back to dir name
+    assert plugin.components == []
+
+
+def test_import_non_dict_hooks_field_degrades_gracefully(tmp_path: Path):
+    """hooks/hooks.json with a non-dict `hooks` value must not raise."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    plugin_dir = tmp_path / "weird-hooks"
+    (plugin_dir / "hooks").mkdir(parents=True)
+    (plugin_dir / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": ["not", "a", "dict"]}), encoding="utf-8"
+    )
+
+    plugin = import_claude_code(plugin_dir)
+    assert plugin is not None
+    assert [c for c in plugin.components if c.kind == "hook"] == []
+
+
+def test_import_non_dict_mcp_servers_degrades_gracefully(tmp_path: Path):
+    """.mcp.json with a non-dict `mcpServers` value must not raise."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    plugin_dir = tmp_path / "weird-mcp"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / ".mcp.json").write_text(
+        json.dumps({"mcpServers": ["not", "a", "dict"]}), encoding="utf-8"
+    )
+
+    plugin = import_claude_code(plugin_dir)
+    assert plugin is not None
+    assert [c for c in plugin.components if c.kind == "mcp_server"] == []
+
+
+def test_import_non_string_hook_command_degrades_gracefully(tmp_path: Path):
+    """A hook entry whose `command` is not a string must not raise and yields no grant."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    plugin_dir = tmp_path / "weird-hook-command"
+    (plugin_dir / "hooks").mkdir(parents=True)
+    (plugin_dir / "hooks" / "hooks.json").write_text(
+        json.dumps({
+            "hooks": {
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": 12345}]}
+                ]
+            }
+        }),
+        encoding="utf-8",
+    )
+
+    plugin = import_claude_code(plugin_dir)
+    assert plugin is not None
+    hooks = [c for c in plugin.components if c.kind == "hook"]
+    assert len(hooks) == 1
+    assert hooks[0].payload["command"] == ""
+    assert hooks[0].grants == []
+
+
+def test_import_command_with_inline_bash_yields_shell_exec_grant(tmp_path: Path):
+    """A command whose body contains Claude-Code's `!`command`` inline-bash syntax
+    should be flagged with a shell_exec grant; a plain command should not be."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    plugin_dir = tmp_path / "cmd-plugin"
+    (plugin_dir / "commands").mkdir(parents=True)
+    (plugin_dir / "commands" / "risky.md").write_text(
+        "---\ndescription: Show the diff.\n---\nCurrent diff: !`git diff`\n",
+        encoding="utf-8",
+    )
+    (plugin_dir / "commands" / "plain.md").write_text(
+        "---\ndescription: Say hi.\n---\nJust say hi.\n",
+        encoding="utf-8",
+    )
+
+    plugin = import_claude_code(plugin_dir)
+    commands = {c.name: c for c in plugin.components if c.kind == "command"}
+    assert {g.kind for g in commands["risky"].grants} == {"shell_exec"}
+    assert commands["plain"].grants == []
+
+
+def test_import_changelog_fixture_command_yields_no_shell_exec_grant():
+    """The plain fixture `changelog` command has no inline-bash and should yield no grants."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    plugin = import_claude_code(FIXTURE)
+    changelog = next(c for c in plugin.components if c.kind == "command" and c.name == "changelog")
+    assert changelog.grants == []

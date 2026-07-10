@@ -69,6 +69,9 @@ def _commands(plugin_dir: Path) -> list[PluginComponent]:
         return out
     for cm in sorted(cmd_dir.glob("*.md")):
         fm, body = _read_frontmatter(cm)
+        # Claude-Code command templates support inline-bash execution via the
+        # `!`command`` syntax (backtick-quoted, prefixed with `!`); its presence
+        # is a best-effort signal that invoking this command can run shell code.
         grants = [Grant(kind="shell_exec", detail="command uses !bash")] if "!`" in body else []
         out.append(PluginComponent(
             kind="command", name=cm.stem, path=str(cm.relative_to(plugin_dir)),
@@ -161,8 +164,11 @@ def import_claude_code(
             loaded = {}
         manifest = loaded if isinstance(loaded, dict) else {}
     name = str(manifest.get("name") or plugin_dir.name)
-    owner = (source.locator.rstrip("/").split("/")[-2]
-             if source and source.kind == "git" and "/" in source.locator else "local")
+    owner = "local"
+    if source and source.kind == "git":
+        parts = source.locator.rstrip("/").split("/")
+        if len(parts) >= 2:
+            owner = parts[-2]
     components = (
         _skills(plugin_dir) + _agents(plugin_dir) + _commands(plugin_dir)
         + _hooks(plugin_dir) + _mcp_servers(plugin_dir)
