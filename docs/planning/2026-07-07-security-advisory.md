@@ -116,13 +116,26 @@ between "model wants to run X" and "X runs."
 
 **Mitigation**
 1. Document that adding an MCP server is a **trust decision equivalent to `pip install`**
-   — it runs code / feeds the model.
-2. Apply the existing **allowlist filtering** on ingested MCP tools (only expose the
-   tools an agent declares) and keep MCP-provided tools out of any `allow` bucket by
-   default — route them through `ask`.
-3. For OAuth (`oauth.py`): confirmed it binds the loopback callback to `127.0.0.1`,
-   uses PKCE S256, validates `state`, and writes the token cache `0o600`. Keep it that
-   way; add a test asserting the `state`-mismatch path rejects.
+   — it runs code / feeds the model. *(done — see "MCP servers are a trust decision" below.)*
+2. ✅ **Done (2026-07-10)** — MCP-provided tools now default to `ask`, not the silent
+   `allow` default. `PermissionPolicy.mcp_default_ask` (default true) adds step 7 to the
+   evaluator: an MCP-sourced tool (`source == "mcp"`) with no explicit `deny`/`ask`/`allow`
+   rule and no remembered grant routes through HITL instead of `default_action`. An
+   explicit `allow` glob opts a specific trusted MCP tool back in. **Headless note:**
+   `chat_once` auto-denies `ask`, so MCP tools fail-closed in non-interactive runs unless
+   allow-listed — the intended posture. Tests: `tests/test_permissions.py::test_mcp_*`.
+3. For OAuth (`oauth.py`): binds the loopback callback to `127.0.0.1`, uses PKCE S256,
+   validates `state`, writes the token cache `0o600`. ✅ **`state`-mismatch test added
+   (2026-07-10)** — the check was extracted to the pure `_verify_callback(captured,
+   expected_state)` helper; `tests/test_mcp_oauth.py` asserts mismatch / dropped-state /
+   missing-code all reject.
+
+> **MCP servers are a trust decision.** Adding an entry to `mcp_servers.yaml` is
+> equivalent to `pip install` of an unvetted package: a `stdio` server runs a local
+> subprocess with your privileges, and every server injects its tool *descriptions* and
+> *results* into the model's context (an injection vector). Only add servers you trust,
+> prefer pinned/audited commands, and rely on the `ask` default (above) so a new server's
+> tools can't run without your approval.
 
 ### R4 — Filesystem read/write confinement depends on a config flag — **MEDIUM** — *partly mitigated 2026-07-10*
 
@@ -175,25 +188,26 @@ between "model wants to run X" and "X runs."
   Tests: `tests/test_fs_tools.py` (`test_read_file_refuses_dotenv`,
   `test_read_file_refuses_gitignored`, `test_glob_lists_gitignored`, negation/nested).
 
-### R5 — SSRF residual: DNS-rebinding TOCTOU in `web_fetch` — **MEDIUM**
+### R5 — SSRF residual: DNS-rebinding TOCTOU in `web_fetch` — **MEDIUM** — *mitigated 2026-07-10*
 
-- **Where:** `ziro/webfetch/tool.py`. `_host_is_blocked` resolves the host with
-  `getaddrinfo` and refuses if **any** returned address is private/loopback/etc.
-  (a solid design that already defends the naive rebind). Redirects are walked manually
-  with `follow_redirects=False` and each hop re-validated. **Good.**
-- **Residual risk:** there is a classic time-of-check/time-of-use window: the guard
-  resolves the name, then `httpx.Client.get(current)` resolves it **again** at connect
-  time. A hostile authoritative DNS answering a private IP on the second lookup can
-  slip past. This is low-probability and requires attacker-controlled DNS, but it is
-  the one concrete residual in an otherwise strong guard.
-
-**Mitigation**
-1. Resolve once, pin the vetted IP, and connect to that IP with the original `Host`
-   header (or use an httpx transport that reuses the checked address), eliminating the
-   second lookup.
-2. Alternatively, for any deployment where the shell has `--network none`, this risk is
-   moot for exfil — but `web_fetch` itself is the request, so IP-pinning is the real
-   fix here.
+- **Where:** `ziro/webfetch/tool.py`. Redirects are walked manually with
+  `follow_redirects=False` and each hop validated before the request fires.
+- **Residual risk (now closed):** there was a classic time-of-check/time-of-use
+  window — the guard resolved the name, then `httpx.Client.get(current)` resolved it
+  **again** at connect time; a hostile authoritative DNS answering a private IP on the
+  second lookup could slip past.
+- **Mitigated (2026-07-10):** `_vet()` resolves each hop **once**, validates every
+  returned address, and returns a `_Pin`; `_pinned_get()` then connects to the **vetted
+  IP literal** (`https://<ip>:<port>/…`) with the original `Host` header and TLS SNI
+  (`extensions={"sni_hostname": host}`, so cert verification still targets the hostname).
+  httpx never performs a second DNS lookup — the address vetted **is** the address
+  connected to. Relative redirects resolve via `urljoin(current, Location)` against the
+  hostname URL, not the pinned IP. The redundant pre-check lookup was removed so the
+  single `_vet` resolve is the only one. Verified live (real HTTPS fetch through a pinned
+  IP, TLS valid). Tests: `test_pinned_get_connects_to_vetted_ip`,
+  `test_dns_rebind_second_lookup_cannot_change_target`, `test_redirect_to_private_host_is_refused`.
+- **Note:** when `block_private_hosts` is off (SSRF guard disabled), the tool connects
+  normally (no pinning) — unchanged behavior.
 
 ### R6 — Secrets & config on disk — **LOW (accepted)**
 
@@ -232,7 +246,9 @@ between "model wants to run X" and "X runs."
       **Warns by default; raises `InsecureAgentConfig` under `ZIRO_STRICT_SECURITY=1`**
       (a hard reject would break the shipped `researcher`, which intentionally uses
       allow-only shell for non-interactive trusted-dev runs). Flip researcher to
-      `ask:` + strict for a locked-down deployment.
+      `ask:` + strict for a locked-down deployment. **Decision 2026-07-10: keep
+      warn-default + strict opt-in** — researcher must keep running shell headlessly;
+      hard-default was declined.
 - [x] Validator: `confine: false` (with untrusted-content tool) hard-warns/strict-raises;
       writes resolving to `allow` with untrusted content warn. (R2, R4) — *done 2026-07-10*
       Same module; "untrusted content" = web_fetch / RAG / any MCP namespace.
@@ -243,21 +259,32 @@ between "model wants to run X" and "X runs."
       but not readable, multi-level, negation-aware (`pathspec`). (R7) — *done 2026-07-10*
 
 ### Phase 2 — Containment defaults
-- [ ] Make sandbox (`--network none`, bind-mount, `confine: true`) the documented
-      default recipe for any shell-enabled agent; mark host mode "trusted dev only." (R1)
-- [ ] Pin the SSRF-vetted IP for the actual `web_fetch` connection (kill the second
-      DNS lookup). (R5)
+- [x] Documented sandbox (`--network none`, bind-mount, `confine: true`) as the
+      recommended recipe for any shell-enabled agent (see R1 mitigation 1); host mode is
+      marked **trusted local dev only**. `researcher_docker` is the shipped sandbox
+      reference. (R1) — *documented 2026-07-10*
+- [x] Pin the SSRF-vetted IP for the actual `web_fetch` connection (kill the second
+      DNS lookup). (R5) — *done 2026-07-10* (`_vet`/`_pinned_get`, Host+SNI preserved)
 
 ### Phase 3 — Injection-aware hooks
-- [ ] `pre_tool` hook that surfaces outbound-network verbs in a `run_shell` command to
-      the HITL prompt for extra scrutiny. (R2)
-- [ ] Document "adding an MCP server = trust decision" and default MCP tools to `ask`. (R3)
+- [x] `pre_tool` egress guard on `run_shell`. (R2) — *done 2026-07-10*
+      `ziro/hooks/guards.py::egress_guard`, wired in all three agents' `hooks.yaml`.
+      **Stronger than the original "surface to HITL" idea:** it *hard-denies* the two
+      unambiguous prompt-injection shapes — outbound-network verb + interpreter-pipe
+      (fetch-and-run RCE: `curl … | sh`, `iwr … | iex`), and network verb + secret
+      reference (exfil: `curl -d @.env …`, `cat ~/.ssh/id_rsa | nc …`, `> /dev/tcp/…`).
+      Ordinary fetches (`curl https://docs…`) pass. Defense-in-depth behind F06 HITL.
+      Tests: `tests/test_loop_guards.py::test_egress_*`.
+- [x] Document "adding an MCP server = trust decision" and default MCP tools to `ask`. (R3)
+      — *done 2026-07-10* (`PermissionPolicy.mcp_default_ask`; R3 note above)
 
 ### Phase 4 — Tests as guardrails
-- [ ] Test: OAuth `state` mismatch is rejected. (R3)
+- [x] Test: OAuth `state` mismatch is rejected. (R3) — *done 2026-07-10*
+      (`_verify_callback`, `tests/test_mcp_oauth.py`)
 - [x] Test: `fs` refuses sensitive read/write + gitignored read; lists gitignored.
       (`tests/test_fs_tools.py`, R4/R7) — *done 2026-07-10*
-- [ ] Test: `fs_write` refuses a symlink-escape. (R4)
+- [x] Test: `fs_write`/`read_file` refuse a symlink-escape. (R4) — *done 2026-07-10*
+      (`tests/test_fs_tools.py`, POSIX/CI; skipped where symlinks need privilege)
 - [x] Test: the Phase-1 config validators warn/strict-raise on the unsafe combinations.
       (`tests/test_security_validate.py`, R1/R2/R4) — *done 2026-07-10*
 

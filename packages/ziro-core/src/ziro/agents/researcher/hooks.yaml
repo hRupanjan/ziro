@@ -25,6 +25,14 @@ hooks:
     matcher: "*run_shell"
     python: ziro.tools.shell_audit:log_outcome
     on_error: allow
+  # Egress guard (advisory R2): deny prompt-injected exfil / fetch-and-run shapes
+  # (outbound-network verb + interpreter-pipe, or + secret reference). Ordinary
+  # fetches (curl https://docs…) pass. Defense-in-depth behind F06 HITL.
+  - name: egress-guard
+    event: pre_tool
+    matcher: "*run_shell"
+    python: ziro.hooks.guards:egress_guard
+    on_error: allow
   # F27 loop guard: deny + steer after a streak of failing run_shell retries.
   - name: shell-loop-guard
     event: pre_tool

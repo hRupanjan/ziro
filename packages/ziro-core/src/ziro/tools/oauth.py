@@ -79,6 +79,22 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
+def _verify_callback(captured: dict[str, str], expected_state: str) -> str:
+    """Validate the OAuth redirect callback and return the authorization code.
+
+    Raises ``ValueError`` if no code was captured, or if the returned ``state``
+    does not match the one we sent — the anti-CSRF check. A blank/absent state
+    from the callback never equals a real (non-empty) ``expected_state``, so a
+    stripped-state response is rejected too. Extracted as a pure function so the
+    security-critical check is unit-testable without the loopback server."""
+    code = captured.get("code")
+    if not code:
+        raise ValueError("OAuth authorization-code flow did not capture a code")
+    if captured.get("state") != expected_state:
+        raise ValueError("OAuth state mismatch (possible CSRF)")
+    return code
+
+
 class OAuthBroker:
     """Owns one server's OAuth tokens: discovery, flow, cache, refresh."""
 
@@ -269,11 +285,7 @@ class OAuthBroker:
         finally:
             server.server_close()
 
-        code = captured.get("code")
-        if not code:
-            raise ValueError("OAuth authorization-code flow did not capture a code")
-        if captured.get("state") != state:
-            raise ValueError("OAuth state mismatch (possible CSRF)")
+        code = _verify_callback(captured, state)
 
         data = {
             "grant_type": "authorization_code",

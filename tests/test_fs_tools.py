@@ -1,3 +1,5 @@
+import pytest
+
 import ziro.fs.tools as fs_tools
 from ziro.fs.models import FsConfig
 
@@ -362,3 +364,41 @@ def test_gitignore_configurable_off(monkeypatch, tmp_path):
     monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
     out = tools["read_file"].invoke({"path": "secret.txt"})
     assert "readable now" in out
+
+
+# --- symlink-escape confinement (R4): a symlink inside root pointing OUT is refused ---
+
+
+def _make_symlink(link, target):
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks not permitted in this environment")
+
+
+def test_write_file_refuses_symlink_escape(monkeypatch, tmp_path):
+    outside = tmp_path.parent / "outside_ws"
+    outside.mkdir()
+    (outside / "target.txt").write_text("original\n")
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _make_symlink(workspace / "link.txt", outside / "target.txt")
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", workspace)
+    write_file = {t.name: t for t in fs_tools.make_fs_write_tools(FsConfig())}["write_file"]
+    out = write_file.invoke({"path": "link.txt", "content": "PWNED"})
+    assert "refused" in out.lower()
+    assert (outside / "target.txt").read_text() == "original\n"  # unchanged
+
+
+def test_read_file_refuses_symlink_escape(monkeypatch, tmp_path):
+    outside = tmp_path.parent / "outside_ws2"
+    outside.mkdir()
+    (outside / "secret.txt").write_text("classified\n")
+    workspace = tmp_path / "ws2"
+    workspace.mkdir()
+    _make_symlink(workspace / "peek.txt", outside / "secret.txt")
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", workspace)
+    read_file = {t.name: t for t in fs_tools.make_fs_tools(FsConfig())}["read_file"]
+    out = read_file.invoke({"path": "peek.txt"})
+    assert "refused" in out.lower()
+    assert "classified" not in out

@@ -41,6 +41,30 @@ def test_default_action_when_nothing_matches():
     assert evaluate(pol2, "rag:search", "local", set(), set()).action == "allow"
 
 
+def test_mcp_tool_defaults_to_ask():
+    """R3: an MCP tool with no matching rule → ask, not the allow default."""
+    pol = PermissionPolicy(default_action="allow", dangerous_default_deny=[])
+    # local tool still follows default_action …
+    assert evaluate(pol, "some:tool", "local", set(), set()).action == "allow"
+    # … but the same-named tool from an MCP server is gated.
+    assert evaluate(pol, "some:tool", "mcp", set(), set()).action == "ask"
+
+
+def test_mcp_explicit_allow_opts_back_in():
+    pol = PermissionPolicy(default_action="allow", allow=["trusted:*"], dangerous_default_deny=[])
+    assert evaluate(pol, "trusted:read", "mcp", set(), set()).action == "allow"
+
+
+def test_mcp_default_ask_can_be_disabled():
+    pol = PermissionPolicy(default_action="allow", mcp_default_ask=False, dangerous_default_deny=[])
+    assert evaluate(pol, "some:tool", "mcp", set(), set()).action == "allow"
+
+
+def test_mcp_remembered_grant_still_short_circuits():
+    pol = PermissionPolicy(default_action="allow", dangerous_default_deny=[])
+    assert evaluate(pol, "some:tool", "mcp", {"some:tool"}, set()).action == "allow"
+
+
 def test_deny_beats_ask_beats_allow():
     pol = PermissionPolicy(
         dangerous_default_deny=[],

@@ -163,17 +163,12 @@ def test_host_block_unwraps_ipv4_mapped_ipv6(monkeypatch):
 
 
 def test_redirect_to_private_host_is_refused(monkeypatch):
-    """A 30x to a private host must be refused — each hop is validated BEFORE the
+    """A 30x to a private host must be refused — each hop is vetted BEFORE the
     request fires, so the private target is never actually fetched."""
-    from ziro.webfetch import tool as webtool
 
     class _FakeResp:
         is_redirect = True
-
-        class _Next:
-            url = "http://127.0.0.1/internal"
-
-        next_request = _Next()
+        headers = {"location": "http://127.0.0.1/internal"}
 
     class _FakeClient:
         def __init__(self, *a, **k):
@@ -185,7 +180,7 @@ def test_redirect_to_private_host_is_refused(monkeypatch):
         def __exit__(self, *a):
             return False
 
-        def get(self, url):
+        def get(self, url, headers=None, extensions=None):
             return _FakeResp()
 
     # httpx is imported lazily inside the tool, so patch the real module globally;
@@ -197,6 +192,102 @@ def test_redirect_to_private_host_is_refused(monkeypatch):
     out = tool.invoke({"url": "http://93.184.216.34/redirector"})
     assert "refused" in out.lower()
     assert "127.0.0.1" in out
+
+
+def test_pinned_get_connects_to_vetted_ip(monkeypatch):
+    """R5: the request connects to the vetted IP literal (Host + SNI preserved),
+    NOT the hostname — so no second DNS lookup at connect time can rebind."""
+    import socket as _socket
+
+    from ziro.webfetch import tool as webtool
+
+    monkeypatch.setattr(
+        webtool.socket,
+        "getaddrinfo",
+        lambda host, port, **k: [(_socket.AF_INET, None, None, "", ("93.184.216.34", port))],
+    )
+
+    seen = {}
+
+    class _Resp:
+        is_redirect = False
+        headers = {"content-type": "text/plain"}
+        text = "hello"
+
+        def raise_for_status(self):
+            pass
+
+    class _FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None, extensions=None):
+            seen["url"] = url
+            seen["headers"] = headers or {}
+            seen["ext"] = extensions or {}
+            return _Resp()
+
+    monkeypatch.setattr("httpx.Client", _FakeClient)
+    out = _get_tool().invoke({"url": "https://example.com/path?q=1"})
+    assert "hello" in out
+    # connected to the IP:port literal, not example.com
+    assert seen["url"] == "https://93.184.216.34:443/path?q=1"
+    assert seen["headers"].get("Host") == "example.com"
+    assert seen["ext"].get("sni_hostname") == "example.com"  # TLS still verifies the hostname
+
+
+def test_dns_rebind_second_lookup_cannot_change_target(monkeypatch):
+    """Even if resolution flips public→private between calls, the vetted IP from the
+    single lookup is what we connect to; a private IP surfaced later is unused."""
+    import socket as _socket
+
+    from ziro.webfetch import tool as webtool
+
+    calls = {"n": 0}
+
+    def flipping(host, port, **k):
+        calls["n"] += 1
+        # first lookup public, any later lookup private (the rebind)
+        addr = "93.184.216.34" if calls["n"] == 1 else "127.0.0.1"
+        return [(_socket.AF_INET, None, None, "", (addr, port))]
+
+    monkeypatch.setattr(webtool.socket, "getaddrinfo", flipping)
+
+    class _Resp:
+        is_redirect = False
+        headers = {"content-type": "text/plain"}
+        text = "ok"
+
+        def raise_for_status(self):
+            pass
+
+    seen = {}
+
+    class _FakeClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None, extensions=None):
+            seen["url"] = url
+            return _Resp()
+
+    monkeypatch.setattr("httpx.Client", _FakeClient)
+    out = _get_tool().invoke({"url": "http://example.com/x"})
+    assert "ok" in out
+    assert "93.184.216.34" in seen["url"]  # connected to the vetted public IP
+    assert "127.0.0.1" not in seen["url"]  # the rebind IP was never used
 
 
 # --------------------------------------------------------------------------- #

@@ -18,7 +18,8 @@ from __future__ import annotations
 import ipaddress
 import socket
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from typing import NamedTuple
+from urllib.parse import urljoin, urlparse, urlunparse
 
 from langchain_core.tools import tool
 
@@ -112,6 +113,91 @@ def _validate(url: str, cfg: WebFetchConfig) -> str | None:
     return _host_is_blocked(parsed.hostname, cfg)
 
 
+def _classify(addr: str) -> bool:
+    """True when ``addr`` is a non-public (private/loopback/etc.) IP."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])  # strip zone id
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+class _Pin(NamedTuple):
+    """A vetted connection target: connect to ``ip`` but present ``host`` (Host
+    header + TLS SNI). ``ip is None`` means "connect normally" (SSRF guard off)."""
+
+    scheme: str
+    host: str  # original hostname (Host header + cert/SNI identity)
+    port: int
+    ip: str | None  # vetted address to actually connect to
+    parsed: tuple  # urlparse result of the hostname URL (path/query/fragment)
+
+
+def _vet(url: str, cfg: WebFetchConfig) -> tuple[str | None, _Pin | None]:
+    """Resolve+validate ``url`` ONCE and return a connection pin, closing the
+    DNS-rebinding TOCTOU: the exact address we vet is the address we connect to,
+    so no second lookup at connect time can swap in a private IP (advisory R5)."""
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    if scheme not in {s.lower() for s in cfg.allowed_schemes}:
+        return f"scheme '{parsed.scheme}' is not allowed (allowed: {cfg.allowed_schemes})", None
+    host = parsed.hostname
+    if not host:
+        return "URL has no host", None
+    lowered = host.lower()
+    for bad in cfg.denylist_hosts:
+        if bad.lower() in lowered:
+            return f"host '{host}' is denylisted", None
+    port = parsed.port or (443 if scheme == "https" else 80)
+    if not cfg.block_private_hosts:
+        # Guard disabled → no pinning, connect normally (preserves prior behavior).
+        return None, _Pin(scheme, host, port, None, tuple(parsed))
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        return f"host '{host}' could not be resolved", None
+    vetted: list[str] = []
+    for info in infos:
+        addr = str(info[4][0])
+        if _classify(addr):
+            return f"host '{host}' resolves to a non-public address ({addr})", None
+        vetted.append(addr)
+    if not vetted:
+        return f"host '{host}' could not be resolved", None
+    return None, _Pin(scheme, host, port, vetted[0], tuple(parsed))
+
+
+def _pinned_get(client, pin: _Pin):
+    """Issue ``GET`` for ``pin``. When an IP is pinned, connect to the IP literal
+    while presenting the original host (Host header + TLS SNI) so the second DNS
+    lookup that a plain ``client.get(hostname_url)`` would do never happens."""
+    scheme, host, port, ip, parsed = pin
+    if ip is None:
+        return client.get(urlunparse(parsed))  # guard off → connect normally
+    ipobj = ipaddress.ip_address(ip.split("%", 1)[0])
+    netloc = f"[{ip}]:{port}" if ipobj.version == 6 else f"{ip}:{port}"
+    # Rebuild the URL with the vetted IP as the authority; keep path/query/fragment.
+    pinned_url = urlunparse((scheme, netloc, parsed[2], parsed[3], parsed[4], parsed[5]))
+    # Host header carries the original authority (with explicit non-default port).
+    default_port = 443 if scheme == "https" else 80
+    host_header = host if port == default_port else f"{host}:{port}"
+    return client.get(
+        pinned_url,
+        headers={"Host": host_header},
+        extensions={"sni_hostname": host},  # TLS verifies against the hostname, not the IP
+    )
+
+
 def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
     """Build the ``web_fetch`` deferred tool bound to ``cfg``."""
     wcfg = cfg or WebFetchConfig()
@@ -123,18 +209,19 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
         Use to read documentation, articles, or any public http/https page the user
         references. Returns plain text (HTML stripped) truncated to a fixed length.
         Private, loopback, and denylisted hosts are refused for safety."""
-        reason = _validate(url, wcfg)
-        if reason:
-            return f"web_fetch refused: {reason}."
-
         # Imported lazily so the dependency only loads when the tool actually runs
-        # (it is deferred — most threads never activate it).
+        # (it is deferred — most threads never activate it). Validation happens in
+        # the loop's `_vet` (single resolve → pinned connect), so there is no
+        # separate pre-check lookup that a rebind could slip between.
         import httpx
 
         # Walk redirects manually with follow_redirects=False so EVERY hop is
         # validated *before* the request fires. Auto-follow would connect to an
         # intermediate private host (the SSRF) before we could re-check the final
-        # URL — validating only the last hop is too late.
+        # URL — validating only the last hop is too late. Each hop is resolved and
+        # vetted ONCE, then the request is pinned to that vetted IP (Host header +
+        # TLS SNI preserved) so no second DNS lookup at connect time can rebind to
+        # a private address (advisory R5).
         try:
             with httpx.Client(
                 follow_redirects=False,
@@ -143,12 +230,14 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
             ) as client:
                 current = url
                 for _ in range(wcfg.max_redirects + 1):
-                    reason = _validate(current, wcfg)
-                    if reason:
+                    reason, pin = _vet(current, wcfg)
+                    if reason or pin is None:
                         return f"web_fetch refused: {reason}."
-                    resp = client.get(current)
-                    if resp.is_redirect and resp.next_request is not None:
-                        current = str(resp.next_request.url)  # resolves Location vs current
+                    resp = _pinned_get(client, pin)
+                    if resp.is_redirect and (loc := resp.headers.get("location")):
+                        # Resolve Location against the HOSTNAME url (not the pinned
+                        # IP url) so a relative redirect keeps the right host.
+                        current = urljoin(current, loc)
                         continue
                     break
                 else:
@@ -168,6 +257,7 @@ def make_webfetch_tools(cfg: WebFetchConfig | None = None) -> list:
             text = text[: wcfg.max_content_chars] + "\n…[truncated]"
         if not text:
             return f"web_fetch: {url} returned no extractable text (content-type: {content_type})."
-        return f"Fetched {resp.url}:\n\n{text}"
+        # Report the hostname URL actually fetched (``current``), not the pinned IP.
+        return f"Fetched {current}:\n\n{text}"
 
     return [web_fetch]
