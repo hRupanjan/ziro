@@ -231,6 +231,31 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     return out
 
 
+def enabled_plugin_command_specs() -> list[tuple[str, str, str]]:
+    """``(namespaced_id, template, description)`` for every ENABLED plugin's
+    ``commands/*.md`` (F33.3), so they surface as prompt-macro slash-commands. Id is
+    ``<plugin>:<name>`` (lower-cased) so it never collides with a native/control
+    command (which carry no colon) or across plugins; a disabled plugin drops out.
+    Reads the built ``_REGISTRY`` only (None → []). A command carrying a
+    ``shell_exec`` grant (``!bash`` in the template) is skipped — shell macros stay
+    deferred to F33.4/F34 trust territory."""
+    reg = _REGISTRY
+    if reg is None:
+        return []
+    out: list[tuple[str, str, str]] = []
+    for p in reg.enabled():
+        ns = p.id.rsplit("/", 1)[-1].lower()
+        for comp in p.components:
+            if comp.kind != "command":
+                continue
+            if any(g.kind == "shell_exec" for g in comp.grants):
+                continue  # inert until trust exists (F33.4/F34)
+            template = str(comp.payload.get("template", ""))
+            description = str(comp.payload.get("description", ""))
+            out.append((f"{ns}:{comp.name.lower()}", template, description))
+    return out
+
+
 def combined_skill_roots() -> list[Path]:
     """Native skill roots (``paths.skill_roots()``) followed by enabled plugins'
     skill dirs (F33.1) — native first, so a native/bundled skill shadows a plugin

@@ -217,6 +217,10 @@ class ZiroTUI(App):
 
         self.commands = CommandRegistry()
         register_builtins(self.commands)
+        # F33.3: enabled plugins' commands/*.md → prompt-macro slash-commands.
+        from app.commands.prompt_macros import register_plugin_prompt_commands
+
+        register_plugin_prompt_commands(self.commands)
 
     def attach_runner(self, runner: "TurnRunner") -> None:
         """F26: hand the built engine to the booted shell (called via
@@ -1382,6 +1386,13 @@ class ZiroTUI(App):
                 f"/{cmd.name} {arg}".strip(),
                 clear=True,
             )
+        # F33.3: a prompt-macro command queues its expanded turn on pending_human —
+        # show the invocation, then drive it like a normal turn.
+        human = self.runner.pending_human
+        if human is not None:
+            self.runner.pending_human = None
+            log.add_user(f"/{cmd.name} {arg}".strip())
+            self._start_turn(human)
 
     _VOICE_ON_MSG = (
         "[green]Voice ON.[/green] [dim]Ctrl+R to start/stop recording "

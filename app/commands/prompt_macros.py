@@ -1,0 +1,126 @@
+"""F33.3: plugin ``commands/*.md`` → prompt-macro slash-commands.
+
+A prompt-macro is NOT a control action: ``/plugin:name args`` expands the plugin's
+command template into a user message and runs a normal turn. This bridges the
+canonical plugin model (``ziro.plugins.discovery.enabled_plugin_command_specs``)
+into the shared ``CommandRegistry`` so the REPL and TUI both surface enabled
+plugins' commands.
+
+Interpolation v1 (``expand_template``):
+- ``$ARGUMENTS`` → the whole argument string.
+- ``$1`` .. ``$9`` → positional args (shell-split, missing → empty).
+- ``@path`` → inlined file contents, confined to the project root (missing or
+  out-of-tree → the token is left verbatim, never raises).
+
+``!bash`` inline execution is deliberately unsupported — a command whose template
+carries a ``shell_exec`` grant is filtered out upstream (in
+``enabled_plugin_command_specs``), inert until F33.4/F34 trust exists.
+
+Pure stdlib + the canonical model; no graph/torch import at module load.
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from app.commands.registry import Command, CommandResult
+
+if TYPE_CHECKING:
+    from rich.console import Console
+
+    from app.commands.registry import CommandRegistry
+    from app.commands.session import ChatSession
+
+# A conservative cap so a stray ``@big.log`` can't balloon the prompt.
+_MAX_FILE_BYTES = 64 * 1024
+_FILE_TOKEN = re.compile(r"@([^\s]+)")
+
+
+def _split_args(arg: str) -> list[str]:
+    """Shell-split the argument string for ``$1``..``$9`` (whitespace fallback)."""
+    try:
+        return shlex.split(arg)
+    except ValueError:
+        return arg.split()
+
+
+def _inline_files(text: str) -> str:
+    """Replace each ``@path`` token with the file's contents, confined to the project
+    root. A missing / out-of-tree / unreadable path leaves the token verbatim."""
+    from ziro.core.paths import PROJECT_ROOT
+
+    root = Path(PROJECT_ROOT).resolve()
+
+    def _sub(m: "re.Match[str]") -> str:
+        raw = m.group(1)
+        try:
+            target = (root / raw).resolve()
+            target.relative_to(root)  # reject traversal outside the project
+            data = target.read_bytes()[:_MAX_FILE_BYTES]
+            return data.decode("utf-8", errors="replace")
+        except (OSError, ValueError):
+            return m.group(0)  # keep the literal @token
+
+    return _FILE_TOKEN.sub(_sub, text)
+
+
+def expand_template(template: str, arg: str) -> str:
+    """Expand ``$ARGUMENTS``/``$1``..``$9``/``@path`` in a prompt-macro template."""
+    parts = _split_args(arg)
+    out = template.replace("$ARGUMENTS", arg)
+    # Replace $9..$1 (high-to-low so $1 never eats the '1' of $10-style tokens; only
+    # single digits are supported in v1, but the ordering keeps it unambiguous).
+    for i in range(9, 0, -1):
+        out = out.replace(f"${i}", parts[i - 1] if i <= len(parts) else "")
+    return _inline_files(out)
+
+
+def make_prompt_command(name: str, template: str, description: str) -> Command:
+    """Build a ``Command`` that expands ``template`` and queues the turn on
+    ``session.pending_human`` — the same seam ``/img`` uses to hand a turn to the
+    driver loop."""
+    help_text = (description or "plugin prompt macro").strip().splitlines()[0][:80]
+
+    def _handler(session: "ChatSession", arg: str, console: "Console") -> CommandResult:
+        from langchain_core.messages import HumanMessage
+
+        expanded = expand_template(template, arg)
+        session.pending_human = HumanMessage(content=expanded)
+        return CommandResult()
+
+    return Command(
+        name=name,
+        help=help_text,
+        handler=_handler,
+        usage=f"/{name} [args]",
+        category="tools",
+    )
+
+
+def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:
+    """Register every enabled plugin's prompt-macro command into ``registry``.
+
+    Forces the plugin registry to build (so a fresh process surfaces macros), then
+    registers each ``<plugin>:<name>`` command — but a name already taken by a
+    native/control command WINS the clash and is left untouched. Plugin ids are
+    namespaced with a colon, so in practice a clash only happens between two
+    identically-named plugins; first-registered wins. Returns the count added.
+
+    Surfacing must never break startup, so any failure is swallowed."""
+    try:
+        from ziro.plugins import discovery
+
+        discovery.get_registry()  # ensure _REGISTRY is built (like combined_skill_roots)
+        specs = discovery.enabled_plugin_command_specs()
+    except Exception:  # noqa: BLE001 — plugin surfacing is best-effort
+        return 0
+    added = 0
+    for name, template, description in specs:
+        if registry.get(name) is not None:
+            continue  # control/native/earlier plugin wins the exact-name clash
+        registry.register(make_prompt_command(name, template, description))
+        added += 1
+    return added

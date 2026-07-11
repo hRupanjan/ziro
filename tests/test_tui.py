@@ -106,6 +106,8 @@ class _FakeRunner:
     switches: list = field(default_factory=list)
     # F22/F23: the flavour/capability surface the shared CommandRegistry handlers read.
     pending_coro: Any = None
+    # F33.3: a prompt-macro command queues its expanded turn here.
+    pending_human: Any = None
     active_flavour: str | None = None
     # B4: the capability-manager surface _toggle_voice's guided-setup path reads.
     capabilities: Any = field(default_factory=_FakeCapabilityManager)
@@ -348,6 +350,31 @@ async def test_submitting_input_runs_turn_and_paints_reply():
         side = app.query_one(SidePane)
         assert "do X" in side.last_text
         assert "rag:search_rag" in side.last_text
+
+
+async def test_prompt_macro_command_expands_and_runs_turn():
+    """F33.3: a plugin prompt-macro slash-command expands its template into a user
+    message and drives a normal turn (via runner.pending_human)."""
+    from app.commands.prompt_macros import make_prompt_command
+
+    runner = _FakeRunner(reply="macro reply")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.commands is not None
+        app.commands.register(make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter"))
+
+        from app.tui.widgets import ChatInput
+
+        inp = app.query_one(ChatInput)
+        inp.value = "/mp:greet there"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(runner.runs) == 1
+        assert runner.runs[0].content == "Hi there"  # expanded template
+        assert runner.pending_human is None  # consumed
 
 
 async def test_shift_enter_and_ctrl_j_insert_newline_enter_submits():

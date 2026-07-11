@@ -128,6 +128,11 @@ async def chat(
 
     commands = CommandRegistry()
     register_builtins(commands)  # F11/F13/F12 also register here
+    # F33.3: surface enabled plugins' commands/*.md as prompt-macro slash-commands
+    # (control/native commands already registered above win any name clash).
+    from app.commands.prompt_macros import register_plugin_prompt_commands
+
+    register_plugin_prompt_commands(commands)
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:

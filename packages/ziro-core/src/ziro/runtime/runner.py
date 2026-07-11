@@ -224,6 +224,9 @@ class TurnRunner:
         # shared /flavour + /capability handlers drive this runner unchanged (the TUI
         # delegates its command fall-through to the same CommandRegistry the REPL uses).
         self.pending_coro: "Awaitable[None] | None" = None
+        # F33.3: a prompt-macro command queues its expanded turn here (mirrors
+        # ChatSession.pending_human); the TUI drives it after the command runs.
+        self.pending_human: "HumanMessage | None" = None
         self._last_flavour: "ApplyFlavourResult | None" = None
         self._config = self._build_config()
 

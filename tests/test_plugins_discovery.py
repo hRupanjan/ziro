@@ -304,6 +304,64 @@ def test_enabled_plugin_agent_specs_excludes_disabled(tmp_path: Path, monkeypatc
     assert discovery.enabled_plugin_agent_specs() == []
 
 
+# --- F33.3: enabled plugin commands surface as prompt-macro slash-commands ---
+
+def _make_plugin_with_command(
+    root: Path, plugin: str, cmd: str, template: str, *, description: str = "a macro"
+) -> Path:
+    d = root / plugin
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(f'{{"name":"{plugin}"}}', encoding="utf-8")
+    (d / "commands").mkdir()
+    (d / "commands" / f"{cmd}.md").write_text(
+        f"---\ndescription: {description}\n---\n{template}\n", encoding="utf-8")
+    return d
+
+
+def test_enabled_plugin_command_specs_empty_without_registry(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    assert discovery.enabled_plugin_command_specs() == []
+
+
+def test_enabled_plugin_command_specs_namespaced(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    _make_plugin_with_command(tmp_path / "plugins", "mp", "greet", "Say hi to $ARGUMENTS")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
+    specs = discovery.enabled_plugin_command_specs()
+    assert len(specs) == 1
+    sid, template, desc = specs[0]
+    assert sid == "mp:greet"
+    assert template == "Say hi to $ARGUMENTS"
+    assert desc == "a macro"
+
+
+def test_enabled_plugin_command_specs_excludes_disabled(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    _make_plugin_with_command(tmp_path / "plugins", "mp", "greet", "hi")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
+        enabled_state={"local/mp": False})
+    assert discovery.enabled_plugin_command_specs() == []
+
+
+def test_enabled_plugin_command_specs_skips_shell_macro(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    # A template with the CC inline-bash `!`...`` syntax carries a shell_exec grant.
+    _make_plugin_with_command(tmp_path / "plugins", "mp", "danger", "Current dir: !`pwd`")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
+    assert discovery.enabled_plugin_command_specs() == []  # inert until trust (F33.4/F34)
+
+
 def test_set_plugin_enabled_unknown_id_returns_false(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     from ziro.plugins import discovery

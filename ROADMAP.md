@@ -1523,9 +1523,16 @@ Parallel-safe · Risks · Acceptance · Size.**
     A warm-thread launch step builds the registry then reindexes. Low risk
     (read-only prompt content). **This is the fix for "plugin skills don't show".**
   - **F33.2 Agents** — plugins' `agents/*.md` → spawn-only subagent profiles.
-  - **F33.3 Prompt-macros** — plugins' `commands/*.md` → a new `PromptCommand`
-    kind (`$ARGUMENTS`/`$1..$9`/`@file`; `!bash` deferred), namespaced, control
-    wins a name clash.
+  - **F33.3 Prompt-macros (SHIPPED)** — plugins' `commands/*.md` → prompt-macro
+    slash-commands. `discovery.enabled_plugin_command_specs()` surfaces
+    `(<plugin>:<name>, template, description)` for every enabled plugin (shell-grant
+    `!bash` macros filtered out — inert until F33.4/F34 trust). `app/commands/
+    prompt_macros.py` (`expand_template` — `$ARGUMENTS`/`$1..$9`/`@file`
+    project-confined; `make_prompt_command` queues the expanded turn on
+    `session.pending_human`; `register_plugin_prompt_commands` — control/native wins
+    an exact-name clash). Wired into the REPL (`main.py`) + TUI (`_register_commands`
+    + `_run_registry_command` drives the turn; `TurnRunner.pending_human` added).
+    19 macros surface from the real CC plugin set. TDD; full suite green.
   - **F33.4 MCP / F33.5 Hooks** — `process_spawn` / `shell_exec` grants →
     **trust-gated**, inert until F34 trust exists.
 
