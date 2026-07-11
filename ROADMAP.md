@@ -1647,31 +1647,57 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-### F40 — Realtime Skill Reload (`/reload-skills`)  *(Track J · Wave 12)*
+### F40 — Realtime Skill Reload (`/reload-skills` + auto-on-launch)  *(Track J · Wave 12)*
 
-- **Goal:** Re-index the skills vector store across all roots **at runtime**, so
-  an added/edited/removed skill becomes searchable mid-session without a restart.
-- **Codebase impact:** One new builtin + a rebuild-and-invalidate path; reuses the
-  F24/F26 embeddings singleton (warm off the UI thread). No graph change.
-- **Files:** [app/commands/builtins.py](app/commands/builtins.py) (`reload-skills`
-  handler — queues an async apply on `session.pending_coro`, which both the REPL
-  loop and the TUI's `_run_registry_command` already drain),
+- **Goal:** Re-index the skills vector store across all F39 roots **at runtime** —
+  both a manual `/reload-skills` and a **fingerprint-gated auto-reload on every
+  launch** — so an added/edited/removed skill becomes searchable without a
+  restart, at near-zero cost when nothing changed.
+- **Index model — Option A (merged-per-workspace):** one FAISS index per
+  workspace, at `resolve_workspace_data_dir()/faiss_skills` (+ `faiss_skill_refs`),
+  holding the **union** of that launch's `skill_roots()` (project+global+bundled in
+  a project; global+bundled at a global root). Not per-layer indexes — the layer
+  merge/shadow happens at collect time, the index location isolates workspaces.
+  A new global skill therefore reaches a project only on that project's next
+  reindex (accepted trade-off of A).
+- **Cost control — staleness fingerprint:** a torch-free `{path: mtime, size}`
+  hash over the skill files across roots, stored beside the index
+  (`faiss_skills.fingerprint`). Auto-reload computes it and **skips** the whole
+  embed when unchanged (unchanged launch = an `os.stat` sweep, single-digit ms; no
+  torch touched). Only a real add/edit/delete pays the embed cost, on the F24 warm
+  thread (model load is already sunk at launch).
+- **Codebase impact:** new reindex orchestrator + fingerprint + a
+  rebuild/invalidate path + one builtin + a warm-thread schedule. No graph change.
+- **Files:** [skills/loader.py](skills/loader.py) (`skills_fingerprint(roots)`,
+  `needs_reindex(roots, data_dir)`, `reindex_skills(force=False)` — **atomic** swap
+  via a temp collection dir + rename, so a concurrent `search_skills` never reads a
+  half-written index; rebuild-not-append so deletes vanish),
   [ziro/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py) (new
-  `invalidate(collection)` to drop the module `_CACHE`),
-  [skills/loader.py](skills/loader.py) (**rebuild** the `skills`/`skill_refs`
-  collections, not append, so deleted skills vanish).
-- **Approach:** the handler queues a coro run identically in both surfaces:
-  `await asyncio.to_thread(reindex_layered)` (torch off the loop thread) → drop
-  the cache → print `✓ N skills across M roots`. Printing happens back on the loop
-  thread (respects "never write from the bg thread"). Footer/status shows
-  `↻ reindexing skills…` while it runs. **Not** in `SAFE_WHILE_BUSY_COMMANDS` — it
-  invalidates an index a live turn may read, so it runs at the turn boundary.
-- **Depends on:** F39. **Parallel-safe:** After F39. **Size:** S.
-- **Risks:** cache staleness (invalidate after rebuild); prod/PGVector rebuild
-  path (keep it correct alongside the dev/FAISS primary); racing a live turn (turn
-  boundary only).
-- **Acceptance:** add a skill dir → `/reload-skills` → `search_skills` finds it the
-  same session; a removed skill disappears; UI stays responsive; `mypy .` clean.
+  `invalidate(collection)` dropping the module `_CACHE`),
+  [app/commands/builtins.py](app/commands/builtins.py) (`reload-skills` handler —
+  `force=True` reindex queued on `session.pending_coro`, drained by both the REPL
+  loop and the TUI `_run_registry_command`),
+  [ziro/graph/graph.py](packages/ziro-core/src/ziro/graph/graph.py) (schedule
+  `reindex_skills(force=False)` on the existing warm daemon thread next to the tool
+  index, gated).
+- **Approach:** manual path — the handler queues a coro run identically in both
+  surfaces: `await asyncio.to_thread(reindex_skills, force=True)` (torch off the
+  loop thread) → `invalidate("skills"/"skill_refs")` → print `✓ N skills across M
+  roots` (printing back on the loop thread; footer shows `↻ reindexing skills…`).
+  Auto path — the warm thread runs `reindex_skills(force=False)` (fingerprint gate)
+  so launches self-heal the index without a command. **Not** in
+  `SAFE_WHILE_BUSY_COMMANDS` — a rebuild invalidates an index a live turn may read,
+  so the manual path runs at the turn boundary. **Prod/PGVector:** manual reload
+  works; auto-on-launch is **opt-in** (`ZIRO_SKILLS_AUTOINDEX=1`) since a rebuild is
+  a network delete+reinsert.
+- **Depends on:** F39. **Parallel-safe:** After F39. **Size:** S/M.
+- **Risks:** cache staleness (invalidate after swap); half-written index race
+  (atomic temp+rename swap); redundant re-embed (fingerprint gate); prod rebuild
+  cost (opt-in auto); racing a live turn (turn boundary + atomic swap).
+- **Acceptance:** add a skill dir → next launch auto-picks it up (fingerprint
+  flips) **and** `/reload-skills` finds it same session; a removed skill disappears;
+  an unchanged launch does **no** embed (skip path, no torch); UI stays responsive;
+  `mypy .` clean.
 
 ---
 
@@ -1806,7 +1832,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 > | 12 | F31 AGENTS.md Ingestion | J | 12 | — | S/M |
 > | 12 | F32 Canonical Plugin Model + CC Import | J | 12 | — | L |
 > | 12 | F39 Layered Skill Discovery (bottom-to-top roots) | J | 12 | — | S/M |
-> | 12 | F40 Realtime Skill Reload (`/reload-skills`) | J | 12 | F39 | S |
+> | 12 | F40 Realtime Skill Reload (`/reload-skills` + auto-on-launch) | J | 12 | F39 | S/M |
 > | 13 | F33 Surface Adapters + Prompt-Macro Commands | J | 13 | F30, F32 | L |
 > | 13 | F34 Installer + Trust/Consent | J | 13 | F32, F33 | L |
 > | 13 | F41 Plugin Disk Discovery + Enabled-State | J | 13 | F32 | M |
