@@ -30,6 +30,10 @@ python -m app.cli.manage_agents set-default <AGENT_ID>  # set the default agent
 python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>  # set an agent's model (or 'none' to clear)
 python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag,memory --skills x,y  # scaffold a single-file subagent (.subagents/<id>.agent.md)
 python -m app.cli.manage_agents remove-subagent <AGENT_ID>  # delete a subagent definition
+ziro plugin list                           # Track J: list installed plugins
+ziro plugin install <git-url|path|market:plugin> [ref] [--yes|--safe]  # install (consent-gated; --yes trusts, --safe inert)
+ziro plugin {update|remove|enable|disable|info} <id>  # manage an installed plugin
+ziro plugin marketplace {add <name> <src>|list|remove <name>|search <query>}  # F35 marketplace registry
 python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>         # index docs (dir, .txt, or .pdf)
 python -m skills.loader                   # index all SKILL.md files (skills/ stays at repo root)
@@ -860,17 +864,83 @@ persona/soul, before memories, **top-level turns only** (gated on
 fixed system content. Distinct from `ziro.core.agent_md` (which parses
 `*.agent.md` subagent definitions).
 
-### Plugins — Canonical Model + CC Import (F32, Track J)
+### Plugins — Track J (COMPLETE: F32–F36, F39–F42)
 
-`ziro/plugins/` reads Claude-Code plugins into a canonical, provider-neutral
-model. `models.py` — `Plugin`/`PluginComponent`/`PluginSource`/`Marketplace`/
-`Grant` (pydantic). `adapters/import_claude_code.py` — parses `.claude-plugin/
-plugin.json` + `skills/`/`agents/`/`commands/`/`hooks/hooks.json`/`.mcp.json`
-into components, extracting `Grant`s (`shell_exec` per hook command / inline-bash
-command, `process_spawn` per stdio-MCP). `registry.py` — `PluginRegistry`
-enumerate-by-kind (disabled plugins contribute nothing). Surfacing into the
-running registries is F33; installer/marketplace F34/F35. Read-foreign /
-keep-native; the package is import-light (no torch/graph).
+`ziro/plugins/` is a full Claude-Code-plugin system: **discover → surface
+(skills/agents/commands/MCP/hooks) → trust-gate → install (git/local/marketplace)
+→ manage**, driven from the in-chat `/plugins` command (alias `/plugin`) and the
+`ziro plugin` CLI. Read-foreign / keep-native; import-light (no torch/graph); every
+parse/fetch failure is non-fatal. Dangerous third-party code (shell hooks, stdio
+MCP subprocesses) is inert until the plugin is explicitly **trusted** — the
+security spine of the whole track.
+
+- **Canonical model + CC import (F32)** — `models.py`
+  (`Plugin`/`PluginComponent`/`PluginSource`/`Marketplace`/`Grant`, pydantic);
+  `adapters/import_claude_code.py` parses `.claude-plugin/plugin.json` +
+  `skills/`/`agents/`/`commands/`/`hooks/hooks.json`/`.mcp.json` into components,
+  extracting `Grant`s (`shell_exec` per hook / `!bash` command, `process_spawn` per
+  stdio-MCP). `registry.py` — `PluginRegistry` enumerate-by-kind.
+- **Discovery + enabled-state (F41/F42)** — `discovery.py` scans native
+  `<proj>/.ziro/plugins` + `~/.ziro/plugins` **and** imports the user's Claude-Code
+  plugins from `~/.claude/plugins/installed_plugins.json`. `plugins_state.json`
+  enabled ledger; process-cached `_REGISTRY` (the surfacing seam — `enabled_plugin_*`
+  fns read the *built* cache only, `None → []`, keeping unit tests isolated).
+  `/plugins`/`/reload-plugins` list/toggle/re-scan.
+- **Surfacing (F33.1–F33.5)** — enabled plugins' components fold into the running
+  agent, namespaced `<plugin-id-last-seg>:<name>`, native-shadows-plugin on a clash:
+  - **Skills (F33.1)** — `enabled_plugin_skill_roots()` + `combined_skill_roots()`
+    (native-first) join the skill-root chain → `/skills` + `search_skills`.
+  - **Agents (F33.2)** — `agents/*.md` → spawn-only subagents via
+    `all_subagent_profiles()` (F09 rights-intersection preserved).
+  - **Commands (F33.3)** — `commands/*.md` → prompt-macros (`app/commands/
+    prompt_macros.py`): `/<plugin>:<name> args` expands `$ARGUMENTS`/`$1..$9`/`@file`
+    into a user message → normal turn (shell-`!bash` macros filtered). Control/native
+    wins an exact-name clash.
+  - **MCP (F33.4)** — `enabled_plugin_mcp_servers(headless=)` +
+    `merge_plugin_mcp_servers` fold `.mcp.json` servers into the live `McpManager`
+    (`_cc_mcp_to_server` CC→ziro config). http/sse safe (always surface); stdio
+    `process_spawn` inert unless trusted. Wired at all three McpManager sites.
+  - **Hooks (F33.5)** — `enabled_plugin_hook_specs(headless=)` maps CC events
+    (`_CC_TO_ZIRO_EVENT`; unmapped → skipped) → CC-compat `HookSpec`s (`interpolate=
+    False`, `use_bash=True`, `stdin="claude_code"`, `CLAUDE_PLUGIN_ROOT` env). The
+    hook runner (`hooks/callables.py`) gained `interpolate`/`use_bash`/`env`/`cwd`/
+    `stdin` (defaults preserve native behaviour); `_run_shell` runs the command
+    verbatim through `bash -lc`. Merged into `build_graph`'s HooksConfig **top-level
+    builds only** (`register_interrupt_runner`); trust-gated; `on_error=allow`.
+- **Trust/consent (F34.1)** — `ziro/core/trust.py` extends folder-trust with
+  **plugin trust** keyed `plugin_id + content-hash` in `trusted.json` (separate
+  `plugins` section): `is_plugin_trusted`/`record_plugin_trust`/`revoke_plugin_trust`
+  (any file edit → hash drift → auto-revoke) + the gate `plugin_dangerous_allowed(id,
+  dir, headless=)` — **force-inert under `ZIRO_STRICT_SECURITY` or a headless run**
+  (fail-closed; threaded from TurnRunner `not interactive` / WorkerPool `True`).
+  `consent.py` — `build_consent_manifest` + `render_consent_manifest` (ASCII);
+  dangerous grant kinds `shell_exec`/`process_spawn`/`permission_widen` (`network`/
+  http-MCP safe).
+- **Installer (F34.2)** — `installer.py`: `stage()` (git clone / local copy at pinned
+  ref → import → consent manifest) + `commit(decision)` (`install`→record trust,
+  `safe_only`→install inert, `cancel`→discard) → ledger
+  `<USER_ROOT>/plugins/installed.json` + registry reload. `install()`=convenience;
+  `update`/`remove`/`enable`/`disable`/`list_installed`; `auto_deny_dangerous`
+  (headless fail-closed). Never raises (failures → `InstallResult(status="error")`).
+- **Command + live hot-load (F34.3)** — ONE command `/plugins` (alias `/plugin`):
+  `install <src> [ref]` uses a **staged→confirm** flow (`session.pending_plugin_install`;
+  `/plugins confirm [safe]`/`cancel` — surface-agnostic, no blocking prompt), plus
+  `update|remove|info <id>`, `enable|disable <id>`, `reload`, `marketplace …`. Live
+  hot-load (via `session.pending_coro`): skills reindex + `McpManager.sync_servers()`
+  reconcile + prompt-macro re-register — no restart.
+- **Marketplace (F35)** — `marketplace.py`: registry `<USER_ROOT>/marketplaces.json`;
+  `parse_marketplace`/`refresh` fetch + parse a CC `marketplace.json` (tolerant);
+  `list_plugins`/`search` → `PluginListing` (source resolved: `local`→repo subdir,
+  `github`/`git`→GitHub URL); `resolve("<market>:<plugin>")` → `(source, ref)`.
+- **CLI (F36)** — `app/cli/plugin.py`: `ziro plugin {list | install
+  <src|market:plugin> [ref] [--scope] [--yes|--safe] | update | remove | enable |
+  disable | info <id> | marketplace {add|list|remove|search}}`; wired in `app/main.py`'s
+  subcommand router. Consent interactive on a TTY, else fail-closed.
+- **Test isolation** — the autouse `_reset_plugin_registry` fixture PRE-seeds an empty
+  `PluginRegistry` so surfacing seams (`get_registry`, `merge_plugin_mcp_servers`, …)
+  never scan the machine's real `~/.claude` mid-test.
+
+See `docs/superpowers/specs/2026-07-10-open-standards-plugins-design.md`.
 
 ### Track E — Interface & UX (F11–F14)
 

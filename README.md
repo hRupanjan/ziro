@@ -13,7 +13,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Progressive tool loading** — tools are deferred by default; the LLM discovers and activates only what it needs via `search_tools` / `load_tools`
 - **Subagents** — delegate a self-contained subtask to a child subagent in isolated context; subagents are single-file `*.agent.md` definitions (persona + scoped tools/skills) with inherited, never-widened permissions
 - **Tool permissions (F06)** — per-agent allow/deny/ask policy over tool/namespace globs; `ask` triggers a human-in-the-loop approval, with allow-once / allow-thread / allow-always memory; `shell:*` ships dangerous-default-deny
-- **Hooks (F01)** — declarative lifecycle interception (`session_start`, `pre/post_turn`, `pre/post_tool`, `pre/post_model`); Python-dotted or shell callables with glob matchers; powers permission gating, shell audit, memory reflection
+- **Hooks (F01 / F30)** — declarative lifecycle interception (`session_start`, `pre/post_turn`, `pre/post_tool`, `pre/post_model`, plus `session_end`, `pre_compact`, `subagent_stop`, `notification`); Python-dotted or shell callables with glob matchers; powers permission gating, shell audit, memory reflection, and trusted-plugin hooks
 - **Human handoff (F07)** — optional `request_handoff` tool that pauses the turn for a human operator and injects their reply back into the conversation
 - **Clarifying questions** — core `ask_user_question` tool (mirrors Claude Code's AskUserQuestion): pauses the turn to ask 1-4 structured multiple-choice questions and folds the answers back in; shares the same HITL interrupt path as F06/F07
 - **Task / todo list (F08)** — `write_todos` / `update_todo` state tools; the running todo list renders in the TUI side pane
@@ -26,6 +26,8 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **LLM adapter** — `LLMAdapter` abstraction (`app/llm/`) decouples the graph from OpenRouter specifically, the first step toward multi-provider support; per-agent `provider:` selection in `meta.yaml`
 - **Local voice** — optional push-to-talk speech I/O (F11): faster-whisper STT + Piper TTS, fully on-device, no cloud key required (cloud STT/TTS also pluggable)
 - **MCP support (F18)** — connect external MCP servers (stdio, SSE, streamable HTTP, WebSocket) with **OAuth**; a live `McpManager` (re)ingests tools into the shared registry, persistent sessions cut per-call latency, failures non-fatal
+- **Plugins (Track J)** — install Claude-Code plugins from a git url, local path, or **marketplace** and use their skills, agents, prompt-macro commands, MCP servers, and hooks in the running agent — from the `/plugins` command or the `ziro plugin` CLI. Third-party code (shell hooks, stdio-MCP subprocesses) is **trust-gated**: inert until you consent, and any file edit re-revokes trust. Live hot-load (no restart): a newly installed plugin's skills/MCP/commands surface immediately. Reads native Claude-Code layout (`~/.claude/plugins`) — no re-authoring
+- **AGENTS.md ingestion (F31)** — a workspace `AGENTS.md` (fallback `CLAUDE.md`) is size-capped and injected as project instructions on top-level turns
 - **Interactive TUI (F12)** — Textual front-end (transcript, todo/active-tools side pane, status footer, approval/question modal); paints in ~1.6s and is usable while the engine builds on a background thread (F26); slash-commands, **live themes** (carbon/nord/gruvbox), a **context-usage meter** (F16), and an **MCP control panel** (F17, Ctrl+O); session state is a single reactive `UIStore`, with SVG snapshot tests + a `textual serve` browser demo for UI peek
 - **Slash commands (F14)** — grouped by category: control (`/help /stop /quit`), session (`/user /agent /thread`), config (`/settings /model /think`), tools (`/voice /img /mcp /capability /skills`), transcript (`/save`) — dispatched in the driver loop before the LLM (no model call, no transcript pollution)
 - **Chat queue (F13)** — in-flight buffer captures mid-turn input; optional background worker pool (`chat_once --submit/--status`) survives restart
@@ -119,6 +121,10 @@ python -m app.cli.manage_agents set-default <AGENT_ID>              # set the de
 python -m app.cli.manage_agents set-model <AGENT_ID> <MODEL>        # set an agent's model (or 'none' to clear)
 python -m app.cli.manage_agents add-subagent <AGENT_ID> --tools a,b --namespaces rag --skills x  # scaffold a single-file subagent
 python -m app.cli.manage_agents remove-subagent <AGENT_ID>          # delete a subagent definition
+ziro plugin list                                                     # Track J: list installed plugins
+ziro plugin install <git-url|path|market:plugin> [ref] [--yes|--safe]  # install (consent-gated; --yes trusts, --safe inert)
+ziro plugin {update|remove|enable|disable|info} <id>                # manage an installed plugin
+ziro plugin marketplace {add <name> <src>|list|remove <name>|search <query>}  # marketplace registry (F35)
 python -m app.cli.run_scenarios                                      # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>                                    # index docs (dir, .txt, or .pdf)
 python -m skills.loader                                              # index all SKILL.md files
@@ -157,6 +163,8 @@ Typed into the running session (TUI or REPL), dispatched before the LLM — no m
 | `/mcp [server]` | Show MCP servers (TUI: open the control panel, Ctrl+O) |
 | `/capability [list\|add\|remove]` | Manage optional capabilities (dependencies + models) |
 | `/skills` | Show the agent's reachable skills (TUI: popup; REPL: list) |
+| `/plugins` (`/plugin`) | Manage plugins: list / `install <src>` → `confirm [safe]`\|`cancel` / `update`\|`remove`\|`info`\|`enable`\|`disable <id>` / `marketplace …` / `reload` (Track J; live hot-load) |
+| `/plugins/<plugin>:<cmd>` | Prompt-macro command surfaced from an installed plugin (expands a template → normal turn) |
 | `/stop` (`/halt`) | Abort the turn currently in flight (Ctrl+S in the TUI) |
 | `/save [path]` | Save the transcript to a JSON file |
 | `/quit` (`/exit`, `/q`) | Exit the session |
@@ -196,6 +204,17 @@ Discovery loop: `search_tools("<keyword>")` → pick names → `load_tools([...]
 External MCP servers are declared in the agent's `mcp_servers.yaml`. On startup, tool metadata is fetched from all enabled servers and registered into the `ToolRegistry` under their server name as namespace. MCP tools enter the same deferred-discovery surface as local tools — they are NOT bound to the LLM until activated via `load_tools`.
 
 Supported transports: `stdio`, `sse`, `streamable_http`, `websocket`, plus **OAuth** (F18). A live `McpManager` (`app/tools/mcp_manager.py`) owns per-server state and a `ServerStatus` snapshot, holds a persistent session per server (one owner task keeps it open so tool calls reuse it — large latency win), and re-ingests tools into the shared registry on every connect so discovery stays current. `connect` / `disconnect` / `reconnect` are driven live from the F17 panel or `/mcp`. `OAuthConfig` picks the flow (auto / authorization_code / device_code; device-code when headless); tokens are cached and refreshed per request. Server failures are non-fatal; the rest of the registry is unaffected.
+
+### Plugins (Track J)
+
+`ziro/plugins/` is a full Claude-Code-plugin system — **discover → surface → trust-gate → install → manage** — driven from the `/plugins` command (alias `/plugin`) and the `ziro plugin` CLI. It reads the native Claude-Code layout (`.claude-plugin/plugin.json` + `skills`/`agents`/`commands`/`hooks`/`.mcp.json`) into a provider-neutral canonical model, so existing plugins work without re-authoring.
+
+- **Surfacing** — an enabled plugin's components fold into the running agent, namespaced `<plugin>:<name>` (a native component of the same id shadows the plugin one): **skills** (join `/skills` + `search_skills`), **agents** (spawn-only subagents, permissions still intersected), **commands** (prompt-macros — `/<plugin>:<name> args` expands `$ARGUMENTS`/`$1..$9`/`@file` into a normal turn), **MCP servers** (folded into the live `McpManager`), and **hooks** (run at the mapped lifecycle event).
+- **Trust & consent** — third-party code is dangerous: shell hooks (`shell_exec`), stdio-MCP subprocesses (`process_spawn`), and permission-widening (`permission_widen`). These stay **inert until the plugin is trusted**. Trust is keyed on a content hash of the plugin tree (`ziro/core/trust.py`), so editing any file re-revokes it. Trust is **fail-closed** under `ZIRO_STRICT_SECURITY` or a headless run (`-p`, the background worker). Safe components (skills, agents, http-MCP, non-`!bash` commands) load from any enabled plugin. Install shows a **consent manifest** (component counts + the exact dangerous grants) before you approve.
+- **Install sources** — a git url, a local path, or `<marketplace>:<plugin>` (register a Claude-Code marketplace with `ziro plugin marketplace add`). The installer clones/copies at a pinned ref into `<scope>/.ziro/plugins/`, records the decision in a ledger, and reloads. `--yes` trusts, `--safe` installs with dangerous parts inert; a non-interactive install is fail-closed.
+- **Live hot-load** — a `/plugins` mutation reindexes skills, reconciles the live MCP server set (`McpManager.sync_servers`), and re-registers prompt-macro commands — a newly installed plugin is usable **without a restart**.
+
+The two surfaces are equivalent: `/plugins …` in-chat and `ziro plugin …` on the CLI (the latter for scripting / headless). Discovery imports the user's already-installed CC plugins from `~/.claude/plugins/installed_plugins.json`, plus native `<proj>/.ziro/plugins` and `~/.ziro/plugins`.
 
 ### Subagents
 
@@ -382,7 +401,11 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/tui/store.py` | `UIStore` — single non-visual reactive state holder (identity/lifecycle/content/chrome) mounted on the App |
 | `app/tui/messages.py` | `SessionSwitched`/`BusyChanged`/`StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged` — the only vocabulary that mutates `UIStore` |
 | `app/tui/demo.py` | `ScriptedRunner` (torch-free fake `TurnRunner`) + `build_demo_app()` — UI peek via `python -m app.tui.demo` / `textual serve` |
-| `app/tools/mcp_manager.py` + `mcp_models.py` | F18: `McpManager` (connect/disconnect/reconnect, persistent sessions, re-ingest), `ServerStatus`/`ToolSpec`/`OAuthConfig` |
+| `app/tools/mcp_manager.py` + `mcp_models.py` | F18: `McpManager` (connect/disconnect/reconnect, persistent sessions, re-ingest, `sync_servers` live hot-load), `ServerStatus`/`ToolSpec`/`OAuthConfig` |
+| `ziro/plugins/` | Track J plugin system: `models.py` (canonical `Plugin`/`Grant` …), `adapters/import_claude_code.py` (CC layout → canonical), `registry.py` (`PluginRegistry`), `discovery.py` (disk discovery + enabled-state + the `enabled_plugin_*` surfacing seams), `consent.py` (consent manifest), `installer.py` (`stage`/`commit`/`install`/`update`/`remove` + ledger), `marketplace.py` (registry + parse + `resolve`) |
+| `ziro/core/trust.py` | Folder trust (F19b) + **plugin trust** (F34.1): `plugin_content_hash`, `is_plugin_trusted`/`record`/`revoke`, and the `plugin_dangerous_allowed(id, dir, headless=)` gate (fail-closed strict/headless) |
+| `app/commands/prompt_macros.py` | F33.3: plugin `commands/*.md` → prompt-macro slash-commands (`expand_template`, `register_plugin_prompt_commands`) |
+| `app/cli/plugin.py` | F36: the `ziro plugin {list\|install\|update\|remove\|enable\|disable\|info\|marketplace}` CLI over the installer + marketplace |
 | `app/webfetch/` | `models.py` (`WebFetchConfig`), `tool.py` (`web_fetch`, SSRF guard, HTML→text); gated by `webfetch_policy.yaml` |
 | `app/fs/` | `models.py` (`FsConfig` — read caps + `allow_write`/`max_write_bytes`), `tools.py` (`make_fs_tools` — `read_file`/`grep`/`glob_files`; `make_fs_write_tools` — `write_file`/`edit_file` under the separate `fs_write` namespace; `_resolve` path confinement); pure stdlib, cross-platform; gated by `fs_policy.yaml` (on by default) |
 | `app/tools/shell.py` + `shell_models.py` | F10/F27 shell: `ShellGate`, host + sandbox executors, `make_shell_tool`, output caps, process-tree kill; `_resolve_bash()` (Git Bash/WSL probing) + `PersistentBashSession`; `ShellConfig`/`GateDecision` |
@@ -449,6 +472,16 @@ python -m app.cli.manage_agents add-subagent my-scout --tools rag:search_rag --n
 ```
 
 **Add an MCP server:** add an entry to the agent's `app/agents/<id>/mcp_servers.yaml`, restart the agent.
+
+**Install a plugin (Track J):**
+```bash
+ziro plugin install https://github.com/owner/some-plugin.git   # or a local path
+ziro plugin install --yes owner/repo                            # trust dangerous grants non-interactively
+# or via a marketplace
+ziro plugin marketplace add acme https://github.com/acme/marketplace.git
+ziro plugin install acme:some-plugin
+```
+In-chat equivalents: `/plugins install <src>` → `/plugins confirm [safe]`, `/plugins marketplace search <q>`, `/plugins list`. Dangerous components (shell hooks, stdio MCP) stay inert until you confirm trust.
 
 **Add a guardrail rule:** edit the agent's `app/agents/<id>/guardrails_policy.yaml` — add a backend entry and a rule referencing it. No code changes needed.
 
