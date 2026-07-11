@@ -927,7 +927,10 @@ security spine of the whole track.
   `/plugins confirm [safe]`/`cancel` — surface-agnostic, no blocking prompt), plus
   `update|remove|info <id>`, `enable|disable <id>`, `reload`, `marketplace …`. Live
   hot-load (via `session.pending_coro`): skills reindex + `McpManager.sync_servers()`
-  reconcile + prompt-macro re-register — no restart.
+  reconcile + prompt-macro re-register — no restart. In the TUI, `/plugins` (no
+  subcommand) opens a scrollable `PluginPanel` (`app/tui/plugin_panel.py`, mirrors the
+  F17 MCP panel) with inline enable/disable + an info peek, instead of printing into
+  the transcript.
 - **Marketplace (F35)** — `marketplace.py`: registry `<USER_ROOT>/marketplaces.json`;
   `parse_marketplace`/`refresh` fetch + parse a CC `marketplace.json` (tolerant);
   `list_plugins`/`search` → `PluginListing` (source resolved: `local`→repo subdir,

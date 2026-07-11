@@ -706,6 +706,52 @@ class ZiroTUI(App):
         self._hide_suggestions()
         self.push_screen(McpPanel(manager, submit=self._submit))
 
+    def action_open_plugins(self) -> None:
+        """`/plugins` (no subcommand): open the scrollable Plugin panel — list plugins
+        and enable/disable one inline (persists + live hot-load)."""
+        if self.runner is None:
+            self.query_one(TranscriptLog).write("[dim]engine still starting…[/dim]")
+            return
+        from app.tui.plugin_panel import PluginPanel
+
+        self._hide_suggestions()
+        self.push_screen(PluginPanel(apply=self._apply_plugin_toggle, submit=self._submit))
+
+    async def _apply_plugin_toggle(self, plugin_id: str, enable: bool) -> None:
+        """Persist a plugin's enabled flag, then run the same live hot-load a
+        `/plugins enable|disable` does: skills reindex + MCP reconcile + prompt-macro
+        re-register. Each step is best-effort so a toggle never wedges the panel."""
+        import asyncio
+
+        from ziro.plugins import discovery
+
+        discovery.set_plugin_enabled(plugin_id, enable)
+        try:
+            from skills.loader import reindex_skills
+
+            await asyncio.to_thread(reindex_skills, force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        mgr = getattr(self.runner, "mcp_manager", None)
+        prof = getattr(self.runner, "profile", None)
+        if mgr is not None and prof is not None:
+            from ziro.plugins.discovery import merge_plugin_mcp_servers
+
+            headless = not getattr(self.runner, "interactive", True)
+            try:
+                await mgr.sync_servers(
+                    merge_plugin_mcp_servers(prof.load_mcp_config(), headless=headless))
+            except Exception:  # noqa: BLE001
+                pass
+        if self.commands is not None:
+            try:
+                from app.commands.prompt_macros import register_plugin_prompt_commands
+
+                register_plugin_prompt_commands(self.commands)
+                self.query_one(CommandSuggestions).set_commands(self.commands.all())
+            except Exception:  # noqa: BLE001
+                pass
+
     def action_open_skills(self) -> None:
         """/skills: open a read-only popup listing the skills the agent can reach.
 
@@ -977,6 +1023,13 @@ class ZiroTUI(App):
         assert self.runner is not None
         if name == "img":
             return False  # fall through — make_human extracts the /img attachment
+        # Track J: `/plugins` (or `/plugin`) with no subcommand — or `list` — opens the
+        # scrollable plugin panel instead of printing into the transcript. Every other
+        # subcommand (install/confirm/enable/marketplace/…) falls through to the shared
+        # registry command below.
+        if name in ("plugins", "plugin") and arg.split(" ", 1)[0].lower() in ("", "list"):
+            self.action_open_plugins()
+            return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
 

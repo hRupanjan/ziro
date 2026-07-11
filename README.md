@@ -163,7 +163,7 @@ Typed into the running session (TUI or REPL), dispatched before the LLM — no m
 | `/mcp [server]` | Show MCP servers (TUI: open the control panel, Ctrl+O) |
 | `/capability [list\|add\|remove]` | Manage optional capabilities (dependencies + models) |
 | `/skills` | Show the agent's reachable skills (TUI: popup; REPL: list) |
-| `/plugins` (`/plugin`) | Manage plugins: list / `install <src>` → `confirm [safe]`\|`cancel` / `update`\|`remove`\|`info`\|`enable`\|`disable <id>` / `marketplace …` / `reload` (Track J; live hot-load) |
+| `/plugins` (`/plugin`) | No-arg opens a **scrollable plugin panel** (TUI) with inline enable/disable + an info peek; subcommands: `install <src>` → `confirm [safe]`\|`cancel`, `update`\|`remove`\|`info`\|`enable`\|`disable <id>`, `marketplace …`, `reload` (Track J; live hot-load) |
 | `/plugins/<plugin>:<cmd>` | Prompt-macro command surfaced from an installed plugin (expands a template → normal turn) |
 | `/stop` (`/halt`) | Abort the turn currently in flight (Ctrl+S in the TUI) |
 | `/save [path]` | Save the transcript to a JSON file |

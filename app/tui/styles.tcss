@@ -288,6 +288,30 @@ ApprovalModal, QuestionModal, SkillsModal, McpPanel, McpToolsModal, OAuthPromptM
 }
 #mcp-oauth Static { padding-top: 1; }
 
+/* Plugin panel (Track J) — scrollable plugin list + inline enable/disable. */
+#plugin-panel {
+    width: 92;
+    height: auto;
+    max-height: 90%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#plugin-table { height: auto; max-height: 14; background: $surface; margin-top: 1; }
+#plugin-detail { color: $secondary; padding: 1 0 0 0; }
+#plugin-actions { height: auto; padding-top: 1; align-horizontal: right; }
+#plugin-actions Button { margin: 0 0 0 2; min-width: 10; }
+#plugin-info {
+    align: center middle;
+    width: 80;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#plugin-info-list { height: auto; max-height: 22; margin-top: 1; }
+
 /* Skills panel — read-only popup listing the agent's skills (mirrors #mcp-tools). */
 #skills-panel {
     align: center middle;
