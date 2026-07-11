@@ -1640,6 +1640,19 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Acceptance:** Register a local marketplace, search it, install by
   `name:plugin` pinned to a ref; `mypy .` clean.
 - **Size:** M.
+- **SHIPPED (2026-07-11):** `ziro/plugins/marketplace.py` — registry
+  `<USER_ROOT>/marketplaces.json` (`add_marketplace`/`remove_marketplace`/
+  `list_marketplaces`); `parse_marketplace`/`refresh` fetch (git clone / local copy,
+  cached under `<USER_ROOT>/plugins/.marketplaces/<name>`) + parse a CC
+  `marketplace.json` (tries `.claude-plugin/`, `.agents/plugins/`, root; tolerant,
+  non-fatal). `list_plugins`/`search` return `PluginListing`s with each entry's
+  `source` resolved to a concrete git-url-or-local-path (`local`→repo subdir,
+  `github`/`git`→`https://github.com/<repo>.git`). `resolve("<market>:<plugin>")` →
+  `(source, ref)` for the installer (None for a non-spec / unknown market — so a
+  Windows `C:\` path never matches). Surfaced via `/plugins marketplace
+  add|list|remove|search` and `/plugins install <market>:<plugin>` (resolution at the
+  command layer — no installer↔marketplace import cycle). TDD, offline (local
+  marketplaces).
 
 ---
 

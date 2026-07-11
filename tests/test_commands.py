@@ -303,6 +303,32 @@ def test_plugin_is_alias_of_plugins(monkeypatch):
     assert s.commands.get("plugin") is s.commands.get("plugins")
 
 
+def test_plugins_marketplace_add_list_search(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    import json as _json
+
+    # a local marketplace listing one local plugin
+    mkt = tmp_path / "mkt"
+    (mkt / ".claude-plugin").mkdir(parents=True)
+    (mkt / ".claude-plugin" / "marketplace.json").write_text(_json.dumps(
+        {"name": "acme", "plugins": [
+            {"name": "git-tools", "description": "git helpers",
+             "source": {"source": "local", "path": "./p/git-tools"}}]}), encoding="utf-8")
+    pg = mkt / "p" / "git-tools" / ".claude-plugin"
+    pg.mkdir(parents=True)
+    (pg / "plugin.json").write_text('{"name":"git-tools"}', encoding="utf-8")
+
+    s = make_session()
+    s.commands.get("plugins").handler(s, f"marketplace add acme {mkt}", FakeConsole())
+    c = FakeConsole()
+    s.commands.get("plugins").handler(s, "marketplace list", c)
+    assert "acme" in c.text
+
+    c2 = FakeConsole()
+    s.commands.get("plugins").handler(s, "marketplace search git", c2)
+    assert "acme:git-tools" in c2.text
+
+
 def test_reload_plugins_reports_counts(monkeypatch):
     from ziro.plugins import discovery
     from ziro.plugins.models import Plugin

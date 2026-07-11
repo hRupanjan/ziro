@@ -741,9 +741,18 @@ def _plugins_install(session: ChatSession, rest: str, console: Console) -> Comma
     if not rest:
         console.print("[yellow]Usage: /plugins install <git-url|path> [ref][/yellow]")
         return CommandResult()
-    source, _, ref = rest.partition(" ")
+    raw_source, _, raw_ref = rest.partition(" ")
+    source: str = raw_source.strip()
+    ref: str | None = raw_ref.strip() or None
+    # F35: a `<marketplace>:<plugin>` spec resolves through a registered marketplace;
+    # anything else (git url, path) is used as-is (a Windows C:\ path never matches).
+    from ziro.plugins import marketplace
+
+    resolved = marketplace.resolve(source)
+    if resolved is not None:
+        source, ref = resolved
     console.print(f"[dim]fetching {source}...[/dim]")
-    staged = installer.stage(source.strip(), ref=ref.strip() or None)
+    staged = installer.stage(source, ref=ref)
     if isinstance(staged, installer.InstallResult):  # error
         console.print(f"[red]install failed:[/red] {staged.message}")
         return CommandResult()
@@ -855,6 +864,58 @@ def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandR
     return CommandResult()
 
 
+def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """/plugins marketplace add|list|remove|search — the F35 marketplace registry."""
+    from ziro.plugins import marketplace
+
+    op, _, r2 = rest.partition(" ")
+    op = op.strip().lower()
+    r2 = r2.strip()
+
+    if op == "add":
+        name, _, src = r2.partition(" ")
+        src, _, ref = src.strip().partition(" ")
+        if not name.strip() or not src:
+            console.print("[yellow]Usage: /plugins marketplace add <name> <git-url|path> [ref][/yellow]")
+            return CommandResult()
+        marketplace.add_marketplace(name.strip(), src, ref.strip() or None)
+        console.print(f"[green]added marketplace[/green] {name.strip()} -> {src}")
+        return CommandResult()
+    if op == "remove":
+        if marketplace.remove_marketplace(r2):
+            console.print(f"[green]removed marketplace[/green] {r2}")
+        else:
+            console.print(f"[yellow]No such marketplace: {r2}[/yellow]")
+        return CommandResult()
+    if op == "search":
+        if not r2:
+            console.print("[yellow]Usage: /plugins marketplace search <query>[/yellow]")
+            return CommandResult()
+        console.print(f"[dim]searching marketplaces for '{r2}'...[/dim]")
+        hits = marketplace.search(r2)
+        if not hits:
+            console.print("[dim]no matches.[/dim]")
+            return CommandResult()
+        for h in hits:
+            desc = f"  [dim]{h.description}[/dim]" if h.description else ""
+            console.print(f"  [cyan]{h.marketplace}:{h.name}[/cyan]{desc}")
+        console.print("[dim]/plugins install <marketplace>:<plugin> to install.[/dim]")
+        return CommandResult()
+
+    # list (default)
+    markets = marketplace.list_marketplaces()
+    if not markets:
+        console.print(
+            "[dim]No marketplaces. /plugins marketplace add <name> <git-url|path>.[/dim]")
+        return CommandResult()
+    console.print(f"[bold]Marketplaces ({len(markets)}):[/bold]")
+    for name, entry in sorted(markets.items()):
+        ref = f" @ {entry.get('ref')}" if entry.get("ref") else ""
+        console.print(f"  [cyan]{name}[/cyan]  [dim]{entry.get('source', '')}{ref}[/dim]")
+    console.print("[dim]/plugins marketplace search <q> · add|remove <name> …[/dim]")
+    return CommandResult()
+
+
 def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/plugins — the single plugin command (alias /plugin).
 
@@ -873,6 +934,8 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
     sub = sub.strip().lower()
     rest = rest.strip()
 
+    if sub in ("marketplace", "market", "mkt"):
+        return _plugins_marketplace(session, rest, console)
     if sub == "install":
         return _plugins_install(session, rest, console)
     if sub in ("confirm", "trust", "yes"):
@@ -976,9 +1039,9 @@ def register_builtins(registry: CommandRegistry) -> None:
                 _reload_skills, usage="/reload-skills", category="tools")
     )
     registry.register(
-        Command("plugins", "Manage plugins: list / install / enable|disable / info.",
+        Command("plugins", "Manage plugins: list / install / marketplace / enable|disable.",
                 _plugins, aliases=("plugin",),
-                usage="/plugins [install <src>|confirm|cancel|enable|disable|update|remove|info <id>|reload]",
+                usage="/plugins [install <src>|confirm|cancel|enable|disable|update|remove|info <id>|marketplace …|reload]",
                 category="tools")
     )
     registry.register(
