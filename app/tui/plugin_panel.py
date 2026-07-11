@@ -73,9 +73,11 @@ class PluginPanel(ModalScreen[None]):
                 classes="modal-hint",
             )
             with Horizontal(id="plugin-actions"):
+                # No "Info" button: it overflowed the row (5 buttons wider than the
+                # panel → the row wrapped into a tall empty box). Info is reachable via
+                # Enter or clicking a row (both call action_peek).
                 yield Button("Enable", id="plugin-enable", variant="primary")
                 yield Button("Disable", id="plugin-disable")
-                yield Button("Info", id="plugin-info")
                 yield Button("Refresh", id="plugin-refresh")
                 yield Button("Close", id="plugin-close")
 
@@ -204,8 +206,6 @@ class PluginPanel(ModalScreen[None]):
             self.dismiss(None)
         elif bid == "plugin-refresh":
             self._render_table()
-        elif bid == "plugin-info":
-            self.action_peek()
         elif bid == "plugin-enable":
             self.action_act(True)
         elif bid == "plugin-disable":
