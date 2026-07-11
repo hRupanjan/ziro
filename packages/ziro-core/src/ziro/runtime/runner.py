@@ -440,6 +440,7 @@ class TurnRunner:
             llm, self._store, self._checkpointer,
             registry=self._registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
+            headless=not self.interactive,  # F33.5: -p runs keep plugin hooks inert
         )
         self._config = self._build_config()
 

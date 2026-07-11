@@ -1543,12 +1543,21 @@ Parallel-safe · Risks · Acceptance · Size.**
     `headless=True`, REPL ChatSession `headless=False`). E2E on the real set: 2 http
     surface, 3 stdio gated. conftest hardened (autouse pre-seeds an EMPTY registry so
     surfacing seams never scan the real machine mid-test).
-  - **F33.5 Hooks** — `shell_exec` grants → **trust-gated**. NOTE (2026-07-11): a thin
-    surface is a no-op — all 30 real plugin hook commands use `${CLAUDE_PLUGIN_ROOT}`
-    + braces, which ziro's `callables._run_shell` `str.format()` turns into a KeyError
-    (→ `on_error` no-op). Needs a real hook-runner extension (skip-interpolation flag,
-    set `CLAUDE_PLUGIN_ROOT` env, shell exec for pipes, CC stdin schema) — NOT a thin
-    adapter. Deferred pending that design.
+  - **F33.5 Hooks (SHIPPED)** — enabled **AND trusted** plugins' `hooks.json` surface
+    as CC-compat shell hooks. Required the hook-runner extension (not a thin adapter):
+    `HookSpec` gained `interpolate`/`use_bash`/`env`/`cwd`/`stdin` (defaults preserve
+    native behaviour exactly); `callables._run_shell` honours them — skips `str.format`
+    (verbatim `${CLAUDE_PLUGIN_ROOT}`+braces), runs via `bash -lc` (cross-OS
+    `${VAR}`/pipes, reusing `shell._resolve_bash`), feeds a Claude-Code-shaped stdin,
+    exports `CLAUDE_PLUGIN_ROOT`. `discovery.enabled_plugin_hook_specs(headless=)` maps
+    CC events (PreToolUse→pre_tool, …; unmapped e.g. Setup → skipped) and gates on
+    `trust.plugin_dangerous_allowed` (inert until trusted; force-inert strict/headless).
+    Merged into `build_graph`'s HooksConfig **top-level builds only** (`register_interrupt_runner`;
+    subagents never inherit third-party hooks); `headless` threaded from TurnRunner
+    (`not interactive`) + WorkerPool (`True`). `on_error=allow` so a third-party hook
+    never hard-blocks a turn. Known gaps (documented): tool-event `matcher` uses CC tool
+    names (fnmatch vs ziro namespaced tools → those hooks are a safe no-op); CC stdin
+    schema is best-effort (the common fields).
 
 ---
 

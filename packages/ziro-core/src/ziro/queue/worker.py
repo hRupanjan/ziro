@@ -220,7 +220,8 @@ class WorkerPool:
                 mcp_manager = McpManager(registry, mcp_cfg)
                 await mcp_manager.connect_all()
                 graph = build_graph(
-                    llm, self._store, self._cp, registry=registry, profile=profile
+                    llm, self._store, self._cp, registry=registry, profile=profile,
+                    headless=True,  # F33.5: background jobs keep plugin shell hooks inert
                 )
 
             clean, paths = parse_attachments(job.message)

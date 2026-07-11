@@ -283,6 +283,7 @@ def build_graph(
     model=None,
     provider=None,
     register_interrupt_runner: bool = True,
+    headless: bool = False,
 ):
     """Compile the agent graph.
 
@@ -322,7 +323,22 @@ def build_graph(
     # ── Hooks: build once at graph build; empty registry → no-op on the hot path ──
     from ziro.hooks import HookRegistry, HookRunner
 
-    runner = HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
+    hooks_cfg = profile.load_hooks_config()
+    # F33.5: fold in enabled+trusted plugins' shell hooks — TOP-LEVEL builds only
+    # (a child/subagent build passes register_interrupt_runner=False and never
+    # inherits third-party hooks). Trust-gated + headless-inert inside the surfacer.
+    if register_interrupt_runner:
+        try:
+            from ziro.plugins.discovery import enabled_plugin_hook_specs, get_registry
+
+            get_registry()  # ensure the registry is built so plugin hooks surface
+            plugin_hooks = enabled_plugin_hook_specs(headless=headless)
+            if plugin_hooks:
+                hooks_cfg = hooks_cfg.model_copy(
+                    update={"hooks": [*hooks_cfg.hooks, *plugin_hooks]})
+        except Exception:  # noqa: BLE001 — plugin surfacing must never break the build
+            pass
+    runner = HookRunner(HookRegistry.from_config(hooks_cfg))
 
     # F30: register this build's runner so raise_interrupt (interrupts.py) can
     # fire `notification` on a HITL pause — see the ContextVar-propagation

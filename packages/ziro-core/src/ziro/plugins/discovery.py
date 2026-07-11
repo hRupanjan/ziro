@@ -325,6 +325,67 @@ def merge_plugin_mcp_servers(mcp_config: dict, *, headless: bool = False) -> dic
     return merged
 
 
+# Claude-Code hook event names → ziro HookEvent values (F33.5). Unmapped CC events
+# (e.g. "Setup") are skipped — no silent misfire.
+_CC_TO_ZIRO_EVENT: dict[str, str] = {
+    "PreToolUse": "pre_tool",
+    "PostToolUse": "post_tool",
+    "UserPromptSubmit": "pre_turn",
+    "Stop": "post_turn",
+    "SubagentStop": "subagent_stop",
+    "SessionStart": "session_start",
+    "SessionEnd": "session_end",
+    "PreCompact": "pre_compact",
+    "Notification": "notification",
+}
+
+
+def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
+    """``HookSpec`` objects for every ENABLED **and TRUSTED** plugin's ``hooks.json``
+    (F33.5). Plugin hooks run shell (``shell_exec`` grant) → they surface ONLY when
+    ``trust.plugin_dangerous_allowed(id, dir, headless)`` (force-inert under
+    ``ZIRO_STRICT_SECURITY`` / headless). Each becomes a CC-compat shell hook:
+    verbatim command (no interpolation), run through bash, fed a Claude-Code-shaped
+    stdin, with ``CLAUDE_PLUGIN_ROOT`` exported. Reads the built ``_REGISTRY`` only
+    (None → [])."""
+    reg = _REGISTRY
+    if reg is None:
+        return []
+    from ziro.core import trust
+    from ziro.hooks.models import HookEvent, HookSpec
+
+    out: list = []
+    for p in reg.enabled():
+        base = _plugin_dir(p)
+        if base is None:
+            continue
+        if not trust.plugin_dangerous_allowed(p.id, base, headless=headless):
+            continue  # untrusted third-party shell → inert
+        ns = p.id.rsplit("/", 1)[-1]
+        i = 0
+        for comp in p.components:
+            if comp.kind != "hook":
+                continue
+            cc_event = str(comp.payload.get("cc_event", ""))
+            ziro_event = _CC_TO_ZIRO_EVENT.get(cc_event)
+            command = str(comp.payload.get("command", ""))
+            if ziro_event is None or not command:
+                continue  # unmapped event / empty command → skip
+            out.append(HookSpec(
+                name=f"{ns}:{cc_event}:{i}",
+                event=HookEvent(ziro_event),
+                matcher=str(comp.payload.get("matcher", "*")) or "*",
+                shell=command,
+                interpolate=False,
+                use_bash=True,
+                stdin="claude_code",
+                env={"CLAUDE_PLUGIN_ROOT": str(base)},
+                on_error="allow",  # a third-party hook must never hard-block a turn
+            ))
+            i += 1
+    return out
+
+
 def combined_skill_roots() -> list[Path]:
     """Native skill roots (``paths.skill_roots()``) followed by enabled plugins'
     skill dirs (F33.1) — native first, so a native/bundled skill shadows a plugin

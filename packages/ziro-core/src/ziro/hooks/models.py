@@ -44,6 +44,13 @@ class HookSpec(BaseModel):
     timeout_s: float = 10.0  # shell hooks only
     # default decision when the callable yields nothing parseable / errors
     on_error: Literal["allow", "deny"] = "allow"
+    # F33.5: knobs for surfacing a foreign (Claude-Code plugin) shell hook. Defaults
+    # preserve native behaviour exactly, so existing hooks.yaml specs are unchanged.
+    interpolate: bool = True  # False → run `shell` verbatim (no {tool}/{braces} format)
+    use_bash: bool = False  # True → run through bash -lc (cross-OS ${VAR}/pipes)
+    env: dict[str, str] = Field(default_factory=dict)  # extra env for the subprocess
+    cwd: str | None = None  # working dir for the subprocess (None → inherit)
+    stdin: Literal["ziro", "claude_code"] = "ziro"  # stdin JSON schema fed to `shell`
 
 
 class HooksConfig(BaseModel):
