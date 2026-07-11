@@ -1,0 +1,185 @@
+"""F34.2: plugin installer — install / remove / enable / disable / update + ledger.
+
+Offline: sources are local plugin dirs (no network). Git-source fetch is covered
+via a local temp git repo when git is available. All state is confined to a
+``ZIRO_HOME`` tmp dir.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+def _src_plugin(root: Path, name: str, *, dangerous: bool = False) -> Path:
+    """A minimal Claude-Code plugin source tree."""
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": name, "version": "1.0.0"}), encoding="utf-8")
+    (d / "skills" / "s1").mkdir(parents=True)
+    (d / "skills" / "s1" / "SKILL.md").write_text(
+        "---\nname: s1\ndescription: d\n---\nbody\n", encoding="utf-8")
+    if dangerous:
+        (d / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"git": {"command": "uvx", "args": ["mcp-server-git"]}}}),
+            encoding="utf-8")
+    return d
+
+
+@pytest.fixture(autouse=True)
+def _home(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    yield
+
+
+# --- install (local source) -------------------------------------------------
+
+def test_install_local_safe_plugin(tmp_path):
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "safe-tools")
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "installed"
+    assert res.plugin_id == "local/safe-tools"
+    assert Path(res.path).is_dir()
+    # recorded in the ledger + surfaces via a fresh registry scan
+    assert "local/safe-tools" in installer.list_installed()
+    from ziro.plugins import discovery
+
+    ids = [p.id for p in discovery.reload_registry().plugins()]
+    assert "local/safe-tools" in ids
+
+
+def test_install_dangerous_with_full_consent_records_trust(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "risky", dangerous=True)
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert res.status == "installed"
+    assert res.manifest.has_dangerous is True
+    assert trust.is_plugin_trusted("local/risky", Path(res.path)) is True
+
+
+def test_install_dangerous_safe_only_skips_trust(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "risky", dangerous=True)
+    res = installer.install(str(src), consent=lambda m: "safe_only")
+    assert res.status == "safe_only"
+    assert Path(res.path).is_dir()  # installed
+    assert trust.is_plugin_trusted("local/risky", Path(res.path)) is False  # but not trusted
+
+
+def test_install_cancel_leaves_nothing(tmp_path):
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "nope", dangerous=True)
+    res = installer.install(str(src), consent=lambda m: "cancel")
+    assert res.status == "cancelled"
+    assert installer.list_installed() == {}
+    # no leftover install dir
+    assert not (Path(res.path).exists() if res.path else False)
+
+
+def test_auto_deny_dangerous_consent_helper(tmp_path):
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "risky", dangerous=True)
+    res = installer.install(str(src), consent=installer.auto_deny_dangerous)
+    assert res.status == "safe_only"  # headless fail-closed: dangerous denied, safe installed
+
+    safe = _src_plugin(tmp_path / "src", "clean")
+    res2 = installer.install(str(safe), consent=installer.auto_deny_dangerous)
+    assert res2.status == "installed"  # no dangerous grants → full install
+
+
+# --- remove / enable / disable ----------------------------------------------
+
+def test_remove_deletes_dir_ledger_and_trust(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "risky", dangerous=True)
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert installer.remove("local/risky") is True
+    assert not Path(res.path).exists()
+    assert "local/risky" not in installer.list_installed()
+    assert trust.is_plugin_recorded("local/risky") is False
+
+
+def test_remove_unknown_returns_false(tmp_path):
+    from ziro.plugins import installer
+
+    assert installer.remove("nope/missing") is False
+
+
+def test_enable_disable_roundtrip(tmp_path):
+    from ziro.plugins import discovery, installer
+
+    src = _src_plugin(tmp_path / "src", "safe-tools")
+    installer.install(str(src), consent=lambda m: "install")
+    assert installer.disable("local/safe-tools") is True
+    assert discovery.load_enabled_state().get("local/safe-tools") is False
+    assert installer.enable("local/safe-tools") is True
+    assert discovery.load_enabled_state().get("local/safe-tools") is True
+
+
+# --- update -----------------------------------------------------------------
+
+def test_update_local_rehash_re_consents_on_change(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "risky", dangerous=True)
+    res = installer.install(str(src), consent=lambda m: "install")
+    assert trust.is_plugin_trusted("local/risky", Path(res.path)) is True
+
+    # change the source, then update → content hash drifts → trust must be re-consented
+    (src / "skills" / "s1" / "SKILL.md").write_text(
+        "---\nname: s1\ndescription: d\n---\nCHANGED\n", encoding="utf-8")
+    seen = {}
+
+    def _consent(m):
+        seen["called"] = True
+        return "install"
+
+    res2 = installer.update("local/risky", consent=_consent)
+    assert res2.status == "installed"
+    assert seen.get("called") is True  # re-consented on hash change
+    assert trust.is_plugin_trusted("local/risky", Path(res2.path)) is True
+
+
+# --- git source (local temp repo; skipped if git absent) --------------------
+
+def _git_available() -> bool:
+    return shutil.which("git") is not None
+
+
+@pytest.mark.skipif(not _git_available(), reason="git not on PATH")
+def test_install_from_git_url(tmp_path):
+    from ziro.plugins import installer
+
+    # The git repo IS the plugin tree (.claude-plugin at its root).
+    origin = _src_plugin(tmp_path, "gitplug")
+    subprocess.run(["git", "init", "-q"], cwd=origin, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=origin, check=True)
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"],
+        cwd=origin, check=True)
+
+    res = installer.install(origin.as_uri(), consent=lambda m: "install")
+    assert res.status == "installed"
+    # git source → owner derived from the URL; the plugin name is from plugin.json
+    assert res.plugin_id.endswith("/gitplug")
+    assert Path(res.path, ".claude-plugin", "plugin.json").is_file()

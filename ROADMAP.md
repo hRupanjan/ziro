@@ -1594,8 +1594,17 @@ Parallel-safe · Risks · Acceptance · Size.**
     kind — `shell_exec`/`process_spawn`/`permission_widen`; `network`/http-MCP safe)
     + `render_consent_manifest` (ASCII). TDD; pure state + model read, no
     graph/network. Consumed next by F33.4/5 and the F34.2 installer.
-  - **F34.2 Installer** — `ziro/plugins/installer.py` (resolve source → clone/copy
-    at pinned ref → import → consent → record trust + ledger → surface + hot-load).
+  - **F34.2 Installer (SHIPPED)** — `ziro/plugins/installer.py`: `install(source,
+    *, ref, scope, consent)` (git url or local path → fetch/clone at pinned ref into
+    `<scope>/.ziro/plugins/` → import → `build_consent_manifest` → `consent(manifest)`
+    → on `install` record trust, on `safe_only` install-but-inert, on `cancel` remove
+    the tree → write ledger + reload registry). `update` (re-fetch → re-consent on
+    hash drift), `remove` (tree + ledger + trust), `enable`/`disable`, `list_installed`
+    (ledger `<USER_ROOT>/plugins/installed.json`). `auto_deny_dangerous` = headless
+    fail-closed consent. UI-free (takes a `consent` callback); never raises (failures
+    → `InstallResult(status="error")`). Live MCP/hook hot-load into a running session
+    is F34.3's job (the installer reloads the process registry so skills/agents/
+    commands surface on next use). TDD, incl. a git-source test.
   - **F34.3 Consent surfaces** — REPL/TUI consent prompt + `/plugin` control command
     (headless auto-deny-dangerous). Then F35 marketplace, F36 CLI.
 
