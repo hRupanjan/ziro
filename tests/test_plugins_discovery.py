@@ -362,6 +362,83 @@ def test_enabled_plugin_command_specs_skips_shell_macro(tmp_path: Path, monkeypa
     assert discovery.enabled_plugin_command_specs() == []  # inert until trust (F33.4/F34)
 
 
+# --- F33.4: enabled plugin MCP servers surface (trust-gated) ----------------
+
+def _make_plugin_with_mcp(root: Path, plugin: str, servers: dict) -> Path:
+    d = root / plugin
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(f'{{"name":"{plugin}"}}', encoding="utf-8")
+    (d / ".mcp.json").write_text(json.dumps({"mcpServers": servers}), encoding="utf-8")
+    return d
+
+
+def test_enabled_plugin_mcp_servers_empty_without_registry(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    assert discovery.enabled_plugin_mcp_servers() == {}
+
+
+def test_http_mcp_server_surfaces_without_trust(tmp_path: Path, monkeypatch):
+    """An http/sse MCP server carries no process_spawn grant → safe, always surfaces."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    _make_plugin_with_mcp(
+        tmp_path / "plugins", "mp", {"remote": {"type": "http", "url": "https://x.dev/mcp"}})
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
+    servers = discovery.enabled_plugin_mcp_servers()
+    assert "mp:remote" in servers
+    assert servers["mp:remote"]["transport"] == "streamable_http"
+    assert servers["mp:remote"]["url"] == "https://x.dev/mcp"
+
+
+def test_stdio_mcp_server_inert_until_trusted(tmp_path: Path, monkeypatch):
+    """A stdio server (command → process_spawn grant) stays inert until the plugin
+    is trusted."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    from ziro.core import trust
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    d = _make_plugin_with_mcp(
+        tmp_path / "plugins", "mp",
+        {"git": {"command": "uvx", "args": ["mcp-server-git"]}})
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
+
+    assert discovery.enabled_plugin_mcp_servers() == {}  # untrusted → inert
+    trust.record_plugin_trust("local/mp", d)
+    servers = discovery.enabled_plugin_mcp_servers()
+    assert "mp:git" in servers
+    assert servers["mp:git"]["transport"] == "stdio"
+    assert servers["mp:git"]["command"] == "uvx"
+    # ...but a headless run keeps it inert even when trusted
+    assert discovery.enabled_plugin_mcp_servers(headless=True) == {}
+
+
+def test_merge_plugin_mcp_servers_native_wins(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    _make_plugin_with_mcp(
+        tmp_path / "plugins", "mp", {"remote": {"type": "sse", "url": "https://x.dev/sse"}})
+    monkeypatch.setattr(
+        discovery, "get_registry",
+        lambda: discovery.reload_registry(
+            native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
+            enabled_state={}),
+    )
+    base = {"servers": {"native": {"transport": "stdio", "command": "x"}}}
+    merged = discovery.merge_plugin_mcp_servers(base)
+    assert "native" in merged["servers"]     # untouched
+    assert "mp:remote" in merged["servers"]  # plugin server added
+    assert base["servers"] == {"native": {"transport": "stdio", "command": "x"}}  # no mutation
+
+
 def test_set_plugin_enabled_unknown_id_returns_false(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     from ziro.plugins import discovery

@@ -284,7 +284,12 @@ class ChatSession:
         # prior manager (agent switch) is torn down first. connect_all is non-fatal.
         if self.mcp_manager is not None:
             await self.mcp_manager.aclose()
-        self.mcp_manager = McpManager(self.tool_registry, profile.load_mcp_config())
+        # F33.4: fold enabled plugins' MCP servers in (http/sse always; stdio only
+        # when the plugin is trusted). The REPL is interactive → headless=False.
+        from ziro.plugins.discovery import merge_plugin_mcp_servers
+
+        mcp_cfg = merge_plugin_mcp_servers(profile.load_mcp_config(), headless=False)
+        self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
         await self.mcp_manager.connect_all()
         self._bind_graph()
 

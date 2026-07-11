@@ -1533,8 +1533,22 @@ Parallel-safe · Risks · Acceptance · Size.**
     an exact-name clash). Wired into the REPL (`main.py`) + TUI (`_register_commands`
     + `_run_registry_command` drives the turn; `TurnRunner.pending_human` added).
     19 macros surface from the real CC plugin set. TDD; full suite green.
-  - **F33.4 MCP / F33.5 Hooks** — `process_spawn` / `shell_exec` grants →
-    **trust-gated**, inert until F34 trust exists.
+  - **F33.4 MCP (SHIPPED)** — enabled plugins' `.mcp.json` servers fold into the
+    live `McpManager` config: `discovery.enabled_plugin_mcp_servers(headless=)` +
+    `merge_plugin_mcp_servers(cfg, headless=)` (translates CC stdio/http entries →
+    ziro server config, namespaced `<plugin>:<server>`, native wins a clash). **http/sse
+    = safe, always surface; stdio spawns a subprocess (`process_spawn`) → inert
+    unless `trust.plugin_dangerous_allowed(id, dir, headless)`.** Wired at all three
+    `McpManager` sites (TurnRunner `headless=not interactive`, WorkerPool
+    `headless=True`, REPL ChatSession `headless=False`). E2E on the real set: 2 http
+    surface, 3 stdio gated. conftest hardened (autouse pre-seeds an EMPTY registry so
+    surfacing seams never scan the real machine mid-test).
+  - **F33.5 Hooks** — `shell_exec` grants → **trust-gated**. NOTE (2026-07-11): a thin
+    surface is a no-op — all 30 real plugin hook commands use `${CLAUDE_PLUGIN_ROOT}`
+    + braces, which ziro's `callables._run_shell` `str.format()` turns into a KeyError
+    (→ `on_error` no-op). Needs a real hook-runner extension (skip-interpolation flag,
+    set `CLAUDE_PLUGIN_ROOT` env, shell exec for pipes, CC stdin schema) — NOT a thin
+    adapter. Deferred pending that design.
 
 ---
 

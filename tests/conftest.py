@@ -72,11 +72,15 @@ def _reset_active_flavour():
 @pytest.fixture(autouse=True)
 def _reset_plugin_registry():
     """F33.1: the plugin registry cache (``discovery._REGISTRY``) is a process
-    global. A test that builds it (or the launch reindex task calling
-    ``get_registry()``) would otherwise leak the machine's real plugins into a
-    later test's ``list_skills``/``_skill_roots`` (enabled plugins contribute skill
-    roots). Reset to unbuilt after every test."""
-    yield
+    global. A test that builds it (or any surfacing seam calling ``get_registry()``
+    — skills reindex, F33.4 ``merge_plugin_mcp_servers``, …) would otherwise leak
+    the machine's real plugins into the test. Pre-seed an EMPTY, already-built
+    registry so ``get_registry()`` returns nothing by default (no disk scan); a test
+    that needs plugins sets ``_REGISTRY = None`` and calls ``reload_registry`` with
+    injected roots. Reset to unbuilt after the test too."""
     import ziro.plugins.discovery as _discovery
+    from ziro.plugins.registry import PluginRegistry
 
+    _discovery._REGISTRY = PluginRegistry()
+    yield
     _discovery._REGISTRY = None

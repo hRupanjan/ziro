@@ -256,6 +256,75 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str]]:
     return out
 
 
+def _cc_mcp_to_server(cfg: dict) -> dict | None:
+    """Translate a Claude-Code ``.mcp.json`` server entry into a ziro
+    ``mcp_servers.yaml`` server config (the shape ``McpManager`` consumes). Returns
+    None for an entry that names neither a command (stdio) nor a url (http/sse)."""
+    if not isinstance(cfg, dict):
+        return None
+    if cfg.get("command"):
+        server: dict = {"transport": "stdio", "command": cfg["command"],
+                        "args": cfg.get("args", []) if isinstance(cfg.get("args"), list) else []}
+        if isinstance(cfg.get("env"), dict):
+            server["env"] = cfg["env"]
+        return server
+    url = cfg.get("url")
+    if url:
+        # CC marks streamable-http as type "http"; anything else with a url we treat
+        # as sse only when explicitly typed, else default to streamable_http.
+        transport = "sse" if str(cfg.get("type", "")).lower() == "sse" else "streamable_http"
+        return {"transport": transport, "url": url}
+    return None
+
+
+def enabled_plugin_mcp_servers(*, headless: bool = False) -> dict[str, dict]:
+    """``{<plugin>:<server>: server_config}`` for every ENABLED plugin's
+    ``.mcp.json`` (F33.4). **http/sse servers are safe and always surface; a stdio
+    server spawns a subprocess (``process_spawn`` grant) and stays inert unless the
+    plugin is trusted** (``trust.plugin_dangerous_allowed`` — also force-inert under
+    ``ZIRO_STRICT_SECURITY`` / headless). Reads the built ``_REGISTRY`` only (None →
+    {})."""
+    reg = _REGISTRY
+    if reg is None:
+        return {}
+    from ziro.core import trust
+
+    out: dict[str, dict] = {}
+    for p in reg.enabled():
+        base = _plugin_dir(p)
+        if base is None:
+            continue
+        ns = p.id.rsplit("/", 1)[-1]
+        for comp in p.components:
+            if comp.kind != "mcp_server":
+                continue
+            server = _cc_mcp_to_server(comp.payload.get("config", {}))
+            if server is None:
+                continue
+            dangerous = any(g.kind == "process_spawn" for g in comp.grants)
+            if dangerous and not trust.plugin_dangerous_allowed(p.id, base, headless=headless):
+                continue  # untrusted subprocess launch → inert
+            out[f"{ns}:{comp.name}"] = server
+    return out
+
+
+def merge_plugin_mcp_servers(mcp_config: dict, *, headless: bool = False) -> dict:
+    """Return ``mcp_config`` with every enabled plugin's surfaced MCP servers folded
+    into its ``servers`` map (native wins a name clash). Ensures the registry is
+    built (unlike the low-level ``enabled_plugin_mcp_servers``). Never mutates the
+    input."""
+    get_registry()  # populate _REGISTRY so plugin servers contribute
+    plugin_servers = enabled_plugin_mcp_servers(headless=headless)
+    if not plugin_servers:
+        return mcp_config
+    merged = dict(mcp_config or {})
+    servers = dict(merged.get("servers", {}))
+    for name, cfg in plugin_servers.items():
+        servers.setdefault(name, cfg)  # native/earlier wins the clash
+    merged["servers"] = servers
+    return merged
+
+
 def combined_skill_roots() -> list[Path]:
     """Native skill roots (``paths.skill_roots()``) followed by enabled plugins'
     skill dirs (F33.1) — native first, so a native/bundled skill shadows a plugin

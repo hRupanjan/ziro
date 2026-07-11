@@ -338,7 +338,14 @@ class TurnRunner:
         if self.mcp_manager is not None:
             await self._cancel_mcp_task()  # F25: stop a prior in-flight connect first
             await self.mcp_manager.aclose()
-        self.mcp_manager = McpManager(registry, self.profile.load_mcp_config())
+        # F33.4: fold enabled plugins' MCP servers into the config (http/sse always;
+        # stdio/subprocess only when the plugin is trusted). Headless (-p) runs never
+        # spawn a plugin subprocess (fail-closed).
+        from ziro.plugins.discovery import merge_plugin_mcp_servers
+
+        mcp_cfg = merge_plugin_mcp_servers(
+            self.profile.load_mcp_config(), headless=not self.interactive)
+        self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
         # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
         # MCP — backgrounded in interactive mode (tools appear live as servers come

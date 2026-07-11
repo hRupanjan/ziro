@@ -212,7 +212,12 @@ class WorkerPool:
                 # F18: a per-job McpManager owns sessions and (re)ingests tools
                 # idempotently; connect_all is non-fatal. Torn down in finally so a
                 # long-running worker never leaks stdio subprocesses / sockets.
-                mcp_manager = McpManager(registry, profile.load_mcp_config())
+                # F33.4: background jobs are headless — plugin stdio/subprocess MCP
+                # servers stay inert (fail-closed); http/sse plugin servers surface.
+                from ziro.plugins.discovery import merge_plugin_mcp_servers
+
+                mcp_cfg = merge_plugin_mcp_servers(profile.load_mcp_config(), headless=True)
+                mcp_manager = McpManager(registry, mcp_cfg)
                 await mcp_manager.connect_all()
                 graph = build_graph(
                     llm, self._store, self._cp, registry=registry, profile=profile
