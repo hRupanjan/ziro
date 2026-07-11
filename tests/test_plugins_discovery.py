@@ -1,0 +1,210 @@
+"""F41: plugin disk discovery + enabled-state + cached registry.
+
+Offline + filesystem-only. Builds minimal Claude-Code plugin dirs and a fake
+`installed_plugins.json`, and drives discovery with injected roots so it never
+touches the real `~/.claude` / `~/.ziro`. Import-light (no torch/graph).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+
+def _make_plugin(root: Path, name: str, *, version: str = "1.0.0", with_hook: bool = False) -> Path:
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": name, "version": version, "description": f"{name} desc"}),
+        encoding="utf-8",
+    )
+    (d / "skills" / "s1").mkdir(parents=True)
+    (d / "skills" / "s1" / "SKILL.md").write_text(
+        "---\nname: s1\ndescription: d\n---\nbody\n", encoding="utf-8"
+    )
+    if with_hook:
+        (d / "hooks").mkdir()
+        (d / "hooks" / "hooks.json").write_text(
+            json.dumps({"hooks": {"PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo hi"}]}]}}),
+            encoding="utf-8",
+        )
+    return d
+
+
+# --- enabled-state ledger ---------------------------------------------------
+
+def test_enabled_state_roundtrip(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.plugins import discovery
+
+    assert discovery.load_enabled_state() == {}  # no file yet
+    discovery.set_enabled("acme/foo", False)
+    assert discovery.load_enabled_state() == {"acme/foo": False}
+    discovery.set_enabled("acme/bar", True)
+    state = discovery.load_enabled_state()
+    assert state == {"acme/foo": False, "acme/bar": True}
+
+
+def test_load_enabled_state_malformed_is_empty(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.plugins import discovery
+
+    (tmp_path / "plugins_state.json").write_text("{not json", encoding="utf-8")
+    assert discovery.load_enabled_state() == {}  # never raises
+
+
+# --- native discovery -------------------------------------------------------
+
+def test_discover_native_plugin(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    root = tmp_path / "plugins"
+    _make_plugin(root, "foo", with_hook=True)
+    plugins = discovery.discover_plugins(
+        native_roots=[root], claude_code_dir=tmp_path / "nope", enabled_state={},
+    )
+    assert len(plugins) == 1
+    p = plugins[0]
+    assert p.id == "local/foo" and p.version == "1.0.0" and p.enabled is True
+    kinds = {c.kind for c in p.components}
+    assert "skill" in kinds and "hook" in kinds
+
+
+def test_discover_applies_enabled_state(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    root = tmp_path / "plugins"
+    _make_plugin(root, "foo")
+    plugins = discovery.discover_plugins(
+        native_roots=[root], claude_code_dir=tmp_path / "nope",
+        enabled_state={"local/foo": False},
+    )
+    assert plugins[0].enabled is False
+
+
+def test_discover_skips_non_plugin_dirs(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    root = tmp_path / "plugins"
+    _make_plugin(root, "real")
+    (root / "just-a-dir").mkdir()  # no plugin.json, no component dirs
+    ids = [p.id for p in discovery.discover_plugins(
+        native_roots=[root], claude_code_dir=tmp_path / "nope", enabled_state={})]
+    assert ids == ["local/real"]
+
+
+def test_discover_dedupes_most_specific_root_wins(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    proj = tmp_path / "proj_plugins"
+    user = tmp_path / "user_plugins"
+    _make_plugin(proj, "foo", version="2.0.0")
+    _make_plugin(user, "foo", version="1.0.0")
+    plugins = discovery.discover_plugins(
+        native_roots=[proj, user], claude_code_dir=tmp_path / "nope", enabled_state={})
+    assert len(plugins) == 1
+    assert plugins[0].version == "2.0.0"  # project layer shadows user layer
+
+
+# --- Claude-Code installed_plugins.json -------------------------------------
+
+def test_discover_claude_code_from_installed_json(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    cc = tmp_path / "cc"
+    cc.mkdir()
+    installed_root = tmp_path / "installs"
+    pdir = _make_plugin(installed_root, "reflexion")
+    (cc / "installed_plugins.json").write_text(json.dumps({
+        "version": 2,
+        "plugins": {
+            "reflexion@context-engineering-kit": [
+                {"scope": "user", "installPath": str(pdir), "version": "1.1.4"}
+            ]
+        },
+    }), encoding="utf-8")
+    plugins = discovery.discover_plugins(
+        native_roots=[], claude_code_dir=cc, enabled_state={})
+    assert len(plugins) == 1
+    assert plugins[0].id == "context-engineering-kit/reflexion"
+
+
+def test_discover_claude_code_missing_file_non_fatal(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    assert discovery.discover_plugins(
+        native_roots=[], claude_code_dir=tmp_path / "no-cc", enabled_state={}) == []
+
+
+def test_discover_claude_code_malformed_non_fatal(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    cc = tmp_path / "cc"
+    cc.mkdir()
+    (cc / "installed_plugins.json").write_text("{broken", encoding="utf-8")
+    assert discovery.discover_plugins(
+        native_roots=[], claude_code_dir=cc, enabled_state={}) == []
+
+
+def test_discover_claude_code_skips_dead_install_path(tmp_path: Path):
+    from ziro.plugins import discovery
+
+    cc = tmp_path / "cc"
+    cc.mkdir()
+    (cc / "installed_plugins.json").write_text(json.dumps({
+        "plugins": {"gone@mp": [{"installPath": str(tmp_path / "vanished"), "version": "1"}]}
+    }), encoding="utf-8")
+    assert discovery.discover_plugins(
+        native_roots=[], claude_code_dir=cc, enabled_state={}) == []
+
+
+# --- cached registry + toggle -----------------------------------------------
+
+def test_registry_cached_and_reload_rebuilds(monkeypatch):
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+
+    calls = {"n": 0}
+
+    def fake_discover(**kw):
+        calls["n"] += 1
+        return [Plugin(id="x/one", name="one")]
+
+    monkeypatch.setattr(discovery, "discover_plugins", fake_discover)
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+
+    r1 = discovery.get_registry()
+    r2 = discovery.get_registry()
+    assert r1 is r2 and calls["n"] == 1  # built once, cached
+    r3 = discovery.reload_registry()
+    assert calls["n"] == 2 and r3 is discovery.get_registry()
+
+
+def test_set_plugin_enabled_persists_and_updates_cache(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+
+    monkeypatch.setattr(discovery, "discover_plugins",
+                        lambda **kw: [Plugin(id="x/one", name="one", enabled=True)])
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    reg = discovery.get_registry()
+    assert reg.plugins()[0].enabled is True
+
+    changed = discovery.set_plugin_enabled("x/one", False)
+    assert changed is True
+    assert discovery.load_enabled_state() == {"x/one": False}      # persisted
+    assert discovery.get_registry().plugins()[0].enabled is False  # in-memory updated
+
+
+def test_set_plugin_enabled_unknown_id_returns_false(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+
+    monkeypatch.setattr(discovery, "discovery_dir", None, raising=False)
+    monkeypatch.setattr(discovery, "discover_plugins", lambda **kw: [Plugin(id="x/one", name="one")])
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    discovery.get_registry()
+    assert discovery.set_plugin_enabled("nope/missing", False) is False
