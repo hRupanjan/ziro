@@ -477,9 +477,32 @@ def _load_subagent_md(md_path: Path) -> AgentProfile:
     )
 
 
+def _load_plugin_subagent_md(agent_id: str, md_path: Path) -> AgentProfile:
+    """Build a spawn-only ``AgentProfile`` from an enabled plugin's ``agents/*.md``
+    (F33.2). Like ``_load_subagent_md`` but the id is supplied (namespaced
+    ``<plugin>:<agent>``) since the file is a plain ``.md``, not ``<id>.agent.md``."""
+    from ziro.core.agent_md import parse_agent_md
+
+    frontmatter, _ = parse_agent_md(md_path)
+    return AgentProfile(
+        agent_id=agent_id,
+        name=frontmatter.get("name", agent_id),
+        description=frontmatter.get("description", ""),
+        config_dir=None,
+        enabled=bool(frontmatter.get("enabled", True)),
+        model=(frontmatter.get("model") or None),
+        provider=(frontmatter.get("provider") or None),
+        reasoning_effort=(frontmatter.get("reasoning_effort") or None),
+        agent_md_path=md_path,
+        skills=list(frontmatter.get("skills", []) or []),
+    )
+
+
 def all_subagent_profiles() -> list[AgentProfile]:
     """Every ``.subagents/*.agent.md`` across layers (project → user → bundled),
-    regardless of its enabled flag. A higher layer's ``<id>`` shadows a lower one."""
+    plus enabled plugins' ``agents/*.md`` (F33.2), deduped by id. Native subagents
+    are added first, so a native ``<id>`` shadows a plugin ``<plugin>:<id>`` clash;
+    plugin agents are namespaced, so in practice they never collide with natives."""
     from ziro.core.agent_md import find_agent_mds, subagent_id_from_path
 
     profiles: list[AgentProfile] = []
@@ -493,6 +516,16 @@ def all_subagent_profiles() -> list[AgentProfile]:
             if sid not in seen:
                 seen.add(sid)
                 profiles.append(_load_subagent_md(md_path))
+    # F33.2: enabled plugins' agents, spawn-only, native shadows on a clash.
+    try:
+        from ziro.plugins.discovery import enabled_plugin_agent_specs
+
+        for sid, md in enabled_plugin_agent_specs():
+            if sid not in seen:
+                seen.add(sid)
+                profiles.append(_load_plugin_subagent_md(sid, md))
+    except Exception:  # noqa: BLE001 — plugin surfacing must never break enumeration
+        pass
     return profiles
 
 

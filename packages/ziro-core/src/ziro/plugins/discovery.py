@@ -205,6 +205,32 @@ def enabled_plugin_skill_roots() -> list[Path]:
     return out
 
 
+def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
+    """``(namespaced_id, agent-md path)`` for every ENABLED plugin's ``agents/*.md``
+    (F33.2), so they surface as spawn-only subagents. Id is ``<plugin>:<agent>`` to
+    avoid clashing with native subagents or across plugins; a disabled plugin drops
+    out. Reads the built ``_REGISTRY`` only (None → [])."""
+    reg = _REGISTRY
+    if reg is None:
+        return []
+    out: list[tuple[str, Path]] = []
+    for p in reg.enabled():
+        base = _plugin_dir(p)
+        if base is None:
+            continue
+        # Namespace by the plugin's stable id (last segment) — the manifest `name`
+        # field is unreliable (some CC plugins put a version there); the id derives
+        # from the authoritative install key.
+        ns = p.id.rsplit("/", 1)[-1]
+        for comp in p.components:
+            if comp.kind != "agent":
+                continue
+            md = base / comp.path
+            if md.is_file():
+                out.append((f"{ns}:{comp.name}", md))
+    return out
+
+
 def combined_skill_roots() -> list[Path]:
     """Native skill roots (``paths.skill_roots()``) followed by enabled plugins'
     skill dirs (F33.1) — native first, so a native/bundled skill shadows a plugin

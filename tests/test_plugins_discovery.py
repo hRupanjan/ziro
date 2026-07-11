@@ -260,6 +260,50 @@ def test_combined_skill_roots_native_first(tmp_path: Path, monkeypatch):
     assert (pdir / "skills") in combined
 
 
+def _make_plugin_with_agent(root: Path, plugin: str, agent: str) -> Path:
+    d = root / plugin
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(f'{{"name":"{plugin}"}}', encoding="utf-8")
+    (d / "agents").mkdir()
+    (d / "agents" / f"{agent}.md").write_text(
+        f"---\nname: {agent}\ndescription: an agent\n---\nYou are {agent}.\n", encoding="utf-8")
+    return d
+
+
+# --- F33.2: enabled plugin agents surface as spawn-only subagents -----------
+
+def test_enabled_plugin_agent_specs_empty_without_registry(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    assert discovery.enabled_plugin_agent_specs() == []
+
+
+def test_enabled_plugin_agent_specs_namespaced(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    d = _make_plugin_with_agent(tmp_path / "plugins", "mp", "reviewer")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
+    specs = discovery.enabled_plugin_agent_specs()
+    assert len(specs) == 1
+    sid, md = specs[0]
+    assert sid == "mp:reviewer"
+    assert md == d / "agents" / "reviewer.md"
+
+
+def test_enabled_plugin_agent_specs_excludes_disabled(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    _make_plugin_with_agent(tmp_path / "plugins", "mp", "reviewer")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
+        enabled_state={"local/mp": False})
+    assert discovery.enabled_plugin_agent_specs() == []
+
+
 def test_set_plugin_enabled_unknown_id_returns_false(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     from ziro.plugins import discovery
