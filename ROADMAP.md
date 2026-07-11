@@ -1563,6 +1563,27 @@ Parallel-safe · Risks · Acceptance · Size.**
   inert until trusted; editing a file revokes trust; headless fail-closed;
   update = re-pull + re-consent on hash change; `mypy .` clean.
 - **Size:** L.
+- **Phased delivery (added 2026-07-11, safest first):** the trust *gate* — not the
+  installer — is what unblocks F33.4/F33.5 (they surface plugins already on disk
+  from F41 discovery; they need to know "is this plugin trusted for its dangerous
+  grants?").
+  - **F34.1 Trust/consent core (SHIPPED)** — extends
+    [ziro/core/trust.py](packages/ziro-core/src/ziro/core/trust.py) with plugin
+    trust keyed `plugin_id + content-hash` in the same `trusted.json` (separate
+    `plugins` section, so folder trust is untouched): `plugin_content_hash`,
+    `is_plugin_trusted`/`is_plugin_recorded`/`record_plugin_trust`/
+    `revoke_plugin_trust` (any file edit → hash drift → auto-revoke), and the gate
+    `plugin_dangerous_allowed(id, dir, headless=)` — force-inert under
+    `ZIRO_STRICT_SECURITY` or headless (fail-closed). New
+    [ziro/plugins/consent.py](packages/ziro-core/src/ziro/plugins/consent.py):
+    `build_consent_manifest(plugin)` (component counts + dangerous grants grouped by
+    kind — `shell_exec`/`process_spawn`/`permission_widen`; `network`/http-MCP safe)
+    + `render_consent_manifest` (ASCII). TDD; pure state + model read, no
+    graph/network. Consumed next by F33.4/5 and the F34.2 installer.
+  - **F34.2 Installer** — `ziro/plugins/installer.py` (resolve source → clone/copy
+    at pinned ref → import → consent → record trust + ledger → surface + hot-load).
+  - **F34.3 Consent surfaces** — REPL/TUI consent prompt + `/plugin` control command
+    (headless auto-deny-dangerous). Then F35 marketplace, F36 CLI.
 
 ---
 

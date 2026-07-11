@@ -1,0 +1,129 @@
+"""Consent manifest for a plugin (Track J F34).
+
+A pure *read* of a canonical :class:`~ziro.plugins.models.Plugin`: what would
+installing/trusting this plugin actually authorize? Counts components by kind and
+groups the trust-relevant grants so a human (or the headless fail-closed policy)
+can make an informed decision. No filesystem, no network, no graph.
+
+The DANGEROUS grant kinds — ``shell_exec`` (hooks / ``!bash`` commands run shell),
+``process_spawn`` (stdio MCP launches a subprocess), ``permission_widen``
+(``permissions.yaml`` grants more authority) — are what the F34 trust gate
+(``ziro.core.trust.plugin_dangerous_allowed``) governs. ``network`` (http MCP) is
+treated as safe.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+
+from ziro.plugins.models import Plugin
+
+# Grant kinds that require trust before their components may activate.
+DANGEROUS_GRANT_KINDS: frozenset[str] = frozenset(
+    {"shell_exec", "process_spawn", "permission_widen"}
+)
+
+# Human-readable one-liners for the manifest (kept ASCII for cp1252 consoles).
+_GRANT_BLURB: dict[str, str] = {
+    "shell_exec": "runs shell commands",
+    "process_spawn": "spawns a subprocess",
+    "permission_widen": "widens tool permissions",
+}
+
+# Component-kind → plural label for the counts line.
+_KIND_LABEL: dict[str, str] = {
+    "skill": "Skills",
+    "agent": "Agents",
+    "command": "Commands",
+    "hook": "Hooks",
+    "mcp_server": "MCP",
+}
+
+
+@dataclass(frozen=True)
+class GrantSummary:
+    kind: str
+    count: int
+    detail: str  # a representative detail (first seen) for the manifest line
+
+
+@dataclass(frozen=True)
+class ConsentManifest:
+    plugin_id: str
+    name: str
+    version: str
+    ref: str | None
+    locator: str | None
+    component_counts: dict[str, int]
+    dangerous_grants: list[GrantSummary] = field(default_factory=list)
+
+    @property
+    def has_dangerous(self) -> bool:
+        return bool(self.dangerous_grants)
+
+
+def plugin_has_dangerous_grants(plugin: Plugin) -> bool:
+    """True if any component carries a trust-gated grant."""
+    return any(
+        g.kind in DANGEROUS_GRANT_KINDS
+        for comp in plugin.components
+        for g in comp.grants
+    )
+
+
+def build_consent_manifest(plugin: Plugin) -> ConsentManifest:
+    """Summarize what installing/trusting ``plugin`` authorizes."""
+    counts: "Counter[str]" = Counter(comp.kind for comp in plugin.components)
+    grouped: "Counter[str]" = Counter()
+    first_detail: dict[str, str] = {}
+    for comp in plugin.components:
+        for g in comp.grants:
+            if g.kind not in DANGEROUS_GRANT_KINDS:
+                continue
+            grouped[g.kind] += 1
+            first_detail.setdefault(g.kind, g.detail)
+    dangerous = [
+        GrantSummary(kind=k, count=grouped[k], detail=first_detail.get(k, ""))
+        # stable order: by kind name so the manifest is deterministic
+        for k in sorted(grouped)
+    ]
+    ref = plugin.source.ref if plugin.source else None
+    locator = plugin.source.locator if plugin.source else None
+    return ConsentManifest(
+        plugin_id=plugin.id,
+        name=plugin.name,
+        version=plugin.version,
+        ref=ref,
+        locator=locator,
+        component_counts=dict(counts),
+        dangerous_grants=dangerous,
+    )
+
+
+def render_consent_manifest(manifest: ConsentManifest) -> str:
+    """Render the manifest as an ASCII block (matches the F34 design spec)."""
+    head = manifest.plugin_id
+    if manifest.ref:
+        head += f" @ {manifest.ref}"
+    if manifest.locator:
+        head += f"  ({manifest.locator})"
+    lines = [f"Plugin: {head}"]
+
+    parts = [
+        f"{_KIND_LABEL.get(kind, kind)} {manifest.component_counts[kind]}"
+        for kind in ("skill", "agent", "command", "hook", "mcp_server")
+        if manifest.component_counts.get(kind)
+    ]
+    if parts:
+        lines.append("  " + " . ".join(parts))
+
+    if manifest.dangerous_grants:
+        lines.append("  ! Grants needing trust:")
+        for g in manifest.dangerous_grants:
+            blurb = _GRANT_BLURB.get(g.kind, g.kind)
+            detail = f" ({g.detail})" if g.detail else ""
+            lines.append(f"     {g.kind:<16} x{g.count}  {blurb}{detail}")
+    else:
+        lines.append("  (no trust-gated grants; safe to load)")
+    return "\n".join(lines)
