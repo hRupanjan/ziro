@@ -1686,6 +1686,21 @@ Parallel-safe · Risks · Acceptance · Size.**
   `/plugin list|info` works in TUI + REPL; enable/disable/update/remove work;
   `mypy .` clean.
 - **Size:** M.
+- **SHIPPED (2026-07-11):** `app/cli/plugin.py` — `ziro plugin {list | install
+  <src|market:plugin> [ref] [--scope] [--yes|--safe] | update <id> | remove <id> |
+  enable|disable <id> | info <id> | marketplace {add|list|remove|search}}`; wired
+  into `app/main.py`'s subcommand router (like `ziro init`/`agents`). Consent is
+  interactive on a TTY, else fail-closed (`auto_deny_dangerous`); `--yes` trusts,
+  `--safe` installs dangerous-inert. Thin over installer+marketplace (resolves
+  `market:plugin` via `marketplace.resolve`). The in-chat `/plugins` mirror already
+  shipped in F34.3. **Prompt-macro re-register on install** folded in: the F34.3
+  hot-load re-registers plugin prompt-commands into the live registry
+  (`session.commands` for the REPL; the TUI refreshes `self.commands` + suggestions
+  after a `/plugins` mutation) — a new plugin's `/<plugin>:<cmd>` macros work without
+  `/reload-plugins`. TDD (`tests/test_plugin_cli.py`).
+- **Track J plugins COMPLETE** (F30–F36, F39–F42): discover → surface
+  (skills/agents/commands/MCP/hooks) → trust-gate → install (git/local/marketplace)
+  → manage, from both `/plugins` and `ziro plugin`.
 
 ---
 

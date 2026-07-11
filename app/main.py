@@ -692,6 +692,12 @@ def main() -> None:
 
         sys.argv = ["ziro agents", *argv[1:]]
         return agents_main()
+    if argv and argv[0] == "plugin":
+        # F36: `ziro plugin {list|install|remove|enable|disable|update|info|marketplace}`
+        from app.cli.plugin import main as plugin_main
+
+        sys.argv = ["ziro plugin", *argv[1:]]
+        return plugin_main()
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

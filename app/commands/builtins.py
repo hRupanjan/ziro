@@ -699,6 +699,16 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
                         f"[dim]MCP: +{len(added)} / -{len(removed)} server(s).[/dim]")
             except Exception as exc:  # noqa: BLE001
                 console.print(f"[dim]MCP hot-load skipped: {exc}[/dim]")
+        # F36: re-surface plugins' prompt-macro commands into the live command
+        # registry (the REPL holds it on the session; the TUI refreshes its own).
+        registry = getattr(session, "commands", None)
+        if registry is not None:
+            try:
+                from app.commands.prompt_macros import register_plugin_prompt_commands
+
+                register_plugin_prompt_commands(registry)
+            except Exception:  # noqa: BLE001
+                pass
 
     return _do()
 

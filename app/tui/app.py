@@ -1390,6 +1390,16 @@ class ZiroTUI(App):
                 f"/{cmd.name} {arg}".strip(),
                 clear=False,
             )
+        # F36: a plugins mutation may add/remove prompt-macro commands — commit runs
+        # synchronously in the handler, so re-surface them into the live registry now.
+        if cmd.name in ("plugins", "reload-plugins") and self.commands is not None:
+            try:
+                from app.commands.prompt_macros import register_plugin_prompt_commands
+
+                register_plugin_prompt_commands(self.commands)
+                self.query_one(CommandSuggestions).set_commands(self.commands.all())
+            except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
+                pass
         # F33.3: a prompt-macro command queues its expanded turn on pending_human —
         # show the invocation, then drive it like a normal turn.
         human = self.runner.pending_human
