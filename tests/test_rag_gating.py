@@ -29,6 +29,16 @@ def test_rag_has_documents_true_in_prod(monkeypatch):
     assert r.rag_has_documents() is True
 
 
+def test_retriever_skill_roots_delegates_to_shared_helper(monkeypatch, tmp_path):
+    """F39: retriever._skill_roots() is a thin str-view over paths.skill_roots()
+    — one source of truth for the layered chain, not a second copy."""
+    import ziro.rag.retriever as r
+
+    fake = [tmp_path / "proj", tmp_path / "bundled"]
+    monkeypatch.setattr(r, "skill_roots", lambda: fake)
+    assert r._skill_roots() == [str(p) for p in fake]
+
+
 def test_rag_has_documents_is_torch_free():
     """The gate runs on the torch-free graph-build path — it must not import torch."""
     import subprocess

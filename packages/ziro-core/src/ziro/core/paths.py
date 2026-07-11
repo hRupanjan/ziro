@@ -145,6 +145,30 @@ def resolve_config_layers() -> list[Path]:
     return layers
 
 
+def skill_roots() -> list[Path]:
+    """Skill directories across config layers, **most-specific first** (F39):
+
+        [ <project>/.ziro/skills , <user>/skills (~/.ziro/skills) , <bundled>/skills ]
+
+    Built on :func:`resolve_config_layers`; only existing dirs are returned. In a
+    project → project + user + bundled; at a global root (no project ``.ziro``) →
+    user + bundled only. The bottom-to-top model both the skills catalog and the
+    indexer walk: a project/user skill shadows a bundled one of the same id.
+
+    Torch-free (a filesystem walk over the layer chain) — safe to import from the
+    catalog and the torch-free TUI shell. If somehow no layer has a ``skills/``
+    dir, falls back to the bundled ``SKILLS_DIR`` so callers always get a root.
+    """
+    roots: list[Path] = []
+    for layer in resolve_config_layers():
+        r = layer / "skills"
+        if r.is_dir():
+            roots.append(r)
+    if not roots:
+        roots.append(SKILLS_DIR)
+    return roots
+
+
 def resolve_workspace_data_dir() -> Path:
     """Per-project data (checkpoints, FAISS, audit, logs, transcripts).
 

@@ -11,8 +11,8 @@ from ziro.core import config
 from ziro.core.config import get_embeddings
 from ziro.core.paths import (
     BUNDLED_SKILLS_DIR,
-    resolve_config_layers,
     resolve_workspace_data_dir,
+    skill_roots,
 )
 
 _CACHE: dict[str, Optional[VectorStore]] = {}
@@ -24,15 +24,9 @@ _SKILLS_DIR = str(BUNDLED_SKILLS_DIR)
 
 def _skill_roots() -> list[str]:
     """Skill directories across config layers, most-specific first (a project or
-    user skill shadows a bundled one of the same name)."""
-    roots: list[str] = []
-    for layer in resolve_config_layers():
-        r = layer / "skills"
-        if r.is_dir():
-            roots.append(str(r))
-    if not roots:
-        roots.append(_SKILLS_DIR)
-    return roots
+    user skill shadows a bundled one of the same name). A str-view over the shared
+    ``paths.skill_roots()`` (F39) — one source of truth for the layered chain."""
+    return [str(r) for r in skill_roots()]
 
 
 def _resolve_skill_root(skill_name: str) -> Optional[str]:

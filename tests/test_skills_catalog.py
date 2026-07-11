@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from ziro.core import skills_catalog
 from ziro.core.skills_catalog import SkillInfo, list_skills
 
 
@@ -70,3 +71,41 @@ def test_repo_skills_are_discoverable():
     skills = list_skills()
     ids = {s.skill_id for s in skills}
     assert {"deep-research", "pdf"} <= ids
+
+
+# --- F39: no-arg list_skills merges across layered roots -------------------
+
+def test_list_skills_merges_layers_project_shadows_bundled(monkeypatch, tmp_path: Path):
+    """No-arg list_skills() unions the skill_roots() layers, deduped by id;
+    a more-specific layer shadows a bundled skill of the same id."""
+    proj = tmp_path / "proj"
+    bundled = tmp_path / "bundled"
+    _make_skill(proj, "shared", "name: Project Shared\ndescription: p")
+    _make_skill(proj, "only-proj", "name: OP\ndescription: p")
+    _make_skill(bundled, "shared", "name: Bundled Shared\ndescription: b")
+    _make_skill(bundled, "only-bundled", "name: OB\ndescription: b")
+    # skill_roots is resolved lazily; patch it to our two fake layers.
+    monkeypatch.setattr(skills_catalog, "skill_roots", lambda: [proj, bundled])
+
+    skills = list_skills()
+    by_id = {s.skill_id: s for s in skills}
+    assert set(by_id) == {"shared", "only-proj", "only-bundled"}
+    assert by_id["shared"].name == "Project Shared"  # project shadows bundled
+    assert [s.skill_id for s in skills] == sorted(by_id)  # sorted by id
+
+
+def test_list_skills_explicit_dir_still_single_root(tmp_path: Path):
+    """A positional skills_dir keeps the old single-root behavior (back-compat)."""
+    proj = tmp_path / "proj"
+    _make_skill(proj, "a", "name: A\ndescription: d")
+    assert [s.skill_id for s in list_skills(proj)] == ["a"]
+
+
+def test_list_skills_scope_applies_across_layers(monkeypatch, tmp_path: Path):
+    proj = tmp_path / "proj"
+    bundled = tmp_path / "bundled"
+    _make_skill(proj, "a", "name: A\ndescription: d")
+    _make_skill(bundled, "b", "name: B\ndescription: d")
+    _make_skill(bundled, "c", "name: C\ndescription: d")
+    monkeypatch.setattr(skills_catalog, "skill_roots", lambda: [proj, bundled])
+    assert [s.skill_id for s in list_skills(scope={"a", "c"})] == ["a", "c"]

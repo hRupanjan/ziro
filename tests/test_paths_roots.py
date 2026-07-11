@@ -122,3 +122,51 @@ def test_find_repo_root_requires_this_monorepo(tmp_path, monkeypatch):
 
     monkeypatch.setattr(paths, "ZIRO_PKG_DIR", fake_pkg)
     assert paths._find_repo_root() is None
+
+
+# --- F39: layered, bottom-to-top skill roots -------------------------------
+
+def test_skill_roots_layers_project_user_bundled(monkeypatch, tmp_path: Path):
+    """In a project: <proj>/.ziro/skills → <user>/skills → bundled skills/,
+    most-specific first, existing dirs only."""
+    proj = tmp_path / "proj"
+    (proj / ".ziro" / "skills").mkdir(parents=True)
+    home = tmp_path / "home"
+    (home / "skills").mkdir(parents=True)
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(proj))
+    monkeypatch.setenv("ZIRO_HOME", str(home))
+
+    roots = paths.skill_roots()
+    assert roots[0] == (proj / ".ziro" / "skills").resolve()
+    assert roots[1] == (home / "skills").resolve()
+    assert roots[-1] == paths.PACKAGE_ROOT / "skills"  # bundled always last
+
+
+def test_skill_roots_global_only_when_no_project(monkeypatch, tmp_path: Path):
+    """At a global root (no project .ziro): only <user>/skills + bundled — no
+    project layer."""
+    proj = tmp_path / "proj"  # ZIRO_WORKSPACE set but NO .ziro created
+    proj.mkdir()
+    home = tmp_path / "home"
+    (home / "skills").mkdir(parents=True)
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(proj))
+    monkeypatch.setenv("ZIRO_HOME", str(home))
+
+    roots = paths.skill_roots()
+    assert (proj / ".ziro" / "skills").resolve() not in roots
+    assert roots[0] == (home / "skills").resolve()
+    assert roots[-1] == paths.PACKAGE_ROOT / "skills"
+
+
+def test_skill_roots_drops_layers_without_a_skills_dir(monkeypatch, tmp_path: Path):
+    """A config layer that exists but has no skills/ subdir is skipped."""
+    proj = tmp_path / "proj"
+    (proj / ".ziro").mkdir(parents=True)  # project layer exists, but no skills/
+    home = tmp_path / "home"
+    (home / ".ziro").mkdir(parents=True)  # ZIRO_HOME dir but no skills/
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(proj))
+    monkeypatch.setenv("ZIRO_HOME", str(home))
+
+    roots = paths.skill_roots()
+    # Only the bundled root survives (the one dir that actually holds skills).
+    assert roots == [paths.PACKAGE_ROOT / "skills"]
