@@ -1349,7 +1349,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
-## 5c. Batch 4 (F30–F38) — Track J: Open Standards & Plugins
+## 5c. Batch 4 (F30–F42) — Track J: Open Standards & Plugins
 
 > **Batch 4** makes Ziro interoperable with the open agent ecosystem: it can
 > **install and run plugins built for Claude Code** from a marketplace, and
@@ -1390,6 +1390,17 @@ Parallel-safe · Risks · Acceptance · Size.**
    │ (F35)                 │                        │  (F37 TUI panel deferred) │
    └──────────────────────┘                        └──────────────────────────┘
 ```
+
+> **Early realtime slice (F39–F42, added 2026-07-11).** Ahead of the heavy
+> surface/installer/marketplace work, four small features give **realtime,
+> restart-free** control from the TUI/REPL and make skills honor a **bottom-to-top
+> (project → global → bundled) discovery** model: `F39` layered skill discovery,
+> `F40` `/reload-skills`, `F41` plugin disk-discovery, `F42` `/plugins` +
+> `/reload-plugins` (list + enable/disable). They depend only on shipped code
+> (F19 layers, F32 model + CC import adapter) — not on F33/F34/F35 — so they land
+> in Waves 12–13 and are later **extended, not replaced**: F33 makes reload also
+> re-*surface* components into the live agent, F34 adds clone/pin/trust/install,
+> F36 folds `/plugins` into the fuller `/plugin` CLI (marketplace + consent).
 
 ### F30 — Hook Surface Expansion  *(Track J · Wave 12)*
 
@@ -1603,6 +1614,128 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
+### F39 — Layered Skill Discovery (bottom-to-top roots)  *(Track J · Wave 12)*
+
+- **Goal:** Make skill discovery honor the layered, most-specific-first model
+  **everywhere** — project → global → bundled. Today only the RAG retriever's
+  `_skill_roots()` layers; [ziro/core/skills_catalog.py](packages/ziro-core/src/ziro/core/skills_catalog.py)
+  `list_skills()` and the [skills/loader.py](skills/loader.py) indexer are
+  single-root (bundled `skills/` only), so `/skills` and the `search_skills`
+  vector index never see a project- or user-authored skill.
+- **Codebase impact:** One torch-free root helper + three consumers repointed to
+  it. No graph/`AgentState` change.
+- **Files:** [ziro/core/paths.py](packages/ziro-core/src/ziro/core/paths.py) (new
+  torch-free `skill_roots() -> list[Path]` over `resolve_config_layers()`),
+  [ziro/core/skills_catalog.py](packages/ziro-core/src/ziro/core/skills_catalog.py)
+  (`list_skills()` merges across roots, dedupe by `skill_id`),
+  [ziro/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py)
+  (`_skill_roots`/`_resolve_skill_root` → shared helper),
+  [skills/loader.py](skills/loader.py) (index every root, most-specific shadows).
+- **Approach:** Roots = `<proj>/.ziro/skills` → `~/.ziro/skills` → bundled
+  `skills/`, existing dirs only, most-specific-first; a project skill shadows a
+  bundled one of the same id. In a project → all three; at a global root (no
+  `.ziro` project) → global + bundled only. `skills_catalog` stays torch-free (the
+  helper lives in `paths.py`, never imports the retriever).
+- **Depends on:** — (soft: F19b layers, shipped). **Parallel-safe:** Yes (with
+  F30–F32). **Size:** S/M.
+- **Risks:** double-indexing a shadowed id (dedupe by id before indexing); a
+  torch import leaking into the torch-free catalog/shell (keep the helper in
+  `paths.py`).
+- **Acceptance:** a skill dropped in `~/.ziro/skills` or `<proj>/.ziro/skills`
+  appears in `/skills` and is found by `search_skills`; a name clash resolves to
+  the most-specific layer; `mypy .` clean; suite green.
+
+---
+
+### F40 — Realtime Skill Reload (`/reload-skills`)  *(Track J · Wave 12)*
+
+- **Goal:** Re-index the skills vector store across all roots **at runtime**, so
+  an added/edited/removed skill becomes searchable mid-session without a restart.
+- **Codebase impact:** One new builtin + a rebuild-and-invalidate path; reuses the
+  F24/F26 embeddings singleton (warm off the UI thread). No graph change.
+- **Files:** [app/commands/builtins.py](app/commands/builtins.py) (`reload-skills`
+  handler — queues an async apply on `session.pending_coro`, which both the REPL
+  loop and the TUI's `_run_registry_command` already drain),
+  [ziro/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py) (new
+  `invalidate(collection)` to drop the module `_CACHE`),
+  [skills/loader.py](skills/loader.py) (**rebuild** the `skills`/`skill_refs`
+  collections, not append, so deleted skills vanish).
+- **Approach:** the handler queues a coro run identically in both surfaces:
+  `await asyncio.to_thread(reindex_layered)` (torch off the loop thread) → drop
+  the cache → print `✓ N skills across M roots`. Printing happens back on the loop
+  thread (respects "never write from the bg thread"). Footer/status shows
+  `↻ reindexing skills…` while it runs. **Not** in `SAFE_WHILE_BUSY_COMMANDS` — it
+  invalidates an index a live turn may read, so it runs at the turn boundary.
+- **Depends on:** F39. **Parallel-safe:** After F39. **Size:** S.
+- **Risks:** cache staleness (invalidate after rebuild); prod/PGVector rebuild
+  path (keep it correct alongside the dev/FAISS primary); racing a live turn (turn
+  boundary only).
+- **Acceptance:** add a skill dir → `/reload-skills` → `search_skills` finds it the
+  same session; a removed skill disappears; UI stays responsive; `mypy .` clean.
+
+---
+
+### F41 — Plugin Disk Discovery + Enabled-State  *(Track J · Wave 13)*
+
+- **Goal:** Discover installed plugins **from disk** into a cached
+  `PluginRegistry`, with a persisted enabled flag — the read-only precursor that
+  gives the F42 surface real content before the F34 installer / F35 marketplace
+  exist.
+- **Codebase impact:** New discovery module + a small state file; reuses the F32
+  model + CC import adapter verbatim. No graph change.
+- **Files:** new
+  [ziro/plugins/discovery.py](packages/ziro-core/src/ziro/plugins/discovery.py)
+  (`discover_plugins()`, module-cached registry, `get_registry()`/
+  `reload_registry()`), enabled-state ledger `~/.ziro/plugins_state.json`
+  (`{plugin_id: bool}`).
+- **Approach:** scan native ziro plugin dirs `<proj>/.ziro/plugins/` +
+  `~/.ziro/plugins/` **and** import Claude-Code plugins under `~/.claude/plugins/`
+  (bounded-depth glob for `.claude-plugin/plugin.json`) through
+  `import_claude_code`; most-specific-first, dedupe by plugin id; apply the
+  enabled-state; every parse failure non-fatal (skip + warn). Import-light (no
+  torch/graph).
+- **Depends on:** F32 (shipped). **Parallel-safe:** Yes. **Size:** M.
+- **Relationship:** a thin, read-only slice of F34's ledger/discovery — F34
+  **supersedes** it with clone/pin at a ref, trust/consent, and hot-load.
+- **Risks:** `~/.claude/plugins/` layout drift / deep cache trees (bounded glob,
+  skip on error); id collisions (dedupe most-specific-first).
+- **Acceptance:** CC plugins on disk parse into the registry with correct
+  components + grants; the enabled flag persists across restart; a malformed plugin
+  is skipped with a warning; `mypy .` clean.
+
+---
+
+### F42 — Plugin Surface Commands (`/plugins`, `/reload-plugins`)  *(Track J · Wave 13)*
+
+- **Goal:** The realtime plugin **user surface** in TUI + REPL — `/plugins` (list
+  installed: components, grants, enabled), `/plugins enable|disable <id>`, and
+  `/reload-plugins` (re-scan disk) — restart-free.
+- **Codebase impact:** Three shared builtins over F41. The TUI needs **no**
+  per-command code: it already delegates any unknown command to the shared
+  `CommandRegistry` via `_run_registry_command`.
+- **Files:** [app/commands/builtins.py](app/commands/builtins.py) (`plugins` +
+  `reload-plugins` handlers, category `tools`), writing `plugins_state.json`
+  through the F41 discovery API.
+- **Approach:** `/plugins` renders a table — id, name, version, source kind,
+  component counts by kind (skill/agent/command/hook/mcp), a grants summary
+  (⚠ `shell_exec`/`process_spawn`), enabled flag (sync, cheap, no torch).
+  `/plugins enable|disable <id>` persists the flag, updates the in-memory registry,
+  and prints that the flag **gates future F33 surfacing** (inert until then — honest
+  about current behavior). `/reload-plugins` calls `reload_registry()` (sync) →
+  `✓ K plugins (J enabled)`.
+- **Depends on:** F41. **Parallel-safe:** After F41. **Size:** S/M.
+- **Relationship:** an early thin slice of **F36** (`/plugin`) — F36 extends it
+  with marketplace registration, install/consent, update/remove, and
+  `<plugin>:<name>` namespacing. Once **F33** lands, `/reload-plugins` also
+  re-*surfaces* components (hot-load per F34), not just refreshes the list.
+- **Risks:** the enabled flag reading as "active" pre-F33 (label it clearly);
+  command-name overlap with the later `/plugin` (F36 subsumes `/plugins`).
+- **Acceptance:** `/plugins` lists disk plugins in both surfaces; enable/disable
+  persists across restart; `/reload-plugins` picks up a newly dropped plugin the
+  same session; `mypy .` clean.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -1672,8 +1805,12 @@ Parallel-safe · Risks · Acceptance · Size.**
 > | 12 | F30 Hook Surface Expansion (4 new events) | J | 12 | — | M |
 > | 12 | F31 AGENTS.md Ingestion | J | 12 | — | S/M |
 > | 12 | F32 Canonical Plugin Model + CC Import | J | 12 | — | L |
+> | 12 | F39 Layered Skill Discovery (bottom-to-top roots) | J | 12 | — | S/M |
+> | 12 | F40 Realtime Skill Reload (`/reload-skills`) | J | 12 | F39 | S |
 > | 13 | F33 Surface Adapters + Prompt-Macro Commands | J | 13 | F30, F32 | L |
 > | 13 | F34 Installer + Trust/Consent | J | 13 | F32, F33 | L |
+> | 13 | F41 Plugin Disk Discovery + Enabled-State | J | 13 | F32 | M |
+> | 13 | F42 Plugin Surface Cmds (`/plugins`, `/reload-plugins`) | J | 13 | F41 | S/M |
 > | 14 | F35 Marketplace Client | J | 14 | F34 | M |
 > | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
 > | — | F37 Plugin TUI Panel | J | 15 | F36 | deferred |
