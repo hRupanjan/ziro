@@ -49,8 +49,12 @@ if TYPE_CHECKING:
 
 # Extra headroom for the one-time session open + tool listing (can be much slower
 # than a single call — e.g. a remote server enumerating dozens of tools), on top
-# of the per-call timeout that bounds individual invocations.
-_CONNECT_TIMEOUT_FLOOR_S = 120.0
+# of the per-call timeout that bounds individual invocations. Kept modest so a
+# dead/unreachable server errors out and stops blocking the startup indicator
+# quickly, rather than pinning "connecting MCP" for minutes; a server that needs
+# more can raise its own per-call ``timeout_s`` (the connect budget is the max of
+# the two).
+_CONNECT_TIMEOUT_FLOOR_S = 30.0
 
 # Set while a stale-call retry is running so the fresh tool's own reconnect wrapper
 # doesn't reconnect again — guarantees at most ONE reconnect+retry per call. A
