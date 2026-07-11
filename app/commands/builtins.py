@@ -651,7 +651,7 @@ def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandR
     so it rebuilds even when the fingerprint matches (the auto-on-launch path is the
     gated one)."""
     async def _do() -> None:
-        console.print("[dim]↻ reindexing skills…[/dim]")
+        console.print("[dim]reindexing skills...[/dim]")
         from skills.loader import reindex_skills
 
         try:
@@ -661,13 +661,86 @@ def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandR
             return
         if res.get("status") == "rebuilt":
             console.print(
-                f"[green]✓ {res.get('skills', 0)} skill chunks across "
+                f"[green]OK - {res.get('skills', 0)} skill chunks across "
                 f"{res.get('roots', 0)} root(s).[/green]"
             )
         else:
-            console.print("[dim]skills unchanged — index already current.[/dim]")
+            console.print("[dim]skills unchanged - index already current.[/dim]")
 
     session.pending_coro = _do()
+    return CommandResult()
+
+
+def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/plugins [enable|disable <id>]: list installed plugins (F41 discovery) or
+    toggle one's enabled flag (F42).
+
+    No arg → the discovered set: id, version, component counts by kind, a grants
+    summary (⚠ shell_exec/process_spawn), and the enabled glyph. ``enable``/
+    ``disable`` persist to ``~/.ziro/plugins_state.json`` — note the flag only
+    **gates future F33 surfacing**; nothing surfaces into the live agent yet, so it
+    changes no behavior today. Sync + cheap (no torch, no model)."""
+    from ziro.plugins import discovery
+
+    sub, _, rest = arg.partition(" ")
+    sub = sub.strip().lower()
+    rest = rest.strip()
+
+    if sub in ("enable", "disable"):
+        if not rest:
+            console.print("[yellow]Usage: /plugins enable|disable <id>[/yellow]")
+            return CommandResult()
+        want = sub == "enable"
+        if discovery.set_plugin_enabled(rest, want):
+            console.print(
+                f"[green]{sub}d[/green] {rest}. "
+                f"[dim](persisted; gates future F33 surfacing — no live change yet)[/dim]"
+            )
+        else:
+            console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+        return CommandResult()
+
+    plugins = discovery.get_registry().plugins()
+    if not plugins:
+        console.print(
+            "[dim]No plugins found (<project>/.ziro/plugins, ~/.ziro/plugins, "
+            "or ~/.claude/plugins).[/dim]"
+        )
+        return CommandResult()
+    n_enabled = sum(1 for p in plugins if p.enabled)
+    console.print(f"[bold]Plugins ({len(plugins)}, {n_enabled} enabled):[/bold]")
+    for p in plugins:
+        counts: dict[str, int] = {}
+        grants: set[str] = set()
+        for comp in p.components:
+            counts[comp.kind] = counts.get(comp.kind, 0) + 1
+            grants.update(g.kind for g in comp.grants)
+        comp_str = " ".join(f"{k}:{v}" for k, v in sorted(counts.items())) or "-"
+        state = "on " if p.enabled else "off"
+        ver = f" v{p.version}" if p.version else ""
+        line = f"  [dim]{state}[/dim] [cyan]{p.id}[/cyan]{ver}  [dim]{comp_str}[/dim]"
+        if grants:
+            line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
+        console.print(line)
+    console.print(
+        "[dim]/plugins enable|disable <id> · /reload-plugins to re-scan disk.[/dim]"
+    )
+    return CommandResult()
+
+
+def _reload_plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/reload-plugins: re-scan disk (native ziro dirs + imported Claude-Code
+    plugins) into a fresh registry (F41/F42). Sync + cheap (no torch); refreshes
+    what ``/plugins`` shows and what a future F33 surfacing pass would consume."""
+    from ziro.plugins import discovery
+
+    try:
+        plugins = discovery.reload_registry().plugins()
+    except Exception as exc:  # noqa: BLE001 — a bad plugin dir must not wedge the UI
+        console.print(f"[red]plugin reload failed:[/red] {exc}")
+        return CommandResult()
+    n_enabled = sum(1 for p in plugins if p.enabled)
+    console.print(f"[green]OK - {len(plugins)} plugins ({n_enabled} enabled).[/green]")
     return CommandResult()
 
 
@@ -725,6 +798,14 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("reload-skills", "Re-index skills across project + global roots.",
                 _reload_skills, usage="/reload-skills", category="tools")
+    )
+    registry.register(
+        Command("plugins", "List installed plugins / enable|disable one.", _plugins,
+                usage="/plugins [enable|disable <id>]", category="tools")
+    )
+    registry.register(
+        Command("reload-plugins", "Re-scan plugins from disk.", _reload_plugins,
+                usage="/reload-plugins", category="tools")
     )
     registry.register(
         Command("stop", "Stop the turn that is currently running.", _stop,

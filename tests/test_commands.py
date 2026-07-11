@@ -175,6 +175,88 @@ def test_reload_skills_not_safe_while_busy():
     assert "reload-skills" not in SAFE_WHILE_BUSY_COMMANDS
 
 
+def _fake_plugin_registry(plugins):
+    from ziro.plugins.registry import PluginRegistry
+
+    reg = PluginRegistry()
+    for p in plugins:
+        reg.add(p)
+    return reg
+
+
+def test_plugins_lists_installed(monkeypatch):
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Grant, Plugin, PluginComponent
+
+    p = Plugin(
+        id="mp/foo", name="Foo", version="1.2.0", enabled=False,
+        components=[
+            PluginComponent(kind="skill", name="s", path="x"),
+            PluginComponent(kind="hook", name="h", path="y",
+                            grants=[Grant(kind="shell_exec")]),
+        ],
+    )
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([p]))
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "", console)
+    t = console.text
+    assert "mp/foo" in t and "1.2.0" in t
+    assert "skill" in t and "hook" in t and "shell_exec" in t
+
+
+def test_plugins_empty_message(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([]))
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "", console)
+    assert "no plugins" in console.text.lower()
+
+
+def test_plugins_disable_toggles_and_persists(monkeypatch):
+    from ziro.plugins import discovery
+
+    calls: dict[str, bool] = {}
+
+    def fake_toggle(pid: str, enabled: bool) -> bool:
+        calls[pid] = enabled
+        return True
+
+    monkeypatch.setattr(discovery, "set_plugin_enabled", fake_toggle)
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "disable mp/foo", console)
+    assert calls == {"mp/foo": False}
+    assert "disable" in console.text.lower()
+
+
+def test_plugins_enable_unknown_id(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "set_plugin_enabled", lambda pid, en: False)
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "enable nope/x", console)
+    assert "no such plugin" in console.text.lower()
+
+
+def test_reload_plugins_reports_counts(monkeypatch):
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+
+    reg = _fake_plugin_registry([
+        Plugin(id="a/one", name="one", enabled=True),
+        Plugin(id="b/two", name="two", enabled=False),
+    ])
+    monkeypatch.setattr(discovery, "reload_registry", lambda: reg)
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("reload-plugins").handler(s, "", console)
+    assert "2" in console.text and "1" in console.text  # 2 plugins, 1 enabled
+
+
 def test_dispatch_non_slash_is_text():
     r = CommandRegistry()
     register_builtins(r)
@@ -598,11 +680,13 @@ def test_both_entry_points_use_register_builtins():
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
     # the shipped set: /clear/theme retired, /threads collapsed into /thread as
     # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
-    # so there is deliberately no /flavour command. F40 adds /reload-skills (16).
+    # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
+    # adds /plugins + /reload-plugins (18).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
+        "plugins", "reload-plugins",
     }
 
 
