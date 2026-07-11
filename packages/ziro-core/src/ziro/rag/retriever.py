@@ -69,6 +69,13 @@ def _load_vectorstore(collection: str):
     return vs
 
 
+def invalidate(collection: str) -> None:
+    """Drop the cached vectorstore for ``collection`` (F40) so the next
+    ``_load_vectorstore`` re-reads the freshly-rebuilt index from disk. A no-op
+    when nothing is cached — safe to call after any reindex."""
+    _CACHE.pop(collection, None)
+
+
 def rag_has_documents() -> bool:
     """True when the ``docs`` corpus has been indexed — used to decide whether to
     bind ``search_rag`` at all (an empty index just wastes a turn on "No documents

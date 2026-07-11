@@ -131,6 +131,50 @@ def test_dispatch_parses_name_and_arg():
     assert captured["arg"] == "foo bar"
 
 
+def test_reload_skills_queues_forced_reindex(monkeypatch):
+    """F40: /reload-skills queues a background force-reindex on pending_coro and,
+    once drained, reports the counts. No LLM, no torch (reindex is faked)."""
+    import skills.loader as loader
+
+    calls: dict[str, object] = {}
+
+    def fake_reindex(force: bool = False, **kw):
+        calls["force"] = force
+        return {"status": "rebuilt", "skills": 7, "refs": 2, "roots": 3}
+
+    monkeypatch.setattr(loader, "reindex_skills", fake_reindex)
+    s = make_session()
+    console = FakeConsole()
+    cmd = s.commands.get("reload-skills")
+    assert cmd is not None
+    cmd.handler(s, "", console)
+    assert s.pending_coro is not None
+    asyncio.run(s.pending_coro)  # drain the queued apply
+    assert calls["force"] is True
+    assert "7" in console.text and "3" in console.text
+
+
+def test_reload_skills_reports_unchanged_on_skip(monkeypatch):
+    import skills.loader as loader
+
+    monkeypatch.setattr(
+        loader, "reindex_skills",
+        lambda force=False, **kw: {"status": "skipped", "skills": 0, "refs": 0, "roots": 2},
+    )
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("reload-skills").handler(s, "", console)
+    asyncio.run(s.pending_coro)
+    assert "unchanged" in console.text.lower()
+
+
+def test_reload_skills_not_safe_while_busy():
+    """A rebuild invalidates an index a live turn may read → boundary only."""
+    from app.commands.builtins import SAFE_WHILE_BUSY_COMMANDS
+
+    assert "reload-skills" not in SAFE_WHILE_BUSY_COMMANDS
+
+
 def test_dispatch_non_slash_is_text():
     r = CommandRegistry()
     register_builtins(r)
@@ -554,11 +598,11 @@ def test_both_entry_points_use_register_builtins():
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
     # the shipped set: /clear/theme retired, /threads collapsed into /thread as
     # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
-    # so there is deliberately no /flavour command (15 total).
+    # so there is deliberately no /flavour command. F40 adds /reload-skills (16).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
-        "capability", "user", "settings",
+        "capability", "user", "settings", "reload-skills",
     }
 
 

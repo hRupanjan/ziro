@@ -236,6 +236,39 @@ def _schedule_tool_index(registry) -> None:
     provider.start_warming()
 
 
+def _skills_reindex_task() -> None:
+    """F40: fingerprint-gated skills reindex, run on the embeddings warm thread.
+
+    `reindex_skills(force=False)` skips when the library is unchanged (a cheap disk
+    fingerprint sweep), so a launch self-heals the index only when a skill was
+    added/edited/removed. Prod/PGVector is **opt-in** (`ZIRO_SKILLS_AUTOINDEX=1`)
+    because a rebuild there is a network delete+reinsert. Never raises — a launch
+    must not break on an auto-reload."""
+    try:
+        import os
+
+        from ziro.core import config
+
+        if config.use_production() and os.environ.get("ZIRO_SKILLS_AUTOINDEX") != "1":
+            return
+        from skills.loader import reindex_skills
+
+        reindex_skills(force=False)
+    except Exception:  # noqa: BLE001 — auto-reload is best-effort, never fatal
+        pass
+
+
+def _schedule_skills_reindex() -> None:
+    """Schedule the F40 auto-reload on the embeddings warm thread (after the model
+    loads, alongside the tool index) so build_graph stays torch-free (F26) — the
+    task's own imports happen on the warm thread at run time, not here."""
+    from ziro.core.embeddings import get_provider
+
+    provider = get_provider()
+    provider.schedule_index(_skills_reindex_task)
+    provider.start_warming()
+
+
 def build_graph(
     llm,
     store: BaseStore,
@@ -310,6 +343,9 @@ def build_graph(
     # build doesn't block on the model load; search_tools waits for the real index
     # during warmup rather than degrading to keyword search.
     _schedule_tool_index(registry)
+    # F40: auto-reload the skills index on the same warm thread (fingerprint-gated,
+    # ~ms when unchanged) so added/edited skills become searchable without a command.
+    _schedule_skills_reindex()
 
     # Resolve core tools from policy (always bound to LLM every turn). Namespace
     # tokens (``rag`` / ``rag:*``) declared in a subagent ``*.agent.md`` expand to

@@ -640,6 +640,37 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/reload-skills: force a re-index of the skills vector store across the F39
+    layer roots (project → global → bundled), so a skill added/edited/removed since
+    launch becomes searchable by ``search_skills`` without a restart (F40).
+
+    Queues the work on ``session.pending_coro`` (drained by both the REPL loop and
+    the TUI's ``_run_registry_command``): the embed runs off the loop thread via
+    ``asyncio.to_thread`` while the summary prints back on the loop thread. Forced,
+    so it rebuilds even when the fingerprint matches (the auto-on-launch path is the
+    gated one)."""
+    async def _do() -> None:
+        console.print("[dim]↻ reindexing skills…[/dim]")
+        from skills.loader import reindex_skills
+
+        try:
+            res = await asyncio.to_thread(reindex_skills, force=True)
+        except Exception as exc:  # noqa: BLE001 — a reindex must never wedge the loop
+            console.print(f"[red]skill reindex failed:[/red] {exc}")
+            return
+        if res.get("status") == "rebuilt":
+            console.print(
+                f"[green]✓ {res.get('skills', 0)} skill chunks across "
+                f"{res.get('roots', 0)} root(s).[/green]"
+            )
+        else:
+            console.print("[dim]skills unchanged — index already current.[/dim]")
+
+    session.pending_coro = _do()
+    return CommandResult()
+
+
 def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("help", "List commands.", _help, usage="/help", aliases=("h",),
@@ -690,6 +721,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("skills", "Show the skills the agent can use (TUI: popup).", _skills,
                 usage="/skills", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("reload-skills", "Re-index skills across project + global roots.",
+                _reload_skills, usage="/reload-skills", category="tools")
     )
     registry.register(
         Command("stop", "Stop the turn that is currently running.", _stop,

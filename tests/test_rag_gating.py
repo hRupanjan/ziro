@@ -29,6 +29,17 @@ def test_rag_has_documents_true_in_prod(monkeypatch):
     assert r.rag_has_documents() is True
 
 
+def test_invalidate_drops_cache_entry_idempotently():
+    """F40: invalidate(collection) drops the module vectorstore cache so the next
+    search reloads the freshly-rebuilt index; a missing key is a no-op."""
+    import ziro.rag.retriever as r
+
+    r._CACHE["skills"] = object()  # pretend an index is loaded + cached
+    r.invalidate("skills")
+    assert "skills" not in r._CACHE
+    r.invalidate("skills")  # idempotent — no KeyError on an absent key
+
+
 def test_retriever_skill_roots_delegates_to_shared_helper(monkeypatch, tmp_path):
     """F39: retriever._skill_roots() is a thin str-view over paths.skill_roots()
     — one source of truth for the layered chain, not a second copy."""
