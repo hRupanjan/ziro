@@ -200,6 +200,21 @@ def test_reindex_rebuilds_writes_fingerprint_and_invalidates(tmp_path: Path):
     assert _read_fingerprint(data)  # fingerprint persisted
 
 
+def test_reindex_default_roots_use_combined_skill_roots(tmp_path: Path, monkeypatch):
+    """F33.1: with roots=None, reindex pulls native + plugin roots via
+    discovery.combined_skill_roots() (so /reload-skills surfaces plugin skills)."""
+    from skills import loader
+    from ziro.plugins import discovery
+
+    sentinel = [tmp_path / "root_a", tmp_path / "root_b"]
+    monkeypatch.setattr(discovery, "combined_skill_roots", lambda: sentinel)
+    res = loader.reindex_skills(
+        force=True, data_dir=tmp_path / "data",  # roots omitted → combined
+        index_fn=lambda docs, coll, dd: 0, invalidate_fn=lambda c: None,
+    )
+    assert res["roots"] == 2  # the two sentinel roots were used
+
+
 def test_reindex_force_rebuilds_even_when_unchanged(tmp_path: Path):
     from skills.loader import reindex_skills, skills_fingerprint, _write_fingerprint
 

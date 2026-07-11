@@ -14,6 +14,7 @@ from ziro.core.paths import (
     resolve_workspace_data_dir,
     skill_roots,
 )
+from ziro.plugins.discovery import enabled_plugin_skill_roots
 
 _CACHE: dict[str, Optional[VectorStore]] = {}
 
@@ -23,10 +24,11 @@ _SKILLS_DIR = str(BUNDLED_SKILLS_DIR)
 
 
 def _skill_roots() -> list[str]:
-    """Skill directories across config layers, most-specific first (a project or
-    user skill shadows a bundled one of the same name). A str-view over the shared
-    ``paths.skill_roots()`` (F39) — one source of truth for the layered chain."""
-    return [str(r) for r in skill_roots()]
+    """Skill directories, most-specific first: the native layer chain
+    (``paths.skill_roots()``, F39) followed by enabled plugins' skill dirs
+    (``enabled_plugin_skill_roots()``, F33.1) — one str-view used to resolve a
+    skill's files for ``load_skill_ref``."""
+    return [str(r) for r in skill_roots()] + [str(r) for r in enabled_plugin_skill_roots()]
 
 
 def _resolve_skill_root(skill_name: str) -> Optional[str]:

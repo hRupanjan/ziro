@@ -55,6 +55,19 @@ def _read_frontmatter(md_path: Path) -> dict:
     return loaded if isinstance(loaded, dict) else {}
 
 
+def _plugin_skill_roots() -> list[Path]:
+    """Enabled plugins' ``skills/`` dirs (F33.1), appended AFTER the native roots
+    so a native/bundled skill shadows a plugin one of the same id. Empty until the
+    plugin registry has been built (launch / ``/plugins``); import-guarded so the
+    torch-free catalog never hard-depends on the plugins package."""
+    try:
+        from ziro.plugins.discovery import enabled_plugin_skill_roots
+
+        return enabled_plugin_skill_roots()
+    except Exception:  # noqa: BLE001 — plugin surfacing must never break /skills
+        return []
+
+
 def _skills_in_root(root: Path, scope: set[str] | None) -> list[SkillInfo]:
     """Every skill directly under a single ``root``, honoring ``scope``."""
     if not root.is_dir():
@@ -92,7 +105,11 @@ def list_skills(
     mirror a subagent's ``skills:`` allowlist; ``None`` returns the full library
     (the top-level agent's reach).
     """
-    roots = [skills_dir] if skills_dir is not None else (skill_roots() or [SKILLS_DIR])
+    if skills_dir is not None:
+        roots: list[Path] = [skills_dir]
+    else:
+        roots = list(skill_roots()) + _plugin_skill_roots()
+        roots = roots or [SKILLS_DIR]
     seen: dict[str, SkillInfo] = {}
     for root in roots:
         for info in _skills_in_root(root, scope):

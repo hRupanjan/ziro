@@ -109,3 +109,52 @@ def test_list_skills_scope_applies_across_layers(monkeypatch, tmp_path: Path):
     _make_skill(bundled, "c", "name: C\ndescription: d")
     monkeypatch.setattr(skills_catalog, "skill_roots", lambda: [proj, bundled])
     assert [s.skill_id for s in list_skills(scope={"a", "c"})] == ["a", "c"]
+
+
+# --- F33.1: enabled plugin skills surface into /skills ---------------------
+
+def _make_plugin_skill(root: Path, plugin: str, skill_id: str, name: str) -> None:
+    d = root / plugin
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(f'{{"name":"{plugin}"}}', encoding="utf-8")
+    (d / "skills" / skill_id).mkdir(parents=True)
+    (d / "skills" / skill_id / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: d\n---\nx\n", encoding="utf-8")
+
+
+def test_list_skills_includes_enabled_plugin_skills(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    native = tmp_path / "native"
+    _make_skill(native, "nativeone", "name: N\ndescription: d")
+    monkeypatch.setattr(skills_catalog, "skill_roots", lambda: [native])
+    _make_plugin_skill(tmp_path / "plugins", "p", "plugskill", "PS")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
+    ids = [s.skill_id for s in list_skills()]
+    assert "nativeone" in ids and "plugskill" in ids
+
+
+def test_list_skills_native_shadows_plugin_on_id_clash(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    native = tmp_path / "native"
+    _make_skill(native, "shared", "name: NativeShared\ndescription: d")
+    monkeypatch.setattr(skills_catalog, "skill_roots", lambda: [native])
+    _make_plugin_skill(tmp_path / "plugins", "p", "shared", "PluginShared")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
+    by_id = {s.skill_id: s for s in list_skills()}
+    assert by_id["shared"].name == "NativeShared"  # native wins the clash
+
+
+def test_list_skills_no_plugin_roots_when_registry_unbuilt(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)  # not built → no plugin skills
+    native = tmp_path / "native"
+    _make_skill(native, "only", "name: O\ndescription: d")
+    monkeypatch.setattr(skills_catalog, "skill_roots", lambda: [native])
+    assert [s.skill_id for s in list_skills()] == ["only"]

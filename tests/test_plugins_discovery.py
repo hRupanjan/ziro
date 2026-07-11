@@ -198,6 +198,68 @@ def test_set_plugin_enabled_persists_and_updates_cache(tmp_path: Path, monkeypat
     assert discovery.get_registry().plugins()[0].enabled is False  # in-memory updated
 
 
+def _make_plugin_with_skills(root: Path, name: str, *skill_ids: str) -> Path:
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(
+        json.dumps({"name": name, "version": "1.0.0"}), encoding="utf-8")
+    for sid in (skill_ids or ("s1",)):
+        (d / "skills" / sid).mkdir(parents=True)
+        (d / "skills" / sid / "SKILL.md").write_text(
+            f"---\nname: {sid}\ndescription: from plugin {name}\n---\nbody\n", encoding="utf-8")
+    return d
+
+
+# --- F33.1: enabled plugins contribute their skills/ dirs -------------------
+
+def test_enabled_plugin_skill_roots_empty_without_a_built_registry(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    assert discovery.enabled_plugin_skill_roots() == []  # never auto-builds here
+
+
+def test_enabled_plugin_skill_roots_from_built_registry(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    pdir = _make_plugin_with_skills(tmp_path / "plugins", "withskills")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "none",
+        enabled_state={})
+    assert (pdir / "skills") in discovery.enabled_plugin_skill_roots()
+
+
+def test_enabled_plugin_skill_roots_excludes_disabled(tmp_path: Path, monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    _make_plugin_with_skills(tmp_path / "plugins", "p")
+    discovery.reload_registry(
+        native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
+        enabled_state={"local/p": False})
+    assert discovery.enabled_plugin_skill_roots() == []  # disabled → not surfaced
+
+
+def test_combined_skill_roots_native_first(tmp_path: Path, monkeypatch):
+    from ziro.core import paths
+    from ziro.plugins import discovery
+
+    native = tmp_path / "native_skills"
+    native.mkdir()
+    monkeypatch.setattr(paths, "skill_roots", lambda: [native])
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    pdir = _make_plugin_with_skills(tmp_path / "plugins", "p")
+    monkeypatch.setattr(
+        discovery, "get_registry",
+        lambda: discovery.reload_registry(
+            native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
+            enabled_state={}))
+    combined = discovery.combined_skill_roots()
+    assert combined[0] == native  # native precedes plugin roots
+    assert (pdir / "skills") in combined
+
+
 def test_set_plugin_enabled_unknown_id_returns_false(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
     from ziro.plugins import discovery

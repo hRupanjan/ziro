@@ -244,9 +244,11 @@ def reindex_skills(
 
         data_dir = resolve_workspace_data_dir()
     if roots is None:
-        from ziro.core.paths import skill_roots
+        # F33.1: native layer chain + enabled plugins' skill dirs, so a reindex
+        # (manual /reload-skills or launch auto) surfaces plugin skills too.
+        from ziro.plugins.discovery import combined_skill_roots
 
-        roots = list(skill_roots())
+        roots = list(combined_skill_roots())
     roots = list(roots)
     data_dir = Path(data_dir)
 

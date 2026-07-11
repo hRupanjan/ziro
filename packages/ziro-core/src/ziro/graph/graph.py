@@ -251,6 +251,11 @@ def _skills_reindex_task() -> None:
 
         if config.use_production() and os.environ.get("ZIRO_SKILLS_AUTOINDEX") != "1":
             return
+        # F33.1: build the plugin registry first so enabled plugins' skill dirs
+        # join the roots before the (fingerprint-gated) reindex runs.
+        from ziro.plugins.discovery import get_registry
+
+        get_registry()
         from skills.loader import reindex_skills
 
         reindex_skills(force=False)

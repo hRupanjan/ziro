@@ -12,9 +12,11 @@ def test_skills_reindex_task_runs_gated_in_dev(monkeypatch):
     import ziro.graph.graph as g
     import skills.loader as loader
     from ziro.core import config
+    from ziro.plugins import discovery
 
     called: dict[str, object] = {}
     monkeypatch.setattr(config, "use_production", lambda: False)
+    monkeypatch.setattr(discovery, "get_registry", lambda: None)  # hermetic
     monkeypatch.setattr(
         loader, "reindex_skills",
         lambda force=False, **k: called.setdefault("force", force),
@@ -44,9 +46,28 @@ def test_skills_reindex_task_prod_optin_runs(monkeypatch):
     calls: list[object] = []
     monkeypatch.setattr(config, "use_production", lambda: True)
     monkeypatch.setenv("ZIRO_SKILLS_AUTOINDEX", "1")
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "get_registry", lambda: None)  # hermetic
     monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: calls.append(force))
     g._skills_reindex_task()
     assert calls == [False]  # opt-in → gated reindex runs
+
+
+def test_skills_reindex_task_builds_registry_before_reindex(monkeypatch):
+    """F33.1: the launch task builds the plugin registry FIRST, so plugin skills
+    join the roots before the (fingerprint-gated) reindex runs."""
+    import ziro.graph.graph as g
+    import skills.loader as loader
+    from ziro.core import config
+    from ziro.plugins import discovery
+
+    order: list = []
+    monkeypatch.setattr(config, "use_production", lambda: False)
+    monkeypatch.setattr(discovery, "get_registry", lambda: order.append("registry"))
+    monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: order.append(("reindex", force)))
+    g._skills_reindex_task()
+    assert order == ["registry", ("reindex", False)]
 
 
 def test_skills_reindex_task_never_raises(monkeypatch):
@@ -54,7 +75,10 @@ def test_skills_reindex_task_never_raises(monkeypatch):
     import skills.loader as loader
     from ziro.core import config
 
+    from ziro.plugins import discovery
+
     monkeypatch.setattr(config, "use_production", lambda: False)
+    monkeypatch.setattr(discovery, "get_registry", lambda: None)  # hermetic
 
     def boom(force=False, **k):
         raise RuntimeError("disk gone")

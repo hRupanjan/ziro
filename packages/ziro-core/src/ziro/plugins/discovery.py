@@ -115,8 +115,10 @@ def _discover_claude_code(cc_dir: Path) -> list[Plugin]:
         pname, _, market = str(key).partition("@")
         scope: str = str(rec["scope"]) if rec.get("scope") in ("user", "project") else "user"
         try:
+            # locator is the on-disk install path (so F33 can find the plugin's
+            # skills/agents dirs); the marketplace key survives in the id below.
             plugin = import_claude_code(
-                pdir, source=PluginSource(kind="marketplace", locator=str(key)), scope=scope)
+                pdir, source=PluginSource(kind="marketplace", locator=str(pdir)), scope=scope)
         except Exception:  # noqa: BLE001 — skip a plugin that fails to parse
             continue
         plugin.id = f"{market or 'cc'}/{pname or plugin.name}"
@@ -175,6 +177,44 @@ def reload_registry(**kw) -> PluginRegistry:
         reg.add(p)
     _REGISTRY = reg
     return reg
+
+
+def _plugin_dir(plugin: Plugin) -> Path | None:
+    """The plugin's on-disk directory (from its source locator), or None."""
+    if plugin.source is None:
+        return None
+    d = Path(plugin.source.locator)
+    return d if d.is_dir() else None
+
+
+def enabled_plugin_skill_roots() -> list[Path]:
+    """The ``skills/`` dirs of every ENABLED plugin in the *already-built* registry
+    (F33.1). Reads ``_REGISTRY`` directly — it never auto-builds, so a low-level
+    caller (``list_skills``, ``retriever._skill_roots``) contributes nothing until
+    the registry has been populated (at launch, or by ``/plugins``/``reload``).
+    Registry order; a disabled plugin drops out (so ``/plugins disable`` unsurfaces
+    its skills)."""
+    reg = _REGISTRY
+    if reg is None:
+        return []
+    out: list[Path] = []
+    for p in reg.enabled():
+        base = _plugin_dir(p)
+        if base is not None and (base / "skills").is_dir():
+            out.append(base / "skills")
+    return out
+
+
+def combined_skill_roots() -> list[Path]:
+    """Native skill roots (``paths.skill_roots()``) followed by enabled plugins'
+    skill dirs (F33.1) — native first, so a native/bundled skill shadows a plugin
+    one of the same id. Ensures the registry is built (unlike the low-level
+    ``enabled_plugin_skill_roots``), so the indexer / ``/reload-skills`` surface
+    plugin skills even on a fresh process."""
+    from ziro.core.paths import skill_roots
+
+    get_registry()  # populate _REGISTRY so plugin skills contribute
+    return list(skill_roots()) + enabled_plugin_skill_roots()
 
 
 def set_plugin_enabled(plugin_id: str, enabled: bool) -> bool:
