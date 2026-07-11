@@ -1513,6 +1513,21 @@ Parallel-safe · Risks · Acceptance · Size.**
   a prompt-macro `/name` expands and runs a turn; dangerous components stay inert
   until trusted; `mypy .` clean.
 - **Size:** L.
+- **Phased delivery (added 2026-07-11, safest first):** built on the F41
+  `PluginRegistry` (`enabled()` only, so `/plugins disable` gates surfacing).
+  - **F33.1 Skills** — enabled plugins' `skills/` dirs join the skill-root chain
+    (`discovery.combined_skill_roots()` = native `paths.skill_roots()` + plugin
+    roots, native-first so a native skill shadows a plugin one of the same id);
+    `list_skills`, the indexer, and `retriever._skill_roots` consume it, so plugin
+    skills show in `/skills` and become `search_skills`-retrievable after a reindex.
+    A warm-thread launch step builds the registry then reindexes. Low risk
+    (read-only prompt content). **This is the fix for "plugin skills don't show".**
+  - **F33.2 Agents** — plugins' `agents/*.md` → spawn-only subagent profiles.
+  - **F33.3 Prompt-macros** — plugins' `commands/*.md` → a new `PromptCommand`
+    kind (`$ARGUMENTS`/`$1..$9`/`@file`; `!bash` deferred), namespaced, control
+    wins a name clash.
+  - **F33.4 MCP / F33.5 Hooks** — `process_spawn` / `shell_exec` grants →
+    **trust-gated**, inert until F34 trust exists.
 
 ---
 
