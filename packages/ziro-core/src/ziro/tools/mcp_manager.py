@@ -146,6 +146,39 @@ class McpManager:
             )
         return self.status()
 
+    async def sync_servers(self, mcp_config: dict[str, Any] | None) -> tuple[list[str], list[str]]:
+        """Reconcile the live server set against ``mcp_config`` (F34.3 hot-load):
+        connect servers that newly appear, disconnect + drop servers that vanished.
+        Used after a `/plugins` install/remove/enable/disable so a plugin's MCP
+        servers come online (or go away) without a session rebuild. Returns
+        ``(added, removed)`` server names. Each connect/disconnect is non-fatal."""
+        cfg = mcp_config or {"servers": {}}
+        new = {
+            n: c for n, c in cfg.get("servers", {}).items()
+            if c.get("enabled", True) is not False
+        }
+        added = [n for n in new if n not in self._servers]
+        removed = [n for n in self._servers if n not in new]
+        for name in removed:
+            try:
+                await self.disconnect(name)
+            except Exception as exc:  # noqa: BLE001 — best-effort teardown
+                logger.warning("MCP '{}' hot-unload error (ignored): {}", name, exc)
+            self._servers.pop(name, None)
+            self._status.pop(name, None)
+        for name in added:
+            self._servers[name] = new[name]
+            self._status[name] = ServerStatus(
+                name=name,
+                transport=new[name].get("transport", "stdio"),
+                auth_kind=auth_kind_of(new[name]),
+            )
+            try:
+                await self.connect(name)
+            except Exception as exc:  # noqa: BLE001 — a down server never breaks the rest
+                logger.warning("MCP '{}' hot-load connect error (ignored): {}", name, exc)
+        return added, removed
+
     async def aclose(self) -> None:
         for name in list(self._servers):
             try:

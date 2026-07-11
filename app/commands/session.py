@@ -104,6 +104,9 @@ class ChatSession:
     # await (rebuilds are async), or a turn for the loop to invoke (/img).
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
+    # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a
+    # /plugins confirm|cancel decision (surface-agnostic consent, no blocking).
+    pending_plugin_install: "Any" = None
 
     # The turn task currently in flight (the REPL loop runs each turn as a task and
     # parks it here so /stop can cancel it mid-flight). None between turns.

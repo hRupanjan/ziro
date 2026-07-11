@@ -671,42 +671,48 @@ def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandR
     return CommandResult()
 
 
-def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/plugins [enable|disable <id>]: list installed plugins (F41 discovery) or
-    toggle one's enabled flag (F42).
+def _plugin_hotload_coro(session: ChatSession, console: Console):
+    """The live hot-load queued on ``session.pending_coro`` after a plugins mutation
+    (the command already printed its ack synchronously): reindex skills (so plugin
+    skills become searchable) and reconcile the live ``McpManager`` (connect
+    newly-enabled/trusted plugin MCP servers, disconnect vanished ones). Agents +
+    prompt-macros surface via the reloaded registry; a ``/reload-plugins`` refreshes
+    the command list if a new macro must appear now."""
+    async def _do() -> None:
+        try:
+            from skills.loader import reindex_skills
 
-    No arg → the discovered set: id, version, component counts by kind, a grants
-    summary (⚠ shell_exec/process_spawn), and the enabled glyph. ``enable``/
-    ``disable`` persist to ``~/.ziro/plugins_state.json`` — note the flag only
-    **gates future F33 surfacing**; nothing surfaces into the live agent yet, so it
-    changes no behavior today. Sync + cheap (no torch, no model)."""
+            await asyncio.to_thread(reindex_skills, force=True)
+        except Exception:  # noqa: BLE001 — a reindex must never wedge the loop
+            pass
+        mgr = getattr(session, "mcp_manager", None)
+        prof = getattr(session, "profile", None)
+        if mgr is not None and prof is not None:
+            from ziro.plugins.discovery import merge_plugin_mcp_servers
+
+            headless = not getattr(session, "interactive", True)
+            merged = merge_plugin_mcp_servers(prof.load_mcp_config(), headless=headless)
+            try:
+                added, removed = await mgr.sync_servers(merged)
+                if added or removed:
+                    console.print(
+                        f"[dim]MCP: +{len(added)} / -{len(removed)} server(s).[/dim]")
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"[dim]MCP hot-load skipped: {exc}[/dim]")
+
+    return _do()
+
+
+def _render_plugin_list(console: Console) -> None:
     from ziro.plugins import discovery
-
-    sub, _, rest = arg.partition(" ")
-    sub = sub.strip().lower()
-    rest = rest.strip()
-
-    if sub in ("enable", "disable"):
-        if not rest:
-            console.print("[yellow]Usage: /plugins enable|disable <id>[/yellow]")
-            return CommandResult()
-        want = sub == "enable"
-        if discovery.set_plugin_enabled(rest, want):
-            console.print(
-                f"[green]{sub}d[/green] {rest}. "
-                f"[dim](persisted; gates future F33 surfacing — no live change yet)[/dim]"
-            )
-        else:
-            console.print(f"[yellow]No such plugin: {rest}[/yellow]")
-        return CommandResult()
 
     plugins = discovery.get_registry().plugins()
     if not plugins:
         console.print(
             "[dim]No plugins found (<project>/.ziro/plugins, ~/.ziro/plugins, "
-            "or ~/.claude/plugins).[/dim]"
+            "or ~/.claude/plugins). /plugins install <git-url|path> to add one.[/dim]"
         )
-        return CommandResult()
+        return
     n_enabled = sum(1 for p in plugins if p.enabled)
     console.print(f"[bold]Plugins ({len(plugins)}, {n_enabled} enabled):[/bold]")
     for p in plugins:
@@ -723,15 +729,184 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
             line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
         console.print(line)
     console.print(
-        "[dim]/plugins enable|disable <id> · /reload-plugins to re-scan disk.[/dim]"
+        "[dim]/plugins install <src> · info|enable|disable|update|remove <id> · reload[/dim]"
     )
+
+
+def _plugins_install(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """Stage a fetch + show the consent manifest; the actual install waits for
+    /plugins confirm|cancel (surface-agnostic — no blocking prompt)."""
+    from ziro.plugins import installer
+
+    if not rest:
+        console.print("[yellow]Usage: /plugins install <git-url|path> [ref][/yellow]")
+        return CommandResult()
+    source, _, ref = rest.partition(" ")
+    console.print(f"[dim]fetching {source}...[/dim]")
+    staged = installer.stage(source.strip(), ref=ref.strip() or None)
+    if isinstance(staged, installer.InstallResult):  # error
+        console.print(f"[red]install failed:[/red] {staged.message}")
+        return CommandResult()
+
+    from ziro.plugins.consent import render_consent_manifest
+
+    console.print(render_consent_manifest(staged.manifest))
+    session.pending_plugin_install = staged
+    if staged.manifest.has_dangerous:
+        console.print(
+            "[yellow]This plugin requests trust-gated grants.[/yellow] "
+            "[dim]/plugins confirm to trust & install · confirm safe to install with "
+            "those parts inert · /plugins cancel[/dim]"
+        )
+    else:
+        console.print("[dim]/plugins confirm to install · /plugins cancel[/dim]")
+    return CommandResult()
+
+
+def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    from ziro.plugins import installer
+
+    staged = getattr(session, "pending_plugin_install", None)
+    if staged is None:
+        console.print("[dim]Nothing staged. /plugins install <src> first.[/dim]")
+        return CommandResult()
+    decision = "safe_only" if rest.strip().lower() in ("safe", "safe-only", "safeonly") else "install"
+    res = installer.commit(staged, decision)  # type: ignore[arg-type]
+    session.pending_plugin_install = None
+    if res.status in ("installed", "safe_only"):
+        tail = " (dangerous parts inert)" if res.status == "safe_only" else ""
+        console.print(f"[green]installed[/green] {res.plugin_id}{tail}.")
+        session.pending_coro = _plugin_hotload_coro(session, console)
+    else:
+        console.print(f"[red]{res.status}:[/red] {res.message}")
+    return CommandResult()
+
+
+def _plugins_cancel(session: ChatSession, console: Console) -> CommandResult:
+    from ziro.plugins import installer
+
+    staged = getattr(session, "pending_plugin_install", None)
+    if staged is None:
+        console.print("[dim]Nothing staged.[/dim]")
+        return CommandResult()
+    installer.commit(staged, "cancel")  # type: ignore[arg-type]
+    session.pending_plugin_install = None
+    console.print("[dim]install cancelled.[/dim]")
+    return CommandResult()
+
+
+def _plugins_update(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """Re-fetch an installed plugin from its recorded source; re-consent on any
+    change (stages, then waits for /plugins confirm)."""
+    from ziro.plugins import installer
+
+    entry = installer.list_installed().get(rest)
+    if not isinstance(entry, dict):
+        console.print(f"[yellow]Not installed: {rest}[/yellow]")
+        return CommandResult()
+    console.print(f"[dim]re-fetching {rest}...[/dim]")
+    staged = installer.stage(
+        str(entry.get("source", "")), ref=entry.get("ref"), scope=entry.get("scope", "user"))
+    if isinstance(staged, installer.InstallResult):
+        console.print(f"[red]update failed:[/red] {staged.message}")
+        return CommandResult()
+    from ziro.plugins.consent import render_consent_manifest
+
+    console.print(render_consent_manifest(staged.manifest))
+    session.pending_plugin_install = staged
+    console.print("[dim]/plugins confirm [safe] to apply · /plugins cancel[/dim]")
+    return CommandResult()
+
+
+def _plugins_remove(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    from ziro.plugins import installer
+
+    if not rest:
+        console.print("[yellow]Usage: /plugins remove <id>[/yellow]")
+        return CommandResult()
+    if installer.remove(rest):
+        console.print(f"[green]removed[/green] {rest}.")
+        session.pending_coro = _plugin_hotload_coro(session, console)
+    else:
+        console.print(f"[yellow]Not installed: {rest}[/yellow]")
+    return CommandResult()
+
+
+def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    if not rest:
+        console.print("[yellow]Usage: /plugins info <id>[/yellow]")
+        return CommandResult()
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
+    if plugin is None:
+        console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+        return CommandResult()
+    console.print(render_consent_manifest(build_consent_manifest(plugin)))
+    base = discovery._plugin_dir(plugin)
+    if base is not None and plugin.components:
+        trusted = trust.is_plugin_trusted(plugin.id, base)
+        if any(g.kind in {"shell_exec", "process_spawn", "permission_widen"}
+               for c in plugin.components for g in c.grants):
+            console.print(
+                f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    return CommandResult()
+
+
+def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/plugins — the single plugin command (alias /plugin).
+
+    - ``/plugins`` (or ``list``) — installed plugins: id, version, component counts,
+      grants (! shell_exec/process_spawn), enabled glyph.
+    - ``/plugins install <git-url|path> [ref]`` — stage a fetch, show the consent
+      manifest; ``/plugins confirm [safe]`` or ``/plugins cancel`` completes it.
+    - ``/plugins update|remove|info <id>`` · ``enable|disable <id>`` · ``reload``.
+
+    Mutations hot-load live (skills reindex + MCP connect/disconnect via
+    ``session.pending_coro``) — no restart. ``enable``/``disable`` persist to
+    ``~/.ziro/plugins_state.json`` and now change live behavior (F33 surfacing)."""
+    from ziro.plugins import discovery
+
+    sub, _, rest = arg.partition(" ")
+    sub = sub.strip().lower()
+    rest = rest.strip()
+
+    if sub == "install":
+        return _plugins_install(session, rest, console)
+    if sub in ("confirm", "trust", "yes"):
+        return _plugins_confirm(session, rest, console)
+    if sub == "cancel":
+        return _plugins_cancel(session, console)
+    if sub == "update":
+        return _plugins_update(session, rest, console)
+    if sub == "remove":
+        return _plugins_remove(session, rest, console)
+    if sub == "info":
+        return _plugins_info(session, rest, console)
+    if sub == "reload":
+        return _reload_plugins(session, "", console)
+    if sub in ("enable", "disable"):
+        if not rest:
+            console.print("[yellow]Usage: /plugins enable|disable <id>[/yellow]")
+            return CommandResult()
+        want = sub == "enable"
+        if discovery.set_plugin_enabled(rest, want):
+            console.print(f"[green]{sub}d[/green] {rest}.")
+            session.pending_coro = _plugin_hotload_coro(session, console)
+        else:
+            console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+        return CommandResult()
+
+    _render_plugin_list(console)
     return CommandResult()
 
 
 def _reload_plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/reload-plugins: re-scan disk (native ziro dirs + imported Claude-Code
-    plugins) into a fresh registry (F41/F42). Sync + cheap (no torch); refreshes
-    what ``/plugins`` shows and what a future F33 surfacing pass would consume."""
+    """/reload-plugins (also /plugins reload): re-scan disk (native ziro dirs +
+    imported Claude-Code plugins) into a fresh registry, then hot-load (skills
+    reindex + MCP reconcile) so a disk-side change surfaces without a restart."""
     from ziro.plugins import discovery
 
     try:
@@ -741,6 +916,7 @@ def _reload_plugins(session: ChatSession, arg: str, console: Console) -> Command
         return CommandResult()
     n_enabled = sum(1 for p in plugins if p.enabled)
     console.print(f"[green]OK - {len(plugins)} plugins ({n_enabled} enabled).[/green]")
+    session.pending_coro = _plugin_hotload_coro(session, console)
     return CommandResult()
 
 
@@ -800,8 +976,10 @@ def register_builtins(registry: CommandRegistry) -> None:
                 _reload_skills, usage="/reload-skills", category="tools")
     )
     registry.register(
-        Command("plugins", "List installed plugins / enable|disable one.", _plugins,
-                usage="/plugins [enable|disable <id>]", category="tools")
+        Command("plugins", "Manage plugins: list / install / enable|disable / info.",
+                _plugins, aliases=("plugin",),
+                usage="/plugins [install <src>|confirm|cancel|enable|disable|update|remove|info <id>|reload]",
+                category="tools")
     )
     registry.register(
         Command("reload-plugins", "Re-scan plugins from disk.", _reload_plugins,

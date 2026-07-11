@@ -104,6 +104,49 @@ def test_auto_deny_dangerous_consent_helper(tmp_path):
     assert res2.status == "installed"  # no dangerous grants → full install
 
 
+# --- stage / commit (the staged-consent flow F34.3 drives) ------------------
+
+def test_stage_then_commit_install(tmp_path):
+    from ziro.core import trust
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "risky", dangerous=True)
+    staged = installer.stage(str(src))
+    assert isinstance(staged, installer.StagedInstall)
+    assert staged.plugin_id == "local/risky"
+    assert staged.manifest.has_dangerous is True
+    assert Path(staged.staging).is_dir()      # fetched, not yet committed
+    assert not Path(staged.dest).exists()
+    assert installer.list_installed() == {}   # nothing recorded until commit
+
+    res = installer.commit(staged, "install")
+    assert res.status == "installed"
+    assert Path(staged.dest).is_dir()
+    assert not Path(staged.staging).exists()  # staging moved into place
+    assert trust.is_plugin_trusted("local/risky", Path(res.path)) is True
+
+
+def test_stage_then_commit_cancel_discards(tmp_path):
+    from ziro.plugins import installer
+
+    src = _src_plugin(tmp_path / "src", "risky", dangerous=True)
+    staged = installer.stage(str(src))
+    assert isinstance(staged, installer.StagedInstall)
+    res = installer.commit(staged, "cancel")
+    assert res.status == "cancelled"
+    assert not Path(staged.staging).exists()
+    assert not Path(staged.dest).exists()
+    assert installer.list_installed() == {}
+
+
+def test_stage_bad_source_returns_error(tmp_path):
+    from ziro.plugins import installer
+
+    res = installer.stage(str(tmp_path / "does-not-exist"))
+    assert isinstance(res, installer.InstallResult)
+    assert res.status == "error"
+
+
 # --- remove / enable / disable ----------------------------------------------
 
 def test_remove_deletes_dir_ledger_and_trust(tmp_path):

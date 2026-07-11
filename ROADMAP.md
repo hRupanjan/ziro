@@ -1605,8 +1605,19 @@ Parallel-safe · Risks · Acceptance · Size.**
     → `InstallResult(status="error")`). Live MCP/hook hot-load into a running session
     is F34.3's job (the installer reloads the process registry so skills/agents/
     commands surface on next use). TDD, incl. a git-source test.
-  - **F34.3 Consent surfaces** — REPL/TUI consent prompt + `/plugin` control command
-    (headless auto-deny-dangerous). Then F35 marketplace, F36 CLI.
+  - **F34.3 Consent surfaces + live hot-load (SHIPPED)** — ONE unified command
+    `/plugins` (alias `/plugin` — no duplicate command): `install <git-url|path> [ref]`
+    → `installer.stage()` shows the consent manifest, then `/plugins confirm [safe]` /
+    `/plugins cancel` completes (a **staged→confirm** flow, surface-agnostic — no
+    blocking prompt that would freeze the TUI). Plus `update|remove|info <id>`,
+    `enable|disable <id>`, `reload`. Staged install held on `session.pending_plugin_install`
+    (added to ChatSession + TurnRunner). **Live hot-load** (queued on
+    `session.pending_coro`, drained by REPL + TUI): skills reindex + `McpManager.sync_servers`
+    (new) reconciles the live MCP set — connect newly enabled/trusted plugin servers,
+    disconnect vanished ones — no restart. Also fixed: TUI `_run_registry_command` no
+    longer clears the transcript for utility commands (`clear=False`). Headless install
+    uses `installer.auto_deny_dangerous`. Deferred: prompt-macro command re-register on
+    install needs a `/reload-plugins` (agents/MCP/skills are live).
 
 ---
 

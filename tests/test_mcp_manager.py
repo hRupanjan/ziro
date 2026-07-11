@@ -101,6 +101,42 @@ def test_disabled_servers_excluded():
     assert set(mgr.status()) == {"on"}
 
 
+def test_sync_servers_reconciles_added_and_removed():
+    """F34.3 hot-load: sync_servers connects newly-appeared servers and
+    disconnects+drops vanished ones (connect/disconnect stubbed offline)."""
+    mgr = McpManager(_registry(), _config("keep", "gone"))
+    connected: list[str] = []
+    disconnected: list[str] = []
+
+    async def _fake_connect(name):
+        connected.append(name)
+
+    async def _fake_disconnect(name):
+        disconnected.append(name)
+
+    mgr.connect = _fake_connect  # type: ignore[method-assign]
+    mgr.disconnect = _fake_disconnect  # type: ignore[method-assign]
+
+    new_cfg = _config("keep", "fresh")  # gone removed, fresh added, keep unchanged
+    added, removed = asyncio.run(mgr.sync_servers(new_cfg))
+
+    assert added == ["fresh"] and removed == ["gone"]
+    assert connected == ["fresh"] and disconnected == ["gone"]
+    assert set(mgr.status()) == {"keep", "fresh"}  # live set reconciled
+
+
+def test_sync_servers_noop_when_unchanged():
+    mgr = McpManager(_registry(), _config("a", "b"))
+
+    async def _boom(name):  # must not be called when nothing changed
+        raise AssertionError("connect/disconnect called on a no-op sync")
+
+    mgr.connect = _boom  # type: ignore[method-assign]
+    mgr.disconnect = _boom  # type: ignore[method-assign]
+    added, removed = asyncio.run(mgr.sync_servers(_config("a", "b")))
+    assert added == [] and removed == []
+
+
 def test_auth_kind_classified():
     cfg = {
         "servers": {

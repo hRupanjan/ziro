@@ -230,6 +230,8 @@ def test_plugins_disable_toggles_and_persists(monkeypatch):
     s.commands.get("plugins").handler(s, "disable mp/foo", console)
     assert calls == {"mp/foo": False}
     assert "disable" in console.text.lower()
+    if s.pending_coro is not None:
+        s.pending_coro.close()  # F34.3 queues a live hot-load; skip it here
 
 
 def test_plugins_enable_unknown_id(monkeypatch):
@@ -240,6 +242,65 @@ def test_plugins_enable_unknown_id(monkeypatch):
     console = FakeConsole()
     s.commands.get("plugins").handler(s, "enable nope/x", console)
     assert "no such plugin" in console.text.lower()
+
+
+def _local_plugin_src(root, name="mp", *, dangerous=False):
+    import json as _json
+
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(f'{{"name":"{name}"}}', encoding="utf-8")
+    (d / "commands").mkdir()
+    (d / "commands" / "c.md").write_text("---\ndescription: d\n---\nhi\n", encoding="utf-8")
+    if dangerous:
+        (d / ".mcp.json").write_text(
+            _json.dumps({"mcpServers": {"g": {"command": "uvx", "args": ["x"]}}}), encoding="utf-8")
+    return d
+
+
+def test_plugins_install_stage_then_confirm(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins import discovery, installer
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    src = _local_plugin_src(tmp_path / "src")
+
+    s = make_session()
+    c1 = FakeConsole()
+    s.commands.get("plugins").handler(s, f"install {src}", c1)
+    assert s.pending_plugin_install is not None
+    assert "Plugin:" in c1.text  # consent manifest rendered
+    assert "confirm" in c1.text.lower()
+
+    c2 = FakeConsole()
+    s.commands.get("plugin").handler(s, "confirm", c2)  # /plugin alias resolves
+    assert s.pending_plugin_install is None
+    assert "installed" in c2.text.lower()
+    assert "local/mp" in installer.list_installed()
+    if s.pending_coro is not None:
+        s.pending_coro.close()  # skip the heavy live hot-load in the test
+
+
+def test_plugins_install_cancel_discards(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins import discovery, installer
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    src = _local_plugin_src(tmp_path / "src", dangerous=True)
+
+    s = make_session()
+    s.commands.get("plugins").handler(s, f"install {src}", FakeConsole())
+    assert s.pending_plugin_install is not None
+    c = FakeConsole()
+    s.commands.get("plugins").handler(s, "cancel", c)
+    assert s.pending_plugin_install is None
+    assert "cancel" in c.text.lower()
+    assert installer.list_installed() == {}
+
+
+def test_plugin_is_alias_of_plugins(monkeypatch):
+    s = make_session()
+    assert s.commands.get("plugin") is s.commands.get("plugins")
 
 
 def test_reload_plugins_reports_counts(monkeypatch):
@@ -255,6 +316,8 @@ def test_reload_plugins_reports_counts(monkeypatch):
     console = FakeConsole()
     s.commands.get("reload-plugins").handler(s, "", console)
     assert "2" in console.text and "1" in console.text  # 2 plugins, 1 enabled
+    if s.pending_coro is not None:
+        s.pending_coro.close()  # F34.3 queues a live hot-load; skip it here
 
 
 def test_dispatch_non_slash_is_text():

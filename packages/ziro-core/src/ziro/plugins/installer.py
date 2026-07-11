@@ -48,6 +48,19 @@ class InstallResult:
     manifest: ConsentManifest | None
 
 
+@dataclass
+class StagedInstall:
+    """A fetched-but-not-committed install, awaiting a consent decision. The
+    ``staging`` tree is on disk; ``commit`` moves it into place (or discards it)."""
+    plugin_id: str
+    manifest: ConsentManifest
+    staging: str
+    dest: str
+    source: str
+    ref: str | None
+    scope: Scope
+
+
 # --- consent helpers --------------------------------------------------------
 
 def auto_deny_dangerous(manifest: ConsentManifest) -> ConsentDecision:
@@ -121,16 +134,16 @@ def _rmtree(path: Path) -> None:
 
 # --- install / update / remove ---------------------------------------------
 
-def install(
+def stage(
     source: str,
     *,
     ref: str | None = None,
     scope: Scope = "user",
-    consent: ConsentFn,
     plugins_dir: Path | None = None,
-) -> InstallResult:
-    """Fetch, consent-gate, and install a plugin. Never raises — failures are an
-    ``error`` status."""
+) -> StagedInstall | InstallResult:
+    """Fetch + import a plugin into a staging tree and build its consent manifest,
+    WITHOUT committing. Returns a ``StagedInstall`` (pass to ``commit``) or an
+    ``error`` ``InstallResult``. Never raises."""
     pdir = plugins_dir or _plugins_dir(scope)
     pdir.mkdir(parents=True, exist_ok=True)
     staging = pdir / ".staging"
@@ -150,37 +163,67 @@ def install(
         _rmtree(staging)
         return InstallResult("error", "", None, f"import failed: {exc}", None)
 
-    manifest = build_consent_manifest(plugin)
-    decision = consent(manifest)
+    slot = plugin.id.rsplit("/", 1)[-1]
+    return StagedInstall(
+        plugin_id=plugin.id, manifest=build_consent_manifest(plugin),
+        staging=str(staging), dest=str(pdir / slot),
+        source=source, ref=ref, scope=scope,
+    )
+
+
+def commit(staged: StagedInstall, decision: ConsentDecision) -> InstallResult:
+    """Apply a consent decision to a ``StagedInstall``: ``cancel`` discards the
+    staging tree; ``install``/``safe_only`` move it into place, record trust (only
+    on a full ``install`` of a dangerous plugin), write the ledger, and reload the
+    registry so components surface. Never raises."""
+    staging = Path(staged.staging)
     if decision == "cancel":
         _rmtree(staging)
-        return InstallResult("cancelled", plugin.id, None, "cancelled", manifest)
+        return InstallResult("cancelled", staged.plugin_id, None, "cancelled", staged.manifest)
 
-    slot = plugin.id.rsplit("/", 1)[-1]
-    dest = pdir / slot
+    dest = Path(staged.dest)
+    if not staging.exists():
+        return InstallResult("error", staged.plugin_id, None, "staging tree missing", staged.manifest)
     if dest.exists():
         _rmtree(dest)
     shutil.move(str(staging), str(dest))
 
-    trusted = decision == "install" and manifest.has_dangerous
+    trusted = decision == "install" and staged.manifest.has_dangerous
     if trusted:
-        trust.record_plugin_trust(plugin.id, dest)
+        trust.record_plugin_trust(staged.plugin_id, dest)
     else:
         # A reinstall/downgrade must never leave a stale trust record standing.
-        trust.revoke_plugin_trust(plugin.id)
+        trust.revoke_plugin_trust(staged.plugin_id)
 
     ledger = _load_ledger()
-    ledger[plugin.id] = {
-        "source": source, "ref": ref, "scope": scope,
+    ledger[staged.plugin_id] = {
+        "source": staged.source, "ref": staged.ref, "scope": staged.scope,
         "path": str(dest), "trusted": trusted,
     }
     _save_ledger(ledger)
-    discovery.set_enabled(plugin.id, True)
+    discovery.set_enabled(staged.plugin_id, True)
     discovery.reload_registry()  # surface into the process registry
 
     status: Literal["installed", "safe_only"] = (
         "safe_only" if decision == "safe_only" else "installed")
-    return InstallResult(status, plugin.id, str(dest), "", manifest)
+    return InstallResult(status, staged.plugin_id, str(dest), "", staged.manifest)
+
+
+def install(
+    source: str,
+    *,
+    ref: str | None = None,
+    scope: Scope = "user",
+    consent: ConsentFn,
+    plugins_dir: Path | None = None,
+) -> InstallResult:
+    """Fetch, consent-gate, and install a plugin in one call (stage → commit with
+    the consent callback's decision). Never raises — failures are an ``error``
+    status."""
+    staged = stage(source, ref=ref, scope=scope, plugins_dir=plugins_dir)
+    if isinstance(staged, InstallResult):
+        return staged  # fetch/import error
+    return commit(staged, consent(staged.manifest))
 
 
 def update(plugin_id: str, *, consent: ConsentFn) -> InstallResult:

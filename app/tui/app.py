@@ -1381,10 +1381,14 @@ class ZiroTUI(App):
             self.runner.pending_coro = None
             # A queued apply is always a real coroutine (an ``async def``); _switch
             # marshals it onto the graph loop via run_coroutine_threadsafe.
+            # Registry fall-through commands (/capability, /reload-skills, /plugins,
+            # …) are utility ops on the SAME session, never a session switch — so
+            # they must NOT clear the transcript (unlike /agent /model /thread, which
+            # have bespoke branches above and clear via their own _switch calls).
             self._switch(
                 cast("Coroutine[Any, Any, None]", coro),
                 f"/{cmd.name} {arg}".strip(),
-                clear=True,
+                clear=False,
             )
         # F33.3: a prompt-macro command queues its expanded turn on pending_human —
         # show the invocation, then drive it like a normal turn.
