@@ -97,6 +97,7 @@ def make_prompt_command(name: str, template: str, description: str) -> Command:
         handler=_handler,
         usage=f"/{name} [args]",
         category="tools",
+        source="plugin",
     )
 
 

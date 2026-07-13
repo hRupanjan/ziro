@@ -78,6 +78,11 @@ def test_make_prompt_command_metadata():
     assert cmd.help == "one line"  # first line only
 
 
+def test_make_prompt_command_tagged_as_plugin_source():
+    cmd = make_prompt_command("mp:greet", "t", "d")
+    assert cmd.source == "plugin"
+
+
 # --- registry wiring --------------------------------------------------------
 
 def _make_plugin_with_command(root: Path, plugin: str, cmd: str, template: str) -> Path:
