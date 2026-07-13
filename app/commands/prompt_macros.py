@@ -12,9 +12,12 @@ Interpolation v1 (``expand_template``):
 - ``@path`` → inlined file contents, confined to the project root (missing or
   out-of-tree → the token is left verbatim, never raises).
 
-``!bash`` inline execution is deliberately unsupported — a command whose template
-carries a ``shell_exec`` grant is filtered out upstream (in
-``enabled_plugin_command_specs``), inert until F33.4/F34 trust exists.
+``!bash`` inline execution is deliberately unsupported by ziro. Rather than hide such
+commands, ``enabled_plugin_command_specs`` now SURFACES them with their ``!bash`` forms
+(``!`cmd``` and ```` ```! … ``` ````) stripped from the template (see
+``discovery._strip_shell_blocks``), so a plugin stays coherent and the model gets clean
+prose instead of hollow shell text. The ``shell_exec`` grant is retained as honest
+metadata (consent / ``/plugins info``), no longer a surfacing gate.
 
 Pure stdlib + the canonical model; no graph/torch import at module load.
 """
