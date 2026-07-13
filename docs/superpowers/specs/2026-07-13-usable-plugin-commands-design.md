@@ -32,6 +32,10 @@ Two things make plugin commands confusing rather than Claude-Code-clean:
 - **G2 — Coherent, honest surfacing.** ralph-loop is whole again (start + cancel +
   help). Shell-driven commands surface with their un-runnable `!bash` blocks **stripped**
   from what the model sees (clean prose, not hollow shell text). User args still flow.
+- **G3 — ziro-context note.** A short note is prepended to every plugin-command turn so
+  the agent knows the text is a Claude-Code plugin command running in ziro and adapts —
+  instead of parroting Claude-Code-only mechanics (hooks, `.claude/` state files,
+  `/slash` commands) as if they worked here.
 
 ## Non-goals
 
@@ -47,18 +51,21 @@ Two things make plugin commands confusing rather than Claude-Code-clean:
 ### G1 — Compact display (tag the message, render a chip)
 
 **Tag at creation.** `make_prompt_command._handler` (`prompt_macros.py`) builds the
-`HumanMessage` with metadata identifying the invocation:
+`HumanMessage` with the G3 note prepended to the expanded template, plus metadata
+identifying the invocation:
 
 ```python
+expanded = expand_template(template, arg)
 session.pending_human = HumanMessage(
-    content=expanded,
+    content=f"{ZIRO_PLUGIN_NOTE}\n\n{expanded}",
     additional_kwargs={"ziro_plugin_command": name, "ziro_plugin_args": arg},
 )
 ```
 
 `additional_kwargs` is standard LangChain message metadata: preserved through the graph
 and serialized in the checkpoint, and NOT sent to the model as content — so it survives
-resume and never leaks into the prompt.
+resume and never leaks into the prompt. The user never sees the note or the expanded
+body: the transcript shows only the G1 chip, keyed off the tag (not the content).
 
 **One shared label helper** in `prompt_macros.py`, the single source of the chip text:
 
@@ -122,11 +129,32 @@ Result: `ralph-loop:ralph-loop` surfaces again (whole plugin), its
 sends clean loop-intent prose with `<task>` in place, and the model no longer sees the
 un-runnable shell. `cancel-ralph`/`help` (no `!` blocks) are unchanged.
 
+### G3 — ziro-context note
+
+A module-level constant in `prompt_macros.py`, prepended to every plugin-command turn
+(see the G1 handler code):
+
+```python
+ZIRO_PLUGIN_NOTE = (
+    "[Context: the command below is from a Claude-Code plugin running inside ziro. "
+    "It may reference Claude-Code-only features — hooks, `.claude/` state files, "
+    "`/slash` commands — that do not exist here. Follow the command's intent and adapt "
+    "to ziro; do not describe or rely on Claude-Code-only mechanisms as if they work.]"
+)
+```
+
+Always prepended (chosen over conditional detection): ~50 tokens, one-time per
+invocation, harmless for provider-neutral commands (`code-review`, `feature-dev`), and it
+stops the `ralph-loop`-style parroting your trace showed without per-plugin rewriting.
+It lives in the message content (so the model sees it) but never in the transcript (the
+chip renders from the tag, not the content).
+
 ## Components & boundaries
 
 | Unit | Responsibility | Change |
 |---|---|---|
-| `prompt_macros.make_prompt_command` | Tag the `HumanMessage` with `ziro_plugin_command`/`ziro_plugin_args` | Modify |
+| `prompt_macros.make_prompt_command` | Prepend `ZIRO_PLUGIN_NOTE`; tag the `HumanMessage` with `ziro_plugin_command`/`ziro_plugin_args` | Modify |
+| `prompt_macros.ZIRO_PLUGIN_NOTE` | The one-line ziro-context preamble | New |
 | `prompt_macros.plugin_command_label` | The single chip-text source | New |
 | `discovery.enabled_plugin_command_specs` | Surface all commands, shell-stripped | Modify |
 | `discovery._strip_shell_blocks` | Drop `!bash` forms, keep `$ARGUMENTS` | New |
@@ -148,9 +176,10 @@ un-runnable shell. `cancel-ralph`/`help` (no `!` blocks) are unchanged.
 
 ## Testing
 
-- **Tag** — `make_prompt_command("mp:x", ...).handler(session, "the arg", None)` sets
-  `session.pending_human.additional_kwargs == {"ziro_plugin_command": "mp:x",
-  "ziro_plugin_args": "the arg"}`; content is the expanded template.
+- **Tag + note** — `make_prompt_command("mp:x", ...).handler(session, "the arg", None)`
+  sets `session.pending_human.additional_kwargs == {"ziro_plugin_command": "mp:x",
+  "ziro_plugin_args": "the arg"}`; content **starts with `ZIRO_PLUGIN_NOTE`** and then
+  contains the expanded template.
 - **Label helper** — `plugin_command_label("caveman:cs-caveman", "hi") == "▶ plugin ·
   caveman:cs-caveman — hi"`; empty args omits the tail.
 - **Replay (TUI)** — `_replay_history` over a fake state with a tagged `HumanMessage`
@@ -161,8 +190,12 @@ un-runnable shell. `cancel-ralph`/`help` (no `!` blocks) are unchanged.
 - **Surfacing** — with the fix, `enabled_plugin_command_specs` includes
   `ralph-loop:ralph-loop`, and its returned template contains no ` ```! ` block (and no
   `setup-ralph-loop.sh`), but does contain `$ARGUMENTS`.
-- Existing plugin/command/TUI tests stay green (the F33.3 "shell macro skipped" test is
-  updated to the new "surfaced, stripped" contract); TUI snapshots refreshed if shifted.
+- Existing tests updated for the two contract changes: `test_prompt_macros.py`'s
+  `test_make_prompt_command_sets_pending_human` (content now *ends with* the expanded
+  text, prefixed by `ZIRO_PLUGIN_NOTE`, rather than equalling it), and
+  `test_plugins_discovery.py`'s `test_enabled_plugin_command_specs_skips_shell_macro`
+  (now "surfaced, shell-stripped" rather than skipped). Other plugin/command/TUI tests
+  stay green; TUI snapshots refreshed if shifted.
 
 ## Rollout / compatibility
 
