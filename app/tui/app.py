@@ -920,17 +920,19 @@ class ZiroTUI(App):
             self.action_stop_turn()
             return
 
-        # If a suggestion is highlighted, Enter selects it.
+        # If a suggestion is highlighted, Enter selects it — UNLESS the highlighted
+        # completion already equals what's typed (name fully typed), in which case
+        # fall through and submit on this first Enter (fixes the two-Enter quirk).
         if sug.display and sug.selected_insert is not None:
             insert = sug.selected_insert
-            event.input.value = insert  # setter moves the cursor to the end
-            if insert.endswith(" "):
-                # A command NAME was chosen — keep editing for its args (e.g. show
-                # the agent/model list); do not submit yet.
-                sug.update_for(insert)
-                return
-            # An argument VALUE was chosen (e.g. "/model <id>") → execute it now.
-            raw = insert
+            if insert.rstrip() != raw.strip():
+                event.input.value = insert  # setter moves the cursor to the end
+                if insert.endswith(" "):
+                    # A command NAME was chosen — keep editing for its args.
+                    sug.update_for(insert)
+                    return
+                # An argument VALUE was chosen (e.g. "/model <id>") → execute now.
+                raw = insert
 
         text = raw.strip()
         if not text:
@@ -979,7 +981,7 @@ class ZiroTUI(App):
         """Run one input line: a slash-command, or a model turn. ``await_turn=False``
         schedules the turn in the exclusive worker (live input, non-blocking);
         ``await_turn=True`` awaits it to completion (so a queued drain runs in order)."""
-        if text.startswith("/") and await self._handle_command(text):
+        if text[:1] in ("/", "#") and await self._handle_command(text):
             return  # command consumed it; no model turn
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
@@ -1001,13 +1003,17 @@ class ZiroTUI(App):
             await self._dispatch_line(text, await_turn=True)
 
     async def _handle_command(self, text: str) -> bool:
-        """Execute a slash-command in the TUI. Returns True if handled (no model
-        turn). Returns False to fall through to a normal turn (e.g. /img builds a
-        multimodal turn via make_human)."""
+        """Execute a slash/hash command in the TUI. Returns True if handled (no
+        model turn). Returns False to fall through to a normal turn (e.g. /img, or
+        an unknown '#…' line that is really a message)."""
+        trigger = text[0]
         name, _, arg = text[1:].partition(" ")
         name = name.strip().lower()
         arg = arg.strip()
         log = self.query_one(TranscriptLog)
+
+        if trigger == "#":
+            return self._handle_plugin_command(name, arg, log)
 
         if name in ("quit", "exit", "q"):
             self.exit()
@@ -1404,6 +1410,9 @@ class ZiroTUI(App):
         # the TUI because nobody added it to this hardcoded chain.
         cmd = self.commands.get(name) if self.commands else None
         if cmd is not None:
+            if cmd.source == "plugin":
+                log.write(f"[dim]/{name} is a plugin command — use #{name}.[/dim]")
+                return True
             self._run_registry_command(cmd, arg, log)
             return True
         from app.commands.registry import RETIRED_COMMANDS
@@ -1414,6 +1423,19 @@ class ZiroTUI(App):
             return True
         # Genuinely unknown.
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
+        return True
+
+    def _handle_plugin_command(self, name: str, arg: str, log: TranscriptLog) -> bool:
+        """Run a '#' plugin command. A name that isn't a plugin command falls
+        through (return False) so a message that merely starts with '#' reaches
+        the agent as text; a core command typed under '#' gets a redirect hint."""
+        cmd = self.commands.get(name) if self.commands else None
+        if cmd is None:
+            return False  # '#…' that isn't a command → normal turn (agent text)
+        if cmd.source != "plugin":
+            log.write(f"[dim]#{name} is a core command — use /{name}.[/dim]")
+            return True
+        self._run_registry_command(cmd, arg, log)
         return True
 
     def _run_registry_command(self, cmd: "Command", arg: str, log: TranscriptLog) -> None:
@@ -1453,12 +1475,16 @@ class ZiroTUI(App):
                 self.query_one(CommandSuggestions).set_commands(self.commands.all())
             except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
                 pass
-        # F33.3: a prompt-macro command queues its expanded turn on pending_human —
-        # show the invocation, then drive it like a normal turn.
+        # A prompt-macro command queues its expanded turn on pending_human — show a
+        # clean plugin label (not the raw expanded blob), then drive it as a turn.
         human = self.runner.pending_human
         if human is not None:
             self.runner.pending_human = None
-            log.add_user(f"/{cmd.name} {arg}".strip())
+            if cmd.source == "plugin":
+                label = f"▶ plugin · {cmd.name}" + (f" — {arg}" if arg else "")
+                log.write(f"[dim]{label}[/dim]")
+            else:
+                log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)
 
     _VOICE_ON_MSG = (

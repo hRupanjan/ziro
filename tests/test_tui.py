@@ -353,7 +353,7 @@ async def test_submitting_input_runs_turn_and_paints_reply():
 
 
 async def test_prompt_macro_command_expands_and_runs_turn():
-    """F33.3: a plugin prompt-macro slash-command expands its template into a user
+    """A plugin prompt-macro runs under '#': it expands its template into a user
     message and drives a normal turn (via runner.pending_human)."""
     from app.commands.prompt_macros import make_prompt_command
 
@@ -367,7 +367,7 @@ async def test_prompt_macro_command_expands_and_runs_turn():
         from app.tui.widgets import ChatInput
 
         inp = app.query_one(ChatInput)
-        inp.value = "/mp:greet there"
+        inp.value = "#mp:greet there"
         await pilot.press("enter")
         await app.workers.wait_for_complete()
         await pilot.pause()
@@ -375,6 +375,59 @@ async def test_prompt_macro_command_expands_and_runs_turn():
         assert len(runner.runs) == 1
         assert runner.runs[0].content == "Hi there"  # expanded template
         assert runner.pending_human is None  # consumed
+
+
+async def test_plugin_command_single_enter_and_labeled():
+    """A fully-typed '#' plugin command fires on the FIRST Enter (even with the
+    suggestion popup open) and is labeled in the transcript, not dumped raw."""
+    from app.commands.prompt_macros import make_prompt_command
+
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.commands is not None
+        app.commands.register(make_prompt_command("mp:go", "DO IT", "go"))
+        from app.tui.widgets import ChatInput, CommandSuggestions, TranscriptLog
+
+        inp = app.query_one(ChatInput)
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+        inp.value = "#mp:go"
+        sug.update_for("#mp:go")           # popup open, row highlighted
+        assert sug.display is True
+        await pilot.press("enter")          # ONE enter
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(runner.runs) == 1        # fired on first Enter
+        assert runner.runs[0].content == "DO IT"
+        transcript = app.query_one(TranscriptLog)
+        # labeled, not the raw expanded template shown as a user line
+        text = " ".join(str(line) for line in transcript.lines)
+        assert "plugin" in text.lower()
+
+
+async def test_slash_plugin_command_redirects_in_tui():
+    from app.commands.prompt_macros import make_prompt_command
+
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.commands is not None
+        app.commands.register(make_prompt_command("mp:greet", "Hi", "greeter"))
+        from app.tui.widgets import ChatInput, TranscriptLog
+
+        inp = app.query_one(ChatInput)
+        inp.value = "/mp:greet"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(runner.runs) == 0  # did NOT run a turn
+        transcript = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "use #mp:greet" in transcript
 
 
 async def test_shift_enter_and_ctrl_j_insert_newline_enter_submits():
@@ -1633,14 +1686,12 @@ async def test_popup_command_opens_while_busy(monkeypatch):
             await pilot.pause()
         assert app._busy is True
 
-        # Type /skills while the turn is running. First Enter completes the
-        # suggestion to "/skills "; the second submits it. The popup must open
-        # despite _busy (the bypass under test).
+        # Type /skills while the turn is running. A fully-typed command now fires
+        # on the FIRST Enter (single-Enter fix). The popup must open despite
+        # _busy (the bypass under test).
         inp.value = "/skills"
         await pilot.pause()
-        await pilot.press("enter")   # completes the highlighted suggestion
-        await pilot.pause()
-        await pilot.press("enter")   # submits "/skills "
+        await pilot.press("enter")   # submits "/skills" on the first Enter
         await pilot.pause()
 
         from app.tui.skills_panel import SkillsModal
