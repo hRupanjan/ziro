@@ -40,13 +40,10 @@ plugin "runtime" to execute these. So the fix is not a new execution path — it
   instead).
 - **G2** — The `#` palette (the "plugins sheet") groups commands under their owning
   plugin, cleanly aligned.
-- **G3** — Plugin-command invocation is smooth and legible:
-  - **Enter** on `#plugin:cmd [extra]` runs it **on the first Enter** as an agent turn,
-    with a clean transcript label (`▶ plugin · ralph-loop:cancel-ralph`) instead of the
-    raw expanded blob. Trailing text becomes the macro's `$ARGUMENTS` ("attach to the
-    task").
-  - **Tab** on a highlighted `#plugin:cmd` expands the **full template text** into the
-    input box for editing before sending.
+- **G3** — Plugin-command invocation is smooth and legible: **Enter** on
+  `#plugin:cmd [extra]` runs it **on the first Enter** as an agent turn, with a clean
+  transcript label (`▶ plugin · ralph-loop:cancel-ralph`) instead of the raw expanded
+  blob. Trailing text becomes the macro's `$ARGUMENTS` ("attach to the task").
 
 ## Non-goals
 
@@ -61,17 +58,16 @@ plugin "runtime" to execute these. So the fix is not a new execution path — it
 
 ### 1. Registry: tag commands by origin
 
-`Command` (`app/commands/registry.py`) gains two fields:
+`Command` (`app/commands/registry.py`) gains one field:
 
 ```python
 source: str = "builtin"        # "builtin" (core) | "plugin"
-template: str | None = None    # raw prompt-macro template, set for plugin commands only
 ```
 
-- `register_builtins` leaves the defaults (`source="builtin"`, `template=None`).
+- `register_builtins` leaves the default (`source="builtin"`).
 - `make_prompt_command` / `register_plugin_prompt_commands`
-  (`app/commands/prompt_macros.py`) set `source="plugin"` and stash the **raw**
-  `template` on the `Command` so the TUI can expand it on Tab without re-reading disk.
+  (`app/commands/prompt_macros.py`) set `source="plugin"`. The macro handler already
+  closes over its template for expansion, so no template needs to live on `Command`.
 
 `CommandRegistry` gains two filtered views over its existing `all()`:
 
@@ -170,23 +166,18 @@ argument list on selection (`/agent`, `/model`, `/thread`) are unaffected: their
 no-arg handlers already do the sensible thing (list / open a picker) when Enter submits
 `/agent` with no arg, so firing on Enter is safe.
 
-**Tab — expand to edit (TUI only).** When a `#plugin:cmd` row is highlighted, Tab
-(`action_complete_command`) inserts `expand_template(cmd.template, "")` — the full
-rendered instruction text — into the input box instead of just completing the name.
-`$ARGUMENTS`/`$1..$9` render empty, `@file` tokens inline (existing `expand_template`
-behavior), giving readable, editable text. The user edits and presses Enter to send it
-as a normal turn. The palette footer hints `Enter: run · Tab: expand to edit`. (Core
-`/` commands keep Tab = complete-name.) Tab-expand is a TUI-only affordance; the REPL
-has no live input box, so REPL users append args inline instead.
+**Tab — unchanged.** Tab keeps its current meaning for both `/` and `#` rows: complete
+the highlighted name (`#ralph-loop:cancel-ralph `). No template-into-input expansion —
+the template is only ever expanded at run time by the macro handler.
 
 ## Components & boundaries
 
 | Unit | Responsibility | Depends on |
 |---|---|---|
-| `Command` (+`source`,`template`), `CommandRegistry.{core,plugin}_commands`, `dispatch` trigger/source rule, `group_plugin_commands` | The origin tag + filtered views + one grouping helper + trigger↔source enforcement | stdlib only |
-| `prompt_macros.make_prompt_command` / `register_plugin_prompt_commands` | Stamp `source="plugin"` + stash `template` | registry, discovery |
-| `builtins._help` | List **core** commands only under `/help` | registry views |
-| `CommandSuggestions` (widgets) | `/` core palette, `#` grouped plugin palette; Tab-expand for plugin rows | registry views, `expand_template` |
+| `Command` (+`source`), `CommandRegistry.{core,plugin}_commands`, `dispatch` trigger/source rule, `group_plugin_commands` | The origin tag + filtered views + one grouping helper + trigger↔source enforcement | stdlib only |
+| `prompt_macros.make_prompt_command` / `register_plugin_prompt_commands` | Stamp `source="plugin"` | registry, discovery |
+| `builtins._help` | List **core** commands only under `/help` (+ plugin-sheet hint line) | registry views |
+| `CommandSuggestions` (widgets) | `/` core palette, `#` grouped plugin palette | registry views |
 | `ZiroTUI._handle_command` / `_run_registry_command` / `on_chat_input_submitted` | Accept `#`; single-Enter fix; labeled plugin-turn | registry, prompt_macros |
 | `app/main.py` REPL dispatch | `#` recognised; unknown-`#` message parity | `CommandRegistry.dispatch` |
 
@@ -214,8 +205,6 @@ palette rendering is a string; dispatch is a pure decision.
   `update_for("#ralph")` narrows; core absent from `#`, plugins absent from `/`.
 - **Single-Enter** — submitting a fully-typed `#ralph-loop:cancel-ralph` (suggestion
   highlighted) fires the turn on the first Enter, not the second.
-- **Tab-expand** — Tab on a highlighted plugin row fills the input with the expanded
-  template text.
 - **Labeled run** — running a plugin command writes the `▶ plugin · …` marker, not the
   raw template, and starts a turn with the expanded content.
 - **REPL** — `dispatch("#ralph-loop:cancel-ralph", …)` sets `pending_human`;
