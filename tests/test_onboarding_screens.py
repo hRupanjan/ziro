@@ -696,8 +696,43 @@ async def test_settings_screen_edit_dismisses_section_name(iso):
         await pilot.pause()
         await pilot.press("escape")          # close settings
         await pilot.pause()
-    assert app.result == "model"
+    assert app.result.section == "model"
+    assert app.result.provider  # carries the provider the sub-wizard operated on
     assert env_store.read_env_file()["OPENROUTER_MODEL"] == "my/custom-model"
+
+
+def test_settings_result_shape():
+    from app.tui.screens.wizard import SettingsResult
+
+    r = SettingsResult(section="model", provider="anthropic")
+    assert r.section == "model" and r.provider == "anthropic"
+
+
+async def test_settings_screen_seeds_wizard_with_active_provider(iso):
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen(
+        active_provider="anthropic", active_model="anthropic/claude-x"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "down", "enter")   # open the "model" section (3rd row)
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        assert app.screen._provider == "anthropic"   # seeded from the active provider
+
+
+async def test_settings_menu_shows_all_rows(iso):
+    from textual.widgets import OptionList
+
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        menu = app.screen.query_one("#settings-menu", OptionList)
+        ids = {menu.get_option_at_index(i).id for i in range(menu.option_count)}
+        assert {"provider", "key", "model", "planning_model", "execution_model",
+                "fast_execution_model", "theme", "advanced"} <= ids
 
 
 async def test_thread_picker_handles_markup_like_titles(iso):

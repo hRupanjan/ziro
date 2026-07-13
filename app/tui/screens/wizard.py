@@ -12,7 +12,7 @@ untouched (no provider/model desync from an Enter'd-then-abandoned section)."""
 from __future__ import annotations
 
 import os
-from typing import ClassVar
+from typing import ClassVar, NamedTuple
 
 from textual import work
 from textual.app import ComposeResult
@@ -461,22 +461,28 @@ class WizardScreen(ModalScreen[bool | str]):
 
 
 _SETTINGS_ROWS = [
-    ("provider", "LLM provider — default provider + its key + model"),
-    ("key", "API key — the default provider's credential (validated)"),
-    ("model", "Default model — for the default provider"),
+    ("provider", "LLM provider (+ its key & model)"),
+    ("key", "API key for the current provider"),
+    ("model", "Default model"),
     *[
-        (
-            f"{tier}_model",
-            f"{tier.replace('_', ' ').title()} model — tier override, blank uses the default model",
-        )
+        (f"{tier}_model", f"{tier.replace('_', ' ').title()}-tier model")
         for tier in MODEL_TIERS
     ],
-    ("theme", "Theme — live preview + persisted"),
-    ("advanced", "Langfuse & database — DATABASE_URL applies next launch"),
+    ("theme", "Theme (live preview)"),
+    ("advanced", "Langfuse & database"),
 ]
 
 
-class SettingsScreen(ModalScreen[str | None]):
+class SettingsResult(NamedTuple):
+    """What /settings hands back: the edited section and the provider the sub-wizard
+    operated on — so the caller applies the change scoped to the SELECTED provider,
+    not a global-default re-read."""
+
+    section: str
+    provider: str
+
+
+class SettingsScreen(ModalScreen[SettingsResult | None]):
     """/settings — the wizard's sections as an on-demand menu. Dismisses the
     LAST edited section name (the caller decides which live rebind applies),
     or None if nothing was edited.
@@ -487,11 +493,17 @@ class SettingsScreen(ModalScreen[str | None]):
     ``OAuthPromptModal`` — dismissing the inner one returns to this screen."""
 
     BINDINGS: ClassVar = [Binding("escape", "close", "Close", show=True)]
-    DEFAULT_CSS = WizardScreen.DEFAULT_CSS.replace("WizardScreen", "SettingsScreen")
+    # Grow the menu so all 8 rows (provider…advanced) show without a hidden scroll.
+    DEFAULT_CSS = WizardScreen.DEFAULT_CSS.replace("WizardScreen", "SettingsScreen") + """
+    SettingsScreen #settings-menu { height: auto; max-height: 14; }
+    """
 
-    def __init__(self) -> None:
+    def __init__(self, active_provider: str | None = None,
+                 active_model: str | None = None) -> None:
         super().__init__()
-        self._edited: str | None = None
+        self._edited: SettingsResult | None = None
+        self._active_provider = active_provider
+        self._active_model = active_model
 
     def compose(self) -> ComposeResult:
         from textual.widgets.option_list import Option
@@ -513,7 +525,10 @@ class SettingsScreen(ModalScreen[str | None]):
         # model), since switching provider usually means entering a new key and
         # picking a model for it too — not just the bare provider picker.
         sections = ("provider", "key", "model") if section == "provider" else (section,)
-        screen = WizardScreen(sections=sections, settings_mode=True)
+        screen = WizardScreen(
+            sections=sections, settings_mode=True,
+            initial_provider=self._active_provider, initial_model=self._active_model,
+        )
 
         def _done(_ok: bool | str | None) -> None:
             # Visited ≠ edited. Persistence now happens only when the sub-wizard
@@ -521,7 +536,9 @@ class SettingsScreen(ModalScreen[str | None]):
             # nothing written to disk, so it must never trigger a rebind even if a
             # section was Enter'd-then-backed-out (its edit was staged, not committed).
             # Gate on both a real completion AND the real-persist ledger.
+            # `screen._provider` is the provider the sub-wizard actually operated on
+            # (the seeded active provider, or a new one picked in the provider row).
             if _ok is True and screen.sections_changed:
-                self._edited = section
+                self._edited = SettingsResult(section, screen._provider)
 
         self.app.push_screen(screen, _done)
