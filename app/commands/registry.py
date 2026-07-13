@@ -7,7 +7,7 @@ heavy deps, so the two entry points share one source of truth for command names.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -46,7 +46,9 @@ class Command:
     aliases: tuple[str, ...] = ()   # e.g. ("quit",) -> /q, /exit
     interactive_only: bool = False  # excluded from chat_once's recognised set
     category: str = "general"       # /help grouping (see HELP_CATEGORIES)
-    source: str = "builtin"   # "builtin" (core, via /) | "plugin" (macro, via #)
+    # Literal (not plain str) so a typo like source="pluging" is a type error, not a
+    # command silently dispatchable under BOTH / and # with no redirect.
+    source: Literal["builtin", "plugin"] = "builtin"  # core (via /) | plugin (via #)
 
 
 # /help renders sections in this order; unknown categories sort last.
