@@ -483,9 +483,10 @@ class SettingsResult(NamedTuple):
 
 
 class SettingsScreen(ModalScreen[SettingsResult | None]):
-    """/settings — the wizard's sections as an on-demand menu. Dismisses the
-    LAST edited section name (the caller decides which live rebind applies),
-    or None if nothing was edited.
+    """/settings — the wizard's sections as an on-demand menu. Dismisses a
+    ``SettingsResult`` (the last edited section + the provider the sub-wizard
+    operated on, so the caller applies the rebind scoped to that provider), or
+    None if nothing was edited.
 
     A ``ModalScreen`` (Batch P1): floats over the dimmed chat. It in turn
     pushes single-section ``WizardScreen``s (also a ``ModalScreen``) on top of

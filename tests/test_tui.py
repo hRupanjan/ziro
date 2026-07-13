@@ -1785,7 +1785,10 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
             return "anthropic/claude-sonnet-4"
         return "openrouter/x-ai/grok-4"  # wrong-provider control value
 
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    # Global default provider is DIFFERENT from the one the wizard operated on, so a
+    # revert to the old `get_default_provider()` re-read (the bug) would switch to the
+    # wrong provider and fail the assertions below.
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
     monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
 
     runner = _FakeRunner(profile=_FakeProfile(model="openrouter/some-pinned-model"))
@@ -1805,6 +1808,8 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
         await pilot.pause()
 
         assert ("provider", "anthropic", "anthropic/claude-sonnet-4") in runner.switches
+        # NOT the global default ("openrouter") — proves scoping to result.provider.
+        assert not any(s[:2] == ("provider", "openrouter") for s in runner.switches)
         assert not any(s[0] == "agent" for s in runner.switches)  # NOT the old switch_agent bug
 
 
@@ -1816,15 +1821,22 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
     ``profile.model is None`` and silently no-op'd (just a transcript note)
     for a pinned agent. That guard was deliberately removed: a thread's
     chosen default model overrides the agent's pin. The only remaining guard
-    is that the new default actually differs from the active model."""
-    monkeypatch.setattr(
-        "ziro.core.config.get_default_model",
-        lambda provider=None: "openrouter/new-default-model",
-    )
+    is that the new default actually differs from the active model. The model is
+    resolved for the SELECTED provider (result.provider), NOT the global default —
+    so a revert to the old ``get_default_model()`` (global) re-read is caught."""
+
+    def _fake_default_model(provider: str | None = None) -> str:
+        if provider == "anthropic":
+            return "anthropic/new-model"
+        return "openrouter/wrong-default"  # the global-default control value
+
+    monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
+    # Global default provider differs from the wizard's selected provider ("anthropic").
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
 
     runner = _FakeRunner(
         profile=_FakeProfile(model="openrouter/pinned-model"),
-        active_model="openrouter/old-model",
+        active_model="anthropic/old-model",
     )
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1837,11 +1849,13 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
         assert isinstance(app.screen, SettingsScreen)
         from app.tui.screens.wizard import SettingsResult
 
-        app.screen.dismiss(SettingsResult("model", "openrouter"))
+        app.screen.dismiss(SettingsResult("model", "anthropic"))
         await app.workers.wait_for_complete()
         await pilot.pause()
 
-        assert ("model", "openrouter/new-default-model") in runner.switches
+        assert ("model", "anthropic/new-model") in runner.switches
+        # NOT the global-default model — proves scoping to result.provider.
+        assert not any(s == ("model", "openrouter/wrong-default") for s in runner.switches)
 
 
 # ---------------------------------------------------------------------------
