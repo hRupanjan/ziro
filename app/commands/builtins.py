@@ -1058,9 +1058,9 @@ def register_builtins(registry: CommandRegistry) -> None:
                 _reload_skills, usage="/reload-skills", category="tools")
     )
     registry.register(
-        Command("plugins", "Manage plugins: list / install / marketplace / enable|disable.",
+        Command("plugins", "List plugins; install / enable / disable / marketplace.",
                 _plugins, aliases=("plugin",),
-                usage="/plugins [install <src>|confirm|cancel|enable|disable|update|remove|info <id>|marketplace …|reload]",
+                usage="/plugins [install|enable|disable|…]",
                 category="tools")
     )
     registry.register(
