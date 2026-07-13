@@ -3143,3 +3143,61 @@ def test_context_meter_passes_active_provider(monkeypatch):
     # function-locally, so this exercises the same patched symbol it would use)
     m.update_usage(10)
     assert seen["provider"] == "anthropic"
+
+
+class _FakeSt:
+    def __init__(self, name, state, last_error=None):
+        self.name, self.state, self.last_error = name, state, last_error
+
+
+class _FakeMcpMgr:
+    def __init__(self, statuses):
+        self._s = statuses
+
+    def status(self):
+        return self._s
+
+
+async def test_mcp_settle_summary_on_failure():
+    from app.tui.messages import StartupTicked
+    from app.tui.widgets import TranscriptLog
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.runner.mcp_manager = _FakeMcpMgr({  # type: ignore[attr-defined]
+            "github": _FakeSt("github", "error", "timed out (15s)"),
+            "fs": _FakeSt("fs", "connected"),
+        })
+        # connecting … then settled
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": False, "mcp_total": 2}))
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": True, "mcp_total": 2}))
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "MCP: 1/2 connected" in text
+        assert "1 failed" in text
+        assert "github: timed out (15s)" in text
+        # a second settled tick must NOT re-post
+        n_before = len(app.query_one(TranscriptLog).lines)
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": True, "mcp_total": 2}))
+        await pilot.pause()
+        assert len(app.query_one(TranscriptLog).lines) == n_before
+
+
+async def test_mcp_settle_summary_silent_when_all_connected():
+    from app.tui.messages import StartupTicked
+    from app.tui.widgets import TranscriptLog
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.runner.mcp_manager = _FakeMcpMgr({  # type: ignore[attr-defined]
+            "fs": _FakeSt("fs", "connected"), "gh": _FakeSt("gh", "connected"),
+        })
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": False, "mcp_total": 2}))
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": True, "mcp_total": 2}))
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "MCP:" not in text  # clean run stays silent

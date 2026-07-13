@@ -163,6 +163,9 @@ class ZiroTUI(App):
         # before then is queued and replayed, in order, once the engine is ready.
         self._pending_input: list[str] = []
         self._build_ready: bool = runner is not None
+        # Fires the one-time MCP settle summary on the mcp_done False→True edge.
+        # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
+        self._prev_mcp_done: bool = True
         # P2 (instant popups): a mutating popup action committed WHILE a turn is
         # running (thread/user switch, settings rebind, voice install-and-enable)
         # is deferred here instead of touching the runner immediately — a running
@@ -463,6 +466,38 @@ class ZiroTUI(App):
     def on_startup_ticked(self, msg: StartupTicked) -> None:
         self.store.startup = msg.status
         self.store.build_ready = bool(msg.status.get("build_ready"))
+        done = bool(msg.status.get("mcp_done"))
+        if done and not self._prev_mcp_done and msg.status.get("mcp_total"):
+            self._maybe_post_mcp_summary()
+        self._prev_mcp_done = done
+
+    def _maybe_post_mcp_summary(self) -> None:
+        """Failure-only: when the initial MCP connect settles, write one dim summary
+        line IFF ≥1 server errored (naming up to 3 with their reason). A clean
+        all-connected run stays silent — the indicator just clears."""
+        if self.runner is None:
+            return
+        mgr = getattr(self.runner, "mcp_manager", None)
+        if mgr is None:
+            return
+        try:
+            st = mgr.status()
+        except Exception:  # noqa: BLE001 — a summary must never wedge the UI
+            return
+        failed = [s for s in st.values() if s.state == "error"]
+        if not failed:
+            return
+        total = len(st)
+        connected = sum(1 for s in st.values() if s.state == "connected")
+        named = ", ".join(f"{s.name}: {s.last_error}" for s in failed[:3])
+        more = f" (+{len(failed) - 3} more)" if len(failed) > 3 else ""
+        try:
+            self.query_one(TranscriptLog).write(
+                f"[dim]MCP: {connected}/{total} connected · {len(failed)} failed — "
+                f"{named}{more}. Ctrl+O for details.[/dim]"
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def on_state_changed(self, msg: StateChanged) -> None:
         self.store.todos = msg.todos
