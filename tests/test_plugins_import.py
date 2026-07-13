@@ -38,6 +38,31 @@ def test_import_extracts_grants():
     assert "process_spawn" in grant_kinds   # .mcp.json 'git' spawns uvx
 
 
+def test_command_fenced_bang_block_flagged_shell_exec(tmp_path: Path):
+    """A command whose template carries a fenced ```! execution block (e.g.
+    ralph-loop's setup-script call) must be tagged shell_exec so it is filtered out
+    of the prompt-macro `#` surface — ziro never runs the block, so surfacing it
+    would be a hollow/misleading command. Inline !`cmd` is still caught; a plain
+    prompt command carries no grant."""
+    from ziro.plugins.adapters.import_claude_code import import_claude_code
+
+    cdir = tmp_path / "cmds" / "commands"
+    cdir.mkdir(parents=True)
+    (cdir / "fenced.md").write_text(
+        "---\ndescription: d\n---\nRun it:\n\n```!\n./scripts/setup.sh $ARGUMENTS\n```\n",
+        encoding="utf-8")
+    (cdir / "inline.md").write_text(
+        "---\ndescription: d\n---\nStatus: !`git status`\n", encoding="utf-8")
+    (cdir / "plain.md").write_text(
+        "---\ndescription: d\n---\nJust a prompt, no shell.\n", encoding="utf-8")
+
+    plugin = import_claude_code(tmp_path / "cmds")
+    by = {c.name: c for c in plugin.components if c.kind == "command"}
+    assert any(g.kind == "shell_exec" for g in by["fenced"].grants)   # the fix
+    assert any(g.kind == "shell_exec" for g in by["inline"].grants)   # still caught
+    assert by["plain"].grants == []                                   # plain prompt
+
+
 def test_import_skill_payload_has_frontmatter():
     from ziro.plugins.adapters.import_claude_code import import_claude_code
 
