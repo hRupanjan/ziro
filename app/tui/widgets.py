@@ -111,16 +111,20 @@ class HeaderBar(Static):
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None, flavour: str | None = None,
                     provider: str | None = None) -> None:
+        # Escape data-derived values (agent/model/flavour/provider/effort) so a value
+        # containing ``[...]`` can never be parsed as Rich markup — only our literal
+        # tags below are markup. (Same MarkupError class as the footer.)
+        from rich.markup import escape
         primary = active().primary
         steel = active().secondary
-        eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
+        eff = f" [dim]·[/dim] [dim]think: {escape(effort)}[/dim]" if effort else ""
         # The flavour is the top-level container — show it as an amber badge before
         # the agent it scopes (``flavour › agent / model``). Omitted when unset.
-        fl = f"[b][{primary}]{flavour}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
-        prov = f" [dim]({provider})[/dim]" if provider else ""
+        fl = f"[b][{primary}]{escape(flavour)}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
+        prov = f" [dim]({escape(provider)})[/dim]" if provider else ""
         text = (
             f"[b]ZIRO[/b]    {fl}"
-            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{prov}{eff}"
+            f"[{steel}]{escape(agent)}[/{steel}] [dim]/[/dim] [dim]{escape(model)}[/dim]{prov}{eff}"
         )
         self.last_text = text
         self.update(text)
@@ -657,10 +661,16 @@ class StatusFooter(Static):
 
     def set_session(self, *, agent: str, thread: str, model: str,
                     effort: str | None = None, provider: str | None = None) -> None:
-        eff = f"  |  think: {effort or 'default'}"
-        prov = f" ({provider})" if provider else ""
+        # Escape data-derived values: a thread TITLE (or agent/model) can contain
+        # ``[...]`` (e.g. a plugin-command message used as a fallback title starts with
+        # "[Context: …]"), which would otherwise be parsed as Rich markup and raise a
+        # MarkupError in ``update()`` — crashing the footer (and the app on resume).
+        from rich.markup import escape
+        eff = f"  |  think: {escape(effort or 'default')}"
+        prov = f" ({escape(provider)})" if provider else ""
         self._session_line = (
-            f"agent: {agent}  |  thread: {thread}  |  model: {model}{prov}{eff}"
+            f"agent: {escape(agent)}  |  thread: {escape(thread)}  |  "
+            f"model: {escape(model)}{prov}{eff}"
         )
         self._recompose()
 

@@ -237,3 +237,28 @@ def test_footer_shows_mcp_counts_and_failures():
     f.set_startup({"model_ready": True, "mcp_done": True, "mcp_total": 5,
                    "mcp_connected": 5, "mcp_error": 0, "ready": True})
     assert "MCP" not in f.last_text
+
+
+def test_footer_escapes_markup_in_thread_title():
+    """A thread TITLE containing Rich-markup brackets — e.g. a plugin-command message
+    used as a fallback title, which starts with "[Context: …]" — must not raise a
+    MarkupError when the footer renders it. Regression: this crashed the app on resume
+    (StatusFooter embedded the title into a markup f-string without escaping)."""
+    from app.tui.widgets import StatusFooter
+
+    f = StatusFooter()
+    # Without escaping, StatusFooter.update() → visualize() raises MarkupError here.
+    f.set_session(
+        agent="Generalist",
+        thread="[Context: the command below is from a Claude-Code plugin] [/dim] x",
+        model="minimax/minimax-m3", provider="openrouter", effort="default",
+    )
+    assert "Context:" in f.last_text  # rendered (escaped), did not raise
+
+
+def test_header_escapes_markup_in_agent_and_model():
+    from app.tui.widgets import HeaderBar
+
+    h = HeaderBar()
+    h.set_session(agent="[weird]agent", model="[m]", flavour="chat", provider="openrouter")
+    assert "weird" in h.last_text  # rendered (escaped), did not raise
