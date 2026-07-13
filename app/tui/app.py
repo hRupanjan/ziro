@@ -37,7 +37,10 @@ if TYPE_CHECKING:
     from ziro.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
-from textual.markup import escape as markup_escape
+# NB: NOT textual.markup.escape / rich.markup.escape — both leave a lone/unclosed '['
+# (e.g. a plugin fallback title "[Context: …") UNescaped, yet Textual's visualize parser
+# still crashes on it (MarkupError). escape_markup escapes EVERY '['.
+from app.tui.widgets import escape_markup as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
@@ -677,7 +680,7 @@ class ZiroTUI(App):
                 pname = m.additional_kwargs.get("ziro_plugin_command")
                 if pname:
                     log.write(
-                        f"[dim]{plugin_command_label(pname, m.additional_kwargs.get('ziro_plugin_args', ''))}[/dim]"
+                        f"[dim]{markup_escape(plugin_command_label(pname, m.additional_kwargs.get('ziro_plugin_args', '')))}[/dim]"
                     )
                 else:
                     log.add_user(extract_text(m.content))
@@ -1537,7 +1540,7 @@ class ZiroTUI(App):
             if cmd.source == "plugin":
                 from app.commands.prompt_macros import plugin_command_label
 
-                log.write(f"[dim]{plugin_command_label(cmd.name, arg)}[/dim]")
+                log.write(f"[dim]{markup_escape(plugin_command_label(cmd.name, arg))}[/dim]")
             else:
                 log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)

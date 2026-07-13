@@ -3240,6 +3240,28 @@ async def test_mcp_settle_summary_silent_when_all_connected():
         assert "MCP:" not in text  # clean run stays silent
 
 
+async def test_plugin_chip_escapes_bracketed_args():
+    """A plugin-command arg containing '[' (e.g. '#caveman [x]') must not crash the
+    transcript chip — the label goes into a '[dim]…[/dim]' markup string, so its data
+    must be escaped with escape_markup (rich/textual escape are insufficient)."""
+    from langchain_core.messages import HumanMessage
+
+    from app.tui.widgets import TranscriptLog
+
+    tagged = HumanMessage(
+        content="[Context: ...]\n\nbody",
+        additional_kwargs={"ziro_plugin_command": "caveman:cs-caveman",
+                           "ziro_plugin_args": "[weird] arg [/dim]"})
+    runner = _HistoryRunner(history=[tagged])
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._replay_history()  # renders the chip; MarkupError here without escaping
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "caveman:cs-caveman" in text and "weird" in text
+
+
 async def test_replay_renders_plugin_chip_not_template():
     from langchain_core.messages import AIMessage, HumanMessage
 
