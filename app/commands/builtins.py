@@ -24,19 +24,28 @@ from ziro.io.attachments import build_human_message, parse_attachments
 # ----- non-mutating utilities -----
 
 def _help(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/help: list commands grouped under HELP_CATEGORIES sections. The
-    grouping itself is the shared ``group_commands_by_category`` (also
-    consumed by the TUI's HelpModal) so the two surfaces can never drift."""
+    """/help: list CORE commands grouped under HELP_CATEGORIES sections, then a
+    one-line hint pointing at the `#` plugin sheet. The grouping is the shared
+    ``group_commands_by_category`` (also consumed by the TUI HelpModal)."""
     from app.commands.registry import group_commands_by_category
 
     registry = session.commands
-    cmds = registry.all() if registry is not None else []
+    cmds = registry.core_commands() if registry is not None else []
     for cat, cat_cmds in group_commands_by_category(cmds):
         console.print(f"[bold]{cat.capitalize()}[/bold]")
         for cmd in cat_cmds:
             usage = cmd.usage or f"/{cmd.name}"
             alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
             console.print(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")
+    n_plugin = len(registry.plugin_commands()) if registry is not None else 0
+    if n_plugin:
+        console.print(
+            f"[dim]Plugin commands: press # to browse ({n_plugin} available).[/dim]"
+        )
+    else:
+        console.print(
+            "[dim]Plugin commands: none (enable one with /plugins).[/dim]"
+        )
     return CommandResult()
 
 

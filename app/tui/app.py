@@ -1862,7 +1862,12 @@ class ZiroTUI(App):
         from app.tui.screens.info_modals import HelpModal
 
         self._hide_suggestions()
-        self.push_screen(HelpModal(self.commands.all() if self.commands else []))
+        self.push_screen(
+            HelpModal(
+                self.commands.core_commands() if self.commands else [],
+                n_plugin=len(self.commands.plugin_commands()) if self.commands else 0,
+            )
+        )
 
     async def _drive(self, human: "HumanMessage") -> None:
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path

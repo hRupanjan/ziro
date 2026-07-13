@@ -422,6 +422,21 @@ def test_help_lists_all_commands_no_llm():
         assert f"/{cmd.name}" in con.text
 
 
+def test_help_lists_core_only_and_hints_plugin_sheet():
+    from app.commands.registry import Command
+
+    s = make_session()
+    s.commands.register(Command("mp:greet", "greet macro", _noop, source="plugin"))
+    con = FakeConsole()
+    s.commands.get("help").handler(s, "", con)
+    # core commands present; plugin macro absent from /help
+    assert "/help" in con.text
+    assert "mp:greet" not in con.text
+    # a hint points users at the # plugin sheet
+    assert "#" in con.text
+    assert "plugin" in con.text.lower()
+
+
 def test_thread_new_starts_fresh_thread():
     # /clear is retired; /thread new absorbs its "start a fresh thread" body.
     s = make_session()
