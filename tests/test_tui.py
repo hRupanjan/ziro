@@ -1758,7 +1758,9 @@ async def test_settings_theme_edit_posts_theme_changed():
             handled = await app._handle_command("/settings")
             assert handled is True
             theme_mod.set_active("nord")  # as if the wizard theme section applied it
-            app.screen.dismiss("theme")   # SettingsScreen dismisses the edited section
+            from app.tui.screens.wizard import SettingsResult
+
+            app.screen.dismiss(SettingsResult("theme", "openrouter"))
             await pilot.pause()
             await pilot.pause()
             assert app.store.theme == "nord"
@@ -1796,7 +1798,9 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
         from app.tui.screens.wizard import SettingsScreen
 
         assert isinstance(app.screen, SettingsScreen)
-        app.screen.dismiss("provider")  # SettingsScreen dismisses the edited section
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("provider", "anthropic"))
         await app.workers.wait_for_complete()
         await pilot.pause()
 
@@ -1831,7 +1835,9 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
         from app.tui.screens.wizard import SettingsScreen
 
         assert isinstance(app.screen, SettingsScreen)
-        app.screen.dismiss("model")  # SettingsScreen dismisses the edited section
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("model", "openrouter"))
         await app.workers.wait_for_complete()
         await pilot.pause()
 
@@ -1994,7 +2000,9 @@ async def test_mid_busy_settings_key_rebind_defers_then_applies_on_drain():
 
         await app._handle_command("/settings")
         await pilot.pause()
-        app.screen.dismiss("key")  # SettingsScreen dismisses the edited section
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("key", "openrouter"))
         await pilot.pause()
 
         assert not any(s[0] == "model" for s in runner.switches)
@@ -2073,7 +2081,9 @@ async def test_deferred_action_drains_automatically_at_turn_end():
         assert app._busy is True
 
         await app._handle_command("/settings")
-        app.screen.dismiss("key")
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("key", "openrouter"))
         await pilot.pause()
         assert len(app._deferred_actions) == 1
         assert not any(s[0] == "model" for s in runner.switches)

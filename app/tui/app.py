@@ -1311,10 +1311,14 @@ class ZiroTUI(App):
             self.push_screen(UserPickerScreen(), _picked_user)
             return True
         if name == "settings":
-            from app.tui.screens.wizard import SettingsScreen
+            from app.tui.screens.wizard import SettingsResult, SettingsScreen
 
-            def _settings_done(section: str | None) -> None:
+            def _settings_done(result: "SettingsResult | None") -> None:
                 assert self.runner is not None
+                if result is None:
+                    return  # visited but not edited → no rebind
+                section = result.section
+                provider = result.provider  # the provider the sub-wizard operated on
                 if section == "key":
                     notice = "rebinding with the new key"
 
@@ -1331,13 +1335,12 @@ class ZiroTUI(App):
                         return
                     self._switch(_apply_key(), notice, clear=False)
                 elif section == "provider":
-                    from ziro.core.config import get_default_model, get_default_provider
+                    from ziro.core.config import get_default_model
 
-                    prov = get_default_provider()
-                    model = get_default_model(prov)  # the provider's (wizard-picked) default
-                    notice = f"provider → {prov} · {model}"
+                    model = get_default_model(provider)  # the SELECTED provider's model
+                    notice = f"provider → {provider} · {model}"
 
-                    async def _apply_provider(p: str = prov, m: str = model) -> None:
+                    async def _apply_provider(p: str = provider, m: str = model) -> None:
                         assert self.runner is not None
                         await self.runner.switch_provider(p, m)
 
@@ -1352,7 +1355,7 @@ class ZiroTUI(App):
                 elif section == "model":
                     from ziro.core.config import get_default_model
 
-                    new_default = get_default_model()
+                    new_default = get_default_model(provider)  # SELECTED provider's model
                     if new_default and new_default != self.runner.active_model:
                         notice = f"model → {new_default}"
 
@@ -1401,8 +1404,16 @@ class ZiroTUI(App):
                         return
                     self.runner.reset_langfuse()
                     self.query_one(TranscriptLog).write(f"[dim]{notice}[/dim]")
+                # tier sections (planning_model/execution_model/fast_execution_model):
+                # env write is the effect (read fresh at build); no live rebind here.
 
-            self.push_screen(SettingsScreen(), _settings_done)
+            self.push_screen(
+                SettingsScreen(
+                    active_provider=self.runner.active_provider,
+                    active_model=self.runner.active_model,
+                ),
+                _settings_done,
+            )
             return True
         # F22/F23: any command without a bespoke TUI branch above (e.g. /capability)
         # is delegated to the shared CommandRegistry — the same source /help already
