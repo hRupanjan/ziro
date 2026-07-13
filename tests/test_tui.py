@@ -832,6 +832,55 @@ async def test_slash_suggestions_show_and_tab_completes():
         assert {"help", "agent", "thread", "model", "quit"} <= names
 
 
+async def test_hash_palette_shows_plugin_commands_grouped():
+    from app.commands.registry import Command
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        assert app.commands is not None
+        app.commands.register(
+            Command("ralph-loop:cancel-ralph", "Cancel active Ralph Loop",
+                    lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        app.commands.register(
+            Command("ralph-loop:ralph-loop", "Start Ralph Loop",
+                    lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+
+        # '#' → plugin commands only, as #-prefixed inserts
+        sug.update_for("#")
+        assert sug.display is True
+        assert "#ralph-loop:cancel-ralph " in sug.matches
+        assert "#ralph-loop:ralph-loop " in sug.matches
+        # a dim plugin-id header is painted
+        assert "ralph-loop" in sug.last_text
+        # NO core command leaks into the # palette
+        assert not any(m.startswith("#help") for m in sug.matches)
+
+
+async def test_slash_palette_excludes_plugin_commands():
+    from app.commands.registry import Command
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        assert app.commands is not None
+        app.commands.register(
+            Command("mp:greet", "greet", lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+
+        sug.update_for("/")
+        names = {m.strip().lstrip("/") for m in sug.matches}
+        assert "help" in names            # core still present
+        assert "mp:greet" not in names    # plugin excluded from /
+
+
 async def test_suggestions_arg_mode_and_arrow_navigation():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

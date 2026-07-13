@@ -427,6 +427,9 @@ class CommandSuggestions(Static):
         self.matches: list[str] = []
         self.selected: int = 0
         self._win_start: int = 0
+        # True while the '#' (plugin) palette is showing — drives grouped
+        # rendering (plugin-id headers) in ``_paint``.
+        self._grouped: bool = False
 
     def on_mount(self) -> None:
         self.display = False
@@ -451,20 +454,27 @@ class CommandSuggestions(Static):
         return self.matches
 
     def _compute(self, value: str) -> list[tuple[str, str]]:
-        if not value.startswith("/"):
+        if not value or value[0] not in ("/", "#"):
+            self._grouped = False
             return []
+        if value[0] == "#":
+            self._grouped = True
+            return self._compute_plugin(value[1:])
+        self._grouped = False
         body = value[1:]
         if " " not in body:
-            # command-name mode
+            # command-name mode — CORE commands only ('/' never lists plugins).
             prefix = body.lower()
             out: list[tuple[str, str]] = []
             for cmd in self._commands:
+                if cmd.source != "builtin":
+                    continue
                 if cmd.name.startswith(prefix):
                     usage = cmd.usage or f"/{cmd.name}"
                     out.append((f"{usage:<18} {cmd.help}", f"/{cmd.name} "))
             return out
-        # argument mode: /<cmd> <prefix…> — return the FULL filtered list (windowed
-        # at render time, so navigation can scroll through every match).
+        # argument mode: /<cmd> <prefix…> — unchanged (plugin commands have no
+        # arg providers, so this stays core-only in practice).
         cmd_name, _, rest = body.partition(" ")
         provider = self._arg_providers.get(cmd_name.lower())
         if provider is None:
@@ -475,10 +485,34 @@ class CommandSuggestions(Static):
             # A provider may return a plain value (display == inserted, e.g. models)
             # or a (display, value) pair — e.g. agents show the meta.yaml NAME but
             # insert the stable id. Match on either so typing the id still finds it.
-            display, value = item if isinstance(item, tuple) else (item, item)
-            if needle in display.lower() or needle in value.lower():
-                results.append((display, f"/{cmd_name} {value}"))
+            display, val = item if isinstance(item, tuple) else (item, item)
+            if needle in display.lower() or needle in val.lower():
+                results.append((display, f"/{cmd_name} {val}"))
         return results
+
+    def _compute_plugin(self, body: str) -> list[tuple[str, str]]:
+        """The '#' plugin palette: plugin commands only, ordered by plugin id
+        then name so ``_paint`` can inject group headers. A row's display is the
+        command part (after ':'); its insert is ``#<plugin>:<cmd> ``. Filter
+        matches the plugin id OR the command part by prefix."""
+        from app.commands.registry import group_plugin_commands
+
+        prefix = body.strip().lower()
+        plugins = [c for c in self._commands if c.source == "plugin"]
+
+        def _match(cmd: "Command") -> bool:
+            if not prefix:
+                return True
+            short = cmd.name.split(":", 1)[1] if ":" in cmd.name else cmd.name
+            return cmd.name.lower().startswith(prefix) or short.lower().startswith(prefix)
+
+        matched = sorted((c for c in plugins if _match(c)), key=lambda c: c.name)
+        items: list[tuple[str, str]] = []
+        for _pid, cmds in group_plugin_commands(matched):
+            for cmd in cmds:
+                short = cmd.name.split(":", 1)[1] if ":" in cmd.name else cmd.name
+                items.append((f"{short:<20} {cmd.help}", f"#{cmd.name} "))
+        return items
 
     def move(self, delta: int) -> None:
         """Up/Down: move the highlight (clamped to the full list) and scroll the
@@ -516,8 +550,15 @@ class CommandSuggestions(Static):
         below = total - end
         if above:
             lines.append(f"[dim]  ↑ {above} more[/dim]")
+        prev_pid: str | None = None
         for n in range(self._win_start, end):
-            disp, _insert = self._items[n]
+            disp, insert = self._items[n]
+            if self._grouped:
+                # insert is "#<plugin>:<cmd> " → derive the plugin id for headers.
+                pid = insert[1:].split(":", 1)[0]
+                if pid != prev_pid:
+                    lines.append(f"[dim]{pid}[/dim]")
+                    prev_pid = pid
             if n == self.selected:
                 lines.append(f"[reverse {p.primary}]› {disp}[/reverse {p.primary}]")
             else:
@@ -533,6 +574,7 @@ class CommandSuggestions(Static):
         self.matches = []
         self.selected = 0
         self._win_start = 0
+        self._grouped = False
         self.last_text = ""
         self.display = False
         return []
