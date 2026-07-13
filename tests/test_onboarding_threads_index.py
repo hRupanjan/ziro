@@ -29,6 +29,26 @@ def test_record_turn_upserts_and_titles_once(ws):
     assert entry2["created_at"] == first_created
 
 
+def test_title_from_content_uses_plugin_tag(ws):
+    from langchain_core.messages import HumanMessage
+
+    from app.onboarding import threads_index as ti
+
+    tagged = HumanMessage(
+        content="[Context: ...]\n\nRalph Loop Command — Execute the setup script ...",
+        additional_kwargs={"ziro_plugin_command": "ralph-loop:ralph-loop",
+                           "ziro_plugin_args": ""})
+    # a plugin-command message titles as "▶ <command>", NOT its note+template body
+    assert ti.title_from_content(tagged) == "▶ ralph-loop:ralph-loop"
+    # a plain HumanMessage → unwrapped to its content; a raw str → unchanged
+    assert ti.title_from_content(HumanMessage(content="just hi")) == "just hi"
+    assert ti.title_from_content("plain text") == "plain text"
+    # record_turn stores the CLEAN title (not the "[Context: ..." body) for a tagged
+    # first message — the fix for the crash-on-resume + ugly-title regression.
+    ti.record_turn("u1_default_dddd0004", "u1", "default", tagged)
+    assert ti.load_index()["u1_default_dddd0004"]["title"] == "▶ ralph-loop:ralph-loop"
+
+
 def test_namespaced_threads_never_indexed(ws):
     from app.onboarding import threads_index as ti
 

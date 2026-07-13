@@ -742,7 +742,7 @@ class TurnRunner:
             from ziro.state.threads_index import record_turn
 
             record_turn(
-                self.thread_id, self.user_id, self.profile.agent_id, human.content,
+                self.thread_id, self.user_id, self.profile.agent_id, human,
                 flavour=self.flavour,
             )
         except Exception:  # noqa: BLE001 — metadata write must never break a turn
@@ -754,7 +754,7 @@ class TurnRunner:
                 from ziro.state.threads_index import title_from_content
 
                 task = asyncio.get_running_loop().create_task(maybe_title_thread(
-                    self.thread_id, self.profile, title_from_content(human.content), reply,
+                    self.thread_id, self.profile, title_from_content(human), reply,
                 ))
                 _TITLE_TASKS.add(task)
                 task.add_done_callback(_TITLE_TASKS.discard)
