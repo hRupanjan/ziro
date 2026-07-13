@@ -914,6 +914,43 @@ async def test_hash_palette_shows_plugin_commands_grouped():
         assert not any(m.startswith("#help") for m in sug.matches)
 
 
+async def test_hash_palette_windows_and_scrolls_with_many_commands():
+    """Many plugin commands across plugins: the '#' palette must stay bounded
+    (rows + injected headers fit the box, so it never clips) and expose a '↓ N more'
+    scroll affordance + arrow navigation to reach commands past the first window."""
+    from app.commands.registry import Command
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        assert app.commands is not None
+        # 24 commands across 6 plugins (4 each) → far more than fits one window.
+        for pi in range(6):
+            for ci in range(4):
+                app.commands.register(Command(
+                    f"plug{pi}:cmd{ci}", f"help {pi}.{ci}",
+                    lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+
+        sug.update_for("#")
+        assert len(sug.matches) == 24              # full list kept, not truncated
+        # Rendered content is bounded (rows + headers + hints ≤ ~14 lines) — no clip.
+        assert sug.last_text.count("\n") + 1 <= 14
+        assert "↓" in sug.last_text                # scroll affordance for the rest
+        assert "#plug0:cmd0 " in sug.matches        # inserts are #-prefixed
+
+        # Arrow down past the first window reaches later commands; the window slides.
+        for _ in range(20):
+            sug.move(1)
+        assert sug.selected == 20
+        assert sug.selected_insert == "#plug5:cmd0 "
+        assert "↑" in sug.last_text                # overflow hint above now
+        assert sug.last_text.count("\n") + 1 <= 14  # still bounded after scrolling
+
+
 async def test_slash_palette_excludes_plugin_commands():
     from app.commands.registry import Command
 

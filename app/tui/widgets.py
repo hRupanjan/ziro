@@ -535,26 +535,53 @@ class CommandSuggestions(Static):
 
     def _paint(self) -> None:
         total = len(self._items)
-        # Slide the window so `selected` is always inside [win_start, win_start+MAX).
+        grouped = self._grouped
+
+        def _pid(n: int) -> str:
+            # insert is "#<plugin>:<cmd> " in grouped mode.
+            return self._items[n][1][1:].split(":", 1)[0]
+
+        def _window_end(start: int) -> int:
+            """The end index of the largest window from ``start`` whose RENDERED
+            lines (command rows + injected group headers) fit ``MAX_ROWS``. Counting
+            headers in the budget is the fix for the '#' palette overflowing its
+            fixed-height box: without it, header lines pushed rows past the CSS
+            max-height on a non-scrolling Static, so the lower rows + the '↓ N more'
+            hint were clipped — reading as "no scroll". '/' mode has no headers, so
+            this is byte-identical to the old row-count window there."""
+            used = 0
+            prev: str | None = None
+            n = start
+            while n < total:
+                cost = 1
+                if grouped:
+                    pid = _pid(n)
+                    if pid != prev:
+                        cost += 1  # a group header line precedes this row
+                    prev = pid
+                if used + cost > self.MAX_ROWS and n > start:
+                    break
+                used += cost
+                n += 1
+            return max(n, start + 1)  # always show at least the selected row
+
+        # Slide the window so `selected` stays visible within the line budget.
         if self.selected < self._win_start:
             self._win_start = self.selected
-        elif self.selected >= self._win_start + self.MAX_ROWS:
-            self._win_start = self.selected - self.MAX_ROWS + 1
-        self._win_start = max(0, min(self._win_start, max(0, total - self.MAX_ROWS)))
-        end = min(self._win_start + self.MAX_ROWS, total)
+        end = _window_end(self._win_start)
+        while self.selected >= end:
+            self._win_start += 1
+            end = _window_end(self._win_start)
 
         p = active()
 
         lines: list[str] = []
-        above = self._win_start
-        below = total - end
-        if above:
-            lines.append(f"[dim]  ↑ {above} more[/dim]")
+        if self._win_start > 0:
+            lines.append(f"[dim]  ↑ {self._win_start} more[/dim]")
         prev_pid: str | None = None
         for n in range(self._win_start, end):
             disp, insert = self._items[n]
-            if self._grouped:
-                # insert is "#<plugin>:<cmd> " → derive the plugin id for headers.
+            if grouped:
                 pid = insert[1:].split(":", 1)[0]
                 if pid != prev_pid:
                     lines.append(f"[dim]{pid}[/dim]")
@@ -563,8 +590,8 @@ class CommandSuggestions(Static):
                 lines.append(f"[reverse {p.primary}]› {disp}[/reverse {p.primary}]")
             else:
                 lines.append(f"[{p.secondary}]  {disp}[/{p.secondary}]")
-        if below:
-            lines.append(f"[dim]  ↓ {below} more[/dim]")
+        if end < total:
+            lines.append(f"[dim]  ↓ {total - end} more[/dim]")
         text = "\n".join(lines)
         self.last_text = text
         self.update(text)
