@@ -41,13 +41,6 @@ if TYPE_CHECKING:
 _MAX_FILE_BYTES = 64 * 1024
 _FILE_TOKEN = re.compile(r"@([^\s]+)")
 
-ZIRO_PLUGIN_NOTE = (
-    "[Context: the command below is from a Claude-Code plugin running inside ziro. "
-    "It may reference Claude-Code-only features — hooks, `.claude/` state files, "
-    "`/slash` commands — that do not exist here. Follow the command's intent and adapt "
-    "to ziro; do not describe or rely on Claude-Code-only mechanisms as if they work.]"
-)
-
 
 def plugin_command_label(name: str, args: str = "") -> str:
     """The compact transcript chip for a plugin-command turn — the single source used
@@ -104,8 +97,11 @@ def make_prompt_command(name: str, template: str, description: str) -> Command:
         from langchain_core.messages import HumanMessage
 
         expanded = expand_template(template, arg)
+        # The expanded template IS the prompt (like Claude Code) — no injected
+        # environment note: it made the model write long "this is a no-op / I won't
+        # fabricate" essays. The tag drives the compact chip on display/replay.
         session.pending_human = HumanMessage(
-            content=f"{ZIRO_PLUGIN_NOTE}\n\n{expanded}",
+            content=expanded,
             additional_kwargs={"ziro_plugin_command": name, "ziro_plugin_args": arg},
         )
         return CommandResult()

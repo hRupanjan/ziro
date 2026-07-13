@@ -32,10 +32,16 @@ Two things make plugin commands confusing rather than Claude-Code-clean:
 - **G2 — Coherent, honest surfacing.** ralph-loop is whole again (start + cancel +
   help). Shell-driven commands surface with their un-runnable `!bash` blocks **stripped**
   from what the model sees (clean prose, not hollow shell text). User args still flow.
-- **G3 — ziro-context note.** A short note is prepended to every plugin-command turn so
+- **G3 — ziro-context note.** ~~A short note is prepended to every plugin-command turn so
   the agent knows the text is a Claude-Code plugin command running in ziro and adapts —
   instead of parroting Claude-Code-only mechanics (hooks, `.claude/` state files,
-  `/slash` commands) as if they worked here.
+  `/slash` commands) as if they worked here.~~
+  **REVERTED (2026-07-13):** the note overcorrected — the model wrote long defensive
+  "this command is a no-op / I won't fabricate" essays and bled meta-commentary into
+  commands that worked fine (caveman). It is also non-standard (Claude Code injects no
+  such note; the command prompt speaks for itself). The expanded template is now the
+  prompt verbatim; `ZIRO_PLUGIN_NOTE` and its prepend are removed. G1 (compact chip) and
+  G2 (shell-strip) stand.
 
 ## Non-goals
 

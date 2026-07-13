@@ -68,11 +68,9 @@ def test_make_prompt_command_sets_pending_human():
     assert isinstance(res, CommandResult)
     assert res.handled is True and res.quit is False
     assert session.pending_human is not None
-    # content now = ziro-context note + blank line + expanded template
-    from app.commands.prompt_macros import ZIRO_PLUGIN_NOTE
-    assert session.pending_human.content.startswith(ZIRO_PLUGIN_NOTE)
-    assert session.pending_human.content.endswith("Hi there")
-    # tagged for compact display + resume replay
+    # content is exactly the expanded template — NO injected environment note (removed;
+    # it made the model write long meta essays). The tag drives the compact chip.
+    assert session.pending_human.content == "Hi there"
     assert session.pending_human.additional_kwargs == {
         "ziro_plugin_command": "mp:greet", "ziro_plugin_args": "there",
     }

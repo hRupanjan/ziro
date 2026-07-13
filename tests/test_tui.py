@@ -373,7 +373,7 @@ async def test_prompt_macro_command_expands_and_runs_turn():
         await pilot.pause()
 
         assert len(runner.runs) == 1
-        assert runner.runs[0].content.endswith("Hi there")  # note prepended, expansion at the end
+        assert runner.runs[0].content == "Hi there"  # expanded template (no injected note)
         assert runner.pending_human is None  # consumed
 
 
@@ -401,7 +401,7 @@ async def test_plugin_command_single_enter_and_labeled():
         await pilot.pause()
 
         assert len(runner.runs) == 1        # fired on first Enter
-        assert runner.runs[0].content.endswith("DO IT")  # note prepended, expansion at the end
+        assert runner.runs[0].content == "DO IT"  # expanded template (no injected note)
         transcript = app.query_one(TranscriptLog)
         # labeled, not the raw expanded template shown as a user line
         text = " ".join(str(line) for line in transcript.lines)
