@@ -638,9 +638,9 @@ class StatusFooter(Static):
         self._recompose()
 
     def set_startup(self, status: dict | None) -> None:
-        """F25: show a ``● warming model · connecting MCP (n)…`` indicator while
-        background startup work is in flight; cleared once ``ready`` (or no status).
-        Honest progress — never implies wrong data."""
+        """F25: show a ``● warming model · MCP 3/5 connected · 1 failed…`` indicator
+        while background startup work is in flight; cleared once ``ready`` (or no
+        status). Honest progress — never implies wrong data."""
         self._startup = status
         self._recompose()
 
@@ -649,8 +649,8 @@ class StatusFooter(Static):
         self._recompose()
 
     def _startup_prefix(self) -> str | None:
-        """The ``● warming model · connecting MCP (n)…`` indicator, or None when
-        startup has settled / no status is set."""
+        """The ``● warming model · MCP 3/5 connected · 1 failed…`` indicator, or None
+        when startup has settled / no status is set."""
         status = self._startup
         if not status or status.get("ready"):
             return None

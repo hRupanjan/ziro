@@ -65,7 +65,12 @@ def humanize_mcp_error(exc: BaseException, timeout_s: float) -> str:
         inner = inner.exceptions[0]  # type: ignore[attr-defined]
     if isinstance(inner, asyncio.TimeoutError):
         return f"timed out ({int(timeout_s)}s)"
-    msg = (str(inner) or type(inner).__name__).strip()
+    # Strip BEFORE the fallback: a whitespace-only message is truthy, so
+    # ``str(inner) or name`` would keep it, then ``"".splitlines()[0]`` would
+    # IndexError — and since this is called inside _connect_locked's except, that
+    # would escape before _mark(error), stranding the server in "connecting" (the
+    # exact bug this feature fixes). A non-empty msg always yields ≥1 splitline.
+    msg = str(inner).strip() or type(inner).__name__
     low = msg.lower()
     if isinstance(inner, FileNotFoundError) or "winerror 2" in low \
             or "no such file" in low or "not found" in low:

@@ -642,6 +642,10 @@ def test_humanize_mcp_error_maps_common_causes():
     assert humanize_mcp_error(RuntimeError("Connection refused by host"), 15) == "connection refused"
     long = humanize_mcp_error(RuntimeError("x" * 500), 15)
     assert len(long) <= 120
+    # A whitespace-only message must NOT IndexError (it would escape _connect_locked's
+    # except and strand the server in "connecting" — the exact bug this feature fixes).
+    assert humanize_mcp_error(RuntimeError("   "), 15) == "RuntimeError"
+    assert humanize_mcp_error(Exception("\n\n"), 15) == "Exception"
 
 
 def test_persistent_timeout_marks_error_without_calling_fetch(monkeypatch):
