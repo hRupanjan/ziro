@@ -1126,6 +1126,83 @@ def test_command_category_default():
     assert cmd.category == "general"
 
 
+def test_command_source_default_is_builtin():
+    from app.commands.registry import Command
+
+    cmd = Command("x", "h", lambda s, a, c: None)  # type: ignore[arg-type]
+    assert cmd.source == "builtin"
+
+
+def test_core_and_plugin_views_partition_by_source():
+    from app.commands.registry import Command, CommandRegistry
+
+    r = CommandRegistry()
+    r.register(Command("help", "h", _noop, source="builtin"))
+    r.register(Command("mp:greet", "h", _noop, source="plugin"))
+    r.register(Command("mp:bye", "h", _noop, source="plugin"))
+    assert [c.name for c in r.core_commands()] == ["help"]
+    assert [c.name for c in r.plugin_commands()] == ["mp:bye", "mp:greet"]
+
+
+def test_group_plugin_commands_groups_by_plugin_id():
+    from app.commands.registry import Command, group_plugin_commands
+
+    def _pc(name: str) -> Command:
+        return Command(name, f"help {name}", _noop, source="plugin")
+
+    cmds = [_pc("ralph-loop:ralph-loop"), _pc("caveman:cs-caveman"),
+            _pc("ralph-loop:cancel-ralph")]
+    grouped = group_plugin_commands(cmds)
+    assert [pid for pid, _ in grouped] == ["caveman", "ralph-loop"]  # ids sorted
+    by = dict(grouped)
+    # order stable within a plugin (registration order preserved)
+    assert [c.name for c in by["ralph-loop"]] == [
+        "ralph-loop:ralph-loop", "ralph-loop:cancel-ralph"]
+
+
+def test_dispatch_runs_plugin_command_under_hash():
+    from app.commands.registry import Command, CommandRegistry
+
+    fired: dict[str, str] = {}
+
+    def handler(session, arg, console):
+        fired["arg"] = arg
+        return CommandResult()
+
+    r = CommandRegistry()
+    r.register(Command("mp:greet", "h", handler, source="plugin"))
+    res = r.dispatch("#mp:greet there", None, FakeConsole())  # type: ignore[arg-type]
+    assert res.handled is True
+    assert fired["arg"] == "there"
+
+
+def test_dispatch_redirects_slash_plugin_to_hash():
+    from app.commands.registry import Command, CommandRegistry
+
+    r = CommandRegistry()
+    r.register(Command("mp:greet", "h", _noop, source="plugin"))
+    con = FakeConsole()
+    res = r.dispatch("/mp:greet", None, con)  # type: ignore[arg-type]
+    assert res.handled is True
+    assert "use #mp:greet" in con.text
+
+
+def test_dispatch_redirects_hash_core_to_slash():
+    r = CommandRegistry()
+    register_builtins(r)
+    con = FakeConsole()
+    res = r.dispatch("#help", None, con)  # type: ignore[arg-type]
+    assert res.handled is True
+    assert "use /help" in con.text
+
+
+def test_dispatch_unknown_hash_falls_through_as_text():
+    r = CommandRegistry()
+    register_builtins(r)
+    res = r.dispatch("#1 priority is speed", None, FakeConsole())  # type: ignore[arg-type]
+    assert res.handled is False  # plain text → goes to the agent
+
+
 def test_group_commands_by_category_orders_sections_per_help_categories():
     """The ONE shared grouping both /help renderers consume (REPL `_help` and
     the TUI HelpModal): sections follow HELP_CATEGORIES order, unknown

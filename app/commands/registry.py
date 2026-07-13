@@ -46,6 +46,7 @@ class Command:
     aliases: tuple[str, ...] = ()   # e.g. ("quit",) -> /q, /exit
     interactive_only: bool = False  # excluded from chat_once's recognised set
     category: str = "general"       # /help grouping (see HELP_CATEGORIES)
+    source: str = "builtin"   # "builtin" (core, via /) | "plugin" (macro, via #)
 
 
 # /help renders sections in this order; unknown categories sort last.
@@ -70,6 +71,21 @@ def group_commands_by_category(
         (cat, by_cat[cat])
         for cat in sorted(by_cat, key=lambda c: order.get(c, len(order)))
     ]
+
+
+def group_plugin_commands(
+    commands: "Iterable[Command]",
+) -> list[tuple[str, list[Command]]]:
+    """Group plugin commands under their owning plugin id — the segment before
+    the first ':' in the command name (``ralph-loop`` from
+    ``ralph-loop:cancel-ralph``). Plugin ids are sorted; commands keep their
+    given order within a plugin. The ONE grouping the `#` plugin sheet renders
+    (mirrors ``group_commands_by_category``)."""
+    by_plugin: dict[str, list[Command]] = {}
+    for cmd in commands:
+        pid = cmd.name.split(":", 1)[0]
+        by_plugin.setdefault(pid, []).append(cmd)
+    return [(pid, by_plugin[pid]) for pid in sorted(by_plugin)]
 
 # Names retired by the 2026-07 consolidation: consumed with a one-line redirect
 # hint instead of falling through as plain text. Removable in a later release.
@@ -108,23 +124,45 @@ class CommandRegistry:
             seen[cmd.name] = cmd
         return sorted(seen.values(), key=lambda c: c.name)
 
+    def core_commands(self) -> list[Command]:
+        """De-duped builtin commands (source == "builtin"), sorted by name —
+        the set the `/` palette and `/help` render."""
+        return [c for c in self.all() if c.source == "builtin"]
+
+    def plugin_commands(self) -> list[Command]:
+        """De-duped plugin commands (source == "plugin"), sorted by name —
+        the set the `#` palette renders."""
+        return [c for c in self.all() if c.source == "plugin"]
+
     def dispatch(
         self, line: str, session: "ChatSession", console: "Console"
     ) -> CommandResult:
-        """Parse `/name args...` and run it. The ONE entry point both CLIs call.
+        """Parse ``/name args`` (core) or ``#name args`` (plugin) and run it.
 
-        - A line that does not start with '/' => handled=False (plain text).
-        - A '/' line whose token is NOT a registered name => handled=False too
-          (exact-match-or-text — a legit message starting with '/' is preserved).
+        - A line not starting with '/' or '#' => handled=False (plain text).
+        - '/' runs only builtin commands; '#' runs only plugin commands. The
+          cross case (e.g. ``/mp:greet`` or ``#help``) prints a one-line
+          redirect hint instead of running — handled=True, no fall-through.
+        - An unknown token under either trigger => handled=False (exact-match-
+          or-text: a message that merely starts with '#' or '/' is preserved).
         """
-        if not line.startswith("/"):
+        if not line or line[0] not in ("/", "#"):
             return CommandResult(handled=False)
+        trigger = line[0]
         name, _, arg = line[1:].partition(" ")
-        cmd = self.get(name.strip().lower())
+        key = name.strip().lower()
+        cmd = self.get(key)
         if cmd is None:
-            hint = RETIRED_COMMANDS.get(name.strip().lower())
-            if hint is not None:
-                console.print(f"[dim]/{name.strip().lower()} was {hint}.[/dim]")
-                return CommandResult(handled=True)
-            return CommandResult(handled=False)  # caller decides: unknown vs. plain text
+            if trigger == "/":
+                hint = RETIRED_COMMANDS.get(key)
+                if hint is not None:
+                    console.print(f"[dim]/{key} was {hint}.[/dim]")
+                    return CommandResult(handled=True)
+            return CommandResult(handled=False)
+        if trigger == "/" and cmd.source == "plugin":
+            console.print(f"[dim]/{key} is a plugin command — use #{key}.[/dim]")
+            return CommandResult(handled=True)
+        if trigger == "#" and cmd.source == "builtin":
+            console.print(f"[dim]#{key} is a core command — use /{key}.[/dim]")
+            return CommandResult(handled=True)
         return cmd.handler(session, arg.strip(), console)
