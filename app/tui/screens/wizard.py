@@ -105,7 +105,8 @@ class WizardScreen(ModalScreen[bool | str]):
     """
 
     def __init__(
-        self, sections: tuple[str, ...] = WIZARD_SECTIONS, *, settings_mode: bool = False
+        self, sections: tuple[str, ...] = WIZARD_SECTIONS, *, settings_mode: bool = False,
+        initial_provider: str | None = None, initial_model: str | None = None,
     ) -> None:
         super().__init__()
         self._sections = list(sections)
@@ -118,7 +119,11 @@ class WizardScreen(ModalScreen[bool | str]):
         self._idx = 0
         from ziro.core.config import get_default_provider
 
-        self._provider = get_default_provider()
+        # Seed from the live session when given (the /settings path passes the
+        # thread's active provider/model); first-run passes neither → global default.
+        self._initial_provider = initial_provider
+        self._initial_model = initial_model
+        self._provider = initial_provider or get_default_provider()
         # Detect an already-configured key across ALL env layers (repo .env /
         # exported vars / ~/.ziro/.env), not just the user file — so a dev-mode key
         # already in the env isn't re-prompted when switching provider.
@@ -209,7 +214,15 @@ class WizardScreen(ModalScreen[bool | str]):
         elif sec == "model" or sec in TIER_SECTIONS:
             self._all_models = _load_model_ids(self._provider)
             env_var = _model_env_var(self._provider, sec)
-            current = self._staged.get(env_var) or os.environ.get(env_var, "") or ""
+            # /settings pre-fills the "model" row from the thread's active model, but
+            # only while still on the thread's provider (a mid-flow provider switch
+            # drops it). Tier rows keep their env-based current (global per-provider).
+            seed_model = (
+                self._initial_model or ""
+                if sec == "model" and self._provider == self._initial_provider
+                else ""
+            )
+            current = self._staged.get(env_var) or seed_model or os.environ.get(env_var, "") or ""
             if sec == "model":
                 hint = (
                     "Type to filter the live model list, pick one, or type a custom id — Enter:"

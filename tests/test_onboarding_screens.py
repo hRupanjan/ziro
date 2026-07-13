@@ -1027,6 +1027,34 @@ async def test_wizard_tier_section_blank_leaves_env_unset(iso):
     assert "OPENROUTER_FAST_EXECUTION_MODEL" not in env_store.read_env_file()
 
 
+def test_wizard_seeds_provider_from_initial_provider(iso):
+    from app.tui.screens import wizard as wz
+
+    ws = wz.WizardScreen(sections=("provider",), initial_provider="anthropic")
+    assert ws._provider == "anthropic"
+
+
+def test_wizard_first_run_seeds_global_default(iso):
+    from ziro.core.config import get_default_provider
+    from app.tui.screens import wizard as wz
+
+    ws = wz.WizardScreen()  # first-run: no initial params
+    assert ws._provider == get_default_provider()
+
+
+async def test_wizard_model_section_prefills_initial_model(iso):
+    from textual.widgets import Input
+
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen(
+        sections=("model",), initial_provider="openrouter",
+        initial_model="openrouter/my-model"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#wizard-model-input", Input).value == "openrouter/my-model"
+
+
 async def test_wizard_default_flow_still_ends_at_advanced(iso, monkeypatch):
     """Regression: tier sections must NOT be part of the default first-run
     sequence — Esc through model must land on theme next, exactly as before."""
