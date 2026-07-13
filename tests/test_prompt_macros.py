@@ -68,7 +68,22 @@ def test_make_prompt_command_sets_pending_human():
     assert isinstance(res, CommandResult)
     assert res.handled is True and res.quit is False
     assert session.pending_human is not None
-    assert session.pending_human.content == "Hi there"
+    # content now = ziro-context note + blank line + expanded template
+    from app.commands.prompt_macros import ZIRO_PLUGIN_NOTE
+    assert session.pending_human.content.startswith(ZIRO_PLUGIN_NOTE)
+    assert session.pending_human.content.endswith("Hi there")
+    # tagged for compact display + resume replay
+    assert session.pending_human.additional_kwargs == {
+        "ziro_plugin_command": "mp:greet", "ziro_plugin_args": "there",
+    }
+
+
+def test_plugin_command_label():
+    from app.commands.prompt_macros import plugin_command_label
+
+    assert plugin_command_label("caveman:cs-caveman", "hi") == "▶ plugin · caveman:cs-caveman — hi"
+    assert plugin_command_label("mp:x", "") == "▶ plugin · mp:x"
+    assert plugin_command_label("mp:x") == "▶ plugin · mp:x"
 
 
 def test_make_prompt_command_metadata():

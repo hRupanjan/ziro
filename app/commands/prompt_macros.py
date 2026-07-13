@@ -38,6 +38,19 @@ if TYPE_CHECKING:
 _MAX_FILE_BYTES = 64 * 1024
 _FILE_TOKEN = re.compile(r"@([^\s]+)")
 
+ZIRO_PLUGIN_NOTE = (
+    "[Context: the command below is from a Claude-Code plugin running inside ziro. "
+    "It may reference Claude-Code-only features — hooks, `.claude/` state files, "
+    "`/slash` commands — that do not exist here. Follow the command's intent and adapt "
+    "to ziro; do not describe or rely on Claude-Code-only mechanisms as if they work.]"
+)
+
+
+def plugin_command_label(name: str, args: str = "") -> str:
+    """The compact transcript chip for a plugin-command turn — the single source used
+    by the live path and both resume-replay paths so they can never drift."""
+    return f"▶ plugin · {name}" + (f" — {args}" if args else "")
+
 
 def _split_args(arg: str) -> list[str]:
     """Shell-split the argument string for ``$1``..``$9`` (whitespace fallback)."""
@@ -88,7 +101,10 @@ def make_prompt_command(name: str, template: str, description: str) -> Command:
         from langchain_core.messages import HumanMessage
 
         expanded = expand_template(template, arg)
-        session.pending_human = HumanMessage(content=expanded)
+        session.pending_human = HumanMessage(
+            content=f"{ZIRO_PLUGIN_NOTE}\n\n{expanded}",
+            additional_kwargs={"ziro_plugin_command": name, "ziro_plugin_args": arg},
+        )
         return CommandResult()
 
     return Command(
