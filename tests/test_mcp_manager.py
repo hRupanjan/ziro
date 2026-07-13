@@ -628,5 +628,85 @@ def test_connect_all_runs_servers_concurrently():
     assert all(s.state == "connected" for s in st.values())
 
 
+# ---------------------------------------------------------------------------
+# Bounded fallback + fail fast + humanized errors
+# ---------------------------------------------------------------------------
+
+def test_humanize_mcp_error_maps_common_causes():
+    import asyncio
+
+    from ziro.tools.mcp_manager import humanize_mcp_error
+
+    assert humanize_mcp_error(asyncio.TimeoutError(), 15) == "timed out (15s)"
+    assert "command not found" in humanize_mcp_error(FileNotFoundError("npx"), 15)
+    assert humanize_mcp_error(RuntimeError("Connection refused by host"), 15) == "connection refused"
+    long = humanize_mcp_error(RuntimeError("x" * 500), 15)
+    assert len(long) <= 120
+
+
+def test_persistent_timeout_marks_error_without_calling_fetch(monkeypatch):
+    """A persistent-session TIMEOUT must fail fast: NO per-call fallback, state=error."""
+    import asyncio
+
+    reg = _registry()
+    mgr = McpManager(reg, {"servers": {"slow": {"transport": "stdio", "command": "npx",
+                                                 "timeout_s": 0.05, "enabled": True}}})
+    fetch_called = {"n": 0}
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    async def never(self, server_name, client, timeout_s):  # patched onto the class → self first
+        raise asyncio.TimeoutError
+
+    async def fake_fetch(client, name):
+        fetch_called["n"] += 1
+        return [_tool("x")]
+
+    monkeypatch.setattr("ziro.tools.mcp_manager._build_connection", fake_build)
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._build_client", lambda self, c: object())
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._open_persistent_session", never)
+    monkeypatch.setattr("ziro.tools.mcp_manager._fetch_one", fake_fetch)
+
+    st = asyncio.run(mgr.connect("slow"))
+    assert st.state == "error"
+    assert "timed out" in (st.last_error or "")
+    assert fetch_called["n"] == 0  # fallback skipped on timeout
+
+
+def test_bounded_fallback_never_hangs(monkeypatch):
+    """A fast persistent error → per-call fallback; if that fallback HANGS it is
+    bounded by the connect budget and the server ends in 'error', never 'connecting'."""
+    import asyncio
+
+    reg = _registry()
+    mgr = McpManager(reg, {"servers": {"h": {"transport": "stdio", "command": "npx",
+                                             "timeout_s": 0.05, "enabled": True}}})
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    async def fast_error(self, server_name, client, timeout_s):  # patched onto class → self first
+        raise RuntimeError("persistent transport unsupported")
+
+    async def hang(client, name):
+        await asyncio.Event().wait()  # would hang forever if unbounded
+        return []
+
+    monkeypatch.setattr("ziro.tools.mcp_manager._build_connection", fake_build)
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._build_client", lambda self, c: object())
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._open_persistent_session", fast_error)
+    monkeypatch.setattr("ziro.tools.mcp_manager._fetch_one", hang)
+    # The real connect budget is max(timeout_s, _CONNECT_TIMEOUT_FLOOR_S) = 15s (the
+    # floor dominates a tiny per-server timeout_s like 0.05 here) — shrink the floor
+    # for this test only so it stays fast while exercising the identical bounding
+    # code path (asyncio.wait_for(_fetch_one(...), timeout=connect_timeout)).
+    monkeypatch.setattr("ziro.tools.mcp_manager._CONNECT_TIMEOUT_FLOOR_S", 0.1)
+
+    st = asyncio.run(asyncio.wait_for(mgr.connect("h"), timeout=5))  # test-level guard
+    assert st.state == "error"
+    assert "timed out" in (st.last_error or "")
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
