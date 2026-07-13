@@ -1251,3 +1251,23 @@ def test_group_commands_by_category_orders_sections_per_help_categories():
     by_cat = dict(grouped)
     assert [c.name for c in by_cat["session"]] == ["agent", "thread"]
     assert [c.name for c in by_cat["mystery"]] == ["z-custom"]
+
+
+def test_repl_resume_renders_plugin_chip(monkeypatch):
+    from langchain_core.messages import HumanMessage
+
+    from app.commands.builtins import _print_resume_history
+
+    s = make_session()
+    tagged = HumanMessage(
+        content="[Context...]\n\nBIG TEMPLATE that must not print",
+        additional_kwargs={"ziro_plugin_command": "mp:go", "ziro_plugin_args": "x"})
+
+    async def _fake_msgs():
+        return [tagged]
+
+    s.get_state_messages = _fake_msgs  # type: ignore[method-assign]
+    con = FakeConsole()
+    asyncio.run(_print_resume_history(s, con))
+    assert "▶ plugin · mp:go — x" in con.text
+    assert "BIG TEMPLATE" not in con.text

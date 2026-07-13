@@ -670,9 +670,17 @@ class ZiroTUI(App):
                 f"[dim]— resumed thread {self.runner.thread_id}: replaying "
                 f"{len(capped)} earlier messages —[/dim]"
             )
+        from app.commands.prompt_macros import plugin_command_label
+
         for m in capped:
             if isinstance(m, HumanMessage):
-                log.add_user(extract_text(m.content))
+                pname = m.additional_kwargs.get("ziro_plugin_command")
+                if pname:
+                    log.write(
+                        f"[dim]{plugin_command_label(pname, m.additional_kwargs.get('ziro_plugin_args', ''))}[/dim]"
+                    )
+                else:
+                    log.add_user(extract_text(m.content))
             elif isinstance(m, AIMessage):
                 text = extract_text(m.content)
                 if text:  # skip tool-call-only AIMessages (no text)
@@ -1527,8 +1535,9 @@ class ZiroTUI(App):
         if human is not None:
             self.runner.pending_human = None
             if cmd.source == "plugin":
-                label = f"▶ plugin · {cmd.name}" + (f" — {arg}" if arg else "")
-                log.write(f"[dim]{label}[/dim]")
+                from app.commands.prompt_macros import plugin_command_label
+
+                log.write(f"[dim]{plugin_command_label(cmd.name, arg)}[/dim]")
             else:
                 log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)

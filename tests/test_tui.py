@@ -3238,3 +3238,25 @@ async def test_mcp_settle_summary_silent_when_all_connected():
         await pilot.pause()
         text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
         assert "MCP:" not in text  # clean run stays silent
+
+
+async def test_replay_renders_plugin_chip_not_template():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.tui.widgets import TranscriptLog
+
+    tagged = HumanMessage(
+        content="[Context...]\n\nHUGE TEMPLATE BODY that must not be dumped",
+        additional_kwargs={"ziro_plugin_command": "caveman:cs-caveman",
+                           "ziro_plugin_args": "hi"})
+    plain = HumanMessage(content="just a normal message")
+    runner = _HistoryRunner(history=[tagged, AIMessage(content="ok"), plain])
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._replay_history()
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "▶ plugin · caveman:cs-caveman — hi" in text  # the chip
+        assert "HUGE TEMPLATE BODY" not in text              # not the template dump
+        assert "just a normal message" in text               # plain human still shown
