@@ -432,6 +432,23 @@ with:
         app.screen.dismiss(SettingsResult("model", "openrouter"))
 ```
 
+There are **two more** settings `dismiss("key")` sites (the `_settings_done` "key" branch
+ignores `result.provider`, so any provider value is fine). In
+`test_mid_busy_settings_key_rebind_defers_then_applies_on_drain` and
+`test_deferred_action_drains_automatically_at_turn_end`, replace each:
+
+```python
+        app.screen.dismiss("key")  # SettingsScreen dismisses the edited section
+```
+
+(the second occurrence has no trailing comment) with:
+
+```python
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("key", "openrouter"))
+```
+
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `python -m pytest tests/test_tui.py -k "settings_theme_edit or settings_provider_edit or settings_model_edit" -v`
