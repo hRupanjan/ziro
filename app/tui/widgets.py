@@ -662,8 +662,12 @@ class StatusFooter(Static):
             parts.append("starting")
         elif not status.get("model_ready"):
             parts.append("warming model")
-        if not status.get("mcp_done") and status.get("mcp_total"):
-            parts.append(f"connecting MCP ({status.get('mcp_connecting', 0)})")
+        if status.get("mcp_total") and not status.get("mcp_done"):
+            seg = (f"MCP {status.get('mcp_connected', 0)}/"
+                   f"{status.get('mcp_total', 0)} connected")
+            if status.get("mcp_error"):
+                seg += f" · {status.get('mcp_error')} failed"
+            parts.append(seg)
         if not parts:
             return None
         amber = active().primary

@@ -386,11 +386,17 @@ class TurnRunner:
         model_ready = get_provider().is_ready()
         task = self._mcp_task
         mcp_done = task is None or task.done()
-        connecting = total = 0
+        connecting = connected = errored = total = 0
         if self.mcp_manager is not None:
             st = self.mcp_manager.status()
             total = len(st)
-            connecting = sum(1 for s in st.values() if s.state == "connecting")
+            for s in st.values():
+                if s.state == "connecting":
+                    connecting += 1
+                elif s.state == "connected":
+                    connected += 1
+                elif s.state == "error":
+                    errored += 1
         # F26: the graph is compiled (turns can run) iff self.graph is set. This is
         # the gate the TUI uses to drain queued input; ``ready`` (which clears the
         # startup indicator) additionally requires the model warm + MCP settled.
@@ -399,6 +405,8 @@ class TurnRunner:
             "build_ready": build_ready,
             "model_ready": model_ready,
             "mcp_connecting": connecting,
+            "mcp_connected": connected,
+            "mcp_error": errored,
             "mcp_total": total,
             "mcp_done": mcp_done,
             "ready": build_ready and model_ready and mcp_done,
