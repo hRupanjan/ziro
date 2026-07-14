@@ -215,20 +215,26 @@ def test_plugins_empty_message(monkeypatch):
     assert "no plugins" in console.text.lower()
 
 
-def test_plugins_disable_toggles_and_persists(monkeypatch):
+def test_plugins_disable_toggles_thread_override_not_global(monkeypatch, tmp_path):
+    """Thread-scoped (Task C1): enable/disable now write a per-thread override
+    (``ziro.state.threads_index.set_thread_plugin``) instead of the global
+    ``discovery.set_plugin_enabled``. The global toggle must NOT be called."""
     from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+    from ziro.state import threads_index as ti
 
-    calls: dict[str, bool] = {}
-
-    def fake_toggle(pid: str, enabled: bool) -> bool:
-        calls[pid] = enabled
-        return True
-
-    monkeypatch.setattr(discovery, "set_plugin_enabled", fake_toggle)
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    p = Plugin(id="mp/foo", name="Foo", version="1.2.0", enabled=True)
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([p]))
+    called_global: list[Any] = []
+    monkeypatch.setattr(
+        discovery, "set_plugin_enabled",
+        lambda *a, **k: called_global.append(a))
     s = make_session()
     console = FakeConsole()
     s.commands.get("plugins").handler(s, "disable mp/foo", console)
-    assert calls == {"mp/foo": False}
+    assert ti.thread_plugin_overrides(s.thread_id) == {"mp/foo": False}
+    assert called_global == []  # global plugins_state.json untouched
     assert "disable" in console.text.lower()
     if s.pending_coro is not None:
         s.pending_coro.close()  # F34.3 queues a live hot-load; skip it here
@@ -237,7 +243,7 @@ def test_plugins_disable_toggles_and_persists(monkeypatch):
 def test_plugins_enable_unknown_id(monkeypatch):
     from ziro.plugins import discovery
 
-    monkeypatch.setattr(discovery, "set_plugin_enabled", lambda pid, en: False)
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([]))
     s = make_session()
     console = FakeConsole()
     s.commands.get("plugins").handler(s, "enable nope/x", console)

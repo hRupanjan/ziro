@@ -707,10 +707,15 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
         mgr = getattr(session, "mcp_manager", None)
         prof = getattr(session, "profile", None)
         if mgr is not None and prof is not None:
-            from ziro.plugins.discovery import merge_plugin_mcp_servers
+            from ziro.plugins.discovery import (
+                effective_active_ids,
+                merge_plugin_mcp_servers,
+            )
 
             headless = not getattr(session, "interactive", True)
-            merged = merge_plugin_mcp_servers(prof.load_mcp_config(), headless=headless)
+            active = effective_active_ids(getattr(session, "thread_id", None))
+            merged = merge_plugin_mcp_servers(
+                prof.load_mcp_config(), headless=headless, active_ids=active)
             try:
                 added, removed = await mgr.sync_servers(merged)
                 if added or removed:
@@ -955,8 +960,10 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
     - ``/plugins update|remove|info <id>`` · ``enable|disable <id>`` · ``reload``.
 
     Mutations hot-load live (skills reindex + MCP connect/disconnect via
-    ``session.pending_coro``) — no restart. ``enable``/``disable`` persist to
-    ``~/.ziro/plugins_state.json`` and now change live behavior (F33 surfacing)."""
+    ``session.pending_coro``) — no restart. ``enable``/``disable`` write a
+    per-thread override (this thread only); the global default
+    (``~/.ziro/plugins_state.json``) is untouched — set it out-of-band via
+    ``ziro plugin enable|disable``."""
     from ziro.plugins import discovery
 
     sub, _, rest = arg.partition(" ")
@@ -984,11 +991,17 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
             console.print("[yellow]Usage: /plugins enable|disable <id>[/yellow]")
             return CommandResult()
         want = sub == "enable"
-        if discovery.set_plugin_enabled(rest, want):
-            console.print(f"[green]{sub}d[/green] {rest}.")
-            session.pending_coro = _plugin_hotload_coro(session, console)
-        else:
+        # Thread-scoped: write an override for THIS thread only; the global default
+        # (plugins_state.json) is untouched — set it out-of-band via `ziro plugin …`.
+        known = any(p.id == rest for p in discovery.get_registry().plugins())
+        if not known:
             console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+            return CommandResult()
+        from ziro.state.threads_index import set_thread_plugin
+
+        set_thread_plugin(session.thread_id, rest, want)
+        console.print(f"[green]{sub}d[/green] {rest} [dim]for this thread.[/dim]")
+        session.pending_coro = _plugin_hotload_coro(session, console)
         return CommandResult()
 
     _render_plugin_list(console)
