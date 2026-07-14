@@ -121,3 +121,59 @@ def test_switch_agent_reresolves_the_gate(monkeypatch):
     assert r.profile is new_profile
     assert r.plugin_gate == new_gate
     assert r.plugin_gate != old_gate
+
+
+def test_hooks_fold_honors_the_gate(monkeypatch):
+    """A gate-denied plugin's hooks are never folded into HooksConfig."""
+    import ziro.plugins.discovery as disc
+    from ziro.graph.graph import _fold_plugin_hooks
+    from ziro.hooks.models import HookEvent, HooksConfig, HookSpec
+
+    specs = [
+        HookSpec(name="alpha:UserPromptSubmit:0", event=HookEvent.pre_turn,
+                 shell="echo hi", plugin_id="cc/alpha"),
+        HookSpec(name="beta:UserPromptSubmit:0", event=HookEvent.pre_turn,
+                 shell="echo hi", plugin_id="cc/beta"),
+    ]
+    monkeypatch.setattr(disc, "enabled_plugin_hook_specs", lambda **kw: specs)
+
+    base = HooksConfig(hooks=[])
+    out = _fold_plugin_hooks(base, PluginConfig(enabled=True, allow=("cc/alpha",)),
+                             headless=False)
+    assert [h.plugin_id for h in out.hooks] == ["cc/alpha"]
+
+
+def test_hooks_fold_master_off_folds_nothing(monkeypatch):
+    import ziro.plugins.discovery as disc
+    from ziro.graph.graph import _fold_plugin_hooks
+    from ziro.hooks.models import HookEvent, HooksConfig, HookSpec
+
+    monkeypatch.setattr(disc, "enabled_plugin_hook_specs", lambda **kw: [
+        HookSpec(name="a:X:0", event=HookEvent.pre_turn, shell="x", plugin_id="cc/a")])
+    out = _fold_plugin_hooks(HooksConfig(hooks=[]), PluginConfig(enabled=False),
+                             headless=False)
+    assert out.hooks == []
+
+
+def test_hooks_fold_no_gate_is_todays_behavior(monkeypatch):
+    import ziro.plugins.discovery as disc
+    from ziro.graph.graph import _fold_plugin_hooks
+    from ziro.hooks.models import HookEvent, HooksConfig, HookSpec
+
+    specs = [HookSpec(name="a:X:0", event=HookEvent.pre_turn, shell="x", plugin_id="cc/a")]
+    monkeypatch.setattr(disc, "enabled_plugin_hook_specs", lambda **kw: specs)
+    out = _fold_plugin_hooks(HooksConfig(hooks=[]), None, headless=False)
+    assert [h.plugin_id for h in out.hooks] == ["cc/a"]
+
+
+def test_hooks_fold_never_raises(monkeypatch):
+    import ziro.plugins.discovery as disc
+    from ziro.graph.graph import _fold_plugin_hooks
+    from ziro.hooks.models import HooksConfig
+
+    def _boom(**kw):
+        raise RuntimeError("registry exploded")
+
+    monkeypatch.setattr(disc, "enabled_plugin_hook_specs", _boom)
+    base = HooksConfig(hooks=[])
+    assert _fold_plugin_hooks(base, None, headless=False) is base

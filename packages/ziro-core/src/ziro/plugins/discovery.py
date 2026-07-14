@@ -468,6 +468,26 @@ def _surface_plugins() -> list["Plugin"]:
     return reg.plugins() if reg is not None else []
 
 
+def _resolve_plugin_gate(profile) -> "PluginConfig | None":
+    """This agent's plugin policy gate, or None (no gating) when the profile
+    predates the feature or its loader fails. Best-effort like every other plugin
+    seam: a gate error must never break a build.
+
+    Lives here (not in ``ziro.runtime.runner``, where it originated) because
+    ``ziro.graph.graph`` needs it too and ``runtime.runner`` imports
+    ``graph.graph`` at module level — importing ``runtime.runner`` back from
+    ``graph.graph`` is circular. ``runtime.runner`` re-exports this name so
+    existing call sites (``R._resolve_plugin_gate``) are unaffected.
+    """
+    loader = getattr(profile, "load_plugin_config", None)
+    if loader is None:
+        return None
+    try:
+        return loader()
+    except Exception:  # noqa: BLE001 — plugin policy must never break the build
+        return None
+
+
 def apply_plugin_gate(ids: set[str], gate: "PluginConfig | None") -> set[str]:
     """Filter an active-id set through a ``PluginConfig`` policy gate.
 

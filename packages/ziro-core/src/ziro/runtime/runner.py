@@ -34,7 +34,6 @@ if TYPE_CHECKING:
 
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
-    from ziro.spec import PluginConfig
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
@@ -53,6 +52,11 @@ from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
 from ziro.tools.bootstrap import build_local_registry
 from ziro.tools.mcp_manager import McpManager
+# Task 6: moved to ziro.plugins.discovery so ziro.graph.graph can use it too
+# without a circular import (this module imports graph.graph above at module
+# level). Re-exported here so existing call sites (``R._resolve_plugin_gate``)
+# are unaffected.
+from ziro.plugins.discovery import _resolve_plugin_gate  # noqa: F401
 
 # Consolidation §6: fire-and-forget LLM titling tasks, held so they aren't GC'd
 # mid-flight (a bare create_task() ref can be collected before it completes).
@@ -100,19 +104,6 @@ def _flavour_safe_agent_id(flavour: str | None, agent_id: str) -> str:
     if members and agent_id not in members:
         return get_flavour(flavour).default_agent
     return agent_id
-
-
-def _resolve_plugin_gate(profile) -> "PluginConfig | None":
-    """This agent's plugin policy gate, or None (no gating) when the profile
-    predates the feature or its loader fails. Best-effort like every other plugin
-    seam: a gate error must never break a build."""
-    loader = getattr(profile, "load_plugin_config", None)
-    if loader is None:
-        return None
-    try:
-        return loader()
-    except Exception:  # noqa: BLE001 — plugin policy must never break the build
-        return None
 
 
 def _foreground_recursion_limit() -> int:
