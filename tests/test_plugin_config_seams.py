@@ -729,3 +729,62 @@ def test_thread_active_ids_none_safe_when_runner_is_none():
     tui.runner = None
 
     assert tui._thread_active_ids() == set()
+
+
+# --- Task 8: preapproved_marketplaces auto-register (discovery-only) --------
+
+def test_register_preapproved_registers_each_origin(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins.marketplace import list_marketplaces, register_preapproved
+
+    gate = PluginConfig(preapproved_marketplaces=(
+        "https://github.com/acme/ziro-marketplace",
+        "https://github.com/other/market",
+    ))
+    assert register_preapproved(gate) == 2
+    markets = list_marketplaces()
+    assert "ziro-marketplace" in markets
+    assert markets["ziro-marketplace"]["source"] == "https://github.com/acme/ziro-marketplace"
+    assert "market" in markets
+
+
+def test_register_preapproved_is_idempotent(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins.marketplace import list_marketplaces, register_preapproved
+
+    gate = PluginConfig(preapproved_marketplaces=("https://github.com/acme/m",))
+    register_preapproved(gate)
+    register_preapproved(gate)
+    assert len(list_marketplaces()) == 1
+
+
+def test_register_preapproved_no_gate_is_a_noop(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins.marketplace import list_marketplaces, register_preapproved
+
+    assert register_preapproved(None) == 0
+    assert register_preapproved(PluginConfig()) == 0
+    assert list_marketplaces() == {}
+
+
+def test_register_preapproved_never_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    import ziro.plugins.marketplace as M
+
+    def _boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(M, "add_marketplace", _boom)
+    assert M.register_preapproved(PluginConfig(preapproved_marketplaces=("x",))) == 0
+
+
+def test_register_preapproved_does_not_grant_trust(tmp_path, monkeypatch):
+    """Decision 3: preapproved marketplaces are discovery-only."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.core import trust
+    from ziro.plugins.marketplace import register_preapproved
+
+    register_preapproved(PluginConfig(preapproved_marketplaces=(
+        "https://github.com/acme/ziro-marketplace",)))
+    # Nothing was written to the trust ledger.
+    assert not trust.is_plugin_trusted("acme/anything", tmp_path)

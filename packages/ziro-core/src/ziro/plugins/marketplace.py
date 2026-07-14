@@ -86,6 +86,39 @@ def list_marketplaces() -> dict[str, dict]:
     return load_marketplaces()
 
 
+def _market_name_from_source(source: str) -> str:
+    """A registry name for a preapproved origin: the last path segment, minus a
+    trailing ``.git``. ``https://github.com/acme/ziro-marketplace`` → ``ziro-marketplace``."""
+    name = source.rstrip("/").rsplit("/", 1)[-1]
+    return name[:-4] if name.endswith(".git") else name
+
+
+def register_preapproved(gate) -> int:
+    """Auto-register a ``PluginConfig``'s ``preapproved_marketplaces`` as fetch
+    origins. Returns how many were registered.
+
+    **Discovery-only** (plugin-config decision 3): this registers *where plugins may
+    be fetched from*, nothing more. It does NOT skip the consent manifest and does
+    NOT grant trust — ``install`` still stages, renders the manifest, and requires an
+    explicit human decision. Auto-trust was rejected precisely because it would chain
+    ``.ziro/plugin_config.yaml`` in a trusted folder → remote URL → arbitrary shell
+    execution with no human in the loop.
+
+    ``add_marketplace`` is an idempotent upsert, so this is safe to call every build.
+    Never raises (marketplace tolerance).
+    """
+    if gate is None or not getattr(gate, "preapproved_marketplaces", ()):
+        return 0
+    n = 0
+    for source in gate.preapproved_marketplaces:
+        try:
+            add_marketplace(_market_name_from_source(str(source)), str(source))
+            n += 1
+        except Exception:  # noqa: BLE001 — a bad origin never breaks a build
+            continue
+    return n
+
+
 # --- fetch + parse ----------------------------------------------------------
 
 def _cache_root() -> Path:

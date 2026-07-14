@@ -219,6 +219,14 @@ class TurnRunner:
         # here and threaded into every RunnableConfig (configurable["plugin_gate"])
         # so each surfacing seam filters the thread's active set through it.
         self.plugin_gate = _resolve_plugin_gate(self.profile)
+        # plugin-config: register any preapproved marketplaces as fetch origins.
+        # Discovery-only — consent + trust are untouched. Best-effort.
+        try:
+            from ziro.plugins.marketplace import register_preapproved
+
+            register_preapproved(self.plugin_gate)
+        except Exception:  # noqa: BLE001 — never break a build on a marketplace
+            pass
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
         self._checkpointer: "BaseCheckpointSaver | None" = None
