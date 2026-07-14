@@ -501,6 +501,11 @@ out of scope per the design doc).
   app.tui.demo"` serves it in a browser (for Playwright/manual peek);
   `--real` lazy-imports the real engine. See `docs/tui-peek.md` and
   `docs/superpowers/specs/2026-06-30-reactive-tui-design.md`.
+- **Active plugins sidebar** — `SidePane` gained an "Active plugins" section
+  (todos / active tools / active plugins), fed by `UIStore.active_plugins` +
+  the `PluginsChanged` message; `ZiroTUI._refresh_plugin_sidebar()` posts it on
+  engine attach, thread switch, and plugin toggle (see thread-scoped plugins
+  above).
 
 ### Live Turn Streaming (TUI)
 
@@ -942,6 +947,29 @@ security spine of the whole track.
 - **Test isolation** — the autouse `_reset_plugin_registry` fixture PRE-seeds an empty
   `PluginRegistry` so surfacing seams (`get_registry`, `merge_plugin_mcp_servers`, …)
   never scan the machine's real `~/.claude` mid-test.
+- **Thread-scoped activation** — plugin ACTIVATION (not installation/trust, which stay
+  global) is per-thread. `threads.json` entries carry an optional `plugins:
+  {plugin_id: bool}` override map (`ziro.state.threads_index.set_thread_plugin` /
+  `thread_plugin_overrides`, namespaced `::` thread ids skipped, like
+  `set_thread_llm`). `ziro.plugins.discovery.effective_active_ids(thread_id)` resolves
+  per-plugin precedence thread override → global default (`plugins_state.json`) →
+  installed-on; `active_ids_from_configurable(configurable)` reads an explicit
+  `plugin_active_ids` first (subagent inheritance) else resolves from `thread_id`;
+  `active_plugin_labels(thread_id)` feeds the sidebar. `_surface_plugins()` now
+  surfaces every installed plugin (was `reg.enabled()`) — activation is enforced
+  hybrid, at point of use, per surface: skills drop hits whose owning plugin
+  (`plugin_skill_owners()`) is inactive; `Hook.invoke` no-ops for an inactive
+  plugin's `HookSpec.plugin_id`; prompt-macros decline at dispatch
+  (`enabled_plugin_command_specs` now 4-tuples with `plugin_id`); subagent spawn
+  rejects an inactive plugin's child (`plugin_subagent_owners()`, a spawned child
+  inherits the parent's active set via `plugin_active_ids`); MCP servers are
+  re-synced (not runtime-filtered) on switch/toggle
+  (`ChatSession._resync_plugin_mcp` / `TurnRunner._resync_plugin_mcp`). In-session
+  `/plugins enable|disable` and the TUI `PluginPanel` (`is_active` callback shows
+  thread-effective on/off) write only the THREAD override; the global default
+  changes out-of-band (install, or headless `ziro plugin enable|disable`). See
+  `docs/superpowers/specs/2026-07-14-thread-scoped-plugins-design.md` and
+  `docs/superpowers/plans/2026-07-14-thread-scoped-plugins.md`.
 
 See `docs/superpowers/specs/2026-07-10-open-standards-plugins-design.md`.
 
