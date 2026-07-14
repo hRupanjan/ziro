@@ -1,6 +1,8 @@
 """TurnRunner threads the plugin gate (plugin-config Task 5)."""
 import asyncio
 
+import pytest
+
 from ziro.spec import PluginConfig
 
 
@@ -748,7 +750,7 @@ def test_register_preapproved_registers_each_origin(tmp_path, monkeypatch):
     assert "market" in markets
 
 
-def test_register_preapproved_is_idempotent(tmp_path, monkeypatch):
+def test_register_preapproved_is_idempotent(tmp_path, monkeypatch, recwarn):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     from ziro.plugins.marketplace import list_marketplaces, register_preapproved
 
@@ -756,6 +758,9 @@ def test_register_preapproved_is_idempotent(tmp_path, monkeypatch):
     register_preapproved(gate)
     register_preapproved(gate)
     assert len(list_marketplaces()) == 1
+    # Finding 4: re-registering the SAME name→source (the every-build case) must
+    # stay a silent no-op — no collision warning fired.
+    assert len(recwarn) == 0
 
 
 def test_register_preapproved_no_gate_is_a_noop(tmp_path, monkeypatch):
@@ -778,13 +783,62 @@ def test_register_preapproved_never_raises(tmp_path, monkeypatch):
     assert M.register_preapproved(PluginConfig(preapproved_marketplaces=("x",))) == 0
 
 
+def test_register_preapproved_warns_and_skips_on_name_collision(tmp_path, monkeypatch):
+    """Finding 4: two distinct origins that derive the same marketplace name
+    (``.../acme/market`` and ``.../other/market`` both → ``market``) must not
+    silently clobber one another via ``add_marketplace``'s last-write-wins
+    upsert. The second is skipped with a loud warning and NOT counted as
+    registered — the first origin's mapping survives untouched."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins.marketplace import list_marketplaces, register_preapproved
+
+    gate = PluginConfig(preapproved_marketplaces=(
+        "https://github.com/acme/market",
+        "https://github.com/other/market",
+    ))
+    with pytest.warns(UserWarning, match="market"):
+        n = register_preapproved(gate)
+    assert n == 1  # only the first (non-colliding) origin counts
+    markets = list_marketplaces()
+    assert markets["market"]["source"] == "https://github.com/acme/market"  # first wins, not clobbered
+
+
 def test_register_preapproved_does_not_grant_trust(tmp_path, monkeypatch):
-    """Decision 3: preapproved marketplaces are discovery-only."""
+    """Decision 3: preapproved marketplaces are discovery-only. Inspects the
+    ACTUAL trust-ledger state (not just a plugin id ``register_preapproved``
+    structurally cannot touch — it doesn't even take a plugin_id) so this
+    genuinely fails if the function ever started writing trust under any key."""
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     from ziro.core import trust
     from ziro.plugins.marketplace import register_preapproved
 
     register_preapproved(PluginConfig(preapproved_marketplaces=(
         "https://github.com/acme/ziro-marketplace",)))
-    # Nothing was written to the trust ledger.
+    # The trust ledger file was never even created...
+    assert not trust._trust_path().exists()
+    # ...and its `plugins` section (the real state register_preapproved could
+    # have written into, under ANY key) is empty.
+    assert trust._load().get("plugins", {}) == {}
+    # Belt-and-suspenders: the original (structurally-vacuous) assertion still
+    # holds too.
     assert not trust.is_plugin_trusted("acme/anything", tmp_path)
+
+
+def test_chat_session_post_init_registers_preapproved_marketplaces(tmp_path, monkeypatch):
+    """Finding 3 (driver-mirror convention): ChatSession is the REPL's parallel
+    engine to TurnRunner — ``__post_init__`` must ALSO call
+    ``register_preapproved`` right after resolving the plugin gate, so a
+    REPL-only user (no TurnRunner ever built in this process) gets the same
+    preapproved-marketplace benefit."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from app.commands.session import ChatSession
+    from ziro.plugins.marketplace import list_marketplaces
+
+    gate = PluginConfig(preapproved_marketplaces=(
+        "https://github.com/acme/repl-market",))
+    session = ChatSession(
+        user_id="u1", profile=_FakeProfile(gate), thread_id="t1",
+        store=None, checkpointer=None,
+    )
+    assert session.plugin_gate == gate  # sanity: unrelated to this finding
+    assert "repl-market" in list_marketplaces()

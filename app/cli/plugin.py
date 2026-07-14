@@ -44,6 +44,28 @@ def _consent_for(args: argparse.Namespace):
 
 # --- plugin subcommands -----------------------------------------------------
 
+def _register_preapproved_best_effort() -> None:
+    """Register this agent's ``preapproved_marketplaces`` (plugin-config) as
+    marketplace fetch origins before any marketplace resolution — mirroring the
+    same call ``TurnRunner.__init__`` / ``ChatSession.__post_init__`` make at
+    build time. Without this, ``ziro plugin install market:plugin`` only worked
+    when some earlier, unrelated chat session had already run and persisted
+    ``marketplaces.json`` — a CLI-first user got no benefit at all.
+
+    The CLI has no agent/thread context (nothing here resolves one otherwise),
+    so the default agent's profile stands in. Best-effort like
+    ``register_preapproved`` itself: a profile/marketplace failure must never
+    break the CLI, and this never touches trust (discovery-only).
+    """
+    try:
+        from ziro.core.agent_profiles import get_agent_profile
+        from ziro.plugins.marketplace import register_preapproved
+
+        register_preapproved(get_agent_profile(None).load_plugin_config())
+    except Exception:  # noqa: BLE001 — the CLI must never fail because of this
+        pass
+
+
 def _list() -> int:
     from ziro.plugins import discovery
 
@@ -187,6 +209,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 def run(argv: list[str]) -> int:
     args = build_parser().parse_args(argv)
+    if args.cmd in ("install", "marketplace"):
+        # Preapproved marketplaces must be registered before any marketplace
+        # resolution — this one call site benefits both `install market:plugin`
+        # (marketplace.resolve, in _install) and `marketplace search`/`list`
+        # (_marketplace).
+        _register_preapproved_best_effort()
     if args.cmd == "list" or args.cmd is None:
         return _list()
     if args.cmd == "install":

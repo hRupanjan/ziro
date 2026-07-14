@@ -221,6 +221,11 @@ class WorkerPool:
 
                 plugin_gate = _resolve_plugin_gate(profile)
                 cfg["configurable"]["plugin_gate"] = plugin_gate
+                # plugin-config: deliberately NOT calling `register_preapproved`
+                # here, unlike TurnRunner.__init__ / ChatSession.__post_init__ —
+                # a background job never installs plugins, so there is nothing
+                # for a registered marketplace fetch origin to serve. Omission
+                # by decision, not an oversight.
                 llm = get_agent_llm(profile)
                 registry = build_local_registry(self._store, profile=profile)
                 # F18: a per-job McpManager owns sessions and (re)ingests tools

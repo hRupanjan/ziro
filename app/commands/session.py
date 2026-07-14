@@ -147,6 +147,17 @@ class ChatSession:
         from ziro.plugins.discovery import _resolve_plugin_gate
 
         self.plugin_gate = _resolve_plugin_gate(self.profile)
+        # plugin-config: register any preapproved marketplaces as fetch origins,
+        # mirroring TurnRunner.__init__ (the driver-mirror convention this class
+        # already documents above) so a REPL-only user — no TurnRunner ever
+        # built in this process — gets the same benefit. Discovery-only:
+        # consent + trust are untouched. Best-effort.
+        try:
+            from ziro.plugins.marketplace import register_preapproved
+
+            register_preapproved(self.plugin_gate)
+        except Exception:  # noqa: BLE001 — never break a build on a marketplace
+            pass
 
     # ---- turn control ----
 
