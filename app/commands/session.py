@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.io.attachments import AttachmentConfig
+    from ziro.spec import PluginConfig
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry
     from ziro.voice.pipeline import VoiceSession
@@ -90,6 +91,13 @@ class ChatSession:
     graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
+    # plugin-config: the plugin policy ceiling for this agent (None ⇒ no gating,
+    # today's behavior). Resolved once in __post_init__ (AFTER flavour activation
+    # — flavour activation changes what the config loaders see, same invariant as
+    # TurnRunner) and re-resolved in rebuild_for_agent (a different agent has a
+    # different plugin_config.yaml). Read by app.commands.prompt_macros._session_gate
+    # so the REPL enforces plugin policy exactly like the TUI's TurnRunner.plugin_gate.
+    plugin_gate: "PluginConfig | None" = None
     active_model: str | None = None
     # F: provider↔model coupling (REPL parity with TurnRunner) — the provider the
     # CURRENT active_model actually belongs to. Set by rebuild_for_agent/
@@ -131,6 +139,14 @@ class ChatSession:
         from ziro.runtime.runner import _activate_flavour
 
         _activate_flavour(self.flavour)
+        # plugin-config: resolve the plugin policy gate AFTER the flavour is
+        # activated (same ordering invariant as TurnRunner.__init__) so it sees
+        # the right config-layer overlay. Without this, ChatSession has no
+        # ``plugin_gate`` attribute and _session_gate() silently falls through to
+        # permissive (None) for every REPL-dispatched slash command.
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
 
     # ---- turn control ----
 
@@ -268,6 +284,12 @@ class ChatSession:
         # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.
         self.llm = get_agent_llm(profile, reasoning_effort=self.reasoning_effort)
         self.attach_cfg = profile.load_attachment_config()
+        # plugin-config: re-resolve for the NEW profile — a different agent has a
+        # different plugin_config.yaml; keeping the old gate around would leak the
+        # previous agent's policy (mirrors TurnRunner.switch_agent).
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
         # F: provider↔model coupling — resolve the SAME pair get_agent_llm just
         # built the llm from (provider = the agent's pin or the global default;
         # model = the agent's pin if compatible with that provider, else the
