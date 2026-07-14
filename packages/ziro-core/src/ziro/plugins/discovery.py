@@ -370,21 +370,23 @@ _CC_TO_ZIRO_EVENT: dict[str, str] = {
 
 
 def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
-    """``HookSpec`` objects for every ENABLED **and TRUSTED** plugin's ``hooks.json``
-    (F33.5). Plugin hooks run shell (``shell_exec`` grant) → they surface ONLY when
-    ``trust.plugin_dangerous_allowed(id, dir, headless)`` (force-inert under
-    ``ZIRO_STRICT_SECURITY`` / headless). Each becomes a CC-compat shell hook:
-    verbatim command (no interpolation), run through bash, fed a Claude-Code-shaped
-    stdin, with ``CLAUDE_PLUGIN_ROOT`` exported. Reads the built ``_REGISTRY`` only
-    (None → [])."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
+    """``HookSpec`` objects for every INSTALLED **and TRUSTED** plugin's
+    ``hooks.json`` (F33.5). Plugin hooks run shell (``shell_exec`` grant) → they
+    surface ONLY when ``trust.plugin_dangerous_allowed(id, dir, headless)``
+    (force-inert under ``ZIRO_STRICT_SECURITY`` / headless). Each becomes a
+    CC-compat shell hook: verbatim command (no interpolation), run through bash,
+    fed a Claude-Code-shaped stdin, with ``CLAUDE_PLUGIN_ROOT`` exported. Every
+    spec carries ``plugin_id`` so ``Hook.invoke`` (thread-scoped plugins) can
+    no-op it at run time when its owning plugin is inactive for the current
+    thread — this is the UNION of installed plugins (not just globally-enabled
+    ones), same as ``enabled_plugin_skill_roots``/``combined_skill_roots``; global
+    on/off is no longer the gate, per-thread activation is. Trust remains
+    required regardless of activation."""
     from ziro.core import trust
     from ziro.hooks.models import HookEvent, HookSpec
 
     out: list = []
-    for p in reg.enabled():
+    for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -410,6 +412,7 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
                 stdin="claude_code",
                 env={"CLAUDE_PLUGIN_ROOT": str(base)},
                 on_error="allow",  # a third-party hook must never hard-block a turn
+                plugin_id=p.id,
             ))
             i += 1
     return out

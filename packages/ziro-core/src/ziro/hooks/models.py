@@ -51,6 +51,10 @@ class HookSpec(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)  # extra env for the subprocess
     cwd: str | None = None  # working dir for the subprocess (None → inherit)
     stdin: Literal["ziro", "claude_code"] = "ziro"  # stdin JSON schema fed to `shell`
+    # Thread-scoped plugins: set for a plugin-surfaced hook so the runner can no-op
+    # it when its owning plugin is inactive for the current thread. None → native
+    # hook (never gated).
+    plugin_id: str | None = None
 
 
 class HooksConfig(BaseModel):
