@@ -17,11 +17,15 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import Plugin, PluginSource
 from ziro.plugins.registry import PluginRegistry
 from ziro.state.threads_index import thread_plugin_overrides
+
+if TYPE_CHECKING:
+    from ziro.spec import PluginConfig
 
 _STATE_FILE = "plugins_state.json"
 _COMPONENT_MARKERS = ("skills", "agents", "commands", "hooks", ".mcp.json")
@@ -464,11 +468,42 @@ def _surface_plugins() -> list["Plugin"]:
     return reg.plugins() if reg is not None else []
 
 
-def effective_active_ids(thread_id: str | None) -> set[str]:
+def apply_plugin_gate(ids: set[str], gate: "PluginConfig | None") -> set[str]:
+    """Filter an active-id set through a ``PluginConfig`` policy gate.
+
+    ``gate=None`` or an unset ``enabled`` is permissive (today's behavior — the
+    ``AgentProfile`` surface default). ``enabled=False`` yields nothing. ``allow``
+    intersects, ``deny`` subtracts, and **deny wins** (mirroring F06's
+    ``deny > allow`` precedence). Ids are matched with F06 glob semantics; an id in
+    ``allow``/``deny`` that is not installed is ignored silently — ids may be
+    installed later, and denying a not-yet-installed plugin is legitimate.
+    """
+    if gate is None:
+        return ids
+    if gate.enabled is False:
+        return set()
+    from ziro.permissions.policy import _matches
+
+    out = ids
+    if gate.allow:
+        out = {i for i in out if _matches(i, list(gate.allow))}
+    if gate.deny:
+        out = {i for i in out if not _matches(i, list(gate.deny))}
+    return out
+
+
+def effective_active_ids(
+    thread_id: str | None, *, gate: "PluginConfig | None" = None
+) -> set[str]:
     """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
     plugin: thread override → global default (``plugins_state.json``) → installed-on
     (True). ``thread_id`` None/legacy ⇒ pure global default. Builds the registry if
-    needed so a fresh process resolves correctly."""
+    needed so a fresh process resolves correctly.
+
+    ``gate`` (plugin-config) is the POLICY ceiling applied after that walk: state
+    says what is currently on, the gate says what is permitted at all. A thread
+    override can narrow within the gate but can never widen past it.
+    """
     get_registry()
     overrides = thread_plugin_overrides(thread_id) if thread_id else {}
     global_state = load_enabled_state()
@@ -480,18 +515,21 @@ def effective_active_ids(thread_id: str | None) -> set[str]:
             active = global_state.get(p.id, True)
         if active:
             out.add(p.id)
-    return out
+    return apply_plugin_gate(out, gate)
 
 
 def active_ids_from_configurable(configurable: dict | None) -> set[str]:
     """The active set for a run, from its ``RunnableConfig`` configurable subset.
     An explicit ``plugin_active_ids`` (set by the subagent orchestrator so a child
-    inherits its parent thread's set) wins; otherwise resolve from ``thread_id``."""
+    inherits its parent thread's set) wins — the parent already applied the gate,
+    and it could only ever have narrowed, so a child cannot widen past it.
+    Otherwise resolve from ``thread_id``, applying this run's ``plugin_gate``.
+    """
     cfg = configurable or {}
     explicit = cfg.get("plugin_active_ids")
     if explicit is not None:
         return {str(x) for x in explicit}
-    return effective_active_ids(cfg.get("thread_id"))
+    return effective_active_ids(cfg.get("thread_id"), gate=cfg.get("plugin_gate"))
 
 
 def active_plugin_labels(thread_id: str | None) -> list[str]:
