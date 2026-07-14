@@ -230,15 +230,19 @@ def test_enabled_plugin_skill_roots_from_built_registry(tmp_path: Path, monkeypa
     assert (pdir / "skills") in discovery.enabled_plugin_skill_roots()
 
 
-def test_enabled_plugin_skill_roots_excludes_disabled(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_skill_roots_includes_disabled(tmp_path: Path, monkeypatch):
+    """F-thread-plugins: enabled_plugin_skill_roots() is now the UNION of every
+    installed plugin's skills/ dir — a globally-disabled plugin's root still
+    surfaces here; activation is gated per-thread at search time instead
+    (see plugin_skill_owners()/_filter_plugin_skills in ziro.rag.retriever)."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
-    _make_plugin_with_skills(tmp_path / "plugins", "p")
+    pdir = _make_plugin_with_skills(tmp_path / "plugins", "p")
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
         enabled_state={"local/p": False})
-    assert discovery.enabled_plugin_skill_roots() == []  # disabled → not surfaced
+    assert (pdir / "skills") in discovery.enabled_plugin_skill_roots()  # union, not filtered
 
 
 def test_combined_skill_roots_native_first(tmp_path: Path, monkeypatch):

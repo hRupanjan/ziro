@@ -190,20 +190,30 @@ def _plugin_dir(plugin: Plugin) -> Path | None:
 
 
 def enabled_plugin_skill_roots() -> list[Path]:
-    """The ``skills/`` dirs of every ENABLED plugin in the *already-built* registry
-    (F33.1). Reads ``_REGISTRY`` directly — it never auto-builds, so a low-level
-    caller (``list_skills``, ``retriever._skill_roots``) contributes nothing until
-    the registry has been populated (at launch, or by ``/plugins``/``reload``).
-    Registry order; a disabled plugin drops out (so ``/plugins disable`` unsurfaces
-    its skills)."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
+    """The ``skills/`` dirs of every INSTALLED plugin (the union — activation is
+    gated per-thread at search time, F-thread-plugins). Registry order; ``_REGISTRY``
+    None → []."""
     out: list[Path] = []
-    for p in reg.enabled():
+    for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is not None and (base / "skills").is_dir():
             out.append(base / "skills")
+    return out
+
+
+def plugin_skill_owners() -> dict[str, str]:
+    """``{skill_name: plugin_id}`` for every installed plugin's ``skills/<name>/``
+    dir — used to gate skill search by the thread's active set. Native skills are
+    absent from this map (always allowed). Registry order; later wins a name clash."""
+    out: dict[str, str] = {}
+    for p in _surface_plugins():
+        base = _plugin_dir(p)
+        skills_dir = base / "skills" if base is not None else None
+        if skills_dir is None or not skills_dir.is_dir():
+            continue
+        for child in skills_dir.iterdir():
+            if child.is_dir() and not child.name.startswith("."):
+                out[child.name] = p.id
     return out
 
 

@@ -136,6 +136,35 @@ def _scoped_skills(config: Optional[RunnableConfig]) -> Optional[set[str]]:
     return {str(s) for s in scoped}
 
 
+def _plugin_active_ids(config: Optional[RunnableConfig]) -> Optional[set[str]]:
+    """The active plugin-id set for this run, or None when there are no plugin
+    skills at all (skip filtering entirely)."""
+    from ziro.plugins.discovery import active_ids_from_configurable, plugin_skill_owners
+
+    if not plugin_skill_owners():
+        return None
+    configurable = (config or {}).get("configurable", {}) or {}
+    return active_ids_from_configurable(configurable)
+
+
+def _filter_plugin_skills(results: list, config: Optional[RunnableConfig]) -> list:
+    """Drop hits whose owning plugin is inactive for this thread. Native skills
+    (not owned by any plugin) always pass."""
+    from ziro.plugins.discovery import plugin_skill_owners
+
+    active = _plugin_active_ids(config)
+    if active is None:
+        return results
+    owners = plugin_skill_owners()
+    kept = []
+    for d in results:
+        name = d.metadata.get("skill_name", "")
+        owner = owners.get(name)
+        if owner is None or owner in active:
+            kept.append(d)
+    return kept
+
+
 def make_rag_tools() -> list:
     @tool
     def search_rag(query: str) -> str:
@@ -176,6 +205,10 @@ def make_rag_tools() -> list:
                 )
         else:
             results = vs.similarity_search(query, k=3)
+        if not results:
+            return "No relevant skills found for this query."
+
+        results = _filter_plugin_skills(results, config)
         if not results:
             return "No relevant skills found for this query."
 
