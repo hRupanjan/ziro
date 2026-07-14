@@ -17,6 +17,22 @@ class _Profile:
     agent_id = "fake"
 
 
+class _FakeGraph:
+    """Minimal Pregel-like double: a compiled graph is a Runnable, and
+    ``Ziro.graph`` only relies on its ``with_config`` (to pre-bind
+    ``plugin_gate`` — final-review Finding 2), so that's all this fakes."""
+
+    def __init__(self, config=None):
+        self.config = config or {}
+
+    def with_config(self, config):
+        merged_configurable = {
+            **self.config.get("configurable", {}),
+            **config.get("configurable", {}),
+        }
+        return _FakeGraph({**self.config, **config, "configurable": merged_configurable})
+
+
 class _FakeRunner:
     """Minimal stand-in for TurnRunner exercising every method Ziro calls."""
 
@@ -27,7 +43,7 @@ class _FakeRunner:
         self.thread_id = thread_id or "t-fake"
         self.model = model
         self.reasoning_effort = reasoning_effort
-        self.graph = object()  # sentinel "compiled graph"
+        self.graph = _FakeGraph()  # sentinel "compiled graph"
         self.opened = 0
         self.closed = 0
         self._store = object()
@@ -111,10 +127,16 @@ def test_async_chat(Z) -> None:
 
 
 def test_graph_property_opens_and_returns(Z) -> None:
+    """final-review Finding 2: ``.graph`` must pre-bind ``plugin_gate`` (via
+    ``with_config``), so it can no longer be the identical runner-owned graph
+    object — it's a bound copy carrying the resolved gate."""
     a = Z(user="t")
     try:
         g = a.graph  # auto-opens
-        assert g is a._runner.graph
+        assert isinstance(g, type(a._runner.graph))
+        assert g is not a._runner.graph  # pre-bound copy, not the shared runner graph
+        # _Profile predates plugin-config (no load_plugin_config) → gate degrades to None.
+        assert g.config["configurable"]["plugin_gate"] is None
     finally:
         a.close()
 

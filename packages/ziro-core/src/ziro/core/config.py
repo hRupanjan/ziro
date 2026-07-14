@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 if TYPE_CHECKING:
     from ziro.core.retry import RetryConfig
+    from ziro.spec import PluginConfig
 
 
 def _load_env() -> None:
@@ -334,7 +335,7 @@ def load_fs_config(path: str | Path | None = None):
     return FsConfig(**data)
 
 
-def load_plugin_config(path: str | Path | None = None, overrides: dict | None = None):
+def load_plugin_config(path: str | Path | None = None, overrides: dict | None = None) -> "PluginConfig":
     """Load ``plugin_config.yaml`` → ``PluginConfig`` (plugin policy).
 
     A missing file yields ``PluginConfig()`` — every field unset, so the caller's

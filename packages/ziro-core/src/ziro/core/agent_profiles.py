@@ -279,9 +279,23 @@ class AgentProfile:
         return load_fs_config(self._resolve("fs_policy.yaml"))
 
     def load_plugin_config(self) -> "PluginConfig":
+        """Unlike every other ``load_*`` in this class, this loader guards against
+        ``_resolve``'s cwd-relative fallback (``:160``). This feature deliberately
+        ships **no bundled** ``plugin_config.yaml`` (a bundled copy would win every
+        lookup and defeat SDK-default-off), so — unlike ``permissions.yaml`` /
+        ``hooks.yaml`` / ``mcp_servers.yaml``, which normally resolve to a bundled
+        copy at ``PACKAGE_ROOT`` and never reach the fallback — this lookup falls
+        through *every* layer on *every* agent and would otherwise land on that
+        cwd-relative sentinel: a repo cloned untrusted could then plant a root-level
+        ``plugin_config.yaml`` (one directory above the correctly-skipped untrusted
+        ``.ziro/`` layer) and have it read, sidestepping the trust gate entirely."""
         from ziro.core.config import load_plugin_config
+        from ziro.spec import PluginConfig
 
-        return load_plugin_config(self._resolve("plugin_config.yaml"))
+        p = self._resolve("plugin_config.yaml")
+        if not p.is_absolute():  # no config layer supplied one → never read cwd
+            return PluginConfig()  # unset → the caller's surface default applies
+        return load_plugin_config(p)
 
     def load_shell_config(self) -> "ShellConfig":
         from ziro.core.config import load_shell_config

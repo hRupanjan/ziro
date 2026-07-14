@@ -55,3 +55,44 @@ def test_untrusted_project_layer_is_skipped(tmp_path, monkeypatch):
     cfg = prof.load_plugin_config()
     assert cfg.allow == ()       # the untrusted file was skipped, not read
     assert cfg.enabled is None
+
+
+# --- Finding 1 (final-review): cwd-relative fallback must never be read ------
+# This feature deliberately ships no bundled plugin_config.yaml, so on every
+# agent the lookup falls through every real layer and _resolve() (:160) lands
+# on its cwd-relative sentinel (`Path(filename)`). That sentinel skips the
+# trust gate above (which only guards the `.ziro/` layer) — so an untrusted
+# cloned repo could plant a root-level plugin_config.yaml one directory above
+# the correctly-skipped `.ziro/` layer and have it silently honored.
+
+def test_cwd_relative_plugin_config_is_never_read(tmp_path, monkeypatch):
+    """No config layer supplies the file (the normal case for this feature), and
+    a plugin_config.yaml happens to sit in the process cwd: it must NOT be read.
+    Without the fix, this would resolve `enabled=False` / `deny=("*",)` — the
+    exact bypass the final-review reproduction demonstrated."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))  # isolate from real ~/.ziro
+    workdir = tmp_path / "cwd"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+    (workdir / "plugin_config.yaml").write_text(
+        "enabled: false\ndeny:\n  - '*'\n", encoding="utf-8")
+
+    prof = AgentProfile(agent_id="default", name="d", description="",
+                        config_dir=tmp_path / "empty")  # no layer supplies the file
+    cfg = prof.load_plugin_config()
+    assert cfg.enabled is None   # unset, NOT False — the cwd file was never opened
+    assert cfg.deny == ()
+
+
+def test_absolute_layer_path_is_still_read(tmp_path):
+    """Regression: the cwd-relative guard must not break resolution through a
+    REAL layer. A per-agent config_dir resolves to an ABSOLUTE path (ties the
+    behavior to the exact mechanism the fix checks) and must still be read."""
+    d = tmp_path / "agentdir"
+    d.mkdir()
+    (d / "plugin_config.yaml").write_text("enabled: false\n", encoding="utf-8")
+    prof = AgentProfile(agent_id="default", name="d", description="", config_dir=d)
+
+    resolved = prof._resolve("plugin_config.yaml")
+    assert resolved.is_absolute()
+    assert prof.load_plugin_config().enabled is False

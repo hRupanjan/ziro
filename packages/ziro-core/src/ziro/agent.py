@@ -356,25 +356,42 @@ class Agent:
     def graph(self) -> Any:
         """The live compiled LangGraph (a Runnable) — includes THIS session's
         checkpointer. Requires the session to be open. For mounting inside a host
-        graph that owns its own persistence, prefer ``as_runnable()``."""
+        graph that owns its own persistence, prefer ``as_runnable()``.
+
+        ``plugin_gate`` is pre-bound at build from this agent's resolved plugin
+        policy (``SpecProfile``/``AgentProfile`` → off-by-default for a code-first
+        agent) — the host must **not** supply it; a host-supplied ``thread_id`` /
+        ``user_id`` / ``agent_id`` still merges in normally alongside it."""
         if not self._opened:
             self.open()
-        return self._ensure_runner().graph
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        r = self._ensure_runner()
+        assert r.graph is not None  # self.open() above ran session(), which builds it
+        gate = _resolve_plugin_gate(r.profile)
+        return r.graph.with_config({"configurable": {"plugin_gate": gate}})
 
     def as_runnable(self) -> Any:
         """A compiled LangGraph Runnable with **no checkpointer**, for composition
         into a host graph that provides its own persistence (avoids a
         nested-checkpointer conflict). The host must supply the ``configurable``
-        keys the graph reads: ``thread_id`` / ``user_id`` / ``agent_id``."""
+        keys the graph reads: ``thread_id`` / ``user_id`` / ``agent_id``.
+        ``plugin_gate`` is pre-bound at build from this agent's resolved plugin
+        policy — the host does not (and must not) supply it, so an embedded
+        code-first agent stays hermetic (zero plugins unless ``plugins=`` asked
+        for them) regardless of what configurable keys the host passes."""
         if not self._opened:
             self.open()
         from ziro.graph.graph import build_graph
+        from ziro.plugins.discovery import _resolve_plugin_gate
 
         r = self._ensure_runner()
         assert r._store is not None  # open() ran session(), which sets the store
-        return build_graph(
+        gate = _resolve_plugin_gate(r.profile)
+        graph = build_graph(
             r._build_llm(), r._store, None, registry=r._registry, profile=r.profile
         )
+        return graph.with_config({"configurable": {"plugin_gate": gate}})
 
 
 def _normalize_plugins(
