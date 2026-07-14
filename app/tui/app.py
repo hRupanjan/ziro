@@ -434,7 +434,7 @@ class ZiroTUI(App):
         # gives the idle pane its "(none)" baseline. A StateChanged([], []) here would
         # no-op (values already equal the store defaults → reactive doesn't fire),
         # leaving the pane blank. The store path takes over once a turn streams state.
-        self.query_one(SidePane).update_state([], [])
+        self.query_one(SidePane).update_state([], [], [])
         self.query_one(ChatInput).focus()
         # F25: poll background-warm progress (embedding model + MCP connect) and show
         # an honest indicator in the footer until both settle, then stop polling.

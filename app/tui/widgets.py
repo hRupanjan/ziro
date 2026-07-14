@@ -309,16 +309,19 @@ class SidePane(Static):
     last_text: str = ""
 
     def _bind_store(self, store: "UIStore") -> None:
-        """Repaint from the store whenever todos or active_tools change."""
+        """Repaint from the store whenever todos, active_tools or active_plugins change."""
         def _repaint(_value: object = None) -> None:
-            self.update_state(list(store.todos), list(store.active_tools))
+            self.update_state(
+                list(store.todos), list(store.active_tools), list(store.active_plugins))
         self.watch(store, "todos", _repaint, init=False)
         self.watch(store, "active_tools", _repaint, init=False)
+        self.watch(store, "active_plugins", _repaint, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into update_state markup, so repaint from current store values).
         self.watch(store, "theme", _repaint, init=False)
 
-    def update_state(self, todos: list, active_tools: list[str]) -> None:
+    def update_state(self, todos: list, active_tools: list[str],
+                     active_plugins: list[str] = ()) -> None:
         p = active()
 
         # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
@@ -345,6 +348,11 @@ class SidePane(Static):
         lines += ["", f"[b][{p.secondary}]Active tools[/{p.secondary}][/b]"]
         if active_tools:
             lines += [f"  [dim]-[/dim] {n}" for n in active_tools]
+        else:
+            lines.append("  [dim](none)[/dim]")
+        lines += ["", f"[b][{p.secondary}]Active plugins[/{p.secondary}][/b]"]
+        if active_plugins:
+            lines += [f"  [dim]-[/dim] {n}" for n in active_plugins]
         else:
             lines.append("  [dim](none)[/dim]")
         text = "\n".join(lines)
