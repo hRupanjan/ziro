@@ -45,6 +45,7 @@ from app.tui.widgets import escape_markup as markup_escape
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
+    PluginsChanged,
     SessionSwitched,
     StartupTicked,
     StateChanged,
@@ -515,6 +516,9 @@ class ZiroTUI(App):
 
     def on_theme_changed(self, msg: ThemeChanged) -> None:
         self.store.theme = msg.theme
+
+    def on_plugins_changed(self, msg: PluginsChanged) -> None:
+        self.store.active_plugins = msg.active_plugins
 
     def _tick_startup(self) -> None:
         if self.runner is None:

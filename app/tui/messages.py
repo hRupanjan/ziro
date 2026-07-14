@@ -55,3 +55,12 @@ class ThemeChanged(Message):
     def __init__(self, *, theme: str) -> None:
         self.theme = theme
         super().__init__()
+
+
+class PluginsChanged(Message):
+    """The current thread's active-plugin list changed (not part of the graph
+    stream — pushed from the plugin layer on attach/switch/toggle)."""
+
+    def __init__(self, *, active_plugins: list) -> None:
+        self.active_plugins = active_plugins
+        super().__init__()
