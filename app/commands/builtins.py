@@ -347,10 +347,17 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
     ``ZiroTUI._replay_history``. A silent no-op on an empty/new thread."""
     from langchain_core.messages import AIMessage, HumanMessage
 
+    from app.commands.prompt_macros import plugin_command_label
+
     msgs = await session.get_state_messages()
     lines: list[tuple[str, str]] = []
     for m in msgs:
         if isinstance(m, HumanMessage):
+            pname = m.additional_kwargs.get("ziro_plugin_command")
+            if pname:
+                lines.append(("plugin", plugin_command_label(
+                    pname, m.additional_kwargs.get("ziro_plugin_args", ""))))
+                continue
             role = "You"
         elif isinstance(m, AIMessage):
             role = "Agent"
@@ -367,7 +374,10 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
         f"{len(tail)} message(s) —[/dim]"
     )
     for role, text in tail:
-        console.print(f"[dim]{role}:[/dim] {text}")
+        if role == "plugin":
+            console.print(f"[dim]{text}[/dim]")   # `text` is already the full chip
+        else:
+            console.print(f"[dim]{role}:[/dim] {text}")
 
 
 def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:

@@ -46,8 +46,20 @@ def threads_for(user_id: str, flavour: str | None = None) -> list[tuple[str, dic
 
 
 def title_from_content(content: object) -> str:
-    """First-message text → a ≤60-char, whitespace-collapsed title. Handles the
-    multimodal block-list form of ``HumanMessage.content``."""
+    """First-message text → a ≤60-char, whitespace-collapsed title.
+
+    Accepts a raw content value (str / multimodal block-list) OR a message-like object.
+    A plugin-command message (carrying a ``ziro_plugin_command`` tag in
+    ``additional_kwargs``) titles as ``▶ <command>`` — otherwise its huge
+    note+template body would become the title (ugly, and its ``[...]`` brackets used
+    to crash the footer). Any other message-like object is unwrapped to its
+    ``.content``."""
+    kwargs = getattr(content, "additional_kwargs", None)
+    if isinstance(kwargs, dict):
+        pname = kwargs.get("ziro_plugin_command")
+        if pname:
+            return f"▶ {pname}"[:_TITLE_MAX]
+        content = getattr(content, "content", content)
     if isinstance(content, list):
         text = " ".join(
             b.get("text", "") for b in content

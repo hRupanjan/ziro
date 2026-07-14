@@ -237,3 +237,42 @@ def test_footer_shows_mcp_counts_and_failures():
     f.set_startup({"model_ready": True, "mcp_done": True, "mcp_total": 5,
                    "mcp_connected": 5, "mcp_error": 0, "ready": True})
     assert "MCP" not in f.last_text
+
+
+def test_escape_markup_escapes_every_open_bracket():
+    """The crux of the crash: rich/textual escape helpers leave a lone/uppercase '['
+    (e.g. '[Context:') alone, but Textual's visualize parser still chokes on it.
+    escape_markup escapes EVERY '[' so no data can ever open a tag."""
+    from app.tui.widgets import escape_markup
+
+    assert escape_markup("[Context: hi") == r"\[Context: hi"   # rich.escape leaves this AS-IS
+    assert escape_markup("plain") == "plain"
+    assert escape_markup("[dim]x[/dim]") == r"\[dim]x\[/dim]"   # EVERY '[' escaped (both)
+
+
+def test_footer_survives_unclosed_bracket_title_full_render_path():
+    """THE regression: an UNCLOSED '[Context: …' thread title (a plugin fallback title)
+    plus the startup prefix + token markup crashed Textual's visualize with a
+    MarkupError on resume. Drive the exact failing path: set_session → set_startup →
+    update_usage. (The prior rich.markup.escape "fix" did NOT prevent this.)"""
+    from app.tui.widgets import StatusFooter
+
+    f = StatusFooter()
+    f.set_session(
+        agent="Generalist",
+        thread="[Context: the command below is from a Claude-Code plugin run",  # UNCLOSED '['
+        model="minimax/minimax-m3", provider="openrouter", effort="default",
+    )
+    f.set_startup({"model_ready": True, "mcp_done": False, "mcp_total": 3,
+                   "mcp_connected": 2, "mcp_error": 0, "ready": False})
+    f.update_usage({"usage": {"total_tokens": 7295}})  # ← raised MarkupError before the fix
+    assert "Context:" in f.last_text
+
+
+def test_header_survives_unclosed_bracket_in_agent():
+    from app.tui.widgets import HeaderBar
+
+    h = HeaderBar()
+    h.set_session(agent="[Context: weird agent", model="m",
+                  flavour="chat", provider="openrouter")
+    assert "Context:" in h.last_text  # rendered (escaped), did not raise

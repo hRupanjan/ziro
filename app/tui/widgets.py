@@ -33,6 +33,20 @@ if TYPE_CHECKING:
     from app.tui.store import UIStore
 
 
+def escape_markup(value: object) -> str:
+    """Escape EVERY ``[`` so data (thread titles, agent/model ids) can never inject
+    Textual markup into a header/footer built as a markup string.
+
+    ``rich.markup.escape`` AND ``textual.markup.escape`` only escape *recognised
+    complete tags*, so a lone ``[Context: …`` (uppercase, unclosed — e.g. a plugin
+    fallback title) slips through them, yet Textual's own ``visualize`` render parser
+    then treats it as an open tag against a later ``]`` and raises ``MarkupError`` —
+    crashing the footer (and the app on resume). Escaping every ``[`` to ``\\[`` (a
+    literal ``[`` in Textual markup) is the robust fix; verified through the real
+    ``Static.update`` path against both escape helpers, which do NOT prevent the crash."""
+    return str(value).replace("[", r"\[")
+
+
 class ChatInput(TextArea):
     """Multiline chat input.
 
@@ -111,16 +125,19 @@ class HeaderBar(Static):
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None, flavour: str | None = None,
                     provider: str | None = None) -> None:
+        # Escape EVERY '[' in data (agent/model/flavour/provider/effort) — see
+        # ``escape_markup``; only our literal tags below are markup.
         primary = active().primary
         steel = active().secondary
-        eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
+        eff = f" [dim]·[/dim] [dim]think: {escape_markup(effort)}[/dim]" if effort else ""
         # The flavour is the top-level container — show it as an amber badge before
         # the agent it scopes (``flavour › agent / model``). Omitted when unset.
-        fl = f"[b][{primary}]{flavour}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
-        prov = f" [dim]({provider})[/dim]" if provider else ""
+        fl = f"[b][{primary}]{escape_markup(flavour)}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
+        prov = f" [dim]({escape_markup(provider)})[/dim]" if provider else ""
         text = (
             f"[b]ZIRO[/b]    {fl}"
-            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{prov}{eff}"
+            f"[{steel}]{escape_markup(agent)}[/{steel}] [dim]/[/dim] "
+            f"[dim]{escape_markup(model)}[/dim]{prov}{eff}"
         )
         self.last_text = text
         self.update(text)
@@ -657,10 +674,14 @@ class StatusFooter(Static):
 
     def set_session(self, *, agent: str, thread: str, model: str,
                     effort: str | None = None, provider: str | None = None) -> None:
-        eff = f"  |  think: {effort or 'default'}"
-        prov = f" ({provider})" if provider else ""
+        # Escape EVERY '[' in data (thread title / agent / model / …) — see
+        # ``escape_markup``: rich/textual escape helpers under-escape a lone '[Context:'
+        # and Textual's visualize parser then crashes the footer.
+        eff = f"  |  think: {escape_markup(effort or 'default')}"
+        prov = f" ({escape_markup(provider)})" if provider else ""
         self._session_line = (
-            f"agent: {agent}  |  thread: {thread}  |  model: {model}{prov}{eff}"
+            f"agent: {escape_markup(agent)}  |  thread: {escape_markup(thread)}  |  "
+            f"model: {escape_markup(model)}{prov}{eff}"
         )
         self._recompose()
 

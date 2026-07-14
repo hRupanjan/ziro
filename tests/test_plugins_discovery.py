@@ -351,15 +351,35 @@ def test_enabled_plugin_command_specs_excludes_disabled(tmp_path: Path, monkeypa
     assert discovery.enabled_plugin_command_specs() == []
 
 
-def test_enabled_plugin_command_specs_skips_shell_macro(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_command_specs_surfaces_shell_macro_stripped(tmp_path: Path, monkeypatch):
+    """A shell-driven command now SURFACES (coherent plugin), but its un-runnable
+    !bash forms are stripped from the template ziro sends the model."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
-    # A template with the CC inline-bash `!`...`` syntax carries a shell_exec grant.
     _make_plugin_with_command(tmp_path / "plugins", "mp", "danger", "Current dir: !`pwd`")
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
-    assert discovery.enabled_plugin_command_specs() == []  # inert until trust (F33.4/F34)
+    specs = discovery.enabled_plugin_command_specs()
+    assert [sid for sid, _, _ in specs] == ["mp:danger"]   # surfaced, not skipped
+    template = specs[0][1]
+    assert "!`" not in template and "pwd" not in template   # shell stripped
+
+
+def test_strip_shell_blocks_removes_forms_and_keeps_arguments():
+    from ziro.plugins.discovery import _strip_shell_blocks
+
+    # fenced ```! block carrying $ARGUMENTS → replaced by $ARGUMENTS (args still flow)
+    fenced = 'Run:\n\n```!\n./setup.sh $ARGUMENTS\n```\n\nThen work.'
+    out = _strip_shell_blocks(fenced)
+    assert "```!" not in out and "setup.sh" not in out
+    assert "$ARGUMENTS" in out and "Then work." in out
+    # fenced block without $ARGUMENTS → removed outright
+    assert "```!" not in _strip_shell_blocks("a\n```!\necho hi\n```\nb")
+    # inline !`cmd` removed
+    assert _strip_shell_blocks("dir: !`pwd` end").replace("  ", " ").strip() == "dir:  end".replace("  ", " ").strip()
+    # plain prose unchanged
+    assert _strip_shell_blocks("just prose") == "just prose"
 
 
 # --- F33.4: enabled plugin MCP servers surface (trust-gated) ----------------

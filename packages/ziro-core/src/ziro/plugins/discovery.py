@@ -15,6 +15,7 @@ parse failure is non-fatal. No torch, no graph.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
@@ -231,14 +232,30 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     return out
 
 
+_FENCED_BANG = re.compile(r"```!.*?```", re.DOTALL)   # a ```! … ``` execution block
+_INLINE_BANG = re.compile(r"!`[^`]*`")                # inline !`command`
+
+
+def _strip_shell_blocks(text: str) -> str:
+    """Drop the two Claude-Code shell-execution forms — ziro never runs them, so
+    leaving them in would send hollow shell text to the model. A removed block that
+    carried ``$ARGUMENTS`` is replaced by ``$ARGUMENTS`` so the user's args still
+    interpolate where the shell step was (e.g. ralph-loop's task); others are removed."""
+    def _repl(m: "re.Match[str]") -> str:
+        return "$ARGUMENTS" if "$ARGUMENTS" in m.group(0) else ""
+    return _INLINE_BANG.sub(_repl, _FENCED_BANG.sub(_repl, text))
+
+
 def enabled_plugin_command_specs() -> list[tuple[str, str, str]]:
     """``(namespaced_id, template, description)`` for every ENABLED plugin's
     ``commands/*.md`` (F33.3), so they surface as prompt-macro slash-commands. Id is
     ``<plugin>:<name>`` (lower-cased) so it never collides with a native/control
     command (which carry no colon) or across plugins; a disabled plugin drops out.
     Reads the built ``_REGISTRY`` only (None → []). A command carrying a
-    ``shell_exec`` grant (``!bash`` in the template) is skipped — shell macros stay
-    deferred to F33.4/F34 trust territory."""
+    ``shell_exec`` grant (``!bash`` in the template) now SURFACES too — skipping it
+    left a plugin like ralph-loop incoherent (start visible, cancel/help gone) — but
+    its un-runnable ``!bash`` forms are stripped from the template (see
+    ``_strip_shell_blocks``) so the model gets clean prose, not hollow shell text."""
     reg = _REGISTRY
     if reg is None:
         return []
@@ -248,9 +265,10 @@ def enabled_plugin_command_specs() -> list[tuple[str, str, str]]:
         for comp in p.components:
             if comp.kind != "command":
                 continue
-            if any(g.kind == "shell_exec" for g in comp.grants):
-                continue  # inert until trust exists (F33.4/F34)
-            template = str(comp.payload.get("template", ""))
+            # Surface every command (coherent plugins), but strip the un-runnable
+            # !bash forms so the model gets clean prose, not hollow shell text. The
+            # shell_exec grant stays as honest metadata for consent / `/plugins info`.
+            template = _strip_shell_blocks(str(comp.payload.get("template", "")))
             description = str(comp.payload.get("description", ""))
             out.append((f"{ns}:{comp.name.lower()}", template, description))
     return out

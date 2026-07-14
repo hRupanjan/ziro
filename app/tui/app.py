@@ -37,7 +37,10 @@ if TYPE_CHECKING:
     from ziro.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
-from textual.markup import escape as markup_escape
+# NB: NOT textual.markup.escape / rich.markup.escape — both leave a lone/unclosed '['
+# (e.g. a plugin fallback title "[Context: …") UNescaped, yet Textual's visualize parser
+# still crashes on it (MarkupError). escape_markup escapes EVERY '['.
+from app.tui.widgets import escape_markup as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
@@ -670,9 +673,17 @@ class ZiroTUI(App):
                 f"[dim]— resumed thread {self.runner.thread_id}: replaying "
                 f"{len(capped)} earlier messages —[/dim]"
             )
+        from app.commands.prompt_macros import plugin_command_label
+
         for m in capped:
             if isinstance(m, HumanMessage):
-                log.add_user(extract_text(m.content))
+                pname = m.additional_kwargs.get("ziro_plugin_command")
+                if pname:
+                    log.write(
+                        f"[dim]{markup_escape(plugin_command_label(pname, m.additional_kwargs.get('ziro_plugin_args', '')))}[/dim]"
+                    )
+                else:
+                    log.add_user(extract_text(m.content))
             elif isinstance(m, AIMessage):
                 text = extract_text(m.content)
                 if text:  # skip tool-call-only AIMessages (no text)
@@ -1527,8 +1538,9 @@ class ZiroTUI(App):
         if human is not None:
             self.runner.pending_human = None
             if cmd.source == "plugin":
-                label = f"▶ plugin · {cmd.name}" + (f" — {arg}" if arg else "")
-                log.write(f"[dim]{label}[/dim]")
+                from app.commands.prompt_macros import plugin_command_label
+
+                log.write(f"[dim]{markup_escape(plugin_command_label(cmd.name, arg))}[/dim]")
             else:
                 log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)
