@@ -28,13 +28,19 @@ Screen {
     background: $background;
 }
 
-/* Loader + command suggestions sit directly above the chatbox. */
+/* Loader + command suggestions sit directly above the chatbox. Rows must NOT
+   wrap: a wrapped help line eats a second physical line the MAX_ROWS budget
+   doesn't count, overflowing the box and clipping the lower rows. nowrap keeps
+   one physical line per row so the budget holds; ellipsis trims long help.
+   max-height fits the budget: 12 rows + up to 2 '↕ N more' hints + 2 border. */
 #suggestions {
     height: auto;
-    max-height: 14;
+    max-height: 16;
     padding: 0 2;
     background: $panel;
     border: round $secondary;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 #working {
