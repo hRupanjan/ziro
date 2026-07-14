@@ -6,6 +6,24 @@ import pytest
 from ziro.core.agent_profiles import AgentProfile
 from ziro.core.trust import DANGEROUS_PROJECT_FILES
 
+# An agent id that no config layer ships a plugin_config.yaml for. The `default`
+# agent DOES bundle one, which would shadow the "no layer supplies the file"
+# path these tests exist to exercise and silently render them vacuous — hence a
+# synthetic id, plus `_assert_no_layer_supplies_it()` below as a live guard.
+NO_BUNDLED_AGENT = "_gate_probe_"
+
+
+def _assert_no_layer_supplies_it(prof: AgentProfile) -> None:
+    """Precondition guard: prove `_resolve` really fell through every layer to
+    its cwd-relative sentinel. Without this, adding a bundled plugin_config.yaml
+    for this agent id would make the tests below pass for the wrong reason."""
+    resolved = prof._resolve("plugin_config.yaml")
+    assert not resolved.is_absolute(), (
+        f"a config layer now supplies plugin_config.yaml for "
+        f"{prof.agent_id!r} ({resolved}) — these tests no longer exercise the "
+        f"cwd-sentinel path; point NO_BUNDLED_AGENT at an agent without one"
+    )
+
 
 def test_plugin_config_is_a_dangerous_project_file():
     # An untrusted project must not be able to widen (or narrow) plugin policy.
@@ -13,10 +31,27 @@ def test_plugin_config_is_a_dangerous_project_file():
 
 
 def test_no_file_anywhere_is_all_unset(tmp_path):
-    prof = AgentProfile(agent_id="default", name="d", description="",
+    prof = AgentProfile(agent_id=NO_BUNDLED_AGENT, name="d", description="",
                         config_dir=tmp_path / "empty")
+    _assert_no_layer_supplies_it(prof)
     cfg = prof.load_plugin_config()
     assert cfg.enabled is None  # unset → surface default (plugins on) applies
+
+
+def test_bundled_generalist_policy_is_permissive():
+    """The shipped `default` (Generalist) plugin_config.yaml must stay
+    behavior-identical to no file at all: `enabled: true` with empty allow/deny
+    is permissive, exactly like an unset gate. A bundled `enabled: false` (or a
+    non-empty allow) would silently disable users' plugins on upgrade."""
+    from ziro.plugins.discovery import apply_plugin_gate
+
+    cfg = AgentProfile(agent_id="default", name="d", description="",
+                       config_dir=None).load_plugin_config()
+    assert cfg.enabled is True  # explicit, and permissive
+    assert cfg.allow == ()      # empty allow == "no allowlist", not "nothing"
+    assert cfg.deny == ()
+    ids = {"a/one", "b/two"}
+    assert apply_plugin_gate(ids, cfg) == ids  # a no-op gate, like today
 
 
 def test_per_agent_dir_wins(tmp_path):
@@ -58,18 +93,19 @@ def test_untrusted_project_layer_is_skipped(tmp_path, monkeypatch):
 
 
 # --- Finding 1 (final-review): cwd-relative fallback must never be read ------
-# This feature deliberately ships no bundled plugin_config.yaml, so on every
-# agent the lookup falls through every real layer and _resolve() (:160) lands
-# on its cwd-relative sentinel (`Path(filename)`). That sentinel skips the
-# trust gate above (which only guards the `.ziro/` layer) — so an untrusted
+# Whenever NO config layer supplies plugin_config.yaml, _resolve() (:160) falls
+# through to its cwd-relative sentinel (`Path(filename)`). That sentinel skips
+# the trust gate above (which only guards the `.ziro/` layer) — so an untrusted
 # cloned repo could plant a root-level plugin_config.yaml one directory above
 # the correctly-skipped `.ziro/` layer and have it silently honored.
+# The `default` agent now bundles a copy, so these use NO_BUNDLED_AGENT (and
+# guard the precondition) to keep exercising the sentinel path for real.
 
 def test_cwd_relative_plugin_config_is_never_read(tmp_path, monkeypatch):
-    """No config layer supplies the file (the normal case for this feature), and
-    a plugin_config.yaml happens to sit in the process cwd: it must NOT be read.
-    Without the fix, this would resolve `enabled=False` / `deny=("*",)` — the
-    exact bypass the final-review reproduction demonstrated."""
+    """No config layer supplies the file, and a plugin_config.yaml happens to sit
+    in the process cwd: it must NOT be read. Without the fix, this would resolve
+    `enabled=False` / `deny=("*",)` — the exact bypass the final-review
+    reproduction demonstrated."""
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))  # isolate from real ~/.ziro
     workdir = tmp_path / "cwd"
     workdir.mkdir()
@@ -77,8 +113,9 @@ def test_cwd_relative_plugin_config_is_never_read(tmp_path, monkeypatch):
     (workdir / "plugin_config.yaml").write_text(
         "enabled: false\ndeny:\n  - '*'\n", encoding="utf-8")
 
-    prof = AgentProfile(agent_id="default", name="d", description="",
+    prof = AgentProfile(agent_id=NO_BUNDLED_AGENT, name="d", description="",
                         config_dir=tmp_path / "empty")  # no layer supplies the file
+    _assert_no_layer_supplies_it(prof)
     cfg = prof.load_plugin_config()
     assert cfg.enabled is None   # unset, NOT False — the cwd file was never opened
     assert cfg.deny == ()

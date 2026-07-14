@@ -157,6 +157,26 @@ at `PACKAGE_ROOT`, so a bundled file would win over the surface default on every
 lookup and silently defeat SDK-default-off. The bundled layer must carry no such
 file — its absence is what lets the surface default apply.
 
+> **Superseded (post-implementation).** The rationale above is **wrong**, and the
+> constraint has been relaxed. A bundled file cannot defeat SDK-default-off:
+> that default lives in `SpecProfile.load_plugin_config()`, which never calls
+> `_resolve` and never reads a config file at all — so no bundled file, at any
+> layer, can reach it. `agents/default/plugin_config.yaml` now ships as the
+> Generalist's documented default. Two real constraints replace the imagined one:
+>
+> 1. **A bundled copy must be behavior-identical to no file** — `enabled: true`
+>    with empty `allow`/`deny` is permissive, exactly like an unset gate. A
+>    bundled `enabled: false` or a non-empty `allow` would silently disable
+>    users' plugins on upgrade. Pinned by
+>    `test_bundled_generalist_policy_is_permissive`.
+> 2. **A bundled copy shadows `_resolve`'s cwd sentinel for that agent**, which
+>    would silently make the Finding-1 security regression tests vacuous. They
+>    therefore use a synthetic `NO_BUNDLED_AGENT` id plus a precondition guard
+>    that fails loudly if a layer ever starts supplying the file for it.
+>
+> Precedence is unaffected: a project or user copy still beats the bundled one,
+> which remains the last resort.
+
 Implementing SDK-default-off in `SpecProfile` rather than in
 `effective_active_ids` keeps the active-set walk surface-agnostic.
 
