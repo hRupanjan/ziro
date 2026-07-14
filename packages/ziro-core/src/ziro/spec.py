@@ -88,7 +88,12 @@ class AgentSpec:
     (reflection policy; store stays the sqlite/postgres default) or ``None``.
     ``guardrails`` (injected backend objects) takes precedence over
     ``guardrail_policy`` (a YAML-shaped ``PolicyConfig``, produced by
-    ``ziro.profiles.load``)."""
+    ``ziro.profiles.load``).
+
+    ``plugins`` is the plugin policy gate; ``None`` means the surface default
+    applies, which for a spec-driven agent is OFF (hermetic — a code-first agent
+    must not inherit whatever plugins the developer happens to have installed).
+    """
 
     name: str = "custom"
     description: str = ""
@@ -108,3 +113,4 @@ class AgentSpec:
     mcp_servers: Mapping[str, dict] | None = None
     hooks: "HooksConfig | None" = None
     reasoning_effort: str | None = None
+    plugins: PluginConfig | None = None

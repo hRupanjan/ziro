@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from ziro.memory.models import MemoryConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
+    from ziro.spec import PluginConfig
     from ziro.subagents.models import SpawnPolicy
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
@@ -219,6 +220,18 @@ class SpecProfile:
         from ziro.core.config import load_fs_config
 
         return load_fs_config(_MISSING)
+
+    def load_plugin_config(self) -> "PluginConfig":
+        """Plugin policy for a spec-driven agent. **Defaults to OFF** — a code-first
+        agent surfaces zero plugins unless ``plugins=`` asked for them, so the same
+        script behaves identically on two machines regardless of what is installed.
+        Deliberately does NOT fall through to ``_MISSING``/library defaults: the
+        library default (``PluginConfig()``, unset) would mean "plugins on"."""
+        from ziro.spec import PluginConfig
+
+        if self.spec.plugins is not None:
+            return self.spec.plugins
+        return PluginConfig(enabled=False)
 
     def load_shell_config(self) -> "ShellConfig":
         from ziro.core.config import load_shell_config

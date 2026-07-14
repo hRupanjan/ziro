@@ -36,7 +36,7 @@ from typing import (
 )
 
 from ziro.capabilities.handle import CapabilitiesHandle
-from ziro.spec import AgentSpec, Guardrails, ToolConfig
+from ziro.spec import AgentSpec, Guardrails, PluginConfig, ToolConfig
 from ziro.types import StreamEvent
 
 if TYPE_CHECKING:
@@ -377,6 +377,21 @@ class Agent:
         )
 
 
+def _normalize_plugins(
+    plugins: "Union[PluginConfig, bool, Sequence[str], None]",
+) -> "PluginConfig | None":
+    """Normalize the ``plugins=`` shorthand to a ``PluginConfig``, mirroring how
+    ``tools=`` normalizes to ``ToolConfig``. ``None`` stays None so ``SpecProfile``
+    can apply the SDK's default-off surface default."""
+    from ziro.spec import PluginConfig
+
+    if plugins is None or isinstance(plugins, PluginConfig):
+        return plugins
+    if isinstance(plugins, bool):
+        return PluginConfig(enabled=plugins)
+    return PluginConfig(enabled=True, allow=tuple(plugins))
+
+
 def create_agent(
     *,
     spec: AgentSpec | None = None,
@@ -393,6 +408,7 @@ def create_agent(
     mcp_servers: Optional[dict] = None,
     hooks: "Union[HooksConfig, Sequence[HookSpec], None]" = None,
     reasoning_effort: Optional[str] = None,
+    plugins: "Union[PluginConfig, bool, Sequence[str], None]" = None,
     name: str = "custom",
     description: str = "",
     user: Optional[str] = None,
@@ -406,6 +422,7 @@ def create_agent(
     field_kwargs = (
         llm, system_prompt, soul_prompt, tools, guardrails, memory, checkpointer,
         compaction, permissions, subagents, mcp_servers, hooks, reasoning_effort,
+        plugins,
     )
     if spec is not None:
         if any(v is not None for v in field_kwargs) or name != "custom" or description:
@@ -435,6 +452,7 @@ def create_agent(
             permissions=permissions, subagents=cast("SpawnPolicy | None", spawn),
             mcp_servers=mcp_servers, hooks=cast("HooksConfig | None", hooks_cfg),
             reasoning_effort=reasoning_effort,
+            plugins=_normalize_plugins(plugins),
         )
     return Agent(spec, user=user, thread=thread, on_interrupt=on_interrupt)
 
