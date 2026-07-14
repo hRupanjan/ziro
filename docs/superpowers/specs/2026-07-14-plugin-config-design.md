@@ -3,7 +3,7 @@
 **Date:** 2026-07-14
 **Status:** implemented (see `docs/superpowers/plans/2026-07-14-plugin-config.md`)
 
-**Implementation note (post-hoc, Task 9):** two details below shifted during
+**Implementation note (post-hoc, Task 9):** three details below shifted during
 implementation and are corrected here rather than silently left wrong:
 
 1. **`_resolve_plugin_gate` lives in `ziro/plugins/discovery.py`, not
@@ -22,9 +22,26 @@ implementation and are corrected here rather than silently left wrong:
    `TurnRunner.__init__`, `ChatSession.__post_init__`); `WorkerPool`
    deliberately does not (a background job never installs plugins).
 
+3. **The Enforcement section's "the gate lands in exactly one place" no longer
+   holds, and its `Hooks | ziro/hooks/registry.py:50` row is wrong.** Four seams
+   (skills, subagents, MCP, macros) do funnel through
+   `effective_active_ids`/`active_ids_from_configurable`. **Hooks do not.**
+   `HookContext.config` is not the `RunnableConfig` — it is a flat dict
+   hand-picking only `user_id`/`agent_id`/`thread_id`, rebuilt at **seven**
+   sites, one of which (`graph/interrupts.py:99`) passes `{}` outright. So
+   `plugin_gate` never reaches `registry.py:50`, and a runtime gate there would
+   silently **fail open**. The hooks policy gate is therefore enforced by a
+   structurally distinct mechanism: `graph.py::_fold_plugin_hooks` calls
+   `apply_plugin_gate` on hook-owner plugin ids at **graph-build time**, so a
+   gate-denied plugin's hooks are never registered at all. `Hook.invoke`'s
+   `plugin_id` check at `registry.py:50` still runs, but it enforces only the
+   pre-existing per-thread *activation* state, never this file's *policy* gate.
+   The reasoning under "Enforcement" is sound; the "one place" claim and that
+   one table row are not.
+
 The rest of the Architecture section (the `PluginConfig` type, resolution
-chain, hooks-at-fold-time reasoning, file format, trust, and error handling)
-matches the shipped implementation as written.
+chain, file format, trust, and error handling) matches the shipped
+implementation as written.
 
 ## Problem
 
