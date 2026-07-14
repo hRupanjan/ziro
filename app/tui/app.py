@@ -759,14 +759,23 @@ class ZiroTUI(App):
 
     def action_open_plugins(self) -> None:
         """`/plugins` (no subcommand): open the scrollable Plugin panel — list plugins
-        and enable/disable one inline (persists + live hot-load)."""
+        and enable/disable one inline, scoped to the current thread (thread override +
+        live hot-load; the global default is untouched)."""
         if self.runner is None:
             self.query_one(TranscriptLog).write("[dim]engine still starting…[/dim]")
             return
         from app.tui.plugin_panel import PluginPanel
 
         self._hide_suggestions()
-        self.push_screen(PluginPanel(apply=self._apply_plugin_toggle, submit=self._submit))
+        self.push_screen(PluginPanel(
+            apply=self._apply_plugin_toggle, submit=self._submit,
+            is_active=lambda pid: pid in self._thread_active_ids()))
+
+    def _thread_active_ids(self) -> set[str]:
+        from ziro.plugins.discovery import effective_active_ids
+
+        tid = getattr(self.runner, "thread_id", None)
+        return effective_active_ids(tid)
 
     def _refresh_plugin_sidebar(self) -> None:
         """Post the current thread's active-plugin labels to the store (SidePane).
@@ -782,29 +791,18 @@ class ZiroTUI(App):
         self.post_message(PluginsChanged(active_plugins=labels))
 
     async def _apply_plugin_toggle(self, plugin_id: str, enable: bool) -> None:
-        """Persist a plugin's enabled flag, then run the same live hot-load a
-        `/plugins enable|disable` does: skills reindex + MCP reconcile + prompt-macro
-        re-register. Each step is best-effort so a toggle never wedges the panel."""
-        import asyncio
+        """Toggle a plugin FOR THE CURRENT THREAD: write a thread override, reconcile
+        MCP to the new active set, re-register macros, and refresh the sidebar. Each
+        step is best-effort so a toggle never wedges the panel."""
+        from ziro.state.threads_index import set_thread_plugin
 
-        from ziro.plugins import discovery
-
-        discovery.set_plugin_enabled(plugin_id, enable)
-        try:
-            from skills.loader import reindex_skills
-
-            await asyncio.to_thread(reindex_skills, force=True)
-        except Exception:  # noqa: BLE001
-            pass
-        mgr = getattr(self.runner, "mcp_manager", None)
-        prof = getattr(self.runner, "profile", None)
-        if mgr is not None and prof is not None:
-            from ziro.plugins.discovery import merge_plugin_mcp_servers
-
-            headless = not getattr(self.runner, "interactive", True)
+        tid = getattr(self.runner, "thread_id", None)
+        if tid is None:
+            return
+        set_thread_plugin(tid, plugin_id, enable)
+        if self.runner is not None:
             try:
-                await mgr.sync_servers(
-                    merge_plugin_mcp_servers(prof.load_mcp_config(), headless=headless))
+                await self.runner._resync_plugin_mcp()
             except Exception:  # noqa: BLE001
                 pass
         if self.commands is not None:
@@ -815,6 +813,7 @@ class ZiroTUI(App):
                 self.query_one(CommandSuggestions).set_commands(self.commands.all())
             except Exception:  # noqa: BLE001
                 pass
+        self._refresh_plugin_sidebar()
 
     def action_open_skills(self) -> None:
         """/skills: open a read-only popup listing the skills the agent can reach.

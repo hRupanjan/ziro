@@ -41,7 +41,7 @@ def make_submit(record: list):
     return _submit
 
 
-def _make_host(apply, submit):
+def _make_host(apply, submit, is_active=None):
     from textual.app import App, ComposeResult
     from textual.widgets import Static
 
@@ -54,7 +54,7 @@ def _make_host(apply, submit):
             yield Static("host")
 
         def on_mount(self) -> None:
-            self.push_screen(PluginPanel(apply=apply, submit=submit))
+            self.push_screen(PluginPanel(apply=apply, submit=submit, is_active=is_active))
 
     return Host()
 
@@ -73,7 +73,8 @@ async def test_panel_lists_plugins(monkeypatch):
     async def _apply(pid, enable):  # unused here
         return None
 
-    app = _make_host(_apply, make_submit([]))
+    # Thread-effective state (not p.enabled) drives the on/off glyph.
+    app = _make_host(_apply, make_submit([]), is_active=lambda pid: pid == "acme/foo")
     async with app.run_test() as pilot:
         await pilot.pause()
         table = app.screen.query_one("#plugin-table", DataTable)
@@ -92,7 +93,8 @@ async def test_disable_calls_apply(monkeypatch):
     async def _apply(pid, enable):
         calls.append((pid, enable))
 
-    app = _make_host(_apply, make_submit([]))
+    # Thread-effective state: active, so "d" (disable) should fire.
+    app = _make_host(_apply, make_submit([]), is_active=lambda pid: True)
     async with app.run_test() as pilot:
         await pilot.pause()
         app.screen.query_one("#plugin-table", DataTable).focus()
@@ -111,7 +113,8 @@ async def test_enable_disabled_plugin(monkeypatch):
     async def _apply(pid, enable):
         calls.append((pid, enable))
 
-    app = _make_host(_apply, make_submit([]))
+    # Thread-effective state: inactive, so "e" (enable) should fire.
+    app = _make_host(_apply, make_submit([]), is_active=lambda pid: False)
     async with app.run_test() as pilot:
         await pilot.pause()
         app.screen.query_one("#plugin-table", DataTable).focus()
@@ -130,7 +133,8 @@ async def test_toggle_noop_when_already_in_state(monkeypatch):
     async def _apply(pid, enable):
         calls.append((pid, enable))
 
-    app = _make_host(_apply, make_submit([]))
+    # Thread-effective state: already active, so "e" (enable) should no-op.
+    app = _make_host(_apply, make_submit([]), is_active=lambda pid: True)
     async with app.run_test() as pilot:
         await pilot.pause()
         app.screen.query_one("#plugin-table", DataTable).focus()

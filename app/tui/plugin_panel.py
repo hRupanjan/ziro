@@ -2,10 +2,12 @@
 
 A :class:`textual.screen.ModalScreen` that renders the discovered plugins
 (:func:`ziro.plugins.discovery.get_registry`) in a scrollable table and lets the
-user enable / disable one inline. A toggle persists via
-``discovery.set_plugin_enabled`` and then runs the same live hot-load the
-``/plugins`` command uses (skills reindex + MCP reconcile + prompt-macro
-re-register), so surfacing changes take effect without a restart.
+user enable / disable one inline **for the current thread**. The panel itself is
+state-agnostic — it renders on/off via an injected ``is_active`` callable (the
+app wires this to the thread-effective state, not a plugin's global ``enabled``
+flag) — and a toggle applies via the app-provided ``apply`` callable, which
+writes a thread override and reconciles MCP + prompt-macro surfacing, so
+changes take effect without a restart.
 
 Mirrors the F17 :class:`~app.tui.mcp_panel.McpPanel`: mutations run in a Textual
 worker (never the UI thread) and are marshalled onto the graph loop through a
@@ -54,10 +56,12 @@ class PluginPanel(ModalScreen[None]):
         ("f", "refresh", "Refresh"),
     ]
 
-    def __init__(self, apply: Apply, submit: Submit) -> None:
+    def __init__(self, apply: Apply, submit: Submit,
+                 is_active: Callable[[str], bool] | None = None) -> None:
         super().__init__()
         self._apply = apply
         self._submit = submit
+        self._is_active = is_active or (lambda pid: True)
         self._busy: set[str] = set()  # plugin ids with an in-flight toggle
 
     def compose(self) -> ComposeResult:
@@ -105,7 +109,7 @@ class PluginPanel(ModalScreen[None]):
         busy = p.id in self._busy
         if busy:
             state = f"[{pal.primary}]◐ …[/{pal.primary}]"
-        elif p.enabled:
+        elif self._is_active(p.id):
             state = f"[{pal.secondary}]● on[/{pal.secondary}]"
         else:
             state = f"[{pal.muted}]○ off[/{pal.muted}]"
@@ -165,12 +169,12 @@ class PluginPanel(ModalScreen[None]):
         pid = self._selected()
         p = self._plugin(pid) if pid else None
         if p is not None:
-            self.action_act(not p.enabled)
+            self.action_act(not self._is_active(p.id))
 
     def action_act(self, enable: bool) -> None:
         pid = self._selected()
         p = self._plugin(pid) if pid else None
-        if p is None or pid in self._busy or p.enabled == enable:
+        if p is None or pid in self._busy or self._is_active(p.id) == enable:
             return
         self._busy.add(p.id)
         self._render_table()  # show the spinner immediately
