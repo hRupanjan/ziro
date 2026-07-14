@@ -353,35 +353,35 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
         """A YAML list of strings is the only valid shape for a ``plugin_config.yaml``
         list field. Reject a bare scalar (e.g. ``allow: cc/ralph-loop``) instead of
         letting ``tuple(...)`` silently iterate a string into single-character
-        garbage — that's a typo, not a one-element list."""
+        garbage — that's a typo, not a one-element list. Reject non-string items
+        too (e.g. ``allow: [foo, [nested, list]]``): coercing every item through
+        ``str()`` would turn a nested list or number into a plausible-looking but
+        wrong plugin id/glob — the same silent-misparse failure the list-shape
+        check above exists to prevent, one level deeper."""
         if value is None:
             return ()
         if not isinstance(value, list):
             raise TypeError(f"{field!r} must be a list, got {type(value).__name__}")
-        return tuple(str(item) for item in value)
+        for item in value:
+            if not isinstance(item, str):
+                raise TypeError(
+                    f"{field!r} items must all be strings, got {type(item).__name__}"
+                )
+        return tuple(value)
 
     path = Path(path) if path is not None else Path("plugin_config.yaml")
     data: dict = {}
-    if path.exists():
-        try:
+    try:
+        if path.exists():
             with path.open(encoding="utf-8") as f:
                 data = yaml.safe_load(f) or {}
             if not isinstance(data, dict):
                 raise TypeError(f"expected a mapping, got {type(data).__name__}")
-            unknown = set(data) - {"enabled", "allow", "deny", "preapproved_marketplaces"}
-            if unknown:
-                raise ValueError(f"unknown key(s): {', '.join(sorted(unknown))}")
-        except Exception as exc:  # noqa: BLE001 — fail closed, loudly (see docstring)
-            warnings.warn(
-                f"Could not load {path}: {exc}. Disabling all plugins for safety "
-                f"— fix the file to re-enable them.",
-                UserWarning,
-                stacklevel=2,
-            )
-            return PluginConfig(enabled=False)
-    if overrides:
-        data = {**data, **overrides}
-    try:
+        if overrides:
+            data = {**data, **overrides}
+        unknown = set(data) - {"enabled", "allow", "deny", "preapproved_marketplaces"}
+        if unknown:
+            raise ValueError(f"unknown key(s): {', '.join(sorted(unknown))}")
         enabled = data.get("enabled")
         if enabled is not None and not isinstance(enabled, bool):
             raise TypeError(f"'enabled' must be a boolean, got {type(enabled).__name__}")
@@ -393,9 +393,10 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
                 data.get("preapproved_marketplaces"), "preapproved_marketplaces"
             ),
         )
-    except Exception as exc:  # noqa: BLE001 — bad field types fail closed too
+    except Exception as exc:  # noqa: BLE001 — fail closed, loudly (see docstring)
         warnings.warn(
-            f"Invalid {path}: {exc}. Disabling all plugins for safety.",
+            f"Could not load {path}: {exc}. Disabling all plugins for safety "
+            f"— fix the file to re-enable them.",
             UserWarning,
             stacklevel=2,
         )

@@ -117,3 +117,27 @@ def test_bad_override_value_fails_closed_and_warns(tmp_path):
     with pytest.warns(UserWarning, match="plugin_config.yaml"):
         cfg = load_plugin_config(p, overrides={"allow": "not-a-list"})
     assert cfg.enabled is False
+
+
+def test_unknown_key_via_overrides_no_file_fails_closed(tmp_path):
+    with pytest.warns(UserWarning, match="nope.yaml"):
+        cfg = load_plugin_config(
+            tmp_path / "nope.yaml", overrides={"bogus_typo_key": True}
+        )
+    assert cfg.enabled is False
+
+
+def test_unknown_key_via_overrides_on_valid_file_fails_closed(tmp_path):
+    p = tmp_path / "plugin_config.yaml"
+    p.write_text("enabled: true\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+        cfg = load_plugin_config(p, overrides={"bogus_typo_key": True})
+    assert cfg.enabled is False
+
+
+def test_non_string_item_in_allow_fails_closed_and_warns(tmp_path):
+    p = tmp_path / "plugin_config.yaml"
+    p.write_text("allow:\n  - foo\n  - [nested, list]\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+        cfg = load_plugin_config(p)
+    assert cfg.enabled is False
