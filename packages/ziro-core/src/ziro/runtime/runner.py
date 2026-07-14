@@ -343,10 +343,14 @@ class TurnRunner:
         # F33.4: fold enabled plugins' MCP servers into the config (http/sse always;
         # stdio/subprocess only when the plugin is trusted). Headless (-p) runs never
         # spawn a plugin subprocess (fail-closed).
-        from ziro.plugins.discovery import merge_plugin_mcp_servers
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
 
         mcp_cfg = merge_plugin_mcp_servers(
-            self.profile.load_mcp_config(), headless=not self.interactive)
+            self.profile.load_mcp_config(), headless=not self.interactive,
+            active_ids=effective_active_ids(self.thread_id))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
         # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
@@ -575,6 +579,29 @@ class TurnRunner:
         self._config = self._build_config()
         if (provider, model) != prev and self._registry is not None:
             self._rebuild_graph()
+
+    async def _resync_plugin_mcp(self) -> None:
+        """Reconcile the live McpManager to THIS thread's active plugin set. Cheap
+        no-op when there is no manager. Best-effort — never raises. The TUI (task
+        D3) owns calling this after a thread switch; ``switch_thread``/``new_thread``
+        stay sync and do not schedule it themselves."""
+        mgr = getattr(self, "mcp_manager", None)
+        prof = getattr(self, "profile", None)
+        if mgr is None or prof is None:
+            return
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
+
+        headless = not getattr(self, "interactive", True)
+        active = effective_active_ids(self.thread_id)
+        merged = merge_plugin_mcp_servers(
+            prof.load_mcp_config(), headless=headless, active_ids=active)
+        try:
+            await mgr.sync_servers(merged)
+        except Exception:  # noqa: BLE001 — MCP reconcile is best-effort
+            pass
 
     def reset_langfuse(self) -> None:
         """After a stopped turn, hand the next turn a clean langfuse handler. A run
