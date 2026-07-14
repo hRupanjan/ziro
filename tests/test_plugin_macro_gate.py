@@ -16,7 +16,7 @@ def _session(thread_id="t1"):
 
 
 def test_macro_declined_when_plugin_inactive(monkeypatch):
-    monkeypatch.setattr(disc, "effective_active_ids", lambda tid: set())
+    monkeypatch.setattr(disc, "effective_active_ids", lambda tid, gate=None: set())
     cmd = make_prompt_command("ralph-loop:cancel", "do $ARGUMENTS", "", "cc/ralph-loop")
     s = _session()
     cmd.handler(s, "now", _Console())
@@ -24,7 +24,7 @@ def test_macro_declined_when_plugin_inactive(monkeypatch):
 
 
 def test_macro_runs_when_plugin_active(monkeypatch):
-    monkeypatch.setattr(disc, "effective_active_ids", lambda tid: {"cc/ralph-loop"})
+    monkeypatch.setattr(disc, "effective_active_ids", lambda tid, gate=None: {"cc/ralph-loop"})
     cmd = make_prompt_command("ralph-loop:cancel", "do $ARGUMENTS", "", "cc/ralph-loop")
     s = _session()
     cmd.handler(s, "now", _Console())

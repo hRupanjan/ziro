@@ -64,7 +64,7 @@ def test_expand_at_file_traversal_rejected(tmp_path: Path, monkeypatch):
 def test_make_prompt_command_sets_pending_human(monkeypatch):
     from ziro.plugins import discovery
 
-    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid: {"mp/mp"})
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
     cmd = make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter", "mp/mp")
     session = SimpleNamespace(pending_human=None, thread_id="t1")
     res = cmd.handler(session, "there", console=None)  # type: ignore[arg-type]
@@ -85,7 +85,7 @@ def test_make_prompt_command_declines_when_plugin_inactive(monkeypatch):
     for the full RED/GREEN pair; this one confirms the console notice too."""
     from ziro.plugins import discovery
 
-    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid: set())
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: set())
     cmd = make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter", "mp/mp")
     session = SimpleNamespace(pending_human=None, thread_id="t1")
     printed = []

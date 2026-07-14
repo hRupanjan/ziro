@@ -21,7 +21,7 @@ def test_runner_resync_uses_thread_active_ids(monkeypatch):
 
     monkeypatch.setattr("ziro.plugins.discovery.merge_plugin_mcp_servers", _merge)
     monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids",
-                        lambda tid: {"cc/y"})
+                        lambda tid, gate=None: {"cc/y"})
     r = object.__new__(runner_mod.TurnRunner)
     r.mcp_manager = _Mgr()
     r.profile = types.SimpleNamespace(load_mcp_config=lambda: {})

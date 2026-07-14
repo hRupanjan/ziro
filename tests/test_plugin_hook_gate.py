@@ -9,7 +9,7 @@ def _ctx(thread_id):
 
 
 def test_plugin_hook_noops_when_inactive(monkeypatch):
-    monkeypatch.setattr(disc, "effective_active_ids", lambda tid: set())
+    monkeypatch.setattr(disc, "effective_active_ids", lambda tid, gate=None: set())
     calls = []
     spec = HookSpec(name="cc/x:UserPromptSubmit:0", event=HookEvent.pre_turn,
                     python="tests.test_plugin_hook_gate:_record", plugin_id="cc/x")
@@ -21,7 +21,7 @@ def test_plugin_hook_noops_when_inactive(monkeypatch):
 
 
 def test_plugin_hook_runs_when_active(monkeypatch):
-    monkeypatch.setattr(disc, "effective_active_ids", lambda tid: {"cc/x"})
+    monkeypatch.setattr(disc, "effective_active_ids", lambda tid, gate=None: {"cc/x"})
     calls = []
     globals()["_record2"] = lambda ctx: calls.append(1)
     spec = HookSpec(name="cc/x:UserPromptSubmit:0", event=HookEvent.pre_turn,
@@ -31,7 +31,7 @@ def test_plugin_hook_runs_when_active(monkeypatch):
 
 
 def test_native_hook_never_gated(monkeypatch):
-    monkeypatch.setattr(disc, "effective_active_ids", lambda tid: set())
+    monkeypatch.setattr(disc, "effective_active_ids", lambda tid, gate=None: set())
     calls = []
     globals()["_record3"] = lambda ctx: calls.append(1)
     spec = HookSpec(name="native", event=HookEvent.pre_turn,

@@ -22,7 +22,7 @@ def test_resync_passes_thread_active_ids(monkeypatch):
 
     monkeypatch.setattr("ziro.plugins.discovery.merge_plugin_mcp_servers", _merge)
     monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids",
-                        lambda tid: {"cc/x"})
+                        lambda tid, gate=None: {"cc/x"})
 
     s = object.__new__(sess_mod.ChatSession)
     s.mcp_manager = _Mgr()
@@ -45,7 +45,7 @@ def test_resync_noop_without_manager(monkeypatch):
 
     monkeypatch.setattr("ziro.plugins.discovery.merge_plugin_mcp_servers", _merge)
     monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids",
-                        lambda tid: {"cc/x"})
+                        lambda tid, gate=None: {"cc/x"})
 
     s = object.__new__(sess_mod.ChatSession)
     s.mcp_manager = None
@@ -61,7 +61,7 @@ def test_resync_swallows_sync_error(monkeypatch):
     monkeypatch.setattr("ziro.plugins.discovery.merge_plugin_mcp_servers",
                         lambda cfg, *, headless=False, active_ids=None: {"servers": {}})
     monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids",
-                        lambda tid: {"cc/x"})
+                        lambda tid, gate=None: {"cc/x"})
 
     class _BoomMgr:
         async def sync_servers(self, cfg):

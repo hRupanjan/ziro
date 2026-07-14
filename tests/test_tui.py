@@ -363,7 +363,7 @@ async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
     from app.commands.prompt_macros import make_prompt_command
     from ziro.plugins import discovery
 
-    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid: {"mp/mp"})
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
     runner = _FakeRunner(reply="macro reply")
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -390,7 +390,7 @@ async def test_plugin_command_single_enter_and_labeled(monkeypatch):
     from app.commands.prompt_macros import make_prompt_command
     from ziro.plugins import discovery
 
-    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid: {"mp/mp"})
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
     runner = _FakeRunner(reply="ok")
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
