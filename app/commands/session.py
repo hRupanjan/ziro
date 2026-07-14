@@ -197,6 +197,10 @@ class ChatSession:
                 "flavour": self.flavour,
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
+                # plugin-config: the policy ceiling every surfacing seam filters
+                # the thread's active plugin set through (active_ids_from_configurable).
+                # None ⇒ no gating (today's behavior).
+                "plugin_gate": self.plugin_gate,
             },
         }
         if self.langfuse_handler is not None:
@@ -318,7 +322,7 @@ class ChatSession:
 
         mcp_cfg = merge_plugin_mcp_servers(
             profile.load_mcp_config(), headless=False,
-            active_ids=effective_active_ids(self.thread_id))
+            active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
         await self.mcp_manager.connect_all()
         self._bind_graph()
@@ -442,7 +446,7 @@ class ChatSession:
         # The REPL is always interactive (only TurnRunner carries a headless
         # mode) → headless=False, matching rebuild_for_agent's own merge.
         headless = False
-        active = effective_active_ids(self.thread_id)
+        active = effective_active_ids(self.thread_id, gate=self.plugin_gate)
         merged = merge_plugin_mcp_servers(
             prof.load_mcp_config(), headless=headless, active_ids=active)
         try:

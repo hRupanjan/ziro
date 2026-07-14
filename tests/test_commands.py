@@ -402,6 +402,9 @@ def test_make_config_shape():
         # SF-Task 2: no active_provider was set on this fake session — subagents
         # fall back to their own default when the parent carries none.
         "provider": None,
+        # plugin-config (Task 7b): FakeProfile has no load_plugin_config, so
+        # ChatSession.__post_init__ resolves plugin_gate to None (no gating).
+        "plugin_gate": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 

@@ -443,3 +443,289 @@ def test_tui_apply_plugin_toggle_disable_is_never_refused(monkeypatch):
 
     assert calls and calls[0][:2] == ("t1", "cc/x") and calls[0][2] is False
     assert notified == []  # disable never triggers the refusal notice
+
+
+# --- Task 7b: the five remaining gate-less sites (ChatSession + builtins + TUI) ----
+# TurnRunner threads `plugin_gate` into every `RunnableConfig`
+# (`runner.py:_build_config`) and every MCP-merge call site
+# (`_rebuild`/`_resync_plugin_mcp`). `ChatSession` (the REPL's parallel engine
+# driver) mirrored some of that wiring in an earlier wave (giving itself a real
+# `plugin_gate` attribute) but NOT all of it — `_make_config` built a
+# `configurable` dict with no `plugin_gate` key at all, so the skills seam
+# (`ziro.rag.retriever`) and the subagents seam (`ziro.subagents.tool`), both of
+# which read the gate via `active_ids_from_configurable`, were silently
+# ungated for every REPL turn. These tests close that gap end-to-end.
+
+def test_make_config_carries_the_plugin_gate():
+    """CRITICAL fix, site 1: `_make_config()`'s configurable dict must carry the
+    KEY `plugin_gate` (not just a falsy/absent value) equal to the session's
+    resolved gate — every REPL graph turn runs under this config."""
+    from app.commands.session import ChatSession
+
+    gate = PluginConfig(enabled=True, allow=("cc/x",))
+    session = ChatSession(
+        user_id="u1", profile=_FakeProfile(gate), thread_id="t1",
+        store=None, checkpointer=None,
+    )
+    cfg = session._make_config()
+    assert "plugin_gate" in cfg["configurable"]
+    assert cfg["configurable"]["plugin_gate"] == gate == session.plugin_gate
+
+
+def test_repl_config_gate_master_off_blocks_skills_and_subagents_seam(monkeypatch):
+    """The assertion that would have caught the whole class of bug: feed a REAL
+    ChatSession's `_make_config()` output straight into
+    `active_ids_from_configurable` — the exact function the skills seam
+    (`ziro.rag.retriever`) and the subagents seam (`ziro.subagents.tool`) call
+    with their `RunnableConfig["configurable"]` — and confirm a master-off gate
+    empties the active set, even though the plugin is genuinely active
+    (installed, no thread override, default-on global state)."""
+    import ziro.plugins.discovery as disc
+    from app.commands.session import ChatSession
+
+    _seed_active_plugin("cc/x")
+    monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+
+    # Sanity: with no gate this thread genuinely sees cc/x as active.
+    assert disc.effective_active_ids("t1") == {"cc/x"}
+
+    gate = PluginConfig(enabled=False)  # master-off: nothing permitted
+    session = ChatSession(
+        user_id="u1", profile=_FakeProfile(gate), thread_id="t1",
+        store=None, checkpointer=None,
+    )
+    cfg = session._make_config()
+
+    active = disc.active_ids_from_configurable(cfg["configurable"])
+    assert active == set()  # without the fix this would be {"cc/x"}
+
+
+def test_rebuild_for_agent_forwards_the_new_profiles_gate_to_mcp_merge(monkeypatch):
+    """Site 2: `rebuild_for_agent` must (a) re-resolve `plugin_gate` for the NEW
+    profile and (b) thread THAT gate into the MCP merge's `effective_active_ids`
+    call — and the re-resolution must happen BEFORE the merge call runs (ordering).
+    Uses a gate that DIFFERS from the old agent's, so a stale-gate regression
+    (keeping the previous agent's policy, or calling gate-less) is caught."""
+    import app.commands.session as sess_mod
+    from app.commands.session import ChatSession
+
+    old_gate = PluginConfig(enabled=True, allow=("cc/old",))
+    old_profile = _FakeProfile(old_gate)
+    old_profile.agent_id = "old-agent"
+
+    new_gate = PluginConfig(enabled=False)
+    new_profile = _FakeProfile(new_gate)
+    new_profile.agent_id = "researcher"
+    new_profile.load_mcp_config = lambda: {}
+    new_profile.load_tool_policy = lambda: {"core_tools": []}
+    new_profile.load_attachment_config = lambda: None
+
+    monkeypatch.setattr("ziro.core.agent_profiles.get_agent_profile", lambda aid: new_profile)
+    monkeypatch.setattr("ziro.core.config.get_agent_llm", lambda p, reasoning_effort=None: object())
+    monkeypatch.setattr("ziro.tools.bootstrap.build_local_registry", lambda store, profile: object())
+    monkeypatch.setattr("ziro.tools.bootstrap.register_subagent_tools", lambda *a, **k: None)
+    monkeypatch.setattr("ziro.subagents.orchestrator.SpawnContext", lambda **kw: object())
+    monkeypatch.setattr(sess_mod, "build_graph", lambda *a, **k: object())
+
+    class _FakeMcpManager:
+        def __init__(self, registry, cfg):
+            pass
+
+        async def connect_all(self):
+            return None
+
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager", _FakeMcpManager)
+
+    calls: dict = {}
+
+    def _spy_active_ids(tid, *, gate=None):
+        calls["active_ids_gate"] = gate
+        return set()
+
+    def _spy_merge(cfg, *, headless=False, active_ids=None):
+        calls["merge_active_ids"] = active_ids
+        return cfg
+
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", _spy_active_ids)
+    monkeypatch.setattr("ziro.plugins.discovery.merge_plugin_mcp_servers", _spy_merge)
+
+    session = ChatSession(
+        user_id="u1", profile=old_profile, thread_id="t1",
+        store=object(), checkpointer=object(),
+    )
+    assert session.plugin_gate == old_gate  # sanity: pre-switch gate
+
+    asyncio.run(session.rebuild_for_agent("researcher"))
+
+    # Re-resolved for the NEW profile (not stale, not None).
+    assert session.plugin_gate == new_gate
+    # Threaded into effective_active_ids BEFORE the merge call reads it — the
+    # ordering the brief calls out.
+    assert calls["active_ids_gate"] == new_gate
+    # And the merge call received exactly what effective_active_ids returned.
+    assert calls["merge_active_ids"] == set()
+
+
+def test_resync_plugin_mcp_forwards_the_session_gate(monkeypatch):
+    """Site 3: `ChatSession._resync_plugin_mcp` (the REPL's per-thread MCP
+    reconcile) must forward `self.plugin_gate` to `effective_active_ids`, not
+    call it gate-less — a gate-less call would silently re-admit a
+    gate-denied plugin's MCP servers on every thread switch."""
+    import types
+
+    import app.commands.session as sess_mod
+
+    calls: dict = {}
+
+    def _spy(tid, *, gate=None):
+        calls["tid"] = tid
+        calls["gate"] = gate
+        return set()
+
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", _spy)
+    monkeypatch.setattr(
+        "ziro.plugins.discovery.merge_plugin_mcp_servers",
+        lambda cfg, *, headless=False, active_ids=None: {"servers": {}},
+    )
+
+    class _Mgr:
+        async def sync_servers(self, cfg):
+            return ([], [])
+
+    gate = PluginConfig(enabled=False)
+    s = object.__new__(sess_mod.ChatSession)
+    s.mcp_manager = _Mgr()
+    s.profile = types.SimpleNamespace(load_mcp_config=lambda: {})
+    s.thread_id = "u_default_abcd1234"
+    s.plugin_gate = gate
+
+    asyncio.run(s._resync_plugin_mcp())
+
+    assert calls["tid"] == "u_default_abcd1234"
+    assert calls["gate"] == gate
+
+
+def test_plugin_hotload_coro_forwards_the_repl_sessions_gate(monkeypatch):
+    """Site 4, REPL surface: `builtins._plugin_hotload_coro` reuses
+    `_session_gate(session)` (reads `session.plugin_gate` directly for a
+    ChatSession), so a gate-denied plugin's MCP servers are never re-added by
+    a `/plugins` hot-load reconcile."""
+    import types
+
+    import app.commands.builtins as b
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
+
+    calls: dict = {}
+
+    def _spy(tid, *, gate=None):
+        calls["gate"] = gate
+        return set()
+
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", _spy)
+    monkeypatch.setattr(
+        "ziro.plugins.discovery.merge_plugin_mcp_servers",
+        lambda cfg, *, headless=False, active_ids=None: {"servers": {}},
+    )
+
+    class _Mgr:
+        async def sync_servers(self, cfg):
+            return ([], [])
+
+    gate = PluginConfig(enabled=False)
+    session = types.SimpleNamespace(
+        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: {}),
+        thread_id="t1", interactive=True, commands=None, plugin_gate=gate,
+    )
+
+    class _MuteConsole:
+        def print(self, *a, **k):
+            pass
+
+    asyncio.run(b._plugin_hotload_coro(session, _MuteConsole()))
+
+    assert calls["gate"] == gate
+
+
+def test_plugin_hotload_coro_forwards_the_tui_runners_gate(monkeypatch):
+    """Site 4, TUI surface: the same coroutine must ALSO work when `session` is
+    the TUI's `TurnRunner`-shaped object with no direct `plugin_gate` attribute
+    of its own — `_session_gate`'s `session.runner.plugin_gate` fallback."""
+    import types
+
+    import app.commands.builtins as b
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
+
+    calls: dict = {}
+
+    def _spy(tid, *, gate=None):
+        calls["gate"] = gate
+        return set()
+
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", _spy)
+    monkeypatch.setattr(
+        "ziro.plugins.discovery.merge_plugin_mcp_servers",
+        lambda cfg, *, headless=False, active_ids=None: {"servers": {}},
+    )
+
+    class _Mgr:
+        async def sync_servers(self, cfg):
+            return ([], [])
+
+    gate = PluginConfig(enabled=True, deny=("cc/*",))
+    session = types.SimpleNamespace(
+        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: {}),
+        thread_id="t1", interactive=True, commands=None,
+        runner=types.SimpleNamespace(plugin_gate=gate),
+    )
+
+    class _MuteConsole:
+        def print(self, *a, **k):
+            pass
+
+    asyncio.run(b._plugin_hotload_coro(session, _MuteConsole()))
+
+    assert calls["gate"] == gate
+
+
+def test_thread_active_ids_forwards_the_runners_gate(monkeypatch):
+    """Site 5 (minor, display coherence): `ZiroTUI._thread_active_ids` feeds
+    `PluginPanel`'s `is_active` callback — without the gate it would show a
+    gate-denied plugin as ON. Mirrors the already-gated `_refresh_plugin_sidebar`."""
+    import types
+
+    import app.tui.app as app_mod
+
+    calls: dict = {}
+
+    def _spy(tid, *, gate=None):
+        calls["tid"] = tid
+        calls["gate"] = gate
+        return set()
+
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", _spy)
+
+    gate = PluginConfig(enabled=False)
+    tui = object.__new__(app_mod.ZiroTUI)
+    tui.runner = types.SimpleNamespace(thread_id="t1", plugin_gate=gate)
+
+    result = tui._thread_active_ids()
+
+    assert calls["tid"] == "t1"
+    assert calls["gate"] == gate
+    assert result == set()
+
+
+def test_thread_active_ids_none_safe_when_runner_is_none():
+    """`self.runner` is None while the engine is still starting — must not
+    raise, and must resolve to a gate-less (permissive) call."""
+    import app.tui.app as app_mod
+
+    tui = object.__new__(app_mod.ZiroTUI)
+    tui.runner = None
+
+    assert tui._thread_active_ids() == set()

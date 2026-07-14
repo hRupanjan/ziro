@@ -775,7 +775,11 @@ class ZiroTUI(App):
         from ziro.plugins.discovery import effective_active_ids
 
         tid = getattr(self.runner, "thread_id", None)
-        return effective_active_ids(tid)
+        # plugin-config: mirror _refresh_plugin_sidebar just below — without the
+        # gate, PluginPanel's is_active callback would show a gate-denied plugin
+        # as ON. self.runner may be None (engine still starting).
+        gate = getattr(self.runner, "plugin_gate", None)
+        return effective_active_ids(tid, gate=gate)
 
     def _refresh_plugin_sidebar(self) -> None:
         """Post the current thread's active-plugin labels to the store (SidePane).

@@ -737,7 +737,15 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
             )
 
             headless = not getattr(session, "interactive", True)
-            active = effective_active_ids(getattr(session, "thread_id", None))
+            # plugin-config: thread the policy gate through — reused via
+            # `_session_gate` (reads `session.plugin_gate` for the REPL's
+            # ChatSession, else `session.runner.plugin_gate` for the TUI's
+            # TurnRunner) so a gate-denied plugin's MCP servers are never
+            # re-added by a hot-load reconcile from either surface.
+            from app.commands.prompt_macros import _session_gate
+
+            active = effective_active_ids(
+                getattr(session, "thread_id", None), gate=_session_gate(session))
             merged = merge_plugin_mcp_servers(
                 prof.load_mcp_config(), headless=headless, active_ids=active)
             try:
