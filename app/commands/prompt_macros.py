@@ -126,9 +126,10 @@ def make_prompt_command(name: str, template: str, description: str,
 
 
 def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:
-    """Register every enabled plugin's prompt-macro command into ``registry``.
+    """Register every installed plugin's prompt-macro command into ``registry``.
 
-    Forces the plugin registry to build (so a fresh process surfaces macros), then
+    Activation (enabled/disabled) is gated at dispatch time, not here. Forces the
+    plugin registry to build (so a fresh process surfaces macros), then
     registers each ``<plugin>:<name>`` command — but a name already taken by a
     native/control command WINS the clash and is left untouched. Plugin ids are
     namespaced with a colon, so in practice a clash only happens between two

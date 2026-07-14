@@ -324,9 +324,10 @@ def build_graph(
     from ziro.hooks import HookRegistry, HookRunner
 
     hooks_cfg = profile.load_hooks_config()
-    # F33.5: fold in enabled+trusted plugins' shell hooks — TOP-LEVEL builds only
-    # (a child/subagent build passes register_interrupt_runner=False and never
-    # inherits third-party hooks). Trust-gated + headless-inert inside the surfacer.
+    # F33.5: fold in installed+trusted plugins' shell hooks (gated per-thread at
+    # run time) — TOP-LEVEL builds only (a child/subagent build passes
+    # register_interrupt_runner=False and never inherits third-party hooks).
+    # Trust-gated + headless-inert inside the surfacer.
     if register_interrupt_runner:
         try:
             from ziro.plugins.discovery import enabled_plugin_hook_specs, get_registry

@@ -25,6 +25,8 @@ from textual.widgets import RichLog, Static, TextArea
 from app.tui.theme import active
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from textual.timer import Timer
 
     from app.commands.registry import Command
@@ -321,7 +323,7 @@ class SidePane(Static):
         self.watch(store, "theme", _repaint, init=False)
 
     def update_state(self, todos: list, active_tools: list[str],
-                     active_plugins: list[str] = ()) -> None:
+                     active_plugins: "Sequence[str]" = ()) -> None:
         p = active()
 
         # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
