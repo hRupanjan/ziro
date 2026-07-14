@@ -352,17 +352,19 @@ async def test_submitting_input_runs_turn_and_paints_reply():
         assert "rag:search_rag" in side.last_text
 
 
-async def test_prompt_macro_command_expands_and_runs_turn():
+async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
     """A plugin prompt-macro runs under '#': it expands its template into a user
     message and drives a normal turn (via runner.pending_human)."""
     from app.commands.prompt_macros import make_prompt_command
+    from ziro.plugins import discovery
 
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid: {"mp/mp"})
     runner = _FakeRunner(reply="macro reply")
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app.commands is not None
-        app.commands.register(make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter"))
+        app.commands.register(make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter", "mp/mp"))
 
         from app.tui.widgets import ChatInput
 
@@ -377,17 +379,19 @@ async def test_prompt_macro_command_expands_and_runs_turn():
         assert runner.pending_human is None  # consumed
 
 
-async def test_plugin_command_single_enter_and_labeled():
+async def test_plugin_command_single_enter_and_labeled(monkeypatch):
     """A fully-typed '#' plugin command fires on the FIRST Enter (even with the
     suggestion popup open) and is labeled in the transcript, not dumped raw."""
     from app.commands.prompt_macros import make_prompt_command
+    from ziro.plugins import discovery
 
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid: {"mp/mp"})
     runner = _FakeRunner(reply="ok")
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app.commands is not None
-        app.commands.register(make_prompt_command("mp:go", "DO IT", "go"))
+        app.commands.register(make_prompt_command("mp:go", "DO IT", "go", "mp/mp"))
         from app.tui.widgets import ChatInput, CommandSuggestions, TranscriptLog
 
         inp = app.query_one(ChatInput)
@@ -416,7 +420,7 @@ async def test_slash_plugin_command_redirects_in_tui():
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app.commands is not None
-        app.commands.register(make_prompt_command("mp:greet", "Hi", "greeter"))
+        app.commands.register(make_prompt_command("mp:greet", "Hi", "greeter", "mp/mp"))
         from app.tui.widgets import ChatInput, TranscriptLog
 
         inp = app.query_one(ChatInput)

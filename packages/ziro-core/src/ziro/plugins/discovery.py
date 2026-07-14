@@ -257,31 +257,19 @@ def _strip_shell_blocks(text: str) -> str:
     return _INLINE_BANG.sub(_repl, _FENCED_BANG.sub(_repl, text))
 
 
-def enabled_plugin_command_specs() -> list[tuple[str, str, str]]:
-    """``(namespaced_id, template, description)`` for every ENABLED plugin's
-    ``commands/*.md`` (F33.3), so they surface as prompt-macro slash-commands. Id is
-    ``<plugin>:<name>`` (lower-cased) so it never collides with a native/control
-    command (which carry no colon) or across plugins; a disabled plugin drops out.
-    Reads the built ``_REGISTRY`` only (None → []). A command carrying a
-    ``shell_exec`` grant (``!bash`` in the template) now SURFACES too — skipping it
-    left a plugin like ralph-loop incoherent (start visible, cancel/help gone) — but
-    its un-runnable ``!bash`` forms are stripped from the template (see
-    ``_strip_shell_blocks``) so the model gets clean prose, not hollow shell text."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
-    out: list[tuple[str, str, str]] = []
-    for p in reg.enabled():
+def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
+    """``(namespaced_id, template, description, plugin_id)`` for every INSTALLED
+    plugin's ``commands/*.md`` (the union — activation is gated per-thread at dispatch,
+    F-thread-plugins). ``_REGISTRY`` None → []. ``!bash`` forms stripped as before."""
+    out: list[tuple[str, str, str, str]] = []
+    for p in _surface_plugins():
         ns = p.id.rsplit("/", 1)[-1].lower()
         for comp in p.components:
             if comp.kind != "command":
                 continue
-            # Surface every command (coherent plugins), but strip the un-runnable
-            # !bash forms so the model gets clean prose, not hollow shell text. The
-            # shell_exec grant stays as honest metadata for consent / `/plugins info`.
             template = _strip_shell_blocks(str(comp.payload.get("template", "")))
             description = str(comp.payload.get("description", ""))
-            out.append((f"{ns}:{comp.name.lower()}", template, description))
+            out.append((f"{ns}:{comp.name.lower()}", template, description, p.id))
     return out
 
 

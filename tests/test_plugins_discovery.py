@@ -338,13 +338,18 @@ def test_enabled_plugin_command_specs_namespaced(tmp_path: Path, monkeypatch):
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
     specs = discovery.enabled_plugin_command_specs()
     assert len(specs) == 1
-    sid, template, desc = specs[0]
+    sid, template, desc, plugin_id = specs[0]
     assert sid == "mp:greet"
     assert template == "Say hi to $ARGUMENTS"
     assert desc == "a macro"
+    assert plugin_id == "local/mp"
 
 
-def test_enabled_plugin_command_specs_excludes_disabled(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_command_specs_includes_disabled(tmp_path: Path, monkeypatch):
+    """F-thread-plugins: enabled_plugin_command_specs() is now the UNION of every
+    installed plugin's commands/ — a globally-disabled plugin's macro still surfaces
+    here (tagged with its plugin_id); activation is gated per-thread at dispatch
+    instead (see make_prompt_command's effective_active_ids() gate)."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
@@ -352,7 +357,9 @@ def test_enabled_plugin_command_specs_excludes_disabled(tmp_path: Path, monkeypa
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
         enabled_state={"local/mp": False})
-    assert discovery.enabled_plugin_command_specs() == []
+    specs = discovery.enabled_plugin_command_specs()
+    assert [sid for sid, _, _, _ in specs] == ["mp:greet"]  # union, not filtered
+    assert specs[0][3] == "local/mp"
 
 
 def test_enabled_plugin_command_specs_surfaces_shell_macro_stripped(tmp_path: Path, monkeypatch):
@@ -365,7 +372,7 @@ def test_enabled_plugin_command_specs_surfaces_shell_macro_stripped(tmp_path: Pa
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
     specs = discovery.enabled_plugin_command_specs()
-    assert [sid for sid, _, _ in specs] == ["mp:danger"]   # surfaced, not skipped
+    assert [sid for sid, _, _, _ in specs] == ["mp:danger"]   # surfaced, not skipped
     template = specs[0][1]
     assert "!`" not in template and "pwd" not in template   # shell stripped
 

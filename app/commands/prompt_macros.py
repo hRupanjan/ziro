@@ -87,15 +87,24 @@ def expand_template(template: str, arg: str) -> str:
     return _inline_files(out)
 
 
-def make_prompt_command(name: str, template: str, description: str) -> Command:
+def make_prompt_command(name: str, template: str, description: str,
+                        plugin_id: str) -> Command:
     """Build a ``Command`` that expands ``template`` and queues the turn on
-    ``session.pending_human`` — the same seam ``/img`` uses to hand a turn to the
-    driver loop."""
+    ``session.pending_human``. Thread-scoped plugins: the macro is DECLINED (no turn
+    queued) when its owning plugin is inactive for the session's current thread."""
     help_text = (description or "plugin prompt macro").strip().splitlines()[0][:80]
 
     def _handler(session: "ChatSession", arg: str, console: "Console") -> CommandResult:
         from langchain_core.messages import HumanMessage
 
+        from ziro.plugins.discovery import effective_active_ids
+
+        if plugin_id not in effective_active_ids(getattr(session, "thread_id", None)):
+            console.print(
+                f"[yellow]Plugin '{plugin_id}' is not active in this thread. "
+                f"Enable it with /plugins enable {plugin_id}[/yellow]"
+            )
+            return CommandResult()
         expanded = expand_template(template, arg)
         # The expanded template IS the prompt (like Claude Code) — no injected
         # environment note: it made the model write long "this is a no-op / I won't
@@ -134,9 +143,9 @@ def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:
     except Exception:  # noqa: BLE001 — plugin surfacing is best-effort
         return 0
     added = 0
-    for name, template, description in specs:
+    for name, template, description, plugin_id in specs:
         if registry.get(name) is not None:
             continue  # control/native/earlier plugin wins the exact-name clash
-        registry.register(make_prompt_command(name, template, description))
+        registry.register(make_prompt_command(name, template, description, plugin_id))
         added += 1
     return added
