@@ -458,6 +458,8 @@ def test_thread_switch_swaps_id_only(monkeypatch, tmp_path):
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
     s = make_session()
     s.commands.get("thread").handler(s, "u1_researcher_OLD", FakeConsole())
+    if s.pending_coro is not None:
+        s.pending_coro.close()  # C2: skip the queued MCP re-sync in this unit test
     assert s.thread_id == "u1_researcher_OLD"
     assert s.config["configurable"]["thread_id"] == "u1_researcher_OLD"
 
@@ -649,6 +651,7 @@ def test_switch_thread_no_rebuild_when_resolved_pair_unchanged(monkeypatch):
         active_provider="openrouter", active_model="default/model",
     )
     s.switch_thread("newthread")
+    s.pending_coro.close()  # C2: skip the queued MCP re-sync in this unit test
     assert s.thread_id == "newthread"
     # resolved pair == current pair -> no rebuild
     assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"

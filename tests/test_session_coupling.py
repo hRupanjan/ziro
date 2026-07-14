@@ -65,6 +65,7 @@ def test_switch_thread_rebuilds_when_stored_pair_differs(monkeypatch):
     sess._make_config = lambda: {}
 
     sess.switch_thread("u_default_bb22")
+    sess.pending_coro.close()  # C2: skip the queued MCP re-sync in this unit test
 
     assert sess.thread_id == "u_default_bb22"
     assert sess.active_provider == "anthropic"
@@ -102,6 +103,7 @@ def test_switch_thread_no_rebuild_when_stored_pair_matches_current(monkeypatch):
     sess._make_config = lambda: {}
 
     sess.switch_thread("u_default_cc33")
+    sess.pending_coro.close()  # C2: skip the queued MCP re-sync in this unit test
 
     assert sess.thread_id == "u_default_cc33"
     assert sess.active_provider == "openrouter"

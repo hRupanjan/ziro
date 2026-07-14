@@ -289,9 +289,14 @@ class ChatSession:
             await self.mcp_manager.aclose()
         # F33.4: fold enabled plugins' MCP servers in (http/sse always; stdio only
         # when the plugin is trusted). The REPL is interactive → headless=False.
-        from ziro.plugins.discovery import merge_plugin_mcp_servers
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
 
-        mcp_cfg = merge_plugin_mcp_servers(profile.load_mcp_config(), headless=False)
+        mcp_cfg = merge_plugin_mcp_servers(
+            profile.load_mcp_config(), headless=False,
+            active_ids=effective_active_ids(self.thread_id))
         self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
         await self.mcp_manager.connect_all()
         self._bind_graph()
@@ -392,6 +397,31 @@ class ChatSession:
             self._bind_graph()
         else:
             self.config = self._make_config()
+        # Thread-scoped plugins: reconcile MCP + refresh the sidebar for the new
+        # thread's active set at the next turn-end boundary.
+        self.pending_coro = self._resync_plugin_mcp()
+
+    async def _resync_plugin_mcp(self) -> None:
+        """Reconcile the live McpManager to THIS thread's active plugin set (connect
+        newly-active plugin servers, disconnect ones the thread deactivated). Cheap
+        no-op when there is no manager. Best-effort — never raises into the loop."""
+        mgr = getattr(self, "mcp_manager", None)
+        prof = getattr(self, "profile", None)
+        if mgr is None or prof is None:
+            return
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
+
+        headless = not getattr(self, "interactive", True)
+        active = effective_active_ids(self.thread_id)
+        merged = merge_plugin_mcp_servers(
+            prof.load_mcp_config(), headless=headless, active_ids=active)
+        try:
+            await mgr.sync_servers(merged)
+        except Exception:  # noqa: BLE001 — MCP reconcile is best-effort
+            pass
 
     def clear_thread(self) -> None:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
