@@ -349,6 +349,17 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
     """
     from ziro.spec import PluginConfig
 
+    def _str_list(value: object, field: str) -> tuple[str, ...]:
+        """A YAML list of strings is the only valid shape for a ``plugin_config.yaml``
+        list field. Reject a bare scalar (e.g. ``allow: cc/ralph-loop``) instead of
+        letting ``tuple(...)`` silently iterate a string into single-character
+        garbage — that's a typo, not a one-element list."""
+        if value is None:
+            return ()
+        if not isinstance(value, list):
+            raise TypeError(f"{field!r} must be a list, got {type(value).__name__}")
+        return tuple(str(item) for item in value)
+
     path = Path(path) if path is not None else Path("plugin_config.yaml")
     data: dict = {}
     if path.exists():
@@ -362,7 +373,7 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
                 raise ValueError(f"unknown key(s): {', '.join(sorted(unknown))}")
         except Exception as exc:  # noqa: BLE001 — fail closed, loudly (see docstring)
             warnings.warn(
-                f"Could not parse {path}: {exc}. Disabling all plugins for safety "
+                f"Could not load {path}: {exc}. Disabling all plugins for safety "
                 f"— fix the file to re-enable them.",
                 UserWarning,
                 stacklevel=2,
@@ -371,11 +382,16 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
     if overrides:
         data = {**data, **overrides}
     try:
+        enabled = data.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise TypeError(f"'enabled' must be a boolean, got {type(enabled).__name__}")
         return PluginConfig(
-            enabled=data.get("enabled"),
-            allow=tuple(data.get("allow") or ()),
-            deny=tuple(data.get("deny") or ()),
-            preapproved_marketplaces=tuple(data.get("preapproved_marketplaces") or ()),
+            enabled=enabled,
+            allow=_str_list(data.get("allow"), "allow"),
+            deny=_str_list(data.get("deny"), "deny"),
+            preapproved_marketplaces=_str_list(
+                data.get("preapproved_marketplaces"), "preapproved_marketplaces"
+            ),
         )
     except Exception as exc:  # noqa: BLE001 — bad field types fail closed too
         warnings.warn(

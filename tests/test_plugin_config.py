@@ -85,3 +85,35 @@ def test_overrides_merge_shallow_override_wins(tmp_path):
     cfg = load_plugin_config(p, overrides={"allow": ["b"]})
     assert cfg.allow == ("b",)
     assert cfg.enabled is True
+
+
+def test_scalar_allow_fails_closed_and_warns(tmp_path):
+    p = tmp_path / "plugin_config.yaml"
+    p.write_text("allow: cc/ralph-loop\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+        cfg = load_plugin_config(p)
+    assert cfg.enabled is False
+
+
+def test_scalar_deny_fails_closed_and_warns(tmp_path):
+    p = tmp_path / "plugin_config.yaml"
+    p.write_text("deny: some/untrusted-plugin\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+        cfg = load_plugin_config(p)
+    assert cfg.enabled is False
+
+
+def test_non_bool_enabled_fails_closed_and_warns(tmp_path):
+    p = tmp_path / "plugin_config.yaml"
+    p.write_text('enabled: "yes"\n', encoding="utf-8")
+    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+        cfg = load_plugin_config(p)
+    assert cfg.enabled is False
+
+
+def test_bad_override_value_fails_closed_and_warns(tmp_path):
+    p = tmp_path / "plugin_config.yaml"
+    p.write_text("enabled: true\n", encoding="utf-8")
+    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+        cfg = load_plugin_config(p, overrides={"allow": "not-a-list"})
+    assert cfg.enabled is False
