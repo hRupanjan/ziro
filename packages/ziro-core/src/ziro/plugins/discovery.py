@@ -218,15 +218,15 @@ def plugin_skill_owners() -> dict[str, str]:
 
 
 def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
-    """``(namespaced_id, agent-md path)`` for every ENABLED plugin's ``agents/*.md``
+    """``(namespaced_id, agent-md path)`` for every INSTALLED plugin's ``agents/*.md``
     (F33.2), so they surface as spawn-only subagents. Id is ``<plugin>:<agent>`` to
-    avoid clashing with native subagents or across plugins; a disabled plugin drops
-    out. Reads the built ``_REGISTRY`` only (None → [])."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
+    avoid clashing with native subagents or across plugins. This is the UNION of
+    installed plugins (not just globally-enabled ones) — activation is gated
+    per-thread at spawn time (``ziro.subagents.tool._plugin_gate``), same as
+    ``enabled_plugin_skill_roots``/``combined_skill_roots``. ``_REGISTRY is None`` →
+    []."""
     out: list[tuple[str, Path]] = []
-    for p in reg.enabled():
+    for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -240,6 +240,21 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
             md = base / comp.path
             if md.is_file():
                 out.append((f"{ns}:{comp.name}", md))
+    return out
+
+
+def plugin_subagent_owners() -> dict[str, str]:
+    """``{namespaced_subagent_id: plugin_id}`` for every installed plugin's
+    ``agents/*.md`` — used to gate ``spawn_subagent`` by the thread's active set."""
+    out: dict[str, str] = {}
+    for p in _surface_plugins():
+        base = _plugin_dir(p)
+        if base is None:
+            continue
+        ns = p.id.rsplit("/", 1)[-1]
+        for comp in p.components:
+            if comp.kind == "agent" and (base / comp.path).is_file():
+                out[f"{ns}:{comp.name}"] = p.id
     return out
 
 

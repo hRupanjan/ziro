@@ -80,6 +80,19 @@ def reset_subagent_cache() -> None:
     _GRAPH_CACHE.clear()
 
 
+def _parent_active_ids(parent_configurable: dict) -> set[str]:
+    """The PARENT thread's active plugin-id set, best-effort (never raises). Threaded
+    into the child config so a subagent inherits its parent's activation — the
+    child's own namespaced ``::sub::`` thread is never indexed, so the resolver
+    couldn't otherwise recover it."""
+    from ziro.plugins.discovery import active_ids_from_configurable
+
+    try:
+        return active_ids_from_configurable(parent_configurable)
+    except Exception:  # noqa: BLE001
+        return set()
+
+
 def _fingerprint(rights: set[str]) -> str:
     """Order-insensitive, stable hash of the restricted rights set (cache key)."""
     joined = "|".join(sorted(rights))
@@ -348,6 +361,10 @@ async def run_subagent(
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 "subagent_depth": depth + 1,
                 "scoped_skills": child_skills,
+                # Thread-scoped plugins: the child inherits the PARENT thread's active
+                # set (its own `::` thread is never indexed, so the resolver couldn't
+                # recover it). active_ids_from_configurable reads this first.
+                "plugin_active_ids": sorted(_parent_active_ids(cfg)),
             },
             "recursion_limit": policy.child_recursion_count_default,
             "callbacks": config.get("callbacks", []),

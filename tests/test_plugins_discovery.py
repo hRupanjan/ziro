@@ -297,15 +297,22 @@ def test_enabled_plugin_agent_specs_namespaced(tmp_path: Path, monkeypatch):
     assert md == d / "agents" / "reviewer.md"
 
 
-def test_enabled_plugin_agent_specs_excludes_disabled(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_agent_specs_includes_globally_disabled(tmp_path: Path, monkeypatch):
+    """Union contract (thread-scoped plugins): a globally-disabled plugin's agents
+    still surface here — activation is gated per-thread at spawn time
+    (``ziro.subagents.tool._plugin_gate``), not by this enumeration."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
-    _make_plugin_with_agent(tmp_path / "plugins", "mp", "reviewer")
+    d = _make_plugin_with_agent(tmp_path / "plugins", "mp", "reviewer")
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
         enabled_state={"local/mp": False})
-    assert discovery.enabled_plugin_agent_specs() == []
+    specs = discovery.enabled_plugin_agent_specs()
+    assert len(specs) == 1
+    sid, md = specs[0]
+    assert sid == "mp:reviewer"
+    assert md == d / "agents" / "reviewer.md"
 
 
 # --- F33.3: enabled plugin commands surface as prompt-macro slash-commands ---
