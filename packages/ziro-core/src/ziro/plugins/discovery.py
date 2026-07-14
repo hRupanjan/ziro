@@ -416,9 +416,13 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
 
 
 def combined_skill_roots() -> list[Path]:
-    """Native skill roots (``paths.skill_roots()``) followed by enabled plugins'
-    skill dirs (F33.1) — native first, so a native/bundled skill shadows a plugin
-    one of the same id. Ensures the registry is built (unlike the low-level
+    """Native skill roots (``paths.skill_roots()``) followed by the UNION of every
+    installed plugin's skill dirs (``enabled_plugin_skill_roots``, F33.1) — native
+    first, so a native/bundled skill shadows a plugin one of the same id. The roots
+    are the union of ALL installed plugins (not just globally-enabled ones);
+    activation is gated per-thread at search time (F-thread-plugins,
+    ``retriever._filter_plugin_skills`` / ``_skill_plugin_blocked``), not by which
+    dirs get indexed. Ensures the registry is built (unlike the low-level
     ``enabled_plugin_skill_roots``), so the indexer / ``/reload-skills`` surface
     plugin skills even on a fresh process."""
     from ziro.core.paths import skill_roots
