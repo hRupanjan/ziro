@@ -158,6 +158,38 @@ def test_nonexistent_path_raises(tmp_path):
         load(tmp_path / "missing-dir")
 
 
+def test_load_carve_out_leaves_plugins_off_even_when_the_real_profile_permits(monkeypatch):
+    """Task 9 requirement A: ``from_profile()`` deliberately does NOT thread
+    ``plugins`` through (unlike every other AgentSpec-modeled, YAML-parseable
+    field asserted in ``test_loader_equivalence_shipped_agents`` above) —
+    threading it would set ``spec.plugins`` to a non-None *unset* PluginConfig
+    on a missing ``plugin_config.yaml``, which ``SpecProfile.load_plugin_config``
+    would then return instead of its own ``PluginConfig(enabled=False)`` default,
+    inverting SDK-default-off for the ``load()`` path.
+
+    Proven non-vacuously: the REAL shipped agent's ``load_plugin_config()`` is
+    forced to report ``enabled=True`` (standing in for "a plugin_config.yaml on
+    disk turns plugins on for this agent") and the loaded spec must still not
+    see it."""
+    import ziro.core.config as config_mod
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.profiles import load
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import PluginConfig
+
+    monkeypatch.setattr(
+        config_mod, "load_plugin_config", lambda path: PluginConfig(enabled=True)
+    )
+
+    real = get_agent_profile("researcher")
+    assert real.load_plugin_config().enabled is True  # sanity: the "file" IS read
+
+    spec = load("researcher")
+    assert spec.plugins is None  # from_profile() never threads it
+
+    assert SpecProfile(spec).load_plugin_config().enabled is False
+
+
 def test_load_is_flavour_independent(monkeypatch):
     """A load() call must never bake in the process's active flavour, and must
     restore whatever flavour was active before it ran."""

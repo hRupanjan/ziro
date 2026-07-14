@@ -1,7 +1,30 @@
 # Plugin Config — project-level plugin policy + SDK opt-in
 
 **Date:** 2026-07-14
-**Status:** design approved, not implemented
+**Status:** implemented (see `docs/superpowers/plans/2026-07-14-plugin-config.md`)
+
+**Implementation note (post-hoc, Task 9):** two details below shifted during
+implementation and are corrected here rather than silently left wrong:
+
+1. **`_resolve_plugin_gate` lives in `ziro/plugins/discovery.py`, not
+   `ziro/runtime/runner.py`.** `runner.py` imports `graph.graph` at module
+   level, so `graph.py` (which also needs the gate, to gate hooks at fold time)
+   cannot import it back from `runner.py` — moving it to `discovery.py` broke
+   the cycle. `runner.py` re-exports the name for back-compat, so
+   `R._resolve_plugin_gate` call sites are unaffected.
+2. **The "Seam: MCP" row's call site is incomplete.** There are **three**
+   engine drivers that resolve the gate and thread `configurable["plugin_gate"]`
+   independently from their own profile — `TurnRunner`, `ChatSession`
+   (`app/commands/session.py`, the rich REPL), and `WorkerPool`
+   (`ziro/queue/worker.py`, F13 background jobs) — not just `TurnRunner` as the
+   Architecture section's seam table implies. `preapproved_marketplaces` is
+   likewise registered from three places (`app/cli/plugin.py::run()`,
+   `TurnRunner.__init__`, `ChatSession.__post_init__`); `WorkerPool`
+   deliberately does not (a background job never installs plugins).
+
+The rest of the Architecture section (the `PluginConfig` type, resolution
+chain, hooks-at-fold-time reasoning, file format, trust, and error handling)
+matches the shipped implementation as written.
 
 ## Problem
 

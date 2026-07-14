@@ -842,3 +842,75 @@ def test_chat_session_post_init_registers_preapproved_marketplaces(tmp_path, mon
     )
     assert session.plugin_gate == gate  # sanity: unrelated to this finding
     assert "repl-market" in list_marketplaces()
+
+
+# --- seam coverage: skills + subagents honor a master-off gate ----------------
+
+
+def test_skills_seam_honors_master_off(monkeypatch):
+    """A gate-denied plugin's skills are dropped from search results."""
+    import ziro.plugins.discovery as disc
+    from ziro.rag.retriever import _filter_plugin_skills
+
+    monkeypatch.setattr(disc, "plugin_skill_owners", lambda: {"pskill": "cc/x"})
+    monkeypatch.setattr(disc, "effective_active_ids",
+                        lambda tid, gate=None: set() if gate and gate.enabled is False
+                        else {"cc/x"})
+
+    class _Doc:
+        def __init__(self, name):
+            self.metadata = {"skill_name": name}
+
+    docs = [_Doc("pskill"), _Doc("native")]
+
+    off = {"configurable": {"thread_id": "t1", "plugin_gate": PluginConfig(enabled=False)}}
+    kept = _filter_plugin_skills(docs, off)
+    assert [d.metadata["skill_name"] for d in kept] == ["native"]
+
+    on = {"configurable": {"thread_id": "t1", "plugin_gate": PluginConfig(enabled=True)}}
+    kept = _filter_plugin_skills(docs, on)
+    assert [d.metadata["skill_name"] for d in kept] == ["pskill", "native"]
+
+
+def test_subagents_seam_honors_master_off(monkeypatch):
+    """A gate-denied plugin's subagent is refused at spawn."""
+    import ziro.plugins.discovery as disc
+    from ziro.subagents.tool import _plugin_gate as seam
+
+    monkeypatch.setattr(disc, "plugin_subagent_owners", lambda: {"x:scout": "cc/x"})
+    monkeypatch.setattr(disc, "effective_active_ids",
+                        lambda tid, gate=None: set() if gate and gate.enabled is False
+                        else {"cc/x"})
+
+    off = {"configurable": {"thread_id": "t1", "plugin_gate": PluginConfig(enabled=False)}}
+    assert "not active" in (seam("x:scout", off) or "")
+
+    on = {"configurable": {"thread_id": "t1", "plugin_gate": PluginConfig(enabled=True)}}
+    assert seam("x:scout", on) is None
+
+    # A native subagent is never gated.
+    assert seam("scout", off) is None
+
+
+# --- regression: no plugin_config.yaml anywhere ⇒ today's behavior ------------
+
+
+def test_no_config_anywhere_yields_todays_active_set(monkeypatch):
+    import ziro.plugins.discovery as disc
+    from ziro.plugins.models import Plugin
+    from ziro.plugins.registry import PluginRegistry
+
+    reg = PluginRegistry()
+    for pid in ("cc/alpha", "cc/beta"):
+        reg.add(Plugin(id=pid, name=pid.split("/")[-1]))
+    monkeypatch.setattr(disc, "_REGISTRY", reg)
+    monkeypatch.setattr(disc, "get_registry", lambda: reg)
+    monkeypatch.setattr(disc, "load_enabled_state", lambda: {"cc/beta": False})
+    monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
+
+    # An AgentProfile with no plugin_config.yaml resolves to all-unset.
+    from ziro.spec import PluginConfig as PC
+
+    ungated = disc.effective_active_ids("t1")
+    gated_by_unset = disc.effective_active_ids("t1", gate=PC())
+    assert ungated == gated_by_unset == {"cc/alpha"}

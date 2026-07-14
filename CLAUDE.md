@@ -970,6 +970,55 @@ security spine of the whole track.
   changes out-of-band (install, or headless `ziro plugin enable|disable`). See
   `docs/superpowers/specs/2026-07-14-thread-scoped-plugins-design.md` and
   `docs/superpowers/plans/2026-07-14-thread-scoped-plugins.md`.
+- **Plugin policy (`plugin_config.yaml`)** — activation (thread override → global
+  default → installed-on) now resolves under a POLICY gate: `PluginConfig`
+  (`ziro/spec.py`, frozen dataclass — `enabled: bool | None`, `allow`/`deny` globs
+  matched with F06 semantics, `preapproved_marketplaces`). **Config is a gate; state
+  stays state** — `plugin_config.yaml` says what is *permitted*, `plugins_state.json`
+  + thread overrides keep saying what is *currently on*; a thread override can narrow
+  within the gate but never widen past it. `AgentProfile.load_plugin_config()`
+  resolves the file through `_resolve` (per-agent dir → project `.ziro` → `~/.ziro`;
+  **no bundled file ships** — a bundled copy would win every lookup and defeat
+  SDK-default-off), and `plugin_config.yaml` joins `DANGEROUS_PROJECT_FILES` so an
+  untrusted project layer is skipped wholesale. Enforcement is one filter stage in
+  `effective_active_ids(thread_id, *, gate=None)` (`apply_plugin_gate`), which every
+  runtime seam funnels through. **`_resolve_plugin_gate(profile)` lives in
+  `ziro/plugins/discovery.py`** (re-exported from `ziro/runtime/runner.py` for
+  back-compat) — it moved there to break a circular import: `runner.py` imports
+  `graph.graph` at module level, so `graph.py` (which also needs the gate, for the
+  hooks fold below) cannot import it back from `runner.py`. **All three engine
+  drivers resolve the gate independently from their own profile** and thread it as
+  `configurable["plugin_gate"]`: `TurnRunner` (TUI + headless), `ChatSession`
+  (`app/commands/session.py`, the rich REPL), and `WorkerPool`
+  (`ziro/queue/worker.py`, F13 background jobs) — this is the feature's main
+  structural fact; there is no single shared call site. The hooks seam is gated at
+  **fold time** (`graph.py::_fold_plugin_hooks`) instead of at runtime, because
+  `HookContext.config` is a flat hand-picked dict rebuilt at 7 sites (one passing
+  `{}`) — a runtime gate would fail open there. A malformed `plugin_config.yaml`
+  **fails closed** (`PluginConfig(enabled=False)` + a loud warning) — the file
+  existing means the author meant to constrain something. `preapproved_marketplaces`
+  is **discovery-only**: it auto-registers fetch origins
+  (`marketplace.register_preapproved`), never skips the consent manifest, never
+  grants trust — registered from **three** places: `app/cli/plugin.py::run()` (the
+  one that actually matters, since `ziro plugin install` never goes through an
+  engine driver), `TurnRunner.__init__`, and `ChatSession.__post_init__`;
+  `WorkerPool` deliberately does not (a background job never installs plugins, so
+  there is nothing for a registered marketplace to serve).
+- **SDK is hermetic** — `create_agent` surfaces **zero** plugins by default
+  (`SpecProfile.load_plugin_config()` → `PluginConfig(enabled=False)` when
+  `spec.plugins is None`), so the same script behaves identically on two machines.
+  Opt in with `create_agent(plugins=...)`: `True` (all installed), `["cc/x"]` (an
+  allowlist; an empty list `[]` normalizes to `PluginConfig(enabled=False)`, kept
+  distinct from `True`), `False` (none), or a full `PluginConfig` — a bare string
+  (`plugins="cc/x"`) raises `TypeError` (wrap it in a list). Normalizes to
+  `AgentSpec.plugins: PluginConfig | None` the same way `tools=` normalizes to
+  `ToolConfig`. `ziro.profiles.load()`'s `from_profile()` bridge deliberately does
+  **not** thread `plugins` through, unlike every other `AgentSpec`-modeled YAML
+  field it parses — doing so would set `spec.plugins` to a non-None *unset*
+  `PluginConfig` whenever no `plugin_config.yaml` exists, which `SpecProfile`
+  would then return verbatim instead of substituting its own default-off, inverting
+  SDK-default-off for the `load()` path. See `from_profile()`'s docstring
+  (`ziro/profiles/__init__.py`).
 
 See `docs/superpowers/specs/2026-07-10-open-standards-plugins-design.md`.
 
@@ -1084,8 +1133,10 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (`find_agent_mds`, `subagent_id_from_path`, `parse_agent_md` → frontmatter dict + Markdown body) |
 | `app/core/flavours.py` | `FlavourManifest` (`agents`, `default_agent`, `policies`, `shared_policies`, `persona`) + `load_flavour()` — the bundled `chat`/`research`/`safe` flavours (folder-per-flavour: `app/flavours/<name>/flavour.yaml` + sibling `persona.md`) and any project/user override |
 | `app/core/flavour_runtime.py` | Flavour-core: the process-level active flavour (`set_active_flavour`/`active_flavour`) + `flavour_overrides(agent_id, filename)` (in-memory `shared_policies`+`policies` merge, scope-only — never writes a file) |
-| `ziro/spec.py` | Phase 3: `AgentSpec`/`ToolConfig`/`Guardrails` — the frozen object tree `create_agent` builds and `ziro.profiles.load` parses YAML into |
+| `ziro/spec.py` | Phase 3: `AgentSpec`/`ToolConfig`/`Guardrails`/`PluginConfig` — the frozen object tree `create_agent` builds and `ziro.profiles.load` parses YAML into |
 | `ziro/profiles/` | Phase 3: `load(agent_id_or_path) -> AgentSpec` (YAML→spec) + `SpecProfile` (spec → `AgentProfile` duck-type; carries `extra_tool_entries()` / `guardrail_backend_objects()` injection hooks) |
+| `ziro/plugins/discovery.py` | `apply_plugin_gate(ids, gate)` + `effective_active_ids(tid, *, gate=)` — the plugin activation walk and its policy filter; also `_resolve_plugin_gate(profile)` (moved here from `runtime/runner.py` to break a circular import; re-exported there for back-compat) |
+| `ziro/plugins/marketplace.py` | `register_preapproved(gate)` — auto-register `preapproved_marketplaces` fetch origins (discovery-only; no consent skip, no trust) |
 | `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()` (returns new instance), `context_window()`/`max_output_tokens()`/`supports()`, classmethod `build()` |
 | `app/llm/models.py` | Normalized provider contracts — `Connection`, `GenParams`, `ConnectionResolver`/`CapabilitySource` protocols, `ProviderSpec` |
 | `app/llm/registry.py` | Central provider registry — `_PROVIDERS`, `get_provider()` (unknown → `ValueError`), `build_adapter(provider, *, model, ...)` (resolves connection via the provider's own `ConnectionResolver`); `DEFAULT_PROVIDER = "openrouter"` |
@@ -1142,3 +1193,6 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 ### Planning docs
 
 `docs/planning/` holds detailed implementation plans for the features (multimodal input, self-improving memory, subagents, hooks, message retry, human handoff, task/todo execution, tool permissions, shell execution, bash-parity shell + write_file). Shell execution (F10) and bash-parity/`write_file` (F27) have **shipped** — host + sandbox `run_shell`, cross-platform bash interpreter, mutating `fs_write` tools. See `ROADMAP.md` for sequencing, `docs/planning/README.md` for the index, `docs/audit-log.md` for the shell audit sink + sandbox launcher templates, and `docs/superpowers/` for the reactive-TUI, LLM-adapter, and `ask_user_question` design docs.
+
+See `docs/superpowers/specs/2026-07-14-plugin-config-design.md` and
+`docs/superpowers/plans/2026-07-14-plugin-config.md` for the plugin policy gate.
