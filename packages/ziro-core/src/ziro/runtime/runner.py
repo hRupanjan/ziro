@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
+    from ziro.spec import PluginConfig
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
@@ -99,6 +100,19 @@ def _flavour_safe_agent_id(flavour: str | None, agent_id: str) -> str:
     if members and agent_id not in members:
         return get_flavour(flavour).default_agent
     return agent_id
+
+
+def _resolve_plugin_gate(profile) -> "PluginConfig | None":
+    """This agent's plugin policy gate, or None (no gating) when the profile
+    predates the feature or its loader fails. Best-effort like every other plugin
+    seam: a gate error must never break a build."""
+    loader = getattr(profile, "load_plugin_config", None)
+    if loader is None:
+        return None
+    try:
+        return loader()
+    except Exception:  # noqa: BLE001 — plugin policy must never break the build
+        return None
 
 
 def _foreground_recursion_limit() -> int:
@@ -210,6 +224,10 @@ class TurnRunner:
         self.reasoning_effort = reasoning_effort
         self.active_provider, self.active_model = self._resolve_provider_model()
         self.attach_cfg = self.profile.load_attachment_config()
+        # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
+        # here and threaded into every RunnableConfig (configurable["plugin_gate"])
+        # so each surfacing seam filters the thread's active set through it.
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
         self._checkpointer: "BaseCheckpointSaver | None" = None
@@ -251,6 +269,10 @@ class TurnRunner:
                 "flavour": self.flavour,
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
+                # plugin-config: the policy ceiling every surfacing seam filters
+                # the thread's active plugin set through (active_ids_from_configurable).
+                # None ⇒ no gating (today's behavior).
+                "plugin_gate": self.plugin_gate,
             },
         }
         handler = get_langfuse_handler()
@@ -350,7 +372,7 @@ class TurnRunner:
 
         mcp_cfg = merge_plugin_mcp_servers(
             self.profile.load_mcp_config(), headless=not self.interactive,
-            active_ids=effective_active_ids(self.thread_id))
+            active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
         # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
@@ -542,6 +564,7 @@ class TurnRunner:
         # profile). The pin is only the default for a fresh thread.
         self._persist_thread_llm()
         self.attach_cfg = profile.load_attachment_config()
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
         await self._rebuild()
 
     async def switch_model(self, model: str) -> None:
@@ -603,7 +626,7 @@ class TurnRunner:
         )
 
         headless = not getattr(self, "interactive", True)
-        active = effective_active_ids(self.thread_id)
+        active = effective_active_ids(self.thread_id, gate=getattr(self, "plugin_gate", None))
         merged = merge_plugin_mcp_servers(
             prof.load_mcp_config(), headless=headless, active_ids=active)
         try:
