@@ -373,9 +373,12 @@ class ChatSession:
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread — restore its stored (provider,
         model) choice AND rebind the llm/graph to it when the pair actually
-        changed (mirrors TurnRunner.switch_thread; light — reuses the live
-        tool_registry, no MCP reconnect). A thread with no explicit choice
-        (stored (None, None)) resolves to the agent's current default pair."""
+        changed (mirrors TurnRunner.switch_thread; reuses the live tool_registry).
+        A thread with no explicit choice (stored (None, None)) resolves to the
+        agent's current default pair. Also schedules a per-thread MCP reconcile on
+        ``pending_coro`` (thread-scoped plugins) — the live McpManager is
+        reconciled to the resumed thread's active plugin set at the next
+        turn-end boundary."""
         from ziro.core.config import compatible_model, get_default_provider
         from ziro.llm.capabilities import provider_of_model
         from ziro.state.threads_index import thread_llm
@@ -414,7 +417,9 @@ class ChatSession:
             merge_plugin_mcp_servers,
         )
 
-        headless = not getattr(self, "interactive", True)
+        # The REPL is always interactive (only TurnRunner carries a headless
+        # mode) → headless=False, matching rebuild_for_agent's own merge.
+        headless = False
         active = effective_active_ids(self.thread_id)
         merged = merge_plugin_mcp_servers(
             prof.load_mcp_config(), headless=headless, active_ids=active)

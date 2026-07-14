@@ -456,12 +456,50 @@ def test_thread_switch_swaps_id_only(monkeypatch, tmp_path):
     # Isolate from any real threads.json on disk — an unindexed id must still
     # raw-switch (pre-consolidation /thread <id> behavior).
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    import app.commands.builtins as b
+
+    async def _noop_history(session, console):  # avoid heavy get_state_messages
+        return None
+
+    monkeypatch.setattr(b, "_print_resume_history", _noop_history)
     s = make_session()
     s.commands.get("thread").handler(s, "u1_researcher_OLD", FakeConsole())
     if s.pending_coro is not None:
-        s.pending_coro.close()  # C2: skip the queued MCP re-sync in this unit test
+        # C2: drain the composed (history + per-thread MCP resync) coroutine; the
+        # resync is a no-op here (make_session has no mcp_manager).
+        asyncio.run(s.pending_coro)
     assert s.thread_id == "u1_researcher_OLD"
     assert s.config["configurable"]["thread_id"] == "u1_researcher_OLD"
+
+
+def test_thread_raw_switch_composes_resync_with_history(monkeypatch, tmp_path):
+    """C2 FIX 3: the raw/unindexed ``/thread <id>`` path must NOT clobber the
+    per-thread MCP resync that switch_thread queues on pending_coro — it composes
+    the resume-history print WITH the resync so both run at the next turn
+    boundary (history first, then the resync)."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    import app.commands.builtins as b
+
+    ran: list[str] = []
+
+    async def _fake_history(session, console):
+        ran.append("history")
+
+    monkeypatch.setattr(b, "_print_resume_history", _fake_history)
+
+    s = make_session()
+
+    async def _fake_resync():
+        ran.append("resync")
+
+    # switch_thread queues THIS onto pending_coro (instance attr shadows the method).
+    s._resync_plugin_mcp = _fake_resync
+
+    s.commands.get("thread").handler(s, "u1_researcher_RAW", FakeConsole())
+    assert s.pending_coro is not None
+    asyncio.run(s.pending_coro)
+    assert ran == ["history", "resync"]  # composed, not clobbered
+    assert s.thread_id == "u1_researcher_RAW"
 
 
 def test_thread_no_arg_lists_or_hints_when_empty(monkeypatch, tmp_path):

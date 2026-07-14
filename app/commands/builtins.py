@@ -301,7 +301,17 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
         # history-print step the indexed path (_resume_thread) ends with.
         session.switch_thread(arg)
         console.print(f"[green]Resumed thread '{arg}'.[/green]")
-        session.pending_coro = _print_resume_history(session, console)
+        # switch_thread queued a per-thread MCP reconcile on pending_coro; compose
+        # it with the resume-history print rather than clobbering it (else the
+        # thread-scoped plugin resync would be silently dropped on this path).
+        _resync = session.pending_coro
+
+        async def _resume_then_resync() -> None:
+            await _print_resume_history(session, console)
+            if _resync is not None:
+                await _resync
+
+        session.pending_coro = _resume_then_resync()
         return CommandResult()
     tid, entry = resolved
     agent = entry.get("agent")
