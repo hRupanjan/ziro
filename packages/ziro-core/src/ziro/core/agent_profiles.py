@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from ziro.memory.models import MemoryConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
+    from ziro.spec import PluginConfig
     from ziro.subagents.models import SpawnPolicy
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
@@ -276,6 +277,11 @@ class AgentProfile:
         from ziro.core.config import load_fs_config
 
         return load_fs_config(self._resolve("fs_policy.yaml"))
+
+    def load_plugin_config(self) -> "PluginConfig":
+        from ziro.core.config import load_plugin_config
+
+        return load_plugin_config(self._resolve("plugin_config.yaml"))
 
     def load_shell_config(self) -> "ShellConfig":
         from ziro.core.config import load_shell_config
