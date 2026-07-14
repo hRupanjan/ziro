@@ -21,6 +21,7 @@ from pathlib import Path
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import Plugin, PluginSource
 from ziro.plugins.registry import PluginRegistry
+from ziro.state.threads_index import thread_plugin_overrides
 
 _STATE_FILE = "plugins_state.json"
 _COMPONENT_MARKERS = ("skills", "agents", "commands", "hooks", ".mcp.json")
@@ -426,3 +427,51 @@ def set_plugin_enabled(plugin_id: str, enabled: bool) -> bool:
     set_enabled(plugin_id, enabled)
     match.enabled = enabled
     return True
+
+
+# --- thread-scoped activation (per-thread plugins) --------------------------
+
+def _surface_plugins() -> list["Plugin"]:
+    """Plugins whose components are ELIGIBLE to surface = every installed plugin.
+    Activation is decided per-thread at the point of use (``effective_active_ids``),
+    not here — so a plugin that is globally-off but turned ON in one thread is still
+    surfaced (and gated live). Was ``reg.enabled()``. ``_REGISTRY is None`` → []."""
+    reg = _REGISTRY
+    return reg.plugins() if reg is not None else []
+
+
+def effective_active_ids(thread_id: str | None) -> set[str]:
+    """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
+    plugin: thread override → global default (``plugins_state.json``) → installed-on
+    (True). ``thread_id`` None/legacy ⇒ pure global default. Builds the registry if
+    needed so a fresh process resolves correctly."""
+    get_registry()
+    overrides = thread_plugin_overrides(thread_id) if thread_id else {}
+    global_state = load_enabled_state()
+    out: set[str] = set()
+    for p in _surface_plugins():
+        if p.id in overrides:
+            active = overrides[p.id]
+        else:
+            active = global_state.get(p.id, True)
+        if active:
+            out.add(p.id)
+    return out
+
+
+def active_ids_from_configurable(configurable: dict | None) -> set[str]:
+    """The active set for a run, from its ``RunnableConfig`` configurable subset.
+    An explicit ``plugin_active_ids`` (set by the subagent orchestrator so a child
+    inherits its parent thread's set) wins; otherwise resolve from ``thread_id``."""
+    cfg = configurable or {}
+    explicit = cfg.get("plugin_active_ids")
+    if explicit is not None:
+        return {str(x) for x in explicit}
+    return effective_active_ids(cfg.get("thread_id"))
+
+
+def active_plugin_labels(thread_id: str | None) -> list[str]:
+    """Short labels (``p.id`` last segment) of the plugins active for ``thread_id``,
+    sorted — what the TUI side pane lists."""
+    active = effective_active_ids(thread_id)
+    return sorted(p.id.rsplit("/", 1)[-1] for p in _surface_plugins() if p.id in active)
