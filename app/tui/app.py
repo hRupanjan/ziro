@@ -251,6 +251,7 @@ class ZiroTUI(App):
             pass
         self._drain_pending()
         self.run_worker(self._replay_history(), group="history-replay")
+        self._refresh_plugin_sidebar()
 
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
@@ -767,6 +768,19 @@ class ZiroTUI(App):
         self._hide_suggestions()
         self.push_screen(PluginPanel(apply=self._apply_plugin_toggle, submit=self._submit))
 
+    def _refresh_plugin_sidebar(self) -> None:
+        """Post the current thread's active-plugin labels to the store (SidePane).
+        Best-effort — a plugin-layer hiccup must never break the UI."""
+        labels: list = []
+        try:
+            if self.runner is not None:
+                from ziro.plugins.discovery import active_plugin_labels
+
+                labels = active_plugin_labels(getattr(self.runner, "thread_id", None))
+        except Exception:  # noqa: BLE001
+            labels = []
+        self.post_message(PluginsChanged(active_plugins=labels))
+
     async def _apply_plugin_toggle(self, plugin_id: str, enable: bool) -> None:
         """Persist a plugin's enabled flag, then run the same live hot-load a
         `/plugins enable|disable` does: skills reindex + MCP reconcile + prompt-macro
@@ -1094,6 +1108,8 @@ class ZiroTUI(App):
                 async def _apply_new() -> None:
                     assert self.runner is not None
                     self.runner.new_thread()
+                    await self.runner._resync_plugin_mcp()
+                    self._refresh_plugin_sidebar()
                     log.clear()
                     self._refresh_footer()
                     await self._refresh_usage()  # fresh thread → reset tokens + hide meter
@@ -1125,6 +1141,8 @@ class ZiroTUI(App):
                     was_current = tid == self.runner.thread_id
                     ok = await self.runner.delete_thread(tid)
                     if ok and was_current:
+                        await self.runner._resync_plugin_mcp()
+                        self._refresh_plugin_sidebar()
                         log.clear()
                         self._refresh_footer()
                         await self._refresh_usage()
@@ -1150,6 +1168,8 @@ class ZiroTUI(App):
                         if agent and agent != self.runner.profile.agent_id:
                             await self.runner.switch_agent(agent)
                         self.runner.switch_thread(tid)
+                        await self.runner._resync_plugin_mcp()
+                        self._refresh_plugin_sidebar()
 
                     if self._defer_or_run(
                         f"[dim]{notice} queued — applies when this turn finishes[/dim]",
@@ -1188,6 +1208,8 @@ class ZiroTUI(App):
                 if resolved_agent and resolved_agent != self.runner.profile.agent_id:
                     await self.runner.switch_agent(resolved_agent)
                 self.runner.switch_thread(resolved_tid)
+                await self.runner._resync_plugin_mcp()
+                self._refresh_plugin_sidebar()
                 log.clear()
                 self._refresh_footer()
                 await self._refresh_usage()  # resumed thread → show its current usage

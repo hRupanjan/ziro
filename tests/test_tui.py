@@ -190,6 +190,11 @@ class _FakeRunner:
     def reset_langfuse(self) -> None:
         self.switches.append(("reset_langfuse", None))
 
+    async def _resync_plugin_mcp(self) -> None:
+        # Mirrors TurnRunner._resync_plugin_mcp (Task C3): best-effort,
+        # awaited inline by the TUI after every thread switch (Task D3).
+        self.switches.append(("resync_plugin_mcp", None))
+
 
 @dataclass
 class _HistoryRunner(_FakeRunner):
