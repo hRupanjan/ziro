@@ -498,3 +498,226 @@ async def test_worker_pool_recovery_running_to_error_when_flag_false(monkeypatch
     assert jobs["q1"].status is JobStatus.DONE  # QUEUED always re-enqueued
     assert jobs["r1"].status is JobStatus.ERROR  # orphan → ERROR
     assert "orphaned" in (jobs["r1"].error or "")
+
+
+# --------------------------------------------------------------------------- #
+# Task 7c: WorkerPool threads the plugin-config gate (the third missed driver).
+# ``_run_one`` builds its own ``RunnableConfig`` per job (``_job_config``) and its
+# own MCP merge, independent of ``TurnRunner``/``ChatSession`` — before this fix
+# neither carried ``plugin_gate`` at all, so the skills seam (``ziro.rag.retriever``)
+# and the subagents seam (``ziro.subagents.tool``), both reading the gate via
+# ``active_ids_from_configurable``, were silently ungated for every background job.
+# A second, PRE-EXISTING bug (from the earlier thread-scoped-plugins feature, not
+# this one) rides along: the worker's MCP merge never passed ``active_ids`` at all,
+# so per-thread plugin scoping never reached queued jobs' MCP servers either.
+# --------------------------------------------------------------------------- #
+
+def _patch_run_one_pipeline(monkeypatch, profile_factory, *, sleep: float = 0.0):
+    """Monkeypatch every heavy dependency ``_run_one`` touches EXCEPT the plugin
+    seams under test, and capture the real ``RunnableConfig`` the worker builds
+    (via the fake graph's ``ainvoke``) keyed by agent_id. ``profile_factory(agent_id)``
+    lets each test control what ``get_agent_profile`` (hence ``load_plugin_config``)
+    returns for a given job."""
+    import ziro.core.agent_profiles as ap_mod
+    import ziro.core.config as config_mod
+    import ziro.graph.graph as graph_mod
+    import ziro.io.attachments as attach_mod
+    import ziro.tools.bootstrap as bootstrap_mod
+    import ziro.tools.mcp_manager as mcp_mod
+    from langchain_core.messages import AIMessage
+
+    captured: dict[str, dict] = {}
+
+    class _FakeMcp:
+        def __init__(self, *a, **k):
+            pass
+
+        async def connect_all(self):
+            if sleep:
+                await asyncio.sleep(sleep)
+
+        async def aclose(self):
+            pass
+
+    class _FakeGraph:
+        def __init__(self, agent_id):
+            self._agent_id = agent_id
+
+        async def ainvoke(self, invoke_input, cfg):
+            captured[self._agent_id] = cfg
+            return {"messages": [AIMessage(content="ok")]}
+
+    def fake_build_graph(llm, store, cp, *, registry, profile, **kw):
+        return _FakeGraph(profile.agent_id)
+
+    monkeypatch.setattr(ap_mod, "get_agent_profile", lambda aid: profile_factory(aid))
+    monkeypatch.setattr(config_mod, "get_agent_llm", lambda profile: object())
+    monkeypatch.setattr(bootstrap_mod, "build_local_registry",
+                        lambda store, profile=None: object())
+    monkeypatch.setattr(mcp_mod, "McpManager", _FakeMcp)
+    monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
+    monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
+    monkeypatch.setattr(attach_mod, "build_human_message",
+                        lambda clean, paths, model, cfg, provider=None: AIMessage(content=clean))
+    return captured
+
+
+def _seed_active_plugin(plugin_id: str) -> None:
+    """Install ``plugin_id`` into the (autouse-fixture-seeded, empty) plugin
+    registry with no thread override / no global-state entry — the default
+    "installed → active" path ``effective_active_ids`` walks. Mirrors
+    ``test_plugin_config_seams.py``'s helper of the same name so a decline in the
+    tests below can only be coming from the GATE, not from the plugin being
+    unknown/inactive."""
+    import ziro.plugins.discovery as disc
+    from ziro.plugins.models import Plugin
+
+    disc._REGISTRY.add(Plugin(id=plugin_id, name=plugin_id.rsplit("/", 1)[-1]))
+
+
+class _GateProfile:
+    """A minimal real-shaped profile: enough for ``_run_one`` to build around,
+    plus a fixed ``plugin_config.yaml`` result."""
+
+    def __init__(self, agent_id: str, gate):
+        self.agent_id = agent_id
+        self.model = None
+        self.provider = None
+        self._gate = gate
+
+    def load_mcp_config(self):
+        return {}
+
+    def load_attachment_config(self):
+        return object()
+
+    def load_plugin_config(self):
+        return self._gate
+
+
+async def test_run_one_threads_the_plugin_gate_into_configurable(monkeypatch):
+    """The job's ``configurable`` RunnableConfig — the ACTUAL one the worker
+    builds and hands to ``graph.ainvoke`` — must carry ``plugin_gate`` resolved
+    from the job's own profile (mirrors ``TurnRunner``/``ChatSession``)."""
+    from ziro.spec import PluginConfig
+
+    gate = PluginConfig(enabled=True, allow=("cc/x",))
+    captured = _patch_run_one_pipeline(
+        monkeypatch, lambda aid: _GateProfile(aid, gate)
+    )
+
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=1, max_depth=8)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    await pool.submit(user_id="u1", agent_id="researcher", message="hello")
+    await pool.drain()
+
+    assert captured["researcher"]["configurable"]["plugin_gate"] == gate
+
+
+async def test_run_one_resolves_the_gate_per_job_profile_not_a_shared_one(monkeypatch):
+    """Two jobs on different agents must each get THEIR OWN profile's gate, not a
+    cached/shared one — the exact regression constraint #4 in the brief guards
+    against (e.g. resolving the gate once at pool-construction time)."""
+    from ziro.spec import PluginConfig
+
+    gate_a = PluginConfig(enabled=True, allow=("cc/a",))
+    gate_b = PluginConfig(enabled=False)
+    gates = {"default": gate_a, "researcher": gate_b}
+    captured = _patch_run_one_pipeline(
+        monkeypatch, lambda aid: _GateProfile(aid, gates[aid]), sleep=0.02
+    )
+
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=2, max_depth=8)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    await pool.submit(user_id="u1", agent_id="default", message="a")
+    await pool.submit(user_id="u1", agent_id="researcher", message="b")
+    await pool.drain()
+
+    assert captured["default"]["configurable"]["plugin_gate"] == gate_a
+    assert captured["researcher"]["configurable"]["plugin_gate"] == gate_b
+
+
+async def test_run_one_config_gate_master_off_blocks_skills_and_subagents_seam(monkeypatch):
+    """The real proof: feed the worker-BUILT ``configurable`` dict straight into
+    ``active_ids_from_configurable`` — the exact function the skills seam
+    (``ziro.rag.retriever``) and the subagents seam (``ziro.subagents.tool``) call
+    with their ``RunnableConfig["configurable"]`` — and confirm a master-off gate
+    empties the active set, even though the plugin is genuinely active (installed,
+    no thread override, default-on global state). Without the fix this dict has no
+    ``plugin_gate`` key at all and ``active_ids_from_configurable`` falls back to a
+    gate-less (permissive) resolution."""
+    import ziro.plugins.discovery as disc
+    from ziro.spec import PluginConfig
+
+    _seed_active_plugin("cc/x")
+    monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
+    monkeypatch.setattr(disc, "load_enabled_state", lambda: {})
+
+    gate = PluginConfig(enabled=False)  # master-off: nothing permitted
+    captured = _patch_run_one_pipeline(
+        monkeypatch, lambda aid: _GateProfile(aid, gate)
+    )
+
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=1, max_depth=8)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    await pool.submit(user_id="u1", agent_id="researcher", message="hello")
+    await pool.drain()
+
+    configurable = captured["researcher"]["configurable"]
+    # Sanity: with no gate applied this thread would genuinely see cc/x active.
+    assert disc.effective_active_ids(configurable["thread_id"]) == {"cc/x"}
+    active = disc.active_ids_from_configurable(configurable)
+    assert active == set()  # without the fix this would be {"cc/x"}
+
+
+async def test_run_one_mcp_merge_receives_gate_filtered_active_ids(monkeypatch):
+    """Pre-existing bug (thread-scoped-plugins feature, not this one): the
+    worker's MCP merge never passed ``active_ids`` at all. This asserts the merge
+    now receives exactly what ``effective_active_ids(job.thread_id, gate=...)``
+    computes — not ``None`` (today's ungated behavior) and not a stale/global set."""
+    import ziro.plugins.discovery as disc_mod
+    from ziro.spec import PluginConfig
+
+    gate = PluginConfig(enabled=True, allow=("cc/x",))
+    calls: dict = {}
+
+    def _spy_active_ids(tid, *, gate=None):
+        calls["active_ids_tid"] = tid
+        calls["active_ids_gate"] = gate
+        return {"cc/x"}
+
+    def _spy_merge(mcp_config, *, headless=False, active_ids=None):
+        calls["merge_headless"] = headless
+        calls["merge_active_ids"] = active_ids
+        return mcp_config
+
+    monkeypatch.setattr(disc_mod, "effective_active_ids", _spy_active_ids)
+    monkeypatch.setattr(disc_mod, "merge_plugin_mcp_servers", _spy_merge)
+
+    captured = _patch_run_one_pipeline(
+        monkeypatch, lambda aid: _GateProfile(aid, gate)
+    )
+
+    store = FakeStore()
+    reg = JobRegistry(store)
+    cfg = QueueConfig(enabled=True, workers=1, max_depth=8)
+    pool = WorkerPool(cfg, reg, store=store, checkpointer=None)
+    await pool.start("u1")
+    job = await pool.submit(user_id="u1", agent_id="researcher", message="hello")
+    await pool.drain()
+
+    assert calls["active_ids_tid"] == job.thread_id
+    assert calls["active_ids_gate"] == gate
+    assert calls["merge_headless"] is True  # F33.5 headless posture preserved
+    assert calls["merge_active_ids"] == {"cc/x"}
+    # Sanity: the job still ran to completion with the spied merge in place.
+    assert "researcher" in captured
