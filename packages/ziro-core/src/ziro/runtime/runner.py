@@ -501,7 +501,15 @@ class TurnRunner:
                 HookContext(
                     event=HookEvent.session_end,
                     state={},
-                    config={"agent_id": getattr(self.profile, "agent_id", None)},
+                    config={
+                        "agent_id": getattr(self.profile, "agent_id", None),
+                        # Final review FIX 3: without thread_id, the hook gate's
+                        # active_ids_from_configurable(ctx.config) falls back to the
+                        # global default plugin set instead of this thread's scoped
+                        # overrides — a thread-disabled plugin's session_end hook
+                        # would still fire (and a thread-enabled one's might not).
+                        "thread_id": getattr(self, "thread_id", None),
+                    },
                 ),
             )
         except Exception:  # noqa: BLE001 — teardown hook must never break cleanup

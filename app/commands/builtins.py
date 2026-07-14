@@ -344,11 +344,25 @@ async def _resume_thread(
     """Resume a thread; if it belongs to a different agent, rebuild first.
 
     A3: also replay the resumed thread's history — without this a resumed
-    thread looked exactly like a brand-new, empty one."""
+    thread looked exactly like a brand-new, empty one.
+
+    Final review FIX 1: ``switch_thread`` queues a per-thread MCP reconcile on
+    ``session.pending_coro`` — but THIS coroutine is itself what the indexed
+    ``/thread <n>`` branch already queued on ``pending_coro`` (the driver loop
+    extracted and is about to await it), so leaving the resync sitting on
+    ``pending_coro`` here just gets silently dropped (or, worse, warns
+    "coroutine never awaited" when it's overwritten by the next queued apply).
+    Rescue it immediately after ``switch_thread`` — before anything else can
+    touch ``pending_coro`` — and compose it in, mirroring the raw-switch
+    ``_resume_then_resync`` pattern above."""
     if agent_id and agent_id != session.profile.agent_id:
         await session.rebuild_for_agent(agent_id)
     session.switch_thread(thread_id)
+    resync = session.pending_coro
+    session.pending_coro = None
     await _print_resume_history(session, console)
+    if resync is not None:
+        await resync
 
 
 async def _print_resume_history(session: ChatSession, console: Console) -> None:

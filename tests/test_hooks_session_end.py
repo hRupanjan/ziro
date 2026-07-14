@@ -72,6 +72,41 @@ def test_turn_runner_fire_session_end_wiring(tmp_path):
     assert fired == ["session_end"]
 
 
+def test_turn_runner_fire_session_end_carries_thread_id(tmp_path):
+    """Final review FIX 3: the ``session_end`` HookContext.config must include
+    ``thread_id`` — the hook gate resolves the active plugin set via
+    ``active_ids_from_configurable(ctx.config)``, which falls back to the
+    GLOBAL default set when ``thread_id`` is absent. Without it, a plugin
+    enabled/disabled only for THIS thread would fire (or not fire) its
+    session_end hook based on the wrong scope."""
+    import ziro.runtime.runner as rr
+    from ziro.core.agent_profiles import AgentProfile
+
+    seen_configs = []
+
+    def note(ctx):
+        seen_configs.append(ctx.config)
+        return HookDecision.allow()
+
+    setattr(sys.modules[__name__], "_note_thread_id", note)
+
+    (tmp_path / "hooks.yaml").write_text(
+        "enabled: true\nhooks:\n"
+        f"  - name: end\n    event: session_end\n    python: {__name__}:_note_thread_id\n",
+        encoding="utf-8",
+    )
+
+    runner = rr.TurnRunner.__new__(rr.TurnRunner)
+    runner.profile = AgentProfile(
+        agent_id="default", name="d", description="", config_dir=tmp_path
+    )
+    runner.thread_id = "u1_default_abcd1234"
+
+    runner._fire_session_end()
+
+    assert seen_configs == [{"agent_id": "default", "thread_id": "u1_default_abcd1234"}]
+
+
 def test_turn_runner_fire_session_end_never_raises(tmp_path):
     """A broken/missing profile must not blow up teardown — the fire-site wraps
     the hook call in try/except so cleanup always proceeds."""

@@ -502,6 +502,47 @@ def test_thread_raw_switch_composes_resync_with_history(monkeypatch, tmp_path):
     assert s.thread_id == "u1_researcher_RAW"
 
 
+def test_thread_indexed_resume_awaits_resync(monkeypatch, tmp_path):
+    """Final review FIX 1: the INDEXED ``/thread <n>`` resume path goes through
+    ``_resume_thread`` (not the raw-switch branch above), which the driver loop
+    queues on ``pending_coro`` and then AWAITS DIRECTLY. Inside it,
+    ``switch_thread`` re-queues a per-thread MCP resync onto that same
+    ``pending_coro`` attribute — if ``_resume_thread`` doesn't rescue and await
+    it, the resync is silently dropped (or leaks a 'coroutine was never
+    awaited' warning onto the NEXT queued apply). Assert the resync actually
+    runs, and that no dangling coroutine is left on ``pending_coro``
+    afterwards."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    import app.commands.builtins as b
+    from ziro.state.threads_index import record_turn
+
+    # Same agent as the session's default (FakeProfile.agent_id == "researcher")
+    # so _resume_thread's rebuild_for_agent branch is skipped — isolates FIX 1.
+    record_turn("u1_researcher_indexed01", "u1", "researcher", "indexed thread")
+
+    ran: list[str] = []
+
+    async def _fake_history(session, console):
+        ran.append("history")
+
+    monkeypatch.setattr(b, "_print_resume_history", _fake_history)
+
+    s = make_session()
+
+    async def _fake_resync():
+        ran.append("resync")
+
+    # switch_thread queues THIS onto pending_coro (instance attr shadows the method).
+    s._resync_plugin_mcp = _fake_resync
+
+    s.commands.get("thread").handler(s, "1", FakeConsole())
+    assert s.pending_coro is not None  # the indexed path queues _resume_thread(...)
+    asyncio.run(s.pending_coro)
+    assert ran == ["history", "resync"]  # resync actually ran, not dropped
+    assert s.thread_id == "u1_researcher_indexed01"
+    assert s.pending_coro is None  # no dangling/never-awaited coroutine left behind
+
+
 def test_thread_no_arg_lists_or_hints_when_empty(monkeypatch, tmp_path):
     # Bare /thread now lists indexed threads (or hints when there are none),
     # rather than printing the current thread id.

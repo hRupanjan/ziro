@@ -1549,7 +1549,7 @@ class ZiroTUI(App):
             )
         # F36: a plugins mutation may add/remove prompt-macro commands — commit runs
         # synchronously in the handler, so re-surface them into the live registry now.
-        if cmd.name in ("plugins", "reload-plugins") and self.commands is not None:
+        if cmd.name in ("plugins", "plugin", "reload-plugins") and self.commands is not None:
             try:
                 from app.commands.prompt_macros import register_plugin_prompt_commands
 
@@ -1557,6 +1557,14 @@ class ZiroTUI(App):
                 self.query_one(CommandSuggestions).set_commands(self.commands.all())
             except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
                 pass
+        # Final review FIX 2: a typed "/plugins enable|disable|install|remove|reload"
+        # runs through this fall-through path (not the PluginPanel), so the "Active
+        # plugins" sidebar — otherwise only refreshed by the panel's own toggle/close
+        # and by turn boundaries — goes stale until something unrelated happens to
+        # touch it. Refresh it here unconditionally so a text command keeps parity
+        # with the panel.
+        if cmd.name in ("plugins", "plugin", "reload-plugins"):
+            self._refresh_plugin_sidebar()
         # A prompt-macro command queues its expanded turn on pending_human — show a
         # clean plugin label (not the raw expanded blob), then drive it as a turn.
         human = self.runner.pending_human
