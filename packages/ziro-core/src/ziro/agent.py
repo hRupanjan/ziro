@@ -383,13 +383,22 @@ def _normalize_plugins(
     """Normalize the ``plugins=`` shorthand to a ``PluginConfig``, mirroring how
     ``tools=`` normalizes to ``ToolConfig``. ``None`` stays None so ``SpecProfile``
     can apply the SDK's default-off surface default."""
-    from ziro.spec import PluginConfig
-
     if plugins is None or isinstance(plugins, PluginConfig):
         return plugins
     if isinstance(plugins, bool):
         return PluginConfig(enabled=plugins)
-    return PluginConfig(enabled=True, allow=tuple(plugins))
+    if isinstance(plugins, (str, bytes)):
+        raise TypeError(
+            "plugins= expects a sequence of plugin ids (e.g. ['cc/x']), not a bare "
+            f"str/bytes; got {plugins!r}. Wrap it in a list: plugins=[{plugins!r}]"
+        )
+    allow = tuple(plugins)
+    if not allow:
+        # An empty sequence means "no plugins" — must stay distinguishable from
+        # plugins=True (all installed) and must NOT produce enabled=True with an
+        # empty allow, since the gate treats empty allow as "no allowlist, all pass".
+        return PluginConfig(enabled=False)
+    return PluginConfig(enabled=True, allow=allow)
 
 
 def create_agent(

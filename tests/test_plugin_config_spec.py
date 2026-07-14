@@ -78,3 +78,24 @@ def test_plugin_config_exported_from_top_level_ziro():
     import ziro
 
     assert ziro.PluginConfig is PluginConfig
+
+
+def test_plugins_empty_list_means_none():
+    from ziro.agent import _normalize_plugins
+
+    cfg = _normalize_plugins([])
+    assert cfg == PluginConfig(enabled=False)
+    assert cfg.enabled is False
+
+
+def test_plugins_empty_list_differs_from_true():
+    from ziro.agent import _normalize_plugins
+
+    assert _normalize_plugins([]) != _normalize_plugins(True)
+
+
+def test_plugins_bare_string_raises_type_error():
+    from ziro.agent import _normalize_plugins
+
+    with pytest.raises(TypeError):
+        _normalize_plugins("cc/x")
