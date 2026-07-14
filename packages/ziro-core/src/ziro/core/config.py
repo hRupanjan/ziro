@@ -1,4 +1,5 @@
 import os
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -331,6 +332,58 @@ def load_fs_config(path: str | Path | None = None):
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     return FsConfig(**data)
+
+
+def load_plugin_config(path: str | Path | None = None, overrides: dict | None = None):
+    """Load ``plugin_config.yaml`` → ``PluginConfig`` (plugin policy).
+
+    A missing file yields ``PluginConfig()`` — every field unset, so the caller's
+    surface default applies (``AgentProfile`` → plugins on, ``SpecProfile`` → off).
+
+    **Deliberately fails CLOSED, unlike every other loader in this module.** A
+    malformed file yields ``PluginConfig(enabled=False)`` plus one loud warning:
+    the file existing at all means the author intended to constrain something, and
+    deferring to the next layer on a YAML typo would silently hand back the plugins
+    they were fencing off. The cost — a typo disables all plugins until fixed — is
+    acceptable because it is loud.
+    """
+    from ziro.spec import PluginConfig
+
+    path = Path(path) if path is not None else Path("plugin_config.yaml")
+    data: dict = {}
+    if path.exists():
+        try:
+            with path.open(encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            if not isinstance(data, dict):
+                raise TypeError(f"expected a mapping, got {type(data).__name__}")
+            unknown = set(data) - {"enabled", "allow", "deny", "preapproved_marketplaces"}
+            if unknown:
+                raise ValueError(f"unknown key(s): {', '.join(sorted(unknown))}")
+        except Exception as exc:  # noqa: BLE001 — fail closed, loudly (see docstring)
+            warnings.warn(
+                f"Could not parse {path}: {exc}. Disabling all plugins for safety "
+                f"— fix the file to re-enable them.",
+                UserWarning,
+                stacklevel=2,
+            )
+            return PluginConfig(enabled=False)
+    if overrides:
+        data = {**data, **overrides}
+    try:
+        return PluginConfig(
+            enabled=data.get("enabled"),
+            allow=tuple(data.get("allow") or ()),
+            deny=tuple(data.get("deny") or ()),
+            preapproved_marketplaces=tuple(data.get("preapproved_marketplaces") or ()),
+        )
+    except Exception as exc:  # noqa: BLE001 — bad field types fail closed too
+        warnings.warn(
+            f"Invalid {path}: {exc}. Disabling all plugins for safety.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return PluginConfig(enabled=False)
 
 
 def load_shell_config(path: str | Path | None = None, overrides: dict | None = None):

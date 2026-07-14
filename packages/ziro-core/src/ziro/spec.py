@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from ziro.permissions.models import PermissionPolicy
     from ziro.subagents.models import SpawnPolicy
 
-__all__ = ["AgentSpec", "ToolConfig", "Guardrails"]
+__all__ = ["AgentSpec", "ToolConfig", "Guardrails", "PluginConfig"]
 
 
 @dataclass(frozen=True)
@@ -44,6 +44,27 @@ class ToolConfig:
     search_k: int = 5
     max_active: int = 20
     denylist: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class PluginConfig:
+    """Plugin policy — what plugin surfacing is PERMITTED for an agent.
+
+    Used at both ends: what ``create_agent(plugins=...)`` accepts, and what
+    ``plugin_config.yaml`` parses into. Policy only — the per-thread/global
+    toggles (``threads.json`` overrides, ``plugins_state.json``) keep expressing
+    what is currently ON; this expresses the ceiling they operate under.
+
+    Every field is optional, and **unset is distinct from an explicit False**:
+    ``enabled=None`` defers to the next layer, ``enabled=False`` means no
+    plugins. ``allow`` / ``deny`` hold plugin ids or globs, matched with F06
+    permission semantics (``ziro.permissions.policy._matches``).
+    """
+
+    enabled: bool | None = None
+    allow: tuple[str, ...] = ()
+    deny: tuple[str, ...] = ()
+    preapproved_marketplaces: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
