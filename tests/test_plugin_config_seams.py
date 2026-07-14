@@ -177,3 +177,59 @@ def test_hooks_fold_never_raises(monkeypatch):
     monkeypatch.setattr(disc, "enabled_plugin_hook_specs", _boom)
     base = HooksConfig(hooks=[])
     assert _fold_plugin_hooks(base, None, headless=False) is base
+
+
+def test_session_gate_reads_the_runner(monkeypatch):
+    from app.commands.prompt_macros import _session_gate
+
+    gate = PluginConfig(enabled=True, allow=("cc/x",))
+
+    class _S:
+        pass
+
+    s = _S()
+    s.runner = type("R", (), {"plugin_gate": gate})()
+    assert _session_gate(s) == gate
+
+
+def test_session_gate_prefers_a_direct_attribute():
+    from app.commands.prompt_macros import _session_gate
+
+    gate = PluginConfig(enabled=False)
+    s = type("S", (), {"plugin_gate": gate})()
+    assert _session_gate(s) == gate
+
+
+def test_session_gate_is_none_when_absent():
+    from app.commands.prompt_macros import _session_gate
+
+    assert _session_gate(type("S", (), {})()) is None
+
+
+def test_plugin_gate_denies():
+    from app.commands.prompt_macros import plugin_gate_denies
+
+    assert plugin_gate_denies("cc/x", PluginConfig(enabled=False)) is True
+    assert plugin_gate_denies("cc/x", PluginConfig(enabled=True, allow=("cc/y",))) is True
+    assert plugin_gate_denies("cc/x", PluginConfig(enabled=True, deny=("cc/x",))) is True
+    assert plugin_gate_denies("cc/x", PluginConfig(enabled=True, allow=("cc/*",))) is False
+    assert plugin_gate_denies("cc/x", None) is False
+
+
+def test_macro_declines_when_gate_denies(monkeypatch, capsys):
+    from rich.console import Console
+
+    from app.commands.prompt_macros import make_prompt_command
+
+    cmd = make_prompt_command("x:go", "do $ARGUMENTS", "d", "cc/x")
+
+    class _S:
+        thread_id = "t1"
+        plugin_gate = PluginConfig(enabled=False)
+        pending_human = None
+
+    s = _S()
+    console = Console(record=True, width=100)
+    cmd.handler(s, "args", console)
+    assert s.pending_human is None  # no turn queued
+    assert "not active" in console.export_text()

@@ -785,7 +785,10 @@ class ZiroTUI(App):
             if self.runner is not None:
                 from ziro.plugins.discovery import active_plugin_labels
 
-                labels = active_plugin_labels(getattr(self.runner, "thread_id", None))
+                labels = active_plugin_labels(
+                    getattr(self.runner, "thread_id", None),
+                    gate=getattr(self.runner, "plugin_gate", None),
+                )
         except Exception:  # noqa: BLE001
             labels = []
         self.post_message(PluginsChanged(active_plugins=labels))
@@ -799,6 +802,17 @@ class ZiroTUI(App):
         tid = getattr(self.runner, "thread_id", None)
         if tid is None:
             return
+        if enable:
+            from app.commands.prompt_macros import plugin_gate_denies
+
+            gate = getattr(self.runner, "plugin_gate", None)
+            if plugin_gate_denies(plugin_id, gate):
+                self.notify(
+                    f"'{plugin_id}' is denied by this project's plugin policy "
+                    f"(plugin_config.yaml).",
+                    severity="error",
+                )
+                return
         set_thread_plugin(tid, plugin_id, enable)
         if self.runner is not None:
             try:

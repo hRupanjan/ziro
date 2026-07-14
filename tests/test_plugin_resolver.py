@@ -52,3 +52,19 @@ def test_active_ids_from_configurable_falls_to_thread(monkeypatch):
 def test_active_plugin_labels_short_and_sorted(monkeypatch):
     _patch(monkeypatch, _reg("cc/ralph-loop", "mkt/caveman"), {"mkt/caveman": False}, {})
     assert disc.active_plugin_labels("t1") == ["ralph-loop"]
+
+
+def test_active_plugin_labels_honors_the_gate(monkeypatch):
+    """A gate-denied plugin must not show up as 'active' in the sidebar labels —
+    closing the display-only drift where the TUI sidebar could list a plugin the
+    policy gate forbids (Task 7 additional requirement)."""
+    from ziro.spec import PluginConfig
+
+    _patch(monkeypatch, _reg("cc/ralph-loop", "cc/other"), {}, {})
+    gate = PluginConfig(enabled=True, deny=("cc/ralph-loop",))
+    assert disc.active_plugin_labels("t1", gate=gate) == ["other"]
+
+
+def test_active_plugin_labels_gate_none_is_todays_behavior(monkeypatch):
+    _patch(monkeypatch, _reg("cc/ralph-loop", "mkt/caveman"), {"mkt/caveman": False}, {})
+    assert disc.active_plugin_labels("t1", gate=None) == ["ralph-loop"]

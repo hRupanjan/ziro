@@ -1021,6 +1021,17 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
         if not known:
             console.print(f"[yellow]No such plugin: {rest}[/yellow]")
             return CommandResult()
+        from app.commands.prompt_macros import _session_gate, plugin_gate_denies
+
+        gate = _session_gate(session)
+        if want and plugin_gate_denies(rest, gate):
+            # Refuse loudly (plugin-config): policy denies it, so writing a thread
+            # override would be a lie — the seams would ignore it anyway.
+            console.print(
+                f"[red]Plugin '{rest}' is denied by this project's plugin policy "
+                f"(plugin_config.yaml).[/red] [dim]No thread override written.[/dim]"
+            )
+            return CommandResult()
         from ziro.state.threads_index import set_thread_plugin
 
         set_thread_plugin(session.thread_id, rest, want)

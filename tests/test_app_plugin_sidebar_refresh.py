@@ -10,11 +10,44 @@ def test_refresh_posts_labels(monkeypatch):
     tui.runner = types.SimpleNamespace(thread_id="u_default_abcd1234")
     tui.post_message = lambda m: posted.append(m)
     monkeypatch.setattr("ziro.plugins.discovery.active_plugin_labels",
-                        lambda tid: ["caveman", "ralph-loop"])
+                        lambda tid, gate=None: ["caveman", "ralph-loop"])
     tui._refresh_plugin_sidebar()
     assert len(posted) == 1
     assert isinstance(posted[0], PluginsChanged)
     assert posted[0].active_plugins == ["caveman", "ralph-loop"]
+
+
+def test_refresh_passes_the_runners_plugin_gate(monkeypatch):
+    """Task 7 additional requirement: the sidebar must resolve labels through the
+    runner's plugin_gate, not the permissive gate=None default — otherwise a
+    gate-denied plugin would still be listed as 'active' in the UI."""
+    from ziro.spec import PluginConfig
+
+    seen = {}
+    tui = object.__new__(app_mod.ZiroTUI)
+    gate = PluginConfig(enabled=True, deny=("cc/x",))
+    tui.runner = types.SimpleNamespace(thread_id="t1", plugin_gate=gate)
+    tui.post_message = lambda m: None
+
+    def _fake(tid, gate=None):
+        seen["tid"] = tid
+        seen["gate"] = gate
+        return []
+
+    monkeypatch.setattr("ziro.plugins.discovery.active_plugin_labels", _fake)
+    tui._refresh_plugin_sidebar()
+    assert seen == {"tid": "t1", "gate": gate}
+
+
+def test_refresh_no_runner_never_touches_plugin_gate():
+    """A None runner must stay best-effort (no AttributeError reaching for
+    plugin_gate on a None object)."""
+    tui = object.__new__(app_mod.ZiroTUI)
+    tui.runner = None
+    posted = []
+    tui.post_message = lambda m: posted.append(m)
+    tui._refresh_plugin_sidebar()
+    assert posted[0].active_plugins == []
 
 
 def test_refresh_no_runner_posts_empty(monkeypatch):

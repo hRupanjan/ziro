@@ -36,10 +36,29 @@ if TYPE_CHECKING:
 
     from app.commands.registry import CommandRegistry
     from app.commands.session import ChatSession
+    from ziro.spec import PluginConfig
 
 # A conservative cap so a stray ``@big.log`` can't balloon the prompt.
 _MAX_FILE_BYTES = 64 * 1024
 _FILE_TOKEN = re.compile(r"@([^\s]+)")
+
+
+def _session_gate(session) -> "PluginConfig | None":
+    """This session's plugin policy gate. A slash-command dispatch has no
+    ``RunnableConfig``, so read it off the session (TUI shim) or its runner
+    (``TurnRunner.plugin_gate``). None ⇒ no gating."""
+    gate = getattr(session, "plugin_gate", None)
+    if gate is not None:
+        return gate
+    return getattr(getattr(session, "runner", None), "plugin_gate", None)
+
+
+def plugin_gate_denies(plugin_id: str, gate: "PluginConfig | None") -> bool:
+    """Whether ``gate`` forbids ``plugin_id`` outright (policy, not the per-thread
+    toggle). Shared by the macro seam and the ``/plugins enable|disable`` handlers."""
+    from ziro.plugins.discovery import apply_plugin_gate
+
+    return not apply_plugin_gate({plugin_id}, gate)
 
 
 def plugin_command_label(name: str, args: str = "") -> str:
@@ -99,7 +118,9 @@ def make_prompt_command(name: str, template: str, description: str,
 
         from ziro.plugins.discovery import effective_active_ids
 
-        if plugin_id not in effective_active_ids(getattr(session, "thread_id", None)):
+        if plugin_id not in effective_active_ids(
+            getattr(session, "thread_id", None), gate=_session_gate(session)
+        ):
             console.print(
                 f"[yellow]Plugin '{plugin_id}' is not active in this thread. "
                 f"Enable it with /plugins enable {plugin_id}[/yellow]"

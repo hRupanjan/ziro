@@ -552,8 +552,13 @@ def active_ids_from_configurable(configurable: dict | None) -> set[str]:
     return effective_active_ids(cfg.get("thread_id"), gate=cfg.get("plugin_gate"))
 
 
-def active_plugin_labels(thread_id: str | None) -> list[str]:
+def active_plugin_labels(
+    thread_id: str | None, *, gate: "PluginConfig | None" = None
+) -> list[str]:
     """Short labels (``p.id`` last segment) of the plugins active for ``thread_id``,
-    sorted — what the TUI side pane lists."""
-    active = effective_active_ids(thread_id)
+    sorted — what the TUI side pane lists. ``gate`` mirrors
+    ``effective_active_ids(thread_id, *, gate=)`` exactly (and is forwarded to it) so
+    a gate-denied plugin never shows up as "active" in the sidebar; ``gate=None``
+    stays byte-identical to before this parameter existed."""
+    active = effective_active_ids(thread_id, gate=gate)
     return sorted(p.id.rsplit("/", 1)[-1] for p in _surface_plugins() if p.id in active)
