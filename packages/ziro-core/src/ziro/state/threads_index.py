@@ -125,6 +125,39 @@ def thread_llm(thread_id: str) -> tuple[str | None, str | None]:
     return (entry.get("provider"), entry.get("model"))
 
 
+def set_thread_plugin(thread_id: str, plugin_id: str, active: bool) -> None:
+    """Persist ONE per-thread plugin activation override (thread-scoped plugins).
+    Only the plugins a thread explicitly toggled are stored; unset plugins fall
+    through to the global default at resolve time. Creates a minimal, flavour-aware
+    entry when the toggle precedes the thread's first turn (mirrors set_thread_llm).
+    Namespaced ids are never indexed. Best-effort atomic write; never raises."""
+    if "::" in thread_id:
+        return
+    idx = load_index()
+    entry = idx.setdefault(thread_id, {
+        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
+    })
+    plugins = entry.setdefault("plugins", {})
+    if not isinstance(plugins, dict):
+        plugins = {}
+        entry["plugins"] = plugins
+    plugins[plugin_id] = bool(active)
+    atomic_write_json(index_path(), idx)
+
+
+def thread_plugin_overrides(thread_id: str) -> dict[str, bool]:
+    """A thread's explicit ``{plugin_id: active}`` overrides, or ``{}`` when unset/
+    legacy. The resolver merges these onto the global default."""
+    entry = load_index().get(thread_id)
+    if not isinstance(entry, dict):
+        return {}
+    plugins = entry.get("plugins")
+    if not isinstance(plugins, dict):
+        return {}
+    return {str(k): bool(v) for k, v in plugins.items()}
+
+
 def set_title(thread_id: str, title: str, *, source: str = "llm") -> bool:
     """Upgrade a fallback title (LLM-generated names, spec §6). Never overwrites
     an existing "llm" title; empty/unknown → no write. Returns True if applied."""
