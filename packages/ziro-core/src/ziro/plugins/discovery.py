@@ -309,20 +309,23 @@ def _cc_mcp_to_server(cfg: dict) -> dict | None:
     return None
 
 
-def enabled_plugin_mcp_servers(*, headless: bool = False) -> dict[str, dict]:
-    """``{<plugin>:<server>: server_config}`` for every ENABLED plugin's
-    ``.mcp.json`` (F33.4). **http/sse servers are safe and always surface; a stdio
-    server spawns a subprocess (``process_spawn`` grant) and stays inert unless the
-    plugin is trusted** (``trust.plugin_dangerous_allowed`` — also force-inert under
-    ``ZIRO_STRICT_SECURITY`` / headless). Reads the built ``_REGISTRY`` only (None →
-    {})."""
+def enabled_plugin_mcp_servers(
+    *, headless: bool = False, active_ids: set[str] | None = None,
+) -> dict[str, dict]:
+    """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
+    ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
+    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio inert
+    unless trusted. ``_REGISTRY`` None → {}."""
     reg = _REGISTRY
     if reg is None:
         return {}
     from ziro.core import trust
 
+    pool = _surface_plugins() if active_ids is not None else reg.enabled()
     out: dict[str, dict] = {}
-    for p in reg.enabled():
+    for p in pool:
+        if active_ids is not None and p.id not in active_ids:
+            continue
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -335,24 +338,25 @@ def enabled_plugin_mcp_servers(*, headless: bool = False) -> dict[str, dict]:
                 continue
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
             if dangerous and not trust.plugin_dangerous_allowed(p.id, base, headless=headless):
-                continue  # untrusted subprocess launch → inert
+                continue
             out[f"{ns}:{comp.name}"] = server
     return out
 
 
-def merge_plugin_mcp_servers(mcp_config: dict, *, headless: bool = False) -> dict:
-    """Return ``mcp_config`` with every enabled plugin's surfaced MCP servers folded
-    into its ``servers`` map (native wins a name clash). Ensures the registry is
-    built (unlike the low-level ``enabled_plugin_mcp_servers``). Never mutates the
-    input."""
-    get_registry()  # populate _REGISTRY so plugin servers contribute
-    plugin_servers = enabled_plugin_mcp_servers(headless=headless)
+def merge_plugin_mcp_servers(
+    mcp_config: dict, *, headless: bool = False, active_ids: set[str] | None = None,
+) -> dict:
+    """Fold plugin MCP servers into ``mcp_config['servers']`` (native wins a clash).
+    ``active_ids`` filters to a thread's active plugins (None → global). Never mutates
+    the input."""
+    get_registry()
+    plugin_servers = enabled_plugin_mcp_servers(headless=headless, active_ids=active_ids)
     if not plugin_servers:
         return mcp_config
     merged = dict(mcp_config or {})
     servers = dict(merged.get("servers", {}))
     for name, cfg in plugin_servers.items():
-        servers.setdefault(name, cfg)  # native/earlier wins the clash
+        servers.setdefault(name, cfg)
     merged["servers"] = servers
     return merged
 
