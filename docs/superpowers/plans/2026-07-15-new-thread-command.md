@@ -422,7 +422,7 @@ new is unchanged; /new, Ctrl+N and the picker row will call this next."
 
 **Interfaces:**
 - Consumes: `NEW` (Task 1), `ZiroTUI._start_new_thread()` (Task 3), `_defer_or_run`, `_switch`.
-- Produces: nothing new.
+- Produces: `ZiroTUI.action_new_thread()` — the shared "start a fresh thread from a user gesture" entry point (defer-or-run + loader). Task 6 binds `Ctrl+N` and `/new` to this same method; do not re-implement its body there.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -484,7 +484,32 @@ async def test_in_chat_picker_esc_keeps_current_thread(monkeypatch, tmp_path):
 Run: `python -m pytest tests/test_new_thread.py -v -k in_chat`
 Expected: FAIL — `assert 0 == 1`; the picker is constructed with `allow_new=False`, so Enter selects a real thread rather than "+ New thread".
 
-- [ ] **Step 3: Enable the row and route `NEW`**
+- [ ] **Step 3: Add the shared `action_new_thread()` entry point**
+
+In `app/tui/app.py`, next to `action_cycle_think`. This is the ONE place the
+defer-or-run + loader sequence lives; Task 6 binds `Ctrl+N` and `/new` to it.
+
+```python
+    def action_new_thread(self) -> None:
+        """Start a fresh thread on the same agent/model — the shared entry point
+        for every user gesture that asks for one: the in-chat picker's
+        "+ New thread" row, ``Ctrl+N``, and ``/new``.
+
+        Defers to the next clean turn boundary when a turn is in flight — minting
+        a thread mid-turn would swap the runner's live session state out from
+        under it (same reason /thread new defers)."""
+        if self.runner is None:  # F26: ignore engine-bound gestures while booting
+            return
+        if self._defer_or_run(
+            "[dim]new thread queued — starts when this turn finishes[/dim]",
+            "new thread", lambda: self._start_new_thread(),
+        ):
+            return
+        # clear=False: _start_new_thread() clears the transcript itself.
+        self._switch(self._start_new_thread(), "new thread", clear=False)
+```
+
+- [ ] **Step 4: Enable the row and route `NEW`**
 
 In `app/tui/app.py`, update `_picked_thread` and the `push_screen` call:
 
@@ -497,12 +522,7 @@ In `app/tui/app.py`, update `_picked_thread` and the `push_screen` call:
                     if tid is None or tid == BACK:
                         return
                     if tid == NEW:
-                        if self._defer_or_run(
-                            "[dim]new thread queued — starts when this turn finishes[/dim]",
-                            "new thread", lambda: self._start_new_thread(),
-                        ):
-                            return
-                        self._switch(self._start_new_thread(), "new thread", clear=False)
+                        self.action_new_thread()
                         return
                     entry = dict(rows).get(tid, {})
                     agent = entry.get("agent")
@@ -533,14 +553,12 @@ In `app/tui/app.py`, update `_picked_thread` and the `push_screen` call:
                 return True
 ```
 
-> `clear=False` on the `_switch` call: `_start_new_thread()` clears the transcript itself (Task 3), so letting `_switch` also clear would be redundant. Confirm `_switch`'s signature while implementing and match it.
-
-- [ ] **Step 4: Run the tests to verify they pass**
+- [ ] **Step 5: Run the tests to verify they pass**
 
 Run: `python -m pytest tests/test_new_thread.py -v`
 Expected: PASS (9 tests)
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add app/tui/app.py tests/test_new_thread.py
@@ -673,8 +691,10 @@ SAFE_WHILE_BUSY_COMMANDS so it defers mid-turn instead of being dropped."
 - Test: `tests/test_new_thread.py`
 
 **Interfaces:**
-- Consumes: `ZiroTUI._start_new_thread()` (Task 3), `_defer_or_run`.
-- Produces: `ZiroTUI.action_new_thread()`.
+- Consumes: `ZiroTUI.action_new_thread()` (Task 4) — already carries the runner-None guard, the defer-or-run, and the loader.
+- Produces: nothing new.
+
+Both additions here are one-liners that delegate to `action_new_thread()`. Do **not** re-implement its body — Task 4 owns that sequence.
 
 The TUI must intercept `/new` in `_handle_command` **before** the registry fall-through (`app/tui/app.py:1516`). Falling through would call `_thread(runner, "new", …)` → `runner.clear_thread()`, which `TurnRunner` does not have (it has `new_thread()`) — the try/except would swallow it as `"/new failed: 'TurnRunner' object has no attribute 'clear_thread'"`. This mirrors why `thread` is intercepted at line 1120.
 
@@ -748,28 +768,9 @@ In `app/tui/app.py`'s `BINDINGS`, after the `ctrl+o` line:
         Binding("ctrl+n", "new_thread", "New thread", show=False),
 ```
 
-- [ ] **Step 4: Add the action**
+The binding resolves to `action_new_thread()`, added in Task 4. Nothing else to write for `Ctrl+N`.
 
-In `app/tui/app.py`, next to `action_cycle_think`:
-
-```python
-    def action_new_thread(self) -> None:
-        """Ctrl+N (or /new): start a fresh thread on the same agent/model.
-
-        Defers to the next clean turn boundary when a turn is in flight — minting
-        a thread mid-turn would swap the runner's live session state out from
-        under it (same reason /thread new defers)."""
-        if self.runner is None:  # F26: ignore engine-bound keys while booting
-            return
-        if self._defer_or_run(
-            "[dim]new thread queued — starts when this turn finishes[/dim]",
-            "new thread", lambda: self._start_new_thread(),
-        ):
-            return
-        self._switch(self._start_new_thread(), "new thread", clear=False)
-```
-
-- [ ] **Step 5: Intercept `/new` in `_handle_command`**
+- [ ] **Step 4: Intercept `/new` in `_handle_command`**
 
 In `app/tui/app.py`, immediately before the `if name in ("thread", "threads", "resume"):` branch:
 
@@ -779,12 +780,12 @@ In `app/tui/app.py`, immediately before the `if name in ("thread", "threads", "r
             return True
 ```
 
-- [ ] **Step 6: Run the tests to verify they pass**
+- [ ] **Step 5: Run the tests to verify they pass**
 
 Run: `python -m pytest tests/test_new_thread.py -v`
 Expected: PASS (12 tests)
 
-- [ ] **Step 7: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
 git add app/tui/app.py tests/test_new_thread.py
