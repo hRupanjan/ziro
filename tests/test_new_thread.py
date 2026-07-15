@@ -130,3 +130,53 @@ async def test_esc_starts_new_by_default_at_launch():
         await pilot.press("escape")
         await pilot.pause()
         assert app.result == NEW
+
+
+# --------------------------------------------------------------------------- #
+# In-chat picker: the row exists and starts a fresh thread
+# --------------------------------------------------------------------------- #
+
+
+async def test_in_chat_picker_offers_new_row_and_starts_fresh(monkeypatch, tmp_path):
+    """/thread (no arg) in-chat must offer '+ New thread' and mint a thread when
+    it is chosen — the gap this feature closes (the row used to be suppressed)."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    from app.tui.app import ZiroTUI
+    from tests.test_tui import _FakeRunner
+
+    from ziro.state import threads_index as ti
+
+    # _FakeRunner defaults: user_id="u1", thread_id="t1", flavour=None.
+    ti.record_turn("u1_default_aaa", "u1", "default", "hi", flavour=None)
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/thread")
+        await pilot.pause()
+        assert isinstance(app.screen, ThreadPickerScreen)
+        await pilot.press("enter")   # "+ New thread"
+        await pilot.pause()
+        await pilot.pause()
+        assert app.runner.new_thread_calls == 1
+
+
+async def test_in_chat_picker_esc_keeps_current_thread(monkeypatch, tmp_path):
+    """Esc must NOT mint a thread in-chat — the regression the esc_starts_new
+    split exists to prevent."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    from app.tui.app import ZiroTUI
+    from tests.test_tui import _FakeRunner
+
+    from ziro.state import threads_index as ti
+
+    ti.record_turn("u1_default_aaa", "u1", "default", "hi", flavour=None)
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/thread")
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.runner.new_thread_calls == 0

@@ -745,6 +745,24 @@ class ZiroTUI(App):
             nxt = "low"
         self._switch(self.runner.switch_effort(nxt), f"reasoning → {nxt}", clear=False)
 
+    def action_new_thread(self) -> None:
+        """Start a fresh thread on the same agent/model — the shared entry point
+        for every user gesture that asks for one: the in-chat picker's
+        "+ New thread" row, ``Ctrl+N``, and ``/new``.
+
+        Defers to the next clean turn boundary when a turn is in flight — minting
+        a thread mid-turn would swap the runner's live session state out from
+        under it (same reason /thread new defers)."""
+        if self.runner is None:  # F26: ignore engine-bound gestures while booting
+            return
+        if self._defer_or_run(
+            "[dim]new thread queued — starts when this turn finishes[/dim]",
+            "new thread", lambda: self._start_new_thread(),
+        ):
+            return
+        # clear=False: _start_new_thread() clears the transcript itself.
+        self._switch(self._start_new_thread(), "new thread", clear=False)
+
     def action_open_mcp(self) -> None:
         """Ctrl+O (or /mcp): open the MCP control panel over the live manager.
 
@@ -1135,7 +1153,7 @@ class ZiroTUI(App):
                 await self._start_new_thread()
                 return True
             if not arg:
-                from app.onboarding.flow import BACK
+                from app.onboarding.flow import BACK, NEW
                 from app.tui.screens.pickers import ThreadPickerScreen
 
                 rows = threads_for(self.runner.user_id, self.runner.flavour)
@@ -1171,6 +1189,9 @@ class ZiroTUI(App):
                     # resume a thread literally named "__back__".
                     if tid is None or tid == BACK:
                         return
+                    if tid == NEW:
+                        self.action_new_thread()
+                        return
                     entry = dict(rows).get(tid, {})
                     agent = entry.get("agent")
                     notice = f"thread → {tid}"
@@ -1193,7 +1214,8 @@ class ZiroTUI(App):
                     self._switch(_go(), notice, clear=True, replay_history=True)
 
                 self.push_screen(
-                    ThreadPickerScreen(rows, allow_new=False, on_delete=_delete_thread_live),
+                    ThreadPickerScreen(rows, allow_new=True, esc_starts_new=False,
+                                       on_delete=_delete_thread_live),
                     _picked_thread,
                 )
                 return True

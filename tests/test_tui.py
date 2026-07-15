@@ -2938,7 +2938,10 @@ async def test_threads_picker_resume_replays_history(monkeypatch):
         from app.tui.screens.pickers import ThreadPickerScreen
 
         assert isinstance(app.screen, ThreadPickerScreen)
-        await pilot.press("enter")  # the only row (allow_new=False)
+        # "+ New thread" is now row 0 (allow_new=True in-chat) — move off it onto
+        # the only real thread row before resuming.
+        await pilot.press("down")
+        await pilot.press("enter")
         await app.workers.wait_for_complete()
         await pilot.pause()
 
@@ -3092,9 +3095,14 @@ async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
 
         assert isinstance(app.screen, ThreadPickerScreen)
         ol = app.screen.query_one("#thread-list", OptionList)
-        assert ol.option_count == 2
+        assert ol.option_count == 3  # "+ New thread" + 2 real rows
 
-        await pilot.press("delete")  # highlighted default = the first row
+        from app.onboarding.flow import NEW
+
+        # Highlighted default is now "+ New thread" (row 0) — move onto the
+        # first real thread row before deleting it.
+        await pilot.press("down")
+        await pilot.press("delete")
         await pilot.pause()
         assert isinstance(app.screen, ConfirmModal)
         app.screen.query_one("#confirm-delete", Button).focus()
@@ -3105,9 +3113,9 @@ async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
 
         assert runner.delete_calls == ["t-other"]
         assert isinstance(app.screen, ThreadPickerScreen)  # stayed open
-        assert ol.option_count == 1
+        assert ol.option_count == 2
         remaining = [ol.get_option_at_index(i).id for i in range(ol.option_count)]
-        assert remaining == ["t-second"]
+        assert remaining == [NEW, "t-second"]
 
 
 async def test_threads_picker_delete_current_thread_clears_transcript_and_footer(monkeypatch):
@@ -3131,6 +3139,9 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
         from app.tui.screens.info_modals import ConfirmModal
         from textual.widgets import Button
 
+        # Highlighted default is now "+ New thread" (row 0), which Del
+        # deliberately no-ops on — move onto the real "t1" row first.
+        await pilot.press("down")
         await pilot.press("delete")
         await pilot.pause()
         assert isinstance(app.screen, ConfirmModal)
