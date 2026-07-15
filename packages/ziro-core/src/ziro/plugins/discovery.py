@@ -15,11 +15,17 @@ parse failure is non-fatal. No torch, no graph.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ziro.plugins.adapters.import_claude_code import import_claude_code
 from ziro.plugins.models import Plugin, PluginSource
 from ziro.plugins.registry import PluginRegistry
+from ziro.state.threads_index import thread_plugin_overrides
+
+if TYPE_CHECKING:
+    from ziro.spec import PluginConfig
 
 _STATE_FILE = "plugins_state.json"
 _COMPONENT_MARKERS = ("skills", "agents", "commands", "hooks", ".mcp.json")
@@ -188,33 +194,43 @@ def _plugin_dir(plugin: Plugin) -> Path | None:
 
 
 def enabled_plugin_skill_roots() -> list[Path]:
-    """The ``skills/`` dirs of every ENABLED plugin in the *already-built* registry
-    (F33.1). Reads ``_REGISTRY`` directly — it never auto-builds, so a low-level
-    caller (``list_skills``, ``retriever._skill_roots``) contributes nothing until
-    the registry has been populated (at launch, or by ``/plugins``/``reload``).
-    Registry order; a disabled plugin drops out (so ``/plugins disable`` unsurfaces
-    its skills)."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
+    """The ``skills/`` dirs of every INSTALLED plugin (the union — activation is
+    gated per-thread at search time, F-thread-plugins). Registry order; ``_REGISTRY``
+    None → []."""
     out: list[Path] = []
-    for p in reg.enabled():
+    for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is not None and (base / "skills").is_dir():
             out.append(base / "skills")
     return out
 
 
+def plugin_skill_owners() -> dict[str, str]:
+    """``{skill_name: plugin_id}`` for every installed plugin's ``skills/<name>/``
+    dir — used to gate skill search by the thread's active set. Native skills are
+    absent from this map (always allowed). Registry order; later wins a name clash."""
+    out: dict[str, str] = {}
+    for p in _surface_plugins():
+        base = _plugin_dir(p)
+        skills_dir = base / "skills" if base is not None else None
+        if skills_dir is None or not skills_dir.is_dir():
+            continue
+        for child in skills_dir.iterdir():
+            if child.is_dir() and not child.name.startswith("."):
+                out[child.name] = p.id
+    return out
+
+
 def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
-    """``(namespaced_id, agent-md path)`` for every ENABLED plugin's ``agents/*.md``
+    """``(namespaced_id, agent-md path)`` for every INSTALLED plugin's ``agents/*.md``
     (F33.2), so they surface as spawn-only subagents. Id is ``<plugin>:<agent>`` to
-    avoid clashing with native subagents or across plugins; a disabled plugin drops
-    out. Reads the built ``_REGISTRY`` only (None → [])."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
+    avoid clashing with native subagents or across plugins. This is the UNION of
+    installed plugins (not just globally-enabled ones) — activation is gated
+    per-thread at spawn time (``ziro.subagents.tool._plugin_gate``), same as
+    ``enabled_plugin_skill_roots``/``combined_skill_roots``. ``_REGISTRY is None`` →
+    []."""
     out: list[tuple[str, Path]] = []
-    for p in reg.enabled():
+    for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -231,28 +247,48 @@ def enabled_plugin_agent_specs() -> list[tuple[str, Path]]:
     return out
 
 
-def enabled_plugin_command_specs() -> list[tuple[str, str, str]]:
-    """``(namespaced_id, template, description)`` for every ENABLED plugin's
-    ``commands/*.md`` (F33.3), so they surface as prompt-macro slash-commands. Id is
-    ``<plugin>:<name>`` (lower-cased) so it never collides with a native/control
-    command (which carry no colon) or across plugins; a disabled plugin drops out.
-    Reads the built ``_REGISTRY`` only (None → []). A command carrying a
-    ``shell_exec`` grant (``!bash`` in the template) is skipped — shell macros stay
-    deferred to F33.4/F34 trust territory."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
-    out: list[tuple[str, str, str]] = []
-    for p in reg.enabled():
+def plugin_subagent_owners() -> dict[str, str]:
+    """``{namespaced_subagent_id: plugin_id}`` for every installed plugin's
+    ``agents/*.md`` — used to gate ``spawn_subagent`` by the thread's active set."""
+    out: dict[str, str] = {}
+    for p in _surface_plugins():
+        base = _plugin_dir(p)
+        if base is None:
+            continue
+        ns = p.id.rsplit("/", 1)[-1]
+        for comp in p.components:
+            if comp.kind == "agent" and (base / comp.path).is_file():
+                out[f"{ns}:{comp.name}"] = p.id
+    return out
+
+
+_FENCED_BANG = re.compile(r"```!.*?```", re.DOTALL)   # a ```! … ``` execution block
+_INLINE_BANG = re.compile(r"!`[^`]*`")                # inline !`command`
+
+
+def _strip_shell_blocks(text: str) -> str:
+    """Drop the two Claude-Code shell-execution forms — ziro never runs them, so
+    leaving them in would send hollow shell text to the model. A removed block that
+    carried ``$ARGUMENTS`` is replaced by ``$ARGUMENTS`` so the user's args still
+    interpolate where the shell step was (e.g. ralph-loop's task); others are removed."""
+    def _repl(m: "re.Match[str]") -> str:
+        return "$ARGUMENTS" if "$ARGUMENTS" in m.group(0) else ""
+    return _INLINE_BANG.sub(_repl, _FENCED_BANG.sub(_repl, text))
+
+
+def enabled_plugin_command_specs() -> list[tuple[str, str, str, str]]:
+    """``(namespaced_id, template, description, plugin_id)`` for every INSTALLED
+    plugin's ``commands/*.md`` (the union — activation is gated per-thread at dispatch,
+    F-thread-plugins). ``_REGISTRY`` None → []. ``!bash`` forms stripped as before."""
+    out: list[tuple[str, str, str, str]] = []
+    for p in _surface_plugins():
         ns = p.id.rsplit("/", 1)[-1].lower()
         for comp in p.components:
             if comp.kind != "command":
                 continue
-            if any(g.kind == "shell_exec" for g in comp.grants):
-                continue  # inert until trust exists (F33.4/F34)
-            template = str(comp.payload.get("template", ""))
+            template = _strip_shell_blocks(str(comp.payload.get("template", "")))
             description = str(comp.payload.get("description", ""))
-            out.append((f"{ns}:{comp.name.lower()}", template, description))
+            out.append((f"{ns}:{comp.name.lower()}", template, description, p.id))
     return out
 
 
@@ -277,20 +313,23 @@ def _cc_mcp_to_server(cfg: dict) -> dict | None:
     return None
 
 
-def enabled_plugin_mcp_servers(*, headless: bool = False) -> dict[str, dict]:
-    """``{<plugin>:<server>: server_config}`` for every ENABLED plugin's
-    ``.mcp.json`` (F33.4). **http/sse servers are safe and always surface; a stdio
-    server spawns a subprocess (``process_spawn`` grant) and stays inert unless the
-    plugin is trusted** (``trust.plugin_dangerous_allowed`` — also force-inert under
-    ``ZIRO_STRICT_SECURITY`` / headless). Reads the built ``_REGISTRY`` only (None →
-    {})."""
+def enabled_plugin_mcp_servers(
+    *, headless: bool = False, active_ids: set[str] | None = None,
+) -> dict[str, dict]:
+    """``{<plugin>:<server>: server_config}`` for plugins' ``.mcp.json``. When
+    ``active_ids`` is given, only those plugin ids surface (thread-scoped); None keeps
+    the legacy global ``reg.enabled()`` behavior. http/sse always safe; stdio inert
+    unless trusted. ``_REGISTRY`` None → {}."""
     reg = _REGISTRY
     if reg is None:
         return {}
     from ziro.core import trust
 
+    pool = _surface_plugins() if active_ids is not None else reg.enabled()
     out: dict[str, dict] = {}
-    for p in reg.enabled():
+    for p in pool:
+        if active_ids is not None and p.id not in active_ids:
+            continue
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -303,24 +342,25 @@ def enabled_plugin_mcp_servers(*, headless: bool = False) -> dict[str, dict]:
                 continue
             dangerous = any(g.kind == "process_spawn" for g in comp.grants)
             if dangerous and not trust.plugin_dangerous_allowed(p.id, base, headless=headless):
-                continue  # untrusted subprocess launch → inert
+                continue
             out[f"{ns}:{comp.name}"] = server
     return out
 
 
-def merge_plugin_mcp_servers(mcp_config: dict, *, headless: bool = False) -> dict:
-    """Return ``mcp_config`` with every enabled plugin's surfaced MCP servers folded
-    into its ``servers`` map (native wins a name clash). Ensures the registry is
-    built (unlike the low-level ``enabled_plugin_mcp_servers``). Never mutates the
-    input."""
-    get_registry()  # populate _REGISTRY so plugin servers contribute
-    plugin_servers = enabled_plugin_mcp_servers(headless=headless)
+def merge_plugin_mcp_servers(
+    mcp_config: dict, *, headless: bool = False, active_ids: set[str] | None = None,
+) -> dict:
+    """Fold plugin MCP servers into ``mcp_config['servers']`` (native wins a clash).
+    ``active_ids`` filters to a thread's active plugins (None → global). Never mutates
+    the input."""
+    get_registry()
+    plugin_servers = enabled_plugin_mcp_servers(headless=headless, active_ids=active_ids)
     if not plugin_servers:
         return mcp_config
     merged = dict(mcp_config or {})
     servers = dict(merged.get("servers", {}))
     for name, cfg in plugin_servers.items():
-        servers.setdefault(name, cfg)  # native/earlier wins the clash
+        servers.setdefault(name, cfg)
     merged["servers"] = servers
     return merged
 
@@ -341,21 +381,23 @@ _CC_TO_ZIRO_EVENT: dict[str, str] = {
 
 
 def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
-    """``HookSpec`` objects for every ENABLED **and TRUSTED** plugin's ``hooks.json``
-    (F33.5). Plugin hooks run shell (``shell_exec`` grant) → they surface ONLY when
-    ``trust.plugin_dangerous_allowed(id, dir, headless)`` (force-inert under
-    ``ZIRO_STRICT_SECURITY`` / headless). Each becomes a CC-compat shell hook:
-    verbatim command (no interpolation), run through bash, fed a Claude-Code-shaped
-    stdin, with ``CLAUDE_PLUGIN_ROOT`` exported. Reads the built ``_REGISTRY`` only
-    (None → [])."""
-    reg = _REGISTRY
-    if reg is None:
-        return []
+    """``HookSpec`` objects for every INSTALLED **and TRUSTED** plugin's
+    ``hooks.json`` (F33.5). Plugin hooks run shell (``shell_exec`` grant) → they
+    surface ONLY when ``trust.plugin_dangerous_allowed(id, dir, headless)``
+    (force-inert under ``ZIRO_STRICT_SECURITY`` / headless). Each becomes a
+    CC-compat shell hook: verbatim command (no interpolation), run through bash,
+    fed a Claude-Code-shaped stdin, with ``CLAUDE_PLUGIN_ROOT`` exported. Every
+    spec carries ``plugin_id`` so ``Hook.invoke`` (thread-scoped plugins) can
+    no-op it at run time when its owning plugin is inactive for the current
+    thread — this is the UNION of installed plugins (not just globally-enabled
+    ones), same as ``enabled_plugin_skill_roots``/``combined_skill_roots``; global
+    on/off is no longer the gate, per-thread activation is. Trust remains
+    required regardless of activation."""
     from ziro.core import trust
     from ziro.hooks.models import HookEvent, HookSpec
 
     out: list = []
-    for p in reg.enabled():
+    for p in _surface_plugins():
         base = _plugin_dir(p)
         if base is None:
             continue
@@ -381,15 +423,20 @@ def enabled_plugin_hook_specs(*, headless: bool = False) -> list:
                 stdin="claude_code",
                 env={"CLAUDE_PLUGIN_ROOT": str(base)},
                 on_error="allow",  # a third-party hook must never hard-block a turn
+                plugin_id=p.id,
             ))
             i += 1
     return out
 
 
 def combined_skill_roots() -> list[Path]:
-    """Native skill roots (``paths.skill_roots()``) followed by enabled plugins'
-    skill dirs (F33.1) — native first, so a native/bundled skill shadows a plugin
-    one of the same id. Ensures the registry is built (unlike the low-level
+    """Native skill roots (``paths.skill_roots()``) followed by the UNION of every
+    installed plugin's skill dirs (``enabled_plugin_skill_roots``, F33.1) — native
+    first, so a native/bundled skill shadows a plugin one of the same id. The roots
+    are the union of ALL installed plugins (not just globally-enabled ones);
+    activation is gated per-thread at search time (F-thread-plugins,
+    ``retriever._filter_plugin_skills`` / ``_skill_plugin_blocked``), not by which
+    dirs get indexed. Ensures the registry is built (unlike the low-level
     ``enabled_plugin_skill_roots``), so the indexer / ``/reload-skills`` surface
     plugin skills even on a fresh process."""
     from ziro.core.paths import skill_roots
@@ -408,3 +455,114 @@ def set_plugin_enabled(plugin_id: str, enabled: bool) -> bool:
     set_enabled(plugin_id, enabled)
     match.enabled = enabled
     return True
+
+
+# --- thread-scoped activation (per-thread plugins) --------------------------
+
+def _surface_plugins() -> list["Plugin"]:
+    """Plugins whose components are ELIGIBLE to surface = every installed plugin.
+    Activation is decided per-thread at the point of use (``effective_active_ids``),
+    not here — so a plugin that is globally-off but turned ON in one thread is still
+    surfaced (and gated live). Was ``reg.enabled()``. ``_REGISTRY is None`` → []."""
+    reg = _REGISTRY
+    return reg.plugins() if reg is not None else []
+
+
+def _resolve_plugin_gate(profile) -> "PluginConfig | None":
+    """This agent's plugin policy gate, or None (no gating) when the profile
+    predates the feature or its loader fails. Best-effort like every other plugin
+    seam: a gate error must never break a build.
+
+    Lives here (not in ``ziro.runtime.runner``, where it originated) because
+    ``ziro.graph.graph`` needs it too and ``runtime.runner`` imports
+    ``graph.graph`` at module level — importing ``runtime.runner`` back from
+    ``graph.graph`` is circular. ``runtime.runner`` re-exports this name so
+    existing call sites (``R._resolve_plugin_gate``) are unaffected.
+    """
+    loader = getattr(profile, "load_plugin_config", None)
+    if loader is None:
+        return None
+    try:
+        return loader()
+    except Exception:  # noqa: BLE001 — plugin policy must never break the build
+        return None
+
+
+def apply_plugin_gate(ids: set[str], gate: "PluginConfig | None") -> set[str]:
+    """Filter an active-id set through a ``PluginConfig`` policy gate.
+
+    ``gate=None`` (no policy resolved — e.g. a profile predating this feature) or a
+    gate whose ``enabled`` is unset is permissive. Note that an unset ``enabled``
+    only ever reaches here from a file that omits the key (one that just narrows via
+    ``allow``/``deny``): both profile surfaces substitute an explicit
+    ``enabled=False`` when nothing supplies a policy at all. ``enabled=False``
+    yields nothing. ``allow``
+    intersects, ``deny`` subtracts, and **deny wins** (mirroring F06's
+    ``deny > allow`` precedence). Ids are matched with F06 glob semantics; an id in
+    ``allow``/``deny`` that is not installed is ignored silently — ids may be
+    installed later, and denying a not-yet-installed plugin is legitimate.
+    """
+    if gate is None:
+        return ids
+    if gate.enabled is False:
+        return set()
+    from ziro.permissions.policy import _matches
+
+    out = ids
+    if gate.allow:
+        out = {i for i in out if _matches(i, list(gate.allow))}
+    if gate.deny:
+        out = {i for i in out if not _matches(i, list(gate.deny))}
+    return out
+
+
+def effective_active_ids(
+    thread_id: str | None, *, gate: "PluginConfig | None" = None
+) -> set[str]:
+    """The set of plugin ids ACTIVE for ``thread_id``. Precedence per installed
+    plugin: thread override → global default (``plugins_state.json``) → installed-on
+    (True). ``thread_id`` None/legacy ⇒ pure global default. Builds the registry if
+    needed so a fresh process resolves correctly.
+
+    ``gate`` (plugin-config) is the POLICY ceiling applied after that walk: state
+    says what is currently on, the gate says what is permitted at all. A thread
+    override can narrow within the gate but can never widen past it.
+    """
+    get_registry()
+    overrides = thread_plugin_overrides(thread_id) if thread_id else {}
+    global_state = load_enabled_state()
+    out: set[str] = set()
+    for p in _surface_plugins():
+        if p.id in overrides:
+            active = overrides[p.id]
+        else:
+            active = global_state.get(p.id, True)
+        if active:
+            out.add(p.id)
+    return apply_plugin_gate(out, gate)
+
+
+def active_ids_from_configurable(configurable: dict | None) -> set[str]:
+    """The active set for a run, from its ``RunnableConfig`` configurable subset.
+    An explicit ``plugin_active_ids`` (set by the subagent orchestrator so a child
+    inherits its parent thread's set) wins — the parent already applied the gate,
+    and it could only ever have narrowed, so a child cannot widen past it.
+    Otherwise resolve from ``thread_id``, applying this run's ``plugin_gate``.
+    """
+    cfg = configurable or {}
+    explicit = cfg.get("plugin_active_ids")
+    if explicit is not None:
+        return {str(x) for x in explicit}
+    return effective_active_ids(cfg.get("thread_id"), gate=cfg.get("plugin_gate"))
+
+
+def active_plugin_labels(
+    thread_id: str | None, *, gate: "PluginConfig | None" = None
+) -> list[str]:
+    """Short labels (``p.id`` last segment) of the plugins active for ``thread_id``,
+    sorted — what the TUI side pane lists. ``gate`` mirrors
+    ``effective_active_ids(thread_id, *, gate=)`` exactly (and is forwarded to it) so
+    a gate-denied plugin never shows up as "active" in the sidebar; ``gate=None``
+    stays byte-identical to before this parameter existed."""
+    active = effective_active_ids(thread_id, gate=gate)
+    return sorted(p.id.rsplit("/", 1)[-1] for p in _surface_plugins() if p.id in active)

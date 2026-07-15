@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     from ziro.memory.models import MemoryConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
+    from ziro.spec import PluginConfig
     from ziro.subagents.models import SpawnPolicy
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
@@ -276,6 +277,35 @@ class AgentProfile:
         from ziro.core.config import load_fs_config
 
         return load_fs_config(self._resolve("fs_policy.yaml"))
+
+    def load_plugin_config(self) -> "PluginConfig":
+        """Plugin policy for a YAML agent. **Defaults to OFF**: when no config layer
+        supplies a ``plugin_config.yaml``, this agent surfaces zero plugins. Plugins
+        are per-agent OPT-IN — an agent ships (or a project/user layer adds) a file
+        to take them, so a new agent never silently inherits whatever the machine
+        happens to have installed. The bundled ``agents/default/plugin_config.yaml``
+        is how the Generalist opts in.
+
+        Default-off applies to the ABSENCE of a file, not to an unset ``enabled``
+        key inside one: a file that only narrows (``allow``/``deny``) still means
+        the author wanted plugins, so it stays ``enabled=None`` (permissive gate).
+
+        Unlike every other ``load_*`` in this class, this loader also guards against
+        ``_resolve``'s cwd-relative fallback (``:160``). Most agents ship no
+        ``plugin_config.yaml`` — unlike ``permissions.yaml`` / ``hooks.yaml`` /
+        ``mcp_servers.yaml``, which resolve to a bundled copy at ``PACKAGE_ROOT``
+        and never reach the fallback — so this lookup falls through every layer and
+        would otherwise land on that cwd-relative sentinel: a repo cloned untrusted
+        could then plant a root-level ``plugin_config.yaml`` (one directory above
+        the correctly-skipped untrusted ``.ziro/`` layer) and have it read,
+        sidestepping the trust gate entirely."""
+        from ziro.core.config import load_plugin_config
+        from ziro.spec import PluginConfig
+
+        p = self._resolve("plugin_config.yaml")
+        if not p.is_absolute():  # no config layer supplied one → never read cwd
+            return PluginConfig(enabled=False)  # no file ⇒ no plugins (opt-in)
+        return load_plugin_config(p)
 
     def load_shell_config(self) -> "ShellConfig":
         from ziro.core.config import load_shell_config

@@ -69,10 +69,14 @@ def _commands(plugin_dir: Path) -> list[PluginComponent]:
         return out
     for cm in sorted(cmd_dir.glob("*.md")):
         fm, body = _read_frontmatter(cm)
-        # Claude-Code command templates support inline-bash execution via the
-        # `!`command`` syntax (backtick-quoted, prefixed with `!`); its presence
-        # is a best-effort signal that invoking this command can run shell code.
-        grants = [Grant(kind="shell_exec", detail="command uses !bash")] if "!`" in body else []
+        # Claude-Code command templates run shell during expansion via two forms:
+        # inline ``!`command``` (backtick-quoted, bang-prefixed) AND a fenced
+        # ```` ```! … ``` ```` execution block (e.g. ralph-loop's setup-script call).
+        # Either means invoking the command runs shell code — a shell_exec grant, so
+        # it is filtered out of the prompt-macro ``#`` surface (ziro never executes the
+        # block, so surfacing such a command would be hollow + misleading).
+        runs_shell = "!`" in body or "```!" in body
+        grants = [Grant(kind="shell_exec", detail="command uses !bash")] if runs_shell else []
         out.append(PluginComponent(
             kind="command", name=cm.stem, path=str(cm.relative_to(plugin_dir)),
             payload={"description": fm.get("description", ""), "template": body},

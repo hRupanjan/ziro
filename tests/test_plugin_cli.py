@@ -121,3 +121,74 @@ def test_install_via_marketplace_spec(tmp_path, capsys):
     assert run(["install", "acme:git-tools", "--yes"]) == 0
     assert "installed: local/git-tools" in capsys.readouterr().out
     assert "local/git-tools" in installer.list_installed()
+
+
+# --- Finding 1: `ziro plugin install market:plugin` must self-register any
+# preapproved marketplaces (previously this ONLY happened as a side effect of
+# some earlier TurnRunner/ChatSession build — a CLI-first user got nothing) ---
+
+def test_install_market_plugin_uses_preapproved_marketplace_without_prior_add(
+    tmp_path, monkeypatch, capsys
+):
+    """`ziro plugin install <market>:<plugin>` must resolve even when the
+    marketplace was never registered via an explicit `marketplace add` — the
+    CLI itself registers the project's `preapproved_marketplaces` (plugin-config)
+    before resolving, exactly like `TurnRunner`/`ChatSession` do at build time."""
+    from ziro.core import agent_profiles
+    from ziro.plugins import installer, marketplace
+    from ziro.spec import PluginConfig
+
+    # A local "marketplace" whose registry name (derived from the source's last
+    # path segment) is "premkt" — use as_posix() so the derivation (naive `/`
+    # splitting) works the same on Windows as everywhere else.
+    mkt = tmp_path / "premkt"
+    (mkt / ".claude-plugin").mkdir(parents=True)
+    (mkt / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+        {"name": "premkt", "plugins": [
+            {"name": "git-tools", "source": {"source": "local", "path": "./p/git-tools"}}]}),
+        encoding="utf-8")
+    _local_plugin(mkt / "p", "git-tools")
+
+    class _FakeProfile:
+        def load_plugin_config(self):
+            return PluginConfig(preapproved_marketplaces=(mkt.as_posix(),))
+
+    monkeypatch.setattr(agent_profiles, "get_agent_profile", lambda agent_id: _FakeProfile())
+
+    assert marketplace.list_marketplaces() == {}  # no prior `marketplace add`
+    assert run(["install", "premkt:git-tools", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "installed: local/git-tools" in out
+    assert "local/git-tools" in installer.list_installed()
+    # The CLI registered the preapproved origin as a side effect of `install`.
+    assert "premkt" in marketplace.list_marketplaces()
+
+
+def test_marketplace_search_also_benefits_from_preapproved_registration(
+    tmp_path, monkeypatch, capsys
+):
+    """The same registration also runs ahead of `marketplace search`/`list` —
+    not just `install` — since both resolve against the registry."""
+    from ziro.core import agent_profiles
+    from ziro.plugins import marketplace
+    from ziro.spec import PluginConfig
+
+    mkt = tmp_path / "premkt2"
+    (mkt / ".claude-plugin").mkdir(parents=True)
+    (mkt / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+        {"name": "premkt2", "plugins": [
+            {"name": "git-tools", "description": "git helpers",
+             "source": {"source": "local", "path": "./p/git-tools"}}]}),
+        encoding="utf-8")
+    _local_plugin(mkt / "p", "git-tools")
+
+    class _FakeProfile:
+        def load_plugin_config(self):
+            return PluginConfig(preapproved_marketplaces=(mkt.as_posix(),))
+
+    monkeypatch.setattr(agent_profiles, "get_agent_profile", lambda agent_id: _FakeProfile())
+
+    assert marketplace.list_marketplaces() == {}
+    assert run(["marketplace", "search", "git"]) == 0
+    assert "premkt2:git-tools" in capsys.readouterr().out
+    assert "premkt2" in marketplace.list_marketplaces()

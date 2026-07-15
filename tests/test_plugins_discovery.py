@@ -230,15 +230,19 @@ def test_enabled_plugin_skill_roots_from_built_registry(tmp_path: Path, monkeypa
     assert (pdir / "skills") in discovery.enabled_plugin_skill_roots()
 
 
-def test_enabled_plugin_skill_roots_excludes_disabled(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_skill_roots_includes_disabled(tmp_path: Path, monkeypatch):
+    """F-thread-plugins: enabled_plugin_skill_roots() is now the UNION of every
+    installed plugin's skills/ dir — a globally-disabled plugin's root still
+    surfaces here; activation is gated per-thread at search time instead
+    (see plugin_skill_owners()/_filter_plugin_skills in ziro.rag.retriever)."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
-    _make_plugin_with_skills(tmp_path / "plugins", "p")
+    pdir = _make_plugin_with_skills(tmp_path / "plugins", "p")
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
         enabled_state={"local/p": False})
-    assert discovery.enabled_plugin_skill_roots() == []  # disabled → not surfaced
+    assert (pdir / "skills") in discovery.enabled_plugin_skill_roots()  # union, not filtered
 
 
 def test_combined_skill_roots_native_first(tmp_path: Path, monkeypatch):
@@ -293,15 +297,22 @@ def test_enabled_plugin_agent_specs_namespaced(tmp_path: Path, monkeypatch):
     assert md == d / "agents" / "reviewer.md"
 
 
-def test_enabled_plugin_agent_specs_excludes_disabled(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_agent_specs_includes_globally_disabled(tmp_path: Path, monkeypatch):
+    """Union contract (thread-scoped plugins): a globally-disabled plugin's agents
+    still surface here — activation is gated per-thread at spawn time
+    (``ziro.subagents.tool._plugin_gate``), not by this enumeration."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
-    _make_plugin_with_agent(tmp_path / "plugins", "mp", "reviewer")
+    d = _make_plugin_with_agent(tmp_path / "plugins", "mp", "reviewer")
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
         enabled_state={"local/mp": False})
-    assert discovery.enabled_plugin_agent_specs() == []
+    specs = discovery.enabled_plugin_agent_specs()
+    assert len(specs) == 1
+    sid, md = specs[0]
+    assert sid == "mp:reviewer"
+    assert md == d / "agents" / "reviewer.md"
 
 
 # --- F33.3: enabled plugin commands surface as prompt-macro slash-commands ---
@@ -334,13 +345,18 @@ def test_enabled_plugin_command_specs_namespaced(tmp_path: Path, monkeypatch):
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
     specs = discovery.enabled_plugin_command_specs()
     assert len(specs) == 1
-    sid, template, desc = specs[0]
+    sid, template, desc, plugin_id = specs[0]
     assert sid == "mp:greet"
     assert template == "Say hi to $ARGUMENTS"
     assert desc == "a macro"
+    assert plugin_id == "local/mp"
 
 
-def test_enabled_plugin_command_specs_excludes_disabled(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_command_specs_includes_disabled(tmp_path: Path, monkeypatch):
+    """F-thread-plugins: enabled_plugin_command_specs() is now the UNION of every
+    installed plugin's commands/ — a globally-disabled plugin's macro still surfaces
+    here (tagged with its plugin_id); activation is gated per-thread at dispatch
+    instead (see make_prompt_command's effective_active_ids() gate)."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
@@ -348,18 +364,40 @@ def test_enabled_plugin_command_specs_excludes_disabled(tmp_path: Path, monkeypa
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n",
         enabled_state={"local/mp": False})
-    assert discovery.enabled_plugin_command_specs() == []
+    specs = discovery.enabled_plugin_command_specs()
+    assert [sid for sid, _, _, _ in specs] == ["mp:greet"]  # union, not filtered
+    assert specs[0][3] == "local/mp"
 
 
-def test_enabled_plugin_command_specs_skips_shell_macro(tmp_path: Path, monkeypatch):
+def test_enabled_plugin_command_specs_surfaces_shell_macro_stripped(tmp_path: Path, monkeypatch):
+    """A shell-driven command now SURFACES (coherent plugin), but its un-runnable
+    !bash forms are stripped from the template ziro sends the model."""
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "_REGISTRY", None)
-    # A template with the CC inline-bash `!`...`` syntax carries a shell_exec grant.
     _make_plugin_with_command(tmp_path / "plugins", "mp", "danger", "Current dir: !`pwd`")
     discovery.reload_registry(
         native_roots=[tmp_path / "plugins"], claude_code_dir=tmp_path / "n", enabled_state={})
-    assert discovery.enabled_plugin_command_specs() == []  # inert until trust (F33.4/F34)
+    specs = discovery.enabled_plugin_command_specs()
+    assert [sid for sid, _, _, _ in specs] == ["mp:danger"]   # surfaced, not skipped
+    template = specs[0][1]
+    assert "!`" not in template and "pwd" not in template   # shell stripped
+
+
+def test_strip_shell_blocks_removes_forms_and_keeps_arguments():
+    from ziro.plugins.discovery import _strip_shell_blocks
+
+    # fenced ```! block carrying $ARGUMENTS → replaced by $ARGUMENTS (args still flow)
+    fenced = 'Run:\n\n```!\n./setup.sh $ARGUMENTS\n```\n\nThen work.'
+    out = _strip_shell_blocks(fenced)
+    assert "```!" not in out and "setup.sh" not in out
+    assert "$ARGUMENTS" in out and "Then work." in out
+    # fenced block without $ARGUMENTS → removed outright
+    assert "```!" not in _strip_shell_blocks("a\n```!\necho hi\n```\nb")
+    # inline !`cmd` removed
+    assert _strip_shell_blocks("dir: !`pwd` end").replace("  ", " ").strip() == "dir:  end".replace("  ", " ").strip()
+    # plain prose unchanged
+    assert _strip_shell_blocks("just prose") == "just prose"
 
 
 # --- F33.4: enabled plugin MCP servers surface (trust-gated) ----------------

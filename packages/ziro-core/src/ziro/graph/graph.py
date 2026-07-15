@@ -274,6 +274,39 @@ def _schedule_skills_reindex() -> None:
     provider.start_warming()
 
 
+def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
+    """Fold enabled plugins' CC hooks into ``hooks_cfg``, filtered by the plugin
+    policy ``gate``.
+
+    Gated HERE rather than in ``Hook.invoke`` because ``HookContext.config`` is a
+    flat, hand-picked subset rebuilt at 7 sites (one of which passes ``{}``), so a
+    runtime gate would fail open for notification hooks. The gate is static per
+    build, so a gate-denied plugin's hooks are simply never registered. The
+    per-thread ``plugin_id`` gate in ``Hook.invoke`` is unaffected and still applies.
+
+    Never raises — plugin surfacing must never break the build.
+    """
+    try:
+        from ziro.plugins.discovery import (
+            apply_plugin_gate,
+            enabled_plugin_hook_specs,
+            get_registry,
+        )
+
+        get_registry()  # ensure the registry is built so plugin hooks surface
+        plugin_hooks = enabled_plugin_hook_specs(headless=headless)
+        if not plugin_hooks:
+            return hooks_cfg
+        ids = {h.plugin_id for h in plugin_hooks if h.plugin_id}
+        permitted = apply_plugin_gate(ids, gate)
+        plugin_hooks = [h for h in plugin_hooks if h.plugin_id in permitted]
+        if not plugin_hooks:
+            return hooks_cfg
+        return hooks_cfg.model_copy(update={"hooks": [*hooks_cfg.hooks, *plugin_hooks]})
+    except Exception:  # noqa: BLE001 — plugin surfacing must never break the build
+        return hooks_cfg
+
+
 def build_graph(
     llm,
     store: BaseStore,
@@ -324,20 +357,17 @@ def build_graph(
     from ziro.hooks import HookRegistry, HookRunner
 
     hooks_cfg = profile.load_hooks_config()
-    # F33.5: fold in enabled+trusted plugins' shell hooks — TOP-LEVEL builds only
-    # (a child/subagent build passes register_interrupt_runner=False and never
-    # inherits third-party hooks). Trust-gated + headless-inert inside the surfacer.
+    # F33.5: fold in installed+trusted plugins' shell hooks (gated per-thread at
+    # run time) — TOP-LEVEL builds only (a child/subagent build passes
+    # register_interrupt_runner=False and never inherits third-party hooks).
+    # Trust-gated + headless-inert inside the surfacer. Also gated by this
+    # agent's plugin-config policy (Task 6) — a gate-denied plugin's hooks are
+    # never folded in, so no runtime gate is needed (see _fold_plugin_hooks).
     if register_interrupt_runner:
-        try:
-            from ziro.plugins.discovery import enabled_plugin_hook_specs, get_registry
+        from ziro.plugins.discovery import _resolve_plugin_gate
 
-            get_registry()  # ensure the registry is built so plugin hooks surface
-            plugin_hooks = enabled_plugin_hook_specs(headless=headless)
-            if plugin_hooks:
-                hooks_cfg = hooks_cfg.model_copy(
-                    update={"hooks": [*hooks_cfg.hooks, *plugin_hooks]})
-        except Exception:  # noqa: BLE001 — plugin surfacing must never break the build
-            pass
+        hooks_cfg = _fold_plugin_hooks(
+            hooks_cfg, _resolve_plugin_gate(profile), headless=headless)
     runner = HookRunner(HookRegistry.from_config(hooks_cfg))
 
     # F30: register this build's runner so raise_interrupt (interrupts.py) can

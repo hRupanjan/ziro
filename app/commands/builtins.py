@@ -24,19 +24,28 @@ from ziro.io.attachments import build_human_message, parse_attachments
 # ----- non-mutating utilities -----
 
 def _help(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/help: list commands grouped under HELP_CATEGORIES sections. The
-    grouping itself is the shared ``group_commands_by_category`` (also
-    consumed by the TUI's HelpModal) so the two surfaces can never drift."""
+    """/help: list CORE commands grouped under HELP_CATEGORIES sections, then a
+    one-line hint pointing at the `#` plugin sheet. The grouping is the shared
+    ``group_commands_by_category`` (also consumed by the TUI HelpModal)."""
     from app.commands.registry import group_commands_by_category
 
     registry = session.commands
-    cmds = registry.all() if registry is not None else []
+    cmds = registry.core_commands() if registry is not None else []
     for cat, cat_cmds in group_commands_by_category(cmds):
         console.print(f"[bold]{cat.capitalize()}[/bold]")
         for cmd in cat_cmds:
             usage = cmd.usage or f"/{cmd.name}"
             alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
             console.print(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")
+    n_plugin = len(registry.plugin_commands()) if registry is not None else 0
+    if n_plugin:
+        console.print(
+            f"[dim]Plugin commands: press # to browse ({n_plugin} available).[/dim]"
+        )
+    else:
+        console.print(
+            "[dim]Plugin commands: none (enable one with /plugins).[/dim]"
+        )
     return CommandResult()
 
 
@@ -114,7 +123,7 @@ def is_stop_command(line: str) -> bool:
 # Shared so every front-end agrees on the set.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
-    "user", "voice", "agent", "model", "capability", "cap",
+    "user", "voice", "agent", "model", "capability", "cap", "new",
 })
 
 
@@ -275,7 +284,7 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
     rows = threads_for(session.user_id, session.flavour)
     if not arg:
         if not rows:
-            console.print("[dim]No indexed threads yet. /thread new starts one.[/dim]")
+            console.print("[dim]No indexed threads yet — /new starts one.[/dim]")
             return CommandResult()
         console.print("[bold]Threads:[/bold]")
         for i, (t, e) in enumerate(rows, start=1):
@@ -292,13 +301,32 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
         # history-print step the indexed path (_resume_thread) ends with.
         session.switch_thread(arg)
         console.print(f"[green]Resumed thread '{arg}'.[/green]")
-        session.pending_coro = _print_resume_history(session, console)
+        # switch_thread queued a per-thread MCP reconcile on pending_coro; compose
+        # it with the resume-history print rather than clobbering it (else the
+        # thread-scoped plugin resync would be silently dropped on this path).
+        _resync = session.pending_coro
+
+        async def _resume_then_resync() -> None:
+            await _print_resume_history(session, console)
+            if _resync is not None:
+                await _resync
+
+        session.pending_coro = _resume_then_resync()
         return CommandResult()
     tid, entry = resolved
     agent = entry.get("agent")
     session.pending_coro = _resume_thread(session, tid, agent, console)
     console.print(f"[dim]thread → {tid}[/dim]")
     return CommandResult(handled=True)
+
+
+def _new(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/new — start a fresh thread on the same agent/model.
+
+    The dedicated spelling of ``/thread new`` (which absorbed the retired
+    ``/clear``). Delegates rather than duplicating, so the two can never drift.
+    Takes no argument; anything trailing is ignored."""
+    return _thread(session, "new", console)
 
 
 def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -325,11 +353,25 @@ async def _resume_thread(
     """Resume a thread; if it belongs to a different agent, rebuild first.
 
     A3: also replay the resumed thread's history — without this a resumed
-    thread looked exactly like a brand-new, empty one."""
+    thread looked exactly like a brand-new, empty one.
+
+    Final review FIX 1: ``switch_thread`` queues a per-thread MCP reconcile on
+    ``session.pending_coro`` — but THIS coroutine is itself what the indexed
+    ``/thread <n>`` branch already queued on ``pending_coro`` (the driver loop
+    extracted and is about to await it), so leaving the resync sitting on
+    ``pending_coro`` here just gets silently dropped (or, worse, warns
+    "coroutine never awaited" when it's overwritten by the next queued apply).
+    Rescue it immediately after ``switch_thread`` — before anything else can
+    touch ``pending_coro`` — and compose it in, mirroring the raw-switch
+    ``_resume_then_resync`` pattern above."""
     if agent_id and agent_id != session.profile.agent_id:
         await session.rebuild_for_agent(agent_id)
     session.switch_thread(thread_id)
+    resync = session.pending_coro
+    session.pending_coro = None
     await _print_resume_history(session, console)
+    if resync is not None:
+        await resync
 
 
 async def _print_resume_history(session: ChatSession, console: Console) -> None:
@@ -338,10 +380,17 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
     ``ZiroTUI._replay_history``. A silent no-op on an empty/new thread."""
     from langchain_core.messages import AIMessage, HumanMessage
 
+    from app.commands.prompt_macros import plugin_command_label
+
     msgs = await session.get_state_messages()
     lines: list[tuple[str, str]] = []
     for m in msgs:
         if isinstance(m, HumanMessage):
+            pname = m.additional_kwargs.get("ziro_plugin_command")
+            if pname:
+                lines.append(("plugin", plugin_command_label(
+                    pname, m.additional_kwargs.get("ziro_plugin_args", ""))))
+                continue
             role = "You"
         elif isinstance(m, AIMessage):
             role = "Agent"
@@ -358,7 +407,10 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
         f"{len(tail)} message(s) —[/dim]"
     )
     for role, text in tail:
-        console.print(f"[dim]{role}:[/dim] {text}")
+        if role == "plugin":
+            console.print(f"[dim]{text}[/dim]")   # `text` is already the full chip
+        else:
+            console.print(f"[dim]{role}:[/dim] {text}")
 
 
 def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -688,10 +740,23 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
         mgr = getattr(session, "mcp_manager", None)
         prof = getattr(session, "profile", None)
         if mgr is not None and prof is not None:
-            from ziro.plugins.discovery import merge_plugin_mcp_servers
+            from ziro.plugins.discovery import (
+                effective_active_ids,
+                merge_plugin_mcp_servers,
+            )
 
             headless = not getattr(session, "interactive", True)
-            merged = merge_plugin_mcp_servers(prof.load_mcp_config(), headless=headless)
+            # plugin-config: thread the policy gate through — reused via
+            # `_session_gate` (reads `session.plugin_gate` for the REPL's
+            # ChatSession, else `session.runner.plugin_gate` for the TUI's
+            # TurnRunner) so a gate-denied plugin's MCP servers are never
+            # re-added by a hot-load reconcile from either surface.
+            from app.commands.prompt_macros import _session_gate
+
+            active = effective_active_ids(
+                getattr(session, "thread_id", None), gate=_session_gate(session))
+            merged = merge_plugin_mcp_servers(
+                prof.load_mcp_config(), headless=headless, active_ids=active)
             try:
                 added, removed = await mgr.sync_servers(merged)
                 if added or removed:
@@ -936,8 +1001,10 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
     - ``/plugins update|remove|info <id>`` · ``enable|disable <id>`` · ``reload``.
 
     Mutations hot-load live (skills reindex + MCP connect/disconnect via
-    ``session.pending_coro``) — no restart. ``enable``/``disable`` persist to
-    ``~/.ziro/plugins_state.json`` and now change live behavior (F33 surfacing)."""
+    ``session.pending_coro``) — no restart. ``enable``/``disable`` write a
+    per-thread override (this thread only); the global default
+    (``~/.ziro/plugins_state.json``) is untouched — set it out-of-band via
+    ``ziro plugin enable|disable``."""
     from ziro.plugins import discovery
 
     sub, _, rest = arg.partition(" ")
@@ -965,11 +1032,28 @@ def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
             console.print("[yellow]Usage: /plugins enable|disable <id>[/yellow]")
             return CommandResult()
         want = sub == "enable"
-        if discovery.set_plugin_enabled(rest, want):
-            console.print(f"[green]{sub}d[/green] {rest}.")
-            session.pending_coro = _plugin_hotload_coro(session, console)
-        else:
+        # Thread-scoped: write an override for THIS thread only; the global default
+        # (plugins_state.json) is untouched — set it out-of-band via `ziro plugin …`.
+        known = any(p.id == rest for p in discovery.get_registry().plugins())
+        if not known:
             console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+            return CommandResult()
+        from app.commands.prompt_macros import _session_gate, plugin_gate_denies
+
+        gate = _session_gate(session)
+        if want and plugin_gate_denies(rest, gate):
+            # Refuse loudly (plugin-config): policy denies it, so writing a thread
+            # override would be a lie — the seams would ignore it anyway.
+            console.print(
+                f"[red]Plugin '{rest}' is denied by this project's plugin policy "
+                f"(plugin_config.yaml).[/red] [dim]No thread override written.[/dim]"
+            )
+            return CommandResult()
+        from ziro.state.threads_index import set_thread_plugin
+
+        set_thread_plugin(session.thread_id, rest, want)
+        console.print(f"[green]{sub}d[/green] {rest} [dim]for this thread.[/dim]")
+        session.pending_coro = _plugin_hotload_coro(session, console)
         return CommandResult()
 
     _render_plugin_list(console)
@@ -1006,6 +1090,10 @@ def register_builtins(registry: CommandRegistry) -> None:
         Command("thread", "Browse / resume / start / delete threads.", _thread,
                 usage="/thread [n|id|new|delete <n|id>]", aliases=("threads", "resume"),
                 category="session")
+    )
+    registry.register(
+        Command("new", "Start a fresh thread (same agent/model).", _new,
+                usage="/new", interactive_only=True, category="session")
     )
     registry.register(
         Command("user", "List users / switch user (fresh thread).", _user,
@@ -1049,9 +1137,9 @@ def register_builtins(registry: CommandRegistry) -> None:
                 _reload_skills, usage="/reload-skills", category="tools")
     )
     registry.register(
-        Command("plugins", "Manage plugins: list / install / marketplace / enable|disable.",
+        Command("plugins", "List plugins; install / enable / disable / marketplace.",
                 _plugins, aliases=("plugin",),
-                usage="/plugins [install <src>|confirm|cancel|enable|disable|update|remove|info <id>|marketplace …|reload]",
+                usage="/plugins [install|enable|disable|…]",
                 category="tools")
     )
     registry.register(

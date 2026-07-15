@@ -31,7 +31,7 @@ from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
 # ``AgentProfile._resolve``). Conservative: an untrusted project cannot ship any
 # of these at all (so it can neither widen nor even narrow through them).
 DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
-    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml"}
+    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml"}
 )
 
 _TRUST_VERSION = 1

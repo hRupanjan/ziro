@@ -54,7 +54,31 @@ if TYPE_CHECKING:
 # quickly, rather than pinning "connecting MCP" for minutes; a server that needs
 # more can raise its own per-call ``timeout_s`` (the connect budget is the max of
 # the two).
-_CONNECT_TIMEOUT_FLOOR_S = 30.0
+_CONNECT_TIMEOUT_FLOOR_S = 15.0
+
+
+def humanize_mcp_error(exc: BaseException, timeout_s: float) -> str:
+    """Map a raw connect exception to a short, human-readable reason for the panel /
+    settle summary. Unwraps ExceptionGroups; never raises."""
+    inner: BaseException = exc
+    while getattr(inner, "exceptions", None):
+        inner = inner.exceptions[0]  # type: ignore[attr-defined]
+    if isinstance(inner, asyncio.TimeoutError):
+        return f"timed out ({int(timeout_s)}s)"
+    # Strip BEFORE the fallback: a whitespace-only message is truthy, so
+    # ``str(inner) or name`` would keep it, then ``"".splitlines()[0]`` would
+    # IndexError — and since this is called inside _connect_locked's except, that
+    # would escape before _mark(error), stranding the server in "connecting" (the
+    # exact bug this feature fixes). A non-empty msg always yields ≥1 splitline.
+    msg = str(inner).strip() or type(inner).__name__
+    low = msg.lower()
+    if isinstance(inner, FileNotFoundError) or "winerror 2" in low \
+            or "no such file" in low or "not found" in low:
+        return "command not found (is npx/uvx/docker installed?)"
+    if "refused" in low or "econnrefused" in low:
+        return "connection refused"
+    return msg.splitlines()[0][:120]
+
 
 # Set while a stale-call retry is running so the fresh tool's own reconnect wrapper
 # doesn't reconnect again — guarantees at most ONE reconnect+retry per call. A
@@ -93,6 +117,10 @@ class McpManager:
         # were ingested at, so a stale-call retry can dedup concurrent reconnects.
         self._generation: dict[str, int] = {}
         self._lock = asyncio.Lock()  # serialize topology mutations
+        # Serializes the (threaded) index refresh; see _safe_index. Distinct from
+        # _lock: connect_all fans out _connect_locked concurrently under ONE hold of
+        # _lock, so _lock does not serialize the siblings' index calls.
+        self._index_lock = asyncio.Lock()
 
     # ---- public API (F17 contract) --------------------------------------
     async def connect(self, server_name: str) -> ServerStatus:
@@ -108,7 +136,7 @@ class McpManager:
                 )
             await self._close_session(server_name)
             reingest_mcp_server(self._registry, server_name, [])  # pure removal
-            self._safe_index()
+            await self._safe_index()
             self._status[server_name] = st.model_copy(
                 update={
                     "state": "disconnected",
@@ -199,17 +227,23 @@ class McpManager:
                 ServerStatus(name=server_name, state="error", last_error="unknown server"),
             )
         self._mark(server_name, state="connecting")
+        cfg = {**cfg, "__server_name__": server_name}  # tells the OAuth broker its cache
+        timeout_s = _server_timeout(cfg)
+        # Computed here (not only inside _open_persistent_session) so it is in scope for
+        # the outer except's humanized reason AND bounds the per-call fallback below.
+        connect_timeout = max(timeout_s, _CONNECT_TIMEOUT_FLOOR_S)
         try:
-            cfg = {**cfg, "__server_name__": server_name}  # tells the OAuth broker its cache
             conn = await _build_connection(cfg)  # may run an OAuth flow (once)
             client = self._build_client({server_name: conn})
             self._clients[server_name] = client
-            timeout_s = _server_timeout(cfg)
-            # Persistent session first; fall back to per-call fetch if it can't open
-            # (so a connection never regresses to no-MCP).
             persist_error: Exception | None = None
             try:
                 tools = await self._open_persistent_session(server_name, client, timeout_s)
+            except asyncio.TimeoutError:
+                # Slow/unresponsive server: a per-call fetch would also be slow, so fail
+                # fast instead of spending a SECOND full budget. Outer handler marks error.
+                await self._stop_owner(server_name)
+                raise
             except Exception as exc:
                 logger.warning(
                     "MCP '{}' persistent session unavailable ({}: {}); using per-call fetch.",
@@ -217,33 +251,26 @@ class McpManager:
                     type(exc).__name__,
                     exc,
                 )
-                # Drop only the (already-finished) owner task; reuse the same client
-                # for the per-call path so teardown still closes exactly one client.
                 await self._stop_owner(server_name)
                 persist_error = exc
-                tools = await _fetch_one(client, server_name)  # [] on failure (non-fatal)
+                # BOUNDED: a hung per-call fetch must never pin the server in "connecting".
+                tools = await asyncio.wait_for(
+                    _fetch_one(client, server_name), timeout=connect_timeout
+                )
             if persist_error is not None and not tools:
-                # _fetch_one swallows its own errors and returns [] — an empty
-                # fallback right after a persistent-session failure means BOTH
-                # paths died. Surface it as an error state instead of the
-                # misleading "connected, 0 tools" the panel used to show; the
-                # outer handler does the teardown + stale-tool removal.
+                # Both paths died — surface an honest error, not "connected, 0 tools".
                 raise RuntimeError(
                     f"{type(persist_error).__name__}: {persist_error}"
                 ) from persist_error
             tools = _apply_allowlist(tools, cfg.get("allowlist") or None)
-            # New generation for this (re)connect; tools bind to it so a stale-call
-            # retry can tell whether someone else already reconnected (dedup).
             gen = self._generation.get(server_name, 0) + 1
             self._generation[server_name] = gen
-            # Bound each invocation (timeout) + auto reconnect-and-retry-once on a
-            # dropped/stale connection. Applies to persistent and per-call paths.
             tools = [
                 self._wrap_reconnect(_wrap_timeout(t, timeout_s), server_name, gen)
                 for t in tools
             ]
             reingest_mcp_server(self._registry, server_name, tools)
-            self._safe_index()
+            await self._safe_index()
             return self._mark(
                 server_name,
                 state="connected",
@@ -252,14 +279,16 @@ class McpManager:
                 tool_specs=self._tool_specs(server_name),
                 last_error=None,
             )
-        except Exception as exc:  # auth/config error before fetch: stay non-fatal
+        except Exception as exc:  # auth/config error, timeout, or both-paths-dead: non-fatal
             logger.warning("MCP '{}' connect failed: {}", server_name, exc)
-            # Tear down any owner task spawned before the failure, and ensure no
-            # stale tools linger after a failed (re)connect.
             await self._close_session(server_name)
             reingest_mcp_server(self._registry, server_name, [])
-            self._safe_index()
-            return self._mark(server_name, state="error", last_error=str(exc))
+            await self._safe_index()
+            return self._mark(
+                server_name,
+                state="error",
+                last_error=humanize_mcp_error(exc, connect_timeout),
+            )
 
     def _build_client(self, connections: dict[str, Any]) -> "MultiServerMCPClient":
         from langchain_mcp_adapters.client import MultiServerMCPClient
@@ -424,12 +453,26 @@ class McpManager:
             except Exception as exc:
                 logger.warning("MCP '{}' session close error (ignored): {}", server_name, exc)
 
-    def _safe_index(self) -> None:
-        """Refresh the semantic search index; never let an index error escape."""
-        try:
-            self._registry.index_descriptions()
-        except Exception as exc:
-            logger.warning("MCP index refresh failed (ignored): {}", exc)
+    async def _safe_index(self) -> None:
+        """Refresh the semantic search index; never let an index error escape.
+
+        Runs in a worker thread: ``index_descriptions`` is synchronous and blocks for
+        as long as the embedding model takes to load (tens of seconds cold) plus the
+        embed of every descriptor. On the event loop that freezes every SIBLING
+        server's in-flight connect — their handshakes starve, blow their own timeouts,
+        and land in state="error" — so the first server to connect used to knock the
+        rest offline whenever it beat the background embedding warm (F24). That race
+        is why startup MCP failures looked random.
+
+        The dedicated lock keeps indexing one-at-a-time (it rewrites the whole
+        collection; concurrent writers would race), which the blocking call used to
+        get for free from the GIL. Held only around the index, never around a connect.
+        """
+        async with self._index_lock:
+            try:
+                await asyncio.to_thread(self._registry.index_descriptions)
+            except Exception as exc:
+                logger.warning("MCP index refresh failed (ignored): {}", exc)
 
     def _tool_specs(self, server_name: str) -> list[ToolSpec]:
         """Peekable per-tool metadata for ``server_name`` from this manager's own

@@ -12,9 +12,12 @@ Interpolation v1 (``expand_template``):
 - ``@path`` → inlined file contents, confined to the project root (missing or
   out-of-tree → the token is left verbatim, never raises).
 
-``!bash`` inline execution is deliberately unsupported — a command whose template
-carries a ``shell_exec`` grant is filtered out upstream (in
-``enabled_plugin_command_specs``), inert until F33.4/F34 trust exists.
+``!bash`` inline execution is deliberately unsupported by ziro. Rather than hide such
+commands, ``enabled_plugin_command_specs`` now SURFACES them with their ``!bash`` forms
+(``!`cmd``` and ```` ```! … ``` ````) stripped from the template (see
+``discovery._strip_shell_blocks``), so a plugin stays coherent and the model gets clean
+prose instead of hollow shell text. The ``shell_exec`` grant is retained as honest
+metadata (consent / ``/plugins info``), no longer a surfacing gate.
 
 Pure stdlib + the canonical model; no graph/torch import at module load.
 """
@@ -33,10 +36,35 @@ if TYPE_CHECKING:
 
     from app.commands.registry import CommandRegistry
     from app.commands.session import ChatSession
+    from ziro.spec import PluginConfig
 
 # A conservative cap so a stray ``@big.log`` can't balloon the prompt.
 _MAX_FILE_BYTES = 64 * 1024
 _FILE_TOKEN = re.compile(r"@([^\s]+)")
+
+
+def _session_gate(session) -> "PluginConfig | None":
+    """This session's plugin policy gate. A slash-command dispatch has no
+    ``RunnableConfig``, so read it off the session (TUI shim) or its runner
+    (``TurnRunner.plugin_gate``). None ⇒ no gating."""
+    gate = getattr(session, "plugin_gate", None)
+    if gate is not None:
+        return gate
+    return getattr(getattr(session, "runner", None), "plugin_gate", None)
+
+
+def plugin_gate_denies(plugin_id: str, gate: "PluginConfig | None") -> bool:
+    """Whether ``gate`` forbids ``plugin_id`` outright (policy, not the per-thread
+    toggle). Shared by the macro seam and the ``/plugins enable|disable`` handlers."""
+    from ziro.plugins.discovery import apply_plugin_gate
+
+    return not apply_plugin_gate({plugin_id}, gate)
+
+
+def plugin_command_label(name: str, args: str = "") -> str:
+    """The compact transcript chip for a plugin-command turn — the single source used
+    by the live path and both resume-replay paths so they can never drift."""
+    return f"▶ plugin · {name}" + (f" — {args}" if args else "")
 
 
 def _split_args(arg: str) -> list[str]:
@@ -78,17 +106,34 @@ def expand_template(template: str, arg: str) -> str:
     return _inline_files(out)
 
 
-def make_prompt_command(name: str, template: str, description: str) -> Command:
+def make_prompt_command(name: str, template: str, description: str,
+                        plugin_id: str) -> Command:
     """Build a ``Command`` that expands ``template`` and queues the turn on
-    ``session.pending_human`` — the same seam ``/img`` uses to hand a turn to the
-    driver loop."""
+    ``session.pending_human``. Thread-scoped plugins: the macro is DECLINED (no turn
+    queued) when its owning plugin is inactive for the session's current thread."""
     help_text = (description or "plugin prompt macro").strip().splitlines()[0][:80]
 
     def _handler(session: "ChatSession", arg: str, console: "Console") -> CommandResult:
         from langchain_core.messages import HumanMessage
 
+        from ziro.plugins.discovery import effective_active_ids
+
+        if plugin_id not in effective_active_ids(
+            getattr(session, "thread_id", None), gate=_session_gate(session)
+        ):
+            console.print(
+                f"[yellow]Plugin '{plugin_id}' is not active in this thread. "
+                f"Enable it with /plugins enable {plugin_id}[/yellow]"
+            )
+            return CommandResult()
         expanded = expand_template(template, arg)
-        session.pending_human = HumanMessage(content=expanded)
+        # The expanded template IS the prompt (like Claude Code) — no injected
+        # environment note: it made the model write long "this is a no-op / I won't
+        # fabricate" essays. The tag drives the compact chip on display/replay.
+        session.pending_human = HumanMessage(
+            content=expanded,
+            additional_kwargs={"ziro_plugin_command": name, "ziro_plugin_args": arg},
+        )
         return CommandResult()
 
     return Command(
@@ -97,13 +142,15 @@ def make_prompt_command(name: str, template: str, description: str) -> Command:
         handler=_handler,
         usage=f"/{name} [args]",
         category="tools",
+        source="plugin",
     )
 
 
 def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:
-    """Register every enabled plugin's prompt-macro command into ``registry``.
+    """Register every installed plugin's prompt-macro command into ``registry``.
 
-    Forces the plugin registry to build (so a fresh process surfaces macros), then
+    Activation (enabled/disabled) is gated at dispatch time, not here. Forces the
+    plugin registry to build (so a fresh process surfaces macros), then
     registers each ``<plugin>:<name>`` command — but a name already taken by a
     native/control command WINS the clash and is left untouched. Plugin ids are
     namespaced with a colon, so in practice a clash only happens between two
@@ -118,9 +165,9 @@ def register_plugin_prompt_commands(registry: "CommandRegistry") -> int:
     except Exception:  # noqa: BLE001 — plugin surfacing is best-effort
         return 0
     added = 0
-    for name, template, description in specs:
+    for name, template, description, plugin_id in specs:
         if registry.get(name) is not None:
             continue  # control/native/earlier plugin wins the exact-name clash
-        registry.register(make_prompt_command(name, template, description))
+        registry.register(make_prompt_command(name, template, description, plugin_id))
         added += 1
     return added

@@ -158,6 +158,54 @@ def test_nonexistent_path_raises(tmp_path):
         load(tmp_path / "missing-dir")
 
 
+def test_load_carve_out_leaves_plugins_off_even_when_the_real_profile_permits(
+    monkeypatch, tmp_path
+):
+    """Task 9 requirement A: ``from_profile()`` deliberately does NOT thread
+    ``plugins`` through (unlike every other AgentSpec-modeled, YAML-parseable
+    field asserted in ``test_loader_equivalence_shipped_agents`` above) —
+    threading it would set ``spec.plugins`` to a non-None *unset* PluginConfig
+    on a missing ``plugin_config.yaml``, which ``SpecProfile.load_plugin_config``
+    would then return instead of its own ``PluginConfig(enabled=False)`` default,
+    inverting SDK-default-off for the ``load()`` path.
+
+    Proven non-vacuously: the REAL shipped agent's ``load_plugin_config()`` is
+    forced to report ``enabled=True`` (standing in for "a plugin_config.yaml on
+    disk turns plugins on for this agent") and the loaded spec must still not
+    see it."""
+    import ziro.core.agent_profiles as ap
+    import ziro.core.config as config_mod
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.profiles import load
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import PluginConfig
+
+    monkeypatch.setattr(
+        config_mod, "load_plugin_config", lambda path: PluginConfig(enabled=True)
+    )
+    # final-review Finding 1 fix: AgentProfile.load_plugin_config() now refuses to
+    # read _resolve()'s cwd-relative fallback (no bundled/project/user layer ships
+    # this file for "researcher"). Stand in for a REAL layer supplying the file
+    # (an absolute resolved path) so this sanity check still proves the "a file
+    # genuinely enables plugins" premise, rather than tripping the new guard.
+    _orig_resolve = ap.AgentProfile._resolve
+
+    def _resolve_with_absolute_plugin_config(self, filename):
+        if filename == "plugin_config.yaml":
+            return tmp_path / "plugin_config.yaml"
+        return _orig_resolve(self, filename)
+
+    monkeypatch.setattr(ap.AgentProfile, "_resolve", _resolve_with_absolute_plugin_config)
+
+    real = get_agent_profile("researcher")
+    assert real.load_plugin_config().enabled is True  # sanity: the "file" IS read
+
+    spec = load("researcher")
+    assert spec.plugins is None  # from_profile() never threads it
+
+    assert SpecProfile(spec).load_plugin_config().enabled is False
+
+
 def test_load_is_flavour_independent(monkeypatch):
     """A load() call must never bake in the process's active flavour, and must
     restore whatever flavour was active before it ran."""

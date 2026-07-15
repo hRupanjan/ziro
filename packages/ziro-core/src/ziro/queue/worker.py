@@ -207,6 +207,25 @@ class WorkerPool:
                 _activate_flavour(job.flavour)
                 agent_id, cfg = self._job_config(job)
                 profile = get_agent_profile(agent_id)
+                # plugin-config: THIS job's policy ceiling, resolved once per job
+                # build from its own profile (mirrors TurnRunner.__init__ /
+                # ChatSession.__post_init__) and threaded into the job's
+                # configurable so the skills seam (ziro.rag.retriever) and the
+                # subagents seam (ziro.subagents.tool) — both read via
+                # active_ids_from_configurable — gate for background jobs too.
+                from ziro.plugins.discovery import (
+                    _resolve_plugin_gate,
+                    effective_active_ids,
+                    merge_plugin_mcp_servers,
+                )
+
+                plugin_gate = _resolve_plugin_gate(profile)
+                cfg["configurable"]["plugin_gate"] = plugin_gate
+                # plugin-config: deliberately NOT calling `register_preapproved`
+                # here, unlike TurnRunner.__init__ / ChatSession.__post_init__ —
+                # a background job never installs plugins, so there is nothing
+                # for a registered marketplace fetch origin to serve. Omission
+                # by decision, not an oversight.
                 llm = get_agent_llm(profile)
                 registry = build_local_registry(self._store, profile=profile)
                 # F18: a per-job McpManager owns sessions and (re)ingests tools
@@ -214,9 +233,15 @@ class WorkerPool:
                 # long-running worker never leaks stdio subprocesses / sockets.
                 # F33.4: background jobs are headless — plugin stdio/subprocess MCP
                 # servers stay inert (fail-closed); http/sse plugin servers surface.
-                from ziro.plugins.discovery import merge_plugin_mcp_servers
-
-                mcp_cfg = merge_plugin_mcp_servers(profile.load_mcp_config(), headless=True)
+                # plugin-config: active_ids scopes the merge to this job's
+                # thread-effective, gate-filtered plugin set (previously omitted
+                # entirely — a pre-existing gap from the earlier thread-scoped-
+                # plugins feature, not this one: per-thread plugin scoping never
+                # reached queued jobs' MCP merge until now).
+                mcp_cfg = merge_plugin_mcp_servers(
+                    profile.load_mcp_config(), headless=True,
+                    active_ids=effective_active_ids(job.thread_id, gate=plugin_gate),
+                )
                 mcp_manager = McpManager(registry, mcp_cfg)
                 await mcp_manager.connect_all()
                 graph = build_graph(

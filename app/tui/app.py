@@ -37,11 +37,15 @@ if TYPE_CHECKING:
     from ziro.voice.pipeline import Recorder, VoiceSession
 
 T = TypeVar("T")
-from textual.markup import escape as markup_escape
+# NB: NOT textual.markup.escape / rich.markup.escape — both leave a lone/unclosed '['
+# (e.g. a plugin fallback title "[Context: …") UNescaped, yet Textual's visualize parser
+# still crashes on it (MarkupError). escape_markup escapes EVERY '['.
+from app.tui.widgets import escape_markup as markup_escape
 
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
+    PluginsChanged,
     SessionSwitched,
     StartupTicked,
     StateChanged,
@@ -111,6 +115,15 @@ class ZiroTUI(App):
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
         Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
+        # Fresh thread (also via /new, the picker's "+ New thread" row, and
+        # /thread new). Deliberately NOT priority: ctrl+n is unbound on
+        # TextArea/Input/OptionList (verified), so nothing swallows it, and a
+        # non-priority app binding is excluded from a pushed ModalScreen's
+        # binding chain — which is what we want here (Ctrl+N must not mint a
+        # thread out from under an open approval modal). Contrast ctrl+s/ctrl+c
+        # above, which are priority precisely BECAUSE they must reach the App
+        # from a modal.
+        Binding("ctrl+n", "new_thread", "New thread", show=False),
         # Scroll the transcript from anywhere — the input always holds focus, so the
         # RichLog's own scroll keys never fire. Priority so they reach the transcript
         # even while typing / while a turn is busy; disabled (fall through) when a
@@ -163,6 +176,9 @@ class ZiroTUI(App):
         # before then is queued and replayed, in order, once the engine is ready.
         self._pending_input: list[str] = []
         self._build_ready: bool = runner is not None
+        # Fires the one-time MCP settle summary on the mcp_done False→True edge.
+        # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
+        self._prev_mcp_done: bool = True
         # P2 (instant popups): a mutating popup action committed WHILE a turn is
         # running (thread/user switch, settings rebind, voice install-and-enable)
         # is deferred here instead of touching the runner immediately — a running
@@ -244,6 +260,7 @@ class ZiroTUI(App):
             pass
         self._drain_pending()
         self.run_worker(self._replay_history(), group="history-replay")
+        self._refresh_plugin_sidebar()
 
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
@@ -258,7 +275,7 @@ class ZiroTUI(App):
         showing the step just answered, so popping it and recomputing
         ``compute_steps`` reproduces that same step — i.e. "go back one step"."""
         from app.onboarding.flow import (
-            BACK, Step, apply_flavour_choice, apply_thread_choice, apply_user,
+            BACK, NEW, Step, apply_flavour_choice, apply_thread_choice, apply_user,
             compute_steps, finalize,
         )
 
@@ -325,7 +342,12 @@ class ZiroTUI(App):
                     self._flow_back()
                     return
                 self._flow_history.append(dataclasses.replace(state))
-                apply_thread_choice(state, tid)
+                # The picker now spells "+ New thread" (and Esc, since this
+                # screen keeps esc_starts_new=True) as NEW; apply_thread_choice's
+                # contract is None-means-new. Translate at the boundary rather
+                # than widening its signature — the launch flow is the only
+                # consumer that conflates cancel with new.
+                apply_thread_choice(state, None if tid == NEW else tid)
                 self._advance_flow()
 
             async def _launch_delete(tid: str) -> bool:
@@ -427,7 +449,7 @@ class ZiroTUI(App):
         # gives the idle pane its "(none)" baseline. A StateChanged([], []) here would
         # no-op (values already equal the store defaults → reactive doesn't fire),
         # leaving the pane blank. The store path takes over once a turn streams state.
-        self.query_one(SidePane).update_state([], [])
+        self.query_one(SidePane).update_state([], [], [])
         self.query_one(ChatInput).focus()
         # F25: poll background-warm progress (embedding model + MCP connect) and show
         # an honest indicator in the footer until both settle, then stop polling.
@@ -463,6 +485,38 @@ class ZiroTUI(App):
     def on_startup_ticked(self, msg: StartupTicked) -> None:
         self.store.startup = msg.status
         self.store.build_ready = bool(msg.status.get("build_ready"))
+        done = bool(msg.status.get("mcp_done"))
+        if done and not self._prev_mcp_done and msg.status.get("mcp_total"):
+            self._maybe_post_mcp_summary()
+        self._prev_mcp_done = done
+
+    def _maybe_post_mcp_summary(self) -> None:
+        """Failure-only: when the initial MCP connect settles, write one dim summary
+        line IFF ≥1 server errored (naming up to 3 with their reason). A clean
+        all-connected run stays silent — the indicator just clears."""
+        if self.runner is None:
+            return
+        mgr = getattr(self.runner, "mcp_manager", None)
+        if mgr is None:
+            return
+        try:
+            st = mgr.status()
+        except Exception:  # noqa: BLE001 — a summary must never wedge the UI
+            return
+        failed = [s for s in st.values() if s.state == "error"]
+        if not failed:
+            return
+        total = len(st)
+        connected = sum(1 for s in st.values() if s.state == "connected")
+        named = ", ".join(f"{s.name}: {s.last_error}" for s in failed[:3])
+        more = f" (+{len(failed) - 3} more)" if len(failed) > 3 else ""
+        try:
+            self.query_one(TranscriptLog).write(
+                f"[dim]MCP: {connected}/{total} connected · {len(failed)} failed — "
+                f"{named}{more}. Ctrl+O for details.[/dim]"
+            )
+        except Exception:  # noqa: BLE001
+            pass
 
     def on_state_changed(self, msg: StateChanged) -> None:
         self.store.todos = msg.todos
@@ -477,6 +531,9 @@ class ZiroTUI(App):
 
     def on_theme_changed(self, msg: ThemeChanged) -> None:
         self.store.theme = msg.theme
+
+    def on_plugins_changed(self, msg: PluginsChanged) -> None:
+        self.store.active_plugins = msg.active_plugins
 
     def _tick_startup(self) -> None:
         if self.runner is None:
@@ -635,9 +692,17 @@ class ZiroTUI(App):
                 f"[dim]— resumed thread {self.runner.thread_id}: replaying "
                 f"{len(capped)} earlier messages —[/dim]"
             )
+        from app.commands.prompt_macros import plugin_command_label
+
         for m in capped:
             if isinstance(m, HumanMessage):
-                log.add_user(extract_text(m.content))
+                pname = m.additional_kwargs.get("ziro_plugin_command")
+                if pname:
+                    log.write(
+                        f"[dim]{markup_escape(plugin_command_label(pname, m.additional_kwargs.get('ziro_plugin_args', '')))}[/dim]"
+                    )
+                else:
+                    log.add_user(extract_text(m.content))
             elif isinstance(m, AIMessage):
                 text = extract_text(m.content)
                 if text:  # skip tool-call-only AIMessages (no text)
@@ -689,6 +754,26 @@ class ZiroTUI(App):
             nxt = "low"
         self._switch(self.runner.switch_effort(nxt), f"reasoning → {nxt}", clear=False)
 
+    def action_new_thread(self) -> None:
+        """Start a fresh thread on the same agent/model — the shared entry point
+        for every user gesture that asks for one: the in-chat picker's
+        "+ New thread" row, ``Ctrl+N``, and ``/new``.
+
+        Defers to the next clean turn boundary when a turn is in flight — minting
+        a thread mid-turn would swap the runner's live session state out from
+        under it (same reason /thread new defers)."""
+        if self.runner is None:  # F26: ignore engine-bound gestures while booting
+            return
+        if self._defer_or_run(
+            "[dim]new thread queued — starts when this turn finishes[/dim]",
+            "new thread",
+            lambda: self._switch_worker(self._start_new_thread(),
+                                        "Started a fresh thread", clear=False),
+        ):
+            return
+        # clear=False: _start_new_thread() clears the transcript itself.
+        self._switch(self._start_new_thread(), "Started a fresh thread", clear=False)
+
     def action_open_mcp(self) -> None:
         """Ctrl+O (or /mcp): open the MCP control panel over the live manager.
 
@@ -708,39 +793,68 @@ class ZiroTUI(App):
 
     def action_open_plugins(self) -> None:
         """`/plugins` (no subcommand): open the scrollable Plugin panel — list plugins
-        and enable/disable one inline (persists + live hot-load)."""
+        and enable/disable one inline, scoped to the current thread (thread override +
+        live hot-load; the global default is untouched)."""
         if self.runner is None:
             self.query_one(TranscriptLog).write("[dim]engine still starting…[/dim]")
             return
         from app.tui.plugin_panel import PluginPanel
 
         self._hide_suggestions()
-        self.push_screen(PluginPanel(apply=self._apply_plugin_toggle, submit=self._submit))
+        self.push_screen(PluginPanel(
+            apply=self._apply_plugin_toggle, submit=self._submit,
+            is_active=lambda pid: pid in self._thread_active_ids()))
+
+    def _thread_active_ids(self) -> set[str]:
+        from ziro.plugins.discovery import effective_active_ids
+
+        tid = getattr(self.runner, "thread_id", None)
+        # plugin-config: mirror _refresh_plugin_sidebar just below — without the
+        # gate, PluginPanel's is_active callback would show a gate-denied plugin
+        # as ON. self.runner may be None (engine still starting).
+        gate = getattr(self.runner, "plugin_gate", None)
+        return effective_active_ids(tid, gate=gate)
+
+    def _refresh_plugin_sidebar(self) -> None:
+        """Post the current thread's active-plugin labels to the store (SidePane).
+        Best-effort — a plugin-layer hiccup must never break the UI."""
+        labels: list = []
+        try:
+            if self.runner is not None:
+                from ziro.plugins.discovery import active_plugin_labels
+
+                labels = active_plugin_labels(
+                    getattr(self.runner, "thread_id", None),
+                    gate=getattr(self.runner, "plugin_gate", None),
+                )
+        except Exception:  # noqa: BLE001
+            labels = []
+        self.post_message(PluginsChanged(active_plugins=labels))
 
     async def _apply_plugin_toggle(self, plugin_id: str, enable: bool) -> None:
-        """Persist a plugin's enabled flag, then run the same live hot-load a
-        `/plugins enable|disable` does: skills reindex + MCP reconcile + prompt-macro
-        re-register. Each step is best-effort so a toggle never wedges the panel."""
-        import asyncio
+        """Toggle a plugin FOR THE CURRENT THREAD: write a thread override, reconcile
+        MCP to the new active set, re-register macros, and refresh the sidebar. Each
+        step is best-effort so a toggle never wedges the panel."""
+        from ziro.state.threads_index import set_thread_plugin
 
-        from ziro.plugins import discovery
+        tid = getattr(self.runner, "thread_id", None)
+        if tid is None:
+            return
+        if enable:
+            from app.commands.prompt_macros import plugin_gate_denies
 
-        discovery.set_plugin_enabled(plugin_id, enable)
-        try:
-            from skills.loader import reindex_skills
-
-            await asyncio.to_thread(reindex_skills, force=True)
-        except Exception:  # noqa: BLE001
-            pass
-        mgr = getattr(self.runner, "mcp_manager", None)
-        prof = getattr(self.runner, "profile", None)
-        if mgr is not None and prof is not None:
-            from ziro.plugins.discovery import merge_plugin_mcp_servers
-
-            headless = not getattr(self.runner, "interactive", True)
+            gate = getattr(self.runner, "plugin_gate", None)
+            if plugin_gate_denies(plugin_id, gate):
+                self.notify(
+                    f"'{plugin_id}' is denied by this project's plugin policy "
+                    f"(plugin_config.yaml).",
+                    severity="error",
+                )
+                return
+        set_thread_plugin(tid, plugin_id, enable)
+        if self.runner is not None:
             try:
-                await mgr.sync_servers(
-                    merge_plugin_mcp_servers(prof.load_mcp_config(), headless=headless))
+                await self.runner._resync_plugin_mcp()
             except Exception:  # noqa: BLE001
                 pass
         if self.commands is not None:
@@ -751,6 +865,7 @@ class ZiroTUI(App):
                 self.query_one(CommandSuggestions).set_commands(self.commands.all())
             except Exception:  # noqa: BLE001
                 pass
+        self._refresh_plugin_sidebar()
 
     def action_open_skills(self) -> None:
         """/skills: open a read-only popup listing the skills the agent can reach.
@@ -920,17 +1035,19 @@ class ZiroTUI(App):
             self.action_stop_turn()
             return
 
-        # If a suggestion is highlighted, Enter selects it.
+        # If a suggestion is highlighted, Enter selects it — UNLESS the highlighted
+        # completion already equals what's typed (name fully typed), in which case
+        # fall through and submit on this first Enter (fixes the two-Enter quirk).
         if sug.display and sug.selected_insert is not None:
             insert = sug.selected_insert
-            event.input.value = insert  # setter moves the cursor to the end
-            if insert.endswith(" "):
-                # A command NAME was chosen — keep editing for its args (e.g. show
-                # the agent/model list); do not submit yet.
-                sug.update_for(insert)
-                return
-            # An argument VALUE was chosen (e.g. "/model <id>") → execute it now.
-            raw = insert
+            if insert.rstrip() != raw.strip():
+                event.input.value = insert  # setter moves the cursor to the end
+                if insert.endswith(" "):
+                    # A command NAME was chosen — keep editing for its args.
+                    sug.update_for(insert)
+                    return
+                # An argument VALUE was chosen (e.g. "/model <id>") → execute now.
+                raw = insert
 
         text = raw.strip()
         if not text:
@@ -979,7 +1096,7 @@ class ZiroTUI(App):
         """Run one input line: a slash-command, or a model turn. ``await_turn=False``
         schedules the turn in the exclusive worker (live input, non-blocking);
         ``await_turn=True`` awaits it to completion (so a queued drain runs in order)."""
-        if text.startswith("/") and await self._handle_command(text):
+        if text[:1] in ("/", "#") and await self._handle_command(text):
             return  # command consumed it; no model turn
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
@@ -1001,13 +1118,17 @@ class ZiroTUI(App):
             await self._dispatch_line(text, await_turn=True)
 
     async def _handle_command(self, text: str) -> bool:
-        """Execute a slash-command in the TUI. Returns True if handled (no model
-        turn). Returns False to fall through to a normal turn (e.g. /img builds a
-        multimodal turn via make_human)."""
+        """Execute a slash/hash command in the TUI. Returns True if handled (no
+        model turn). Returns False to fall through to a normal turn (e.g. /img, or
+        an unknown '#…' line that is really a message)."""
+        trigger = text[0]
         name, _, arg = text[1:].partition(" ")
         name = name.strip().lower()
         arg = arg.strip()
         log = self.query_one(TranscriptLog)
+
+        if trigger == "#":
+            return self._handle_plugin_command(name, arg, log)
 
         if name in ("quit", "exit", "q"):
             self.exit()
@@ -1030,33 +1151,27 @@ class ZiroTUI(App):
         if name in ("plugins", "plugin") and arg.split(" ", 1)[0].lower() in ("", "list"):
             self.action_open_plugins()
             return True
+        if name == "new":
+            self.action_new_thread()
+            return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
 
             if arg == "new":
-                # Absorbs the retired /clear: start a fresh thread, same agent/model.
-                async def _apply_new() -> None:
-                    assert self.runner is not None
-                    self.runner.new_thread()
-                    log.clear()
-                    self._refresh_footer()
-                    await self._refresh_usage()  # fresh thread → reset tokens + hide meter
-                    log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
-
-                if self._defer_or_run(
-                    "[dim]new thread queued — starts when this turn finishes[/dim]",
-                    "new thread", lambda: _apply_new(),
-                ):
-                    return True
-                await _apply_new()
+                # Absorbs the retired /clear. Routes through the SAME shared entry
+                # point as /new, Ctrl+N, and the picker's "+ New thread" row, so all
+                # four spellings of one action produce identical output.
+                self.action_new_thread()
                 return True
             if not arg:
-                from app.onboarding.flow import BACK
+                from app.onboarding.flow import BACK, NEW
                 from app.tui.screens.pickers import ThreadPickerScreen
 
                 rows = threads_for(self.runner.user_id, self.runner.flavour)
                 if not rows:
-                    log.write("[dim]No indexed threads yet for this user.[/dim]")
+                    # Not a dead end, and not a one-row picker either: a menu whose
+                    # only entry is "+ New thread" is a menu with one item.
+                    log.write("[dim]No indexed threads yet — /new starts one.[/dim]")
                     return True
 
                 async def _delete_thread_live(tid: str) -> bool:
@@ -1069,6 +1184,8 @@ class ZiroTUI(App):
                     was_current = tid == self.runner.thread_id
                     ok = await self.runner.delete_thread(tid)
                     if ok and was_current:
+                        await self.runner._resync_plugin_mcp()
+                        self._refresh_plugin_sidebar()
                         log.clear()
                         self._refresh_footer()
                         await self._refresh_usage()
@@ -1085,6 +1202,9 @@ class ZiroTUI(App):
                     # resume a thread literally named "__back__".
                     if tid is None or tid == BACK:
                         return
+                    if tid == NEW:
+                        self.action_new_thread()
+                        return
                     entry = dict(rows).get(tid, {})
                     agent = entry.get("agent")
                     notice = f"thread → {tid}"
@@ -1094,6 +1214,8 @@ class ZiroTUI(App):
                         if agent and agent != self.runner.profile.agent_id:
                             await self.runner.switch_agent(agent)
                         self.runner.switch_thread(tid)
+                        await self.runner._resync_plugin_mcp()
+                        self._refresh_plugin_sidebar()
 
                     if self._defer_or_run(
                         f"[dim]{notice} queued — applies when this turn finishes[/dim]",
@@ -1105,7 +1227,8 @@ class ZiroTUI(App):
                     self._switch(_go(), notice, clear=True, replay_history=True)
 
                 self.push_screen(
-                    ThreadPickerScreen(rows, allow_new=False, on_delete=_delete_thread_live),
+                    ThreadPickerScreen(rows, allow_new=True, esc_starts_new=False,
+                                       on_delete=_delete_thread_live),
                     _picked_thread,
                 )
                 return True
@@ -1132,6 +1255,8 @@ class ZiroTUI(App):
                 if resolved_agent and resolved_agent != self.runner.profile.agent_id:
                     await self.runner.switch_agent(resolved_agent)
                 self.runner.switch_thread(resolved_tid)
+                await self.runner._resync_plugin_mcp()
+                self._refresh_plugin_sidebar()
                 log.clear()
                 self._refresh_footer()
                 await self._refresh_usage()  # resumed thread → show its current usage
@@ -1305,10 +1430,14 @@ class ZiroTUI(App):
             self.push_screen(UserPickerScreen(), _picked_user)
             return True
         if name == "settings":
-            from app.tui.screens.wizard import SettingsScreen
+            from app.tui.screens.wizard import SettingsResult, SettingsScreen
 
-            def _settings_done(section: str | None) -> None:
+            def _settings_done(result: "SettingsResult | None") -> None:
                 assert self.runner is not None
+                if result is None:
+                    return  # visited but not edited → no rebind
+                section = result.section
+                provider = result.provider  # the provider the sub-wizard operated on
                 if section == "key":
                     notice = "rebinding with the new key"
 
@@ -1325,13 +1454,12 @@ class ZiroTUI(App):
                         return
                     self._switch(_apply_key(), notice, clear=False)
                 elif section == "provider":
-                    from ziro.core.config import get_default_model, get_default_provider
+                    from ziro.core.config import get_default_model
 
-                    prov = get_default_provider()
-                    model = get_default_model(prov)  # the provider's (wizard-picked) default
-                    notice = f"provider → {prov} · {model}"
+                    model = get_default_model(provider)  # the SELECTED provider's model
+                    notice = f"provider → {provider} · {model}"
 
-                    async def _apply_provider(p: str = prov, m: str = model) -> None:
+                    async def _apply_provider(p: str = provider, m: str = model) -> None:
                         assert self.runner is not None
                         await self.runner.switch_provider(p, m)
 
@@ -1346,7 +1474,7 @@ class ZiroTUI(App):
                 elif section == "model":
                     from ziro.core.config import get_default_model
 
-                    new_default = get_default_model()
+                    new_default = get_default_model(provider)  # SELECTED provider's model
                     if new_default and new_default != self.runner.active_model:
                         notice = f"model → {new_default}"
 
@@ -1395,8 +1523,16 @@ class ZiroTUI(App):
                         return
                     self.runner.reset_langfuse()
                     self.query_one(TranscriptLog).write(f"[dim]{notice}[/dim]")
+                # tier sections (planning_model/execution_model/fast_execution_model):
+                # env write is the effect (read fresh at build); no live rebind here.
 
-            self.push_screen(SettingsScreen(), _settings_done)
+            self.push_screen(
+                SettingsScreen(
+                    active_provider=self.runner.active_provider,
+                    active_model=self.runner.active_model,
+                ),
+                _settings_done,
+            )
             return True
         # F22/F23: any command without a bespoke TUI branch above (e.g. /capability)
         # is delegated to the shared CommandRegistry — the same source /help already
@@ -1404,6 +1540,9 @@ class ZiroTUI(App):
         # the TUI because nobody added it to this hardcoded chain.
         cmd = self.commands.get(name) if self.commands else None
         if cmd is not None:
+            if cmd.source == "plugin":
+                log.write(f"[dim]/{name} is a plugin command — use #{name}.[/dim]")
+                return True
             self._run_registry_command(cmd, arg, log)
             return True
         from app.commands.registry import RETIRED_COMMANDS
@@ -1414,6 +1553,19 @@ class ZiroTUI(App):
             return True
         # Genuinely unknown.
         log.write(f"[yellow]Unknown command: /{name}. Type /help.[/yellow]")
+        return True
+
+    def _handle_plugin_command(self, name: str, arg: str, log: TranscriptLog) -> bool:
+        """Run a '#' plugin command. A name that isn't a plugin command falls
+        through (return False) so a message that merely starts with '#' reaches
+        the agent as text; a core command typed under '#' gets a redirect hint."""
+        cmd = self.commands.get(name) if self.commands else None
+        if cmd is None:
+            return False  # '#…' that isn't a command → normal turn (agent text)
+        if cmd.source != "plugin":
+            log.write(f"[dim]#{name} is a core command — use /{name}.[/dim]")
+            return True
+        self._run_registry_command(cmd, arg, log)
         return True
 
     def _run_registry_command(self, cmd: "Command", arg: str, log: TranscriptLog) -> None:
@@ -1445,7 +1597,7 @@ class ZiroTUI(App):
             )
         # F36: a plugins mutation may add/remove prompt-macro commands — commit runs
         # synchronously in the handler, so re-surface them into the live registry now.
-        if cmd.name in ("plugins", "reload-plugins") and self.commands is not None:
+        if cmd.name in ("plugins", "plugin", "reload-plugins") and self.commands is not None:
             try:
                 from app.commands.prompt_macros import register_plugin_prompt_commands
 
@@ -1453,12 +1605,25 @@ class ZiroTUI(App):
                 self.query_one(CommandSuggestions).set_commands(self.commands.all())
             except Exception:  # noqa: BLE001 — never wedge the UI on a refresh
                 pass
-        # F33.3: a prompt-macro command queues its expanded turn on pending_human —
-        # show the invocation, then drive it like a normal turn.
+        # Final review FIX 2: a typed "/plugins enable|disable|install|remove|reload"
+        # runs through this fall-through path (not the PluginPanel), so the "Active
+        # plugins" sidebar — otherwise only refreshed by the panel's own toggle/close
+        # and by turn boundaries — goes stale until something unrelated happens to
+        # touch it. Refresh it here unconditionally so a text command keeps parity
+        # with the panel.
+        if cmd.name in ("plugins", "plugin", "reload-plugins"):
+            self._refresh_plugin_sidebar()
+        # A prompt-macro command queues its expanded turn on pending_human — show a
+        # clean plugin label (not the raw expanded blob), then drive it as a turn.
         human = self.runner.pending_human
         if human is not None:
             self.runner.pending_human = None
-            log.add_user(f"/{cmd.name} {arg}".strip())
+            if cmd.source == "plugin":
+                from app.commands.prompt_macros import plugin_command_label
+
+                log.write(f"[dim]{markup_escape(plugin_command_label(cmd.name, arg))}[/dim]")
+            else:
+                log.add_user(f"/{cmd.name} {arg}".strip())
             self._start_turn(human)
 
     _VOICE_ON_MSG = (
@@ -1730,6 +1895,13 @@ class ZiroTUI(App):
             if clear:
                 log.clear()
             self._refresh_footer()
+            # plugin-config: an /agent switch resolves a DIFFERENT plugin_gate (each
+            # agent has its own plugin_config.yaml, and an agent without one surfaces
+            # none), and a /user or thread resume changes the thread whose overrides
+            # decide the active set. Refresh here — the sidebar is otherwise only
+            # touched by the plugin panel/commands, so it kept showing the previous
+            # agent's plugins.
+            self._refresh_plugin_sidebar()
             await self._refresh_usage()  # agent/model switch → re-derive % vs the
             #                              new model's budget (denominator changed)
             assert self.runner is not None  # _switch is command-only (build_ready)
@@ -1757,6 +1929,30 @@ class ZiroTUI(App):
             # recurse.
             if self._deferred_actions:
                 await self._drain_deferred_actions()
+
+    async def _start_new_thread(self) -> None:
+        """Start a fresh thread on the same agent/model — the ONE implementation
+        behind every entry point: ``/new``, ``Ctrl+N``, the in-chat picker's
+        "+ New thread" row, and ``/thread new`` (which absorbed the retired
+        ``/clear``).
+
+        Order matters: mint the thread first so ``_resync_plugin_mcp`` and the
+        sidebar reconcile against the NEW thread's active plugin set, then clear
+        the transcript and reset the footer/meter so no stale state survives.
+
+        Does NOT write its own completion notice — every caller reaches this
+        through ``_switch``/``_switch_worker`` (``action_new_thread``, which
+        ``/new``, ``Ctrl+N``, and ``/thread new`` all delegate to), which is the
+        sole announcer. That keeps every spelling of "start a fresh thread"
+        producing byte-identical transcript output."""
+        assert self.runner is not None
+        self.runner.new_thread()
+        await self.runner._resync_plugin_mcp()
+        self._refresh_plugin_sidebar()
+        log = self.query_one(TranscriptLog)
+        log.clear()
+        self._refresh_footer()
+        await self._refresh_usage()  # fresh thread → reset tokens + hide meter
 
     def _defer_or_run(
         self,
@@ -1862,7 +2058,12 @@ class ZiroTUI(App):
         from app.tui.screens.info_modals import HelpModal
 
         self._hide_suggestions()
-        self.push_screen(HelpModal(self.commands.all() if self.commands else []))
+        self.push_screen(
+            HelpModal(
+                self.commands.core_commands() if self.commands else [],
+                n_plugin=len(self.commands.plugin_commands()) if self.commands else 0,
+            )
+        )
 
     async def _drive(self, human: "HumanMessage") -> None:
         # F26: busy/indicator set HERE (not in _start_turn) so the awaited drain path

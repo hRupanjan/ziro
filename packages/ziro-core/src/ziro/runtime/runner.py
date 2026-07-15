@@ -52,6 +52,11 @@ from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
 from ziro.tools.bootstrap import build_local_registry
 from ziro.tools.mcp_manager import McpManager
+# Task 6: moved to ziro.plugins.discovery so ziro.graph.graph can use it too
+# without a circular import (this module imports graph.graph above at module
+# level). Re-exported here so existing call sites (``R._resolve_plugin_gate``)
+# are unaffected.
+from ziro.plugins.discovery import _resolve_plugin_gate  # noqa: F401
 
 # Consolidation §6: fire-and-forget LLM titling tasks, held so they aren't GC'd
 # mid-flight (a bare create_task() ref can be collected before it completes).
@@ -210,6 +215,18 @@ class TurnRunner:
         self.reasoning_effort = reasoning_effort
         self.active_provider, self.active_model = self._resolve_provider_model()
         self.attach_cfg = self.profile.load_attachment_config()
+        # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
+        # here and threaded into every RunnableConfig (configurable["plugin_gate"])
+        # so each surfacing seam filters the thread's active set through it.
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
+        # plugin-config: register any preapproved marketplaces as fetch origins.
+        # Discovery-only — consent + trust are untouched. Best-effort.
+        try:
+            from ziro.plugins.marketplace import register_preapproved
+
+            register_preapproved(self.plugin_gate)
+        except Exception:  # noqa: BLE001 — never break a build on a marketplace
+            pass
         self.graph: "CompiledStateGraph | None" = None
         self._store: "BaseStore | None" = None
         self._checkpointer: "BaseCheckpointSaver | None" = None
@@ -251,6 +268,10 @@ class TurnRunner:
                 "flavour": self.flavour,
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
+                # plugin-config: the policy ceiling every surfacing seam filters
+                # the thread's active plugin set through (active_ids_from_configurable).
+                # None ⇒ no gating (today's behavior).
+                "plugin_gate": self.plugin_gate,
             },
         }
         handler = get_langfuse_handler()
@@ -343,10 +364,14 @@ class TurnRunner:
         # F33.4: fold enabled plugins' MCP servers into the config (http/sse always;
         # stdio/subprocess only when the plugin is trusted). Headless (-p) runs never
         # spawn a plugin subprocess (fail-closed).
-        from ziro.plugins.discovery import merge_plugin_mcp_servers
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
 
         mcp_cfg = merge_plugin_mcp_servers(
-            self.profile.load_mcp_config(), headless=not self.interactive)
+            self.profile.load_mcp_config(), headless=not self.interactive,
+            active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
         # F25: wire the graph with LOCAL tools FIRST so the UI can paint, THEN connect
@@ -386,11 +411,17 @@ class TurnRunner:
         model_ready = get_provider().is_ready()
         task = self._mcp_task
         mcp_done = task is None or task.done()
-        connecting = total = 0
+        connecting = connected = errored = total = 0
         if self.mcp_manager is not None:
             st = self.mcp_manager.status()
             total = len(st)
-            connecting = sum(1 for s in st.values() if s.state == "connecting")
+            for s in st.values():
+                if s.state == "connecting":
+                    connecting += 1
+                elif s.state == "connected":
+                    connected += 1
+                elif s.state == "error":
+                    errored += 1
         # F26: the graph is compiled (turns can run) iff self.graph is set. This is
         # the gate the TUI uses to drain queued input; ``ready`` (which clears the
         # startup indicator) additionally requires the model warm + MCP settled.
@@ -399,6 +430,8 @@ class TurnRunner:
             "build_ready": build_ready,
             "model_ready": model_ready,
             "mcp_connecting": connecting,
+            "mcp_connected": connected,
+            "mcp_error": errored,
             "mcp_total": total,
             "mcp_done": mcp_done,
             "ready": build_ready and model_ready and mcp_done,
@@ -489,7 +522,15 @@ class TurnRunner:
                 HookContext(
                     event=HookEvent.session_end,
                     state={},
-                    config={"agent_id": getattr(self.profile, "agent_id", None)},
+                    config={
+                        "agent_id": getattr(self.profile, "agent_id", None),
+                        # Final review FIX 3: without thread_id, the hook gate's
+                        # active_ids_from_configurable(ctx.config) falls back to the
+                        # global default plugin set instead of this thread's scoped
+                        # overrides — a thread-disabled plugin's session_end hook
+                        # would still fire (and a thread-enabled one's might not).
+                        "thread_id": getattr(self, "thread_id", None),
+                    },
                 ),
             )
         except Exception:  # noqa: BLE001 — teardown hook must never break cleanup
@@ -522,6 +563,7 @@ class TurnRunner:
         # profile). The pin is only the default for a fresh thread.
         self._persist_thread_llm()
         self.attach_cfg = profile.load_attachment_config()
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
         await self._rebuild()
 
     async def switch_model(self, model: str) -> None:
@@ -560,6 +602,7 @@ class TurnRunner:
         from ziro.state.threads_index import thread_llm
 
         prev = (self.active_provider, self.active_model)
+        self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = thread_id
         self.provider_override, self.model_override = thread_llm(thread_id)
         provider, model = self._resolve_provider_model()
@@ -567,6 +610,29 @@ class TurnRunner:
         self._config = self._build_config()
         if (provider, model) != prev and self._registry is not None:
             self._rebuild_graph()
+
+    async def _resync_plugin_mcp(self) -> None:
+        """Reconcile the live McpManager to THIS thread's active plugin set. Cheap
+        no-op when there is no manager. Best-effort — never raises. The TUI (task
+        D3) owns calling this after a thread switch; ``switch_thread``/``new_thread``
+        stay sync and do not schedule it themselves."""
+        mgr = getattr(self, "mcp_manager", None)
+        prof = getattr(self, "profile", None)
+        if mgr is None or prof is None:
+            return
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
+
+        headless = not getattr(self, "interactive", True)
+        active = effective_active_ids(self.thread_id, gate=getattr(self, "plugin_gate", None))
+        merged = merge_plugin_mcp_servers(
+            prof.load_mcp_config(), headless=headless, active_ids=active)
+        try:
+            await mgr.sync_servers(merged)
+        except Exception:  # noqa: BLE001 — MCP reconcile is best-effort
+            pass
 
     def reset_langfuse(self) -> None:
         """After a stopped turn, hand the next turn a clean langfuse handler. A run
@@ -579,10 +645,22 @@ class TurnRunner:
         reset_langfuse_handler()  # flush completed spans; the fresh handler is built below
         self._config = self._build_config()
 
+    def _close_bash_session(self) -> None:
+        """F27: tear down any persistent bash session bound to the CURRENT thread
+        before we leave it. Mirrors ``ChatSession._close_bash_session`` — without
+        it the TUI/headless path leaks one ``bash -li`` per abandoned thread for
+        the life of the process, and resuming a thread reuses its stale session
+        while the REPL hands back a fresh one. No-op unless shell ran in
+        ``session: persistent`` mode."""
+        from ziro.tools.shell import close_bash_session
+
+        close_bash_session(self.thread_id)
+
     def new_thread(self) -> None:
         """/clear: start a fresh thread on the same agent/model."""
         import uuid as _uuid
 
+        self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
         self._config = self._build_config()
 
@@ -593,8 +671,12 @@ class TurnRunner:
         thread, mint a fresh one — the session can't keep pointing at a purged
         thread."""
         from ziro.memory.checkpointer import delete_thread as _del
+        from ziro.tools.shell import close_bash_session
 
         ok = await _del(thread_id, checkpointer=self._checkpointer)
+        # The thread is gone for good, so nothing will ever reclaim its bash
+        # session. new_thread() below only covers the CURRENT-thread case.
+        close_bash_session(thread_id)
         if thread_id == self.thread_id:
             self.new_thread()
         return ok
@@ -734,7 +816,7 @@ class TurnRunner:
             from ziro.state.threads_index import record_turn
 
             record_turn(
-                self.thread_id, self.user_id, self.profile.agent_id, human.content,
+                self.thread_id, self.user_id, self.profile.agent_id, human,
                 flavour=self.flavour,
             )
         except Exception:  # noqa: BLE001 — metadata write must never break a turn
@@ -746,7 +828,7 @@ class TurnRunner:
                 from ziro.state.threads_index import title_from_content
 
                 task = asyncio.get_running_loop().create_task(maybe_title_thread(
-                    self.thread_id, self.profile, title_from_content(human.content), reply,
+                    self.thread_id, self.profile, title_from_content(human), reply,
                 ))
                 _TITLE_TASKS.add(task)
                 task.add_done_callback(_TITLE_TASKS.discard)

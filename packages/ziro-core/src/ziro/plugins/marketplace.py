@@ -17,11 +17,16 @@ installer's fetch primitive; no graph/torch.
 from __future__ import annotations
 
 import json
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from ziro.plugins.installer import _fetch, _looks_git, _rmtree
 from ziro.plugins.models import Marketplace, PluginSource
+
+if TYPE_CHECKING:
+    from ziro.spec import PluginConfig
 
 _MARKETS_FILE = "marketplaces.json"
 _MARKETPLACE_JSON_LOCATIONS = (
@@ -84,6 +89,64 @@ def remove_marketplace(name: str) -> bool:
 
 def list_marketplaces() -> dict[str, dict]:
     return load_marketplaces()
+
+
+def _market_name_from_source(source: str) -> str:
+    """A registry name for a preapproved origin: the last path segment, minus a
+    trailing ``.git``. ``https://github.com/acme/ziro-marketplace`` → ``ziro-marketplace``."""
+    name = source.rstrip("/").rsplit("/", 1)[-1]
+    return name[:-4] if name.endswith(".git") else name
+
+
+def register_preapproved(gate: "PluginConfig | None") -> int:
+    """Auto-register a ``PluginConfig``'s ``preapproved_marketplaces`` as fetch
+    origins. Returns how many were registered (a name-collision skip, below,
+    does not count).
+
+    **Discovery-only** (plugin-config decision 3): this registers *where plugins may
+    be fetched from*, nothing more. It does NOT skip the consent manifest and does
+    NOT grant trust — ``install`` still stages, renders the manifest, and requires an
+    explicit human decision. Auto-trust was rejected precisely because it would chain
+    ``.ziro/plugin_config.yaml`` in a trusted folder → remote URL → arbitrary shell
+    execution with no human in the loop.
+
+    The registry name is derived from each source's last path segment
+    (``_market_name_from_source``), so two distinct origins that happen to share one
+    (``.../acme/market`` and ``.../other/market`` both derive ``market``) would
+    otherwise silently clobber one another under ``add_marketplace``'s last-write-wins
+    upsert while still being counted as registered. Instead: when the derived name is
+    already registered to a genuinely DIFFERENT source, the new origin is skipped with
+    a loud warning (mirroring ``load_plugin_config``'s warn-on-data-loss posture, not
+    its fail-closed one — a bad/colliding origin is skipped, never raised) and NOT
+    counted. Re-registering the SAME name→source — the common case, since this runs on
+    every build — stays a silent, idempotent no-op, as before.
+
+    Never raises (marketplace tolerance): a bad origin, or the collision check
+    itself failing, never breaks a build.
+    """
+    if gate is None or not getattr(gate, "preapproved_marketplaces", ()):
+        return 0
+    n = 0
+    for source in gate.preapproved_marketplaces:
+        try:
+            src = str(source)
+            name = _market_name_from_source(src)
+            existing = load_marketplaces().get(name)
+            if isinstance(existing, dict) and existing.get("source") not in (None, src):
+                warnings.warn(
+                    f"preapproved_marketplaces: derived name {name!r} for {src!r} "
+                    f"already maps to {existing.get('source')!r} — skipping to avoid "
+                    f"silently dropping one of them. Register it under an explicit "
+                    f"name with `marketplace add` instead.",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                continue
+            add_marketplace(name, src)
+            n += 1
+        except Exception:  # noqa: BLE001 — a bad origin never breaks a build
+            continue
+    return n
 
 
 # --- fetch + parse ----------------------------------------------------------

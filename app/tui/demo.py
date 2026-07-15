@@ -74,6 +74,7 @@ class ScriptedRunner:
 
     def startup_status(self) -> dict[str, object]:
         return {"build_ready": True, "model_ready": True, "mcp_connecting": 0,
+                "mcp_connected": 0, "mcp_error": 0,
                 "mcp_total": 0, "mcp_done": True, "ready": True}
 
     def make_human(self, text: str, attach: list[str] | None) -> tuple[_DemoHuman, list[str]]:

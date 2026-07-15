@@ -61,21 +61,59 @@ def test_expand_at_file_traversal_rejected(tmp_path: Path, monkeypatch):
 
 # --- command builder --------------------------------------------------------
 
-def test_make_prompt_command_sets_pending_human():
-    cmd = make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter")
-    session = SimpleNamespace(pending_human=None)
+def test_make_prompt_command_sets_pending_human(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    cmd = make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter", "mp/mp")
+    session = SimpleNamespace(pending_human=None, thread_id="t1")
     res = cmd.handler(session, "there", console=None)  # type: ignore[arg-type]
     assert isinstance(res, CommandResult)
     assert res.handled is True and res.quit is False
     assert session.pending_human is not None
+    # content is exactly the expanded template — NO injected environment note (removed;
+    # it made the model write long meta essays). The tag drives the compact chip.
     assert session.pending_human.content == "Hi there"
+    assert session.pending_human.additional_kwargs == {
+        "ziro_plugin_command": "mp:greet", "ziro_plugin_args": "there",
+    }
+
+
+def test_make_prompt_command_declines_when_plugin_inactive(monkeypatch):
+    """Thread-scoped plugins: the macro is DECLINED (no turn queued) when its owning
+    plugin is inactive for the session's current thread — see test_plugin_macro_gate.py
+    for the full RED/GREEN pair; this one confirms the console notice too."""
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: set())
+    cmd = make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter", "mp/mp")
+    session = SimpleNamespace(pending_human=None, thread_id="t1")
+    printed = []
+    console = SimpleNamespace(print=lambda *a, **k: printed.append(" ".join(str(x) for x in a)))
+    res = cmd.handler(session, "there", console)  # type: ignore[arg-type]
+    assert isinstance(res, CommandResult)
+    assert session.pending_human is None
+    assert printed and "mp/mp" in printed[0]
+
+
+def test_plugin_command_label():
+    from app.commands.prompt_macros import plugin_command_label
+
+    assert plugin_command_label("caveman:cs-caveman", "hi") == "▶ plugin · caveman:cs-caveman — hi"
+    assert plugin_command_label("mp:x", "") == "▶ plugin · mp:x"
+    assert plugin_command_label("mp:x") == "▶ plugin · mp:x"
 
 
 def test_make_prompt_command_metadata():
-    cmd = make_prompt_command("mp:greet", "t", "one line\nsecond")
+    cmd = make_prompt_command("mp:greet", "t", "one line\nsecond", "mp/mp")
     assert cmd.name == "mp:greet"
     assert cmd.category == "tools"
     assert cmd.help == "one line"  # first line only
+
+
+def test_make_prompt_command_tagged_as_plugin_source():
+    cmd = make_prompt_command("mp:greet", "t", "d", "mp/mp")
+    assert cmd.source == "plugin"
 
 
 # --- registry wiring --------------------------------------------------------
