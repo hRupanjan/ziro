@@ -52,6 +52,27 @@ def _render_many(results: list[SubagentRunResult]) -> str:
     return "\n\n".join(_render(r) for r in results)
 
 
+def _plugin_gate(agent_id: str, config: RunnableConfig) -> str | None:
+    """If ``agent_id`` is a plugin-owned subagent inactive for this thread, return a
+    decline message; else None. Never raises (surfacing is best-effort)."""
+    try:
+        from ziro.plugins.discovery import (
+            active_ids_from_configurable,
+            plugin_subagent_owners,
+        )
+
+        owner = plugin_subagent_owners().get(agent_id)
+        if owner is None:
+            return None
+        active = active_ids_from_configurable((config or {}).get("configurable", {}))
+        if owner not in active:
+            return (f"Subagent '{agent_id}' belongs to plugin '{owner}', which is not "
+                    f"active in this thread (/plugins enable {owner}).")
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     child_menu = _enumerate_children(policy)
 
@@ -67,6 +88,9 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         ISOLATED context and returns one concise result. The child CANNOT see this
         conversation; pass everything it needs in `task`. Use for research, review, or
         focused work you want kept out of this context."""
+        gate = _plugin_gate(agent_id, config)
+        if gate is not None:
+            return Command(update={"messages": [ToolMessage(gate, tool_call_id=tool_call_id)]})
         result = await run_subagent(
             agent_id, task, state=state, config=config, spawn_ctx=spawn_ctx, policy=policy
         )
@@ -91,6 +115,13 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 "Use spawn_subagent for one child at a time.",
                 tool_call_id=tool_call_id,
             )]})
+        blocked = [t for t in tasks if _plugin_gate(str(t.get("agent_id", "")), config)]
+        if blocked:
+            names = ", ".join(str(t.get("agent_id", "")) for t in blocked)
+            return Command(update={"messages": [ToolMessage(
+                f"These subagents are inactive plugins in this thread: {names}. "
+                "Enable them with /plugins enable <id> or drop them.",
+                tool_call_id=tool_call_id)]})
         results = await run_subagents(
             tasks, state=state, config=config, spawn_ctx=spawn_ctx, policy=policy
         )

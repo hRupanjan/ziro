@@ -185,6 +185,8 @@ async def _fetch_one(client: "MultiServerMCPClient", server_name: str) -> list[B
         tools: list[BaseTool] = await client.get_tools(server_name=server_name)
         logger.info("MCP '{}': fetched {} tool(s)", server_name, len(tools))
         return tools
+    except asyncio.CancelledError:
+        raise  # never swallow cancellation — a wait_for timeout must actually fire
     except BaseException as exc:
         # Unwrap ExceptionGroup / BaseExceptionGroup so the real cause is visible.
         inner = exc

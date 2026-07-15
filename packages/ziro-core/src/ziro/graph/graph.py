@@ -38,7 +38,7 @@ from ziro.tools.registry import ToolRegistry
 
 
 def _build_compaction_node(
-    profile, registry, core_tools, meta_tools, store, model=None, provider=None
+    profile, registry, core_tools, meta_tools, store, model=None, provider=None, runner=None
 ):
     """Construct the compaction node, or return None when disabled.
 
@@ -49,6 +49,10 @@ def _build_compaction_node(
     ``model``/``provider`` are the ACTIVE (possibly runtime-switched) pair; when
     omitted they fall back to the agent's static pin (``profile.model`` /
     ``profile.provider``), reproducing prior behavior exactly.
+
+    ``runner`` (F30) is the build's ``HookRunner``, forwarded into the compaction
+    node so it can fire ``pre_compact``. ``None`` keeps the pre-existing no-op
+    fast path.
     """
     cfg = profile.load_compaction_config()
     if not cfg.enabled:
@@ -98,6 +102,10 @@ def _build_compaction_node(
             memories="None yet.",
             namespaces=namespace_str,
             soul_prompt=agent_cfg.get("soul_prompt", "").strip(),
+            # Approximation like memories="None yet." above — the actual
+            # AGENTS.md block size (F31) isn't counted here, mirroring the
+            # pre-existing simplification for per-user memories.
+            project_instructions="",
         )
         custom = agent_cfg.get("system_prompt", "")
         if custom:
@@ -107,7 +115,8 @@ def _build_compaction_node(
         base_system_tokens = 0
 
     return make_compaction_node(
-        summarizer, cfg, model, window, schema_bytes_fn, store, base_system_tokens
+        summarizer, cfg, model, window, schema_bytes_fn, store, base_system_tokens,
+        runner=runner,
     )
 
 
@@ -227,6 +236,77 @@ def _schedule_tool_index(registry) -> None:
     provider.start_warming()
 
 
+def _skills_reindex_task() -> None:
+    """F40: fingerprint-gated skills reindex, run on the embeddings warm thread.
+
+    `reindex_skills(force=False)` skips when the library is unchanged (a cheap disk
+    fingerprint sweep), so a launch self-heals the index only when a skill was
+    added/edited/removed. Prod/PGVector is **opt-in** (`ZIRO_SKILLS_AUTOINDEX=1`)
+    because a rebuild there is a network delete+reinsert. Never raises — a launch
+    must not break on an auto-reload."""
+    try:
+        import os
+
+        from ziro.core import config
+
+        if config.use_production() and os.environ.get("ZIRO_SKILLS_AUTOINDEX") != "1":
+            return
+        # F33.1: build the plugin registry first so enabled plugins' skill dirs
+        # join the roots before the (fingerprint-gated) reindex runs.
+        from ziro.plugins.discovery import get_registry
+
+        get_registry()
+        from skills.loader import reindex_skills
+
+        reindex_skills(force=False)
+    except Exception:  # noqa: BLE001 — auto-reload is best-effort, never fatal
+        pass
+
+
+def _schedule_skills_reindex() -> None:
+    """Schedule the F40 auto-reload on the embeddings warm thread (after the model
+    loads, alongside the tool index) so build_graph stays torch-free (F26) — the
+    task's own imports happen on the warm thread at run time, not here."""
+    from ziro.core.embeddings import get_provider
+
+    provider = get_provider()
+    provider.schedule_index(_skills_reindex_task)
+    provider.start_warming()
+
+
+def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
+    """Fold enabled plugins' CC hooks into ``hooks_cfg``, filtered by the plugin
+    policy ``gate``.
+
+    Gated HERE rather than in ``Hook.invoke`` because ``HookContext.config`` is a
+    flat, hand-picked subset rebuilt at 7 sites (one of which passes ``{}``), so a
+    runtime gate would fail open for notification hooks. The gate is static per
+    build, so a gate-denied plugin's hooks are simply never registered. The
+    per-thread ``plugin_id`` gate in ``Hook.invoke`` is unaffected and still applies.
+
+    Never raises — plugin surfacing must never break the build.
+    """
+    try:
+        from ziro.plugins.discovery import (
+            apply_plugin_gate,
+            enabled_plugin_hook_specs,
+            get_registry,
+        )
+
+        get_registry()  # ensure the registry is built so plugin hooks surface
+        plugin_hooks = enabled_plugin_hook_specs(headless=headless)
+        if not plugin_hooks:
+            return hooks_cfg
+        ids = {h.plugin_id for h in plugin_hooks if h.plugin_id}
+        permitted = apply_plugin_gate(ids, gate)
+        plugin_hooks = [h for h in plugin_hooks if h.plugin_id in permitted]
+        if not plugin_hooks:
+            return hooks_cfg
+        return hooks_cfg.model_copy(update={"hooks": [*hooks_cfg.hooks, *plugin_hooks]})
+    except Exception:  # noqa: BLE001 — plugin surfacing must never break the build
+        return hooks_cfg
+
+
 def build_graph(
     llm,
     store: BaseStore,
@@ -235,6 +315,8 @@ def build_graph(
     profile=None,
     model=None,
     provider=None,
+    register_interrupt_runner: bool = True,
+    headless: bool = False,
 ):
     """Compile the agent graph.
 
@@ -255,6 +337,14 @@ def build_graph(
         provider: ACTIVE provider sizing the compaction window. None → falls
                   back to ``profile.provider`` — identical to pre-existing
                   behavior.
+        register_interrupt_runner: whether this build should become the
+                  process's active interrupt-hook runner (F30's
+                  ``set_interrupt_hook_runner``). Default True for every
+                  top-level build. A *child* build (``get_child_graph``, called
+                  synchronously inside a running parent turn) passes False so
+                  spawning a subagent never clobbers the parent's registered
+                  runner — otherwise a later parent HITL interrupt would fire
+                  `notification` via the wrong (child) runner.
     """
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -266,7 +356,28 @@ def build_graph(
     # ── Hooks: build once at graph build; empty registry → no-op on the hot path ──
     from ziro.hooks import HookRegistry, HookRunner
 
-    runner = HookRunner(HookRegistry.from_config(profile.load_hooks_config()))
+    hooks_cfg = profile.load_hooks_config()
+    # F33.5: fold in installed+trusted plugins' shell hooks (gated per-thread at
+    # run time) — TOP-LEVEL builds only (a child/subagent build passes
+    # register_interrupt_runner=False and never inherits third-party hooks).
+    # Trust-gated + headless-inert inside the surfacer. Also gated by this
+    # agent's plugin-config policy (Task 6) — a gate-denied plugin's hooks are
+    # never folded in, so no runtime gate is needed (see _fold_plugin_hooks).
+    if register_interrupt_runner:
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        hooks_cfg = _fold_plugin_hooks(
+            hooks_cfg, _resolve_plugin_gate(profile), headless=headless)
+    runner = HookRunner(HookRegistry.from_config(hooks_cfg))
+
+    # F30: register this build's runner so raise_interrupt (interrupts.py) can
+    # fire `notification` on a HITL pause — see the ContextVar-propagation
+    # caveat documented there. Skipped for child builds (register_interrupt_runner
+    # =False) so spawning a subagent never overwrites the parent's active runner.
+    if register_interrupt_runner:
+        from ziro.graph.interrupts import set_interrupt_hook_runner
+
+        set_interrupt_hook_runner(runner)
 
     if registry is None:
         # Fallback: local-only registry (no MCP). Used by tests and the indexer CLI.
@@ -283,6 +394,9 @@ def build_graph(
     # build doesn't block on the model load; search_tools waits for the real index
     # during warmup rather than degrading to keyword search.
     _schedule_tool_index(registry)
+    # F40: auto-reload the skills index on the same warm thread (fingerprint-gated,
+    # ~ms when unchanged) so added/edited skills become searchable without a command.
+    _schedule_skills_reindex()
 
     # Resolve core tools from policy (always bound to LLM every turn). Namespace
     # tokens (``rag`` / ``rag:*``) declared in a subagent ``*.agent.md`` expand to
@@ -351,7 +465,8 @@ def build_graph(
 
     # --- Compaction node (optional, gated by compaction_policy.yaml `enabled`) ---
     compaction_node = _build_compaction_node(
-        profile, registry, core_tools, meta_tools, store, model=model, provider=provider
+        profile, registry, core_tools, meta_tools, store,
+        model=model, provider=provider, runner=runner,
     )
 
     # --- Reflect-memory node (optional, gated by memory_policy.yaml `enabled`) ---

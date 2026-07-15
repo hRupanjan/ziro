@@ -32,6 +32,7 @@ servers:
     # This works on any machine and in Docker/CI environments.
     args:
       - "-y"
+      - "--prefer-offline"   # skip npm registry re-resolution when cached (faster spawn)
       - "@modelcontextprotocol/server-filesystem"
       - "${PROJECT_ROOT}"
     enabled: true
@@ -84,7 +85,11 @@ servers:
     headers:
       Authorization: "Bearer ${GITHUB_TOKEN}"
     timeout_s: 90       # remote endpoint is slow; allow headroom but still bound it
-    enabled: true
+    # Disabled by default: this remote endpoint is slow (~40-75s per call/tool-list)
+    # and DNS-flaky, so at startup it dominates connect_all wall-time and keeps the
+    # "connecting MCP" indicator spinning up to the connect floor. Re-enable only if
+    # you need it; for responsive GitHub use prefer a local stdio server (see above).
+    enabled: false
 
   # --- Auth kind: OAuth, interactive PKCE (browser + loopback) ----------------
   # Flow runs ONCE on first connect; token cached 0600 under

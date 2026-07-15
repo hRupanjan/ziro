@@ -1,4 +1,5 @@
 import os
+import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -7,6 +8,7 @@ from pydantic import SecretStr
 
 if TYPE_CHECKING:
     from ziro.core.retry import RetryConfig
+    from ziro.spec import PluginConfig
 
 
 def _load_env() -> None:
@@ -280,6 +282,25 @@ def load_webfetch_config(path: str | Path | None = None, overrides: dict | None 
     return WebFetchConfig(**data)
 
 
+def load_agents_md_config(path: str | Path | None = None, overrides: dict | None = None):
+    """Load ``agents_md_policy.yaml`` → ``AgentsMdConfig`` (F31).
+
+    Mirrors ``load_webfetch_config()``: a missing file yields library defaults
+    (feature on). Resolved per-agent (with project-root fallback) by
+    ``AgentProfile.load_agents_md_config``.
+    """
+    from ziro.agents_md import AgentsMdConfig
+
+    path = Path(path) if path is not None else Path("agents_md_policy.yaml")
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
+    return AgentsMdConfig(**data)
+
+
 def load_clarify_config(path: str | Path | None = None):
     """Load ``clarify_policy.yaml`` → ``ClarifyConfig`` (ask_user_question tool).
 
@@ -312,6 +333,78 @@ def load_fs_config(path: str | Path | None = None):
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     return FsConfig(**data)
+
+
+def load_plugin_config(path: str | Path | None = None, overrides: dict | None = None) -> "PluginConfig":
+    """Load ``plugin_config.yaml`` → ``PluginConfig`` (plugin policy).
+
+    A missing file yields ``PluginConfig()`` — every field unset, so the caller's
+    surface default applies. Both surfaces default OFF and substitute their own
+    ``PluginConfig(enabled=False)`` rather than pass this through: ``AgentProfile``
+    when no config layer supplies the file, ``SpecProfile`` when ``plugins=`` is
+    unset.
+
+    **Deliberately fails CLOSED, unlike every other loader in this module.** A
+    malformed file yields ``PluginConfig(enabled=False)`` plus one loud warning:
+    the file existing at all means the author intended to constrain something, and
+    deferring to the next layer on a YAML typo would silently hand back the plugins
+    they were fencing off. The cost — a typo disables all plugins until fixed — is
+    acceptable because it is loud.
+    """
+    from ziro.spec import PluginConfig
+
+    def _str_list(value: object, field: str) -> tuple[str, ...]:
+        """A YAML list of strings is the only valid shape for a ``plugin_config.yaml``
+        list field. Reject a bare scalar (e.g. ``allow: cc/ralph-loop``) instead of
+        letting ``tuple(...)`` silently iterate a string into single-character
+        garbage — that's a typo, not a one-element list. Reject non-string items
+        too (e.g. ``allow: [foo, [nested, list]]``): coercing every item through
+        ``str()`` would turn a nested list or number into a plausible-looking but
+        wrong plugin id/glob — the same silent-misparse failure the list-shape
+        check above exists to prevent, one level deeper."""
+        if value is None:
+            return ()
+        if not isinstance(value, list):
+            raise TypeError(f"{field!r} must be a list, got {type(value).__name__}")
+        for item in value:
+            if not isinstance(item, str):
+                raise TypeError(
+                    f"{field!r} items must all be strings, got {type(item).__name__}"
+                )
+        return tuple(value)
+
+    path = Path(path) if path is not None else Path("plugin_config.yaml")
+    data: dict = {}
+    try:
+        if path.exists():
+            with path.open(encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            if not isinstance(data, dict):
+                raise TypeError(f"expected a mapping, got {type(data).__name__}")
+        if overrides:
+            data = {**data, **overrides}
+        unknown = set(data) - {"enabled", "allow", "deny", "preapproved_marketplaces"}
+        if unknown:
+            raise ValueError(f"unknown key(s): {', '.join(sorted(unknown))}")
+        enabled = data.get("enabled")
+        if enabled is not None and not isinstance(enabled, bool):
+            raise TypeError(f"'enabled' must be a boolean, got {type(enabled).__name__}")
+        return PluginConfig(
+            enabled=enabled,
+            allow=_str_list(data.get("allow"), "allow"),
+            deny=_str_list(data.get("deny"), "deny"),
+            preapproved_marketplaces=_str_list(
+                data.get("preapproved_marketplaces"), "preapproved_marketplaces"
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 — fail closed, loudly (see docstring)
+        warnings.warn(
+            f"Could not load {path}: {exc}. Disabling all plugins for safety "
+            f"— fix the file to re-enable them.",
+            UserWarning,
+            stacklevel=2,
+        )
+        return PluginConfig(enabled=False)
 
 
 def load_shell_config(path: str | Path | None = None, overrides: dict | None = None):

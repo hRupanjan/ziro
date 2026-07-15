@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from ziro.core.paths import SKILLS_DIR
+from ziro.core.paths import SKILLS_DIR, skill_roots
 
 
 @dataclass(frozen=True)
@@ -55,16 +55,21 @@ def _read_frontmatter(md_path: Path) -> dict:
     return loaded if isinstance(loaded, dict) else {}
 
 
-def list_skills(
-    skills_dir: Path | None = None, *, scope: set[str] | None = None
-) -> list[SkillInfo]:
-    """Every skill under ``skills_dir`` (default: the repo ``skills/``), sorted by id.
+def _plugin_skill_roots() -> list[Path]:
+    """Enabled plugins' ``skills/`` dirs (F33.1), appended AFTER the native roots
+    so a native/bundled skill shadows a plugin one of the same id. Empty until the
+    plugin registry has been built (launch / ``/plugins``); import-guarded so the
+    torch-free catalog never hard-depends on the plugins package."""
+    try:
+        from ziro.plugins.discovery import enabled_plugin_skill_roots
 
-    ``scope`` (a set of skill ids) restricts the result to those skills — used to
-    mirror a subagent's ``skills:`` allowlist; ``None`` returns the full library
-    (the top-level agent's reach).
-    """
-    root = skills_dir or SKILLS_DIR
+        return enabled_plugin_skill_roots()
+    except Exception:  # noqa: BLE001 — plugin surfacing must never break /skills
+        return []
+
+
+def _skills_in_root(root: Path, scope: set[str] | None) -> list[SkillInfo]:
+    """Every skill directly under a single ``root``, honoring ``scope``."""
     if not root.is_dir():
         return []
     out: list[SkillInfo] = []
@@ -83,3 +88,30 @@ def list_skills(
             SkillInfo(name=name, description=desc, skill_id=child.name, path=md)
         )
     return out
+
+
+def list_skills(
+    skills_dir: Path | None = None, *, scope: set[str] | None = None
+) -> list[SkillInfo]:
+    """Every skill the agent can reach, sorted by id.
+
+    With no ``skills_dir``, the library is the **bottom-to-top union** of
+    :func:`ziro.core.paths.skill_roots` (F39) — ``<proj>/.ziro/skills`` →
+    ``~/.ziro/skills`` → bundled ``skills/`` — deduped by ``skill_id`` so a
+    more-specific layer shadows a bundled skill of the same id. A positional
+    ``skills_dir`` restricts the scan to that one root (back-compat).
+
+    ``scope`` (a set of skill ids) restricts the result to those skills — used to
+    mirror a subagent's ``skills:`` allowlist; ``None`` returns the full library
+    (the top-level agent's reach).
+    """
+    if skills_dir is not None:
+        roots: list[Path] = [skills_dir]
+    else:
+        roots = list(skill_roots()) + _plugin_skill_roots()
+        roots = roots or [SKILLS_DIR]
+    seen: dict[str, SkillInfo] = {}
+    for root in roots:
+        for info in _skills_in_root(root, scope):
+            seen.setdefault(info.skill_id, info)  # first (most-specific) layer wins
+    return sorted(seen.values(), key=lambda s: s.skill_id)

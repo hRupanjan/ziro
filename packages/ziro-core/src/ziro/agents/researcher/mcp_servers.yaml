@@ -9,6 +9,7 @@ servers:
     command: npx
     args:
       - "-y"
+      - "--prefer-offline"   # skip npm registry re-resolution when cached (faster spawn)
       - "@modelcontextprotocol/server-filesystem"
       - "${PROJECT_ROOT}"
     enabled: true

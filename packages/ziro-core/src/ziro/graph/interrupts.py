@@ -14,7 +14,9 @@ by a *different* process reading the shared Postgres checkpoint).
 
 from __future__ import annotations
 
+import json
 import os
+from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
@@ -27,6 +29,85 @@ if TYPE_CHECKING:
 # Bound on the non-interactive resume loop so a node that re-interrupts on a
 # denied action can never wedge automation in an infinite loop.
 MAX_INTERRUPT_ROUNDS = 8
+
+# ---- F30: notification fire on HITL interrupt ----
+#
+# The active build's HookRunner, registered by build_graph (graph.py) via
+# set_interrupt_hook_runner(). A ContextVar (not a module global) so it stays
+# consistent with the rest of the hooks plumbing, which is per-build/per-task
+# scoped; None (the default) means "no runner registered" — the fire below is
+# then a no-op, so this stays free for every caller that never opts in.
+#
+# KNOWN LIMITATION: a ContextVar set at build_graph time may not propagate to
+# every async task/thread a tool later runs `raise_interrupt` from (ContextVars
+# only flow into tasks spawned via the same context — e.g. `asyncio.create_task`
+# copies the caller's context, but a fresh thread or an already-detached task
+# does not). When that happens the lookup below returns None and the fire
+# safely no-ops — never raises, never blocks the interrupt.
+_hook_runner_var: ContextVar[object | None] = ContextVar("_interrupt_hook_runner", default=None)
+_notified_var: ContextVar[set[str] | None] = ContextVar("_interrupt_notified", default=None)
+
+
+def set_interrupt_hook_runner(runner: object | None) -> None:
+    """Register the active HookRunner so raise_interrupt can emit `notification`.
+
+    Called once per graph build (graph.py). Resets the per-request dedupe set
+    so a fresh build starts clean.
+    """
+    _hook_runner_var.set(runner)
+    _notified_var.set(set())
+
+
+def _fire_notification(req: "InterruptRequest") -> None:
+    """Fire HookEvent.notification once per unique InterruptRequest.
+
+    LangGraph re-runs the code *before* interrupt() on every resume (see
+    raise_interrupt's docstring), so a naive fire here would re-fire on every
+    resume of the same request. The dedupe set is keyed on kind+reason+payload
+    (not kind+reason alone) — `reason` is a constant, templated string for
+    several request kinds (e.g. every `request_ask_user_question` call shares
+    "Agent needs clarification"; every `request_permission` for the same tool
+    shares "Approve tool call: <tool>" regardless of args), so kind+reason
+    would collapse genuinely distinct interrupts into one signature and
+    silently drop every notification but the first. Including a stable
+    serialization of `req.payload` makes this fire exactly once per unique
+    request (a resume-rerun rebuilds the identical payload → same signature →
+    deduped), while a new/different request (different questions, different
+    tool args) gets a different signature and still fires.
+    """
+    runner = _hook_runner_var.get()
+    if runner is None:  # no runner registered → zero-cost no-op
+        return
+    seen = _notified_var.get()
+    if seen is None:
+        seen = set()
+        _notified_var.set(seen)
+    kind = str(getattr(req.kind, "value", req.kind))
+    try:
+        payload_key = json.dumps(req.payload, sort_keys=True, default=str)
+        sig = f"{kind}|{req.reason}|{payload_key}"
+    except Exception:  # noqa: BLE001 — never let payload serialization skip the pause
+        sig = f"{kind}|{req.reason}"
+    if sig in seen:  # resume re-runs the pre-interrupt code — fire once per request
+        return
+    seen.add(sig)
+    try:
+        from ziro.hooks.models import HookContext, HookEvent
+
+        runner.run(  # type: ignore[attr-defined]
+            HookEvent.notification,
+            HookContext(
+                event=HookEvent.notification,
+                state={},
+                config={},
+                tool_result={
+                    "kind": kind,
+                    "reason": req.reason,
+                },
+            ),
+        )
+    except Exception:  # noqa: BLE001 — a notification hook must never break the interrupt
+        pass
 
 
 class InterruptKind(str, Enum):
@@ -66,6 +147,7 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
     them idempotent. The convenience builders below do nothing but build the
     request before the ``interrupt()`` call, so they are safe by construction.
     """
+    _fire_notification(req)  # idempotent per request (dedupes resume-reruns)
     resume_value = interrupt(req.model_dump())  # pauses the graph here
     # On resume, ``resume_value`` is the dict we shaped on the driver side.
     if isinstance(resume_value, InterruptResponse):

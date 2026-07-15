@@ -21,6 +21,16 @@ from typing import Final
 # ever collide with this sentinel.
 BACK: Final[str] = "__back__"
 
+# 2026-07-15: the shared "start a fresh thread" sentinel. ThreadPickerScreen
+# dismisses this when its "+ New thread" row is chosen; each consumer maps it to
+# its own meaning (the launch flow → apply_thread_choice(None); in-chat → mint a
+# fresh thread). It exists because the row and Esc previously BOTH dismissed
+# None, so an in-chat consumer could not tell "start fresh" from "cancel" — two
+# opposite intents. Same plain-str rationale as BACK: it slots into the existing
+# `str | None` dismiss channel, and no real thread id can collide with it (ids
+# are minted as `{user}_{agent}_{uuid4hex[:8]}`).
+NEW: Final[str] = "__new__"
+
 
 class Step(str, Enum):
     WIZARD = "wizard"

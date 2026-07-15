@@ -520,6 +520,7 @@ async def test_user_picker_esc_cancels(iso):
 
 
 async def test_thread_picker_new_default_and_resume(iso):
+    from app.onboarding.flow import NEW
     from app.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
@@ -529,7 +530,7 @@ async def test_thread_picker_new_default_and_resume(iso):
         await pilot.pause()
         await pilot.press("enter")  # highlighted default = "+ New thread"
         await pilot.pause()
-    assert app.result is None
+    assert app.result == NEW
 
     app2 = _Host(lambda: ThreadPickerScreen(rows))
     async with app2.run_test(size=(100, 32)) as pilot:
@@ -696,8 +697,43 @@ async def test_settings_screen_edit_dismisses_section_name(iso):
         await pilot.pause()
         await pilot.press("escape")          # close settings
         await pilot.pause()
-    assert app.result == "model"
+    assert app.result.section == "model"
+    assert app.result.provider  # carries the provider the sub-wizard operated on
     assert env_store.read_env_file()["OPENROUTER_MODEL"] == "my/custom-model"
+
+
+def test_settings_result_shape():
+    from app.tui.screens.wizard import SettingsResult
+
+    r = SettingsResult(section="model", provider="anthropic")
+    assert r.section == "model" and r.provider == "anthropic"
+
+
+async def test_settings_screen_seeds_wizard_with_active_provider(iso):
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen(
+        active_provider="anthropic", active_model="anthropic/claude-x"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        await pilot.press("down", "down", "enter")   # open the "model" section (3rd row)
+        await pilot.pause()
+        assert isinstance(app.screen, wz.WizardScreen)
+        assert app.screen._provider == "anthropic"   # seeded from the active provider
+
+
+async def test_settings_menu_shows_all_rows(iso):
+    from textual.widgets import OptionList
+
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.SettingsScreen())
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        menu = app.screen.query_one("#settings-menu", OptionList)
+        ids = {menu.get_option_at_index(i).id for i in range(menu.option_count)}
+        assert {"provider", "key", "model", "planning_model", "execution_model",
+                "fast_execution_model", "theme", "advanced"} <= ids
 
 
 async def test_thread_picker_handles_markup_like_titles(iso):
@@ -1025,6 +1061,34 @@ async def test_wizard_tier_section_blank_leaves_env_unset(iso):
         await pilot.pause()
     assert app.result is True
     assert "OPENROUTER_FAST_EXECUTION_MODEL" not in env_store.read_env_file()
+
+
+def test_wizard_seeds_provider_from_initial_provider(iso):
+    from app.tui.screens import wizard as wz
+
+    ws = wz.WizardScreen(sections=("provider",), initial_provider="anthropic")
+    assert ws._provider == "anthropic"
+
+
+def test_wizard_first_run_seeds_global_default(iso):
+    from ziro.core.config import get_default_provider
+    from app.tui.screens import wizard as wz
+
+    ws = wz.WizardScreen()  # first-run: no initial params
+    assert ws._provider == get_default_provider()
+
+
+async def test_wizard_model_section_prefills_initial_model(iso):
+    from textual.widgets import Input
+
+    from app.tui.screens import wizard as wz
+
+    app = _Host(lambda: wz.WizardScreen(
+        sections=("model",), initial_provider="openrouter",
+        initial_model="openrouter/my-model"))
+    async with app.run_test(size=(100, 32)) as pilot:
+        await pilot.pause()
+        assert app.screen.query_one("#wizard-model-input", Input).value == "openrouter/my-model"
 
 
 async def test_wizard_default_flow_still_ends_at_advanced(iso, monkeypatch):

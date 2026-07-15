@@ -157,6 +157,7 @@ time. The high-contention files are `graph.py`, `state.py`, and `nodes.py`.
 | **G** | Distribution & Packaging | **Installable Package + Project Config (F19)** | `pyproject.toml`, `app/core/paths.py`, `app/core/agent_profiles.py`, new `app/cli/init.py`, CI release matrix | **Low** — own track; coordinate config-discovery with `agent_profiles.py` |
 | **H** | Embeddability & Extensibility | **SDK Facade (F20)**, **Capability Registry+Manager (F21)**, **Flavours (F22)**, **Capability TUI+Cmds (F23)** | new `ziro/`, new `app/capabilities/`, `flavours/`, CLI re-wire (`main.py`/`runner.py`/`chat_once.py`), `app/tui/capability_panel.py`, `agent_profiles.py` (flavour loader) | **Low** — new packages + front-door re-wire; no graph/`AgentState` change. Coordinate `agent_profiles.py` (flavour loader) + `app/tui/app.py` (panel) |
 | **I** | Performance & Startup | **Fast Startup & Background Model Warmup (F24)**, **Background MCP Connect + Startup Indicator (F25)**, **Instant Usable TUI (F26)** | `app/core/embeddings.py` (new), `config.py`, `store.py`, `graph.py`, `registry.py`, `retriever.py`, `model_specs.py`, `runner.py`, `main.py`, `app/tui/` | **Low** — no graph/`AgentState` change; "defer, don't degrade" overlays existing seams. Coordinate the `get_embeddings()` callers (memory/tools/rag) through the new provider |
+| **J** | Open Standards & Plugins | **Hook Surface Expansion (F30)**, **AGENTS.md Ingestion (F31)**, **Canonical Plugin Model + CC Import (F32)**, **Surface Adapters + Prompt-Macros (F33)**, **Installer + Trust/Consent (F34)**, **Marketplace Client (F35)**, **Plugin CLI + `/plugin` (F36)**, **Plugin TUI Panel (F37, deferred)**, **Export/Publish (F38, deferred)** | new `ziro/plugins/` (models/registry/adapters/marketplace/installer), `ziro/agents_md.py`, `app/commands/` (`PromptCommand`), `app/core/trust.py`, hooks engine (new events), `agent_profiles.py`/`retriever.py` (plugin layer), `McpManager` | **Low** — new `ziro.plugins` package + front-door re-wire + four additive engine hook fire-sites (F30); no graph/`AgentState` change. Read-foreign/keep-native, trust-gated per component |
 
 **Rule:** Track B owns `graph.py` topology changes and is internally sequenced
 (Hooks → Permission/Handoff). Tracks A, C, D run concurrently with B but
@@ -1348,6 +1349,533 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 ---
 
+## 5c. Batch 4 (F30–F42) — Track J: Open Standards & Plugins
+
+> **Batch 4** makes Ziro interoperable with the open agent ecosystem: it can
+> **install and run plugins built for Claude Code** from a marketplace, and
+> consume the common open formats — **AGENTS.md**, the **Claude Code plugin
+> schema** (`plugin.json` + `marketplace.json`, reused verbatim), and **SKILL.md**.
+> Chosen architecture: a **canonical `Plugin` model + adapters both ways**
+> (import CC→canonical, surface canonical→registries, export canonical→CC later),
+> so the source stays authoritative (install = clone, update = `git pull`) and
+> publishing (F38) needs no rewrite. No graph topology or `AgentState` change —
+> new `ziro.plugins` package, a front-door re-wire, and four additive engine hook
+> fire-sites (F30). Full design:
+> [`docs/superpowers/specs/2026-07-10-open-standards-plugins-design.md`](docs/superpowers/specs/2026-07-10-open-standards-plugins-design.md).
+> Deferred: Codex/other-harness formats, a central hosted registry, and
+> publishing (F38).
+
+```
+   ┌─────────────────────┐  ┌────────────────────┐  ┌──────────────────────────┐
+   │ HOOK SURFACE EXPAND │  │ AGENTS.md INGEST   │  │ CANONICAL PLUGIN MODEL   │  (Wave 12,
+   │ (F30: 4 new events) │  │ (F31: prompt block)│  │ + CC IMPORT (F32)        │   independent)
+   └──────────┬──────────┘  └────────────────────┘  └────────────┬─────────────┘
+              │                                                   │
+              └──────────────────────┬────────────────────────────┘
+                                     ▼
+                       ┌──────────────────────────────┐
+                       │ SURFACE ADAPTERS + PROMPT-    │  (F33: canonical→registries;
+                       │ MACRO COMMANDS (F33)          │   new PromptCommand kind)
+                       └───────────────┬──────────────┘
+                                       ▼
+                       ┌──────────────────────────────┐
+                       │ INSTALLER + TRUST/CONSENT     │  (F34: consent manifest,
+                       │ (F34)                         │   trust.py, hot-load)
+                       └───────────────┬──────────────┘
+                                       ▼
+              ┌────────────────────────┴────────────────────────┐
+              ▼                                                  ▼
+   ┌──────────────────────┐                        ┌──────────────────────────┐
+   │ MARKETPLACE CLIENT    │───────────────────────▶│ PLUGIN CLI + /plugin (F36)│
+   │ (F35)                 │                        │  (F37 TUI panel deferred) │
+   └──────────────────────┘                        └──────────────────────────┘
+```
+
+> **Early realtime slice (F39–F42, added 2026-07-11).** Ahead of the heavy
+> surface/installer/marketplace work, four small features give **realtime,
+> restart-free** control from the TUI/REPL and make skills honor a **bottom-to-top
+> (project → global → bundled) discovery** model: `F39` layered skill discovery,
+> `F40` `/reload-skills`, `F41` plugin disk-discovery, `F42` `/plugins` +
+> `/reload-plugins` (list + enable/disable). They depend only on shipped code
+> (F19 layers, F32 model + CC import adapter) — not on F33/F34/F35 — so they land
+> in Waves 12–13 and are later **extended, not replaced**: F33 makes reload also
+> re-*surface* components into the live agent, F34 adds clone/pin/trust/install,
+> F36 folds `/plugins` into the fuller `/plugin` CLI (marketplace + consent).
+
+### F30 — Hook Surface Expansion  *(Track J · Wave 12)*
+
+- **Goal:** Add the four `HookEvent`s Claude Code has but Ziro lacks —
+  `session_end`, `pre_compact`, `subagent_stop`, `notification` — as real engine
+  fire-sites, giving full CC hook parity (no skip+warn on import).
+- **Codebase impact:** Additive to `app/hooks/` + four call-sites; no graph
+  topology change. Prerequisite for the F33 hooks surface adapter (the adapter
+  needs the target events to exist).
+- **Files:** [app/hooks/models.py](app/hooks/models.py) (`HookEvent` additions),
+  [app/hooks/runner.py](app/hooks/runner.py)/[registry.py](app/hooks/registry.py)
+  (dispatch), [app/cli/runner.py](app/cli/runner.py) (`session_end` in
+  `session()` teardown before `McpManager.aclose`),
+  [app/compaction/node.py](app/compaction/node.py) (`pre_compact` before
+  fold/drop), [app/subagents/orchestrator.py](app/subagents/orchestrator.py)
+  (`subagent_stop` after child run),
+  [app/graph/interrupts.py](app/graph/interrupts.py) (`notification` on
+  `raise_interrupt`).
+- **Approach:** One `HookEvent` enum entry + `HookRunner` dispatch per event, plus
+  one engine call-site each. Document exact fire-timing where semantics are looser
+  than CC (`notification`/`subagent_stop`/`pre_compact`). Zero overhead when no
+  hook is registered (existing fast path).
+- **Depends on:** Nothing.
+- **Parallel-safe:** Yes — additive; parallel with F31/F32.
+- **Risks:** Firing on the hot path (compaction/interrupt) — keep the no-hook fast
+  path; loose semantics — document per site.
+- **Acceptance:** A hook of each new event fires exactly once at its site; zero
+  overhead unconfigured; `mypy .` clean; suite green.
+- **Size:** M.
+
+---
+
+### F31 — AGENTS.md Ingestion  *(Track J · Wave 12)*
+
+- **Goal:** Read a workspace `AGENTS.md` and inject it as a project-instructions
+  block in the system prompt (top-level turns only), honoring the agents.md spec.
+- **Codebase impact:** New loader + one prompt-composition block in
+  `make_agent_node`; no graph change.
+- **Files:** new `ziro/agents_md.py` (walk-up loader via `find_project_root`,
+  size cap, cache), [app/graph/nodes.py](app/graph/nodes.py) (inject the block
+  after persona/soul, before memories/summary; top-level only),
+  `agents_md_policy.yaml` + `AgentProfile.load_agents_md_config()` (loader
+  symmetry).
+- **Approach:** Read workspace-root `AGENTS.md`, size-cap like the tool-output
+  cap, inject as a distinct "Project instructions (AGENTS.md)" block. Config:
+  `enabled` (default on), `max_tokens`, optional `fallback: [AGENTS.md, CLAUDE.md]`.
+  Nested/subdir AGENTS.md = stretch (v1 = workspace root). Plugin-sourced AGENTS.md
+  is plugin content (inert unless trusted).
+- **Depends on:** Nothing.
+- **Parallel-safe:** Yes — parallel with F30/F32.
+- **Risks:** Prompt-injection surface (size-cap; workspace = user's own content);
+  budget accounting (fixed system content, already counted).
+- **Acceptance:** Block injected top-level only, size-capped, disable via policy;
+  compaction budget still holds; `mypy .` clean.
+- **Size:** S/M.
+
+---
+
+### F32 — Canonical Plugin Model + CC Import Adapter  *(Track J · Wave 12)*
+
+- **Goal:** The normalized in-memory `Plugin` model + a Claude-Code import adapter
+  (`plugin.json` + component dirs → canonical), with SKILL.md/agent field
+  alignment. Pure and testable — the foundation of Track J.
+- **Codebase impact:** New `ziro.plugins` package; no runtime wiring yet (F33
+  surfaces it). Reads foreign formats, keeps native.
+- **Files:** new `ziro/plugins/models.py` (`Plugin`/`PluginComponent`/
+  `PluginSource`/`Marketplace`/`Grant`), `ziro/plugins/registry.py`
+  (`PluginRegistry` enumerate), `ziro/plugins/adapters/import_claude_code.py`.
+- **Approach:** Parse `.claude-plugin/plugin.json` + `commands/`/`agents/`/
+  `skills/`/`hooks/`/`.mcp.json` into `Plugin` + `PluginComponent`s, extracting
+  typed `Grant`s (`shell_exec`/`process_spawn`/`permission_widen`/`network`) as it
+  goes. Golden-file tests against sample CC plugins; no network, no graph.
+- **Depends on:** Nothing.
+- **Parallel-safe:** Yes — new package; parallel with F30/F31.
+- **Risks:** CC schema drift (pin to a documented schema version; verify via a
+  real plugin sample); frontmatter field mismatches (normalize in the adapter).
+- **Acceptance:** A sample CC plugin parses to the canonical model with correct
+  components + grants; malformed manifest yields a clean error; `mypy .` clean.
+- **Size:** L.
+
+---
+
+### F33 — Surface Adapters + Prompt-Macro Commands  *(Track J · Wave 13)*
+
+- **Goal:** Feed a canonical `Plugin`'s components into the running subsystems
+  (skills/agents/MCP/hooks), and add the new **prompt-macro command kind** for CC
+  slash-commands (LLM prompt-templates, not control actions).
+- **Codebase impact:** Surface adapter wiring across existing seams + a new
+  `PromptCommand` in `app/commands/`. No graph change.
+- **Files:** new `ziro/plugins/adapters/surface.py` (canonical → registries via
+  the seams below), [app/commands/registry.py](app/commands/registry.py) +
+  [builtins.py](app/commands/builtins.py) (`PromptCommand`: `/name args` expands a
+  template into the user message, runs a normal turn), seam touch-ups in
+  [app/rag/retriever.py](app/rag/retriever.py) (`_skill_roots` + plugin skill
+  dirs), [app/core/agent_profiles.py](app/core/agent_profiles.py)
+  (`all_subagent_profiles` + plugin agent dirs),
+  [app/tools/bootstrap.py](app/tools/bootstrap.py) (MCP merge → `McpManager`),
+  hooks merge into `HooksConfig` (uses F30 events).
+- **Approach:** `PluginRegistry` → per-kind views → surface adapter feeds each
+  subsystem, trust-gated per component (dangerous grants inert until trusted).
+  Prompt-macro interpolation v1: `$ARGUMENTS`, `$1..$9`, `@file`; `!bash`
+  deferred (shell grant). Namespaced `/(<plugin>:)<name>`; control command wins an
+  exact-name clash.
+- **Depends on:** F30 (hook events), F32 (canonical model).
+- **Parallel-safe:** After F30+F32 within Track J.
+- **Risks:** Command-name collisions (namespace + control-wins rule); hooks
+  needing F30 events (sequenced); surfacing without an installer yet (test with a
+  local plugin dir).
+- **Acceptance:** A local plugin's skills/agents/MCP/hooks surface into discovery;
+  a prompt-macro `/name` expands and runs a turn; dangerous components stay inert
+  until trusted; `mypy .` clean.
+- **Size:** L.
+- **Phased delivery (added 2026-07-11, safest first):** built on the F41
+  `PluginRegistry` (`enabled()` only, so `/plugins disable` gates surfacing).
+  - **F33.1 Skills** — enabled plugins' `skills/` dirs join the skill-root chain
+    (`discovery.combined_skill_roots()` = native `paths.skill_roots()` + plugin
+    roots, native-first so a native skill shadows a plugin one of the same id);
+    `list_skills`, the indexer, and `retriever._skill_roots` consume it, so plugin
+    skills show in `/skills` and become `search_skills`-retrievable after a reindex.
+    A warm-thread launch step builds the registry then reindexes. Low risk
+    (read-only prompt content). **This is the fix for "plugin skills don't show".**
+  - **F33.2 Agents** — plugins' `agents/*.md` → spawn-only subagent profiles.
+  - **F33.3 Prompt-macros (SHIPPED)** — plugins' `commands/*.md` → prompt-macro
+    slash-commands. `discovery.enabled_plugin_command_specs()` surfaces
+    `(<plugin>:<name>, template, description)` for every enabled plugin (shell-grant
+    `!bash` macros filtered out — inert until F33.4/F34 trust). `app/commands/
+    prompt_macros.py` (`expand_template` — `$ARGUMENTS`/`$1..$9`/`@file`
+    project-confined; `make_prompt_command` queues the expanded turn on
+    `session.pending_human`; `register_plugin_prompt_commands` — control/native wins
+    an exact-name clash). Wired into the REPL (`main.py`) + TUI (`_register_commands`
+    + `_run_registry_command` drives the turn; `TurnRunner.pending_human` added).
+    19 macros surface from the real CC plugin set. TDD; full suite green.
+  - **F33.4 MCP (SHIPPED)** — enabled plugins' `.mcp.json` servers fold into the
+    live `McpManager` config: `discovery.enabled_plugin_mcp_servers(headless=)` +
+    `merge_plugin_mcp_servers(cfg, headless=)` (translates CC stdio/http entries →
+    ziro server config, namespaced `<plugin>:<server>`, native wins a clash). **http/sse
+    = safe, always surface; stdio spawns a subprocess (`process_spawn`) → inert
+    unless `trust.plugin_dangerous_allowed(id, dir, headless)`.** Wired at all three
+    `McpManager` sites (TurnRunner `headless=not interactive`, WorkerPool
+    `headless=True`, REPL ChatSession `headless=False`). E2E on the real set: 2 http
+    surface, 3 stdio gated. conftest hardened (autouse pre-seeds an EMPTY registry so
+    surfacing seams never scan the real machine mid-test).
+  - **F33.5 Hooks (SHIPPED)** — enabled **AND trusted** plugins' `hooks.json` surface
+    as CC-compat shell hooks. Required the hook-runner extension (not a thin adapter):
+    `HookSpec` gained `interpolate`/`use_bash`/`env`/`cwd`/`stdin` (defaults preserve
+    native behaviour exactly); `callables._run_shell` honours them — skips `str.format`
+    (verbatim `${CLAUDE_PLUGIN_ROOT}`+braces), runs via `bash -lc` (cross-OS
+    `${VAR}`/pipes, reusing `shell._resolve_bash`), feeds a Claude-Code-shaped stdin,
+    exports `CLAUDE_PLUGIN_ROOT`. `discovery.enabled_plugin_hook_specs(headless=)` maps
+    CC events (PreToolUse→pre_tool, …; unmapped e.g. Setup → skipped) and gates on
+    `trust.plugin_dangerous_allowed` (inert until trusted; force-inert strict/headless).
+    Merged into `build_graph`'s HooksConfig **top-level builds only** (`register_interrupt_runner`;
+    subagents never inherit third-party hooks); `headless` threaded from TurnRunner
+    (`not interactive`) + WorkerPool (`True`). `on_error=allow` so a third-party hook
+    never hard-blocks a turn. Known gaps (documented): tool-event `matcher` uses CC tool
+    names (fnmatch vs ziro namespaced tools → those hooks are a safe no-op); CC stdin
+    schema is best-effort (the common fields).
+
+---
+
+### F34 — Installer + Trust/Consent  *(Track J · Wave 13)*
+
+- **Goal:** Install / update / remove / enable / disable a plugin from a
+  git/local source, with a **consent manifest** and trust gate, and hot-load into
+  the running session.
+- **Codebase impact:** New installer + a `trust.py` extension; reuses the F33
+  surface adapters and existing hot-load seams (MCP connect, skills reindex, hook
+  re-register).
+- **Files:** new `ziro/plugins/installer.py` (install flow, ledger,
+  hot-load), [app/core/trust.py](app/core/trust.py) (plugin trust records keyed by
+  `plugin_id + content-hash`; edit-revokes), `installed.json` ledger +
+  canonical-manifest cache under `<scope>/.ziro/plugins/`.
+- **Approach:** Resolve source → clone/copy at pinned ref (verbatim CC layout) →
+  import → build consent manifest (grants + component counts) → require approval
+  (headless fail-closed) → record trust, write ledger, enable → surface + hot-load.
+  Dangerous grants gated on trust; safe components load regardless.
+- **Depends on:** F32, F33.
+- **Parallel-safe:** After F33 within Track J.
+- **Risks:** Trust bypass (gate on resolved grants; content-hash revoke);
+  hot-load limits (some need next-spawn/restart — report); partial failures
+  (install rest + report).
+- **Acceptance:** Install a sample plugin → components surface; dangerous grant
+  inert until trusted; editing a file revokes trust; headless fail-closed;
+  update = re-pull + re-consent on hash change; `mypy .` clean.
+- **Size:** L.
+- **Phased delivery (added 2026-07-11, safest first):** the trust *gate* — not the
+  installer — is what unblocks F33.4/F33.5 (they surface plugins already on disk
+  from F41 discovery; they need to know "is this plugin trusted for its dangerous
+  grants?").
+  - **F34.1 Trust/consent core (SHIPPED)** — extends
+    [ziro/core/trust.py](packages/ziro-core/src/ziro/core/trust.py) with plugin
+    trust keyed `plugin_id + content-hash` in the same `trusted.json` (separate
+    `plugins` section, so folder trust is untouched): `plugin_content_hash`,
+    `is_plugin_trusted`/`is_plugin_recorded`/`record_plugin_trust`/
+    `revoke_plugin_trust` (any file edit → hash drift → auto-revoke), and the gate
+    `plugin_dangerous_allowed(id, dir, headless=)` — force-inert under
+    `ZIRO_STRICT_SECURITY` or headless (fail-closed). New
+    [ziro/plugins/consent.py](packages/ziro-core/src/ziro/plugins/consent.py):
+    `build_consent_manifest(plugin)` (component counts + dangerous grants grouped by
+    kind — `shell_exec`/`process_spawn`/`permission_widen`; `network`/http-MCP safe)
+    + `render_consent_manifest` (ASCII). TDD; pure state + model read, no
+    graph/network. Consumed next by F33.4/5 and the F34.2 installer.
+  - **F34.2 Installer (SHIPPED)** — `ziro/plugins/installer.py`: `install(source,
+    *, ref, scope, consent)` (git url or local path → fetch/clone at pinned ref into
+    `<scope>/.ziro/plugins/` → import → `build_consent_manifest` → `consent(manifest)`
+    → on `install` record trust, on `safe_only` install-but-inert, on `cancel` remove
+    the tree → write ledger + reload registry). `update` (re-fetch → re-consent on
+    hash drift), `remove` (tree + ledger + trust), `enable`/`disable`, `list_installed`
+    (ledger `<USER_ROOT>/plugins/installed.json`). `auto_deny_dangerous` = headless
+    fail-closed consent. UI-free (takes a `consent` callback); never raises (failures
+    → `InstallResult(status="error")`). Live MCP/hook hot-load into a running session
+    is F34.3's job (the installer reloads the process registry so skills/agents/
+    commands surface on next use). TDD, incl. a git-source test.
+  - **F34.3 Consent surfaces + live hot-load (SHIPPED)** — ONE unified command
+    `/plugins` (alias `/plugin` — no duplicate command): `install <git-url|path> [ref]`
+    → `installer.stage()` shows the consent manifest, then `/plugins confirm [safe]` /
+    `/plugins cancel` completes (a **staged→confirm** flow, surface-agnostic — no
+    blocking prompt that would freeze the TUI). Plus `update|remove|info <id>`,
+    `enable|disable <id>`, `reload`. Staged install held on `session.pending_plugin_install`
+    (added to ChatSession + TurnRunner). **Live hot-load** (queued on
+    `session.pending_coro`, drained by REPL + TUI): skills reindex + `McpManager.sync_servers`
+    (new) reconciles the live MCP set — connect newly enabled/trusted plugin servers,
+    disconnect vanished ones — no restart. Also fixed: TUI `_run_registry_command` no
+    longer clears the transcript for utility commands (`clear=False`). Headless install
+    uses `installer.auto_deny_dangerous`. Deferred: prompt-macro command re-register on
+    install needs a `/reload-plugins` (agents/MCP/skills are live).
+
+---
+
+### F35 — Marketplace Client  *(Track J · Wave 14)*
+
+- **Goal:** Register a Claude-Code marketplace (git/local), parse its
+  `marketplace.json`, and search/list available plugins — the discovery surface
+  the installer resolves against.
+- **Codebase impact:** New marketplace module; reuses the F34 installer.
+- **Files:** new `ziro/plugins/marketplace.py` (`~/.ziro/marketplaces.json`
+  registry; `git clone --depth 1`/`git pull` pinned to `ref`; local copy;
+  `search`/`list`).
+- **Approach:** Add/list/remove a marketplace (name → source); fetch + parse the
+  CC `marketplace.json`; `install <marketplace:plugin>` resolves through it.
+  Failures non-fatal (report, skip).
+- **Depends on:** F34.
+- **Parallel-safe:** After F34 within Track J.
+- **Risks:** Network/git failure (non-fatal); schema drift (validate; skip bad
+  entries).
+- **Acceptance:** Register a local marketplace, search it, install by
+  `name:plugin` pinned to a ref; `mypy .` clean.
+- **Size:** M.
+- **SHIPPED (2026-07-11):** `ziro/plugins/marketplace.py` — registry
+  `<USER_ROOT>/marketplaces.json` (`add_marketplace`/`remove_marketplace`/
+  `list_marketplaces`); `parse_marketplace`/`refresh` fetch (git clone / local copy,
+  cached under `<USER_ROOT>/plugins/.marketplaces/<name>`) + parse a CC
+  `marketplace.json` (tries `.claude-plugin/`, `.agents/plugins/`, root; tolerant,
+  non-fatal). `list_plugins`/`search` return `PluginListing`s with each entry's
+  `source` resolved to a concrete git-url-or-local-path (`local`→repo subdir,
+  `github`/`git`→`https://github.com/<repo>.git`). `resolve("<market>:<plugin>")` →
+  `(source, ref)` for the installer (None for a non-spec / unknown market — so a
+  Windows `C:\` path never matches). Surfaced via `/plugins marketplace
+  add|list|remove|search` and `/plugins install <market>:<plugin>` (resolution at the
+  command layer — no installer↔marketplace import cycle). TDD, offline (local
+  marketplaces).
+
+---
+
+### F36 — Plugin CLI + `/plugin` Commands  *(Track J · Wave 14)*
+
+- **Goal:** The user surface — `ziro plugin {marketplace add|list|remove|search|
+  install|update|remove|enable|disable|info}` plus an in-chat `/plugin …` mirror.
+- **Codebase impact:** Front-door CLI + command registration; drives the F34/F35
+  APIs. No graph change.
+- **Files:** new `app/cli/plugin.py` (subcommand router, like `app/cli/init.py`),
+  [app/main.py](app/main.py) (`ziro plugin …` dispatch),
+  [app/commands/builtins.py](app/commands/builtins.py) (`/plugin` control command
+  mirroring the CLI; renders the consent manifest interactively).
+- **Approach:** Thin CLI/command layer over the installer + marketplace client;
+  interactive consent prompt in the REPL/TUI, auto-deny-dangerous headless.
+- **Depends on:** F34, F35.
+- **Parallel-safe:** After F35 within Track J.
+- **Risks:** Consent UX in headless (fail-closed contract); Git-Bash slash-arg
+  mangling on Windows (use the PowerShell path for slash-command smoke, per
+  project note).
+- **Acceptance:** `ziro plugin install <marketplace:plugin>` installs with consent;
+  `/plugin list|info` works in TUI + REPL; enable/disable/update/remove work;
+  `mypy .` clean.
+- **Size:** M.
+- **SHIPPED (2026-07-11):** `app/cli/plugin.py` — `ziro plugin {list | install
+  <src|market:plugin> [ref] [--scope] [--yes|--safe] | update <id> | remove <id> |
+  enable|disable <id> | info <id> | marketplace {add|list|remove|search}}`; wired
+  into `app/main.py`'s subcommand router (like `ziro init`/`agents`). Consent is
+  interactive on a TTY, else fail-closed (`auto_deny_dangerous`); `--yes` trusts,
+  `--safe` installs dangerous-inert. Thin over installer+marketplace (resolves
+  `market:plugin` via `marketplace.resolve`). The in-chat `/plugins` mirror already
+  shipped in F34.3. **Prompt-macro re-register on install** folded in: the F34.3
+  hot-load re-registers plugin prompt-commands into the live registry
+  (`session.commands` for the REPL; the TUI refreshes `self.commands` + suggestions
+  after a `/plugins` mutation) — a new plugin's `/<plugin>:<cmd>` macros work without
+  `/reload-plugins`. TDD (`tests/test_plugin_cli.py`).
+- **Track J plugins COMPLETE** (F30–F36, F39–F42): discover → surface
+  (skills/agents/commands/MCP/hooks) → trust-gate → install (git/local/marketplace)
+  → manage, from both `/plugins` and `ziro plugin`.
+
+---
+
+### F37 — Plugin TUI Panel  *(Track J · Wave 15 · deferred)*
+
+- **Goal:** A Textual panel to browse installed/available plugins and
+  install/enable/disable from a button click — mirrors the F17 MCP panel / F23
+  capability panel pattern.
+- **Depends on:** F36. **Size:** M. **Status:** deferred (CLI + `/plugin` cover
+  TUI+REPL first; panel follows once the flow is proven, like F23's deferral).
+
+---
+
+### F38 — Export Adapter / Publish  *(Track J · Wave 15 · deferred)*
+
+- **Goal:** The reverse direction — canonical `Plugin` → Claude-Code layout, and a
+  `ziro plugin package` command, so Ziro's own agents/skills/commands publish AS a
+  standard plugin other harnesses consume (interop goal #4).
+- **Codebase impact:** New export adapter over the canonical model (shaped for
+  this in F32). No runtime change.
+- **Files:** new `ziro/plugins/adapters/export_claude_code.py`, `app/cli/plugin.py`
+  (`package` subcommand).
+- **Depends on:** F32. **Size:** M. **Status:** deferred — the canonical model
+  exists so this is additive, not a rewrite.
+
+---
+
+### F39 — Layered Skill Discovery (bottom-to-top roots)  *(Track J · Wave 12)*
+
+- **Goal:** Make skill discovery honor the layered, most-specific-first model
+  **everywhere** — project → global → bundled. Today only the RAG retriever's
+  `_skill_roots()` layers; [ziro/core/skills_catalog.py](packages/ziro-core/src/ziro/core/skills_catalog.py)
+  `list_skills()` and the [skills/loader.py](skills/loader.py) indexer are
+  single-root (bundled `skills/` only), so `/skills` and the `search_skills`
+  vector index never see a project- or user-authored skill.
+- **Codebase impact:** One torch-free root helper + three consumers repointed to
+  it. No graph/`AgentState` change.
+- **Files:** [ziro/core/paths.py](packages/ziro-core/src/ziro/core/paths.py) (new
+  torch-free `skill_roots() -> list[Path]` over `resolve_config_layers()`),
+  [ziro/core/skills_catalog.py](packages/ziro-core/src/ziro/core/skills_catalog.py)
+  (`list_skills()` merges across roots, dedupe by `skill_id`),
+  [ziro/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py)
+  (`_skill_roots`/`_resolve_skill_root` → shared helper),
+  [skills/loader.py](skills/loader.py) (index every root, most-specific shadows).
+- **Approach:** Roots = `<proj>/.ziro/skills` → `~/.ziro/skills` → bundled
+  `skills/`, existing dirs only, most-specific-first; a project skill shadows a
+  bundled one of the same id. In a project → all three; at a global root (no
+  `.ziro` project) → global + bundled only. `skills_catalog` stays torch-free (the
+  helper lives in `paths.py`, never imports the retriever).
+- **Depends on:** — (soft: F19b layers, shipped). **Parallel-safe:** Yes (with
+  F30–F32). **Size:** S/M.
+- **Risks:** double-indexing a shadowed id (dedupe by id before indexing); a
+  torch import leaking into the torch-free catalog/shell (keep the helper in
+  `paths.py`).
+- **Acceptance:** a skill dropped in `~/.ziro/skills` or `<proj>/.ziro/skills`
+  appears in `/skills` and is found by `search_skills`; a name clash resolves to
+  the most-specific layer; `mypy .` clean; suite green.
+
+---
+
+### F40 — Realtime Skill Reload (`/reload-skills` + auto-on-launch)  *(Track J · Wave 12)*
+
+- **Goal:** Re-index the skills vector store across all F39 roots **at runtime** —
+  both a manual `/reload-skills` and a **fingerprint-gated auto-reload on every
+  launch** — so an added/edited/removed skill becomes searchable without a
+  restart, at near-zero cost when nothing changed.
+- **Index model — Option A (merged-per-workspace):** one FAISS index per
+  workspace, at `resolve_workspace_data_dir()/faiss_skills` (+ `faiss_skill_refs`),
+  holding the **union** of that launch's `skill_roots()` (project+global+bundled in
+  a project; global+bundled at a global root). Not per-layer indexes — the layer
+  merge/shadow happens at collect time, the index location isolates workspaces.
+  A new global skill therefore reaches a project only on that project's next
+  reindex (accepted trade-off of A).
+- **Cost control — staleness fingerprint:** a torch-free `{path: mtime, size}`
+  hash over the skill files across roots, stored beside the index
+  (`faiss_skills.fingerprint`). Auto-reload computes it and **skips** the whole
+  embed when unchanged (unchanged launch = an `os.stat` sweep, single-digit ms; no
+  torch touched). Only a real add/edit/delete pays the embed cost, on the F24 warm
+  thread (model load is already sunk at launch).
+- **Codebase impact:** new reindex orchestrator + fingerprint + a
+  rebuild/invalidate path + one builtin + a warm-thread schedule. No graph change.
+- **Files:** [skills/loader.py](skills/loader.py) (`skills_fingerprint(roots)`,
+  `needs_reindex(roots, data_dir)`, `reindex_skills(force=False)` — **atomic** swap
+  via a temp collection dir + rename, so a concurrent `search_skills` never reads a
+  half-written index; rebuild-not-append so deletes vanish),
+  [ziro/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py) (new
+  `invalidate(collection)` dropping the module `_CACHE`),
+  [app/commands/builtins.py](app/commands/builtins.py) (`reload-skills` handler —
+  `force=True` reindex queued on `session.pending_coro`, drained by both the REPL
+  loop and the TUI `_run_registry_command`),
+  [ziro/graph/graph.py](packages/ziro-core/src/ziro/graph/graph.py) (schedule
+  `reindex_skills(force=False)` on the existing warm daemon thread next to the tool
+  index, gated).
+- **Approach:** manual path — the handler queues a coro run identically in both
+  surfaces: `await asyncio.to_thread(reindex_skills, force=True)` (torch off the
+  loop thread) → `invalidate("skills"/"skill_refs")` → print `✓ N skills across M
+  roots` (printing back on the loop thread; footer shows `↻ reindexing skills…`).
+  Auto path — the warm thread runs `reindex_skills(force=False)` (fingerprint gate)
+  so launches self-heal the index without a command. **Not** in
+  `SAFE_WHILE_BUSY_COMMANDS` — a rebuild invalidates an index a live turn may read,
+  so the manual path runs at the turn boundary. **Prod/PGVector:** manual reload
+  works; auto-on-launch is **opt-in** (`ZIRO_SKILLS_AUTOINDEX=1`) since a rebuild is
+  a network delete+reinsert.
+- **Depends on:** F39. **Parallel-safe:** After F39. **Size:** S/M.
+- **Risks:** cache staleness (invalidate after swap); half-written index race
+  (atomic temp+rename swap); redundant re-embed (fingerprint gate); prod rebuild
+  cost (opt-in auto); racing a live turn (turn boundary + atomic swap).
+- **Acceptance:** add a skill dir → next launch auto-picks it up (fingerprint
+  flips) **and** `/reload-skills` finds it same session; a removed skill disappears;
+  an unchanged launch does **no** embed (skip path, no torch); UI stays responsive;
+  `mypy .` clean.
+
+---
+
+### F41 — Plugin Disk Discovery + Enabled-State  *(Track J · Wave 13)*
+
+- **Goal:** Discover installed plugins **from disk** into a cached
+  `PluginRegistry`, with a persisted enabled flag — the read-only precursor that
+  gives the F42 surface real content before the F34 installer / F35 marketplace
+  exist.
+- **Codebase impact:** New discovery module + a small state file; reuses the F32
+  model + CC import adapter verbatim. No graph change.
+- **Files:** new
+  [ziro/plugins/discovery.py](packages/ziro-core/src/ziro/plugins/discovery.py)
+  (`discover_plugins()`, module-cached registry, `get_registry()`/
+  `reload_registry()`), enabled-state ledger `~/.ziro/plugins_state.json`
+  (`{plugin_id: bool}`).
+- **Approach:** scan native ziro plugin dirs `<proj>/.ziro/plugins/` +
+  `~/.ziro/plugins/` **and** import Claude-Code plugins under `~/.claude/plugins/`
+  (bounded-depth glob for `.claude-plugin/plugin.json`) through
+  `import_claude_code`; most-specific-first, dedupe by plugin id; apply the
+  enabled-state; every parse failure non-fatal (skip + warn). Import-light (no
+  torch/graph).
+- **Depends on:** F32 (shipped). **Parallel-safe:** Yes. **Size:** M.
+- **Relationship:** a thin, read-only slice of F34's ledger/discovery — F34
+  **supersedes** it with clone/pin at a ref, trust/consent, and hot-load.
+- **Risks:** `~/.claude/plugins/` layout drift / deep cache trees (bounded glob,
+  skip on error); id collisions (dedupe most-specific-first).
+- **Acceptance:** CC plugins on disk parse into the registry with correct
+  components + grants; the enabled flag persists across restart; a malformed plugin
+  is skipped with a warning; `mypy .` clean.
+
+---
+
+### F42 — Plugin Surface Commands (`/plugins`, `/reload-plugins`)  *(Track J · Wave 13)*
+
+- **Goal:** The realtime plugin **user surface** in TUI + REPL — `/plugins` (list
+  installed: components, grants, enabled), `/plugins enable|disable <id>`, and
+  `/reload-plugins` (re-scan disk) — restart-free.
+- **Codebase impact:** Three shared builtins over F41. The TUI needs **no**
+  per-command code: it already delegates any unknown command to the shared
+  `CommandRegistry` via `_run_registry_command`.
+- **Files:** [app/commands/builtins.py](app/commands/builtins.py) (`plugins` +
+  `reload-plugins` handlers, category `tools`), writing `plugins_state.json`
+  through the F41 discovery API.
+- **Approach:** `/plugins` renders a table — id, name, version, source kind,
+  component counts by kind (skill/agent/command/hook/mcp), a grants summary
+  (⚠ `shell_exec`/`process_spawn`), enabled flag (sync, cheap, no torch).
+  `/plugins enable|disable <id>` persists the flag, updates the in-memory registry,
+  and prints that the flag **gates future F33 surfacing** (inert until then — honest
+  about current behavior). `/reload-plugins` calls `reload_registry()` (sync) →
+  `✓ K plugins (J enabled)`.
+- **Depends on:** F41. **Parallel-safe:** After F41. **Size:** S/M.
+- **Relationship:** an early thin slice of **F36** (`/plugin`) — F36 extends it
+  with marketplace registration, install/consent, update/remove, and
+  `<plugin>:<name>` namespacing. Once **F33** lands, `/reload-plugins` also
+  re-*surfaces* components (hot-load per F34), not just refreshes the list.
+- **Risks:** the enabled flag reading as "active" pre-F33 (label it clearly);
+  command-name overlap with the later `/plugin` (F36 subsumes `/plugins`).
+- **Acceptance:** `/plugins` lists disk plugins in both surfaces; enable/disable
+  persists across restart; `/reload-plugins` picks up a newly dropped plugin the
+  same session; `mypy .` clean.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -1414,6 +1942,19 @@ Parallel-safe · Risks · Acceptance · Size.**
 > | 10 | F22 Flavours (owns flavour API + `/flavour`) | H | 10 | F21 | M |
 > | 10 | F23 Capability TUI+Cmds (store-plumbed footer) | H | 10 | F21, F20 | M |
 > | 11 | F29 LLM Provider Registry (pluggable adapters + capability facade) | A/LLM | 11 | F-adapter (shipped) | M |
+> | 12 | F30 Hook Surface Expansion (4 new events) | J | 12 | — | M |
+> | 12 | F31 AGENTS.md Ingestion | J | 12 | — | S/M |
+> | 12 | F32 Canonical Plugin Model + CC Import | J | 12 | — | L |
+> | 12 | F39 Layered Skill Discovery (bottom-to-top roots) | J | 12 | — | S/M |
+> | 12 | F40 Realtime Skill Reload (`/reload-skills` + auto-on-launch) | J | 12 | F39 | S/M |
+> | 13 | F33 Surface Adapters + Prompt-Macro Commands | J | 13 | F30, F32 | L |
+> | 13 | F34 Installer + Trust/Consent | J | 13 | F32, F33 | L |
+> | 13 | F41 Plugin Disk Discovery + Enabled-State | J | 13 | F32 | M |
+> | 13 | F42 Plugin Surface Cmds (`/plugins`, `/reload-plugins`) | J | 13 | F41 | S/M |
+> | 14 | F35 Marketplace Client | J | 14 | F34 | M |
+> | 14 | F36 Plugin CLI + `/plugin` commands | J | 14 | F34, F35 | M |
+> | — | F37 Plugin TUI Panel | J | 15 | F36 | deferred |
+> | — | F38 Export Adapter / Publish | J | 15 | F32 | deferred |
 
 | Order | Feature | Track | Wave | Hard deps | Size |
 |-------|---------|-------|------|-----------|------|

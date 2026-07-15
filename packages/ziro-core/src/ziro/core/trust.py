@@ -31,7 +31,7 @@ from ziro.core.paths import CONFIG_DIRNAME, resolve_user_root
 # ``AgentProfile._resolve``). Conservative: an untrusted project cannot ship any
 # of these at all (so it can neither widen nor even narrow through them).
 DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
-    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml"}
+    {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml"}
 )
 
 _TRUST_VERSION = 1
@@ -125,3 +125,79 @@ def revoke_trust(project_dir: Path) -> None:
     data = _load()
     data["trusted"].pop(_key(project_dir), None)
     _save(data)
+
+
+# --- plugin trust (Track J F34) --------------------------------------------
+#
+# A plugin installed/discovered on disk is third-party code. Its *dangerous*
+# components (hooks that run shell, stdio MCP servers that spawn processes,
+# permissions.yaml that widens authority) stay inert until the plugin is
+# explicitly trusted. Trust is keyed ``plugin_id -> content-hash of the whole
+# plugin tree`` in the SAME ``trusted.json`` (a separate ``plugins`` section), so
+# editing any file in the plugin re-revokes trust — the same "edit re-confirms"
+# rule as folder trust above. Safe components (skills, agents, non-``!bash``
+# prompt-commands, http MCP) never need trust.
+
+
+def _strict_security() -> bool:
+    return os.environ.get("ZIRO_STRICT_SECURITY", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def plugin_content_hash(plugin_dir: Path) -> str:
+    """Stable content hash of every file in the plugin tree (sorted, content-based).
+
+    Editing/adding/removing any file changes the hash, which revokes trust until
+    the new content is re-consented."""
+    base = Path(plugin_dir).resolve()
+    h = hashlib.sha256()
+    if base.is_dir():
+        for f in sorted(base.rglob("*")):
+            if not f.is_file():
+                continue
+            h.update(f.relative_to(base).as_posix().encode("utf-8"))
+            h.update(b"\0")
+            try:
+                h.update(f.read_bytes())
+            except OSError:
+                continue
+            h.update(b"\0")
+    return h.hexdigest()
+
+
+def is_plugin_trusted(plugin_id: str, plugin_dir: Path) -> bool:
+    """True only if ``plugin_id`` was explicitly trusted **and** its content hash
+    still matches what was trusted (any edit since → untrusted until re-consented)."""
+    entry = _load().get("plugins", {}).get(plugin_id)
+    if not isinstance(entry, dict):
+        return False
+    return entry.get("hash") == plugin_content_hash(plugin_dir)
+
+
+def is_plugin_recorded(plugin_id: str) -> bool:
+    """True if the plugin has *any* recorded trust decision (hash may be stale)."""
+    return plugin_id in _load().get("plugins", {})
+
+
+def record_plugin_trust(plugin_id: str, plugin_dir: Path) -> None:
+    """Trust ``plugin_id`` at its current content hash."""
+    data = _load()
+    data.setdefault("plugins", {})[plugin_id] = {"hash": plugin_content_hash(plugin_dir)}
+    _save(data)
+
+
+def revoke_plugin_trust(plugin_id: str) -> None:
+    data = _load()
+    data.get("plugins", {}).pop(plugin_id, None)
+    _save(data)
+
+
+def plugin_dangerous_allowed(
+    plugin_id: str, plugin_dir: Path, *, headless: bool = False
+) -> bool:
+    """Whether a plugin's DANGEROUS components (shell_exec / process_spawn /
+    permission_widen grants) may activate. Requires an unbroken trust record, and
+    is force-inert under ``ZIRO_STRICT_SECURITY`` or a headless run (fail-closed —
+    a non-interactive context can never consent). Safe components ignore this."""
+    if headless or _strict_security():
+        return False
+    return is_plugin_trusted(plugin_id, plugin_dir)

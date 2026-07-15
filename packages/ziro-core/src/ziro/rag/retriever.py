@@ -11,9 +11,10 @@ from ziro.core import config
 from ziro.core.config import get_embeddings
 from ziro.core.paths import (
     BUNDLED_SKILLS_DIR,
-    resolve_config_layers,
     resolve_workspace_data_dir,
+    skill_roots,
 )
+from ziro.plugins.discovery import enabled_plugin_skill_roots
 
 _CACHE: dict[str, Optional[VectorStore]] = {}
 
@@ -23,16 +24,11 @@ _SKILLS_DIR = str(BUNDLED_SKILLS_DIR)
 
 
 def _skill_roots() -> list[str]:
-    """Skill directories across config layers, most-specific first (a project or
-    user skill shadows a bundled one of the same name)."""
-    roots: list[str] = []
-    for layer in resolve_config_layers():
-        r = layer / "skills"
-        if r.is_dir():
-            roots.append(str(r))
-    if not roots:
-        roots.append(_SKILLS_DIR)
-    return roots
+    """Skill directories, most-specific first: the native layer chain
+    (``paths.skill_roots()``, F39) followed by enabled plugins' skill dirs
+    (``enabled_plugin_skill_roots()``, F33.1) — one str-view used to resolve a
+    skill's files for ``load_skill_ref``."""
+    return [str(r) for r in skill_roots()] + [str(r) for r in enabled_plugin_skill_roots()]
 
 
 def _resolve_skill_root(skill_name: str) -> Optional[str]:
@@ -73,6 +69,13 @@ def _load_vectorstore(collection: str):
 
     _CACHE[collection] = vs
     return vs
+
+
+def invalidate(collection: str) -> None:
+    """Drop the cached vectorstore for ``collection`` (F40) so the next
+    ``_load_vectorstore`` re-reads the freshly-rebuilt index from disk. A no-op
+    when nothing is cached — safe to call after any reindex."""
+    _CACHE.pop(collection, None)
 
 
 def rag_has_documents() -> bool:
@@ -133,6 +136,65 @@ def _scoped_skills(config: Optional[RunnableConfig]) -> Optional[set[str]]:
     return {str(s) for s in scoped}
 
 
+def _plugin_active_ids(config: Optional[RunnableConfig]) -> Optional[set[str]]:
+    """The active plugin-id set for this run, or None when there are no plugin
+    skills at all (skip filtering entirely)."""
+    from ziro.plugins.discovery import active_ids_from_configurable, plugin_skill_owners
+
+    if not plugin_skill_owners():
+        return None
+    configurable = (config or {}).get("configurable", {}) or {}
+    return active_ids_from_configurable(configurable)
+
+
+def _filter_plugin_skills(results: list, config: Optional[RunnableConfig]) -> list:
+    """Drop hits whose owning plugin is inactive for this thread. Native skills
+    (not owned by any plugin) always pass. Fails OPEN: any plugin-layer error
+    degrades to no filtering — ``search_skills`` is a core tool bound every turn,
+    so a plugin-layer failure must never raise into a turn."""
+    from ziro.plugins.discovery import plugin_skill_owners
+
+    try:
+        active = _plugin_active_ids(config)
+        if active is None:
+            return results
+        owners = plugin_skill_owners()
+        kept = []
+        for d in results:
+            name = d.metadata.get("skill_name", "")
+            owner = owners.get(name)
+            if owner is None or owner in active:
+                kept.append(d)
+        return kept
+    except Exception:  # noqa: BLE001 — fail open: plugin layer never breaks a turn
+        return results
+
+
+def _skill_plugin_blocked(
+    skill_name: str, config: Optional[RunnableConfig]
+) -> Optional[str]:
+    """A decline message when ``skill_name`` is owned by a plugin that is NOT active
+    for this thread, else ``None`` (native skills and active-owned skills pass).
+    Shared by ``search_skills`` (via ``_filter_plugin_skills``) and ``load_skill_ref``
+    so a deactivated plugin's files can't be read directly. Fails OPEN: any
+    plugin-layer error degrades to allow (returns ``None``)."""
+    from ziro.plugins.discovery import plugin_skill_owners
+
+    try:
+        active = _plugin_active_ids(config)
+        if active is None:
+            return None
+        owner = plugin_skill_owners().get(skill_name)
+        if owner is not None and owner not in active:
+            return (
+                f"Skill '{skill_name}' belongs to plugin '{owner}', "
+                f"which is not active in this thread."
+            )
+        return None
+    except Exception:  # noqa: BLE001 — fail open: plugin layer never breaks a turn
+        return None
+
+
 def make_rag_tools() -> list:
     @tool
     def search_rag(query: str) -> str:
@@ -173,6 +235,10 @@ def make_rag_tools() -> list:
                 )
         else:
             results = vs.similarity_search(query, k=3)
+        if not results:
+            return "No relevant skills found for this query."
+
+        results = _filter_plugin_skills(results, config)
         if not results:
             return "No relevant skills found for this query."
 
@@ -218,6 +284,10 @@ def make_rag_tools() -> list:
                 f"Skill '{skill_name}' is outside your scoped skills "
                 f"({', '.join(sorted(scope))})."
             )
+
+        blocked = _skill_plugin_blocked(skill_name, config)
+        if blocked is not None:
+            return blocked
 
         skill_root = _resolve_skill_root(skill_name) or _SKILLS_DIR
         base = os.path.realpath(skill_root)

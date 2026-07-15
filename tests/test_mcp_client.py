@@ -348,3 +348,22 @@ def test_build_mcp_tools_invalid_config_skips_server(caplog):
 
     assert "broken" not in result
     assert "good" in result
+
+
+def test_fetch_one_reraises_cancelled():
+    """_fetch_one must NOT swallow CancelledError, so a wait_for() timeout around it
+    actually fires (the fix for the never-ending 'connecting')."""
+    import asyncio
+
+    from ziro.tools.mcp_client import _fetch_one
+
+    class _HangingClient:
+        async def get_tools(self, server_name=None):
+            await asyncio.Event().wait()  # hang forever
+            return []
+
+    async def go():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(_fetch_one(_HangingClient(), "s"), timeout=0.05)
+
+    asyncio.run(go())

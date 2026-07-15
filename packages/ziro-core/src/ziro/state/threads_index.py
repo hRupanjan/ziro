@@ -46,8 +46,20 @@ def threads_for(user_id: str, flavour: str | None = None) -> list[tuple[str, dic
 
 
 def title_from_content(content: object) -> str:
-    """First-message text → a ≤60-char, whitespace-collapsed title. Handles the
-    multimodal block-list form of ``HumanMessage.content``."""
+    """First-message text → a ≤60-char, whitespace-collapsed title.
+
+    Accepts a raw content value (str / multimodal block-list) OR a message-like object.
+    A plugin-command message (carrying a ``ziro_plugin_command`` tag in
+    ``additional_kwargs``) titles as ``▶ <command>`` — otherwise its huge
+    note+template body would become the title (ugly, and its ``[...]`` brackets used
+    to crash the footer). Any other message-like object is unwrapped to its
+    ``.content``."""
+    kwargs = getattr(content, "additional_kwargs", None)
+    if isinstance(kwargs, dict):
+        pname = kwargs.get("ziro_plugin_command")
+        if pname:
+            return f"▶ {pname}"[:_TITLE_MAX]
+        content = getattr(content, "content", content)
     if isinstance(content, list):
         text = " ".join(
             b.get("text", "") for b in content
@@ -111,6 +123,39 @@ def thread_llm(thread_id: str) -> tuple[str | None, str | None]:
     if not isinstance(entry, dict):
         return (None, None)
     return (entry.get("provider"), entry.get("model"))
+
+
+def set_thread_plugin(thread_id: str, plugin_id: str, active: bool) -> None:
+    """Persist ONE per-thread plugin activation override (thread-scoped plugins).
+    Only the plugins a thread explicitly toggled are stored; unset plugins fall
+    through to the global default at resolve time. Creates a minimal, flavour-aware
+    entry when the toggle precedes the thread's first turn (mirrors set_thread_llm).
+    Namespaced ids are never indexed. Best-effort atomic write; never raises."""
+    if "::" in thread_id:
+        return
+    idx = load_index()
+    entry = idx.setdefault(thread_id, {
+        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
+    })
+    plugins = entry.setdefault("plugins", {})
+    if not isinstance(plugins, dict):
+        plugins = {}
+        entry["plugins"] = plugins
+    plugins[plugin_id] = bool(active)
+    atomic_write_json(index_path(), idx)
+
+
+def thread_plugin_overrides(thread_id: str) -> dict[str, bool]:
+    """A thread's explicit ``{plugin_id: active}`` overrides, or ``{}`` when unset/
+    legacy. The resolver merges these onto the global default."""
+    entry = load_index().get(thread_id)
+    if not isinstance(entry, dict):
+        return {}
+    plugins = entry.get("plugins")
+    if not isinstance(plugins, dict):
+        return {}
+    return {str(k): bool(v) for k, v in plugins.items()}
 
 
 def set_title(thread_id: str, title: str, *, source: str = "llm") -> bool:

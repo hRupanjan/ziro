@@ -36,7 +36,7 @@ from typing import (
 )
 
 from ziro.capabilities.handle import CapabilitiesHandle
-from ziro.spec import AgentSpec, Guardrails, ToolConfig
+from ziro.spec import AgentSpec, Guardrails, PluginConfig, ToolConfig
 from ziro.types import StreamEvent
 
 if TYPE_CHECKING:
@@ -356,25 +356,66 @@ class Agent:
     def graph(self) -> Any:
         """The live compiled LangGraph (a Runnable) — includes THIS session's
         checkpointer. Requires the session to be open. For mounting inside a host
-        graph that owns its own persistence, prefer ``as_runnable()``."""
+        graph that owns its own persistence, prefer ``as_runnable()``.
+
+        ``plugin_gate`` is pre-bound at build from this agent's resolved plugin
+        policy (``SpecProfile``/``AgentProfile`` → off-by-default for a code-first
+        agent) — the host must **not** supply it; a host-supplied ``thread_id`` /
+        ``user_id`` / ``agent_id`` still merges in normally alongside it."""
         if not self._opened:
             self.open()
-        return self._ensure_runner().graph
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        r = self._ensure_runner()
+        assert r.graph is not None  # self.open() above ran session(), which builds it
+        gate = _resolve_plugin_gate(r.profile)
+        return r.graph.with_config({"configurable": {"plugin_gate": gate}})
 
     def as_runnable(self) -> Any:
         """A compiled LangGraph Runnable with **no checkpointer**, for composition
         into a host graph that provides its own persistence (avoids a
         nested-checkpointer conflict). The host must supply the ``configurable``
-        keys the graph reads: ``thread_id`` / ``user_id`` / ``agent_id``."""
+        keys the graph reads: ``thread_id`` / ``user_id`` / ``agent_id``.
+        ``plugin_gate`` is pre-bound at build from this agent's resolved plugin
+        policy — the host does not (and must not) supply it, so an embedded
+        code-first agent stays hermetic (zero plugins unless ``plugins=`` asked
+        for them) regardless of what configurable keys the host passes."""
         if not self._opened:
             self.open()
         from ziro.graph.graph import build_graph
+        from ziro.plugins.discovery import _resolve_plugin_gate
 
         r = self._ensure_runner()
         assert r._store is not None  # open() ran session(), which sets the store
-        return build_graph(
+        gate = _resolve_plugin_gate(r.profile)
+        graph = build_graph(
             r._build_llm(), r._store, None, registry=r._registry, profile=r.profile
         )
+        return graph.with_config({"configurable": {"plugin_gate": gate}})
+
+
+def _normalize_plugins(
+    plugins: "Union[PluginConfig, bool, Sequence[str], None]",
+) -> "PluginConfig | None":
+    """Normalize the ``plugins=`` shorthand to a ``PluginConfig``, mirroring how
+    ``tools=`` normalizes to ``ToolConfig``. ``None`` stays None so ``SpecProfile``
+    can apply the SDK's default-off surface default."""
+    if plugins is None or isinstance(plugins, PluginConfig):
+        return plugins
+    if isinstance(plugins, bool):
+        return PluginConfig(enabled=plugins)
+    if isinstance(plugins, (str, bytes)):
+        raise TypeError(
+            "plugins= expects a sequence of plugin ids (e.g. ['cc/x']), not a bare "
+            f"str/bytes; got {plugins!r}. Wrap it in a list: plugins=[{plugins!r}]"
+        )
+    allow = tuple(plugins)
+    if not allow:
+        # An empty sequence means "no plugins" — must stay distinguishable from
+        # plugins=True (all installed) and must NOT produce enabled=True with an
+        # empty allow, since the gate treats empty allow as "no allowlist, all pass".
+        return PluginConfig(enabled=False)
+    return PluginConfig(enabled=True, allow=allow)
 
 
 def create_agent(
@@ -393,6 +434,7 @@ def create_agent(
     mcp_servers: Optional[dict] = None,
     hooks: "Union[HooksConfig, Sequence[HookSpec], None]" = None,
     reasoning_effort: Optional[str] = None,
+    plugins: "Union[PluginConfig, bool, Sequence[str], None]" = None,
     name: str = "custom",
     description: str = "",
     user: Optional[str] = None,
@@ -406,6 +448,7 @@ def create_agent(
     field_kwargs = (
         llm, system_prompt, soul_prompt, tools, guardrails, memory, checkpointer,
         compaction, permissions, subagents, mcp_servers, hooks, reasoning_effort,
+        plugins,
     )
     if spec is not None:
         if any(v is not None for v in field_kwargs) or name != "custom" or description:
@@ -435,6 +478,7 @@ def create_agent(
             permissions=permissions, subagents=cast("SpawnPolicy | None", spawn),
             mcp_servers=mcp_servers, hooks=cast("HooksConfig | None", hooks_cfg),
             reasoning_effort=reasoning_effort,
+            plugins=_normalize_plugins(plugins),
         )
     return Agent(spec, user=user, thread=thread, on_interrupt=on_interrupt)
 

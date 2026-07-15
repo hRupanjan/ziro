@@ -128,6 +128,11 @@ async def chat(
 
     commands = CommandRegistry()
     register_builtins(commands)  # F11/F13/F12 also register here
+    # F33.3: surface enabled plugins' commands/*.md as prompt-macro slash-commands
+    # (control/native commands already registered above win any name clash).
+    from app.commands.prompt_macros import register_plugin_prompt_commands
+
+    register_plugin_prompt_commands(commands)
 
     async with get_checkpointer() as checkpointer:
         with get_store() as store:
@@ -325,7 +330,7 @@ async def chat(
                     from ziro.state.threads_index import record_turn
 
                     record_turn(session.thread_id, session.user_id,
-                                session.profile.agent_id, human.content,
+                                session.profile.agent_id, human,
                                 flavour=session.flavour)
                 except Exception:  # noqa: BLE001
                     pass
@@ -687,6 +692,12 @@ def main() -> None:
 
         sys.argv = ["ziro agents", *argv[1:]]
         return agents_main()
+    if argv and argv[0] == "plugin":
+        # F36: `ziro plugin {list|install|remove|enable|disable|update|info|marketplace}`
+        from app.cli.plugin import main as plugin_main
+
+        sys.argv = ["ziro plugin", *argv[1:]]
+        return plugin_main()
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

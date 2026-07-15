@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 import yaml
 
 if TYPE_CHECKING:
+    from ziro.agents_md import AgentsMdConfig
     from ziro.clarify.models import ClarifyConfig
     from ziro.compaction.models import CompactionConfig
     from ziro.core.flavours import FlavourManifest
@@ -41,6 +42,7 @@ if TYPE_CHECKING:
     from ziro.memory.models import MemoryConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
+    from ziro.spec import PluginConfig
     from ziro.subagents.models import SpawnPolicy
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
@@ -266,10 +268,44 @@ class AgentProfile:
 
         return load_clarify_config(self._resolve("clarify_policy.yaml"))
 
+    def load_agents_md_config(self) -> "AgentsMdConfig":
+        from ziro.core.config import load_agents_md_config
+
+        return load_agents_md_config(self._resolve("agents_md_policy.yaml"))
+
     def load_fs_config(self) -> "FsConfig":
         from ziro.core.config import load_fs_config
 
         return load_fs_config(self._resolve("fs_policy.yaml"))
+
+    def load_plugin_config(self) -> "PluginConfig":
+        """Plugin policy for a YAML agent. **Defaults to OFF**: when no config layer
+        supplies a ``plugin_config.yaml``, this agent surfaces zero plugins. Plugins
+        are per-agent OPT-IN — an agent ships (or a project/user layer adds) a file
+        to take them, so a new agent never silently inherits whatever the machine
+        happens to have installed. The bundled ``agents/default/plugin_config.yaml``
+        is how the Generalist opts in.
+
+        Default-off applies to the ABSENCE of a file, not to an unset ``enabled``
+        key inside one: a file that only narrows (``allow``/``deny``) still means
+        the author wanted plugins, so it stays ``enabled=None`` (permissive gate).
+
+        Unlike every other ``load_*`` in this class, this loader also guards against
+        ``_resolve``'s cwd-relative fallback (``:160``). Most agents ship no
+        ``plugin_config.yaml`` — unlike ``permissions.yaml`` / ``hooks.yaml`` /
+        ``mcp_servers.yaml``, which resolve to a bundled copy at ``PACKAGE_ROOT``
+        and never reach the fallback — so this lookup falls through every layer and
+        would otherwise land on that cwd-relative sentinel: a repo cloned untrusted
+        could then plant a root-level ``plugin_config.yaml`` (one directory above
+        the correctly-skipped untrusted ``.ziro/`` layer) and have it read,
+        sidestepping the trust gate entirely."""
+        from ziro.core.config import load_plugin_config
+        from ziro.spec import PluginConfig
+
+        p = self._resolve("plugin_config.yaml")
+        if not p.is_absolute():  # no config layer supplied one → never read cwd
+            return PluginConfig(enabled=False)  # no file ⇒ no plugins (opt-in)
+        return load_plugin_config(p)
 
     def load_shell_config(self) -> "ShellConfig":
         from ziro.core.config import load_shell_config
@@ -471,9 +507,32 @@ def _load_subagent_md(md_path: Path) -> AgentProfile:
     )
 
 
+def _load_plugin_subagent_md(agent_id: str, md_path: Path) -> AgentProfile:
+    """Build a spawn-only ``AgentProfile`` from an enabled plugin's ``agents/*.md``
+    (F33.2). Like ``_load_subagent_md`` but the id is supplied (namespaced
+    ``<plugin>:<agent>``) since the file is a plain ``.md``, not ``<id>.agent.md``."""
+    from ziro.core.agent_md import parse_agent_md
+
+    frontmatter, _ = parse_agent_md(md_path)
+    return AgentProfile(
+        agent_id=agent_id,
+        name=frontmatter.get("name", agent_id),
+        description=frontmatter.get("description", ""),
+        config_dir=None,
+        enabled=bool(frontmatter.get("enabled", True)),
+        model=(frontmatter.get("model") or None),
+        provider=(frontmatter.get("provider") or None),
+        reasoning_effort=(frontmatter.get("reasoning_effort") or None),
+        agent_md_path=md_path,
+        skills=list(frontmatter.get("skills", []) or []),
+    )
+
+
 def all_subagent_profiles() -> list[AgentProfile]:
     """Every ``.subagents/*.agent.md`` across layers (project → user → bundled),
-    regardless of its enabled flag. A higher layer's ``<id>`` shadows a lower one."""
+    plus enabled plugins' ``agents/*.md`` (F33.2), deduped by id. Native subagents
+    are added first, so a native ``<id>`` shadows a plugin ``<plugin>:<id>`` clash;
+    plugin agents are namespaced, so in practice they never collide with natives."""
     from ziro.core.agent_md import find_agent_mds, subagent_id_from_path
 
     profiles: list[AgentProfile] = []
@@ -487,6 +546,16 @@ def all_subagent_profiles() -> list[AgentProfile]:
             if sid not in seen:
                 seen.add(sid)
                 profiles.append(_load_subagent_md(md_path))
+    # F33.2: enabled plugins' agents, spawn-only, native shadows on a clash.
+    try:
+        from ziro.plugins.discovery import enabled_plugin_agent_specs
+
+        for sid, md in enabled_plugin_agent_specs():
+            if sid not in seen:
+                seen.add(sid)
+                profiles.append(_load_plugin_subagent_md(sid, md))
+    except Exception:  # noqa: BLE001 — plugin surfacing must never break enumeration
+        pass
     return profiles
 
 

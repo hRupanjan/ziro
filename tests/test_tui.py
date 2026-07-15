@@ -106,6 +106,8 @@ class _FakeRunner:
     switches: list = field(default_factory=list)
     # F22/F23: the flavour/capability surface the shared CommandRegistry handlers read.
     pending_coro: Any = None
+    # F33.3: a prompt-macro command queues its expanded turn here.
+    pending_human: Any = None
     active_flavour: str | None = None
     # B4: the capability-manager surface _toggle_voice's guided-setup path reads.
     capabilities: Any = field(default_factory=_FakeCapabilityManager)
@@ -187,6 +189,11 @@ class _FakeRunner:
 
     def reset_langfuse(self) -> None:
         self.switches.append(("reset_langfuse", None))
+
+    async def _resync_plugin_mcp(self) -> None:
+        # Mirrors TurnRunner._resync_plugin_mcp (Task C3): best-effort,
+        # awaited inline by the TUI after every thread switch (Task D3).
+        self.switches.append(("resync_plugin_mcp", None))
 
 
 @dataclass
@@ -348,6 +355,88 @@ async def test_submitting_input_runs_turn_and_paints_reply():
         side = app.query_one(SidePane)
         assert "do X" in side.last_text
         assert "rag:search_rag" in side.last_text
+
+
+async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
+    """A plugin prompt-macro runs under '#': it expands its template into a user
+    message and drives a normal turn (via runner.pending_human)."""
+    from app.commands.prompt_macros import make_prompt_command
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    runner = _FakeRunner(reply="macro reply")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.commands is not None
+        app.commands.register(make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter", "mp/mp"))
+
+        from app.tui.widgets import ChatInput
+
+        inp = app.query_one(ChatInput)
+        inp.value = "#mp:greet there"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(runner.runs) == 1
+        assert runner.runs[0].content == "Hi there"  # expanded template (no injected note)
+        assert runner.pending_human is None  # consumed
+
+
+async def test_plugin_command_single_enter_and_labeled(monkeypatch):
+    """A fully-typed '#' plugin command fires on the FIRST Enter (even with the
+    suggestion popup open) and is labeled in the transcript, not dumped raw."""
+    from app.commands.prompt_macros import make_prompt_command
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.commands is not None
+        app.commands.register(make_prompt_command("mp:go", "DO IT", "go", "mp/mp"))
+        from app.tui.widgets import ChatInput, CommandSuggestions, TranscriptLog
+
+        inp = app.query_one(ChatInput)
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+        inp.value = "#mp:go"
+        sug.update_for("#mp:go")           # popup open, row highlighted
+        assert sug.display is True
+        await pilot.press("enter")          # ONE enter
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(runner.runs) == 1        # fired on first Enter
+        assert runner.runs[0].content == "DO IT"  # expanded template (no injected note)
+        transcript = app.query_one(TranscriptLog)
+        # labeled, not the raw expanded template shown as a user line
+        text = " ".join(str(line) for line in transcript.lines)
+        assert "plugin" in text.lower()
+
+
+async def test_slash_plugin_command_redirects_in_tui():
+    from app.commands.prompt_macros import make_prompt_command
+
+    runner = _FakeRunner(reply="ok")
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.commands is not None
+        app.commands.register(make_prompt_command("mp:greet", "Hi", "greeter", "mp/mp"))
+        from app.tui.widgets import ChatInput, TranscriptLog
+
+        inp = app.query_one(ChatInput)
+        inp.value = "/mp:greet"
+        await pilot.press("enter")
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+
+        assert len(runner.runs) == 0  # did NOT run a turn
+        transcript = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "use #mp:greet" in transcript
 
 
 async def test_shift_enter_and_ctrl_j_insert_newline_enter_submits():
@@ -803,6 +892,92 @@ async def test_slash_suggestions_show_and_tab_completes():
         sug.update_for("/")
         names = {m.strip().lstrip("/") for m in sug.matches}
         assert {"help", "agent", "thread", "model", "quit"} <= names
+
+
+async def test_hash_palette_shows_plugin_commands_grouped():
+    from app.commands.registry import Command
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        assert app.commands is not None
+        app.commands.register(
+            Command("ralph-loop:cancel-ralph", "Cancel active Ralph Loop",
+                    lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        app.commands.register(
+            Command("ralph-loop:ralph-loop", "Start Ralph Loop",
+                    lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+
+        # '#' → plugin commands only, as #-prefixed inserts
+        sug.update_for("#")
+        assert sug.display is True
+        assert "#ralph-loop:cancel-ralph " in sug.matches
+        assert "#ralph-loop:ralph-loop " in sug.matches
+        # a dim plugin-id header is painted
+        assert "ralph-loop" in sug.last_text
+        # NO core command leaks into the # palette
+        assert not any(m.startswith("#help") for m in sug.matches)
+
+
+async def test_hash_palette_windows_and_scrolls_with_many_commands():
+    """Many plugin commands across plugins: the '#' palette must stay bounded
+    (rows + injected headers fit the box, so it never clips) and expose a '↓ N more'
+    scroll affordance + arrow navigation to reach commands past the first window."""
+    from app.commands.registry import Command
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        assert app.commands is not None
+        # 24 commands across 6 plugins (4 each) → far more than fits one window.
+        for pi in range(6):
+            for ci in range(4):
+                app.commands.register(Command(
+                    f"plug{pi}:cmd{ci}", f"help {pi}.{ci}",
+                    lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+
+        sug.update_for("#")
+        assert len(sug.matches) == 24              # full list kept, not truncated
+        # Rendered content is bounded (rows + headers + hints ≤ ~14 lines) — no clip.
+        assert sug.last_text.count("\n") + 1 <= 14
+        assert "↓" in sug.last_text                # scroll affordance for the rest
+        assert "#plug0:cmd0 " in sug.matches        # inserts are #-prefixed
+
+        # Arrow down past the first window reaches later commands; the window slides.
+        for _ in range(20):
+            sug.move(1)
+        assert sug.selected == 20
+        assert sug.selected_insert == "#plug5:cmd0 "
+        assert "↑" in sug.last_text                # overflow hint above now
+        assert sug.last_text.count("\n") + 1 <= 14  # still bounded after scrolling
+
+
+async def test_slash_palette_excludes_plugin_commands():
+    from app.commands.registry import Command
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import CommandSuggestions
+
+        assert app.commands is not None
+        app.commands.register(
+            Command("mp:greet", "greet", lambda s, a, c: None, source="plugin"))  # type: ignore[arg-type]
+        sug = app.query_one(CommandSuggestions)
+        sug.set_commands(app.commands.all())
+
+        sug.update_for("/")
+        names = {m.strip().lstrip("/") for m in sug.matches}
+        assert "help" in names            # core still present
+        assert "mp:greet" not in names    # plugin excluded from /
 
 
 async def test_suggestions_arg_mode_and_arrow_navigation():
@@ -1557,14 +1732,12 @@ async def test_popup_command_opens_while_busy(monkeypatch):
             await pilot.pause()
         assert app._busy is True
 
-        # Type /skills while the turn is running. First Enter completes the
-        # suggestion to "/skills "; the second submits it. The popup must open
-        # despite _busy (the bypass under test).
+        # Type /skills while the turn is running. A fully-typed command now fires
+        # on the FIRST Enter (single-Enter fix). The popup must open despite
+        # _busy (the bypass under test).
         inp.value = "/skills"
         await pilot.pause()
-        await pilot.press("enter")   # completes the highlighted suggestion
-        await pilot.pause()
-        await pilot.press("enter")   # submits "/skills "
+        await pilot.press("enter")   # submits "/skills" on the first Enter
         await pilot.pause()
 
         from app.tui.skills_panel import SkillsModal
@@ -1600,6 +1773,10 @@ async def test_tui_thread_new_and_retired_hints():
         await pilot.pause()
 
         handled = await app._handle_command("/thread new")
+        # /thread new now routes through action_new_thread(), which runs the
+        # switch as a fire-and-forget worker (like /agent, /model, /thread <id>)
+        # instead of a direct await — wait for it before asserting.
+        await app.workers.wait_for_complete()
         assert handled is True
         assert runner.new_thread_calls == 1
         assert "fresh thread" in _transcript_text(app).lower()
@@ -1631,7 +1808,9 @@ async def test_settings_theme_edit_posts_theme_changed():
             handled = await app._handle_command("/settings")
             assert handled is True
             theme_mod.set_active("nord")  # as if the wizard theme section applied it
-            app.screen.dismiss("theme")   # SettingsScreen dismisses the edited section
+            from app.tui.screens.wizard import SettingsResult
+
+            app.screen.dismiss(SettingsResult("theme", "openrouter"))
             await pilot.pause()
             await pilot.pause()
             assert app.store.theme == "nord"
@@ -1656,7 +1835,10 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
             return "anthropic/claude-sonnet-4"
         return "openrouter/x-ai/grok-4"  # wrong-provider control value
 
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "anthropic")
+    # Global default provider is DIFFERENT from the one the wizard operated on, so a
+    # revert to the old `get_default_provider()` re-read (the bug) would switch to the
+    # wrong provider and fail the assertions below.
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
     monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
 
     runner = _FakeRunner(profile=_FakeProfile(model="openrouter/some-pinned-model"))
@@ -1669,11 +1851,15 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
         from app.tui.screens.wizard import SettingsScreen
 
         assert isinstance(app.screen, SettingsScreen)
-        app.screen.dismiss("provider")  # SettingsScreen dismisses the edited section
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("provider", "anthropic"))
         await app.workers.wait_for_complete()
         await pilot.pause()
 
         assert ("provider", "anthropic", "anthropic/claude-sonnet-4") in runner.switches
+        # NOT the global default ("openrouter") — proves scoping to result.provider.
+        assert not any(s[:2] == ("provider", "openrouter") for s in runner.switches)
         assert not any(s[0] == "agent" for s in runner.switches)  # NOT the old switch_agent bug
 
 
@@ -1685,15 +1871,22 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
     ``profile.model is None`` and silently no-op'd (just a transcript note)
     for a pinned agent. That guard was deliberately removed: a thread's
     chosen default model overrides the agent's pin. The only remaining guard
-    is that the new default actually differs from the active model."""
-    monkeypatch.setattr(
-        "ziro.core.config.get_default_model",
-        lambda provider=None: "openrouter/new-default-model",
-    )
+    is that the new default actually differs from the active model. The model is
+    resolved for the SELECTED provider (result.provider), NOT the global default —
+    so a revert to the old ``get_default_model()`` (global) re-read is caught."""
+
+    def _fake_default_model(provider: str | None = None) -> str:
+        if provider == "anthropic":
+            return "anthropic/new-model"
+        return "openrouter/wrong-default"  # the global-default control value
+
+    monkeypatch.setattr("ziro.core.config.get_default_model", _fake_default_model)
+    # Global default provider differs from the wizard's selected provider ("anthropic").
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
 
     runner = _FakeRunner(
         profile=_FakeProfile(model="openrouter/pinned-model"),
-        active_model="openrouter/old-model",
+        active_model="anthropic/old-model",
     )
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
@@ -1704,11 +1897,15 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
         from app.tui.screens.wizard import SettingsScreen
 
         assert isinstance(app.screen, SettingsScreen)
-        app.screen.dismiss("model")  # SettingsScreen dismisses the edited section
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("model", "anthropic"))
         await app.workers.wait_for_complete()
         await pilot.pause()
 
-        assert ("model", "openrouter/new-default-model") in runner.switches
+        assert ("model", "anthropic/new-model") in runner.switches
+        # NOT the global-default model — proves scoping to result.provider.
+        assert not any(s == ("model", "openrouter/wrong-default") for s in runner.switches)
 
 
 # ---------------------------------------------------------------------------
@@ -1867,7 +2064,9 @@ async def test_mid_busy_settings_key_rebind_defers_then_applies_on_drain():
 
         await app._handle_command("/settings")
         await pilot.pause()
-        app.screen.dismiss("key")  # SettingsScreen dismisses the edited section
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("key", "openrouter"))
         await pilot.pause()
 
         assert not any(s[0] == "model" for s in runner.switches)
@@ -1946,7 +2145,9 @@ async def test_deferred_action_drains_automatically_at_turn_end():
         assert app._busy is True
 
         await app._handle_command("/settings")
-        app.screen.dismiss("key")
+        from app.tui.screens.wizard import SettingsResult
+
+        app.screen.dismiss(SettingsResult("key", "openrouter"))
         await pilot.pause()
         assert len(app._deferred_actions) == 1
         assert not any(s[0] == "model" for s in runner.switches)
@@ -2445,7 +2646,16 @@ async def test_ctrl_s_recovers_a_turn_stuck_on_an_approval_modal():
 @dataclass
 class _ErroringWhileModalOpenRunner(_FakeRunner):
     """A turn that opens an approval modal and then dies with an error while it is
-    still on the stack — the modal must not be left orphaned."""
+    still on the stack — the modal must not be left orphaned.
+
+    The turn errors only once ``modal_seen`` is set (the test sets it after it has
+    observed the modal). A fixed sleep here instead would make the modal's presence a
+    wall-clock window: on a loaded machine the test's poll — which shares the UI loop
+    with the push AND the error-path pop — can be starved past it and never see the
+    modal at all. A ``threading.Event`` because the runner runs on the graph loop's
+    own thread."""
+
+    modal_seen: threading.Event = field(default_factory=threading.Event)
 
     async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
         self.runs.append(human)
@@ -2458,7 +2668,9 @@ class _ErroringWhileModalOpenRunner(_FakeRunner):
         resp = renderer(req)
         if hasattr(resp, "__await__"):
             asyncio.ensure_future(resp)   # show the modal, don't await the human
-            await asyncio.sleep(0.3)
+            deadline = time.monotonic() + 5.0
+            while not self.modal_seen.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)  # bounded: still errors if the modal never shows
             raise RuntimeError("boom while modal open")
         return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="x")
 
@@ -2470,11 +2682,12 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
     t = threading.Thread(target=loop.run_forever, daemon=True)
     t.start()
     try:
-        app = ZiroTUI(_ErroringWhileModalOpenRunner(), graph_loop=loop)
+        runner = _ErroringWhileModalOpenRunner()
+        app = ZiroTUI(runner, graph_loop=loop)
         async with app.run_test() as pilot:
-            # Wall-clock bounded waits: the runner sleeps 0.3s of REAL time before it
-            # raises, so a fixed frame count (100 `pilot.pause()`s) can elapse before
-            # the turn even errors on a fast machine — poll against a real deadline.
+            # Wall-clock bounded waits: the turn errors in REAL time on the graph loop's
+            # thread, so a fixed frame count (100 `pilot.pause()`s) can elapse before the
+            # turn even errors on a fast machine — poll against a real deadline.
             async def _wait_until(pred, timeout: float = 5.0) -> bool:
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline:
@@ -2489,6 +2702,7 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
             await pilot.press("enter")
             assert await _wait_until(lambda: isinstance(app.screen, ApprovalModal)), \
                 "approval modal never shown"
+            runner.modal_seen.set()  # observed → let the turn error underneath it
 
             # Then the turn errors (mid-modal) and _drive's finally must pop the modal.
             await _wait_until(
@@ -2741,7 +2955,10 @@ async def test_threads_picker_resume_replays_history(monkeypatch):
         from app.tui.screens.pickers import ThreadPickerScreen
 
         assert isinstance(app.screen, ThreadPickerScreen)
-        await pilot.press("enter")  # the only row (allow_new=False)
+        # "+ New thread" is now row 0 (allow_new=True in-chat) — move off it onto
+        # the only real thread row before resuming.
+        await pilot.press("down")
+        await pilot.press("enter")
         await app.workers.wait_for_complete()
         await pilot.pause()
 
@@ -2895,9 +3112,14 @@ async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
 
         assert isinstance(app.screen, ThreadPickerScreen)
         ol = app.screen.query_one("#thread-list", OptionList)
-        assert ol.option_count == 2
+        assert ol.option_count == 3  # "+ New thread" + 2 real rows
 
-        await pilot.press("delete")  # highlighted default = the first row
+        from app.onboarding.flow import NEW
+
+        # Highlighted default is now "+ New thread" (row 0) — move onto the
+        # first real thread row before deleting it.
+        await pilot.press("down")
+        await pilot.press("delete")
         await pilot.pause()
         assert isinstance(app.screen, ConfirmModal)
         app.screen.query_one("#confirm-delete", Button).focus()
@@ -2908,9 +3130,9 @@ async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
 
         assert runner.delete_calls == ["t-other"]
         assert isinstance(app.screen, ThreadPickerScreen)  # stayed open
-        assert ol.option_count == 1
+        assert ol.option_count == 2
         remaining = [ol.get_option_at_index(i).id for i in range(ol.option_count)]
-        assert remaining == ["t-second"]
+        assert remaining == [NEW, "t-second"]
 
 
 async def test_threads_picker_delete_current_thread_clears_transcript_and_footer(monkeypatch):
@@ -2934,6 +3156,9 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
         from app.tui.screens.info_modals import ConfirmModal
         from textual.widgets import Button
 
+        # Highlighted default is now "+ New thread" (row 0), which Del
+        # deliberately no-ops on — move onto the real "t1" row first.
+        await pilot.press("down")
         await pilot.press("delete")
         await pilot.pause()
         assert isinstance(app.screen, ConfirmModal)
@@ -2992,3 +3217,105 @@ def test_context_meter_passes_active_provider(monkeypatch):
     # function-locally, so this exercises the same patched symbol it would use)
     m.update_usage(10)
     assert seen["provider"] == "anthropic"
+
+
+class _FakeSt:
+    def __init__(self, name, state, last_error=None):
+        self.name, self.state, self.last_error = name, state, last_error
+
+
+class _FakeMcpMgr:
+    def __init__(self, statuses):
+        self._s = statuses
+
+    def status(self):
+        return self._s
+
+
+async def test_mcp_settle_summary_on_failure():
+    from app.tui.messages import StartupTicked
+    from app.tui.widgets import TranscriptLog
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.runner.mcp_manager = _FakeMcpMgr({  # type: ignore[attr-defined]
+            "github": _FakeSt("github", "error", "timed out (15s)"),
+            "fs": _FakeSt("fs", "connected"),
+        })
+        # connecting … then settled
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": False, "mcp_total": 2}))
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": True, "mcp_total": 2}))
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "MCP: 1/2 connected" in text
+        assert "1 failed" in text
+        assert "github: timed out (15s)" in text
+        # a second settled tick must NOT re-post
+        n_before = len(app.query_one(TranscriptLog).lines)
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": True, "mcp_total": 2}))
+        await pilot.pause()
+        assert len(app.query_one(TranscriptLog).lines) == n_before
+
+
+async def test_mcp_settle_summary_silent_when_all_connected():
+    from app.tui.messages import StartupTicked
+    from app.tui.widgets import TranscriptLog
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.runner.mcp_manager = _FakeMcpMgr({  # type: ignore[attr-defined]
+            "fs": _FakeSt("fs", "connected"), "gh": _FakeSt("gh", "connected"),
+        })
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": False, "mcp_total": 2}))
+        app.on_startup_ticked(StartupTicked(status={"mcp_done": True, "mcp_total": 2}))
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "MCP:" not in text  # clean run stays silent
+
+
+async def test_plugin_chip_escapes_bracketed_args():
+    """A plugin-command arg containing '[' (e.g. '#caveman [x]') must not crash the
+    transcript chip — the label goes into a '[dim]…[/dim]' markup string, so its data
+    must be escaped with escape_markup (rich/textual escape are insufficient)."""
+    from langchain_core.messages import HumanMessage
+
+    from app.tui.widgets import TranscriptLog
+
+    tagged = HumanMessage(
+        content="[Context: ...]\n\nbody",
+        additional_kwargs={"ziro_plugin_command": "caveman:cs-caveman",
+                           "ziro_plugin_args": "[weird] arg [/dim]"})
+    runner = _HistoryRunner(history=[tagged])
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._replay_history()  # renders the chip; MarkupError here without escaping
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "caveman:cs-caveman" in text and "weird" in text
+
+
+async def test_replay_renders_plugin_chip_not_template():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.tui.widgets import TranscriptLog
+
+    tagged = HumanMessage(
+        content="[Context...]\n\nHUGE TEMPLATE BODY that must not be dumped",
+        additional_kwargs={"ziro_plugin_command": "caveman:cs-caveman",
+                           "ziro_plugin_args": "hi"})
+    plain = HumanMessage(content="just a normal message")
+    runner = _HistoryRunner(history=[tagged, AIMessage(content="ok"), plain])
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._replay_history()
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "▶ plugin · caveman:cs-caveman — hi" in text  # the chip
+        assert "HUGE TEMPLATE BODY" not in text              # not the template dump
+        assert "just a normal message" in text               # plain human still shown

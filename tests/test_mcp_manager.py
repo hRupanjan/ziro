@@ -7,6 +7,7 @@ Fully offline: ``_build_connection`` / ``_fetch_one`` and the client are stubbed
 from __future__ import annotations
 
 import asyncio
+import time
 from unittest.mock import patch
 
 import pytest
@@ -99,6 +100,42 @@ def test_disabled_servers_excluded():
     }
     mgr = McpManager(_registry(), cfg)
     assert set(mgr.status()) == {"on"}
+
+
+def test_sync_servers_reconciles_added_and_removed():
+    """F34.3 hot-load: sync_servers connects newly-appeared servers and
+    disconnects+drops vanished ones (connect/disconnect stubbed offline)."""
+    mgr = McpManager(_registry(), _config("keep", "gone"))
+    connected: list[str] = []
+    disconnected: list[str] = []
+
+    async def _fake_connect(name):
+        connected.append(name)
+
+    async def _fake_disconnect(name):
+        disconnected.append(name)
+
+    mgr.connect = _fake_connect  # type: ignore[method-assign]
+    mgr.disconnect = _fake_disconnect  # type: ignore[method-assign]
+
+    new_cfg = _config("keep", "fresh")  # gone removed, fresh added, keep unchanged
+    added, removed = asyncio.run(mgr.sync_servers(new_cfg))
+
+    assert added == ["fresh"] and removed == ["gone"]
+    assert connected == ["fresh"] and disconnected == ["gone"]
+    assert set(mgr.status()) == {"keep", "fresh"}  # live set reconciled
+
+
+def test_sync_servers_noop_when_unchanged():
+    mgr = McpManager(_registry(), _config("a", "b"))
+
+    async def _boom(name):  # must not be called when nothing changed
+        raise AssertionError("connect/disconnect called on a no-op sync")
+
+    mgr.connect = _boom  # type: ignore[method-assign]
+    mgr.disconnect = _boom  # type: ignore[method-assign]
+    added, removed = asyncio.run(mgr.sync_servers(_config("a", "b")))
+    assert added == [] and removed == []
 
 
 def test_auth_kind_classified():
@@ -590,6 +627,150 @@ def test_connect_all_runs_servers_concurrently():
     # lock-serialized path produced [start:a, end:a, start:b, end:b, start:c, end:c].
     assert order[:3] == ["start:a", "start:b", "start:c"]
     assert all(s.state == "connected" for s in st.values())
+
+
+# ---------------------------------------------------------------------------
+# Bounded fallback + fail fast + humanized errors
+# ---------------------------------------------------------------------------
+
+def test_humanize_mcp_error_maps_common_causes():
+    import asyncio
+
+    from ziro.tools.mcp_manager import humanize_mcp_error
+
+    assert humanize_mcp_error(asyncio.TimeoutError(), 15) == "timed out (15s)"
+    assert "command not found" in humanize_mcp_error(FileNotFoundError("npx"), 15)
+    assert humanize_mcp_error(RuntimeError("Connection refused by host"), 15) == "connection refused"
+    long = humanize_mcp_error(RuntimeError("x" * 500), 15)
+    assert len(long) <= 120
+    # A whitespace-only message must NOT IndexError (it would escape _connect_locked's
+    # except and strand the server in "connecting" — the exact bug this feature fixes).
+    assert humanize_mcp_error(RuntimeError("   "), 15) == "RuntimeError"
+    assert humanize_mcp_error(Exception("\n\n"), 15) == "Exception"
+
+
+def test_persistent_timeout_marks_error_without_calling_fetch(monkeypatch):
+    """A persistent-session TIMEOUT must fail fast: NO per-call fallback, state=error."""
+    import asyncio
+
+    reg = _registry()
+    mgr = McpManager(reg, {"servers": {"slow": {"transport": "stdio", "command": "npx",
+                                                 "timeout_s": 0.05, "enabled": True}}})
+    fetch_called = {"n": 0}
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    async def never(self, server_name, client, timeout_s):  # patched onto the class → self first
+        raise asyncio.TimeoutError
+
+    async def fake_fetch(client, name):
+        fetch_called["n"] += 1
+        return [_tool("x")]
+
+    monkeypatch.setattr("ziro.tools.mcp_manager._build_connection", fake_build)
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._build_client", lambda self, c: object())
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._open_persistent_session", never)
+    monkeypatch.setattr("ziro.tools.mcp_manager._fetch_one", fake_fetch)
+
+    st = asyncio.run(mgr.connect("slow"))
+    assert st.state == "error"
+    assert "timed out" in (st.last_error or "")
+    assert fetch_called["n"] == 0  # fallback skipped on timeout
+
+
+def test_bounded_fallback_never_hangs(monkeypatch):
+    """A fast persistent error → per-call fallback; if that fallback HANGS it is
+    bounded by the connect budget and the server ends in 'error', never 'connecting'."""
+    import asyncio
+
+    reg = _registry()
+    mgr = McpManager(reg, {"servers": {"h": {"transport": "stdio", "command": "npx",
+                                             "timeout_s": 0.05, "enabled": True}}})
+
+    async def fake_build(cfg):
+        return {"transport": "stdio"}
+
+    async def fast_error(self, server_name, client, timeout_s):  # patched onto class → self first
+        raise RuntimeError("persistent transport unsupported")
+
+    async def hang(client, name):
+        await asyncio.Event().wait()  # would hang forever if unbounded
+        return []
+
+    monkeypatch.setattr("ziro.tools.mcp_manager._build_connection", fake_build)
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._build_client", lambda self, c: object())
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager._open_persistent_session", fast_error)
+    monkeypatch.setattr("ziro.tools.mcp_manager._fetch_one", hang)
+    # The real connect budget is max(timeout_s, _CONNECT_TIMEOUT_FLOOR_S) = 15s (the
+    # floor dominates a tiny per-server timeout_s like 0.05 here) — shrink the floor
+    # for this test only so it stays fast while exercising the identical bounding
+    # code path (asyncio.wait_for(_fetch_one(...), timeout=connect_timeout)).
+    monkeypatch.setattr("ziro.tools.mcp_manager._CONNECT_TIMEOUT_FLOOR_S", 0.1)
+
+    st = asyncio.run(asyncio.wait_for(mgr.connect("h"), timeout=5))  # test-level guard
+    assert st.state == "error"
+    assert "timed out" in (st.last_error or "")
+
+
+# ---------------------------------------------------------------------------
+# Index refresh must not starve the event loop
+# ---------------------------------------------------------------------------
+
+def test_safe_index_does_not_block_the_event_loop():
+    """``index_descriptions`` is synchronous and can take tens of seconds on a cold
+    start (it loads the embedding model, then embeds every descriptor). Running it
+    directly on the event loop freezes every SIBLING server's in-flight connect —
+    their HTTP/stdio handshakes starve and blow their own timeouts, so the first
+    server to connect knocks the rest into state="error". This is the startup
+    "some MCPs randomly fail to connect" bug: it reproduces only when an MCP server
+    connects before the background embedding warm finishes.
+
+    Assert the loop keeps breathing while the (slow, blocking) index runs.
+    """
+    reg = _registry()
+    blocking_index_s = 0.5
+
+    def slow_index(collection: str = "tools") -> int:
+        time.sleep(blocking_index_s)  # stands in for the cold embedding-model load
+        return 0
+
+    reg.index_descriptions = slow_index  # type: ignore[method-assign]
+    mgr = McpManager(reg, _config("a"))
+
+    async def run() -> float:
+        worst = 0.0
+
+        async def watchdog() -> None:
+            nonlocal worst
+            last = time.monotonic()
+            while True:
+                await asyncio.sleep(0.01)
+                now = time.monotonic()
+                worst = max(worst, now - last - 0.01)
+                last = now
+
+        wd = asyncio.create_task(watchdog())
+        with patch("ziro.tools.mcp_manager._build_connection", side_effect=_fake_build), \
+            patch("ziro.tools.mcp_manager._fetch_one", side_effect=_fake_fetch_one), \
+            patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()):
+            await mgr.connect_all()
+        wd.cancel()
+        return worst
+
+    worst = asyncio.run(run())
+    assert worst < blocking_index_s / 2, (
+        f"event loop stalled {worst:.2f}s on index_descriptions — sibling MCP "
+        "connects would starve and time out"
+    )
+
+
+async def _fake_build(cfg):
+    return {"transport": "stdio"}
+
+
+async def _fake_fetch_one(client, name):
+    return [_tool("t")]
 
 
 if __name__ == "__main__":

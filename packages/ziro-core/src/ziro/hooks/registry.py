@@ -38,10 +38,20 @@ class Hook:
         return fnmatch.fnmatch(tool_name, self.spec.matcher)
 
     def invoke(self, ctx: HookContext) -> HookDecision:
+        if self.spec.plugin_id and not self._plugin_active(ctx):
+            return HookDecision.allow()  # plugin inactive for this thread → no-op
         try:
             return self._fn(ctx)
         except Exception as exc:  # a buggy hook must never crash a turn
             return HookDecision(verb=self.spec.on_error, reason=f"hook error: {exc}")
+
+    def _plugin_active(self, ctx: HookContext) -> bool:
+        try:
+            from ziro.plugins.discovery import active_ids_from_configurable
+
+            return self.spec.plugin_id in active_ids_from_configurable(ctx.config)
+        except Exception:  # noqa: BLE001 — never let gating crash a turn
+            return True  # fail-open: a gate error must not silently kill a hook
 
 
 class HookRegistry:

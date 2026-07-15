@@ -23,6 +23,7 @@ __all__ = [
     "AgentSpec",
     "ToolConfig",
     "Guardrails",
+    "PluginConfig",
 ]
 
 try:
@@ -34,7 +35,7 @@ except ImportError:  # raw source tree with no tag / no VCS metadata
 if TYPE_CHECKING:  # for type-checkers / IDEs only — no runtime import cost
     from ziro.agent import Agent, Ziro, create_agent
     from ziro.capabilities.handle import CapabilitiesHandle
-    from ziro.spec import AgentSpec, Guardrails, ToolConfig
+    from ziro.spec import AgentSpec, Guardrails, PluginConfig, ToolConfig
     from ziro.types import StreamEvent, TurnResult
 
 
@@ -43,7 +44,7 @@ def __getattr__(name: str):
         from ziro import agent
 
         return getattr(agent, name)
-    if name in ("AgentSpec", "ToolConfig", "Guardrails"):
+    if name in ("AgentSpec", "ToolConfig", "Guardrails", "PluginConfig"):
         from ziro import spec
 
         return getattr(spec, name)

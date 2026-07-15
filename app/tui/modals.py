@@ -27,7 +27,9 @@ from typing import Literal
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.markup import escape as markup_escape
+# escape_markup escapes EVERY '[' — textual/rich escape leave a lone/unclosed '[' that
+# Textual's visualize parser then crashes on (see app.tui.widgets.escape_markup).
+from app.tui.widgets import escape_markup as markup_escape
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, RadioButton, Static
 

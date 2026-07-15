@@ -1,0 +1,167 @@
+"""F34.1: plugin trust records + consent manifest + dangerous-grant gate."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ziro.plugins.models import Grant, Plugin, PluginComponent, PluginSource
+
+
+def _make_plugin_dir(root: Path, *, body: str = "hello") -> Path:
+    d = root / "acme-git-tools"
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text('{"name":"git-tools"}', encoding="utf-8")
+    (d / "commands").mkdir()
+    (d / "commands" / "c1.md").write_text(f"---\ndescription: d\n---\n{body}\n", encoding="utf-8")
+    return d
+
+
+# --- plugin content hash + trust records ------------------------------------
+
+def test_plugin_content_hash_stable_and_edit_sensitive(tmp_path: Path):
+    from ziro.core import trust
+
+    d = _make_plugin_dir(tmp_path, body="v1")
+    h1 = trust.plugin_content_hash(d)
+    assert h1 == trust.plugin_content_hash(d)  # stable
+    (d / "commands" / "c1.md").write_text("edited", encoding="utf-8")
+    assert trust.plugin_content_hash(d) != h1  # any file edit changes the hash
+
+
+def test_record_and_is_plugin_trusted(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.core import trust
+
+    d = _make_plugin_dir(tmp_path / "p")
+    assert trust.is_plugin_trusted("acme/git-tools", d) is False  # never recorded
+    trust.record_plugin_trust("acme/git-tools", d)
+    assert trust.is_plugin_trusted("acme/git-tools", d) is True
+
+
+def test_edit_revokes_plugin_trust(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.core import trust
+
+    d = _make_plugin_dir(tmp_path / "p", body="orig")
+    trust.record_plugin_trust("acme/git-tools", d)
+    assert trust.is_plugin_trusted("acme/git-tools", d) is True
+    (d / "commands" / "c1.md").write_text("tampered", encoding="utf-8")
+    assert trust.is_plugin_trusted("acme/git-tools", d) is False  # hash drift → untrusted
+    assert trust.is_plugin_recorded("acme/git-tools") is True     # but still on record
+
+
+def test_revoke_plugin_trust(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.core import trust
+
+    d = _make_plugin_dir(tmp_path / "p")
+    trust.record_plugin_trust("acme/git-tools", d)
+    trust.revoke_plugin_trust("acme/git-tools")
+    assert trust.is_plugin_trusted("acme/git-tools", d) is False
+    assert trust.is_plugin_recorded("acme/git-tools") is False
+
+
+def test_plugin_trust_isolated_from_folder_trust(tmp_path: Path, monkeypatch):
+    """Recording plugin trust must not disturb the F19b folder-trust section."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    from ziro.core import trust
+
+    proj = tmp_path / "proj"
+    (proj / ".ziro").mkdir(parents=True)
+    trust.record_trust(proj)
+    d = _make_plugin_dir(tmp_path / "p")
+    trust.record_plugin_trust("acme/git-tools", d)
+    assert trust.is_trusted(proj) is True          # folder trust intact
+    assert trust.is_plugin_trusted("acme/git-tools", d) is True
+
+
+# --- dangerous-grant gate ---------------------------------------------------
+
+def test_dangerous_allowed_only_when_trusted(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    from ziro.core import trust
+
+    d = _make_plugin_dir(tmp_path / "p")
+    assert trust.plugin_dangerous_allowed("acme/git-tools", d) is False
+    trust.record_plugin_trust("acme/git-tools", d)
+    assert trust.plugin_dangerous_allowed("acme/git-tools", d) is True
+
+
+def test_dangerous_inert_when_headless(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    monkeypatch.delenv("ZIRO_STRICT_SECURITY", raising=False)
+    from ziro.core import trust
+
+    d = _make_plugin_dir(tmp_path / "p")
+    trust.record_plugin_trust("acme/git-tools", d)
+    assert trust.plugin_dangerous_allowed("acme/git-tools", d, headless=True) is False
+
+
+def test_dangerous_inert_under_strict_security(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path))
+    monkeypatch.setenv("ZIRO_STRICT_SECURITY", "1")
+    from ziro.core import trust
+
+    d = _make_plugin_dir(tmp_path / "p")
+    trust.record_plugin_trust("acme/git-tools", d)
+    assert trust.plugin_dangerous_allowed("acme/git-tools", d) is False
+
+
+# --- consent manifest -------------------------------------------------------
+
+def _plugin_with_grants() -> Plugin:
+    return Plugin(
+        id="acme/git-tools",
+        name="git-tools",
+        version="1.2.0",
+        source=PluginSource(kind="git", locator="github.com/acme/git-tools", ref="a1b2c3d"),
+        components=[
+            PluginComponent(kind="skill", name="s1", path="skills/s1/SKILL.md"),
+            PluginComponent(kind="skill", name="s2", path="skills/s2/SKILL.md"),
+            PluginComponent(kind="agent", name="a1", path="agents/a1.md"),
+            PluginComponent(kind="command", name="c1", path="commands/c1.md"),
+            PluginComponent(
+                kind="hook", name="PreToolUse:x", path="hooks/hooks.json",
+                grants=[Grant(kind="shell_exec", detail="echo hi")]),
+            PluginComponent(
+                kind="hook", name="PostToolUse:y", path="hooks/hooks.json",
+                grants=[Grant(kind="shell_exec", detail="rm -rf")]),
+            PluginComponent(
+                kind="mcp_server", name="git", path=".mcp.json",
+                grants=[Grant(kind="process_spawn", detail="uvx mcp-server-git")]),
+        ],
+    )
+
+
+def test_build_consent_manifest_counts_and_grants():
+    from ziro.plugins.consent import build_consent_manifest
+
+    m = build_consent_manifest(_plugin_with_grants())
+    assert m.plugin_id == "acme/git-tools"
+    assert m.ref == "a1b2c3d"
+    assert m.component_counts == {"skill": 2, "agent": 1, "command": 1, "hook": 2, "mcp_server": 1}
+    # dangerous grants grouped by kind with a count
+    kinds = {g.kind: g.count for g in m.dangerous_grants}
+    assert kinds == {"shell_exec": 2, "process_spawn": 1}
+    assert m.has_dangerous is True
+
+
+def test_build_consent_manifest_safe_plugin_has_no_dangerous():
+    from ziro.plugins.consent import build_consent_manifest
+
+    safe = Plugin(id="x/y", name="y", components=[
+        PluginComponent(kind="skill", name="s", path="skills/s/SKILL.md")])
+    m = build_consent_manifest(safe)
+    assert m.has_dangerous is False
+    assert m.dangerous_grants == []
+
+
+def test_render_consent_manifest_ascii_only():
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    text = render_consent_manifest(build_consent_manifest(_plugin_with_grants()))
+    assert text.isascii()  # cp1252-safe console
+    assert "acme/git-tools" in text
+    assert "shell_exec" in text and "process_spawn" in text
+    assert "Skills 2" in text

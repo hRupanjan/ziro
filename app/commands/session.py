@@ -32,6 +32,7 @@ if TYPE_CHECKING:
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.io.attachments import AttachmentConfig
+    from ziro.spec import PluginConfig
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry
     from ziro.voice.pipeline import VoiceSession
@@ -90,6 +91,13 @@ class ChatSession:
     graph: "CompiledStateGraph | None" = None
     config: RunnableConfig = field(default_factory=_empty_config)
     attach_cfg: "AttachmentConfig | None" = None
+    # plugin-config: the plugin policy ceiling for this agent (None ⇒ no gating,
+    # today's behavior). Resolved once in __post_init__ (AFTER flavour activation
+    # — flavour activation changes what the config loaders see, same invariant as
+    # TurnRunner) and re-resolved in rebuild_for_agent (a different agent has a
+    # different plugin_config.yaml). Read by app.commands.prompt_macros._session_gate
+    # so the REPL enforces plugin policy exactly like the TUI's TurnRunner.plugin_gate.
+    plugin_gate: "PluginConfig | None" = None
     active_model: str | None = None
     # F: provider↔model coupling (REPL parity with TurnRunner) — the provider the
     # CURRENT active_model actually belongs to. Set by rebuild_for_agent/
@@ -104,6 +112,9 @@ class ChatSession:
     # await (rebuilds are async), or a turn for the loop to invoke (/img).
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
+    # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a
+    # /plugins confirm|cancel decision (surface-agnostic consent, no blocking).
+    pending_plugin_install: "Any" = None
 
     # The turn task currently in flight (the REPL loop runs each turn as a task and
     # parks it here so /stop can cancel it mid-flight). None between turns.
@@ -128,6 +139,25 @@ class ChatSession:
         from ziro.runtime.runner import _activate_flavour
 
         _activate_flavour(self.flavour)
+        # plugin-config: resolve the plugin policy gate AFTER the flavour is
+        # activated (same ordering invariant as TurnRunner.__init__) so it sees
+        # the right config-layer overlay. Without this, ChatSession has no
+        # ``plugin_gate`` attribute and _session_gate() silently falls through to
+        # permissive (None) for every REPL-dispatched slash command.
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
+        # plugin-config: register any preapproved marketplaces as fetch origins,
+        # mirroring TurnRunner.__init__ (the driver-mirror convention this class
+        # already documents above) so a REPL-only user — no TurnRunner ever
+        # built in this process — gets the same benefit. Discovery-only:
+        # consent + trust are untouched. Best-effort.
+        try:
+            from ziro.plugins.marketplace import register_preapproved
+
+            register_preapproved(self.plugin_gate)
+        except Exception:  # noqa: BLE001 — never break a build on a marketplace
+            pass
 
     # ---- turn control ----
 
@@ -178,6 +208,10 @@ class ChatSession:
                 "flavour": self.flavour,
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
+                # plugin-config: the policy ceiling every surfacing seam filters
+                # the thread's active plugin set through (active_ids_from_configurable).
+                # None ⇒ no gating (today's behavior).
+                "plugin_gate": self.plugin_gate,
             },
         }
         if self.langfuse_handler is not None:
@@ -214,6 +248,10 @@ class ChatSession:
         from ziro.tools.bootstrap import register_subagent_tools
 
         assert self.tool_registry is not None  # rebuild_for_agent runs first at startup
+        # F30: NOT wired here (unlike TurnRunner._wire_graph) — a `_FakeProfile` test
+        # double used across test_session_coupling.py lacks `load_hooks_config`, so
+        # wiring this legacy REPL path would require test-fixture plumbing outside
+        # this task's scope. runner stays None: safe, behavior-identical to today.
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,
@@ -261,6 +299,12 @@ class ChatSession:
         # back to the NEW agent's meta.yaml default when self.reasoning_effort is None.
         self.llm = get_agent_llm(profile, reasoning_effort=self.reasoning_effort)
         self.attach_cfg = profile.load_attachment_config()
+        # plugin-config: re-resolve for the NEW profile — a different agent has a
+        # different plugin_config.yaml; keeping the old gate around would leak the
+        # previous agent's policy (mirrors TurnRunner.switch_agent).
+        from ziro.plugins.discovery import _resolve_plugin_gate
+
+        self.plugin_gate = _resolve_plugin_gate(self.profile)
         # F: provider↔model coupling — resolve the SAME pair get_agent_llm just
         # built the llm from (provider = the agent's pin or the global default;
         # model = the agent's pin if compatible with that provider, else the
@@ -280,7 +324,17 @@ class ChatSession:
         # prior manager (agent switch) is torn down first. connect_all is non-fatal.
         if self.mcp_manager is not None:
             await self.mcp_manager.aclose()
-        self.mcp_manager = McpManager(self.tool_registry, profile.load_mcp_config())
+        # F33.4: fold enabled plugins' MCP servers in (http/sse always; stdio only
+        # when the plugin is trusted). The REPL is interactive → headless=False.
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
+
+        mcp_cfg = merge_plugin_mcp_servers(
+            profile.load_mcp_config(), headless=False,
+            active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
+        self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
         await self.mcp_manager.connect_all()
         self._bind_graph()
 
@@ -356,9 +410,12 @@ class ChatSession:
     def switch_thread(self, thread_id: str) -> None:
         """/thread <id>: resume/switch a thread — restore its stored (provider,
         model) choice AND rebind the llm/graph to it when the pair actually
-        changed (mirrors TurnRunner.switch_thread; light — reuses the live
-        tool_registry, no MCP reconnect). A thread with no explicit choice
-        (stored (None, None)) resolves to the agent's current default pair."""
+        changed (mirrors TurnRunner.switch_thread; reuses the live tool_registry).
+        A thread with no explicit choice (stored (None, None)) resolves to the
+        agent's current default pair. Also schedules a per-thread MCP reconcile on
+        ``pending_coro`` (thread-scoped plugins) — the live McpManager is
+        reconciled to the resumed thread's active plugin set at the next
+        turn-end boundary."""
         from ziro.core.config import compatible_model, get_default_provider
         from ziro.llm.capabilities import provider_of_model
         from ziro.state.threads_index import thread_llm
@@ -380,6 +437,33 @@ class ChatSession:
             self._bind_graph()
         else:
             self.config = self._make_config()
+        # Thread-scoped plugins: reconcile MCP + refresh the sidebar for the new
+        # thread's active set at the next turn-end boundary.
+        self.pending_coro = self._resync_plugin_mcp()
+
+    async def _resync_plugin_mcp(self) -> None:
+        """Reconcile the live McpManager to THIS thread's active plugin set (connect
+        newly-active plugin servers, disconnect ones the thread deactivated). Cheap
+        no-op when there is no manager. Best-effort — never raises into the loop."""
+        mgr = getattr(self, "mcp_manager", None)
+        prof = getattr(self, "profile", None)
+        if mgr is None or prof is None:
+            return
+        from ziro.plugins.discovery import (
+            effective_active_ids,
+            merge_plugin_mcp_servers,
+        )
+
+        # The REPL is always interactive (only TurnRunner carries a headless
+        # mode) → headless=False, matching rebuild_for_agent's own merge.
+        headless = False
+        active = effective_active_ids(self.thread_id, gate=self.plugin_gate)
+        merged = merge_plugin_mcp_servers(
+            prof.load_mcp_config(), headless=headless, active_ids=active)
+        try:
+            await mgr.sync_servers(merged)
+        except Exception:  # noqa: BLE001 — MCP reconcile is best-effort
+            pass
 
     def clear_thread(self) -> None:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
@@ -394,8 +478,12 @@ class ChatSession:
         live checkpointer. If it was the CURRENT thread, follow with the fresh-
         thread path — the session can't keep pointing at a purged thread."""
         from ziro.memory.checkpointer import delete_thread as _del
+        from ziro.tools.shell import close_bash_session
 
         ok = await _del(thread_id, checkpointer=self.checkpointer)
+        # The thread is gone for good; clear_thread() below only covers the
+        # CURRENT-thread case.
+        close_bash_session(thread_id)
         if thread_id == self.thread_id:
             self.clear_thread()
         return ok

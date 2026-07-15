@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.store.base import BaseStore
 
+    from ziro.hooks import HookRunner
     from ziro.tools.registry import ToolRegistry
 
 
@@ -64,6 +65,7 @@ class SpawnContext:
     checkpointer: object
     registry: "ToolRegistry"
     parent_core: list[str] = field(default_factory=list)
+    runner: "HookRunner | None" = None  # F30: optional HookRunner for subagent_stop
 
 
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost
@@ -76,6 +78,19 @@ _GRAPH_CACHE: dict[tuple[str, str, "str | None", str, "str | None"], object] = {
 def reset_subagent_cache() -> None:
     """Dev hook: clear the compiled-graph cache (e.g. after editing a child config)."""
     _GRAPH_CACHE.clear()
+
+
+def _parent_active_ids(parent_configurable: dict) -> set[str]:
+    """The PARENT thread's active plugin-id set, best-effort (never raises). Threaded
+    into the child config so a subagent inherits its parent's activation — the
+    child's own namespaced ``::sub::`` thread is never indexed, so the resolver
+    couldn't otherwise recover it."""
+    from ziro.plugins.discovery import active_ids_from_configurable
+
+    try:
+        return active_ids_from_configurable(parent_configurable)
+    except Exception:  # noqa: BLE001
+        return set()
 
 
 def _fingerprint(rights: set[str]) -> str:
@@ -162,7 +177,7 @@ def get_child_graph(
         )
         _GRAPH_CACHE[key] = build_graph(
             child_llm, store, checkpointer, registry=child_registry, profile=profile,
-            model=model, provider=provider,
+            model=model, provider=provider, register_interrupt_runner=False,
         )
     return _GRAPH_CACHE[key]
 
@@ -346,6 +361,10 @@ async def run_subagent(
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 "subagent_depth": depth + 1,
                 "scoped_skills": child_skills,
+                # Thread-scoped plugins: the child inherits the PARENT thread's active
+                # set (its own `::` thread is never indexed, so the resolver couldn't
+                # recover it). active_ids_from_configurable reads this first.
+                "plugin_active_ids": sorted(_parent_active_ids(cfg)),
             },
             "recursion_limit": policy.child_recursion_count_default,
             "callbacks": config.get("callbacks", []),
@@ -371,6 +390,23 @@ async def run_subagent(
         last = messages[-1] if messages else None
         summary, artifacts = _extract_handoff(last)
         _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
+        if spawn_ctx.runner is not None:
+            try:
+                from ziro.hooks.models import HookContext, HookEvent
+
+                spawn_ctx.runner.run(
+                    HookEvent.subagent_stop,
+                    HookContext(
+                        event=HookEvent.subagent_stop,
+                        state=dict(state) if isinstance(state, dict) else {},
+                        config={k: config.get("configurable", {}).get(k)
+                                for k in ("user_id", "agent_id", "thread_id")},
+                        tool_name=agent_id,
+                        tool_result={"run_id": run_id, "status": "completed"},
+                    ),
+                )
+            except Exception:  # noqa: BLE001 — a hook must never break a subagent run
+                pass
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
             summary=summary, artifacts=artifacts,

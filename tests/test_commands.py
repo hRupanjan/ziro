@@ -131,6 +131,227 @@ def test_dispatch_parses_name_and_arg():
     assert captured["arg"] == "foo bar"
 
 
+def test_reload_skills_queues_forced_reindex(monkeypatch):
+    """F40: /reload-skills queues a background force-reindex on pending_coro and,
+    once drained, reports the counts. No LLM, no torch (reindex is faked)."""
+    import skills.loader as loader
+
+    calls: dict[str, object] = {}
+
+    def fake_reindex(force: bool = False, **kw):
+        calls["force"] = force
+        return {"status": "rebuilt", "skills": 7, "refs": 2, "roots": 3}
+
+    monkeypatch.setattr(loader, "reindex_skills", fake_reindex)
+    s = make_session()
+    console = FakeConsole()
+    cmd = s.commands.get("reload-skills")
+    assert cmd is not None
+    cmd.handler(s, "", console)
+    assert s.pending_coro is not None
+    asyncio.run(s.pending_coro)  # drain the queued apply
+    assert calls["force"] is True
+    assert "7" in console.text and "3" in console.text
+
+
+def test_reload_skills_reports_unchanged_on_skip(monkeypatch):
+    import skills.loader as loader
+
+    monkeypatch.setattr(
+        loader, "reindex_skills",
+        lambda force=False, **kw: {"status": "skipped", "skills": 0, "refs": 0, "roots": 2},
+    )
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("reload-skills").handler(s, "", console)
+    asyncio.run(s.pending_coro)
+    assert "unchanged" in console.text.lower()
+
+
+def test_reload_skills_not_safe_while_busy():
+    """A rebuild invalidates an index a live turn may read → boundary only."""
+    from app.commands.builtins import SAFE_WHILE_BUSY_COMMANDS
+
+    assert "reload-skills" not in SAFE_WHILE_BUSY_COMMANDS
+
+
+def _fake_plugin_registry(plugins):
+    from ziro.plugins.registry import PluginRegistry
+
+    reg = PluginRegistry()
+    for p in plugins:
+        reg.add(p)
+    return reg
+
+
+def test_plugins_lists_installed(monkeypatch):
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Grant, Plugin, PluginComponent
+
+    p = Plugin(
+        id="mp/foo", name="Foo", version="1.2.0", enabled=False,
+        components=[
+            PluginComponent(kind="skill", name="s", path="x"),
+            PluginComponent(kind="hook", name="h", path="y",
+                            grants=[Grant(kind="shell_exec")]),
+        ],
+    )
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([p]))
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "", console)
+    t = console.text
+    assert "mp/foo" in t and "1.2.0" in t
+    assert "skill" in t and "hook" in t and "shell_exec" in t
+
+
+def test_plugins_empty_message(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([]))
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "", console)
+    assert "no plugins" in console.text.lower()
+
+
+def test_plugins_disable_toggles_thread_override_not_global(monkeypatch, tmp_path):
+    """Thread-scoped (Task C1): enable/disable now write a per-thread override
+    (``ziro.state.threads_index.set_thread_plugin``) instead of the global
+    ``discovery.set_plugin_enabled``. The global toggle must NOT be called."""
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+    from ziro.state import threads_index as ti
+
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    p = Plugin(id="mp/foo", name="Foo", version="1.2.0", enabled=True)
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([p]))
+    called_global: list[Any] = []
+    monkeypatch.setattr(
+        discovery, "set_plugin_enabled",
+        lambda *a, **k: called_global.append(a))
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "disable mp/foo", console)
+    assert ti.thread_plugin_overrides(s.thread_id) == {"mp/foo": False}
+    assert called_global == []  # global plugins_state.json untouched
+    assert "disable" in console.text.lower()
+    if s.pending_coro is not None:
+        s.pending_coro.close()  # F34.3 queues a live hot-load; skip it here
+
+
+def test_plugins_enable_unknown_id(monkeypatch):
+    from ziro.plugins import discovery
+
+    monkeypatch.setattr(discovery, "get_registry", lambda: _fake_plugin_registry([]))
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("plugins").handler(s, "enable nope/x", console)
+    assert "no such plugin" in console.text.lower()
+
+
+def _local_plugin_src(root, name="mp", *, dangerous=False):
+    import json as _json
+
+    d = root / name
+    (d / ".claude-plugin").mkdir(parents=True)
+    (d / ".claude-plugin" / "plugin.json").write_text(f'{{"name":"{name}"}}', encoding="utf-8")
+    (d / "commands").mkdir()
+    (d / "commands" / "c.md").write_text("---\ndescription: d\n---\nhi\n", encoding="utf-8")
+    if dangerous:
+        (d / ".mcp.json").write_text(
+            _json.dumps({"mcpServers": {"g": {"command": "uvx", "args": ["x"]}}}), encoding="utf-8")
+    return d
+
+
+def test_plugins_install_stage_then_confirm(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins import discovery, installer
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    src = _local_plugin_src(tmp_path / "src")
+
+    s = make_session()
+    c1 = FakeConsole()
+    s.commands.get("plugins").handler(s, f"install {src}", c1)
+    assert s.pending_plugin_install is not None
+    assert "Plugin:" in c1.text  # consent manifest rendered
+    assert "confirm" in c1.text.lower()
+
+    c2 = FakeConsole()
+    s.commands.get("plugin").handler(s, "confirm", c2)  # /plugin alias resolves
+    assert s.pending_plugin_install is None
+    assert "installed" in c2.text.lower()
+    assert "local/mp" in installer.list_installed()
+    if s.pending_coro is not None:
+        s.pending_coro.close()  # skip the heavy live hot-load in the test
+
+
+def test_plugins_install_cancel_discards(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    from ziro.plugins import discovery, installer
+
+    monkeypatch.setattr(discovery, "_REGISTRY", None)
+    src = _local_plugin_src(tmp_path / "src", dangerous=True)
+
+    s = make_session()
+    s.commands.get("plugins").handler(s, f"install {src}", FakeConsole())
+    assert s.pending_plugin_install is not None
+    c = FakeConsole()
+    s.commands.get("plugins").handler(s, "cancel", c)
+    assert s.pending_plugin_install is None
+    assert "cancel" in c.text.lower()
+    assert installer.list_installed() == {}
+
+
+def test_plugin_is_alias_of_plugins(monkeypatch):
+    s = make_session()
+    assert s.commands.get("plugin") is s.commands.get("plugins")
+
+
+def test_plugins_marketplace_add_list_search(tmp_path, monkeypatch):
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    import json as _json
+
+    # a local marketplace listing one local plugin
+    mkt = tmp_path / "mkt"
+    (mkt / ".claude-plugin").mkdir(parents=True)
+    (mkt / ".claude-plugin" / "marketplace.json").write_text(_json.dumps(
+        {"name": "acme", "plugins": [
+            {"name": "git-tools", "description": "git helpers",
+             "source": {"source": "local", "path": "./p/git-tools"}}]}), encoding="utf-8")
+    pg = mkt / "p" / "git-tools" / ".claude-plugin"
+    pg.mkdir(parents=True)
+    (pg / "plugin.json").write_text('{"name":"git-tools"}', encoding="utf-8")
+
+    s = make_session()
+    s.commands.get("plugins").handler(s, f"marketplace add acme {mkt}", FakeConsole())
+    c = FakeConsole()
+    s.commands.get("plugins").handler(s, "marketplace list", c)
+    assert "acme" in c.text
+
+    c2 = FakeConsole()
+    s.commands.get("plugins").handler(s, "marketplace search git", c2)
+    assert "acme:git-tools" in c2.text
+
+
+def test_reload_plugins_reports_counts(monkeypatch):
+    from ziro.plugins import discovery
+    from ziro.plugins.models import Plugin
+
+    reg = _fake_plugin_registry([
+        Plugin(id="a/one", name="one", enabled=True),
+        Plugin(id="b/two", name="two", enabled=False),
+    ])
+    monkeypatch.setattr(discovery, "reload_registry", lambda: reg)
+    s = make_session()
+    console = FakeConsole()
+    s.commands.get("reload-plugins").handler(s, "", console)
+    assert "2" in console.text and "1" in console.text  # 2 plugins, 1 enabled
+    if s.pending_coro is not None:
+        s.pending_coro.close()  # F34.3 queues a live hot-load; skip it here
+
+
 def test_dispatch_non_slash_is_text():
     r = CommandRegistry()
     register_builtins(r)
@@ -181,6 +402,9 @@ def test_make_config_shape():
         # SF-Task 2: no active_provider was set on this fake session — subagents
         # fall back to their own default when the parent carries none.
         "provider": None,
+        # plugin-config (Task 7b): FakeProfile has no load_plugin_config, so
+        # ChatSession.__post_init__ resolves plugin_gate to None (no gating).
+        "plugin_gate": None,
     }
     assert "callbacks" not in cfg  # no langfuse handler attached
 
@@ -207,6 +431,21 @@ def test_help_lists_all_commands_no_llm():
         assert f"/{cmd.name}" in con.text
 
 
+def test_help_lists_core_only_and_hints_plugin_sheet():
+    from app.commands.registry import Command
+
+    s = make_session()
+    s.commands.register(Command("mp:greet", "greet macro", _noop, source="plugin"))
+    con = FakeConsole()
+    s.commands.get("help").handler(s, "", con)
+    # core commands present; plugin macro absent from /help
+    assert "/help" in con.text
+    assert "mp:greet" not in con.text
+    # a hint points users at the # plugin sheet
+    assert "#" in con.text
+    assert "plugin" in con.text.lower()
+
+
 def test_thread_new_starts_fresh_thread():
     # /clear is retired; /thread new absorbs its "start a fresh thread" body.
     s = make_session()
@@ -220,10 +459,91 @@ def test_thread_switch_swaps_id_only(monkeypatch, tmp_path):
     # Isolate from any real threads.json on disk — an unindexed id must still
     # raw-switch (pre-consolidation /thread <id> behavior).
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    import app.commands.builtins as b
+
+    async def _noop_history(session, console):  # avoid heavy get_state_messages
+        return None
+
+    monkeypatch.setattr(b, "_print_resume_history", _noop_history)
     s = make_session()
     s.commands.get("thread").handler(s, "u1_researcher_OLD", FakeConsole())
+    if s.pending_coro is not None:
+        # C2: drain the composed (history + per-thread MCP resync) coroutine; the
+        # resync is a no-op here (make_session has no mcp_manager).
+        asyncio.run(s.pending_coro)
     assert s.thread_id == "u1_researcher_OLD"
     assert s.config["configurable"]["thread_id"] == "u1_researcher_OLD"
+
+
+def test_thread_raw_switch_composes_resync_with_history(monkeypatch, tmp_path):
+    """C2 FIX 3: the raw/unindexed ``/thread <id>`` path must NOT clobber the
+    per-thread MCP resync that switch_thread queues on pending_coro — it composes
+    the resume-history print WITH the resync so both run at the next turn
+    boundary (history first, then the resync)."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    import app.commands.builtins as b
+
+    ran: list[str] = []
+
+    async def _fake_history(session, console):
+        ran.append("history")
+
+    monkeypatch.setattr(b, "_print_resume_history", _fake_history)
+
+    s = make_session()
+
+    async def _fake_resync():
+        ran.append("resync")
+
+    # switch_thread queues THIS onto pending_coro (instance attr shadows the method).
+    s._resync_plugin_mcp = _fake_resync
+
+    s.commands.get("thread").handler(s, "u1_researcher_RAW", FakeConsole())
+    assert s.pending_coro is not None
+    asyncio.run(s.pending_coro)
+    assert ran == ["history", "resync"]  # composed, not clobbered
+    assert s.thread_id == "u1_researcher_RAW"
+
+
+def test_thread_indexed_resume_awaits_resync(monkeypatch, tmp_path):
+    """Final review FIX 1: the INDEXED ``/thread <n>`` resume path goes through
+    ``_resume_thread`` (not the raw-switch branch above), which the driver loop
+    queues on ``pending_coro`` and then AWAITS DIRECTLY. Inside it,
+    ``switch_thread`` re-queues a per-thread MCP resync onto that same
+    ``pending_coro`` attribute — if ``_resume_thread`` doesn't rescue and await
+    it, the resync is silently dropped (or leaks a 'coroutine was never
+    awaited' warning onto the NEXT queued apply). Assert the resync actually
+    runs, and that no dangling coroutine is left on ``pending_coro``
+    afterwards."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    import app.commands.builtins as b
+    from ziro.state.threads_index import record_turn
+
+    # Same agent as the session's default (FakeProfile.agent_id == "researcher")
+    # so _resume_thread's rebuild_for_agent branch is skipped — isolates FIX 1.
+    record_turn("u1_researcher_indexed01", "u1", "researcher", "indexed thread")
+
+    ran: list[str] = []
+
+    async def _fake_history(session, console):
+        ran.append("history")
+
+    monkeypatch.setattr(b, "_print_resume_history", _fake_history)
+
+    s = make_session()
+
+    async def _fake_resync():
+        ran.append("resync")
+
+    # switch_thread queues THIS onto pending_coro (instance attr shadows the method).
+    s._resync_plugin_mcp = _fake_resync
+
+    s.commands.get("thread").handler(s, "1", FakeConsole())
+    assert s.pending_coro is not None  # the indexed path queues _resume_thread(...)
+    asyncio.run(s.pending_coro)
+    assert ran == ["history", "resync"]  # resync actually ran, not dropped
+    assert s.thread_id == "u1_researcher_indexed01"
+    assert s.pending_coro is None  # no dangling/never-awaited coroutine left behind
 
 
 def test_thread_no_arg_lists_or_hints_when_empty(monkeypatch, tmp_path):
@@ -413,6 +733,7 @@ def test_switch_thread_no_rebuild_when_resolved_pair_unchanged(monkeypatch):
         active_provider="openrouter", active_model="default/model",
     )
     s.switch_thread("newthread")
+    s.pending_coro.close()  # C2: skip the queued MCP re-sync in this unit test
     assert s.thread_id == "newthread"
     # resolved pair == current pair -> no rebuild
     assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
@@ -554,11 +875,14 @@ def test_both_entry_points_use_register_builtins():
     assert {c.name for c in r1.all()} == {c.name for c in r2.all()}
     # the shipped set: /clear/theme retired, /threads collapsed into /thread as
     # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
-    # so there is deliberately no /flavour command (15 total).
+    # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
+    # adds /plugins + /reload-plugins; /new is the dedicated spelling of
+    # /thread new (2026-07-15) (19).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
-        "capability", "user", "settings",
+        "capability", "user", "settings", "reload-skills",
+        "plugins", "reload-plugins", "new",
     }
 
 
@@ -909,6 +1233,83 @@ def test_command_category_default():
     assert cmd.category == "general"
 
 
+def test_command_source_default_is_builtin():
+    from app.commands.registry import Command
+
+    cmd = Command("x", "h", lambda s, a, c: None)  # type: ignore[arg-type]
+    assert cmd.source == "builtin"
+
+
+def test_core_and_plugin_views_partition_by_source():
+    from app.commands.registry import Command, CommandRegistry
+
+    r = CommandRegistry()
+    r.register(Command("help", "h", _noop, source="builtin"))
+    r.register(Command("mp:greet", "h", _noop, source="plugin"))
+    r.register(Command("mp:bye", "h", _noop, source="plugin"))
+    assert [c.name for c in r.core_commands()] == ["help"]
+    assert [c.name for c in r.plugin_commands()] == ["mp:bye", "mp:greet"]
+
+
+def test_group_plugin_commands_groups_by_plugin_id():
+    from app.commands.registry import Command, group_plugin_commands
+
+    def _pc(name: str) -> Command:
+        return Command(name, f"help {name}", _noop, source="plugin")
+
+    cmds = [_pc("ralph-loop:ralph-loop"), _pc("caveman:cs-caveman"),
+            _pc("ralph-loop:cancel-ralph")]
+    grouped = group_plugin_commands(cmds)
+    assert [pid for pid, _ in grouped] == ["caveman", "ralph-loop"]  # ids sorted
+    by = dict(grouped)
+    # order stable within a plugin (registration order preserved)
+    assert [c.name for c in by["ralph-loop"]] == [
+        "ralph-loop:ralph-loop", "ralph-loop:cancel-ralph"]
+
+
+def test_dispatch_runs_plugin_command_under_hash():
+    from app.commands.registry import Command, CommandRegistry
+
+    fired: dict[str, str] = {}
+
+    def handler(session, arg, console):
+        fired["arg"] = arg
+        return CommandResult()
+
+    r = CommandRegistry()
+    r.register(Command("mp:greet", "h", handler, source="plugin"))
+    res = r.dispatch("#mp:greet there", None, FakeConsole())  # type: ignore[arg-type]
+    assert res.handled is True
+    assert fired["arg"] == "there"
+
+
+def test_dispatch_redirects_slash_plugin_to_hash():
+    from app.commands.registry import Command, CommandRegistry
+
+    r = CommandRegistry()
+    r.register(Command("mp:greet", "h", _noop, source="plugin"))
+    con = FakeConsole()
+    res = r.dispatch("/mp:greet", None, con)  # type: ignore[arg-type]
+    assert res.handled is True
+    assert "use #mp:greet" in con.text
+
+
+def test_dispatch_redirects_hash_core_to_slash():
+    r = CommandRegistry()
+    register_builtins(r)
+    con = FakeConsole()
+    res = r.dispatch("#help", None, con)  # type: ignore[arg-type]
+    assert res.handled is True
+    assert "use /help" in con.text
+
+
+def test_dispatch_unknown_hash_falls_through_as_text():
+    r = CommandRegistry()
+    register_builtins(r)
+    res = r.dispatch("#1 priority is speed", None, FakeConsole())  # type: ignore[arg-type]
+    assert res.handled is False  # plain text → goes to the agent
+
+
 def test_group_commands_by_category_orders_sections_per_help_categories():
     """The ONE shared grouping both /help renderers consume (REPL `_help` and
     the TUI HelpModal): sections follow HELP_CATEGORIES order, unknown
@@ -942,3 +1343,56 @@ def test_group_commands_by_category_orders_sections_per_help_categories():
     by_cat = dict(grouped)
     assert [c.name for c in by_cat["session"]] == ["agent", "thread"]
     assert [c.name for c in by_cat["mystery"]] == ["z-custom"]
+
+
+def test_repl_resume_renders_plugin_chip(monkeypatch):
+    from langchain_core.messages import HumanMessage
+
+    from app.commands.builtins import _print_resume_history
+
+    s = make_session()
+    tagged = HumanMessage(
+        content="[Context...]\n\nBIG TEMPLATE that must not print",
+        additional_kwargs={"ziro_plugin_command": "mp:go", "ziro_plugin_args": "x"})
+
+    async def _fake_msgs():
+        return [tagged]
+
+    s.get_state_messages = _fake_msgs  # type: ignore[method-assign]
+    con = FakeConsole()
+    asyncio.run(_print_resume_history(s, con))
+    assert "▶ plugin · mp:go — x" in con.text
+    assert "BIG TEMPLATE" not in con.text
+
+
+def test_new_command_starts_fresh_thread():
+    # /new is the dedicated spelling of /thread new (2026-07-15 design).
+    s = make_session()
+    old = s.thread_id
+    s.commands.get("new").handler(s, "", FakeConsole())
+    assert s.thread_id != old
+    assert s.config["configurable"]["thread_id"] == s.thread_id
+
+
+def test_new_and_thread_new_are_equivalent():
+    # Both spellings must run ONE implementation — no drift.
+    a, b = make_session(), make_session()
+    a.commands.get("new").handler(a, "", FakeConsole())
+    b.commands.get("thread").handler(b, "new", FakeConsole())
+    assert a.thread_id != "u1_researcher_abc123"
+    assert b.thread_id != "u1_researcher_abc123"
+
+
+def test_new_is_safe_while_busy():
+    # /new mid-turn must DEFER like /thread new, not be dropped by the busy guard.
+    from app.commands.builtins import is_safe_while_busy
+
+    assert is_safe_while_busy("/new")
+
+
+def test_new_registered_under_session_category():
+    s = make_session()
+    cmd = s.commands.get("new")
+    assert cmd is not None
+    assert cmd.category == "session"
+    assert cmd.source == "builtin"

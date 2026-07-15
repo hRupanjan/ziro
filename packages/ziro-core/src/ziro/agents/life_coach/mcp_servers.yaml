@@ -21,6 +21,7 @@ servers:
     # This works on any machine and in Docker/CI environments.
     args:
       - "-y"
+      - "--prefer-offline"   # skip npm registry re-resolution when cached (faster spawn)
       - "@modelcontextprotocol/server-filesystem"
       - "${PROJECT_ROOT}"
     enabled: true

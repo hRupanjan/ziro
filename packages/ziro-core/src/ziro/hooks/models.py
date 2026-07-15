@@ -21,6 +21,10 @@ class HookEvent(str, Enum):
     post_tool = "post_tool"
     pre_model = "pre_model"
     post_model = "post_model"
+    session_end = "session_end"       # F30: session teardown
+    pre_compact = "pre_compact"       # F30: before compaction folds/drops
+    subagent_stop = "subagent_stop"   # F30: after a child subagent run
+    notification = "notification"     # F30: agent needs human attention (HITL raised)
 
 
 # Events for which a matcher (tool/namespace glob) is meaningful.
@@ -40,6 +44,17 @@ class HookSpec(BaseModel):
     timeout_s: float = 10.0  # shell hooks only
     # default decision when the callable yields nothing parseable / errors
     on_error: Literal["allow", "deny"] = "allow"
+    # F33.5: knobs for surfacing a foreign (Claude-Code plugin) shell hook. Defaults
+    # preserve native behaviour exactly, so existing hooks.yaml specs are unchanged.
+    interpolate: bool = True  # False → run `shell` verbatim (no {tool}/{braces} format)
+    use_bash: bool = False  # True → run through bash -lc (cross-OS ${VAR}/pipes)
+    env: dict[str, str] = Field(default_factory=dict)  # extra env for the subprocess
+    cwd: str | None = None  # working dir for the subprocess (None → inherit)
+    stdin: Literal["ziro", "claude_code"] = "ziro"  # stdin JSON schema fed to `shell`
+    # Thread-scoped plugins: set for a plugin-surfaced hook so the runner can no-op
+    # it when its owning plugin is inactive for the current thread. None → native
+    # hook (never gated).
+    plugin_id: str | None = None
 
 
 class HooksConfig(BaseModel):

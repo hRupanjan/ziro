@@ -28,13 +28,19 @@ Screen {
     background: $background;
 }
 
-/* Loader + command suggestions sit directly above the chatbox. */
+/* Loader + command suggestions sit directly above the chatbox. Rows must NOT
+   wrap: a wrapped help line eats a second physical line the MAX_ROWS budget
+   doesn't count, overflowing the box and clipping the lower rows. nowrap keeps
+   one physical line per row so the budget holds; ellipsis trims long help.
+   max-height fits the budget: 12 rows + up to 2 '↕ N more' hints + 2 border. */
 #suggestions {
     height: auto;
-    max-height: 14;
+    max-height: 16;
     padding: 0 2;
     background: $panel;
     border: round $secondary;
+    text-wrap: nowrap;
+    text-overflow: ellipsis;
 }
 
 #working {
@@ -141,7 +147,8 @@ ModalScreen Button:focus { text-style: bold reverse; }
    box never centered on the SCREEN. Same idiom as WizardScreen/the F28
    pickers' DEFAULT_CSS; added here (not per-class DEFAULT_CSS) since these
    classes' box CSS already lives in this shared sheet. */
-ApprovalModal, QuestionModal, SkillsModal, McpPanel, McpToolsModal, OAuthPromptModal {
+ApprovalModal, QuestionModal, SkillsModal, McpPanel, McpToolsModal, OAuthPromptModal,
+PluginPanel, PluginInfoModal {
     align: center middle;
 }
 
@@ -287,6 +294,30 @@ ApprovalModal, QuestionModal, SkillsModal, McpPanel, McpToolsModal, OAuthPromptM
     padding: 1 2;
 }
 #mcp-oauth Static { padding-top: 1; }
+
+/* Plugin panel (Track J) — scrollable plugin list + inline enable/disable. */
+#plugin-panel {
+    width: 92;
+    height: auto;
+    max-height: 90%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#plugin-table { height: auto; max-height: 14; background: $surface; margin-top: 1; }
+#plugin-detail { color: $secondary; padding: 1 0 0 0; }
+#plugin-actions { height: auto; padding-top: 1; align-horizontal: right; }
+#plugin-actions Button { margin: 0 0 0 2; min-width: 10; }
+#plugin-info {
+    align: center middle;
+    width: 80;
+    height: auto;
+    max-height: 80%;
+    border: round $primary;
+    background: $surface;
+    padding: 1 2;
+}
+#plugin-info-list { height: auto; max-height: 22; margin-top: 1; }
 
 /* Skills panel — read-only popup listing the agent's skills (mirrors #mcp-tools). */
 #skills-panel {

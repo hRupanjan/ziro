@@ -42,9 +42,10 @@ class HelpModal(ModalScreen[None]):
     .help-category:first-of-type { margin-top: 0; }
     """
 
-    def __init__(self, commands: "list[Command]") -> None:
+    def __init__(self, commands: "list[Command]", n_plugin: int = 0) -> None:
         super().__init__()
         self._commands = commands
+        self._n_plugin = n_plugin
 
     def compose(self) -> ComposeResult:
         # The SAME grouping the REPL's transcript renderer (builtins._help)
@@ -63,6 +64,12 @@ class HelpModal(ModalScreen[None]):
                             f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]",
                             classes="help-entry",
                         )
+            hint = (
+                f"Plugin commands: press # to browse ({self._n_plugin} available)."
+                if self._n_plugin
+                else "Plugin commands: none (enable one with /plugins)."
+            )
+            yield Static(hint, classes="help-category")
             yield Static(
                 "↑↓ · PgUp/PgDn  scroll      Esc  close", classes="modal-hint"
             )

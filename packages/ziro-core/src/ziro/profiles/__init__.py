@@ -148,7 +148,19 @@ def _profile_for(target: Union[str, Path]) -> _AnyProfile:
 def from_profile(profile: _AnyProfile) -> "AgentSpec":
     """Parse an ``AgentProfile``'s YAML surfaces into a spec. Surfaces AgentSpec
     does not model (attachments, voice, shell, ...) stay library defaults —
-    ``SpecProfile`` serves those; the TUI keeps reading them from the profile."""
+    ``SpecProfile`` serves those; the TUI keeps reading them from the profile.
+
+    ``plugins`` is deliberately in that same left-at-defaults set, even though
+    ``AgentSpec`` *does* model it (unlike attachments/voice/shell) — naively
+    threading ``profile.load_plugin_config()`` here would be actively dangerous,
+    not just an oversight. ``AgentProfile.load_plugin_config()`` returns
+    ``PluginConfig()`` (every field unset) when no ``plugin_config.yaml`` exists,
+    and threading that would set ``spec.plugins`` to a non-None *unset* config.
+    ``SpecProfile.load_plugin_config()`` only substitutes its own SDK
+    default-off (``PluginConfig(enabled=False)``) when ``spec.plugins is None``
+    — so a threaded-but-unset config would sail through unchanged and invert
+    SDK-default-off for every agent loaded via ``ziro.profiles.load()``. Leaving
+    ``spec.plugins`` as ``None`` is what keeps that inversion from happening."""
     from ziro.spec import AgentSpec, ToolConfig
 
     cfg = profile.load_agent_config()

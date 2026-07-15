@@ -22,6 +22,7 @@ def test_all_is_pinned() -> None:
     assert ziro.__all__ == [
         "Ziro", "CapabilitiesHandle", "TurnResult", "StreamEvent",
         "create_agent", "Agent", "AgentSpec", "ToolConfig", "Guardrails",
+        "PluginConfig",
     ]
     for name in ziro.__all__:
         assert getattr(ziro, name) is not None

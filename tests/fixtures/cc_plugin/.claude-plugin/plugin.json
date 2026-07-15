@@ -1,0 +1,7 @@
+{
+  "name": "git-tools",
+  "version": "1.2.0",
+  "description": "Git helpers",
+  "author": "acme",
+  "homepage": "https://github.com/acme/git-tools"
+}

@@ -25,12 +25,28 @@ from textual.widgets import RichLog, Static, TextArea
 from app.tui.theme import active
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from textual.timer import Timer
 
     from app.commands.registry import Command
     from ziro.compaction.models import CompactionConfig
     from ziro.compaction.window import BudgetGauge
     from app.tui.store import UIStore
+
+
+def escape_markup(value: object) -> str:
+    """Escape EVERY ``[`` so data (thread titles, agent/model ids) can never inject
+    Textual markup into a header/footer built as a markup string.
+
+    ``rich.markup.escape`` AND ``textual.markup.escape`` only escape *recognised
+    complete tags*, so a lone ``[Context: …`` (uppercase, unclosed — e.g. a plugin
+    fallback title) slips through them, yet Textual's own ``visualize`` render parser
+    then treats it as an open tag against a later ``]`` and raises ``MarkupError`` —
+    crashing the footer (and the app on resume). Escaping every ``[`` to ``\\[`` (a
+    literal ``[`` in Textual markup) is the robust fix; verified through the real
+    ``Static.update`` path against both escape helpers, which do NOT prevent the crash."""
+    return str(value).replace("[", r"\[")
 
 
 class ChatInput(TextArea):
@@ -111,16 +127,19 @@ class HeaderBar(Static):
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None, flavour: str | None = None,
                     provider: str | None = None) -> None:
+        # Escape EVERY '[' in data (agent/model/flavour/provider/effort) — see
+        # ``escape_markup``; only our literal tags below are markup.
         primary = active().primary
         steel = active().secondary
-        eff = f" [dim]·[/dim] [dim]think: {effort}[/dim]" if effort else ""
+        eff = f" [dim]·[/dim] [dim]think: {escape_markup(effort)}[/dim]" if effort else ""
         # The flavour is the top-level container — show it as an amber badge before
         # the agent it scopes (``flavour › agent / model``). Omitted when unset.
-        fl = f"[b][{primary}]{flavour}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
-        prov = f" [dim]({provider})[/dim]" if provider else ""
+        fl = f"[b][{primary}]{escape_markup(flavour)}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
+        prov = f" [dim]({escape_markup(provider)})[/dim]" if provider else ""
         text = (
             f"[b]ZIRO[/b]    {fl}"
-            f"[{steel}]{agent}[/{steel}] [dim]/[/dim] [dim]{model}[/dim]{prov}{eff}"
+            f"[{steel}]{escape_markup(agent)}[/{steel}] [dim]/[/dim] "
+            f"[dim]{escape_markup(model)}[/dim]{prov}{eff}"
         )
         self.last_text = text
         self.update(text)
@@ -151,6 +170,18 @@ class TranscriptLog(RichLog):
         """True when the view is pinned to (or has never left) the bottom."""
         return self.scroll_offset.y >= self.max_scroll_y - 1
 
+    def _pin_bottom(self) -> None:
+        """Jump to the bottom NOW.
+
+        ``immediate=True`` because Textual otherwise defers the scroll until after
+        the next screen refresh, leaving the view behind the content it was asked to
+        follow. ``RichLog`` keeps ``virtual_size`` current on every write, so there
+        is nothing to wait for. Before the widget is sized its writes are deferred
+        renders — no viewport to scroll (and no app to scroll it).
+        """
+        if self.is_mounted:
+            self.scroll_end(animate=False, immediate=True)
+
     def write(self, content: Any, *args: Any, **kwargs: Any) -> "TranscriptLog":
         """Write, but only auto-scroll when the reader is already at the bottom.
 
@@ -178,7 +209,7 @@ class TranscriptLog(RichLog):
         follow = self._at_bottom() if explicit is None else bool(explicit)
         super().write(content, *arglist, **kwargs)
         if follow:
-            self.scroll_end(animate=False)
+            self._pin_bottom()
         return self
 
     def add_user(self, text: str) -> None:
@@ -190,7 +221,7 @@ class TranscriptLog(RichLog):
         self.write("", scroll_end=False)  # blank-line rhythm between turns
         self.write(f"[b][{amber}]you[/{amber}][/b]", scroll_end=False)
         self.write(Markdown(text), scroll_end=False)
-        self.scroll_end(animate=False)
+        self._pin_bottom()
 
     def add_agent(self, text: str) -> None:
         steel = active().secondary
@@ -203,7 +234,7 @@ class TranscriptLog(RichLog):
         self.write(f"[b][{steel}]agent[/{steel}][/b]", scroll_end=False)
         self.write(Markdown(text), scroll_end=False)
         if follow:
-            self.scroll_end(animate=False)
+            self._pin_bottom()
 
     def commit_reasoning(self, seconds: float) -> None:
         """Append the collapsed one-line reasoning summary to scrollback."""
@@ -292,16 +323,19 @@ class SidePane(Static):
     last_text: str = ""
 
     def _bind_store(self, store: "UIStore") -> None:
-        """Repaint from the store whenever todos or active_tools change."""
+        """Repaint from the store whenever todos, active_tools or active_plugins change."""
         def _repaint(_value: object = None) -> None:
-            self.update_state(list(store.todos), list(store.active_tools))
+            self.update_state(
+                list(store.todos), list(store.active_tools), list(store.active_plugins))
         self.watch(store, "todos", _repaint, init=False)
         self.watch(store, "active_tools", _repaint, init=False)
+        self.watch(store, "active_plugins", _repaint, init=False)
         # Re-render with the new palette when the theme changes (active() colors
         # are baked into update_state markup, so repaint from current store values).
         self.watch(store, "theme", _repaint, init=False)
 
-    def update_state(self, todos: list, active_tools: list[str]) -> None:
+    def update_state(self, todos: list, active_tools: list[str],
+                     active_plugins: "Sequence[str]" = ()) -> None:
         p = active()
 
         # Canonical status vocabulary (app/tasks/render.py / _VALID_STATUS):
@@ -328,6 +362,11 @@ class SidePane(Static):
         lines += ["", f"[b][{p.secondary}]Active tools[/{p.secondary}][/b]"]
         if active_tools:
             lines += [f"  [dim]-[/dim] {n}" for n in active_tools]
+        else:
+            lines.append("  [dim](none)[/dim]")
+        lines += ["", f"[b][{p.secondary}]Active plugins[/{p.secondary}][/b]"]
+        if active_plugins:
+            lines += [f"  [dim]-[/dim] {n}" for n in active_plugins]
         else:
             lines.append("  [dim](none)[/dim]")
         text = "\n".join(lines)
@@ -427,6 +466,9 @@ class CommandSuggestions(Static):
         self.matches: list[str] = []
         self.selected: int = 0
         self._win_start: int = 0
+        # True while the '#' (plugin) palette is showing — drives grouped
+        # rendering (plugin-id headers) in ``_paint``.
+        self._grouped: bool = False
 
     def on_mount(self) -> None:
         self.display = False
@@ -451,20 +493,27 @@ class CommandSuggestions(Static):
         return self.matches
 
     def _compute(self, value: str) -> list[tuple[str, str]]:
-        if not value.startswith("/"):
+        if not value or value[0] not in ("/", "#"):
+            self._grouped = False
             return []
+        if value[0] == "#":
+            self._grouped = True
+            return self._compute_plugin(value[1:])
+        self._grouped = False
         body = value[1:]
         if " " not in body:
-            # command-name mode
+            # command-name mode — CORE commands only ('/' never lists plugins).
             prefix = body.lower()
             out: list[tuple[str, str]] = []
             for cmd in self._commands:
+                if cmd.source != "builtin":
+                    continue
                 if cmd.name.startswith(prefix):
                     usage = cmd.usage or f"/{cmd.name}"
                     out.append((f"{usage:<18} {cmd.help}", f"/{cmd.name} "))
             return out
-        # argument mode: /<cmd> <prefix…> — return the FULL filtered list (windowed
-        # at render time, so navigation can scroll through every match).
+        # argument mode: /<cmd> <prefix…> — unchanged (plugin commands have no
+        # arg providers, so this stays core-only in practice).
         cmd_name, _, rest = body.partition(" ")
         provider = self._arg_providers.get(cmd_name.lower())
         if provider is None:
@@ -475,10 +524,34 @@ class CommandSuggestions(Static):
             # A provider may return a plain value (display == inserted, e.g. models)
             # or a (display, value) pair — e.g. agents show the meta.yaml NAME but
             # insert the stable id. Match on either so typing the id still finds it.
-            display, value = item if isinstance(item, tuple) else (item, item)
-            if needle in display.lower() or needle in value.lower():
-                results.append((display, f"/{cmd_name} {value}"))
+            display, val = item if isinstance(item, tuple) else (item, item)
+            if needle in display.lower() or needle in val.lower():
+                results.append((display, f"/{cmd_name} {val}"))
         return results
+
+    def _compute_plugin(self, body: str) -> list[tuple[str, str]]:
+        """The '#' plugin palette: plugin commands only, ordered by plugin id
+        then name so ``_paint`` can inject group headers. A row's display is the
+        command part (after ':'); its insert is ``#<plugin>:<cmd> ``. Filter
+        matches the plugin id OR the command part by prefix."""
+        from app.commands.registry import group_plugin_commands
+
+        prefix = body.strip().lower()
+        plugins = [c for c in self._commands if c.source == "plugin"]
+
+        def _match(cmd: "Command") -> bool:
+            if not prefix:
+                return True
+            short = cmd.name.split(":", 1)[1] if ":" in cmd.name else cmd.name
+            return cmd.name.lower().startswith(prefix) or short.lower().startswith(prefix)
+
+        matched = sorted((c for c in plugins if _match(c)), key=lambda c: c.name)
+        items: list[tuple[str, str]] = []
+        for _pid, cmds in group_plugin_commands(matched):
+            for cmd in cmds:
+                short = cmd.name.split(":", 1)[1] if ":" in cmd.name else cmd.name
+                items.append((f"{short:<20} {cmd.help}", f"#{cmd.name} "))
+        return items
 
     def move(self, delta: int) -> None:
         """Up/Down: move the highlight (clamped to the full list) and scroll the
@@ -501,29 +574,63 @@ class CommandSuggestions(Static):
 
     def _paint(self) -> None:
         total = len(self._items)
-        # Slide the window so `selected` is always inside [win_start, win_start+MAX).
+        grouped = self._grouped
+
+        def _pid(n: int) -> str:
+            # insert is "#<plugin>:<cmd> " in grouped mode.
+            return self._items[n][1][1:].split(":", 1)[0]
+
+        def _window_end(start: int) -> int:
+            """The end index of the largest window from ``start`` whose RENDERED
+            lines (command rows + injected group headers) fit ``MAX_ROWS``. Counting
+            headers in the budget is the fix for the '#' palette overflowing its
+            fixed-height box: without it, header lines pushed rows past the CSS
+            max-height on a non-scrolling Static, so the lower rows + the '↓ N more'
+            hint were clipped — reading as "no scroll". '/' mode has no headers, so
+            this is byte-identical to the old row-count window there."""
+            used = 0
+            prev: str | None = None
+            n = start
+            while n < total:
+                cost = 1
+                if grouped:
+                    pid = _pid(n)
+                    if pid != prev:
+                        cost += 1  # a group header line precedes this row
+                    prev = pid
+                if used + cost > self.MAX_ROWS and n > start:
+                    break
+                used += cost
+                n += 1
+            return max(n, start + 1)  # always show at least the selected row
+
+        # Slide the window so `selected` stays visible within the line budget.
         if self.selected < self._win_start:
             self._win_start = self.selected
-        elif self.selected >= self._win_start + self.MAX_ROWS:
-            self._win_start = self.selected - self.MAX_ROWS + 1
-        self._win_start = max(0, min(self._win_start, max(0, total - self.MAX_ROWS)))
-        end = min(self._win_start + self.MAX_ROWS, total)
+        end = _window_end(self._win_start)
+        while self.selected >= end:
+            self._win_start += 1
+            end = _window_end(self._win_start)
 
         p = active()
 
         lines: list[str] = []
-        above = self._win_start
-        below = total - end
-        if above:
-            lines.append(f"[dim]  ↑ {above} more[/dim]")
+        if self._win_start > 0:
+            lines.append(f"[dim]  ↑ {self._win_start} more[/dim]")
+        prev_pid: str | None = None
         for n in range(self._win_start, end):
-            disp, _insert = self._items[n]
+            disp, insert = self._items[n]
+            if grouped:
+                pid = insert[1:].split(":", 1)[0]
+                if pid != prev_pid:
+                    lines.append(f"[dim]{pid}[/dim]")
+                    prev_pid = pid
             if n == self.selected:
                 lines.append(f"[reverse {p.primary}]› {disp}[/reverse {p.primary}]")
             else:
                 lines.append(f"[{p.secondary}]  {disp}[/{p.secondary}]")
-        if below:
-            lines.append(f"[dim]  ↓ {below} more[/dim]")
+        if end < total:
+            lines.append(f"[dim]  ↓ {total - end} more[/dim]")
         text = "\n".join(lines)
         self.last_text = text
         self.update(text)
@@ -533,6 +640,7 @@ class CommandSuggestions(Static):
         self.matches = []
         self.selected = 0
         self._win_start = 0
+        self._grouped = False
         self.last_text = ""
         self.display = False
         return []
@@ -588,17 +696,21 @@ class StatusFooter(Static):
 
     def set_session(self, *, agent: str, thread: str, model: str,
                     effort: str | None = None, provider: str | None = None) -> None:
-        eff = f"  |  think: {effort or 'default'}"
-        prov = f" ({provider})" if provider else ""
+        # Escape EVERY '[' in data (thread title / agent / model / …) — see
+        # ``escape_markup``: rich/textual escape helpers under-escape a lone '[Context:'
+        # and Textual's visualize parser then crashes the footer.
+        eff = f"  |  think: {escape_markup(effort or 'default')}"
+        prov = f" ({escape_markup(provider)})" if provider else ""
         self._session_line = (
-            f"agent: {agent}  |  thread: {thread}  |  model: {model}{prov}{eff}"
+            f"agent: {escape_markup(agent)}  |  thread: {escape_markup(thread)}  |  "
+            f"model: {escape_markup(model)}{prov}{eff}"
         )
         self._recompose()
 
     def set_startup(self, status: dict | None) -> None:
-        """F25: show a ``● warming model · connecting MCP (n)…`` indicator while
-        background startup work is in flight; cleared once ``ready`` (or no status).
-        Honest progress — never implies wrong data."""
+        """F25: show a ``● warming model · MCP 3/5 connected · 1 failed…`` indicator
+        while background startup work is in flight; cleared once ``ready`` (or no
+        status). Honest progress — never implies wrong data."""
         self._startup = status
         self._recompose()
 
@@ -607,8 +719,8 @@ class StatusFooter(Static):
         self._recompose()
 
     def _startup_prefix(self) -> str | None:
-        """The ``● warming model · connecting MCP (n)…`` indicator, or None when
-        startup has settled / no status is set."""
+        """The ``● warming model · MCP 3/5 connected · 1 failed…`` indicator, or None
+        when startup has settled / no status is set."""
         status = self._startup
         if not status or status.get("ready"):
             return None
@@ -620,8 +732,12 @@ class StatusFooter(Static):
             parts.append("starting")
         elif not status.get("model_ready"):
             parts.append("warming model")
-        if not status.get("mcp_done") and status.get("mcp_total"):
-            parts.append(f"connecting MCP ({status.get('mcp_connecting', 0)})")
+        if status.get("mcp_total") and not status.get("mcp_done"):
+            seg = (f"MCP {status.get('mcp_connected', 0)}/"
+                   f"{status.get('mcp_total', 0)} connected")
+            if status.get("mcp_error"):
+                seg += f" · {status.get('mcp_error')} failed"
+            parts.append(seg)
         if not parts:
             return None
         amber = active().primary
