@@ -223,3 +223,48 @@ async def test_ctrl_n_inert_while_engine_booting():
         await pilot.pause()
         await pilot.press("ctrl+n")   # must not raise
         await pilot.pause()
+
+
+# --------------------------------------------------------------------------- #
+# Busy mid-turn: the deferred path (Task 6 regression coverage)
+# --------------------------------------------------------------------------- #
+
+
+async def test_mid_busy_new_thread_defers_then_applies_on_drain():
+    """action_new_thread() is the shared entry point behind /new, Ctrl+N, the
+    picker's '+ New thread' row, and /thread new — so ONE test here covers all
+    four. While busy the thread must NOT be minted yet (only queued); after the
+    turn-end drain it must be minted AND the completion notice must appear in
+    the transcript. That second assertion is the regression: Task 6 removed
+    _start_new_thread()'s own notice (correctly, since it duplicated the idle
+    path's), but the deferred drain (_drain_deferred_actions) calls the queued
+    factory directly, bypassing _switch_worker — the ONE place that writes the
+    completion notice — so a mid-turn /new used to finish in total silence."""
+    from app.tui.app import ZiroTUI
+    from tests.test_tui import _FakeRunner, _transcript_text
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._busy = True
+
+        handled = await app._handle_command("/new")
+        await pilot.pause()
+
+        assert handled is True
+        assert runner.new_thread_calls == 0             # NOT minted yet
+        text = _transcript_text(app).lower()
+        assert "queued" in text
+        assert "starts when this turn finishes" in text
+        assert len(app._deferred_actions) == 1
+
+        # Turn-end boundary.
+        app._busy = False
+        await app._drain_deferred_actions()
+        await pilot.pause()
+
+        assert runner.new_thread_calls == 1              # minted now
+        assert "fresh thread" in _transcript_text(app).lower()  # the bug: was silent
+        assert app._deferred_actions == []
+        assert app._busy is False

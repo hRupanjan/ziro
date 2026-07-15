@@ -766,7 +766,9 @@ class ZiroTUI(App):
             return
         if self._defer_or_run(
             "[dim]new thread queued — starts when this turn finishes[/dim]",
-            "new thread", lambda: self._start_new_thread(),
+            "new thread",
+            lambda: self._switch_worker(self._start_new_thread(),
+                                        "Started a fresh thread", clear=False),
         ):
             return
         # clear=False: _start_new_thread() clears the transcript itself.
