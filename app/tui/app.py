@@ -266,7 +266,7 @@ class ZiroTUI(App):
         showing the step just answered, so popping it and recomputing
         ``compute_steps`` reproduces that same step — i.e. "go back one step"."""
         from app.onboarding.flow import (
-            BACK, Step, apply_flavour_choice, apply_thread_choice, apply_user,
+            BACK, NEW, Step, apply_flavour_choice, apply_thread_choice, apply_user,
             compute_steps, finalize,
         )
 
@@ -333,7 +333,12 @@ class ZiroTUI(App):
                     self._flow_back()
                     return
                 self._flow_history.append(dataclasses.replace(state))
-                apply_thread_choice(state, tid)
+                # The picker now spells "+ New thread" (and Esc, since this
+                # screen keeps esc_starts_new=True) as NEW; apply_thread_choice's
+                # contract is None-means-new. Translate at the boundary rather
+                # than widening its signature — the launch flow is the only
+                # consumer that conflates cancel with new.
+                apply_thread_choice(state, None if tid == NEW else tid)
                 self._advance_flow()
 
             async def _launch_delete(tid: str) -> bool:
