@@ -602,6 +602,7 @@ class TurnRunner:
         from ziro.state.threads_index import thread_llm
 
         prev = (self.active_provider, self.active_model)
+        self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = thread_id
         self.provider_override, self.model_override = thread_llm(thread_id)
         provider, model = self._resolve_provider_model()
@@ -644,10 +645,22 @@ class TurnRunner:
         reset_langfuse_handler()  # flush completed spans; the fresh handler is built below
         self._config = self._build_config()
 
+    def _close_bash_session(self) -> None:
+        """F27: tear down any persistent bash session bound to the CURRENT thread
+        before we leave it. Mirrors ``ChatSession._close_bash_session`` — without
+        it the TUI/headless path leaks one ``bash -li`` per abandoned thread for
+        the life of the process, and resuming a thread reuses its stale session
+        while the REPL hands back a fresh one. No-op unless shell ran in
+        ``session: persistent`` mode."""
+        from ziro.tools.shell import close_bash_session
+
+        close_bash_session(self.thread_id)
+
     def new_thread(self) -> None:
         """/clear: start a fresh thread on the same agent/model."""
         import uuid as _uuid
 
+        self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
         self._config = self._build_config()
 
@@ -658,8 +671,12 @@ class TurnRunner:
         thread, mint a fresh one — the session can't keep pointing at a purged
         thread."""
         from ziro.memory.checkpointer import delete_thread as _del
+        from ziro.tools.shell import close_bash_session
 
         ok = await _del(thread_id, checkpointer=self._checkpointer)
+        # The thread is gone for good, so nothing will ever reclaim its bash
+        # session. new_thread() below only covers the CURRENT-thread case.
+        close_bash_session(thread_id)
         if thread_id == self.thread_id:
             self.new_thread()
         return ok

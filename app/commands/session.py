@@ -478,8 +478,12 @@ class ChatSession:
         live checkpointer. If it was the CURRENT thread, follow with the fresh-
         thread path — the session can't keep pointing at a purged thread."""
         from ziro.memory.checkpointer import delete_thread as _del
+        from ziro.tools.shell import close_bash_session
 
         ok = await _del(thread_id, checkpointer=self.checkpointer)
+        # The thread is gone for good; clear_thread() below only covers the
+        # CURRENT-thread case.
+        close_bash_session(thread_id)
         if thread_id == self.thread_id:
             self.clear_thread()
         return ok

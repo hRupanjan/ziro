@@ -298,3 +298,64 @@ async def test_mid_busy_new_thread_defers_then_applies_on_drain():
         assert "fresh thread" in _transcript_text(app).lower()  # the bug: was silent
         assert app._deferred_actions == []
         assert app._busy is False
+
+
+# --------------------------------------------------------------------------- #
+# TurnRunner bash-session cleanup (leaving a thread closes its bash session)
+# --------------------------------------------------------------------------- #
+
+
+def _closes(monkeypatch) -> list[str]:
+    """Record close_bash_session(thread_id) calls."""
+    closed: list[str] = []
+    monkeypatch.setattr("ziro.tools.shell.close_bash_session", closed.append)
+    return closed
+
+
+def test_new_thread_closes_outgoing_bash_session(monkeypatch):
+    from tests.test_runner_coupling import _runner
+
+    closed = _closes(monkeypatch)
+    r = _runner(monkeypatch)
+    outgoing = r.thread_id
+    r.new_thread()
+    assert closed == [outgoing]
+    assert r.thread_id != outgoing
+
+
+def test_switch_thread_closes_outgoing_bash_session(monkeypatch):
+    from tests.test_runner_coupling import _runner
+
+    closed = _closes(monkeypatch)
+    r = _runner(monkeypatch)
+    outgoing = r.thread_id
+    r.switch_thread("u_default_bbbb2222")
+    assert closed == [outgoing]
+
+
+def test_switch_user_closes_via_new_thread(monkeypatch):
+    """Transitive coverage: switch_user/rebuild_for_user funnel through
+    new_thread, so they need no explicit call of their own."""
+    from tests.test_runner_coupling import _runner
+
+    monkeypatch.setattr("ziro.state.users.touch_user", lambda uid: None)
+    closed = _closes(monkeypatch)
+    r = _runner(monkeypatch)
+    outgoing = r.thread_id
+    r.switch_user("u2")
+    assert closed == [outgoing]
+
+
+async def test_delete_thread_closes_the_deleted_threads_session(monkeypatch):
+    """Deleting a NON-current thread must still kill its bash session — the
+    thread is permanently gone, so nothing will ever reclaim it."""
+    from tests.test_runner_coupling import _runner
+
+    async def _fake_del(tid, checkpointer=None):
+        return True
+
+    monkeypatch.setattr("ziro.memory.checkpointer.delete_thread", _fake_del)
+    closed = _closes(monkeypatch)
+    r = _runner(monkeypatch)
+    await r.delete_thread("u_default_OTHER")
+    assert "u_default_OTHER" in closed
