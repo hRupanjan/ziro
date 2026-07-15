@@ -340,7 +340,22 @@ model/theme, …).
   memories. `/thread [n|id|new]` (aliases `threads`, `resume`) lists this user's
   threads, resumes by index or id, or starts fresh with `new` (absorbs the old
   `/clear`); indexed resume rebuilds the agent first if the thread belongs to
-  a different one. **AI thread titles** — after a thread's first interactive turn,
+  a different one. The in-chat picker offers a **"+ New thread"** row (the
+  launch picker always did); Esc there cancels rather than starting one, and
+  an empty thread list skips the picker altogether with a one-line hint
+  pointing at `/new` instead of opening a menu with nothing but that row in
+  it. `ThreadPickerScreen`'s `allow_new` (show the row) and `esc_starts_new`
+  (what Esc means) are separate flags because the two contexts genuinely
+  disagree — `esc_starts_new` defaults to `allow_new` ("Esc does what the row
+  does, unless overridden"; a bare bool default would let `allow_new=False` +
+  `esc_starts_new=True` dismiss `NEW` for a row that was never offered), and
+  the in-chat call site overrides it to `False` so Esc always keeps the
+  current thread. **`/new`** (Ctrl+N in the TUI) is the dedicated spelling of
+  `/thread new`; every entry point — `/new`, Ctrl+N, `/thread new`, and the
+  picker's "+ New thread" row — funnels through the single
+  `ZiroTUI.action_new_thread()` → `_start_new_thread()` path and produces
+  identical output (`_switch_worker` is the sole announcer:
+  `"Started a fresh thread  (<thread-id>)"`). **AI thread titles** — after a thread's first interactive turn,
   a background LLM call (via `app/core/thread_titles.py`) generates a short name
   ("Product Launch Planning"-style); truncated-first-message is the permanent
   fallback (`title_source` fallback→llm in `<DATA_DIR>/threads.json`); headless

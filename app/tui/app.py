@@ -1169,7 +1169,9 @@ class ZiroTUI(App):
 
                 rows = threads_for(self.runner.user_id, self.runner.flavour)
                 if not rows:
-                    log.write("[dim]No indexed threads yet for this user.[/dim]")
+                    # Not a dead end, and not a one-row picker either: a menu whose
+                    # only entry is "+ New thread" is a menu with one item.
+                    log.write("[dim]No indexed threads yet — /new starts one.[/dim]")
                     return True
 
                 async def _delete_thread_live(tid: str) -> bool:

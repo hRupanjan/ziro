@@ -154,7 +154,8 @@ Typed into the running session (TUI or REPL), dispatched before the LLM — no m
 | `/help` (`/h`) | List commands grouped by category |
 | `/user [id]` | List users / switch user (fresh thread, separate memories) |
 | `/agent [id]` | Switch agent (rebuilds the session, fresh thread) |
-| `/thread [n\|id\|new]` (`/threads`, `/resume`) | List / resume / start threads; `new` starts a fresh thread (absorbs the old `/clear`) |
+| `/thread [n\|id\|new]` (`/threads`, `/resume`) | List / resume / start threads; `new` starts a fresh thread (absorbs the old `/clear`); no-arg picker offers a "+ New thread" row |
+| `/new` (Ctrl+N in the TUI) | Start a fresh thread — the dedicated spelling of `/thread new`; same result either way |
 | `/model [id]` | Switch the model (rebuilds the LLM) |
 | `/settings` | Edit API key / model / theme / Langfuse / database (TUI: modal screen; REPL: numbered prompts) |
 | `/think <high\|medium\|low\|off>` | Set reasoning effort live (F15) |

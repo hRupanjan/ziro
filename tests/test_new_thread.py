@@ -403,3 +403,26 @@ async def test_chat_session_delete_thread_closes_the_deleted_threads_session(mon
     assert ok is True
     assert closed == ["u1_researcher_OTHER"]
     assert s.thread_id == current  # unchanged — not the current thread
+
+
+# --------------------------------------------------------------------------- #
+# Empty-threads hint: /thread must not be a dead end
+# --------------------------------------------------------------------------- #
+
+
+async def test_empty_thread_list_points_at_slash_new(monkeypatch, tmp_path):
+    """With no indexed threads, /thread must not be a dead end — it points at
+    /new rather than opening a one-row picker."""
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
+    from app.tui.app import ZiroTUI
+    from tests.test_tui import _FakeRunner, _transcript_text
+
+    # No record_turn call → this user has no indexed threads.
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._handle_command("/thread")
+        await pilot.pause()
+        # No picker pushed — just a hint naming /new.
+        assert not isinstance(app.screen, ThreadPickerScreen)
+        assert "/new" in _transcript_text(app)
