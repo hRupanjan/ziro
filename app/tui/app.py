@@ -1865,6 +1865,13 @@ class ZiroTUI(App):
             if clear:
                 log.clear()
             self._refresh_footer()
+            # plugin-config: an /agent switch resolves a DIFFERENT plugin_gate (each
+            # agent has its own plugin_config.yaml, and an agent without one surfaces
+            # none), and a /user or thread resume changes the thread whose overrides
+            # decide the active set. Refresh here — the sidebar is otherwise only
+            # touched by the plugin panel/commands, so it kept showing the previous
+            # agent's plugins.
+            self._refresh_plugin_sidebar()
             await self._refresh_usage()  # agent/model switch → re-derive % vs the
             #                              new model's budget (denominator changed)
             assert self.runner is not None  # _switch is command-only (build_ready)

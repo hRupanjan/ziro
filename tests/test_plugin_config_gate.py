@@ -29,7 +29,7 @@ def test_gate_none_is_todays_behavior(three_plugins):
 
 
 def test_unset_enabled_is_permissive(three_plugins):
-    # AgentProfile surface default: enabled=None → plugins on.
+    # A file that omits `enabled` (narrows via allow/deny only) → plugins on.
     gate = PluginConfig()
     assert disc.effective_active_ids("t1", gate=gate) == {"cc/alpha", "cc/beta", "other/gamma"}
 

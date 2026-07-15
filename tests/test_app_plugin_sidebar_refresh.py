@@ -2,6 +2,23 @@ import types
 
 import app.tui.app as app_mod
 from app.tui.messages import PluginsChanged
+from app.tui.widgets import TranscriptLog, WorkingIndicator
+
+
+class _FakeLog:
+    def write(self, *a, **k):
+        pass
+
+    def clear(self, *a, **k):
+        pass
+
+
+async def _anoop(*a, **k):
+    return None
+
+
+async def _apassthrough(coro):
+    return await coro
 
 
 def test_refresh_posts_labels(monkeypatch):
@@ -87,6 +104,36 @@ def test_run_registry_command_refreshes_sidebar_on_text_plugins_command():
         aliases=("plugin",),
     )
     tui._run_registry_command(cmd, "enable some-plugin", _FakeLog())
+    assert refreshed == [True]
+
+
+def test_switch_worker_refreshes_sidebar():
+    """A session switch (/agent, /model, /think, /user, thread resume) all run
+    through ``_switch_worker``, which rebuilds the runner — and an /agent switch
+    resolves a DIFFERENT plugin_gate (each agent has its own plugin_config.yaml,
+    and an agent with no file surfaces none). Nothing refreshed the sidebar here,
+    so the old agent's plugin list stayed on screen under the new agent."""
+    import asyncio
+    import types
+
+    tui = object.__new__(app_mod.ZiroTUI)
+    tui.runner = types.SimpleNamespace(thread_id="u1_life_coach_abcd1234")
+    tui._deferred_actions = []
+    tui._busy = True
+
+    refreshed = []
+    tui._refresh_plugin_sidebar = lambda: refreshed.append(True)
+    tui._refresh_footer = lambda: None
+    tui._refresh_usage = _anoop
+    tui._submit = _apassthrough
+
+    widgets = {TranscriptLog: _FakeLog(), WorkingIndicator: types.SimpleNamespace(stop=lambda: None)}
+    tui.query_one = lambda cls: widgets[cls]
+
+    async def _switched() -> None:
+        pass
+
+    asyncio.run(tui._switch_worker(_switched(), "agent → life_coach", clear=True))
     assert refreshed == [True]
 
 

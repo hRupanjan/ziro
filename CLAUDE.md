@@ -980,15 +980,24 @@ security spine of the whole track.
   resolves the file through `_resolve` (per-agent dir → project `.ziro` → `~/.ziro`
   → bundled), and `plugin_config.yaml` joins `DANGEROUS_PROJECT_FILES` so an
   untrusted project layer is skipped wholesale (and folder trust is content-hashed,
-  so editing the file revokes trust until re-confirmed). **`agents/default/plugin_config.yaml`
-  ships** as the Generalist's documented default and MUST stay behavior-identical to
-  no file (`enabled: true`, empty `allow`/`deny` — permissive, exactly like unset);
-  a bundled `enabled: false`/non-empty `allow` would silently disable users' plugins
-  on upgrade (pinned by `test_bundled_generalist_policy_is_permissive`). It cannot
-  affect SDK-default-off — that lives in `SpecProfile`, which never reads a file.
-  A bundled copy DOES shadow `_resolve`'s cwd sentinel for its agent, so the
-  cwd-bypass regression tests use a synthetic `NO_BUNDLED_AGENT` id plus a
-  precondition guard rather than `default`. Enforcement is one filter stage in
+  so editing the file revokes trust until re-confirmed). **Plugins are per-agent
+  opt-in: a YAML agent that no config layer supplies a `plugin_config.yaml` for
+  surfaces ZERO plugins** — `AgentProfile.load_plugin_config()` substitutes
+  `PluginConfig(enabled=False)` rather than the unset (permissive) library default,
+  so a new agent never silently inherits whatever the machine has installed. That
+  applies to the ABSENCE of a file, not to an unset `enabled` key inside one: a file
+  that only narrows (`allow`/`deny`) still means the author wanted plugins, and stays
+  permissive-within-the-allowlist. So `enabled: None` only ever reaches
+  `apply_plugin_gate` from a real file (or a legacy profile with no loader → `gate=None`).
+  **`agents/default/plugin_config.yaml` ships** as how the Generalist opts in, and
+  MUST stay permissive (`enabled: true`, empty `allow`/`deny`; pinned by
+  `test_bundled_generalist_policy_is_permissive`) — it is the one shipped agent with
+  plugins on. `researcher`/`researcher_docker` and any user-scaffolded agent ship no
+  file and are therefore plugin-free until one is added. It cannot affect
+  SDK-default-off — that lives in `SpecProfile`, which never reads a file. A bundled
+  copy DOES shadow `_resolve`'s cwd sentinel for its agent, so the cwd-bypass
+  regression tests use a synthetic `NO_BUNDLED_AGENT` id plus a precondition guard
+  rather than `default`. Enforcement is one filter stage in
   `effective_active_ids(thread_id, *, gate=None)` (`apply_plugin_gate`), which every
   runtime seam funnels through. **`_resolve_plugin_gate(profile)` lives in
   `ziro/plugins/discovery.py`** (re-exported from `ziro/runtime/runner.py` for

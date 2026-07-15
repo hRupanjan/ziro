@@ -226,7 +226,7 @@ class SpecProfile:
         agent surfaces zero plugins unless ``plugins=`` asked for them, so the same
         script behaves identically on two machines regardless of what is installed.
         Deliberately does NOT fall through to ``_MISSING``/library defaults: the
-        library default (``PluginConfig()``, unset) would mean "plugins on"."""
+        library default (``PluginConfig()``, unset) is a permissive gate."""
         from ziro.spec import PluginConfig
 
         if self.spec.plugins is not None:

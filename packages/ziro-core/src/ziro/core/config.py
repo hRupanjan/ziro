@@ -339,7 +339,10 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
     """Load ``plugin_config.yaml`` → ``PluginConfig`` (plugin policy).
 
     A missing file yields ``PluginConfig()`` — every field unset, so the caller's
-    surface default applies (``AgentProfile`` → plugins on, ``SpecProfile`` → off).
+    surface default applies. Both surfaces default OFF and substitute their own
+    ``PluginConfig(enabled=False)`` rather than pass this through: ``AgentProfile``
+    when no config layer supplies the file, ``SpecProfile`` when ``plugins=`` is
+    unset.
 
     **Deliberately fails CLOSED, unlike every other loader in this module.** A
     malformed file yields ``PluginConfig(enabled=False)`` plus one loud warning:

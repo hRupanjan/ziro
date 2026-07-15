@@ -13,6 +13,11 @@
 # So any project or user copy overrides this file wholesale — it is the last
 # resort, not an override of your choices.
 #
+# Plugins are per-agent OPT-IN: an agent that NO layer above supplies this file
+# for surfaces zero plugins. This file is how the Generalist opts in; to give
+# another agent (e.g. `researcher`) plugins, drop a copy in its agent folder or
+# add a project/user layer copy covering it.
+#
 # Trust (F19b): this filename is in DANGEROUS_PROJECT_FILES, so a project copy is
 # ignored entirely until you trust the folder, and folder trust is CONTENT-HASHED
 # — editing the file revokes trust until you re-confirm. A cloned untrusted repo

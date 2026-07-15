@@ -491,8 +491,12 @@ def _resolve_plugin_gate(profile) -> "PluginConfig | None":
 def apply_plugin_gate(ids: set[str], gate: "PluginConfig | None") -> set[str]:
     """Filter an active-id set through a ``PluginConfig`` policy gate.
 
-    ``gate=None`` or an unset ``enabled`` is permissive (today's behavior — the
-    ``AgentProfile`` surface default). ``enabled=False`` yields nothing. ``allow``
+    ``gate=None`` (no policy resolved — e.g. a profile predating this feature) or a
+    gate whose ``enabled`` is unset is permissive. Note that an unset ``enabled``
+    only ever reaches here from a file that omits the key (one that just narrows via
+    ``allow``/``deny``): both profile surfaces substitute an explicit
+    ``enabled=False`` when nothing supplies a policy at all. ``enabled=False``
+    yields nothing. ``allow``
     intersects, ``deny`` subtracts, and **deny wins** (mirroring F06's
     ``deny > allow`` precedence). Ids are matched with F06 glob semantics; an id in
     ``allow``/``deny`` that is not installed is ignored silently — ids may be

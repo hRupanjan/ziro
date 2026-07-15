@@ -30,12 +30,16 @@ def test_plugin_config_is_a_dangerous_project_file():
     assert "plugin_config.yaml" in DANGEROUS_PROJECT_FILES
 
 
-def test_no_file_anywhere_is_all_unset(tmp_path):
+def test_no_file_anywhere_is_default_off(tmp_path):
+    """No layer supplies the file ⇒ this agent surfaces NO plugins. A YAML agent
+    opts INTO plugins by shipping a plugin_config.yaml (the `default` Generalist
+    does); silence means off, so a new agent doesn't inherit whatever the machine
+    happens to have installed."""
     prof = AgentProfile(agent_id=NO_BUNDLED_AGENT, name="d", description="",
                         config_dir=tmp_path / "empty")
     _assert_no_layer_supplies_it(prof)
     cfg = prof.load_plugin_config()
-    assert cfg.enabled is None  # unset → surface default (plugins on) applies
+    assert cfg.enabled is False
 
 
 def test_bundled_generalist_policy_is_permissive():
@@ -60,6 +64,21 @@ def test_per_agent_dir_wins(tmp_path):
     (d / "plugin_config.yaml").write_text("enabled: false\n", encoding="utf-8")
     prof = AgentProfile(agent_id="default", name="d", description="", config_dir=d)
     assert prof.load_plugin_config().enabled is False
+
+
+def test_file_that_omits_enabled_is_still_on(tmp_path):
+    """Default-off applies to the ABSENCE of a file, not to an unset `enabled` key
+    inside one. A file that only narrows (`allow`/`deny`) means the author wanted
+    plugins, constrained — so the gate stays permissive-within-the-allowlist."""
+    from ziro.plugins.discovery import apply_plugin_gate
+
+    d = tmp_path / "agentdir"
+    d.mkdir()
+    (d / "plugin_config.yaml").write_text("allow:\n  - cc/ralph-loop\n", encoding="utf-8")
+    prof = AgentProfile(agent_id="default", name="d", description="", config_dir=d)
+    cfg = prof.load_plugin_config()
+    assert cfg.enabled is None
+    assert apply_plugin_gate({"cc/ralph-loop", "cc/other"}, cfg) == {"cc/ralph-loop"}
 
 
 def test_allow_list_parses_through_profile(tmp_path):
@@ -89,7 +108,7 @@ def test_untrusted_project_layer_is_skipped(tmp_path, monkeypatch):
     prof = AgentProfile(agent_id="default", name="d", description="", config_dir=None)
     cfg = prof.load_plugin_config()
     assert cfg.allow == ()       # the untrusted file was skipped, not read
-    assert cfg.enabled is None
+    assert cfg.enabled is False  # nothing supplied a file → default-off
 
 
 # --- Finding 1 (final-review): cwd-relative fallback must never be read ------
@@ -103,22 +122,25 @@ def test_untrusted_project_layer_is_skipped(tmp_path, monkeypatch):
 
 def test_cwd_relative_plugin_config_is_never_read(tmp_path, monkeypatch):
     """No config layer supplies the file, and a plugin_config.yaml happens to sit
-    in the process cwd: it must NOT be read. Without the fix, this would resolve
-    `enabled=False` / `deny=("*",)` — the exact bypass the final-review
-    reproduction demonstrated."""
+    in the process cwd: it must NOT be read — the bypass the final-review
+    reproduction demonstrated.
+
+    The planted file WIDENS (`enabled: true`, an allow entry) so the assertions
+    stay non-vacuous now that "no file anywhere" itself resolves to
+    `enabled=False`: if the cwd file were read, `enabled` would be True."""
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))  # isolate from real ~/.ziro
     workdir = tmp_path / "cwd"
     workdir.mkdir()
     monkeypatch.chdir(workdir)
     (workdir / "plugin_config.yaml").write_text(
-        "enabled: false\ndeny:\n  - '*'\n", encoding="utf-8")
+        "enabled: true\nallow:\n  - '*'\n", encoding="utf-8")
 
     prof = AgentProfile(agent_id=NO_BUNDLED_AGENT, name="d", description="",
                         config_dir=tmp_path / "empty")  # no layer supplies the file
     _assert_no_layer_supplies_it(prof)
     cfg = prof.load_plugin_config()
-    assert cfg.enabled is None   # unset, NOT False — the cwd file was never opened
-    assert cfg.deny == ()
+    assert cfg.enabled is False  # default-off, NOT True — the cwd file was never opened
+    assert cfg.allow == ()
 
 
 def test_absolute_layer_path_is_still_read(tmp_path):
