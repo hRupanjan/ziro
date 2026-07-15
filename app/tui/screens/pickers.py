@@ -117,12 +117,17 @@ class ThreadPickerScreen(ModalScreen[str | None]):
     - ``BACK``      — Ctrl+B, step back (launch flow only)
     - ``None``      — Esc/cancel, do nothing
 
-    ``allow_new`` renders the "+ New thread" row. ``esc_starts_new`` says what
-    Esc means, and is SEPARATE from ``allow_new`` on purpose: at launch there is
-    no current thread, so Esc → new is correct; in-chat, Esc must keep the thread
-    you are in. One flag cannot honestly express both, and conflating them is why
-    the row could not simply be enabled in-chat (the row and Esc both dismissed
+    ``allow_new`` renders the "+ New thread" row. ``esc_starts_new`` (default:
+    ``None``, meaning "same as ``allow_new``") says what Esc means, and is
+    SEPARATE from ``allow_new`` on purpose: at launch there is no current
+    thread, so Esc → new is correct; in-chat, Esc must keep the thread you are
+    in. One flag cannot honestly express both, and conflating them is why the
+    row could not simply be enabled in-chat (the row and Esc both dismissed
     ``None``, so the consumer could not tell "start fresh" from "cancel").
+    Defaulting ``esc_starts_new`` to ``allow_new`` keeps "Esc does what the row
+    does" true unless a caller explicitly overrides it — the in-chat picker
+    passes ``allow_new=True, esc_starts_new=False`` to offer the row while
+    keeping Esc as "stay on the current thread".
 
     An optional ``on_delete`` (thread deletion, Batch 2) wires a destructive Del
     key on a highlighted REAL thread row: confirm via ``ConfirmModal``, then
@@ -142,13 +147,19 @@ class ThreadPickerScreen(ModalScreen[str | None]):
         self,
         rows: list[tuple[str, dict]],
         allow_new: bool = True,
-        esc_starts_new: bool = True,
+        esc_starts_new: bool | None = None,
         on_delete: "Callable[[str], Awaitable[bool]] | None" = None,
     ) -> None:
         super().__init__()
         self._rows = rows
         self._allow_new = allow_new
-        self._esc_starts_new = esc_starts_new
+        # Default: Esc does what the row does. allow_new=False + esc_starts_new=True
+        # is an incoherent state — Esc would return NEW, the sentinel for a row that
+        # was never offered — and it regresses the documented allow_new=False Esc-cancels
+        # fix (tests/test_onboarding_screens.py::test_thread_picker_esc_cancels_when_new_not_allowed).
+        # An explicit False is what the in-chat picker passes: it DOES offer the row,
+        # but Esc there must keep the thread you are in.
+        self._esc_starts_new = allow_new if esc_starts_new is None else esc_starts_new
         self._on_delete = on_delete
         self._titles = {tid: (e.get("title") or tid) for tid, e in rows}
 

@@ -520,6 +520,7 @@ async def test_user_picker_esc_cancels(iso):
 
 
 async def test_thread_picker_new_default_and_resume(iso):
+    from app.onboarding.flow import NEW
     from app.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
@@ -529,7 +530,7 @@ async def test_thread_picker_new_default_and_resume(iso):
         await pilot.pause()
         await pilot.press("enter")  # highlighted default = "+ New thread"
         await pilot.pause()
-    assert app.result is None
+    assert app.result == NEW
 
     app2 = _Host(lambda: ThreadPickerScreen(rows))
     async with app2.run_test(size=(100, 32)) as pilot:
