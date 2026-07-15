@@ -213,6 +213,36 @@ async def test_ctrl_n_starts_fresh_thread():
         assert app.runner.new_thread_calls == 1
 
 
+async def test_ctrl_n_inert_under_modal():
+    """Ctrl+N must be a no-op while a modal (e.g. the skills panel) is on top.
+
+    The `ctrl+n` Binding in app.py is deliberately declared WITHOUT
+    priority=True (see the comment there): a non-priority binding is excluded
+    from a pushed ModalScreen's binding chain, and that exclusion is the ONLY
+    thing making Ctrl+N inert under a modal — `check_action` returns True
+    unconditionally for "new_thread", so there is no secondary guard. If
+    someone later adds priority=True (e.g. to make Ctrl+N reach the app while
+    the suggestion popup is open, mirroring the tab/up/down priority bindings
+    a few lines above), Ctrl+N would start minting fresh threads out from
+    under an open approval modal while a turn is parked on an interrupt — and
+    the rest of the suite would keep passing. This test is the only thing
+    that would catch that regression.
+    """
+    from app.tui.app import ZiroTUI
+    from app.tui.skills_panel import SkillsModal
+    from tests.test_tui import _FakeRunner
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.push_screen(SkillsModal([]))
+        await pilot.pause()
+        await pilot.press("ctrl+n")
+        await pilot.pause()
+        await pilot.pause()
+        assert app.runner.new_thread_calls == 0
+
+
 async def test_ctrl_n_inert_while_engine_booting():
     """F26: engine-bound keys must no-op before the runner is attached
     (_launch_tui constructs ZiroTUI(runner=None) and attaches later)."""
