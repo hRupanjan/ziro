@@ -426,3 +426,41 @@ async def test_empty_thread_list_points_at_slash_new(monkeypatch, tmp_path):
         # No picker pushed — just a hint naming /new.
         assert not isinstance(app.screen, ThreadPickerScreen)
         assert "/new" in _transcript_text(app)
+
+
+# --------------------------------------------------------------------------- #
+# Headless /new: interactive-only, must not burn an LLM call (chat_once)
+# --------------------------------------------------------------------------- #
+
+
+def test_new_is_interactive_only_in_chat_once():
+    """Before /new existed, chat_once returned a clean "unknown command" error
+    for it. Registering /new WITHOUT interactive_only would let it fall
+    through chat_once.run()'s prefix branches (none match "new") straight to
+    ``message = rest.strip()`` — i.e. a real turn with an EMPTY prompt against
+    the existing thread, silently burning an LLM call and minting nothing.
+    interactive_only=True must keep /new rejected the same way /help /img
+    /clear /save /quit already are."""
+    import asyncio
+
+    from app.cli import chat_once
+
+    result = asyncio.run(chat_once.run("u1", "/new", "EXISTING_T"))
+    assert result == {
+        "error": "/new is interactive-only (not supported in single-shot)",
+        "thread_id": "EXISTING_T",
+    }
+
+
+def test_new_with_trailing_text_is_also_interactive_only_in_chat_once():
+    """Same as above with trailing text — /new takes no argument, but the
+    interactive-only gate must fire before any argument handling."""
+    import asyncio
+
+    from app.cli import chat_once
+
+    result = asyncio.run(chat_once.run("u1", "/new foo", "EXISTING_T"))
+    assert result == {
+        "error": "/new is interactive-only (not supported in single-shot)",
+        "thread_id": "EXISTING_T",
+    }

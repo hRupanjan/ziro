@@ -284,7 +284,7 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
     rows = threads_for(session.user_id, session.flavour)
     if not arg:
         if not rows:
-            console.print("[dim]No indexed threads yet. /thread new starts one.[/dim]")
+            console.print("[dim]No indexed threads yet — /new starts one.[/dim]")
             return CommandResult()
         console.print("[bold]Threads:[/bold]")
         for i, (t, e) in enumerate(rows, start=1):
@@ -1093,7 +1093,7 @@ def register_builtins(registry: CommandRegistry) -> None:
     )
     registry.register(
         Command("new", "Start a fresh thread (same agent/model).", _new,
-                usage="/new", category="session")
+                usage="/new", interactive_only=True, category="session")
     )
     registry.register(
         Command("user", "List users / switch user (fresh thread).", _user,
