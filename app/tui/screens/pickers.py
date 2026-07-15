@@ -14,7 +14,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from app.onboarding.flow import BACK
+from app.onboarding.flow import BACK, NEW
 
 # B2: every picker gets the same Ctrl+B "go back one step" binding, dismissing
 # the shared BACK sentinel (a plain str, so it fits the existing `str | None`
@@ -110,10 +110,21 @@ class UserPickerScreen(ModalScreen[str | None]):
 
 
 class ThreadPickerScreen(ModalScreen[str | None]):
-    """'+ New thread' (default) above resumable threads; dismisses id or None.
+    """'+ New thread' (default) above resumable threads; dismisses one of:
 
-    A ``ModalScreen`` (Batch P1): centered overlay, dimmed chat behind. An
-    optional ``on_delete`` (thread deletion, Batch 2) wires a destructive Del
+    - a thread id   — resume that thread
+    - ``NEW``       — start a fresh thread
+    - ``BACK``      — Ctrl+B, step back (launch flow only)
+    - ``None``      — Esc/cancel, do nothing
+
+    ``allow_new`` renders the "+ New thread" row. ``esc_starts_new`` says what
+    Esc means, and is SEPARATE from ``allow_new`` on purpose: at launch there is
+    no current thread, so Esc → new is correct; in-chat, Esc must keep the thread
+    you are in. One flag cannot honestly express both, and conflating them is why
+    the row could not simply be enabled in-chat (the row and Esc both dismissed
+    ``None``, so the consumer could not tell "start fresh" from "cancel").
+
+    An optional ``on_delete`` (thread deletion, Batch 2) wires a destructive Del
     key on a highlighted REAL thread row: confirm via ``ConfirmModal``, then
     run the async callback and — on success — drop that row from the
     ``OptionList`` in place, staying open (delete several, then pick one)."""
@@ -122,7 +133,7 @@ class ThreadPickerScreen(ModalScreen[str | None]):
     _NEW = "__new__"
 
     BINDINGS = [
-        Binding("escape", "new_thread", "New thread", show=False),
+        Binding("escape", "escape", "Cancel", show=False),
         _BACK_BINDING,
         Binding("delete", "delete_thread", "Delete", show=True),
     ]
@@ -131,11 +142,13 @@ class ThreadPickerScreen(ModalScreen[str | None]):
         self,
         rows: list[tuple[str, dict]],
         allow_new: bool = True,
+        esc_starts_new: bool = True,
         on_delete: "Callable[[str], Awaitable[bool]] | None" = None,
     ) -> None:
         super().__init__()
         self._rows = rows
         self._allow_new = allow_new
+        self._esc_starts_new = esc_starts_new
         self._on_delete = on_delete
         self._titles = {tid: (e.get("title") or tid) for tid, e in rows}
 
@@ -156,23 +169,25 @@ class ThreadPickerScreen(ModalScreen[str | None]):
             # any Rich-markup-looking brackets literally instead of parsing them.
             yield OptionList(*options, id="thread-list", markup=False)
             hint_bits = ["Enter to choose"]
-            hint_bits.append("Esc for new thread" if self._allow_new else "Esc to cancel")
+            # Keyed on esc_starts_new, NOT allow_new: with the row shown in-chat
+            # (allow_new=True, esc_starts_new=False) the old wording would claim
+            # "Esc for new thread" while Esc actually cancels.
+            hint_bits.append(
+                "Esc for new thread" if self._esc_starts_new else "Esc to cancel"
+            )
             if self._on_delete is not None:
                 hint_bits.append("Del to delete")
             yield Static("  ·  ".join(hint_bits), id="pick-hint")
 
-    def action_new_thread(self) -> None:
-        # allow_new=True: Esc picks "+ New thread" (the default highlighted row).
-        # allow_new=False (in-chat /threads browser, no such row offered): Esc
-        # cancels — both dismiss None, and the consumer already treats None as
-        # "nothing to do" either way (see app.py's _picked_thread / _thread_done).
-        self.dismiss(None)
+    def action_escape(self) -> None:
+        """Esc: start fresh (launch — nothing to cancel to) or cancel (in-chat)."""
+        self.dismiss(NEW if self._esc_starts_new else None)
 
     def on_mount(self) -> None:
         self.query_one("#thread-list", OptionList).focus()
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        self.dismiss(None if event.option.id == self._NEW else str(event.option.id))
+        self.dismiss(NEW if event.option.id == self._NEW else str(event.option.id))
 
     def action_delete_thread(self) -> None:
         """Del on a highlighted REAL thread row -> confirm -> on confirm, run

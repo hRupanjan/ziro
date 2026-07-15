@@ -1,0 +1,103 @@
+"""/new + the in-chat picker's '+ New thread' row (2026-07-15 design)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from textual.app import App, ComposeResult
+from textual.widgets import Static
+
+from app.onboarding.flow import BACK, NEW
+from app.tui.screens.pickers import ThreadPickerScreen
+
+_ROWS: list[tuple[str, dict]] = [
+    ("u1_default_aaa", {"title": "First thread", "agent": "default", "last_at": ""}),
+    ("u1_default_bbb", {"title": "Second thread", "agent": "default", "last_at": ""}),
+]
+
+
+def _host(screen: ThreadPickerScreen) -> App:
+    """Minimal host App so a ModalScreen can be pushed (mirrors test_mcp_panel.py)."""
+
+    class Host(App):
+        result: Any = "__unset__"
+
+        def compose(self) -> ComposeResult:
+            yield Static("host")
+
+        def on_mount(self) -> None:
+            def _done(r: Any) -> None:
+                self.result = r
+
+            self.push_screen(screen, _done)
+
+    return Host()
+
+
+async def test_new_row_dismisses_new_sentinel():
+    # "+ New thread" is the first row and starts highlighted.
+    app = _host(ThreadPickerScreen(_ROWS, allow_new=True, esc_starts_new=False))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.result == NEW
+
+
+async def test_real_row_dismisses_thread_id():
+    app = _host(ThreadPickerScreen(_ROWS, allow_new=True, esc_starts_new=False))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("down")   # off "+ New thread" onto the first real row
+        await pilot.press("enter")
+        await pilot.pause()
+        assert app.result == "u1_default_aaa"
+
+
+async def test_esc_cancels_when_esc_starts_new_false():
+    # In-chat: Esc must KEEP the current thread → None, never NEW.
+    app = _host(ThreadPickerScreen(_ROWS, allow_new=True, esc_starts_new=False))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.result is None
+
+
+async def test_esc_starts_new_when_flag_set():
+    # Launch: Esc means "+ New thread" (today's behavior), now spelled NEW.
+    app = _host(ThreadPickerScreen(_ROWS, allow_new=True, esc_starts_new=True))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.result == NEW
+
+
+async def test_ctrl_b_dismisses_back():
+    app = _host(ThreadPickerScreen(_ROWS, allow_new=True, esc_starts_new=False))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert app.result == BACK
+
+
+async def test_hint_tracks_esc_semantics_not_allow_new():
+    # The hint must not lie: allow_new=True + esc_starts_new=False → "Esc to cancel".
+    app = _host(ThreadPickerScreen(_ROWS, allow_new=True, esc_starts_new=False))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        hint = str(app.screen.query_one("#pick-hint", Static).render())
+        assert "cancel" in hint.lower()
+        assert "new thread" not in hint.lower()
+
+
+async def test_allow_new_false_hides_row():
+    app = _host(ThreadPickerScreen(_ROWS, allow_new=False, esc_starts_new=False))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        # No "+ New thread" row → the first row IS a real thread.
+        assert app.result == "u1_default_aaa"
