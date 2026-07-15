@@ -358,4 +358,48 @@ async def test_delete_thread_closes_the_deleted_threads_session(monkeypatch):
     closed = _closes(monkeypatch)
     r = _runner(monkeypatch)
     await r.delete_thread("u_default_OTHER")
-    assert "u_default_OTHER" in closed
+    # Exactly one close: the deleted thread's, and NOT the current thread's too.
+    assert closed == ["u_default_OTHER"]
+
+
+async def test_delete_thread_current_thread_closes_bash_session_twice_benignly(monkeypatch):
+    """Deleting the CURRENT thread closes its bash session twice: once
+    explicitly for the deleted id, and once via new_thread() (which itself
+    calls _close_bash_session() reading self.thread_id BEFORE it is
+    reassigned — still the same, just-deleted id). This double-close is
+    deliberate and benign, not a bug to "fix": close_bash_session is a
+    ``_SESSIONS.pop(tid, None)``, so the second call is a no-op, and
+    ``PersistentBashSession.close`` is independently idempotent."""
+    from tests.test_runner_coupling import _runner
+
+    async def _fake_del(tid, checkpointer=None):
+        return True
+
+    monkeypatch.setattr("ziro.memory.checkpointer.delete_thread", _fake_del)
+    closed = _closes(monkeypatch)
+    r = _runner(monkeypatch)
+    current = r.thread_id
+    await r.delete_thread(current)
+    assert closed == [current, current]
+    assert r.thread_id != current
+
+
+async def test_chat_session_delete_thread_closes_the_deleted_threads_session(monkeypatch):
+    """ChatSession.delete_thread (commit 3443740) gained the same close-the-
+    deleted-thread's-bash-session cleanup TurnRunner.delete_thread already
+    had — mirrors test_delete_thread_closes_the_deleted_threads_session above,
+    for the ChatSession driver."""
+    from tests.test_commands import make_session
+
+    async def _fake_del(tid, checkpointer=None):
+        return True
+
+    monkeypatch.setattr("ziro.memory.checkpointer.delete_thread", _fake_del)
+    closed = _closes(monkeypatch)
+    s = make_session()
+    current = s.thread_id
+    ok = await s.delete_thread("u1_researcher_OTHER")
+
+    assert ok is True
+    assert closed == ["u1_researcher_OTHER"]
+    assert s.thread_id == current  # unchanged — not the current thread
