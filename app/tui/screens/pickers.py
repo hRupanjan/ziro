@@ -135,10 +135,16 @@ class ThreadPickerScreen(ModalScreen[str | None]):
     ``OptionList`` in place, staying open (delete several, then pick one)."""
 
     DEFAULT_CSS = _BOX_CSS.format(cls="ThreadPickerScreen")
-    _NEW = "__new__"
+    # The "+ New thread" row's Option id IS the NEW sentinel — deliberately the
+    # SAME object as app.onboarding.flow.NEW, not a same-valued lookalike. Two
+    # independently-declared "__new__" strings would make on_option_list_option_selected's
+    # special case correct only by string-coincidence, and no test could tell
+    # that apart from a mutant that drops the special case entirely (dismissing
+    # `str(event.option.id)` unconditionally also yields "__new__" for this row).
+    _NEW = NEW
 
     BINDINGS = [
-        Binding("escape", "escape", "Cancel", show=False),
+        Binding("escape", "escape", "Cancel / new thread", show=False),
         _BACK_BINDING,
         Binding("delete", "delete_thread", "Delete", show=True),
     ]

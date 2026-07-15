@@ -36,12 +36,28 @@ def _host(screen: ThreadPickerScreen) -> App:
 
 async def test_new_row_dismisses_new_sentinel():
     # "+ New thread" is the first row and starts highlighted.
+    #
+    # What this pins, and what it doesn't: pickers.py's `_NEW` is now `_NEW = NEW`
+    # (the SAME object as app.onboarding.flow.NEW), not an independently-declared
+    # "__new__" literal that happened to share a value by coincidence. Because of
+    # that, the special-case branch in on_option_list_option_selected (`NEW if
+    # event.option.id == self._NEW else str(event.option.id)`) is now
+    # mathematically equivalent to unconditionally dismissing `str(event.option.id)`
+    # for THIS row — verified by temporarily deleting the special case and
+    # confirming this test still passed (see nt-task-1-report.md; a genuinely
+    # equivalent mutation, not a coverage gap, since collapsing the shadow constant
+    # is exactly what makes _NEW and NEW unable to silently diverge). So the `is`
+    # check below is the real pin: it fails if `_NEW` is ever redefined as a fresh,
+    # differently-valued literal (reintroducing the original coincidence bug).
+    # test_real_row_dismisses_thread_id pins the complementary case — a REAL row's
+    # id passes through dismiss() unchanged.
     app = _host(ThreadPickerScreen(_ROWS, allow_new=True, esc_starts_new=False))
     async with app.run_test() as pilot:
         await pilot.pause()
         await pilot.press("enter")
         await pilot.pause()
         assert app.result == NEW
+        assert app.result is NEW
 
 
 async def test_real_row_dismisses_thread_id():
@@ -101,3 +117,16 @@ async def test_allow_new_false_hides_row():
         await pilot.pause()
         # No "+ New thread" row → the first row IS a real thread.
         assert app.result == "u1_default_aaa"
+
+
+async def test_esc_starts_new_by_default_at_launch():
+    """Binding constraint: the launch picker's DEFAULTS must reproduce today —
+    Esc starts a fresh thread. Every other test passes esc_starts_new explicitly,
+    so without this the default resolution is unpinned (a False default passed
+    the whole suite)."""
+    app = _host(ThreadPickerScreen(_ROWS))   # no flags — launch defaults
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("escape")
+        await pilot.pause()
+        assert app.result == NEW
