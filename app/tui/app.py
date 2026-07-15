@@ -1127,22 +1127,12 @@ class ZiroTUI(App):
 
             if arg == "new":
                 # Absorbs the retired /clear: start a fresh thread, same agent/model.
-                async def _apply_new() -> None:
-                    assert self.runner is not None
-                    self.runner.new_thread()
-                    await self.runner._resync_plugin_mcp()
-                    self._refresh_plugin_sidebar()
-                    log.clear()
-                    self._refresh_footer()
-                    await self._refresh_usage()  # fresh thread → reset tokens + hide meter
-                    log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
-
                 if self._defer_or_run(
                     "[dim]new thread queued — starts when this turn finishes[/dim]",
-                    "new thread", lambda: _apply_new(),
+                    "new thread", lambda: self._start_new_thread(),
                 ):
                     return True
-                await _apply_new()
+                await self._start_new_thread()
                 return True
             if not arg:
                 from app.onboarding.flow import BACK
@@ -1904,6 +1894,25 @@ class ZiroTUI(App):
             # recurse.
             if self._deferred_actions:
                 await self._drain_deferred_actions()
+
+    async def _start_new_thread(self) -> None:
+        """Start a fresh thread on the same agent/model — the ONE implementation
+        behind every entry point: ``/new``, ``Ctrl+N``, the in-chat picker's
+        "+ New thread" row, and ``/thread new`` (which absorbed the retired
+        ``/clear``).
+
+        Order matters: mint the thread first so ``_resync_plugin_mcp`` and the
+        sidebar reconcile against the NEW thread's active plugin set, then clear
+        the transcript and reset the footer/meter so no stale state survives."""
+        assert self.runner is not None
+        self.runner.new_thread()
+        await self.runner._resync_plugin_mcp()
+        self._refresh_plugin_sidebar()
+        log = self.query_one(TranscriptLog)
+        log.clear()
+        self._refresh_footer()
+        await self._refresh_usage()  # fresh thread → reset tokens + hide meter
+        log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
 
     def _defer_or_run(
         self,
