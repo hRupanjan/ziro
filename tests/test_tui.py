@@ -2646,7 +2646,16 @@ async def test_ctrl_s_recovers_a_turn_stuck_on_an_approval_modal():
 @dataclass
 class _ErroringWhileModalOpenRunner(_FakeRunner):
     """A turn that opens an approval modal and then dies with an error while it is
-    still on the stack — the modal must not be left orphaned."""
+    still on the stack — the modal must not be left orphaned.
+
+    The turn errors only once ``modal_seen`` is set (the test sets it after it has
+    observed the modal). A fixed sleep here instead would make the modal's presence a
+    wall-clock window: on a loaded machine the test's poll — which shares the UI loop
+    with the push AND the error-path pop — can be starved past it and never see the
+    modal at all. A ``threading.Event`` because the runner runs on the graph loop's
+    own thread."""
+
+    modal_seen: threading.Event = field(default_factory=threading.Event)
 
     async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
         self.runs.append(human)
@@ -2659,7 +2668,9 @@ class _ErroringWhileModalOpenRunner(_FakeRunner):
         resp = renderer(req)
         if hasattr(resp, "__await__"):
             asyncio.ensure_future(resp)   # show the modal, don't await the human
-            await asyncio.sleep(0.3)
+            deadline = time.monotonic() + 5.0
+            while not self.modal_seen.is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.01)  # bounded: still errors if the modal never shows
             raise RuntimeError("boom while modal open")
         return TurnResult(thread_id=self.thread_id, agent_id="fake", reply="x")
 
@@ -2671,11 +2682,12 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
     t = threading.Thread(target=loop.run_forever, daemon=True)
     t.start()
     try:
-        app = ZiroTUI(_ErroringWhileModalOpenRunner(), graph_loop=loop)
+        runner = _ErroringWhileModalOpenRunner()
+        app = ZiroTUI(runner, graph_loop=loop)
         async with app.run_test() as pilot:
-            # Wall-clock bounded waits: the runner sleeps 0.3s of REAL time before it
-            # raises, so a fixed frame count (100 `pilot.pause()`s) can elapse before
-            # the turn even errors on a fast machine — poll against a real deadline.
+            # Wall-clock bounded waits: the turn errors in REAL time on the graph loop's
+            # thread, so a fixed frame count (100 `pilot.pause()`s) can elapse before the
+            # turn even errors on a fast machine — poll against a real deadline.
             async def _wait_until(pred, timeout: float = 5.0) -> bool:
                 deadline = time.monotonic() + timeout
                 while time.monotonic() < deadline:
@@ -2690,6 +2702,7 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
             await pilot.press("enter")
             assert await _wait_until(lambda: isinstance(app.screen, ApprovalModal)), \
                 "approval modal never shown"
+            runner.modal_seen.set()  # observed → let the turn error underneath it
 
             # Then the turn errors (mid-modal) and _drive's finally must pop the modal.
             await _wait_until(
