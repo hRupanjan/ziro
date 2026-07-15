@@ -170,6 +170,18 @@ class TranscriptLog(RichLog):
         """True when the view is pinned to (or has never left) the bottom."""
         return self.scroll_offset.y >= self.max_scroll_y - 1
 
+    def _pin_bottom(self) -> None:
+        """Jump to the bottom NOW.
+
+        ``immediate=True`` because Textual otherwise defers the scroll until after
+        the next screen refresh, leaving the view behind the content it was asked to
+        follow. ``RichLog`` keeps ``virtual_size`` current on every write, so there
+        is nothing to wait for. Before the widget is sized its writes are deferred
+        renders — no viewport to scroll (and no app to scroll it).
+        """
+        if self.is_mounted:
+            self.scroll_end(animate=False, immediate=True)
+
     def write(self, content: Any, *args: Any, **kwargs: Any) -> "TranscriptLog":
         """Write, but only auto-scroll when the reader is already at the bottom.
 
@@ -197,7 +209,7 @@ class TranscriptLog(RichLog):
         follow = self._at_bottom() if explicit is None else bool(explicit)
         super().write(content, *arglist, **kwargs)
         if follow:
-            self.scroll_end(animate=False)
+            self._pin_bottom()
         return self
 
     def add_user(self, text: str) -> None:
@@ -209,7 +221,7 @@ class TranscriptLog(RichLog):
         self.write("", scroll_end=False)  # blank-line rhythm between turns
         self.write(f"[b][{amber}]you[/{amber}][/b]", scroll_end=False)
         self.write(Markdown(text), scroll_end=False)
-        self.scroll_end(animate=False)
+        self._pin_bottom()
 
     def add_agent(self, text: str) -> None:
         steel = active().secondary
@@ -222,7 +234,7 @@ class TranscriptLog(RichLog):
         self.write(f"[b][{steel}]agent[/{steel}][/b]", scroll_end=False)
         self.write(Markdown(text), scroll_end=False)
         if follow:
-            self.scroll_end(animate=False)
+            self._pin_bottom()
 
     def commit_reasoning(self, seconds: float) -> None:
         """Append the collapsed one-line reasoning summary to scrollback."""

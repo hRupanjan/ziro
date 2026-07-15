@@ -2084,14 +2084,19 @@ class ZiroTUI(App):
         except asyncio.CancelledError:
             # /stop or Ctrl+S cancelled the turn — keep any partial streamed work,
             # then report. (reset_langfuse as before.)
-            live = self.query_one(LiveTurn)
-            log = self.query_one(TranscriptLog)
-            if live.has_answer:
-                log.add_agent(live.take_answer())
-            else:
-                self._commit_reasoning_if_open(log, live)
-            live.clear()
-            log.write("[dim]■ stopped[/dim]")
+            # A shutdown-time cancellation arrives after the widgets are gone, so the
+            # reporting is best-effort: raising here would surface as a worker error.
+            try:
+                live = self.query_one(LiveTurn)
+                log = self.query_one(TranscriptLog)
+                if live.has_answer:
+                    log.add_agent(live.take_answer())
+                else:
+                    self._commit_reasoning_if_open(log, live)
+                live.clear()
+                log.write("[dim]■ stopped[/dim]")
+            except Exception:  # noqa: BLE001 — app tearing down; nothing to report to
+                pass
             # The cancelled run left the langfuse tracer mid-span; swap in a fresh
             # handler so later turns trace cleanly (see TurnRunner.reset_langfuse).
             if self.runner is not None:
