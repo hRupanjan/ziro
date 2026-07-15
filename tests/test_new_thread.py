@@ -180,3 +180,46 @@ async def test_in_chat_picker_esc_keeps_current_thread(monkeypatch, tmp_path):
         await pilot.press("escape")
         await pilot.pause()
         assert app.runner.new_thread_calls == 0
+
+
+# --------------------------------------------------------------------------- #
+# /new + Ctrl+N in the TUI
+# --------------------------------------------------------------------------- #
+
+
+async def test_slash_new_starts_fresh_thread():
+    from app.tui.app import ZiroTUI
+    from tests.test_tui import _FakeRunner
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        handled = await app._handle_command("/new")
+        await pilot.pause()
+        assert handled is True
+        assert app.runner.new_thread_calls == 1
+
+
+async def test_ctrl_n_starts_fresh_thread():
+    from app.tui.app import ZiroTUI
+    from tests.test_tui import _FakeRunner
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+n")
+        await pilot.pause()
+        await pilot.pause()
+        assert app.runner.new_thread_calls == 1
+
+
+async def test_ctrl_n_inert_while_engine_booting():
+    """F26: engine-bound keys must no-op before the runner is attached
+    (_launch_tui constructs ZiroTUI(runner=None) and attaches later)."""
+    from app.tui.app import ZiroTUI
+
+    app = ZiroTUI(None)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+n")   # must not raise
+        await pilot.pause()

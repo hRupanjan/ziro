@@ -1773,6 +1773,10 @@ async def test_tui_thread_new_and_retired_hints():
         await pilot.pause()
 
         handled = await app._handle_command("/thread new")
+        # /thread new now routes through action_new_thread(), which runs the
+        # switch as a fire-and-forget worker (like /agent, /model, /thread <id>)
+        # instead of a direct await — wait for it before asserting.
+        await app.workers.wait_for_complete()
         assert handled is True
         assert runner.new_thread_calls == 1
         assert "fresh thread" in _transcript_text(app).lower()

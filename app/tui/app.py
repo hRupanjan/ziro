@@ -115,6 +115,15 @@ class ZiroTUI(App):
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
         Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
+        # Fresh thread (also via /new, the picker's "+ New thread" row, and
+        # /thread new). Deliberately NOT priority: ctrl+n is unbound on
+        # TextArea/Input/OptionList (verified), so nothing swallows it, and a
+        # non-priority app binding is excluded from a pushed ModalScreen's
+        # binding chain — which is what we want here (Ctrl+N must not mint a
+        # thread out from under an open approval modal). Contrast ctrl+s/ctrl+c
+        # above, which are priority precisely BECAUSE they must reach the App
+        # from a modal.
+        Binding("ctrl+n", "new_thread", "New thread", show=False),
         # Scroll the transcript from anywhere — the input always holds focus, so the
         # RichLog's own scroll keys never fire. Priority so they reach the transcript
         # even while typing / while a turn is busy; disabled (fall through) when a
@@ -761,7 +770,7 @@ class ZiroTUI(App):
         ):
             return
         # clear=False: _start_new_thread() clears the transcript itself.
-        self._switch(self._start_new_thread(), "new thread", clear=False)
+        self._switch(self._start_new_thread(), "Started a fresh thread", clear=False)
 
     def action_open_mcp(self) -> None:
         """Ctrl+O (or /mcp): open the MCP control panel over the live manager.
@@ -1140,17 +1149,17 @@ class ZiroTUI(App):
         if name in ("plugins", "plugin") and arg.split(" ", 1)[0].lower() in ("", "list"):
             self.action_open_plugins()
             return True
+        if name == "new":
+            self.action_new_thread()
+            return True
         if name in ("thread", "threads", "resume"):
             from ziro.state.threads_index import threads_for
 
             if arg == "new":
-                # Absorbs the retired /clear: start a fresh thread, same agent/model.
-                if self._defer_or_run(
-                    "[dim]new thread queued — starts when this turn finishes[/dim]",
-                    "new thread", lambda: self._start_new_thread(),
-                ):
-                    return True
-                await self._start_new_thread()
+                # Absorbs the retired /clear. Routes through the SAME shared entry
+                # point as /new, Ctrl+N, and the picker's "+ New thread" row, so all
+                # four spellings of one action produce identical output.
+                self.action_new_thread()
                 return True
             if not arg:
                 from app.onboarding.flow import BACK, NEW
@@ -1925,7 +1934,13 @@ class ZiroTUI(App):
 
         Order matters: mint the thread first so ``_resync_plugin_mcp`` and the
         sidebar reconcile against the NEW thread's active plugin set, then clear
-        the transcript and reset the footer/meter so no stale state survives."""
+        the transcript and reset the footer/meter so no stale state survives.
+
+        Does NOT write its own completion notice — every caller reaches this
+        through ``_switch``/``_switch_worker`` (``action_new_thread``, which
+        ``/new``, ``Ctrl+N``, and ``/thread new`` all delegate to), which is the
+        sole announcer. That keeps every spelling of "start a fresh thread"
+        producing byte-identical transcript output."""
         assert self.runner is not None
         self.runner.new_thread()
         await self.runner._resync_plugin_mcp()
@@ -1934,7 +1949,6 @@ class ZiroTUI(App):
         log.clear()
         self._refresh_footer()
         await self._refresh_usage()  # fresh thread → reset tokens + hide meter
-        log.write(f"[dim]Started a fresh thread: {self.runner.thread_id}[/dim]")
 
     def _defer_or_run(
         self,
