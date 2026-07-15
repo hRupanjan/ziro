@@ -117,6 +117,10 @@ class McpManager:
         # were ingested at, so a stale-call retry can dedup concurrent reconnects.
         self._generation: dict[str, int] = {}
         self._lock = asyncio.Lock()  # serialize topology mutations
+        # Serializes the (threaded) index refresh; see _safe_index. Distinct from
+        # _lock: connect_all fans out _connect_locked concurrently under ONE hold of
+        # _lock, so _lock does not serialize the siblings' index calls.
+        self._index_lock = asyncio.Lock()
 
     # ---- public API (F17 contract) --------------------------------------
     async def connect(self, server_name: str) -> ServerStatus:
@@ -132,7 +136,7 @@ class McpManager:
                 )
             await self._close_session(server_name)
             reingest_mcp_server(self._registry, server_name, [])  # pure removal
-            self._safe_index()
+            await self._safe_index()
             self._status[server_name] = st.model_copy(
                 update={
                     "state": "disconnected",
@@ -266,7 +270,7 @@ class McpManager:
                 for t in tools
             ]
             reingest_mcp_server(self._registry, server_name, tools)
-            self._safe_index()
+            await self._safe_index()
             return self._mark(
                 server_name,
                 state="connected",
@@ -279,7 +283,7 @@ class McpManager:
             logger.warning("MCP '{}' connect failed: {}", server_name, exc)
             await self._close_session(server_name)
             reingest_mcp_server(self._registry, server_name, [])
-            self._safe_index()
+            await self._safe_index()
             return self._mark(
                 server_name,
                 state="error",
@@ -449,12 +453,26 @@ class McpManager:
             except Exception as exc:
                 logger.warning("MCP '{}' session close error (ignored): {}", server_name, exc)
 
-    def _safe_index(self) -> None:
-        """Refresh the semantic search index; never let an index error escape."""
-        try:
-            self._registry.index_descriptions()
-        except Exception as exc:
-            logger.warning("MCP index refresh failed (ignored): {}", exc)
+    async def _safe_index(self) -> None:
+        """Refresh the semantic search index; never let an index error escape.
+
+        Runs in a worker thread: ``index_descriptions`` is synchronous and blocks for
+        as long as the embedding model takes to load (tens of seconds cold) plus the
+        embed of every descriptor. On the event loop that freezes every SIBLING
+        server's in-flight connect — their handshakes starve, blow their own timeouts,
+        and land in state="error" — so the first server to connect used to knock the
+        rest offline whenever it beat the background embedding warm (F24). That race
+        is why startup MCP failures looked random.
+
+        The dedicated lock keeps indexing one-at-a-time (it rewrites the whole
+        collection; concurrent writers would race), which the blocking call used to
+        get for free from the GIL. Held only around the index, never around a connect.
+        """
+        async with self._index_lock:
+            try:
+                await asyncio.to_thread(self._registry.index_descriptions)
+            except Exception as exc:
+                logger.warning("MCP index refresh failed (ignored): {}", exc)
 
     def _tool_specs(self, server_name: str) -> list[ToolSpec]:
         """Peekable per-tool metadata for ``server_name`` from this manager's own
