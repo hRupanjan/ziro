@@ -123,7 +123,7 @@ def is_stop_command(line: str) -> bool:
 # Shared so every front-end agrees on the set.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
-    "user", "voice", "agent", "model", "capability", "cap",
+    "user", "voice", "agent", "model", "capability", "cap", "new",
 })
 
 
@@ -318,6 +318,15 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
     session.pending_coro = _resume_thread(session, tid, agent, console)
     console.print(f"[dim]thread → {tid}[/dim]")
     return CommandResult(handled=True)
+
+
+def _new(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/new — start a fresh thread on the same agent/model.
+
+    The dedicated spelling of ``/thread new`` (which absorbed the retired
+    ``/clear``). Delegates rather than duplicating, so the two can never drift.
+    Takes no argument; anything trailing is ignored."""
+    return _thread(session, "new", console)
 
 
 def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -1081,6 +1090,10 @@ def register_builtins(registry: CommandRegistry) -> None:
         Command("thread", "Browse / resume / start / delete threads.", _thread,
                 usage="/thread [n|id|new|delete <n|id>]", aliases=("threads", "resume"),
                 category="session")
+    )
+    registry.register(
+        Command("new", "Start a fresh thread (same agent/model).", _new,
+                usage="/new", category="session")
     )
     registry.register(
         Command("user", "List users / switch user (fresh thread).", _user,

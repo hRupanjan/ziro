@@ -876,12 +876,13 @@ def test_both_entry_points_use_register_builtins():
     # the shipped set: /clear/theme retired, /threads collapsed into /thread as
     # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
     # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
-    # adds /plugins + /reload-plugins (18).
+    # adds /plugins + /reload-plugins; /new is the dedicated spelling of
+    # /thread new (2026-07-15) (19).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
-        "plugins", "reload-plugins",
+        "plugins", "reload-plugins", "new",
     }
 
 
@@ -1362,3 +1363,36 @@ def test_repl_resume_renders_plugin_chip(monkeypatch):
     asyncio.run(_print_resume_history(s, con))
     assert "▶ plugin · mp:go — x" in con.text
     assert "BIG TEMPLATE" not in con.text
+
+
+def test_new_command_starts_fresh_thread():
+    # /new is the dedicated spelling of /thread new (2026-07-15 design).
+    s = make_session()
+    old = s.thread_id
+    s.commands.get("new").handler(s, "", FakeConsole())
+    assert s.thread_id != old
+    assert s.config["configurable"]["thread_id"] == s.thread_id
+
+
+def test_new_and_thread_new_are_equivalent():
+    # Both spellings must run ONE implementation — no drift.
+    a, b = make_session(), make_session()
+    a.commands.get("new").handler(a, "", FakeConsole())
+    b.commands.get("thread").handler(b, "new", FakeConsole())
+    assert a.thread_id != "u1_researcher_abc123"
+    assert b.thread_id != "u1_researcher_abc123"
+
+
+def test_new_is_safe_while_busy():
+    # /new mid-turn must DEFER like /thread new, not be dropped by the busy guard.
+    from app.commands.builtins import is_safe_while_busy
+
+    assert is_safe_while_busy("/new")
+
+
+def test_new_registered_under_session_category():
+    s = make_session()
+    cmd = s.commands.get("new")
+    assert cmd is not None
+    assert cmd.category == "session"
+    assert cmd.source == "builtin"
