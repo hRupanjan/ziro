@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from loguru import logger
 
 import ziro.memory.project_memory as pm
 
@@ -106,3 +107,95 @@ def test_inherit_false_isolates(tmp_path: Path):
     )
     pm.write_fact("only-parent", "d", "b", workspace=main)
     assert pm.read_facts(wt, inherit=False) == []
+
+
+def test_slug_collision_warns(tmp_path: Path):
+    """Two facts with different names that collide to the same slug should warn."""
+    ws = _ws(tmp_path)
+    # Write first fact
+    pm.write_fact("Foo!Bar", "first", "body1", workspace=ws)
+    # Write second fact with different name but same slug
+    # Capture loguru messages
+    messages = []
+
+    def capture_sink(message):
+        messages.append(message)
+
+    handler_id = logger.add(capture_sink, level="WARNING")
+    try:
+        pm.write_fact("foo bar", "second", "body2", workspace=ws)
+    finally:
+        logger.remove(handler_id)
+    # Check that a warning was logged about the collision
+    assert any("slug collision" in msg.record["message"] for msg in messages)
+    # Verify the second write still landed (no block)
+    facts = pm.read_facts(ws)
+    assert len(facts) == 1
+    assert facts[0].name == "foo bar"
+    assert facts[0].description == "second"
+
+
+def test_same_name_overwrite_is_silent(tmp_path: Path):
+    """Overwriting the same fact by name should not warn about collision."""
+    ws = _ws(tmp_path)
+    pm.write_fact("samename", "desc1", "body1", workspace=ws)
+    # Capture loguru messages
+    messages = []
+
+    def capture_sink(message):
+        messages.append(message)
+
+    handler_id = logger.add(capture_sink, level="WARNING")
+    try:
+        pm.write_fact("samename", "desc2", "body2", workspace=ws)
+    finally:
+        logger.remove(handler_id)
+    # Check no collision warning was logged
+    assert not any("slug collision" in msg.record["message"] for msg in messages)
+    # Verify the update happened
+    facts = pm.read_facts(ws)
+    assert len(facts) == 1
+    assert facts[0].name == "samename"
+    assert facts[0].description == "desc2"
+
+
+def test_malformed_warning_deduped(tmp_path: Path):
+    """Malformed file warning should only appear once across multiple calls."""
+    ws = _ws(tmp_path)
+    from ziro.core.paths import memory_layers
+
+    # Create a malformed file directly
+    mem_dir = memory_layers(ws)[0]
+    mem_dir.mkdir(parents=True, exist_ok=True)
+    (mem_dir / "broken.md").write_text("no frontmatter here", encoding="utf-8")
+    # Clear the dedup set to test
+    pm._WARNED_MALFORMED_PATHS.clear()
+    # First read_facts call - capture messages
+    messages_first = []
+
+    def capture_sink(message):
+        messages_first.append(message)
+
+    handler_id = logger.add(capture_sink, level="WARNING")
+    try:
+        pm.read_facts(ws)
+    finally:
+        logger.remove(handler_id)
+    count_first = sum(1 for m in messages_first if "malformed file" in m.record["message"])
+    assert count_first == 1, f"Expected 1 warning on first call, got {count_first}"
+    # Second read_facts call - capture messages
+    messages_second = []
+
+    def capture_sink2(message):
+        messages_second.append(message)
+
+    handler_id = logger.add(capture_sink2, level="WARNING")
+    try:
+        pm.read_facts(ws)
+    finally:
+        logger.remove(handler_id)
+    count_second = sum(1 for m in messages_second if "malformed file" in m.record["message"])
+    assert count_second == 0, f"Expected 0 warnings on second call, got {count_second}"
+    # Verify the path is in the dedup set
+    broken_path = str(memory_layers(ws)[0] / "broken.md")
+    assert broken_path in pm._WARNED_MALFORMED_PATHS

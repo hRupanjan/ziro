@@ -21,6 +21,7 @@ from ziro.state.fileio import atomic_write_text
 
 _VALID_TYPES = {"convention", "constraint", "goal", "reference"}
 _FRONTMATTER = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
+_WARNED_MALFORMED_PATHS: set[str] = set()  # Track paths already warned about malformed content
 
 
 @dataclass
@@ -45,7 +46,10 @@ def _parse(path: Path, layer: int) -> Fact | None:
         return None
     m = _FRONTMATTER.match(text)
     if not m:
-        logger.warning("project memory: skipping malformed file {}", path)
+        path_str = str(path)
+        if path_str not in _WARNED_MALFORMED_PATHS:
+            logger.warning("project memory: skipping malformed file {}", path)
+            _WARNED_MALFORMED_PATHS.add(path_str)
         return None
     meta: dict[str, str] = {}
     for line in m.group(1).splitlines():
@@ -78,6 +82,18 @@ def write_fact(
         type_ = "convention"
     layer0 = memory_layers(workspace)[0]
     path = layer0 / f"{_slug(name)}.md"
+
+    # Check for slug collision: if file exists and has a different name, warn
+    if path.is_file():
+        existing_fact = _parse(path, 0)
+        if existing_fact is not None and existing_fact.name != name:
+            logger.warning(
+                "project memory: slug collision at {} — existing name '{}' differs from incoming '{}'",
+                path,
+                existing_fact.name,
+                name,
+            )
+
     doc = (
         f"---\nname: {name}\ndescription: {description}\ntype: {type_}\n---\n{body}\n"
     )
