@@ -11,6 +11,7 @@ import pytest
 from app.commands.builtins import register_builtins
 from app.commands.registry import Command, CommandRegistry, CommandResult
 from app.commands.session import ChatSession
+from ziro.core.paths import resolve_workspace_root
 
 
 # --------------------------------------------------------------------------- #
@@ -396,6 +397,10 @@ def test_make_config_shape():
         "thread_id": "u1_researcher_abc123",
         "user_id": "u1",
         "agent_id": "researcher",
+        # project-memory/scratch (2026-07-15): the turn config now carries an
+        # explicit workspace (gateway seam) so memory/scratch resolve per-
+        # workspace instead of reading process cwd.
+        "workspace": str(resolve_workspace_root()),
         # flavour-core (Phase C): no flavour was passed to make_session() here —
         # graph nodes fall back to keying memory on agent_id.
         "flavour": None,
