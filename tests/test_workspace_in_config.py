@@ -41,6 +41,11 @@ class _FakeProfile:
     def load_mcp_config(self):
         return {}
 
+    def load_fs_config(self):
+        from ziro.fs.models import FsConfig
+
+        return FsConfig()
+
 
 def test_chat_session_config_carries_live_workspace(monkeypatch, tmp_path):
     """ChatSession._make_config() must set configurable['workspace'] to the

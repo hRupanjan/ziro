@@ -40,6 +40,11 @@ def _make_runner(monkeypatch, *, interactive):
 
             return CompactionConfig()
 
+        def load_fs_config(self):
+            from ziro.fs.models import FsConfig
+
+            return FsConfig()
+
     prof = _Prof()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
     monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: prof)

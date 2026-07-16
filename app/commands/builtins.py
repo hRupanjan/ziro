@@ -732,6 +732,48 @@ def _memory(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _scratch_command_text(arg: str, thread_id: str, workspace: Path) -> str:
+    """Pure text helper for ``/scratch``: list the current thread's scratch
+    files w/ sizes (bare), ``clear`` (wipe it), or ``path`` (its real
+    directory). No console/session dependency so it is directly
+    unit-testable, mirroring ``_memory_command_text``."""
+    from ziro.fs.scratch import (
+        clear_thread_scratch,
+        resolve_scratch_path,  # noqa: F401 (kept for symmetry / future use)
+        scratch_size_bytes,
+    )
+    from ziro.core.paths import resolve_scratch_dir
+
+    arg = arg.strip()
+    base = resolve_scratch_dir(thread_id, workspace)
+    if arg == "path":
+        return str(base)
+    if arg == "clear":
+        n = clear_thread_scratch(thread_id, workspace)
+        return f"Scratch cleared ({n} bytes)."
+    if not base.is_dir():
+        return "Scratch is empty."
+    lines = []
+    for f in sorted(base.rglob("*")):
+        if f.is_file():
+            lines.append(f"  {f.relative_to(base).as_posix()}  ({f.stat().st_size} bytes)")
+    total = scratch_size_bytes(thread_id, workspace)
+    if not lines:
+        return "Scratch is empty."
+    return f"Scratch ({total} bytes):\n" + "\n".join(lines)
+
+
+def _scratch(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/scratch: list the current thread's tmp:// scratch files / clear them /
+    show the real path. Reads/mutates the on-disk scratch dir directly (no
+    graph/model call), mirroring ``/memory``."""
+    from ziro.core.paths import resolve_workspace_root
+
+    ws = resolve_workspace_root()
+    console.print(_scratch_command_text(arg, session.thread_id, ws))
+    return CommandResult()
+
+
 def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/reload-skills: force a re-index of the skills vector store across the F39
     layer roots (project → global → bundled), so a skill added/edited/removed since
@@ -1179,6 +1221,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("memory", "List / forget project memory facts (or show the path).",
                 _memory, usage="/memory [forget <name>|path]", category="tools")
+    )
+    registry.register(
+        Command("scratch", "List / clear the thread's tmp:// scratch files (or show the path).",
+                _scratch, usage="/scratch [clear|path]", category="tools")
     )
     registry.register(
         Command("plugins", "List plugins; install / enable / disable / marketplace.",

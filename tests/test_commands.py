@@ -882,13 +882,13 @@ def test_both_entry_points_use_register_builtins():
     # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
     # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
     # adds /plugins + /reload-plugins; /new is the dedicated spelling of
-    # /thread new (2026-07-15); /memory (D8) lists/forgets project-memory facts
-    # (2026-07-16) (20).
+    # /thread new (2026-07-15); /memory (D8) lists/forgets project-memory facts;
+    # /scratch (2026-07-16) lists/clears the thread's tmp:// scratch dir (21).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
-        "plugins", "reload-plugins", "new", "memory",
+        "plugins", "reload-plugins", "new", "memory", "scratch",
     }
 
 

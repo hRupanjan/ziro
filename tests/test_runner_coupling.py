@@ -17,6 +17,10 @@ class _Profile:
         from ziro.io.attachments import AttachmentConfig
         return AttachmentConfig()
 
+    def load_fs_config(self):
+        from ziro.fs.models import FsConfig
+        return FsConfig()
+
 
 def _runner(monkeypatch, **kw):
     # no thread storage by default
@@ -122,6 +126,10 @@ def test_switch_agent_keeps_explicit_model_override(monkeypatch):
         def load_attachment_config(self):
             from ziro.io.attachments import AttachmentConfig
             return AttachmentConfig()
+
+        def load_fs_config(self):
+            from ziro.fs.models import FsConfig
+            return FsConfig()
 
     monkeypatch.setattr("ziro.core.agent_profiles.get_agent_profile",
                         lambda agent_id: _OtherProfile())
