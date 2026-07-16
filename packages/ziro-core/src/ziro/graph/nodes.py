@@ -63,6 +63,7 @@ All tool use is silent. Never announce, narrate, or acknowledge tool calls or th
 
 Available tool namespaces: {namespaces}
 {project_instructions}
+{project_memory}
 Long-term memories about this user:
 {memories}
 """
@@ -88,6 +89,32 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
         )
         return flavour.persona.strip() + role
     return agent_soul
+
+
+def _project_memory_block(mem_cfg, workspace: str | None, subagent: bool) -> str:
+    """The `## Project memory` index block, or "" when disabled / a subagent /
+    empty. Never raises — a load failure degrades to no block."""
+    if subagent or not getattr(mem_cfg, "project_memory_enabled", False):
+        return ""
+    try:
+        from pathlib import Path
+
+        from ziro.memory.project_memory import read_facts, render_index
+
+        ws = Path(workspace) if workspace else None
+        facts = read_facts(ws, inherit=mem_cfg.inherit_from_parent)
+        if not facts:
+            return ""
+        idx = render_index(facts, mem_cfg.max_index_tokens)
+        if not idx:
+            return ""
+        return (
+            "\n## Project memory\n"
+            "Durable facts about THIS project. Use load_project_memory(name) for "
+            "the full text of any entry:\n" + idx + "\n"
+        )
+    except Exception:  # noqa: BLE001 — never break a turn on project memory
+        return ""
 
 
 def _strip_malformed_thinking(messages: list) -> list:
@@ -272,12 +299,17 @@ def make_agent_node(
             if md:
                 project_instructions = "\n## Project instructions (AGENTS.md)\n" + md + "\n"
 
+        project_memory = _project_memory_block(
+            mem_cfg, config["configurable"].get("workspace"), bool(cfg.get("subagent_depth"))
+        )
+
         prompt = BASE_SYSTEM.format(
             intro=intro,
             memories=memory_str,
             namespaces=namespace_str,
             soul_prompt=soul.strip(),
             project_instructions=project_instructions,
+            project_memory=project_memory,
         )
         custom = agent_cfg.get("system_prompt", "")
         if custom:
