@@ -47,6 +47,7 @@ from ziro.graph.state import collect_turn_reply, extract_text
 from ziro.io.attachments import build_human_message, parse_attachments
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
+from ziro.core.paths import resolve_workspace_root
 from ziro.core.thread_titles import maybe_title_thread
 from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
@@ -260,6 +261,9 @@ class TurnRunner:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
+                # Gateway seam: memory/scratch resolvers read this instead of
+                # falling back to process cwd (Task 7).
+                "workspace": str(resolve_workspace_root()),
                 # flavour-core (Phase C): graph nodes key memory/threads by this —
                 # a thread keeps the memory of the flavour it was started under
                 # even after an in-place /agent switch (every agent in a flavour
