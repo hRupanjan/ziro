@@ -65,3 +65,12 @@ def test_unparseable_git_file_single_layer(tmp_path: Path):
     ws.mkdir()
     (ws / ".git").write_text("garbage\n", encoding="utf-8")
     assert paths.memory_layers(ws) == [paths.resolve_project_dir(ws) / "memory"]
+
+
+def test_binary_garbage_git_file_does_not_raise(tmp_path: Path):
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    (ws / ".git").write_bytes(b"gitdir: \xff\xfe\x00garbage")
+    # never raises; degrades to a single (own) layer
+    assert paths._git_main_worktree(ws) is None
+    assert paths.memory_layers(ws) == [paths.resolve_project_dir(ws) / "memory"]

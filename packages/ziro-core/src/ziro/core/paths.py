@@ -171,7 +171,7 @@ def _git_main_worktree(root: Path) -> Path | None:
         if git_root.name != ".git":
             return None
         return git_root.parent
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None
 
 
