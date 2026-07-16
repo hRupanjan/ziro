@@ -149,7 +149,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
         path: str,
         offset: int | None = None,
         limit: int | None = None,
-        config: Annotated[RunnableConfig, InjectedToolArg] = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] | None = None,
     ) -> str:
         """Read a UTF-8 text file from the project and return numbered lines
         (``lineno\\tline``). ``offset`` is the 1-based first line (default 1);
@@ -190,7 +190,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
         glob: str | None = None,
         output_mode: str = "content",
         case_insensitive: bool = False,
-        config: Annotated[RunnableConfig, InjectedToolArg] = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] | None = None,
     ) -> str:
         """Search file contents by regular expression under ``path`` (a directory
         or file, relative to the project root). ``glob`` filters filenames (e.g.
@@ -275,7 +275,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
     def glob_files(
         pattern: str,
         path: str = ".",
-        config: Annotated[RunnableConfig, InjectedToolArg] = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] | None = None,
     ) -> str:
         """Find files by glob pattern (e.g. ``**/*.py``, ``src/*.ts``) under
         ``path`` relative to the project root. Returns matching repo-relative
@@ -326,7 +326,7 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         path: str,
         content: str,
         overwrite: bool = True,
-        config: Annotated[RunnableConfig, InjectedToolArg] = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] | None = None,
     ) -> str:
         """Create or replace a UTF-8 text file under the project root. Writes
         ``content`` verbatim — no shell, no quoting. PREFER THIS over
@@ -376,7 +376,7 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         old: str,
         new: str,
         count: int = 1,
-        config: Annotated[RunnableConfig, InjectedToolArg] = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] | None = None,
     ) -> str:
         """Replace an exact substring ``old`` with ``new`` in a UTF-8 text file.
         Default replaces the first occurrence; ``count<=0`` replaces all. ``old``
