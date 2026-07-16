@@ -29,6 +29,7 @@ this module only introduces the roots and the data partition.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 
@@ -123,6 +124,18 @@ def resolve_workspace_root() -> Path:
     if _is_dev_checkout():
         return PACKAGE_ROOT
     return Path.cwd().resolve()
+
+
+def workspace_key(workspace: Path | None = None) -> str:
+    """A stable, filesystem-safe key naming a workspace: ``<basename>-<8hex>``
+    where the hash is ``sha256`` of the resolved real path. Readable under
+    ``ls``, bounded (no MAX_PATH risk), collision-free across two repos that
+    share a basename. Symlinks normalize (the real path is hashed). This is the
+    primary key for per-project memory and per-workspace scratch, and the join
+    key a gateway uses to enumerate projects."""
+    root = (workspace or resolve_workspace_root()).resolve()
+    digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:8]
+    return f"{root.name}-{digest}"
 
 
 def resolve_config_layers() -> list[Path]:
