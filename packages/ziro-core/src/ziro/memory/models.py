@@ -91,6 +91,11 @@ class MemoryConfig(BaseModel):
     reflect_max_tokens: int = 1024
     hard_prune: bool = False  # Phase 4: actually delete tombstones (default OFF)
 
+    # --- Project memory (file-based, per-project, ~/.ziro/projects/<key>/memory) ---
+    project_memory_enabled: bool = True  # SpecProfile forces False for the SDK (D8)
+    max_index_tokens: int = 2000  # cap on the injected name — description index
+    inherit_from_parent: bool = True  # a worktree reads its main repo's memory too
+
     @model_validator(mode="after")
     def _check(self) -> "MemoryConfig":
         if not 0.0 <= self.dedup_threshold <= 1.0:
@@ -101,4 +106,6 @@ class MemoryConfig(BaseModel):
             raise ValueError("top_n must be >= 1")
         if self.reflect_every_k < 1:
             raise ValueError("reflect_every_k must be >= 1")
+        if self.max_index_tokens < 1:
+            raise ValueError("max_index_tokens must be >= 1")
         return self
