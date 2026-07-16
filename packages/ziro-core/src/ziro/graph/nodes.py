@@ -754,24 +754,56 @@ def make_dynamic_tool_node(
 def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
     # Self-Improving Memory: thread the dedup config so writes dedup-on-save.
     # ``None`` → library defaults (still dedups via MemoryStore.upsert).
+    from pathlib import Path
+
     from ziro.memory.models import MemoryConfig
+    from ziro.memory.project_memory import load_fact_body, write_fact
 
     cfg = mem_cfg or MemoryConfig()
+
+    def _workspace(configurable: dict) -> "Path | None":
+        ws = configurable.get("workspace")
+        return Path(ws) if ws else None
 
     @tool
     def save_memory(
         content: str,
         config: Annotated[RunnableConfig, InjectedToolArg],
+        scope: str = "user",
+        name: str | None = None,
+        description: str | None = None,
     ) -> str:
-        """Save an important fact about the user to long-term memory for future sessions."""
-        # NOTE: this function's ``cfg`` (closure, above) is the MemoryConfig — the
-        # RunnableConfig's configurable dict is read into ``configurable`` instead
-        # to avoid shadowing it.
+        """Save an important fact to long-term memory for future sessions.
+
+        scope="user" (default): a fact about the USER that follows them across
+        every project (preferences, identity). Goes to the personal store.
+        scope="project": a fact about THIS project/repo (its conventions,
+        constraints, goals) that should persist for anyone working here. Written
+        as a file under the project's memory dir. For project scope, pass a short
+        kebab-case ``name`` and a one-line ``description``.
+        """
         configurable = config["configurable"]
         user_id = configurable.get("user_id", "default")
-        # flavour-core: same (user, flavour) key as the load_memories site above.
+        if scope == "project":
+            slug = name or content.strip().split("\n", 1)[0][:40]
+            desc = description or (content.strip().split("\n", 1)[0][:80])
+            write_fact(slug, desc, content, workspace=_workspace(configurable))
+            return f"Saved project memory: {slug}"
+        # flavour-core: same (user, flavour) key as the load_memories site.
         mem_scope = configurable.get("flavour") or configurable.get("agent_id", "default")
-        _save_memory(store, user_id, content, mem_scope, cfg=cfg)  # → MemoryStore.upsert (dedup)
+        _save_memory(store, user_id, content, mem_scope, cfg=cfg)  # dedup upsert
         return f"Saved to memory: {content[:100]}"
 
-    return [save_memory]
+    @tool
+    def load_project_memory(
+        name: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Load the full body of a project-memory fact by name (the names come
+        from the project-memory index in your system prompt)."""
+        body = load_fact_body(
+            name, _workspace(config["configurable"]), inherit=cfg.inherit_from_parent
+        )
+        return body if body is not None else f"[no project memory named {name!r}]"
+
+    return [save_memory, load_project_memory]

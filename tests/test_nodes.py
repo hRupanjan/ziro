@@ -185,7 +185,8 @@ def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
 
     monkeypatch.setattr(nodes_mod, "_save_memory", fake_save_memory)
 
-    (save_memory_tool,) = nodes_mod.make_memory_tools(store)
+    tools = nodes_mod.make_memory_tools(store)
+    save_memory_tool = tools[0]
     save_memory_tool.invoke(
         {"content": "likes tea"},
         config={"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
@@ -207,7 +208,8 @@ def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
 
     monkeypatch.setattr(nodes_mod, "_save_memory", fake_save_memory)
 
-    (save_memory_tool,) = nodes_mod.make_memory_tools(store)
+    tools = nodes_mod.make_memory_tools(store)
+    save_memory_tool = tools[0]
     save_memory_tool.invoke(
         {"content": "likes tea"},
         config={"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
