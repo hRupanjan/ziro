@@ -692,6 +692,46 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _memory_command_text(arg: str, workspace: Path) -> str:
+    """Pure text helper for ``/memory``: list facts (bare), ``forget <name>``
+    (layer 0 only), or ``path`` (layer 0's directory). No console/session
+    dependency so it is directly unit-testable."""
+    from ziro.memory.project_memory import forget_fact, read_facts
+
+    arg = arg.strip()
+    if arg.startswith("forget "):
+        name = arg[len("forget ") :].strip()
+        ok = forget_fact(name, workspace)
+        return f"Forgot project memory: {name}" if ok else f"No project memory named {name!r}"
+    if arg == "path":
+        from ziro.core.paths import memory_layers
+
+        return str(memory_layers(workspace)[0])
+    facts = read_facts(workspace)
+    if not facts:
+        return "No project memory yet. The agent saves it with save_memory(scope=\"project\")."
+    lines = [
+        f"- {f.name} — {f.description}  (layer {f.layer})" if f.description
+        else f"- {f.name}  (layer {f.layer})"
+        for f in facts
+    ]
+    return "Project memory:\n" + "\n".join(lines)
+
+
+def _memory(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/memory: list project memory facts / forget one / show the layer-0 path.
+
+    Reads the on-disk project-memory files directly (no graph/model call),
+    mirroring ``/skills``. ``forget <name>`` only ever deletes from this
+    workspace's own layer (layer 0) — an inherited parent-repo fact is never
+    touched from here."""
+    from ziro.core.paths import resolve_workspace_root
+
+    ws = resolve_workspace_root()
+    console.print(_memory_command_text(arg, ws))
+    return CommandResult()
+
+
 def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/reload-skills: force a re-index of the skills vector store across the F39
     layer roots (project → global → bundled), so a skill added/edited/removed since
@@ -1135,6 +1175,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("reload-skills", "Re-index skills across project + global roots.",
                 _reload_skills, usage="/reload-skills", category="tools")
+    )
+    registry.register(
+        Command("memory", "List / forget project memory facts (or show the path).",
+                _memory, usage="/memory [forget <name>|path]", category="tools")
     )
     registry.register(
         Command("plugins", "List plugins; install / enable / disable / marketplace.",

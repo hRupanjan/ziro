@@ -189,10 +189,15 @@ class SpecProfile:
         from ziro.memory.models import MemoryConfig
 
         if isinstance(self.spec.memory, MemoryConfig):
-            return self.spec.memory
+            return self.spec.memory  # explicit opt-in (may enable project memory)
         from ziro.core.config import load_memory_config
 
-        return load_memory_config(_MISSING)
+        # SDK stays hermetic (D8): a code-first agent never absorbs whatever
+        # project-memory files happen to sit under ~/.ziro. Force OFF unless the
+        # spec's MemoryConfig explicitly turns it on above.
+        return load_memory_config(_MISSING).model_copy(
+            update={"project_memory_enabled": False}
+        )
 
     # ---- pure library defaults (not modeled on AgentSpec) -------------------
 
