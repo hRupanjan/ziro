@@ -27,7 +27,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from loguru import logger
 
-from ziro.core.paths import WORKSPACE_ROOT
+from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 # F27: Git Bash install locations probed on Windows when interpreter=="bash" and no
@@ -388,6 +388,16 @@ def make_shell_tool(cfg: ShellConfig):
         env.setdefault("PYTHONIOENCODING", "utf-8")
         if os.name != "nt":
             env.setdefault("LC_ALL", "C.UTF-8")
+
+        # Scratch: expose the thread's scratch dir so shell-driven doc builds
+        # (pdflatex, pandoc, …) can write intermediates outside the repo.
+        configurable = config.get("configurable") or {}
+        tid = configurable.get("thread_id")
+        ws = configurable.get("workspace")
+        if tid:
+            scratch = resolve_scratch_dir(tid, Path(ws) if ws else None)
+            scratch.mkdir(parents=True, exist_ok=True)
+            env["ZIRO_SCRATCH"] = str(scratch)
 
         # F27 Phase 4: persistent-session path (bash host mode only). One bash per
         # thread_id keeps cd/venv/env across calls. Any other mode → oneshot below.

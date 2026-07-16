@@ -103,6 +103,7 @@ class ShellConfig(BaseModel):
         "TEMP",
         "TMP",
         "SYSTEMROOT",  # Windows: many tools (cmd, python) need this to run
+        "ZIRO_SCRATCH",  # thread's scratch dir (set by make_shell_tool, not the host env)
     ]
 
     # Sandbox executor. A launcher template prepended to argv when mode=="sandbox".
