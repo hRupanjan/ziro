@@ -23,5 +23,14 @@ use_shell: true         # ignored in sandbox mode (exec path), kept for parity
 # Secure launcher: ephemeral container, NO network, project mounted read-write at
 # /work, working dir /work. {workdir}/{cwd}/{image} are interpolated; here only
 # {workdir} and {image} are used (container path is the fixed POSIX /work).
+#
+# Known limitation: NO scratch mount. The fs tools' `tmp://` scratch paths
+# resolve on the HOST (see ziro/core/paths.py resolve_scratch_dir), but this
+# launcher has no `-v {scratch}:/scratch` mapping (and no host<->container path
+# translation), so a command in here can never see a `tmp://` file the agent
+# wrote. That's why agent_config.yaml's persona does NOT nudge this agent
+# toward `tmp://` scratch (the host `researcher` agent's persona does, since
+# its shell runs directly on the host). Follow-up: add the mount + a path
+# translator if sandboxed scratch is needed.
 sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"
 sandbox_image: "ziro-pdf:latest"

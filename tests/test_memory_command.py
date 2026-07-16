@@ -22,3 +22,20 @@ def test_memory_list_and_forget(tmp_path: Path):
     out2 = _memory_command_text("forget a", ws)
     assert "forgot" in out2.lower()
     assert pm.read_facts(ws) == []
+
+
+def test_memory_is_interactive_only_in_chat_once():
+    """Without interactive_only=True, chat_once's recognized-command branch
+    (app/cli/chat_once.py) never matches "/memory" and falls through to
+    ``message = rest.strip()`` — i.e. a real LLM turn with the literal text
+    "/memory" as the prompt, instead of the clean interactive-only rejection
+    every other UI-only command (/mcp, /skills, /img, ...) gets."""
+    import asyncio
+
+    from app.cli import chat_once
+
+    result = asyncio.run(chat_once.run("u1", "/memory", "EXISTING_T"))
+    assert result == {
+        "error": "/memory is interactive-only (not supported in single-shot)",
+        "thread_id": "EXISTING_T",
+    }

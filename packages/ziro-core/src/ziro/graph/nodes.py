@@ -817,6 +817,8 @@ def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
         configurable = config["configurable"]
         user_id = configurable.get("user_id", "default")
         if scope == "project":
+            if not cfg.project_memory_enabled:
+                return "[project memory is disabled for this agent]"
             slug = name or content.strip().split("\n", 1)[0][:40]
             desc = description or (content.strip().split("\n", 1)[0][:80])
             write_fact(slug, desc, content, workspace=_workspace(configurable))
@@ -833,6 +835,8 @@ def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
     ) -> str:
         """Load the full body of a project-memory fact by name (the names come
         from the project-memory index in your system prompt)."""
+        if not cfg.project_memory_enabled:
+            return "[project memory is disabled for this agent]"
         body = load_fact_body(
             name, _workspace(config["configurable"]), inherit=cfg.inherit_from_parent
         )

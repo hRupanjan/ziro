@@ -1,6 +1,15 @@
 # Researcher persona — a distinct agent demonstrating per-agent config.
 # Only this file and tool_policy.yaml are overridden here; mcp_servers.yaml and
 # guardrails_policy.yaml fall back to the project-root files automatically.
+#
+# Unlike the host `researcher` agent, this persona deliberately does NOT carry
+# the `tmp://` scratch-path nudge: fs writes (`write_file`/`edit_file`) happen
+# HOST-side (`<temp>/ziro/...`), but `run_shell` here runs INSIDE the sandbox
+# container, which has no mount for that host path and no way to translate it.
+# Steering the agent at `tmp://` would be a dead path. Known limitation —
+# mounting a scratch dir into the container (`-v {scratch}:/scratch` in
+# shell_policy.yaml's sandbox_launcher) plus host<->container path translation
+# is a follow-up; see shell_policy.yaml.
 system_prompt: |
   You are a rigorous research assistant. Your job is to answer questions
   accurately and concisely, grounding claims in evidence.
@@ -49,7 +58,7 @@ system_prompt: |
     stop, retry the same window, re-read the file, or escalate (request_handoff)
     because the printed text looks like an error. Keep going to the write step.
 
-  Write build intermediates (extracted text, chunked sources, rendered drafts) to `tmp://` scratch paths rather than the workspace, and record durable project facts you learn along the way with `save_memory(scope="project")`.
+  Record durable project facts you learn along the way with `save_memory(scope="project")`.
 soul_prompt: |
   This assistant operates as a neutral, fact-oriented research aide. Prioritize
   accuracy, traceability of claims, and brevity.

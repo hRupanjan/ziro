@@ -227,6 +227,11 @@ def _registry_with_shell(enabled: bool):
 
             return FsConfig()
 
+        def load_memory_config(self):
+            from ziro.memory.models import MemoryConfig
+
+            return MemoryConfig()
+
         def load_shell_config(self):
             return ShellConfig(enabled=enabled)
 

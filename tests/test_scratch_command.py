@@ -28,3 +28,18 @@ def test_scratch_command_text(tmp_path: Path):
     cleared = _scratch_command_text("clear", "t1", ws)
     assert "cleared" in cleared.lower()
     assert not resolved.exists()
+
+
+def test_scratch_is_interactive_only_in_chat_once():
+    """Mirrors the /memory regression test: /scratch must be interactive_only
+    so chat_once (app/cli/chat_once.py) rejects it cleanly instead of running
+    a real LLM turn with "/scratch" as the literal prompt text."""
+    import asyncio
+
+    from app.cli import chat_once
+
+    result = asyncio.run(chat_once.run("u1", "/scratch", "EXISTING_T"))
+    assert result == {
+        "error": "/scratch is interactive-only (not supported in single-shot)",
+        "thread_id": "EXISTING_T",
+    }

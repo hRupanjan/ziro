@@ -451,6 +451,16 @@ def test_help_lists_core_only_and_hints_plugin_sheet():
     assert "plugin" in con.text.lower()
 
 
+def test_memory_and_scratch_are_interactive_only():
+    """/memory and /scratch must be interactive_only, matching siblings
+    /mcp and /skills. Without it, chat_once forwards the literal text as a
+    turn instead of dispatching the command (see app/cli/chat_once.py's
+    interactive_only gate)."""
+    s = make_session()
+    assert s.commands.get("memory").interactive_only is True
+    assert s.commands.get("scratch").interactive_only is True
+
+
 def test_thread_new_starts_fresh_thread():
     # /clear is retired; /thread new absorbs its "start a fresh thread" body.
     s = make_session()

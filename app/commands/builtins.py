@@ -1220,11 +1220,13 @@ def register_builtins(registry: CommandRegistry) -> None:
     )
     registry.register(
         Command("memory", "List / forget project memory facts (or show the path).",
-                _memory, usage="/memory [forget <name>|path]", category="tools")
+                _memory, usage="/memory [forget <name>|path]", interactive_only=True,
+                category="tools")
     )
     registry.register(
         Command("scratch", "List / clear the thread's tmp:// scratch files (or show the path).",
-                _scratch, usage="/scratch [clear|path]", category="tools")
+                _scratch, usage="/scratch [clear|path]", interactive_only=True,
+                category="tools")
     )
     registry.register(
         Command("plugins", "List plugins; install / enable / disable / marketplace.",

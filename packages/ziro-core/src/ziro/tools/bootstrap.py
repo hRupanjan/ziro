@@ -70,7 +70,8 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     registry = ToolRegistry()
     for t in make_rag_tools():
         registry.register(t, "rag")
-    for t in make_memory_tools(store):
+    mem_cfg = profile.load_memory_config() if profile is not None else None
+    for t in make_memory_tools(store, mem_cfg):
         registry.register(t, "memory")
     for t in make_todo_tools():
         registry.register(t, "tasks")
