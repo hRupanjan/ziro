@@ -107,8 +107,11 @@ class ShellConfig(BaseModel):
     ]
 
     # Sandbox executor. A launcher template prepended to argv when mode=="sandbox".
-    # {workdir}, {cwd}, {image} are interpolated. e.g.
+    # {workdir}, {cwd}, {image}, {scratch} are interpolated ({scratch} is the
+    # thread's scratch dir — see ``ziro.core.paths.resolve_scratch_dir``; it is
+    # "" when no thread_id is available, e.g. a headless one-off call). e.g.
     #   "docker run --rm --network none -v {workdir}:{workdir} -w {cwd} {image}"
+    #   "docker run --rm --network none -v {workdir}:/work -v {scratch}:/scratch -w /work {image}"
     #   "wsl -e bash -lc"
     sandbox_launcher: str | None = None
     sandbox_image: str = ""  # filled into {image}
