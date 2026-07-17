@@ -1,0 +1,21 @@
+enabled: true
+default: normal
+modes:
+  - name: normal
+    preset: passthrough
+  - name: plan
+    preset: readonly
+    plan_gate: true
+    exec_mode: ask
+    badge_color: steel
+    note: >-
+      PLAN MODE: read-only — file writes and shell are blocked. Research, then
+      call exit_plan_mode with a concise plan to approve.
+  - name: auto
+    preset: auto
+    badge_color: red
+    note: "AUTO MODE: your edits and shell commands run without confirmation."
+  - name: ask
+    preset: confirm
+    badge_color: amber
+    note: "ASK MODE: file writes and shell commands require approval per call."

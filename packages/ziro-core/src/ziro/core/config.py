@@ -535,6 +535,29 @@ def load_subagent_policy(path: str | Path | None = None):
     return SpawnPolicy(**data)
 
 
+def load_modes_config(path: str | Path | None = None):
+    """Load ``modes_policy.yaml`` → ``ModesConfig`` (per-agent execution modes).
+
+    Mirrors ``load_permissions_policy()``: opt-in, not backward-compatible-on —
+    a missing file yields ``ModesConfig(enabled=False)`` (no modes, no Shift+Tab,
+    no badge), and a malformed file fails safe the same way (+ a stderr warning),
+    never applying a broken overlay.
+    """
+    from ziro.modes.models import ModesConfig
+
+    path = Path(path) if path is not None else Path("modes_policy.yaml")
+    if not path.is_file():
+        return ModesConfig(enabled=False)
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return ModesConfig(**data)
+    except Exception as e:  # noqa: BLE001 — a broken overlay must fail safe, not apply
+        import sys
+
+        print(f"[ziro] ignoring malformed {path.name}: {e}", file=sys.stderr)
+        return ModesConfig(enabled=False)
+
+
 def get_reflection_llm(
     cfg,
     model: str | None = None,
