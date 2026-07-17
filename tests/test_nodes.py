@@ -11,7 +11,7 @@ def _make_config(user_id="test_user"):
     return {"configurable": {"user_id": user_id}}
 
 
-def _make_node(nodes_mod, tmp_path, agent_config=None):
+def _make_node(nodes_mod, tmp_path, agent_config=None, modes_config=None):
     """Build an agent_node with empty registry and no core/meta tools.
 
     Post multi-agent refactor, the persona comes from the agent *profile*'s
@@ -33,7 +33,7 @@ def _make_node(nodes_mod, tmp_path, agent_config=None):
     if agent_config is not None:
         profile.load_agent_config = lambda: agent_config  # type: ignore[method-assign]
     return nodes_mod.make_agent_node(
-        fake_llm, registry, [], [], store, profile=profile
+        fake_llm, registry, [], [], store, profile=profile, modes_config=modes_config
     ), fake_llm
 
 

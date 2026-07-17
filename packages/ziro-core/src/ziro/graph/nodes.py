@@ -186,10 +186,6 @@ def make_agent_node(
     runner=None,
     modes_config=None,
 ):
-    # ``modes_config`` is unused here today — accepted so graph.py can thread the
-    # same profile.load_modes_config() to both nodes; Task 6 wires the mode-badge/
-    # note into the system prompt using it.
-    _ = modes_config
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -308,6 +304,20 @@ def make_agent_node(
             mem_cfg, config["configurable"].get("workspace"), bool(cfg.get("subagent_depth"))
         )
 
+        # Modes (Task 6): fold the active mode's system-prompt note in beside
+        # AGENTS.md/project-memory — same top-level-only gate (subagent_depth;
+        # resolve_spec also forces passthrough for a subagent config via its own
+        # `scoped_skills` check, so this is belt-and-suspenders). Never break a
+        # turn on this: a disabled/missing modes config resolves to passthrough,
+        # whose note is "".
+        mode_note = ""
+        if not cfg.get("subagent_depth"):
+            from ziro.permissions.mode import resolve_spec
+
+            spec = resolve_spec(config, modes_config)
+            if spec.note:
+                mode_note = "\n## Mode\n" + spec.note + "\n"
+
         prompt = BASE_SYSTEM.format(
             intro=intro,
             memories=memory_str,
@@ -316,6 +326,8 @@ def make_agent_node(
             project_instructions=project_instructions,
             project_memory=project_memory,
         )
+        if mode_note:
+            prompt = prompt + mode_note
         custom = agent_cfg.get("system_prompt", "")
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
