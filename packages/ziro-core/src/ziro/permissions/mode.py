@@ -67,7 +67,7 @@ def resolve_mode(config: Mapping[str, Any] | None) -> str:
 
 def resolve_spec(config: Mapping[str, Any] | None, modes_config: "ModesConfig | None") -> ModeSpec:
     conf = (config or {}).get("configurable", {}) or {}
-    if conf.get("scoped_skills"):                       # subagent → no overlay
+    if "scoped_skills" in conf:                          # subagent → no overlay
         return _PASSTHROUGH
     if modes_config is None or not modes_config.enabled:
         return _PASSTHROUGH
