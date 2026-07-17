@@ -632,8 +632,11 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         flow_state=state,
         on_flow_complete=_on_flow_complete,
     )
+    resume_id: str | None = None
     try:
         app.run()  # paints the shell immediately; the engine attaches when built
+        r = getattr(app, "runner", None)
+        resume_id = getattr(r, "thread_id", None) if r else None
     finally:
         stop.set()
         graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop
@@ -641,6 +644,9 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
             threads[0].join(timeout=5)
         else:
             graph_loop.close()  # flow never completed → nobody else closes it
+    if resume_id:
+        # Main thread, post-teardown (alt-screen released) — never from the graph bg thread.
+        print(f"\nResume:  ziro --resume {resume_id}")
     return True
 
 
@@ -675,49 +681,13 @@ def _maybe_prompt_trust() -> None:
         print("Left untrusted — project permissions/MCP/hooks/.env are ignored.\n")
 
 
-def main() -> None:
-    import json
-    import sys
-
-    # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
-    # the chat session (the common case), parsed by the argparse below.
-    argv = sys.argv[1:]
-    if argv and argv[0] == "init":
-        from app.cli.init import main as init_main
-
-        sys.argv = ["ziro init", *argv[1:]]
-        return init_main()
-    if argv and argv[0] == "agents":
-        from app.cli.manage_agents import main as agents_main
-
-        sys.argv = ["ziro agents", *argv[1:]]
-        return agents_main()
-    if argv and argv[0] == "plugin":
-        # F36: `ziro plugin {list|install|remove|enable|disable|update|info|marketplace}`
-        from app.cli.plugin import main as plugin_main
-
-        sys.argv = ["ziro plugin", *argv[1:]]
-        return plugin_main()
-    # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
-    # when a key is already configured. Strip the subcommand and keep parsing flags
-    # normally (e.g. `ziro setup --theme nord`).
-    setup_forced = False
-    if argv and argv[0] == "setup":
-        setup_forced = True
-        sys.argv = [sys.argv[0], *argv[1:]]
-    # `ziro flavour` forces the flavour picker open at launch — even for a returning
-    # user with a remembered flavour — so they can re-scope the session. Strip the
-    # subcommand and keep parsing flags normally (mirrors `ziro setup`).
-    flavour_forced = False
-    if argv and argv[0] == "flavour":
-        flavour_forced = True
-        sys.argv = [sys.argv[0], *argv[1:]]
-
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
     parser.add_argument("--user", default=None,
                         help="User ID (scopes long-term memory). Omit: last-used "
                              "user, or the first-run picker.")
-    parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
+    parser.add_argument("--thread", "--resume", dest="thread", default=None,
+                        help="Thread ID to resume a previous session (alias: --resume).")
     parser.add_argument(
         "--agent",
         default=None,
@@ -762,7 +732,48 @@ def main() -> None:
         help="Flavour to launch (scopes agents/threads/memory). Omit to pick "
              "interactively when multiple are configured, or resume the last one.",
     )
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> None:
+    import json
+    import sys
+
+    # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
+    # the chat session (the common case), parsed by the argparse below.
+    argv = sys.argv[1:]
+    if argv and argv[0] == "init":
+        from app.cli.init import main as init_main
+
+        sys.argv = ["ziro init", *argv[1:]]
+        return init_main()
+    if argv and argv[0] == "agents":
+        from app.cli.manage_agents import main as agents_main
+
+        sys.argv = ["ziro agents", *argv[1:]]
+        return agents_main()
+    if argv and argv[0] == "plugin":
+        # F36: `ziro plugin {list|install|remove|enable|disable|update|info|marketplace}`
+        from app.cli.plugin import main as plugin_main
+
+        sys.argv = ["ziro plugin", *argv[1:]]
+        return plugin_main()
+    # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
+    # when a key is already configured. Strip the subcommand and keep parsing flags
+    # normally (e.g. `ziro setup --theme nord`).
+    setup_forced = False
+    if argv and argv[0] == "setup":
+        setup_forced = True
+        sys.argv = [sys.argv[0], *argv[1:]]
+    # `ziro flavour` forces the flavour picker open at launch — even for a returning
+    # user with a remembered flavour — so they can re-scope the session. Strip the
+    # subcommand and keep parsing flags normally (mirrors `ziro setup`).
+    flavour_forced = False
+    if argv and argv[0] == "flavour":
+        flavour_forced = True
+        sys.argv = [sys.argv[0], *argv[1:]]
+
+    args = _build_parser().parse_args()
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:

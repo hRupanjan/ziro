@@ -40,6 +40,18 @@ def test_context_badge_hidden_until_usage():
     assert b.display is False
 
 
+def test_resume_flag_aliases_thread():
+    from app.main import _build_parser  # extract the parser (see Step 3)
+    args = _build_parser().parse_args(["--resume", "abc123"])
+    assert args.thread == "abc123"
+
+
+def test_resume_and_thread_agree():
+    from app.main import _build_parser
+    args = _build_parser().parse_args(["--thread", "x", "--resume", "x"])
+    assert args.thread == "x"
+
+
 def test_context_badge_shows_count_and_gauge_tooltip():
     b = ContextBadge()
     b.configure(model=None, cfg=CompactionConfig(), provider=None)
