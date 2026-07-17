@@ -441,8 +441,17 @@ def build_graph(
     else:
         _tool_cap = None
 
+    # Modes: per-agent execution-mode overlay (missing/disabled modes_policy.yaml →
+    # ModesConfig(enabled=False), resolved to passthrough by resolve_spec — no
+    # behavior change for a mode-free agent). ``SpecProfile`` (code-first agents)
+    # has no ``load_modes_config`` — modes are a YAML-agent-only feature so a
+    # code-first build stays modes-free (None → passthrough), matching the SDK's
+    # hermetic-by-default posture for every other project-config-layer feature.
+    _load_modes = getattr(profile, "load_modes_config", None)
+    modes_config = _load_modes() if callable(_load_modes) else None
     agent_node = make_agent_node(
-        llm, registry, core_tools, meta_tools, store, profile, runner=runner
+        llm, registry, core_tools, meta_tools, store, profile, runner=runner,
+        modes_config=modes_config,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the
@@ -456,6 +465,7 @@ def build_graph(
         runner=runner,
         permission_policy=permission_policy,
         store=store,
+        modes_config=modes_config,
     )
 
     policies = profile.load_policies()

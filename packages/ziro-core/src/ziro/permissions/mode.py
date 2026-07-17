@@ -17,6 +17,7 @@ of its verdict. Precedence (security-critical, do not reorder):
 from __future__ import annotations
 
 import fnmatch
+from typing import Any, Mapping
 
 from ziro.modes.models import ModeSpec, ModesConfig
 from ziro.permissions.models import PermissionDecision, PermissionPolicy
@@ -54,7 +55,7 @@ def apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str
     return d
 
 
-def resolve_mode(config: dict) -> str:
+def resolve_mode(config: Mapping[str, Any] | None) -> str:
     from ziro.state.threads_index import thread_mode
     conf = (config or {}).get("configurable", {}) or {}
     explicit = conf.get("mode")
@@ -64,7 +65,7 @@ def resolve_mode(config: dict) -> str:
     return thread_mode(tid) if tid else "normal"
 
 
-def resolve_spec(config: dict, modes_config: "ModesConfig | None") -> ModeSpec:
+def resolve_spec(config: Mapping[str, Any] | None, modes_config: "ModesConfig | None") -> ModeSpec:
     conf = (config or {}).get("configurable", {}) or {}
     if conf.get("scoped_skills"):                       # subagent → no overlay
         return _PASSTHROUGH

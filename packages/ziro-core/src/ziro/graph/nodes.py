@@ -184,7 +184,12 @@ def make_agent_node(
     store: BaseStore,
     profile=None,
     runner=None,
+    modes_config=None,
 ):
+    # ``modes_config`` is unused here today — accepted so graph.py can thread the
+    # same profile.load_modes_config() to both nodes; Task 6 wires the mode-badge/
+    # note into the system prompt using it.
+    _ = modes_config
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
         from ziro.core.agent_profiles import get_agent_profile
@@ -475,6 +480,7 @@ def make_dynamic_tool_node(
     runner=None,
     permission_policy=None,
     store: BaseStore | None = None,
+    modes_config=None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -493,6 +499,12 @@ def make_dynamic_tool_node(
     dispatch. ``deny`` returns an error ``ToolMessage`` (same shape as the
     "not active" path); ``ask`` raises the shared F02 HITL interrupt and only runs
     on approval (grant remembered per scope). ``None`` → no gate (today's behavior).
+
+    Modes: ``modes_config`` (an agent's ``modes_policy.yaml``) is resolved per-call
+    to a ``ModeSpec`` via ``resolve_spec`` (thread mode, or passthrough for a
+    subagent / disabled config) and layered onto the F06 verdict via ``apply_mode``.
+    ``None`` (or a disabled/subagent config) resolves to the passthrough spec, which
+    is byte-equivalent to the old bare ``check_permission``/``evaluate`` call.
     """
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
@@ -509,6 +521,7 @@ def make_dynamic_tool_node(
     # is supplied (tests / offline) the gate is skipped entirely (zero overhead).
     _perm_policy = permission_policy
     _perm_store = store
+    _modes_config = modes_config
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
@@ -602,15 +615,14 @@ def make_dynamic_tool_node(
             # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
             if _perm_policy is not None:
                 source = tool_source
-                from ziro.permissions.gate import check_permission, redact_args
+                from ziro.permissions.gate import redact_args
+                from ziro.permissions.mode import apply_mode, resolve_spec
 
-                decision = check_permission(
-                    _perm_policy,
-                    qname,
-                    source,
-                    thread_grants=set(state.get("tool_permissions", [])),
-                    durable_grants=durable_grants,
-                )
+                spec = resolve_spec(config, _modes_config)
+                mut = _modes_config.mutating_globs if _modes_config else ("fs_write:*", "shell:*")
+                decision = apply_mode(
+                    _perm_policy, spec, qname, source,
+                    set(state.get("tool_permissions", [])), durable_grants, tuple(mut))
                 if decision.action == "deny":
                     out_messages.append(
                         ToolMessage(
