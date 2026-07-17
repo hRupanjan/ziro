@@ -124,6 +124,7 @@ def is_stop_command(line: str) -> bool:
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
+    "mode",
 })
 
 
@@ -560,6 +561,38 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
         )
     session.pending_coro = session.rebuild_for_effort(effort)
     console.print(f"[green]Reasoning effort → '{effort}'.[/green]")
+    return CommandResult()
+
+
+def _mode(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/mode [name]: show or switch this agent's execution mode (Spec B).
+
+    Bare /mode prints the current mode + the agent's list (marking the active
+    one); an unknown name errors, listing the valid ones. A mode-free agent (no
+    modes_policy.yaml, or one that's disabled/empty) gets a one-line hint —
+    /mode is a no-op knob for it, same as Shift+Tab. Purely synchronous (no
+    pending_coro): unlike /think or /model this never rebuilds anything — the
+    live permission gate re-reads the persisted mode on the next tool-eval.
+    Duck-types identically against ``ChatSession`` (REPL) and ``TurnRunner``
+    (TUI, via the generic CommandRegistry fall-through in app/tui/app.py) —
+    both expose ``modes_config`` / ``mode`` / ``set_mode``."""
+    cfg = session.modes_config
+    if cfg is None or not cfg.enabled or not cfg.modes:
+        console.print("[dim]This agent has no execution modes.[/dim]")
+        return CommandResult()
+    if not arg:
+        listing = ", ".join(
+            f"*{m.name}*" if m.name == session.mode else m.name for m in cfg.modes
+        )
+        console.print(f"[dim]Current mode: {session.mode}. Available: {listing}.[/dim]")
+        return CommandResult()
+    name = arg.strip()
+    if cfg.by_name(name) is None:
+        valid = ", ".join(m.name for m in cfg.modes)
+        console.print(f"[yellow]Unknown mode: {name}. Choose one of: {valid}.[/yellow]")
+        return CommandResult()
+    session.set_mode(name)
+    console.print(f"[green]Mode → '{name}'.[/green]")
     return CommandResult()
 
 
@@ -1213,6 +1246,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("think", "Set reasoning effort (high|medium|low|off).", _think,
                 usage="/think <high|medium|low|off>", category="config")
+    )
+    registry.register(
+        Command("mode", "Show / switch the agent's execution mode.", _mode,
+                usage="/mode [name]", interactive_only=True, category="config")
     )
     registry.register(
         Command("voice", "Toggle push-to-talk voice I/O.", _voice,

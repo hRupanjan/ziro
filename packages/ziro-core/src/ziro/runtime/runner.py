@@ -1030,6 +1030,29 @@ class TurnRunner:
 
 # ---- the -p / chat_once front-end (one turn, plain or JSON) ----
 
+def _resolve_headless_mode(agent: str | None, requested: str | None) -> str | None:
+    """Validate an explicit ``--mode``/``mode=`` against the RESOLVED agent's
+    modes before it reaches ``TurnRunner`` — empty/None -> None (no override;
+    the thread's stored mode / agent default applies exactly as before modes
+    existed). An unknown name never silently sticks: it is corrected to the
+    agent's own default name + a stderr warning. (The engine gate would
+    degrade an unknown name to passthrough anyway, but a CLI typo should be
+    visible, not swallowed.) Mirrors the malformed-``modes_policy.yaml``
+    warning style in ``ziro.core.config.load_modes_config``."""
+    if not requested:
+        return None
+    profile = select_profile(agent, interactive=False)
+    mcfg = profile.load_modes_config()
+    if mcfg.by_name(requested) is not None:
+        return requested
+    print(
+        f"[ziro] mode '{requested}' is not defined for agent "
+        f"'{profile.agent_id}' — using the default.",
+        file=sys.stderr,
+    )
+    return mcfg.default_name() if mcfg.enabled else None
+
+
 async def print_once(
     *,
     user_id: str,
@@ -1039,18 +1062,23 @@ async def print_once(
     attach: list[str] | None,
     model: str | None = None,
     reasoning_effort: str | None = None,
+    mode: str | None = None,
     flavour: str | None = None,
 ) -> dict:
     """Headless single turn → the chat_once JSON dict. ``message=None`` reads stdin
     (the bare ``-p`` + pipe path). ``reasoning_effort`` pins the F15 effort for this
     one turn (used by the optional ``--think`` flag / ``/think`` recognition).
-    ``flavour`` (flavour-core) is resolved by the caller (main.py / chat_once.py) —
-    ``--flavour`` > the user's last_flavour > the sole configured flavour."""
+    ``mode`` (Spec B) pins this one turn's execution mode (``--mode``); validated
+    against the resolved agent's modes here (see ``_resolve_headless_mode``) before
+    it reaches ``TurnRunner``. ``flavour`` (flavour-core) is resolved by the caller
+    (main.py / chat_once.py) — ``--flavour`` > the user's last_flavour > the sole
+    configured flavour."""
     if message is None:
         message = sys.stdin.read().strip()
+    resolved_mode = _resolve_headless_mode(agent, mode)
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
-        reasoning_effort=reasoning_effort, flavour=flavour,
+        reasoning_effort=reasoning_effort, mode=resolved_mode, flavour=flavour,
     )
     async with runner.session():
         human, _ = runner.make_human(message, attach)

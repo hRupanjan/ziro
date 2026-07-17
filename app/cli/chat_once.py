@@ -55,6 +55,7 @@ async def run(
     agent: str | None = None,
     attach: list[str] | None = None,
     flavour: str | None = None,
+    mode: str | None = None,
 ) -> dict:
     # F14: share the SAME command registry the interactive loop uses so the two
     # entry points cannot drift. Single-shot honours the session-control prefixes
@@ -101,7 +102,7 @@ async def run(
     return await print_once(
         user_id=user_id, message=message, thread_id=thread_id,
         agent=agent, attach=attach, model=model_override,
-        reasoning_effort=effort_override, flavour=flavour,
+        reasoning_effort=effort_override, mode=mode, flavour=flavour,
     )
 
 
@@ -185,6 +186,11 @@ def main() -> None:
         help="Flavour to scope this turn to. Omit: the user's last_flavour, or "
              "the sole configured flavour.",
     )
+    parser.add_argument(
+        "--mode", default="",
+        help="Execution mode to run this turn in (agent-defined; Spec B). "
+             "Empty = the agent's default / the thread's stored mode.",
+    )
     args = parser.parse_args()
 
     from ziro.state.env_store import load_env_layers
@@ -232,6 +238,7 @@ def main() -> None:
                     agent=args.agent,
                     attach=args.attach,
                     flavour=_resolve_headless_flavour(args.flavour, user_id),
+                    mode=args.mode or None,
                 )
             )
         print(json.dumps(output, ensure_ascii=False))
