@@ -9,9 +9,30 @@ from __future__ import annotations
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
+import pytest
+
 from app.tui.app import ZiroTUI
+
+
+@pytest.fixture(autouse=True)
+def _deterministic_header(monkeypatch):
+    """Pin the environment-dependent header cells so the SVG baselines are portable
+    across machines and CI. The two-stage header renders the live workspace path
+    (``resolve_workspace_root``) and the version badge (``_ziro_version``) — both differ
+    per checkout (``/mnt/d/…`` vs ``/home/runner/work/…`` vs ``d:\\…``, and the vcs
+    version) — and the terminal title reads the real thread index. Stub all three to
+    fixed values so every environment renders byte-identical output."""
+    import app.tui.widgets as widgets
+    import ziro.core.paths as paths
+    import ziro.state.threads_index as threads_index
+
+    monkeypatch.setattr(paths, "resolve_workspace_root",
+                        lambda *a, **k: Path("/workspace/ziro"))
+    monkeypatch.setattr(widgets, "_ziro_version", lambda: "v0.0.0")
+    monkeypatch.setattr(threads_index, "load_index", lambda *a, **k: {})
 
 
 @dataclass
