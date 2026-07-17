@@ -78,9 +78,16 @@ def test_round_count_parallel_fanout_is_one_round():
 
 from unittest.mock import MagicMock
 
+from langchain_core.tools import tool
 from langgraph.store.memory import InMemoryStore
 
 from ziro.tools.registry import ToolRegistry
+
+
+@tool
+def _dummy(x: str) -> str:
+    """Dummy tool for budget tests."""
+    return x
 
 
 def _make_node(soft=None, hard=None):
@@ -94,7 +101,7 @@ def _make_node(soft=None, hard=None):
     fake_llm.invoke.return_value = MagicMock(content="done", tool_calls=None,
                                              response_metadata={"finish_reason": "stop"})
     node = nodes_mod.make_agent_node(
-        fake_llm, ToolRegistry(), [], [], store,
+        fake_llm, ToolRegistry(), [_dummy], [], store,
         profile=get_agent_profile("default"),
         soft_budget=soft, hard_budget=hard,
     )
@@ -114,8 +121,7 @@ def test_below_soft_binds_tools_no_note(tmp_path, monkeypatch):
     node, llm = _make_node(soft=3, hard=5)
     node(_turn_with_rounds(1), {"configurable": {"user_id": "u"}})
     bound = llm.bind_tools.call_args[0][0]
-    assert bound == []  # unchanged (fixture has no core/meta tools to begin with);
-    # the real assertion is below: below soft, no budget note is injected.
+    assert any(getattr(t, "name", None) == "_dummy" for t in bound)  # tools preserved below soft budget
     sys_txt = llm.invoke.call_args[0][0][0].content
     assert "tool-call" not in sys_txt.lower()
 
@@ -135,7 +141,6 @@ def test_both_none_is_noop(tmp_path, monkeypatch):
     node, llm = _make_node(soft=None, hard=None)
     node(_turn_with_rounds(50), {"configurable": {"user_id": "u"}})
     bound = llm.bind_tools.call_args[0][0]
-    assert bound == []  # empty ONLY because this node has no core/meta tools;
-    # the point: no note injected.
+    assert any(getattr(t, "name", None) == "_dummy" for t in bound)  # tools untouched, no budgets set
     sys_txt = llm.invoke.call_args[0][0][0].content
     assert "budget" not in sys_txt.lower()
