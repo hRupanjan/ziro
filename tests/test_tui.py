@@ -1182,7 +1182,8 @@ async def test_ctrl_c_quits_from_a_pushed_screen():
     mandatory API-key wizard included) — a non-priority app binding is excluded
     from a pushed screen's binding chain. priority=True (mirroring the ctrl+s
     stop precedent) reaches quit from anywhere, e.g. the wizard's key section,
-    which otherwise has no other way out."""
+    which otherwise has no other way out. Quit is now a double-tap (a single
+    Ctrl+C only warns); both presses must reach the app from the pushed screen."""
     from app.tui.screens.wizard import WizardScreen
 
     app = ZiroTUI(_FakeRunner())
@@ -1196,7 +1197,10 @@ async def test_ctrl_c_quits_from_a_pushed_screen():
 
         await pilot.press("ctrl+c")
         await pilot.pause()
-        assert exited["n"] == 1
+        assert exited["n"] == 0  # first tap only warns
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert exited["n"] == 1  # second tap (quick succession) quits
 
 
 async def test_ctrl_c_with_selection_copies_instead_of_quitting():
@@ -1225,7 +1229,7 @@ async def test_ctrl_c_with_selection_copies_instead_of_quitting():
 
 async def test_ctrl_c_without_selection_still_quits_from_base_screen():
     """The selection gate must not cost the normal quit: no selection anywhere
-    → ctrl+c exits, exactly as before (the pushed-screen case is pinned by
+    → a double-tap ctrl+c exits (the pushed-screen case is pinned by
     test_ctrl_c_quits_from_a_pushed_screen above)."""
     app = ZiroTUI(_FakeRunner())
     exited = {"n": 0}
@@ -1235,7 +1239,28 @@ async def test_ctrl_c_without_selection_still_quits_from_base_screen():
         assert app.screen.get_selected_text() is None  # sanity: nothing selected
         await pilot.press("ctrl+c")
         await pilot.pause()
-        assert exited["n"] == 1
+        assert exited["n"] == 0  # first tap only warns
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert exited["n"] == 1  # second tap quits
+
+
+async def test_ctrl_c_slow_second_tap_does_not_quit():
+    """The double-tap must be in QUICK succession: a second Ctrl+C after the
+    window has lapsed is treated as a fresh first tap (warns again), not a quit."""
+    app = ZiroTUI(_FakeRunner())
+    exited = {"n": 0}
+    app.exit = lambda *a, **k: exited.__setitem__("n", exited["n"] + 1)  # type: ignore[method-assign]
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert exited["n"] == 0  # first tap warns
+        # Simulate the window lapsing: push the last-tap time into the past.
+        app._last_ctrl_c -= 10.0
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert exited["n"] == 0  # too slow → warns again, does NOT quit
 
 
 async def test_handoff_send_button_dismisses_with_text():

@@ -87,10 +87,14 @@ class _LogConsole:
             self._log.write(renderable)
 
 
+_QUIT_DOUBLE_TAP_SECONDS = 1.0  # Ctrl+C must be pressed twice within this window to quit
+
+
 class ZiroTUI(App):
     """The Ziro Textual application."""
 
     CSS_PATH = "styles.tcss"
+    _last_ctrl_c: float = 0.0  # monotonic time of the last Ctrl+C (double-tap quit)
     BINDINGS = [
         # Priority so it reaches the App even while a modal OR a full-screen
         # (wizard, pickers, approval, MCP panel, …) is on top — a non-priority
@@ -98,7 +102,7 @@ class ZiroTUI(App):
         # would otherwise be dead exactly where it's needed most (the mandatory
         # API-key wizard had NO other way out — see WizardScreen's Esc handling
         # below for the matching fix). Mirrors the ctrl+s precedent 3 lines down.
-        Binding("ctrl+c", "quit", "Quit", priority=True),
+        Binding("ctrl+c", "request_quit", "Quit", priority=True),
         ("ctrl+l", "clear", "Clear"),
         # Stop the in-flight turn at any time (also via the /stop command). Priority so
         # it reaches the App even while a modal is the active screen — a non-priority
@@ -712,6 +716,23 @@ class ZiroTUI(App):
     def action_clear(self) -> None:
         self.query_one(TranscriptLog).clear()
 
+    def action_request_quit(self) -> None:
+        """Ctrl+C: require a quick double-tap to quit. A single press only warns,
+        so an accidental Ctrl+C doesn't kill the session — the second press within
+        the window runs the normal graceful quit (which unwinds runner.session()'s
+        teardown: persistent bash + MCP cleanup)."""
+        import time
+
+        now = time.monotonic()
+        if now - self._last_ctrl_c < _QUIT_DOUBLE_TAP_SECONDS:
+            self.exit()
+            return
+        self._last_ctrl_c = now
+        self.notify(
+            "Press Ctrl+C again to quit", severity="warning",
+            timeout=_QUIT_DOUBLE_TAP_SECONDS,
+        )
+
     def action_stop_turn(self) -> None:
         """Ctrl+S / /stop: abort the model turn currently in flight.
 
@@ -913,7 +934,7 @@ class ZiroTUI(App):
         (defect A1: arrow keys dead on the onboarding/settings screens). Broadening
         the gate to "any screen is pushed" fixes the picker/wizard/settings case
         while a modal push still satisfies this same check — no regression there."""
-        if action == "quit":
+        if action == "request_quit":
             # Textual's base Screen binds ctrl+c (NON-priority) to
             # screen.copy_text, and our quit binding is priority=True (it must
             # reach the App from ANY pushed screen — see BINDINGS above).
