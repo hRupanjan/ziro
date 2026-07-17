@@ -1848,6 +1848,35 @@ async def test_settings_theme_edit_posts_theme_changed():
             theme_mod.set_active("carbon")
 
 
+async def test_settings_footer_thread_edit_refreshes_footer(monkeypatch):
+    """A /settings → footer_thread_id edit must repaint the footer live: the
+    dismiss callback calls _refresh_footer() directly (pure UI, no runner/graph
+    mutation) so the thread segment reflects the freshly toggled pref without a
+    rebuild. Mirrors test_settings_theme_edit_posts_theme_changed's shape — an
+    "as if the wizard section applied it" step (toggling the pref, like
+    theme_mod.set_active) followed by the SettingsResult dismiss."""
+    from app.tui import widgets as W
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: False, raising=False)
+        footer = app.query_one(StatusFooter)
+        footer.set_session(agent="fake", thread="t1", model="fake-model")
+        assert "thread:" not in footer.last_text
+
+        handled = await app._handle_command("/settings")
+        assert handled is True
+        from app.tui.screens.wizard import SettingsResult
+
+        monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
+        app.screen.dismiss(SettingsResult("footer_thread_id", "openrouter"))
+        await pilot.pause()
+        await pilot.pause()
+        assert "thread:" in footer.last_text
+
+
 async def test_settings_provider_edit_calls_switch_provider_with_compatible_model(
     monkeypatch,
 ):

@@ -19,7 +19,12 @@ class UIStore(Static):
     flavour: reactive[str] = reactive("")
     model: reactive[str] = reactive("")
     provider: reactive[str] = reactive("")
-    thread: reactive[str] = reactive("")
+    # always_update: StatusFooter's thread segment is gated by a pref read fresh
+    # on every set_session (get_show_thread_in_footer), not by this field's value
+    # — a same-thread _refresh_footer() (e.g. the /settings footer-toggle row)
+    # must still re-fire the watcher so the segment repaints. Only StatusFooter
+    # watches "thread", so this is footer-local, not a broader repaint-storm risk.
+    thread: reactive[str] = reactive("", always_update=True)
     effort: reactive[str] = reactive("")
     # lifecycle — busy drives WorkingIndicator; startup drives StatusFooter.set_startup
     busy: reactive[bool] = reactive(False)

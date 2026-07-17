@@ -515,7 +515,7 @@ class SettingsScreen(ModalScreen[SettingsResult | None]):
     ``OAuthPromptModal`` — dismissing the inner one returns to this screen."""
 
     BINDINGS: ClassVar = [Binding("escape", "close", "Close", show=True)]
-    # Grow the menu so all 8 rows (provider…advanced) show without a hidden scroll.
+    # Grow the menu so all 9 rows (provider…advanced) show without a hidden scroll.
     DEFAULT_CSS = WizardScreen.DEFAULT_CSS.replace("WizardScreen", "SettingsScreen") + """
     SettingsScreen #settings-menu { height: auto; max-height: 14; }
     """
