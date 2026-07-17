@@ -129,6 +129,8 @@ class ZiroTUI(App):
         # above, which are priority precisely BECAUSE they must reach the App
         # from a modal.
         Binding("ctrl+n", "new_thread", "New thread", show=False),
+        # Session-only: hidden by default every launch, no persistence (Task 6).
+        Binding("ctrl+g", "toggle_sidebar", "Sidebar", show=False),
         # Scroll the transcript from anywhere — the input always holds focus, so the
         # RichLog's own scroll keys never fire. Priority so they reach the transcript
         # even while typing / while a turn is busy; disabled (fall through) when a
@@ -455,6 +457,8 @@ class ZiroTUI(App):
         # no-op (values already equal the store defaults → reactive doesn't fire),
         # leaving the pane blank. The store path takes over once a turn streams state.
         self.query_one(SidePane).update_state([], [], [])
+        # Task 6: hidden by default every launch — session-only, no persistence.
+        self.query_one("#side").display = False
         self.query_one(ChatInput).focus()
         # F25: poll background-warm progress (embedding model + MCP connect) and show
         # an honest indicator in the footer until both settle, then stop polling.
@@ -813,6 +817,12 @@ class ZiroTUI(App):
             return
         # clear=False: _start_new_thread() clears the transcript itself.
         self._switch(self._start_new_thread(), "Started a fresh thread", clear=False)
+
+    def action_toggle_sidebar(self) -> None:
+        """Ctrl+G / /sidebar: show or hide the right pane (todos / tools / plugins).
+        Session-only — default off every launch."""
+        side = self.query_one("#side")
+        side.display = not side.display
 
     def action_open_mcp(self) -> None:
         """Ctrl+O (or /mcp): open the MCP control panel over the live manager.
@@ -1426,6 +1436,9 @@ class ZiroTUI(App):
             return True
         if name == "skills":
             self.action_open_skills()
+            return True
+        if name == "sidebar":
+            self.action_toggle_sidebar()
             return True
         if name == "user":
             if arg:

@@ -125,6 +125,46 @@ def test_ui_pref_thread_footer_roundtrip(tmp_path, monkeypatch):
     assert ui_prefs.get_show_thread_in_footer() is True
 
 
+async def test_sidebar_toggle_default_off():
+    """#side starts hidden (session-only, no persistence); Ctrl+G's action and
+    /sidebar both flip it."""
+    from tests.test_tui import _FakeRunner
+    from app.tui.app import ZiroTUI
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        side = app.query_one("#side")
+        assert side.display is False  # default OFF
+        app.action_toggle_sidebar()
+        await pilot.pause()
+        assert side.display is True
+        app.action_toggle_sidebar()
+        await pilot.pause()
+        assert side.display is False
+
+
+async def test_sidebar_command_toggles_via_handle_command():
+    from tests.test_tui import _FakeRunner
+    from app.tui.app import ZiroTUI
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        side = app.query_one("#side")
+        assert side.display is False
+        handled = await app._handle_command("/sidebar")
+        assert handled is True
+        await pilot.pause()
+        assert side.display is True
+
+
+def test_sidebar_is_safe_while_busy():
+    from app.commands.builtins import is_safe_while_busy
+
+    assert is_safe_while_busy("/sidebar") is True
+
+
 def test_terminal_title_defaults_to_ziro(monkeypatch):
     from app.tui.app import ZiroTUI
     from ziro.state import threads_index as ti

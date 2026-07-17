@@ -123,7 +123,7 @@ def is_stop_command(line: str) -> bool:
 # Shared so every front-end agrees on the set.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
-    "user", "voice", "agent", "model", "capability", "cap", "new",
+    "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
 })
 
 
@@ -618,6 +618,17 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
             set_show_thread_in_footer(ans == "on")
             console.print(f"[dim]show thread id in footer → {ans}[/dim]")
     return CommandResult(handled=True)
+
+
+def _sidebar(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/sidebar: TUI-only — toggles the right pane (todos / tools / plugins).
+
+    The REPL has no side pane to toggle (see ZiroTUI.action_toggle_sidebar, wired
+    directly in ZiroTUI._handle_command since it needs the live app instance, not
+    the session); recognised here only so /help and chat_once's command surface
+    know the name and print a redirect instead of "Unknown command"."""
+    console.print("[dim]/sidebar is TUI-only (Ctrl+G there toggles it).[/dim]")
+    return CommandResult()
 
 
 def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -1214,6 +1225,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
                 usage="/mcp [server]", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("sidebar", "Toggle the side pane (todos / tools / plugins).",
+                _sidebar, usage="/sidebar", interactive_only=True, category="tools")
     )
     registry.register(
         Command("capability", "List / add / remove a capability.", _capability,

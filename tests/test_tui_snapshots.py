@@ -68,6 +68,7 @@ def test_sidepane_populated(snap_compare):
     from app.tui.messages import StateChanged
 
     async def run_before(pilot):
+        pilot.app.action_toggle_sidebar()  # hidden by default (Task 6) — show it
         pilot.app.post_message(StateChanged(
             todos=[
                 {"content": "Search the corpus", "status": "done"},
