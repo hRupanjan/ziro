@@ -548,6 +548,15 @@ class TurnRunner:
                 yield self
             finally:
                 self._fire_session_end()  # F30: teardown hook, before MCP cleanup
+                # Kill persistent bash sessions while the loop is still alive, else
+                # their asyncio subprocess transports get GC'd after loop close and
+                # Windows' proactor __del__ spews "I/O operation on closed pipe".
+                try:
+                    from ziro.tools.shell import close_all_bash_sessions
+
+                    close_all_bash_sessions()
+                except Exception:  # noqa: BLE001 — never raise during teardown
+                    pass
                 await self._cancel_mcp_task()  # F25: stop a bg connect first
                 if self.mcp_manager is not None:
                     await self.mcp_manager.aclose()
