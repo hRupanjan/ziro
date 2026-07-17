@@ -26,6 +26,13 @@ class UIStore(Static):
     # watches "thread", so this is footer-local, not a broader repaint-storm risk.
     thread: reactive[str] = reactive("", always_update=True)
     effort: reactive[str] = reactive("")
+    # Task 8: the active execution mode (Shift+Tab cycle) + footer badge, resolved
+    # by the App from runner.mode / runner.modes_config. mode_color is a THEME SLOT
+    # name (e.g. "secondary"), not a hex — so a theme switch re-resolves it live.
+    # mode_badge=="" (or mode_color is None) ⇒ StatusFooter hides the badge.
+    mode: reactive[str] = reactive("normal")
+    mode_badge: reactive[str] = reactive("")
+    mode_color: reactive[str | None] = reactive(None)
     # lifecycle — busy drives WorkingIndicator; startup drives StatusFooter.set_startup
     busy: reactive[bool] = reactive(False)
     startup: reactive[dict] = reactive(dict)

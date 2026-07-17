@@ -1,4 +1,5 @@
-"""TUI pilot test for the PLAN_APPROVAL interrupt (Task 5 of Modes).
+"""TUI pilot tests for Modes: the PLAN_APPROVAL interrupt (Task 5) and the
+Shift+Tab mode cycle + footer badge (Task 8).
 
 Mirrors ``test_approval_modal`` / ``test_question_modal`` in
 tests/test_tui_snapshots.py: raise a PLAN_APPROVAL interrupt via
@@ -8,6 +9,14 @@ plan text, then simulate pressing Approve and assert the returned
 """
 from __future__ import annotations
 
+from textual.binding import Binding
+
+from ziro.modes.models import ModesConfig
+
+from app.tui.app import ZiroTUI
+from app.tui.widgets import StatusFooter
+
+from tests.test_tui import _FakeRunner
 from tests.test_tui_snapshots import _SnapRunner, snap_app_factory  # deterministic fake runner
 
 
@@ -63,3 +72,64 @@ async def test_plan_approval_modal_reject_button():
         await pilot.click("#opt-reject")
         result = await worker.wait()
         assert result.action == "reject"
+
+
+# ---------------------------------------------------------------------------
+# Task 8: Shift+Tab mode cycle + footer badge
+# ---------------------------------------------------------------------------
+
+
+def test_shift_tab_binding_registered():
+    """Both spellings some terminals send for Shift+Tab reach ``cycle_mode``."""
+    keys = {b.key: b.action for b in ZiroTUI.BINDINGS if isinstance(b, Binding)}
+    assert keys.get("shift+tab") == "cycle_mode"
+    assert keys.get("backtab") == "cycle_mode"
+
+
+async def test_cycle_mode_advances_over_agent_list_and_repaints():
+    """Shift+Tab (via ``action_cycle_mode``) cycles the default agent's 4 modes
+    in declaration order and wraps — mirroring ``ModesConfig.next_name``."""
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.store.mode == "normal"
+        for expected in ("plan", "auto", "ask", "normal"):
+            app.action_cycle_mode()
+            await pilot.pause()
+            assert app.store.mode == expected
+            assert app.runner.mode == expected  # the runner's live mode advanced too
+
+
+async def test_footer_badge_shown_for_plan_hidden_for_normal():
+    """The badge sits LEFT of 'agent:' for a mode with a badge_color (plan/steel);
+    a plain passthrough mode (normal) shows no badge at all — the footer looks
+    exactly like an agent with no modes."""
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        footer = app.query_one(StatusFooter)
+        assert footer.last_text.startswith("agent:")  # normal: no badge prefix
+        assert "PLAN" not in footer.last_text
+
+        app.action_cycle_mode()  # normal -> plan
+        await pilot.pause()
+        assert "\\[PLAN]" in footer.last_text
+        assert footer.last_text.index("PLAN") < footer.last_text.index("agent:")
+
+
+async def test_mode_free_agent_shift_tab_is_noop():
+    """An agent with no (or disabled) modes_config: Shift+Tab never changes the
+    mode and the badge never appears — mirrors ``runner.cycle_mode()``'s no-op."""
+    runner = _FakeRunner(modes_config=ModesConfig(enabled=False))
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.store.mode == "normal"
+        footer = app.query_one(StatusFooter)
+        assert footer.last_text.startswith("agent:")
+
+        app.action_cycle_mode()
+        await pilot.pause()
+        assert app.store.mode == "normal"
+        assert runner.mode == "normal"
+        assert footer.last_text.startswith("agent:")

@@ -51,6 +51,14 @@ class UsageChanged(Message):
         super().__init__()
 
 
+class ModeChanged(Message):
+    """The active execution mode changed (Shift+Tab cycle)."""
+
+    def __init__(self, *, mode: str) -> None:
+        self.mode = mode
+        super().__init__()
+
+
 class ThemeChanged(Message):
     def __init__(self, *, theme: str) -> None:
         self.theme = theme

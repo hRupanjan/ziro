@@ -19,9 +19,25 @@ from typing import Any
 
 from ziro.runtime.runner import TurnResult
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.modes.models import ModeSpec, ModesConfig
 from app.tui.app import ZiroTUI
 from app.tui.modals import ApprovalModal
 from app.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
+
+
+def _default_modes_config() -> ModesConfig:
+    """Mirrors the shipped ``default`` agent's ``modes_policy.yaml`` (4 modes,
+    enabled) — the config a mode-aware ``_FakeRunner`` carries by default."""
+    return ModesConfig(
+        enabled=True, default="normal",
+        modes=[
+            ModeSpec(name="normal", preset="passthrough"),
+            ModeSpec(name="plan", preset="readonly", plan_gate=True,
+                     exec_mode="ask", badge_color="steel"),
+            ModeSpec(name="auto", preset="auto", badge_color="red"),
+            ModeSpec(name="ask", preset="confirm", badge_color="amber"),
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -123,6 +139,17 @@ class _FakeRunner:
     # test can simulate a missing entry (delete_result=False).
     delete_calls: list = field(default_factory=list)
     delete_result: bool = True
+    # Task 8: modes (mirrors TurnRunner.mode/modes_config/cycle_mode). Defaults to
+    # the default-agent-style 4-mode config so cycle tests exercise a real cycle;
+    # a mode-free test overrides with ``ModesConfig(enabled=False)``.
+    mode: str = "normal"
+    modes_config: Any = field(default_factory=_default_modes_config)
+
+    def cycle_mode(self) -> str:
+        if not self.modes_config.enabled or not self.modes_config.modes:
+            return self.mode
+        self.mode = self.modes_config.next_name(self.mode)
+        return self.mode
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []

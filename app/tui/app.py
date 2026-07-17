@@ -45,6 +45,7 @@ from app.tui.widgets import escape_markup as markup_escape
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
+    ModeChanged,
     PluginsChanged,
     SessionSwitched,
     StartupTicked,
@@ -91,6 +92,12 @@ class _LogConsole:
 
 _QUIT_DOUBLE_TAP_SECONDS = 1.0  # Ctrl+C must be pressed twice within this window to quit
 
+# Task 8: a ModeSpec.badge_color names an abstract color, not a hex — map it to the
+# Palette SLOT (app/tui/theme.py) so the badge follows a live theme switch.
+_MODE_BADGE_COLOR_SLOTS = {
+    "steel": "secondary", "amber": "primary", "red": "error", "muted": "muted",
+}
+
 
 class ZiroTUI(App):
     """The Ziro Textual application."""
@@ -121,6 +128,12 @@ class ZiroTUI(App):
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
         Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
+        # Modes: cycle the agent's mode list (a no-op for a mode-free agent).
+        # Priority so it reaches the App before ChatInput's own key handling /
+        # Tab focus traversal; "backtab" is the alternate spelling some terminals
+        # send for Shift+Tab.
+        Binding("shift+tab", "cycle_mode", "Mode", show=False, priority=True),
+        Binding("backtab", "cycle_mode", show=False, priority=True),
         # Fresh thread (also via /new, the picker's "+ New thread" row, and
         # /thread new). Deliberately NOT priority: ctrl+n is unbound on
         # TextArea/Input/OptionList (verified), so nothing swallows it, and a
@@ -493,6 +506,12 @@ class ZiroTUI(App):
         self.store.flavour = msg.flavour
         self.store.model = msg.model
         self.store.provider = msg.provider
+        # Task 8: a switch/resume may load a different agent's modes (or land on a
+        # thread whose stored mode differs) — re-resolve the badge on every
+        # SessionSwitched (posted by _refresh_footer), same as every other field
+        # here reads fresh off the runner rather than off the message.
+        self.store.mode = getattr(self.runner, "mode", "normal")
+        self.store.mode_badge, self.store.mode_color = self._mode_badge_color()
         self.store.thread = msg.thread
         self.store.effort = msg.effort
 
@@ -546,6 +565,10 @@ class ZiroTUI(App):
 
     def on_usage_changed(self, msg: UsageChanged) -> None:
         self.store.used_tokens = msg.used_tokens
+
+    def on_mode_changed(self, msg: ModeChanged) -> None:
+        self.store.mode = msg.mode
+        self.store.mode_badge, self.store.mode_color = self._mode_badge_color()
 
     def on_theme_changed(self, msg: ThemeChanged) -> None:
         self.store.theme = msg.theme
@@ -644,6 +667,24 @@ class ZiroTUI(App):
             except Exception:  # noqa: BLE001 — never let title lookup wedge the UI
                 title = "ziro"
         self.title = title
+
+    def _mode_badge_color(self) -> tuple[str, str | None]:
+        """Resolve the footer badge text + theme-slot color from the runner's
+        ACTIVE mode spec (``runner.modes_config.by_name(runner.mode)``).
+
+        Empty text / ``None`` color ⇒ ``StatusFooter`` hides the badge entirely —
+        that is the case for a mode-free agent (no ``modes_config``/no runner), an
+        unresolved mode name, or a spec with ``badge_color: None`` (a plain
+        passthrough mode should look exactly like an agent with no modes at all)."""
+        if self.runner is None:
+            return "", None
+        modes_config = getattr(self.runner, "modes_config", None)
+        if modes_config is None:
+            return "", None
+        spec = modes_config.by_name(getattr(self.runner, "mode", ""))
+        if spec is None or spec.badge_color is None:
+            return "", None
+        return spec.badge(), _MODE_BADGE_COLOR_SLOTS.get(spec.badge_color)
 
     def _refresh_footer(self) -> None:
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
@@ -804,6 +845,16 @@ class ZiroTUI(App):
         else:
             nxt = "low"
         self._switch(self.runner.switch_effort(nxt), f"reasoning → {nxt}", clear=False)
+
+    def action_cycle_mode(self) -> None:
+        """Shift+Tab (or backtab): cycle the agent's execution mode list, live —
+        no graph rebuild, no turn interruption (unlike /model or /think). A no-op
+        for a mode-free agent — ``runner.cycle_mode()`` already returns the current
+        mode unchanged when ``modes_config`` is disabled/empty."""
+        if self.runner is None:  # F26: ignore engine-bound keys while booting
+            return
+        self.runner.cycle_mode()
+        self.post_message(ModeChanged(mode=self.runner.mode))
 
     def action_new_thread(self) -> None:
         """Start a fresh thread on the same agent/model — the shared entry point
