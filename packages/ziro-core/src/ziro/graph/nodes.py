@@ -176,6 +176,28 @@ def _pair_tool_calls(messages: list) -> list:
     return out
 
 
+def tool_round_count(msgs) -> int:
+    """Count AI messages carrying tool_calls since the last real user message.
+
+    A "round" is one AI turn that requested one or more tools (a parallel
+    fan-out counts once). The count is scoped to the current user turn: a real
+    HumanMessage ends the scan, but our own injected nudges
+    (``reprompt_nudge`` / ``budget_nudge``) are skipped so they don't look like
+    a new turn. No persisted counter needed — same self-resetting approach as
+    ``_empty_reply_streak``.
+    """
+    n = 0
+    for m in reversed(msgs):
+        if getattr(m, "type", None) == "human":
+            ak = getattr(m, "additional_kwargs", None) or {}
+            if ak.get("reprompt_nudge") or ak.get("budget_nudge"):
+                continue
+            break
+        if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
+            n += 1
+    return n
+
+
 def make_agent_node(
     llm,
     registry: ToolRegistry,
