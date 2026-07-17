@@ -110,16 +110,18 @@ def test_read_total_tokens_absent_is_none():
     assert read_total_tokens({"usage": {"prompt": 5, "completion": 3}}) is None
 
 
-def test_read_total_tokens_matches_footer_numeric_path():
-    from app.tui.widgets import StatusFooter, read_total_tokens
+def test_read_total_tokens_extracts_numeric_total():
+    # read_total_tokens is the single numerator source for the ContextBadge (the
+    # footer no longer shows tokens). Verify each accepted usage shape.
+    from app.tui.widgets import read_total_tokens
 
-    for values in (
-        {"usage": {"total_tokens": 42}},
-        {"token_usage": {"total": 7}},
-        {"usage_metadata": {"total_tokens": 9}},
-        {"total_tokens": 11},
+    for values, expected in (
+        ({"usage": {"total_tokens": 42}}, 42),
+        ({"token_usage": {"total": 7}}, 7),
+        ({"usage_metadata": {"total_tokens": 9}}, 9),
+        ({"total_tokens": 11}, 11),
     ):
-        assert StatusFooter._read_usage(values) == read_total_tokens(values)
+        assert read_total_tokens(values) == expected
 
 
 # ===========================================================================

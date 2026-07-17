@@ -150,11 +150,24 @@ class HeaderWorkspace(Static):
         return f"{s[:head]}…{s[-tail:]}"
 
 
-class HeaderBar(Static):
-    """Top identity strip: ``ZIRO`` wordmark + ``agent / model`` (steel, dim).
+class HeaderBrand(Static):
+    """Upper-LEFT header cell: the ``ZIRO`` wordmark + version. Static after mount —
+    the version is fixed for the process, so there is nothing to re-render (``dim`` is
+    a theme-independent style, so no theme watcher is needed either)."""
 
-    The accent rule beneath it lives in the stylesheet (``#header`` border-bottom),
-    so this widget only renders the one line of text. Colors follow the active theme."""
+    last_text: str = ""
+
+    def on_mount(self) -> None:
+        self.last_text = f"[b]ZIRO[/b] [dim]{_ziro_version()}[/dim]"
+        self.update(self.last_text)
+
+
+class HeaderBar(Static):
+    """Upper-RIGHT header cell: ``<flavour> › <agent>`` (the session identity).
+
+    The model, provider, and effort are deliberately omitted — the footer already
+    carries them. The wordmark + version live in :class:`HeaderBrand` (upper-left);
+    this cell is right-aligned by the stylesheet. Colors follow the active theme."""
 
     last_text: str = ""
 
@@ -177,23 +190,18 @@ class HeaderBar(Static):
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None, flavour: str | None = None,
                     provider: str | None = None) -> None:
-        # Upper header row: ``ZIRO <version>    <flavour> › <agent>``. The model,
-        # provider, and effort are DELIBERATELY omitted — the footer already carries
-        # them (``agent · model · think``), so repeating them here is pure noise.
-        # ``model``/``effort``/``provider`` stay in the signature so the store binding
-        # (and existing callers) don't need to change. Escape EVERY '[' in data — see
-        # ``escape_markup``; only our literal tags below are markup.
+        # Upper-right identity: ``<flavour> › <agent>``. Model/provider/effort are
+        # DELIBERATELY omitted — the footer already carries them, so repeating them
+        # here is pure noise; the wordmark+version live in HeaderBrand. They stay in
+        # the signature so the store binding (and existing callers) don't change.
+        # Escape EVERY '[' in data — see ``escape_markup``; only our tags are markup.
         del model, effort, provider  # intentionally unused (kept in signature)
         primary = active().primary
         steel = active().secondary
-        # The flavour is the top-level container — show it as an amber badge before
-        # the agent it scopes (``flavour › agent``). Omitted when unset.
+        # The flavour is the top-level container — an amber badge before the agent it
+        # scopes (``flavour › agent``). Omitted when unset.
         fl = f"[b][{primary}]{escape_markup(flavour)}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
-        ver = _ziro_version()
-        text = (
-            f"[b]ZIRO[/b] [dim]{ver}[/dim]    {fl}"
-            f"[{steel}]{escape_markup(agent)}[/{steel}]"
-        )
+        text = f"{fl}[{steel}]{escape_markup(agent)}[/{steel}]"
         self.last_text = text
         self.update(text)
 
@@ -700,8 +708,8 @@ class CommandSuggestions(Static):
 
 
 class StatusFooter(Static):
-    """``agent · thread · model · tokens``. Usage read from stream ``values`` if
-    present; otherwise the static session line is shown."""
+    """``agent · thread · model · think``. Token usage is NOT shown here — the
+    top-right context badge in the header is the single source for it."""
 
     #: Last text passed to ``update`` — exposed for tests/inspection.
     last_text: str = ""
@@ -709,15 +717,13 @@ class StatusFooter(Static):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._session_line: str = ""
-        # The footer renders three independent concerns into one line: the startup
-        # indicator (prefix), the session identity, and the token usage (suffix).
-        # They are kept as state and re-composed on every change so none clobbers the
-        # others — e.g. a startup tick must not wipe the live token count.
+        # The footer renders two independent concerns into one line: the startup
+        # indicator (prefix) and the session identity. They are kept as state and
+        # re-composed on every change so a startup tick never wipes the identity.
         self._startup: dict | None = None
-        self._usage: int | str | None = None
 
     def _bind_store(self, store: "UIStore") -> None:
-        """Repaint session identity and usage from the store."""
+        """Repaint session identity from the store."""
         def _session(_v: object = None) -> None:
             self.set_session(
                 agent=store.agent_name or "—",
@@ -726,20 +732,14 @@ class StatusFooter(Static):
                 effort=store.effort or "default",
                 provider=store.provider or None,
             )
-            if store.used_tokens is not None:
-                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
         for field in ("agent_name", "thread", "model", "effort", "provider"):
             self.watch(store, field, _session, init=False)
-        def _on_tokens(_v: object = None) -> None:
-            if store.used_tokens is not None:
-                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
-        self.watch(store, "used_tokens", _on_tokens, init=False)
         self.watch(
             store, "startup",
             lambda _v: self.set_startup(store.startup),
             init=False,
         )
-        # Re-render with the new palette when the theme changes (update_usage /
+        # Re-render with the new palette when the theme changes (set_session /
         # set_startup bake active() colors into markup on every call).
         self.watch(store, "theme", _session, init=False)
 
@@ -768,10 +768,6 @@ class StatusFooter(Static):
         self._startup = status
         self._recompose()
 
-    def update_usage(self, values: dict) -> None:
-        self._usage = self._read_usage(values)
-        self._recompose()
-
     def _startup_prefix(self) -> str | None:
         """The ``● warming model · MCP 3/5 connected · 1 failed…`` indicator, or None
         when startup has settled / no status is set."""
@@ -798,33 +794,13 @@ class StatusFooter(Static):
         return f"[{amber}]● {' · '.join(parts)}…[/{amber}]"
 
     def _recompose(self) -> None:
-        """Compose the three concerns — startup prefix, session line, token suffix —
-        into one line. Each is independent state, so a change to one (e.g. a startup
-        tick) never clobbers another (e.g. the live token count)."""
+        """Compose the two concerns — startup prefix + session line — into one line.
+        Each is independent state, so a startup tick never clobbers the identity."""
         line = self._session_line
-        if self._usage is not None:
-            amber = active().primary
-            line = f"{line}  [dim]|[/dim]  [{amber}]tokens: {self._usage}[/{amber}]"
         prefix = self._startup_prefix()
         if prefix:
             line = f"{prefix}  [dim]|[/dim]  {line}"
         self._set(line)
-
-    @staticmethod
-    def _read_usage(values: dict) -> int | str | None:
-        # Numeric extraction is shared with the ContextBadge via read_total_tokens
-        # (single source of the numerator). The footer keeps its richer string
-        # fallback (k=v pairs) for a dict-shaped usage with no total.
-        total = read_total_tokens(values)
-        if total is not None:
-            return total
-        if not isinstance(values, dict):
-            return None
-        for key in ("usage", "token_usage", "usage_metadata"):
-            u = values.get(key)
-            if isinstance(u, dict):
-                return ", ".join(f"{k}={v}" for k, v in u.items())
-        return None
 
 
 def read_total_tokens(values: dict) -> int | None:

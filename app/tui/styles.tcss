@@ -20,11 +20,18 @@ Screen {
     border-bottom: solid $primary;
     background: $background;
 }
-#header-identity {
+#header-top {
     height: 1;
+}
+#header-brand {
     width: 1fr;
     padding: 0 2;
     content-align: left middle;
+}
+#header-identity {
+    width: auto;
+    padding: 0 2;
+    content-align: right middle;
 }
 #header-meta {
     height: 1;

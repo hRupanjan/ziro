@@ -21,10 +21,23 @@ def test_header_workspace_escapes_brackets():
     assert r"\[" in w.last_text  # '[' escaped, never raw markup
 
 
-def test_header_identity_carries_version():
+def test_header_identity_carries_flavour_and_agent_not_version():
+    # The version + wordmark now live in HeaderBrand (upper-left); HeaderBar (upper-
+    # right) carries only ``flavour › agent``.
     h = HeaderBar()
-    h.set_session(agent="Generalist", model="minimax/minimax-m3")
-    assert _ziro_version() in h.last_text
+    h.set_session(agent="Generalist", model="minimax/minimax-m3", flavour="chat")
+    assert "Generalist" in h.last_text
+    assert "chat" in h.last_text
+    assert _ziro_version() not in h.last_text
+
+
+def test_header_brand_carries_wordmark_and_version():
+    from app.tui.widgets import HeaderBrand
+
+    b = HeaderBrand()
+    b.on_mount()  # renders once (version is fixed for the process)
+    assert "ZIRO" in b.last_text
+    assert _ziro_version() in b.last_text
 
 
 def test_ziro_version_short():

@@ -66,9 +66,10 @@ async def test_header_bar_renders_wordmark_and_session():
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="gpt-4o")
-    assert "ZIRO" in hb.last_text
+    # Two-stage header: HeaderBar (upper-right) carries the agent; the ZIRO wordmark +
+    # version live in HeaderBrand, the model in the footer.
     assert "researcher" in hb.last_text
-    # Two-stage header: the model is shown in the footer, not the identity row.
+    assert "ZIRO" not in hb.last_text
     assert "gpt-4o" not in hb.last_text
 
 
@@ -80,8 +81,10 @@ async def test_app_mounts_header_and_activates_carbon_theme():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
+        from app.tui.widgets import HeaderBrand
         header = app.query_one(HeaderBar)
-        assert "ZIRO" in header.last_text
+        brand = app.query_one(HeaderBrand)
+        assert "ZIRO" in brand.last_text           # wordmark in the brand cell
         assert "fake" in header.last_text          # agent id from the fake profile
         assert app.theme == "ziro-carbon"     # theme activated on mount
 

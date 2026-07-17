@@ -61,6 +61,7 @@ from app.tui.widgets import (
     CommandSuggestions,
     ContextBadge,
     HeaderBar,
+    HeaderBrand,
     HeaderWorkspace,
     LiveTurn,
     SidePane,
@@ -423,10 +424,12 @@ class ZiroTUI(App):
         yield self.store
         with Horizontal():
             with Vertical(id="main"):
-                # Two-stage header: upper row is identity (ZIRO · version · flavour ›
-                # agent); lower row carries the workspace (left) + context badge (right).
+                # Two-stage header. Upper row: ZIRO+version (left) · flavour › agent
+                # (right). Lower row: workspace (left) · context badge (right).
                 with Vertical(id="header"):
-                    yield HeaderBar(id="header-identity")
+                    with Horizontal(id="header-top"):
+                        yield HeaderBrand(id="header-brand")
+                        yield HeaderBar(id="header-identity")
                     with Horizontal(id="header-meta"):
                         yield HeaderWorkspace(id="header-ws")
                         yield ContextBadge(id="header-context")
