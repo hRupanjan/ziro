@@ -25,8 +25,9 @@ from ziro.permissions.policy import _matches, evaluate
 _PASSTHROUGH = ModeSpec(name="normal", preset="passthrough")
 
 
-def apply_mode(policy, mode, qname, source, thread_grants, durable_grants,
-               mutating_globs) -> PermissionDecision:
+def apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str,
+               thread_grants: set[str], durable_grants: set[str],
+               mutating_globs: tuple[str, ...]) -> PermissionDecision:
     mutating = any(fnmatch.fnmatchcase(qname, g) for g in mutating_globs)
 
     if _matches(qname, mode.deny):

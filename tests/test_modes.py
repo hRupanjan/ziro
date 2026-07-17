@@ -95,3 +95,18 @@ def test_resolve_spec_disabled_and_subagent(tmp_path, monkeypatch):
     assert resolve_spec({"configurable": {"thread_id": "t1", "scoped_skills": ["x"]}}, cfg).preset == "passthrough"
     # disabled config → passthrough
     assert resolve_spec({"configurable": {"thread_id": "t1"}}, ModesConfig(enabled=False)).preset == "passthrough"
+
+def test_custom_deny_beats_grants():
+    s = ModeSpec(name="safe", preset="passthrough", deny=["shell:*"])
+    assert _ap(s, "shell:run_shell", tg=["shell:run_shell"]).action == "deny"
+
+def test_custom_allow_lifts_base_ask():
+    s = ModeSpec(name="safe", preset="passthrough", allow=["webfetch:*"])
+    pol = PermissionPolicy(ask=["webfetch:*"])
+    assert _ap(s, "webfetch:web_fetch", pol).action == "allow"
+
+def test_resolve_mode_explicit_config_wins(tmp_path, monkeypatch):
+    import ziro.state.threads_index as ti
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    ti.set_thread_mode("t1", "plan")
+    assert resolve_mode({"configurable": {"mode": "auto", "thread_id": "t1"}}) == "auto"
