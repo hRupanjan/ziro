@@ -317,7 +317,7 @@ class TurnRunner:
         # mid-turn switch, but an explicit ``--mode``/``mode=`` pin should be
         # deterministic for that one-shot call regardless of the thread's stored
         # value, so it's the only case that puts an explicit value in the config.
-        if not self.interactive and self._mode_override:
+        if not getattr(self, "interactive", True) and getattr(self, "_mode_override", None):
             cfg["configurable"]["mode"] = self._mode_override
         handler = get_langfuse_handler()
         if handler:
