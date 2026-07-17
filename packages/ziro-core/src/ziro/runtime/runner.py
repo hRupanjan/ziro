@@ -213,9 +213,7 @@ class TurnRunner:
         # ``--thread`` at all) already gets an empty scratch dir, so there is
         # nothing to clear. Captured before the fallback below overwrites it.
         resuming_thread = thread_id is not None
-        self.thread_id = (
-            thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
-        )
+        self.thread_id = thread_id or uuid.uuid4().hex
         # fs_policy.yaml: loaded once here (mirrors attach_cfg/plugin_gate below) so
         # both the clear-on-resume check right below and the launch GC sweep in
         # session() can read it without a second profile round-trip.
@@ -720,10 +718,8 @@ class TurnRunner:
 
     def new_thread(self) -> None:
         """/clear: start a fresh thread on the same agent/model."""
-        import uuid as _uuid
-
         self._close_bash_session()  # must precede the reassign — it reads thread_id
-        self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_uuid.uuid4().hex[:8]}"
+        self.thread_id = uuid.uuid4().hex
         self._config = self._build_config()
 
     async def delete_thread(self, thread_id: str) -> bool:

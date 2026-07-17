@@ -48,3 +48,31 @@ def test_context_badge_shows_count_and_gauge_tooltip():
     assert "/" in b.last_text            # "<used> / <usable>"
     assert "K" in b.last_text            # K-formatted
     assert b.tooltip and "%" in str(b.tooltip)  # hover gauge carries a percentage
+
+
+def test_new_thread_id_is_pure_uuid():
+    import uuid as _uuid
+
+    from ziro.runtime import runner as R
+
+    # new_thread() only rewrites self.thread_id from user_id/agent — call it on a
+    # lightweight object to avoid standing up a full runner.
+    class _Stub:
+        user_id = "alice"
+
+        class profile:  # noqa: N801
+            agent_id = "default"
+
+        def _close_bash_session(self):
+            pass
+
+        def _build_config(self):
+            return None
+
+        new_thread = R.TurnRunner.new_thread
+
+    s = _Stub()
+    s.new_thread()
+    assert "_" not in s.thread_id
+    assert len(s.thread_id) == 32
+    _uuid.UUID(hex=s.thread_id)  # parses as a uuid4 hex
