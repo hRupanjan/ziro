@@ -24,7 +24,10 @@ async def test_state_changed_message_updates_sidepane_via_store():
         assert "rag:search_rag" in side.last_text
 
 
-async def test_session_switched_message_updates_footer_via_store():
+async def test_session_switched_message_updates_footer_via_store(monkeypatch):
+    # The footer's thread segment is gated by the show_thread_in_footer pref
+    # (default OFF); opt in so this test still verifies thread → footer propagation.
+    monkeypatch.setattr("app.tui.widgets.get_show_thread_in_footer", lambda: True)
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
