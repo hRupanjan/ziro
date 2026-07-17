@@ -987,7 +987,6 @@ class ContextBadge(Static):
             self.display = False
             return
         g = resolve_budget_gauge(used_tokens, self._model, self._cfg, self._provider)
-        p = active()
         self.display = True
         count = f"[dim]{_fmt_tokens(g.used)} / {_fmt_tokens(g.usable)}[/dim]"
         self.last_text = count
