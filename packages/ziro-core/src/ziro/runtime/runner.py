@@ -34,6 +34,7 @@ if TYPE_CHECKING:
 
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
+    from ziro.modes.models import ModesConfig
     from ziro.tools.registry import ToolRegistry
 
 from ziro.graph.graph import build_graph
@@ -171,6 +172,7 @@ class TurnRunner:
         model: str | None = None,
         provider: str | None = None,
         reasoning_effort: str | None = None,
+        mode: str | None = None,
         flavour: str | None = None,
         profile=None,
         llm: "BaseChatModel | None" = None,
@@ -235,6 +237,16 @@ class TurnRunner:
         # F15: live reasoning effort (None ⇒ env / meta.yaml default). /think + Ctrl+T
         # mutate it; /model and /agent preserve it (effort is orthogonal to model/agent).
         self.reasoning_effort = reasoning_effort
+        # Modes (Spec B): per-agent execution modes. ``mode`` (headless only — the
+        # interactive TUI never passes it, so Shift+Tab's live thread_mode() read in
+        # ``_build_config`` stays authoritative) pins this ONE run's mode explicitly,
+        # bypassing the thread's stored value. self.mode still reflects it so the
+        # badge/cycle machinery (unused headless, but exercised in tests) is coherent.
+        self._mode_override = mode
+        self.modes_config = self._load_modes_config()
+        from ziro.state.threads_index import thread_mode
+
+        self.mode = mode or thread_mode(self.thread_id)
         self.active_provider, self.active_model = self._resolve_provider_model()
         self.attach_cfg = self.profile.load_attachment_config()
         # plugin-config: the plugin policy ceiling for this agent, resolved ONCE
@@ -299,6 +311,14 @@ class TurnRunner:
                 "plugin_gate": self.plugin_gate,
             },
         }
+        # Modes (Spec B): the interactive path OMITS "mode" so the live gate
+        # (``resolve_mode``) re-reads ``thread_mode()`` on every tool-eval — a
+        # mid-turn Shift+Tab takes effect on the next call. A headless run has no
+        # mid-turn switch, but an explicit ``--mode``/``mode=`` pin should be
+        # deterministic for that one-shot call regardless of the thread's stored
+        # value, so it's the only case that puts an explicit value in the config.
+        if not self.interactive and self._mode_override:
+            cfg["configurable"]["mode"] = self._mode_override
         handler = get_langfuse_handler()
         if handler:
             cfg["callbacks"] = [handler]
@@ -307,6 +327,53 @@ class TurnRunner:
                 "langfuse_session_id": self.thread_id,
             }
         return cfg
+
+    def _load_modes_config(self) -> "ModesConfig":
+        """Load ``self.profile``'s modes config, defensively — a test double or a
+        legacy duck-typed profile may not implement ``load_modes_config`` at all
+        (unlike the real ``AgentProfile``/``SpecProfile``, both of which always
+        do), so a missing method degrades to the same opt-in-off default the
+        loader itself returns for a missing file."""
+        from ziro.modes.models import ModesConfig
+
+        loader = getattr(self.profile, "load_modes_config", None)
+        return loader() if loader is not None else ModesConfig(enabled=False)
+
+    def _refresh_mode(self) -> None:
+        """Reload ``modes_config`` from the (possibly new) profile and re-resolve
+        the thread's stored mode against it. Used on an agent/thread switch —
+        NOT on init, where there is nothing to reconcile yet. A stored mode name
+        the new config doesn't define resets to its default and persists the
+        correction; a disabled/mode-less config is left alone (no spurious write
+        — modes stay a pure no-op end to end when an agent has none)."""
+        from ziro.state.threads_index import set_thread_mode, thread_mode
+
+        self.modes_config = self._load_modes_config()
+        self.mode = thread_mode(self.thread_id)
+        if (
+            self.modes_config.enabled
+            and self.modes_config.modes
+            and self.modes_config.by_name(self.mode) is None
+        ):
+            self.mode = self.modes_config.default_name()
+            set_thread_mode(self.thread_id, self.mode)
+
+    def set_mode(self, name: str) -> None:
+        """Persist a live mode switch (Shift+Tab / ``/mode``) and update the
+        in-memory badge/cycle state to match."""
+        from ziro.state.threads_index import set_thread_mode
+
+        set_thread_mode(self.thread_id, name)
+        self.mode = name
+
+    def cycle_mode(self) -> str:
+        """Advance to the next mode in the agent's list (wrapping) and persist
+        it. A no-op — returns the current mode unchanged — when the agent has
+        modes disabled or declares none."""
+        if not self.modes_config.enabled or not self.modes_config.modes:
+            return self.mode
+        self.set_mode(self.modes_config.next_name(self.mode))
+        return self.mode
 
     def _resolve_provider_model(self) -> tuple[str, str]:
         """The coupled (provider, model) for this thread. Explicit MODEL choice
@@ -618,6 +685,10 @@ class TurnRunner:
         self._persist_thread_llm()
         self.attach_cfg = profile.load_attachment_config()
         self.plugin_gate = _resolve_plugin_gate(self.profile)
+        # Modes (Spec B): a different agent has a different modes_policy.yaml (or
+        # none) — reload it and reset the thread's stored mode if the new agent
+        # doesn't define it (mirrors the plugin_gate re-resolve right above).
+        self._refresh_mode()
         await self._rebuild()
 
     async def switch_model(self, model: str) -> None:
@@ -667,6 +738,9 @@ class TurnRunner:
         self.provider_override, self.model_override = thread_llm(thread_id)
         provider, model = self._resolve_provider_model()
         self.active_provider, self.active_model = provider, model
+        # Modes (Spec B): same agent, but a DIFFERENT thread has its own stored
+        # mode — reload + reconcile it against this (unchanged) agent's config.
+        self._refresh_mode()
         self._config = self._build_config()
         if (provider, model) != prev and self._registry is not None:
             self._rebuild_graph()
@@ -720,6 +794,7 @@ class TurnRunner:
         """/clear: start a fresh thread on the same agent/model."""
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = uuid.uuid4().hex
+        self.mode = "normal"  # a brand-new thread has no stored mode yet
         self._config = self._build_config()
 
     async def delete_thread(self, thread_id: str) -> bool:
