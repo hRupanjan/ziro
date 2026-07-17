@@ -47,3 +47,51 @@ def test_thread_mode_roundtrip(tmp_path, monkeypatch):
     assert ti.thread_mode("t1") == "normal"
     ti.set_thread_mode("t1", "plan"); assert ti.thread_mode("t1") == "plan"
     ti.set_thread_mode("sub::x", "auto"); assert ti.thread_mode("sub::x") == "normal"
+
+
+from ziro.permissions.models import PermissionPolicy
+from ziro.permissions.mode import apply_mode, resolve_mode, resolve_spec
+
+MUT = ("fs_write:*", "shell:*")
+def _ap(spec, q, pol=None, tg=None, dg=None, source="local"):
+    return apply_mode(pol or PermissionPolicy(), spec, q, source, set(tg or []), set(dg or []), MUT)
+
+def test_passthrough_equals_evaluate():
+    from ziro.permissions.policy import evaluate
+    pol = PermissionPolicy(ask=["webfetch:*"])
+    s = ModeSpec(name="normal", preset="passthrough")
+    for q in ("fs_write:write_file","shell:run_shell","webfetch:web_fetch","rag:search_rag"):
+        assert _ap(s, q, pol).action == evaluate(pol, q, "local", set(), set()).action
+
+def test_readonly_denies_mutating_above_grants():
+    s = ModeSpec(name="plan", preset="readonly")
+    assert _ap(s, "fs_write:write_file", tg=["fs_write:write_file"]).action == "deny"
+    assert _ap(s, "rag:search_rag").action == "allow"
+
+def test_confirm_escalates_allowed_mutating():
+    s = ModeSpec(name="ask", preset="confirm")
+    assert _ap(s, "shell:run_shell").action == "ask" or _ap(s, "shell:run_shell").action == "deny"
+    # shell:* is dangerous_default_deny by default → base deny; use fs_write for the clean allow→ask:
+    assert _ap(s, "fs_write:write_file").action == "ask"
+
+def test_auto_allows_mutating_keeps_explicit_deny():
+    s = ModeSpec(name="auto", preset="auto")
+    assert _ap(s, "shell:run_shell").action == "allow"           # lifts dangerous default-deny
+    pol = PermissionPolicy(deny=["fs_write:*"])
+    assert _ap(s, "fs_write:write_file", pol).action == "deny"    # explicit deny kept
+
+def test_custom_globs_overlay():
+    s = ModeSpec(name="safe", preset="passthrough", ask=["mcp:*"], deny=["shell:*"], allow=["rag:*"])
+    assert _ap(s, "mcp:tool", source="mcp").action == "ask"
+    assert _ap(s, "shell:run_shell").action == "deny"
+
+def test_resolve_spec_disabled_and_subagent(tmp_path, monkeypatch):
+    import ziro.state.threads_index as ti
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    ti.set_thread_mode("t1", "plan")
+    cfg = ModesConfig(enabled=True, modes=[ModeSpec(name="plan", preset="readonly")])
+    assert resolve_spec({"configurable": {"thread_id": "t1"}}, cfg).preset == "readonly"
+    # subagent → passthrough regardless
+    assert resolve_spec({"configurable": {"thread_id": "t1", "scoped_skills": ["x"]}}, cfg).preset == "passthrough"
+    # disabled config → passthrough
+    assert resolve_spec({"configurable": {"thread_id": "t1"}}, ModesConfig(enabled=False)).preset == "passthrough"
