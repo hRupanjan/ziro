@@ -2315,6 +2315,21 @@ class ZiroTUI(App):
             self._set_phase(f"Using {se.name}…")
         elif se.kind == "tool_end":
             log.commit_tool_end(se.status, se.preview)
+            # Modes: exit_plan_mode transitions the thread's mode mid-turn
+            # (plan → its exec_mode) by writing threads.json directly — it
+            # bypasses runner.mode and posts no ModeChanged, so the badge would
+            # stay stale on [PLAN] through the whole execution phase. Re-sync
+            # here, at the deterministic point the tool's result surfaces (the
+            # mode is already persisted), and let ModeChanged repaint the
+            # reactive badge. Gated on the tool name so no other tool_end pays
+            # a threads.json read.
+            if (
+                se.name == "exit_plan_mode"
+                and self.runner is not None
+                and getattr(self.runner, "sync_mode_from_thread", None)
+                and self.runner.sync_mode_from_thread()
+            ):
+                self.post_message(ModeChanged(mode=self.runner.mode))
 
     def _commit_reasoning_if_open(self, log: "TranscriptLog", live: "LiveTurn") -> None:
         if live.has_reasoning:

@@ -144,6 +144,10 @@ class _FakeRunner:
     # a mode-free test overrides with ``ModesConfig(enabled=False)``.
     mode: str = "normal"
     modes_config: Any = field(default_factory=_default_modes_config)
+    # Mirrors TurnRunner.sync_mode_from_thread: the thread's persisted mode,
+    # which exit_plan_mode writes directly (bypassing runner.mode). A test sets
+    # this to simulate a mid-turn plan-approval transition.
+    stored_mode: str | None = None
 
     def cycle_mode(self) -> str:
         if not self.modes_config.enabled or not self.modes_config.modes:
@@ -153,6 +157,12 @@ class _FakeRunner:
 
     def set_mode(self, name: str) -> None:
         self.mode = name
+
+    def sync_mode_from_thread(self) -> bool:
+        if self.stored_mode and self.stored_mode != self.mode:
+            self.mode = self.stored_mode
+            return True
+        return False
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []

@@ -110,6 +110,28 @@ def test_runner_set_mode_persists(monkeypatch, tmp_path):
     assert ti.thread_mode(r.thread_id) == "plan"
 
 
+def test_runner_sync_mode_from_thread_picks_up_external_change(monkeypatch, tmp_path):
+    """``exit_plan_mode`` persists a mode transition by writing the thread's
+    stored mode DIRECTLY (``set_thread_mode``), bypassing ``runner.mode``. The
+    TUI badge reads ``runner.mode``, so it would stay stale until something
+    re-reads the thread. ``sync_mode_from_thread`` is that re-read: it pulls the
+    thread's mode into ``self.mode`` and reports whether it changed."""
+    import ziro.state.threads_index as ti
+
+    r = _make_runner(monkeypatch, tmp_path, profile=_FakeProfile(_modes_config=_modes(["plan", "ask"])))
+    r.set_mode("plan")
+    assert r.mode == "plan"
+
+    # Simulate exit_plan_mode's side effect: the thread now holds "ask", but
+    # runner.mode is untouched (the tool never called set_mode).
+    ti.set_thread_mode(r.thread_id, "ask")
+    assert r.mode == "plan"  # still stale
+
+    assert r.sync_mode_from_thread() is True
+    assert r.mode == "ask"
+    assert r.sync_mode_from_thread() is False  # idempotent — nothing more to pull
+
+
 def test_runner_cycle_mode_wraps(monkeypatch, tmp_path):
     r = _make_runner(
         monkeypatch, tmp_path, profile=_FakeProfile(_modes_config=_modes(["normal", "plan", "auto"]))

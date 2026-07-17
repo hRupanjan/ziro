@@ -366,6 +366,23 @@ class TurnRunner:
         set_thread_mode(self.thread_id, name)
         self.mode = name
 
+    def sync_mode_from_thread(self) -> bool:
+        """Re-read the thread's stored mode into ``self.mode`` and report whether
+        it changed. Needed because ``exit_plan_mode`` transitions the mode by
+        writing ``set_thread_mode`` directly (its ``exec_mode``), bypassing
+        ``set_mode`` — so ``self.mode`` (the badge source) would otherwise stay
+        stale on ``plan`` after a plan is approved mid-turn. The live permission
+        gate already re-reads ``thread_mode()`` per tool-eval, so only the
+        in-memory badge state lags; this closes that gap. Cheap
+        (one ``threads.json`` read); the caller repaints the badge on ``True``."""
+        from ziro.state.threads_index import thread_mode
+
+        new = thread_mode(self.thread_id)
+        if new and new != self.mode:
+            self.mode = new
+            return True
+        return False
+
     def cycle_mode(self) -> str:
         """Advance to the next mode in the agent's list (wrapping) and persist
         it. A no-op — returns the current mode unchanged — when the agent has

@@ -138,6 +138,63 @@ async def test_mode_command_switches_and_repaints_badge():
         assert "\\[PLAN]" in footer.last_text  # badge repainted, not stale
 
 
+async def test_exit_plan_mode_tool_end_repaints_badge():
+    """Plan approval: ``exit_plan_mode`` persists plan→exec_mode (here ``ask``) by
+    writing the thread's mode directly, bypassing ``runner.mode`` and posting no
+    ``ModeChanged`` — so without this fix the badge stays stale on ``[PLAN]``
+    through the whole execution phase. The tool's ``tool_end`` stream event (on
+    the UI thread, after the mode was persisted) must re-sync + repaint."""
+    from app.tui.turn_stream import StreamEvent
+
+    runner = _FakeRunner()
+    runner.mode = "plan"
+    runner.stored_mode = "ask"  # what the thread holds after approval
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        # Start with the stale plan badge painted (as it would be mid-turn).
+        app.store.mode = "plan"
+        app.store.mode_badge, app.store.mode_color = app._mode_badge_color()
+        await pilot.pause()
+        footer = app.query_one(StatusFooter)
+        assert "\\[PLAN]" in footer.last_text
+
+        # The exit_plan_mode result surfaces as a tool_end event.
+        app._dispatch_stream_event(
+            StreamEvent(kind="tool_end", name="exit_plan_mode", status="ok")
+        )
+        await pilot.pause()
+
+        assert app.store.mode == "ask"
+        assert app.runner.mode == "ask"
+        assert "\\[ASK]" in footer.last_text
+        assert "PLAN" not in footer.last_text
+
+
+async def test_tool_end_for_other_tool_does_not_touch_mode():
+    """A normal tool's ``tool_end`` must not trigger a mode re-sync/repaint —
+    the re-sync is gated on the ``exit_plan_mode`` tool name."""
+    from app.tui.turn_stream import StreamEvent
+
+    runner = _FakeRunner()
+    runner.mode = "plan"
+    runner.stored_mode = "ask"  # even if the thread drifted, a normal tool must not react
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.store.mode = "plan"
+        app.store.mode_badge, app.store.mode_color = app._mode_badge_color()
+        await pilot.pause()
+
+        app._dispatch_stream_event(
+            StreamEvent(kind="tool_end", name="read_file", status="ok")
+        )
+        await pilot.pause()
+
+        assert app.store.mode == "plan"
+        assert app.runner.mode == "plan"
+
+
 async def test_mode_free_agent_shift_tab_is_noop():
     """An agent with no (or disabled) modes_config: Shift+Tab never changes the
     mode and the badge never appears — mirrors ``runner.cycle_mode()``'s no-op."""
