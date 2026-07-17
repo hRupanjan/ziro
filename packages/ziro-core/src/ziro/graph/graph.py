@@ -461,6 +461,8 @@ def build_graph(
     agent_node = make_agent_node(
         llm, registry, core_tools, meta_tools, store, profile, runner=runner,
         modes_config=modes_config,
+        soft_budget=policy.get("soft_tool_round_budget"),
+        hard_budget=policy.get("hard_tool_round_budget"),
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the

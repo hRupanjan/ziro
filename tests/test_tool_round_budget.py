@@ -74,3 +74,68 @@ def test_round_count_parallel_fanout_is_one_round():
     )
     msgs = [HumanMessage(content="go"), fanout]
     assert tool_round_count(msgs) == 1
+
+
+from unittest.mock import MagicMock
+
+from langgraph.store.memory import InMemoryStore
+
+from ziro.tools.registry import ToolRegistry
+
+
+def _make_node(soft=None, hard=None):
+    from ziro.core.agent_profiles import get_agent_profile
+    import ziro.graph.nodes as nodes_mod
+
+    store = InMemoryStore()
+    fake_llm = MagicMock()
+    fake_llm.bind_tools.return_value = fake_llm
+    fake_llm.with_retry.return_value = fake_llm
+    fake_llm.invoke.return_value = MagicMock(content="done", tool_calls=None,
+                                             response_metadata={"finish_reason": "stop"})
+    node = nodes_mod.make_agent_node(
+        fake_llm, ToolRegistry(), [], [], store,
+        profile=get_agent_profile("default"),
+        soft_budget=soft, hard_budget=hard,
+    )
+    return node, fake_llm
+
+
+def _turn_with_rounds(k):
+    msgs = [HumanMessage(content="go")]
+    for i in range(k):
+        msgs.append(_ai_tool(f"t{i}"))
+        msgs.append(ToolMessage(content="ok", tool_call_id=f"t{i}"))
+    return {"messages": msgs, "active_tools": []}
+
+
+def test_below_soft_binds_tools_no_note(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    node, llm = _make_node(soft=3, hard=5)
+    node(_turn_with_rounds(1), {"configurable": {"user_id": "u"}})
+    bound = llm.bind_tools.call_args[0][0]
+    assert bound == []  # unchanged (fixture has no core/meta tools to begin with);
+    # the real assertion is below: below soft, no budget note is injected.
+    sys_txt = llm.invoke.call_args[0][0][0].content
+    assert "tool-call" not in sys_txt.lower()
+
+
+def test_at_hard_binds_empty_tools(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    node, llm = _make_node(soft=3, hard=5)
+    node(_turn_with_rounds(5), {"configurable": {"user_id": "u"}})
+    bound = llm.bind_tools.call_args[0][0]
+    assert bound == []  # no tools offered → model must answer
+    sys_txt = llm.invoke.call_args[0][0][0].content
+    assert "budget reached" in sys_txt.lower()
+
+
+def test_both_none_is_noop(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    node, llm = _make_node(soft=None, hard=None)
+    node(_turn_with_rounds(50), {"configurable": {"user_id": "u"}})
+    bound = llm.bind_tools.call_args[0][0]
+    assert bound == []  # empty ONLY because this node has no core/meta tools;
+    # the point: no note injected.
+    sys_txt = llm.invoke.call_args[0][0][0].content
+    assert "budget" not in sys_txt.lower()

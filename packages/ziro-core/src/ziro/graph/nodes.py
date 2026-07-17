@@ -17,6 +17,17 @@ from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
+_SOFT_BUDGET_NUDGE = (
+    "\n\n## Tool-call budget\n"
+    "You have made {n} tool-call rounds this turn. Wrap up and give the user "
+    "your final answer now unless another tool call is truly necessary.\n"
+)
+_HARD_BUDGET_NUDGE = (
+    "\n\n## Tool-call budget\n"
+    "Tool-call budget reached ({n} rounds). No further tools are available "
+    "this turn — respond now with your best answer from what you already have.\n"
+)
+
 
 def _schema_bytes(tools: list) -> int:
     """Approximate JSON-schema size in bytes for the given tools (proxy for token cost)."""
@@ -207,6 +218,8 @@ def make_agent_node(
     profile=None,
     runner=None,
     modes_config=None,
+    soft_budget: int | None = None,
+    hard_budget: int | None = None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
@@ -254,6 +267,25 @@ def make_agent_node(
         already_bound = {t.name for t in core_tools + meta_tools}
         active = [t for t in active if t.name not in already_bound]
         tools = core_tools + meta_tools + active
+
+        # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
+        # hard budget, offer NO tools so the reply cannot contain tool_calls →
+        # guaranteed termination (a blank reply then rides the existing
+        # empty-reply reprompt/fallback). Soft: keep tools, append an advisory
+        # note. Both None → skipped entirely (byte-identical to pre-budget).
+        _budget_note = ""
+        if soft_budget or hard_budget:
+            _rounds = tool_round_count(state["messages"])
+            if hard_budget and hard_budget > 0 and _rounds >= hard_budget:
+                if soft_budget and hard_budget <= soft_budget:
+                    logger.warning(
+                        "tool-round budgets overlap (hard={} <= soft={}); hard wins",
+                        hard_budget, soft_budget,
+                    )
+                tools = []
+                _budget_note = _HARD_BUDGET_NUDGE.format(n=_rounds)
+            elif soft_budget and soft_budget > 0 and _rounds >= soft_budget:
+                _budget_note = _SOFT_BUDGET_NUDGE.format(n=_rounds)
 
         # Observability: log per-turn tool binding metrics
         try:
@@ -386,6 +418,9 @@ def make_agent_node(
                 "you make progress; keep at most one task in_progress.\n"
                 + todos_block
             )
+
+        if _budget_note:
+            prompt = prompt + _budget_note
 
         system = SystemMessage(content=prompt)
 
