@@ -144,3 +144,11 @@ def test_both_none_is_noop(tmp_path, monkeypatch):
     assert any(getattr(t, "name", None) == "_dummy" for t in bound)  # tools untouched, no budgets set
     sys_txt = llm.invoke.call_args[0][0][0].content
     assert "budget" not in sys_txt.lower()
+
+
+def test_default_agent_ships_budgets():
+    from ziro.core.agent_profiles import get_agent_profile
+
+    pol = get_agent_profile("default").load_tool_policy()
+    assert pol["soft_tool_round_budget"] == 40
+    assert pol["hard_tool_round_budget"] == 60
