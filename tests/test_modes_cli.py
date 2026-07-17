@@ -113,8 +113,9 @@ def test_mode_valid_switches_immediately_no_rebuild():
     res = _mode(sess, "plan", console)
     assert sess.set_calls == ["plan"]
     assert sess.mode == "plan"
-    # unlike /think and /model, /mode never queues an async rebuild.
-    assert not hasattr(sess, "pending_coro") or sess.set_calls  # sanity: handler ran
+    # unlike /think and /model, /mode never queues an async rebuild — it calls
+    # set_mode synchronously, once, with exactly the requested name.
+    assert sess.set_calls == ["plan"]
     assert res.handled
 
 

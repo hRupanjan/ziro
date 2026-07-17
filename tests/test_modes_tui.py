@@ -117,6 +117,27 @@ async def test_footer_badge_shown_for_plan_hidden_for_normal():
         assert footer.last_text.index("PLAN") < footer.last_text.index("agent:")
 
 
+async def test_mode_command_switches_and_repaints_badge():
+    """Task 9: /mode <name> falls through to the shared CommandRegistry handler
+    (no bespoke TUI branch needed — TurnRunner/ChatSession duck-type
+    identically for set_mode/modes_config), but that fall-through path must
+    still repaint the footer badge — the bug the review caught: _mode()'s
+    synchronous session.set_mode() call has no pending_coro to trigger a
+    _switch, so _run_registry_command must post ModeChanged itself."""
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        footer = app.query_one(StatusFooter)
+        assert footer.last_text.startswith("agent:")  # normal: no badge yet
+
+        handled = await app._handle_command("/mode plan")
+        await pilot.pause()
+        assert handled is True
+        assert app.store.mode == "plan"
+        assert app.runner.mode == "plan"
+        assert "\\[PLAN]" in footer.last_text  # badge repainted, not stale
+
+
 async def test_mode_free_agent_shift_tab_is_noop():
     """An agent with no (or disabled) modes_config: Shift+Tab never changes the
     mode and the badge never appears — mirrors ``runner.cycle_mode()``'s no-op."""

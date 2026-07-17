@@ -151,6 +151,9 @@ class _FakeRunner:
         self.mode = self.modes_config.next_name(self.mode)
         return self.mode
 
+    def set_mode(self, name: str) -> None:
+        self.mode = name
+
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []
 

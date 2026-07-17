@@ -1696,6 +1696,12 @@ class ZiroTUI(App):
         except Exception as exc:  # noqa: BLE001 — a bad command must not wedge the UI
             log.write(f"[bold red]/{cmd.name} failed:[/bold red] {exc}")
             return
+        # Modes (Spec B): /mode's handler calls runner.set_mode() synchronously (no
+        # pending_coro — same reason Shift+Tab's action_cycle_mode doesn't rebuild
+        # anything) but that means nothing else here would repaint the footer badge.
+        # Post the same message action_cycle_mode posts so /mode and Shift+Tab agree.
+        if cmd.name == "mode":
+            self.post_message(ModeChanged(mode=self.runner.mode))
         coro = self.runner.pending_coro
         if coro is not None:
             self.runner.pending_coro = None
