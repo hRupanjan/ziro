@@ -76,3 +76,45 @@ def test_new_thread_id_is_pure_uuid():
     assert "_" not in s.thread_id
     assert len(s.thread_id) == 32
     _uuid.UUID(hex=s.thread_id)  # parses as a uuid4 hex
+
+
+def test_terminal_title_from_thread(monkeypatch):
+    from app.tui.app import ZiroTUI
+    from ziro.state import threads_index as ti
+
+    # Create a minimal mock that looks like ZiroTUI without Textual infrastructure
+    class MockApp:
+        def __init__(self):
+            self.title = ""
+            self.sub_title = ""
+            self.runner = None
+
+    app = MockApp()
+    class _R:  # minimal runner stand-in
+        thread_id = "abc123"
+    app.runner = _R()
+    monkeypatch.setattr(ti, "load_index", lambda: {"abc123": {"title": "Launch Plan"}})
+    # Bind the method to our mock object
+    ZiroTUI._set_terminal_title(app)
+    assert app.title == "Launch Plan"
+    assert app.sub_title == "ziro"
+
+
+def test_terminal_title_defaults_to_ziro(monkeypatch):
+    from app.tui.app import ZiroTUI
+    from ziro.state import threads_index as ti
+
+    # Create a minimal mock that looks like ZiroTUI without Textual infrastructure
+    class MockApp:
+        def __init__(self):
+            self.title = ""
+            self.sub_title = ""
+            self.runner = None
+
+    app = MockApp()
+    class _R: thread_id = "zzz"
+    app.runner = _R()
+    monkeypatch.setattr(ti, "load_index", lambda: {})   # no title yet
+    # Bind the method to our mock object
+    ZiroTUI._set_terminal_title(app)
+    assert app.title == "ziro"

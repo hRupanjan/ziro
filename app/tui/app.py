@@ -619,6 +619,21 @@ class ZiroTUI(App):
             pass
         return f"…{thread_id[-8:]}"
 
+    def _set_terminal_title(self) -> None:
+        """Textual writes the OS terminal tab/window title from ``title``/``sub_title``.
+        Show ``<thread title> — ziro`` (or just ``ziro`` before a title exists)."""
+        self.sub_title = "ziro"
+        title = "ziro"
+        runner = getattr(self, "runner", None)
+        if runner is not None:
+            try:
+                from ziro.state.threads_index import load_index
+                meta = load_index().get(runner.thread_id, {})
+                title = (meta.get("title") or "").strip() or "ziro"
+            except Exception:  # noqa: BLE001 — never let title lookup wedge the UI
+                title = "ziro"
+        self.title = title
+
     def _refresh_footer(self) -> None:
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
             self.post_message(SessionSwitched(
@@ -646,6 +661,7 @@ class ZiroTUI(App):
                     provider=self.runner.active_provider)
             except Exception:  # noqa: BLE001 — never let meter setup wedge the UI
                 pass
+        self._set_terminal_title()
 
     async def _refresh_usage(self) -> None:
         """Repaint footer tokens + context meter from the CURRENT thread's state.
