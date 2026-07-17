@@ -198,13 +198,22 @@ def load_mcp_config(path: str | Path | None = None) -> dict:
 def load_tool_policy(path: str | Path | None = None) -> dict:
     path = Path(path) if path is not None else Path("tool_policy.yaml")
     if not path.exists():
-        return {"core_tools": [], "search_k": 5, "max_active": 20, "denylist": []}
+        return {
+            "core_tools": [],
+            "search_k": 5,
+            "max_active": 20,
+            "denylist": [],
+            "soft_tool_round_budget": None,
+            "hard_tool_round_budget": None,
+        }
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     data.setdefault("core_tools", [])
     data.setdefault("search_k", 5)
     data.setdefault("max_active", 20)
     data.setdefault("denylist", [])
+    data.setdefault("soft_tool_round_budget", None)
+    data.setdefault("hard_tool_round_budget", None)
     return data
 
 

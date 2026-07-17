@@ -196,6 +196,8 @@ class AgentProfile:
                 "search_k": int(frontmatter.get("search_k", 5)),
                 "max_active": int(frontmatter.get("max_active", 20)),
                 "denylist": list(frontmatter.get("denylist", []) or []),
+                "soft_tool_round_budget": frontmatter.get("soft_tool_round_budget"),
+                "hard_tool_round_budget": frontmatter.get("hard_tool_round_budget"),
             }
         from ziro.core.config import load_tool_policy
 
