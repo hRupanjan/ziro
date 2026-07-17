@@ -115,6 +115,7 @@ class InterruptKind(str, Enum):
     HANDOFF = "handoff"                   # plan 07
     VALIDATION = "validation"             # generic re-prompt / collect-missing-data
     ASK_USER_QUESTION = "ask_user_question"  # LLM-initiated clarifying questions
+    PLAN_APPROVAL = "plan_approval"       # modes: exit_plan_mode gate
 
 
 class InterruptRequest(BaseModel):
@@ -205,6 +206,20 @@ def request_ask_user_question(
     )
 
 
+def request_plan_approval(plan: str, *, default: str = "reject") -> InterruptResponse:
+    """Modes entry point (exit_plan_mode). Returns the human's approve/reject
+    decision on a proposed plan before the thread leaves a plan-gate mode."""
+    return raise_interrupt(
+        InterruptRequest(
+            kind=InterruptKind.PLAN_APPROVAL,
+            reason="Approve plan before execution",
+            payload={"plan": plan},
+            options=["approve", "reject"],
+            default_action=default,
+        )
+    )
+
+
 # ---- Driver-side rendering (used by main.py / chat_once.py) ----
 
 def render_interactive(req: InterruptRequest, console: "Console | None" = None) -> InterruptResponse:
@@ -214,6 +229,8 @@ def render_interactive(req: InterruptRequest, console: "Console | None" = None) 
     """
     if req.kind == InterruptKind.ASK_USER_QUESTION:
         return _render_ask_user_question(req, console)
+    if req.kind == InterruptKind.PLAN_APPROVAL:
+        return _render_plan_approval(req, console)
 
     prompt = _format_prompt(req)
     if console is not None:
@@ -263,6 +280,21 @@ def _render_ask_user_question(
             answers[header] = f"Other: {raw}"
 
     return InterruptResponse(action="answered", payload={"answers": answers}, source="human")
+
+
+def _render_plan_approval(
+    req: InterruptRequest, console: "Console | None" = None
+) -> InterruptResponse:
+    """Print the plan, read one line: y/yes/approve → approve, anything else
+    (including blank) → reject (fail-closed, mirrors the non-interactive default)."""
+    plan = req.payload.get("plan", "")
+    say = console.print if console is not None else print
+    ask = (lambda p: console.input(p)) if console is not None else input
+
+    say(f"\n[bold yellow]Plan:[/bold yellow]\n{plan}" if console else f"\nPlan:\n{plan}")
+    raw = ask("Approve this plan? [y/N]: ").strip().lower()
+    action = "approve" if raw in ("y", "yes", "approve") else "reject"
+    return InterruptResponse(action=action, source="human")
 
 
 def render_non_interactive(req: InterruptRequest) -> InterruptResponse:

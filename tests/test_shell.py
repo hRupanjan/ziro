@@ -250,6 +250,11 @@ def _registry_with_shell(enabled: bool):
 
             return ClarifyConfig(enabled=False)
 
+        def load_modes_config(self):
+            from ziro.modes.models import ModesConfig
+
+            return ModesConfig(enabled=False)
+
     from langgraph.store.memory import InMemoryStore
 
     return build_local_registry(InMemoryStore(), profile=_Profile())

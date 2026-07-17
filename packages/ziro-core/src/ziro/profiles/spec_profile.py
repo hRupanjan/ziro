@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from ziro.handoff.models import HandoffConfig
     from ziro.hooks.models import HooksConfig
     from ziro.memory.models import MemoryConfig
+    from ziro.modes.models import ModesConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
     from ziro.spec import PluginConfig
@@ -257,3 +258,14 @@ class SpecProfile:
         from ziro.core.config import load_handoff_config
 
         return load_handoff_config(_MISSING)
+
+    def load_modes_config(self) -> "ModesConfig":
+        """Execution modes for a spec-driven agent. A missing file already
+        yields ``ModesConfig(enabled=False)`` (see ``load_modes_config``'s
+        docstring), so the ``_MISSING`` sentinel gives the same hermetic
+        off-by-default behavior as every other pure-library-default loader
+        above — no special-casing needed (unlike ``load_plugin_config``,
+        whose *unset* library default is permissive)."""
+        from ziro.core.config import load_modes_config
+
+        return load_modes_config(_MISSING)
