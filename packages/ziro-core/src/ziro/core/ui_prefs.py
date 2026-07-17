@@ -35,3 +35,13 @@ def set_theme_pref(name: str) -> None:
     d = load_prefs()
     d["theme"] = name
     save_prefs(d)
+
+
+def get_show_thread_in_footer() -> bool:
+    return bool(load_prefs().get("show_thread_in_footer", False))
+
+
+def set_show_thread_in_footer(value: bool) -> None:
+    d = load_prefs()
+    d["show_thread_in_footer"] = bool(value)
+    save_prefs(d)

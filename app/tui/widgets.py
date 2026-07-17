@@ -23,6 +23,7 @@ from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
 from app.tui.theme import active
+from ziro.core.ui_prefs import get_show_thread_in_footer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -741,8 +742,9 @@ class StatusFooter(Static):
         # and Textual's visualize parser then crashes the footer.
         eff = f"  |  think: {escape_markup(effort or 'default')}"
         prov = f" ({escape_markup(provider)})" if provider else ""
+        th = f"thread: {escape_markup(thread)}  |  " if get_show_thread_in_footer() else ""
         self._session_line = (
-            f"agent: {escape_markup(agent)}  |  thread: {escape_markup(thread)}  |  "
+            f"agent: {escape_markup(agent)}  |  {th}"
             f"model: {escape_markup(model)}{prov}{eff}"
         )
         self._recompose()

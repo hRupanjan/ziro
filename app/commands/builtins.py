@@ -572,7 +572,8 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
     from ziro.state.env_store import persist_env, read_env_file
 
     console.print("[bold]Settings[/bold]  1. api key  2. default model  "
-                  "3. langfuse  4. database url  (Enter = done)")
+                  "3. langfuse  4. database url  5. show thread id in footer  "
+                  "(Enter = done)")
     picked = (arg or input("Section [done]: ")).strip()
     if picked == "1":
         key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
@@ -607,6 +608,15 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
         persist_env({"DATABASE_URL": url})
         console.print("[yellow]DATABASE_URL saved — applies on the next launch "
                       "(the persistence backend cannot hot-swap).[/yellow]")
+    elif picked == "5":
+        from ziro.core.ui_prefs import get_show_thread_in_footer, set_show_thread_in_footer
+
+        current = get_show_thread_in_footer()
+        ans = input(f"Show thread id in footer [{'on' if current else 'off'}] "
+                     "(on/off, Enter keeps): ").strip().lower()
+        if ans in ("on", "off"):
+            set_show_thread_in_footer(ans == "on")
+            console.print(f"[dim]show thread id in footer → {ans}[/dim]")
     return CommandResult(handled=True)
 
 

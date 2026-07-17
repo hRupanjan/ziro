@@ -212,7 +212,12 @@ class _HistoryRunner(_FakeRunner):
 # ---------------------------------------------------------------------------
 
 
-async def test_app_mounts_core_widgets():
+async def test_app_mounts_core_widgets(monkeypatch):
+    from app.tui import widgets as W
+
+    # thread id in the footer is an opt-in pref (default off) — turn it on to
+    # exercise the full session-line contract this test checks.
+    monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -3164,6 +3169,11 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
     """Deleting the CURRENT thread mints a fresh one (runner.delete_thread's
     contract) — the /threads handler must clear the transcript + refresh the
     footer so the UI doesn't keep showing the purged thread's stale state."""
+    from app.tui import widgets as W
+
+    # thread id in the footer is an opt-in pref (default off) — turn it on so
+    # this test can check the footer reflects the fresh thread id.
+    monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
     monkeypatch.setattr(
         "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t1", {"title": "current chat", "agent": "fake"})],

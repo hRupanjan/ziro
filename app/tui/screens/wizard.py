@@ -63,6 +63,7 @@ _TITLES = {
         for tier in MODEL_TIERS
     },
     "theme": "Theme  ·  Esc to skip",
+    "footer_thread_id": "Show thread id in footer  ·  Esc to skip",
     "advanced": "Langfuse & database  ·  Esc to skip",
 }
 
@@ -148,6 +149,7 @@ class WizardScreen(ModalScreen[bool | str]):
         # custom-id input — an accepted first-run tradeoff of "nothing until submit".
         self._staged: dict[str, str] = {}
         self._staged_theme: str | None = None
+        self._staged_footer_thread: bool | None = None
         self._all_models: list[str] = []  # live model list for the model section's filter
         # Bug fix: the key section (mandatory, no key saved yet) has no other way
         # out — Esc there used to be a dead-end no-op. First Esc arms this flag and
@@ -254,6 +256,16 @@ class WizardScreen(ModalScreen[bool | str]):
             body.mount(Static("Highlight previews live; Enter keeps it, Esc reverts:"))
             body.mount(ol)
             ol.focus()
+        elif sec == "footer_thread_id":
+            from ziro.core.ui_prefs import get_show_thread_in_footer
+
+            shown_now = get_show_thread_in_footer()
+            ol = OptionList(Option("on", id="on"), Option("off", id="off"),
+                             id="wizard-footer-thread-list")
+            body.mount(Static("Show the thread id segment in the footer:"))
+            body.mount(ol)
+            ol.highlighted = 0 if shown_now else 1
+            ol.focus()
         else:  # advanced
             body.mount(Static("All optional — leave blank to skip a field."))
             body.mount(Input(placeholder="LANGFUSE_PUBLIC_KEY", id="wizard-lf-pub"))
@@ -280,6 +292,10 @@ class WizardScreen(ModalScreen[bool | str]):
             from ziro.core.ui_prefs import set_theme_pref
 
             set_theme_pref(self._staged_theme)
+        if self._staged_footer_thread is not None:
+            from ziro.core.ui_prefs import set_show_thread_in_footer
+
+            set_show_thread_in_footer(self._staged_footer_thread)
 
     def _advance(self) -> None:
         self._idx += 1
@@ -433,6 +449,10 @@ class WizardScreen(ModalScreen[bool | str]):
             self._staged_theme = str(event.option.id)
             self.sections_changed.add("theme")
             self._advance()
+        elif sec == "footer_thread_id" and event.option_list.id == "wizard-footer-thread-list":
+            self._staged_footer_thread = str(event.option.id) == "on"
+            self.sections_changed.add("footer_thread_id")
+            self._advance()
 
     def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
         self._esc_quit_armed = False
@@ -469,6 +489,7 @@ _SETTINGS_ROWS = [
         for tier in MODEL_TIERS
     ],
     ("theme", "Theme (live preview)"),
+    ("footer_thread_id", "Show thread id in footer"),
     ("advanced", "Langfuse & database"),
 ]
 

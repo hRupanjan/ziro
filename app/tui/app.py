@@ -1543,6 +1543,10 @@ class ZiroTUI(App):
                     from app.tui.theme import active
 
                     self.post_message(ThemeChanged(theme=active().name))
+                elif section == "footer_thread_id":
+                    # Pure UI repaint (footer reads the pref on every set_session) —
+                    # cheap, safe even mid-turn, no runner/graph mutation needed.
+                    self._refresh_footer()
                 elif section == "advanced":
                     notice = (
                         "langfuse reset — DATABASE_URL (if changed) applies "

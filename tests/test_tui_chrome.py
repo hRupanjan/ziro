@@ -100,6 +100,31 @@ def test_terminal_title_from_thread(monkeypatch):
     assert app.sub_title == "ziro"
 
 
+def test_footer_hides_thread_by_default(monkeypatch):
+    from app.tui import widgets as W
+    monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: False, raising=False)
+    f = W.StatusFooter()
+    f.set_session(agent="A", thread="abc123", model="m")
+    assert "thread:" not in f.last_text
+    assert "agent: A" in f.last_text
+
+
+def test_footer_shows_thread_when_pref_on(monkeypatch):
+    from app.tui import widgets as W
+    monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
+    f = W.StatusFooter()
+    f.set_session(agent="A", thread="abc123", model="m")
+    assert "thread: abc123" in f.last_text
+
+
+def test_ui_pref_thread_footer_roundtrip(tmp_path, monkeypatch):
+    from ziro.core import ui_prefs
+    monkeypatch.setattr(ui_prefs, "PREFS_PATH", tmp_path / "ui_prefs.json")
+    assert ui_prefs.get_show_thread_in_footer() is False   # default off
+    ui_prefs.set_show_thread_in_footer(True)
+    assert ui_prefs.get_show_thread_in_footer() is True
+
+
 def test_terminal_title_defaults_to_ziro(monkeypatch):
     from app.tui.app import ZiroTUI
     from ziro.state import threads_index as ti
