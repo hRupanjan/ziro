@@ -49,6 +49,22 @@ def escape_markup(value: object) -> str:
     return str(value).replace("[", r"\[")
 
 
+def _ziro_version() -> str:
+    """Short ``vMAJOR.MINOR.PATCH`` badge from ziro-core's version. Cached; never
+    raises (a source checkout without version metadata → ``vdev``)."""
+    global _VERSION_CACHE
+    try:
+        return _VERSION_CACHE
+    except NameError:
+        pass
+    try:
+        from ziro import __version_tuple__ as vt
+        _VERSION_CACHE = "v" + ".".join(str(x) for x in vt[:3])
+    except Exception:  # noqa: BLE001 — no metadata / editable checkout
+        _VERSION_CACHE = "vdev"
+    return _VERSION_CACHE
+
+
 class ChatInput(TextArea):
     """Multiline chat input.
 
@@ -926,3 +942,63 @@ class ContextMeter(Static):
         pct = round(ratio * 100)
         header = f"[b][{p.secondary}]Context[/{p.secondary}][/b]"
         return f"{header}\n[{color}]{bar}[/{color}] [dim]{pct}%[/dim]"
+
+
+def _fmt_tokens(n: int) -> str:
+    """Compact token count: 25000 → '25K', 1_200_000 → '1.2M', 900 → '900'."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{round(n / 1_000)}K"
+    return str(n)
+
+
+class ContextBadge(Static):
+    """Top-right context indicator: ``<used> / <budget>`` always visible once usage
+    is known; the hover tooltip carries the full gauge (bar + pct + compaction line).
+    Single source for context usage — replaces the old bottom ContextMeter. Read-only:
+    it paints a count the stream already produced against the same budget math
+    (``window.py``) the compaction layer owns."""
+
+    WIDTH = 20  # gauge bar width, in cells (tooltip only)
+    last_text: str = ""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._cfg: "CompactionConfig | None" = None
+        self._model: str | None = None
+        self._provider: str | None = None
+
+    def on_mount(self) -> None:
+        self.display = False  # nothing until usage is known
+
+    def _bind_store(self, store: "UIStore") -> None:
+        self.watch(store, "used_tokens",
+                   lambda _v: self.update_usage(store.used_tokens), init=False)
+
+    def configure(self, *, model: str | None, cfg: "CompactionConfig",
+                  provider: str | None = None) -> None:
+        self._model, self._cfg, self._provider = model, cfg, provider
+
+    def update_usage(self, used_tokens: int | None) -> None:
+        from ziro.compaction.window import resolve_budget_gauge
+
+        if used_tokens is None or self._cfg is None:
+            self.display = False
+            return
+        g = resolve_budget_gauge(used_tokens, self._model, self._cfg, self._provider)
+        p = active()
+        self.display = True
+        count = f"[dim]{_fmt_tokens(g.used)} / {_fmt_tokens(g.usable)}[/dim]"
+        self.last_text = count
+        self.update(count)
+        self.tooltip = self._gauge_text(g)
+
+    def _gauge_text(self, g: "BudgetGauge") -> str:
+        ratio = g.used_pct
+        filled = min(self.WIDTH, round(ratio * self.WIDTH))
+        trip = min(self.WIDTH - 1, round(g.trigger_pct * self.WIDTH))
+        bar = "".join("|" if i == trip else ("#" if i < filled else "-")
+                      for i in range(self.WIDTH))
+        return (f"Context {round(ratio * 100)}%\n{bar}\n"
+                f"compaction at {round(g.trigger_pct * 100)}%")
