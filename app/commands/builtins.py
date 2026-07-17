@@ -692,6 +692,88 @@ def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _memory_command_text(arg: str, workspace: Path) -> str:
+    """Pure text helper for ``/memory``: list facts (bare), ``forget <name>``
+    (layer 0 only), or ``path`` (layer 0's directory). No console/session
+    dependency so it is directly unit-testable."""
+    from ziro.memory.project_memory import forget_fact, read_facts
+
+    arg = arg.strip()
+    if arg.startswith("forget "):
+        name = arg[len("forget ") :].strip()
+        ok = forget_fact(name, workspace)
+        return f"Forgot project memory: {name}" if ok else f"No project memory named {name!r}"
+    if arg == "path":
+        from ziro.core.paths import memory_layers
+
+        return str(memory_layers(workspace)[0])
+    facts = read_facts(workspace)
+    if not facts:
+        return "No project memory yet. The agent saves it with save_memory(scope=\"project\")."
+    lines = [
+        f"- {f.name} — {f.description}  (layer {f.layer})" if f.description
+        else f"- {f.name}  (layer {f.layer})"
+        for f in facts
+    ]
+    return "Project memory:\n" + "\n".join(lines)
+
+
+def _memory(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/memory: list project memory facts / forget one / show the layer-0 path.
+
+    Reads the on-disk project-memory files directly (no graph/model call),
+    mirroring ``/skills``. ``forget <name>`` only ever deletes from this
+    workspace's own layer (layer 0) — an inherited parent-repo fact is never
+    touched from here."""
+    from ziro.core.paths import resolve_workspace_root
+
+    ws = resolve_workspace_root()
+    console.print(_memory_command_text(arg, ws))
+    return CommandResult()
+
+
+def _scratch_command_text(arg: str, thread_id: str, workspace: Path) -> str:
+    """Pure text helper for ``/scratch``: list the current thread's scratch
+    files w/ sizes (bare), ``clear`` (wipe it), or ``path`` (its real
+    directory). No console/session dependency so it is directly
+    unit-testable, mirroring ``_memory_command_text``."""
+    from ziro.fs.scratch import (
+        clear_thread_scratch,
+        resolve_scratch_path,  # noqa: F401 (kept for symmetry / future use)
+        scratch_size_bytes,
+    )
+    from ziro.core.paths import resolve_scratch_dir
+
+    arg = arg.strip()
+    base = resolve_scratch_dir(thread_id, workspace)
+    if arg == "path":
+        return str(base)
+    if arg == "clear":
+        n = clear_thread_scratch(thread_id, workspace)
+        return f"Scratch cleared ({n} bytes)."
+    if not base.is_dir():
+        return "Scratch is empty."
+    lines = []
+    for f in sorted(base.rglob("*")):
+        if f.is_file():
+            lines.append(f"  {f.relative_to(base).as_posix()}  ({f.stat().st_size} bytes)")
+    total = scratch_size_bytes(thread_id, workspace)
+    if not lines:
+        return "Scratch is empty."
+    return f"Scratch ({total} bytes):\n" + "\n".join(lines)
+
+
+def _scratch(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/scratch: list the current thread's tmp:// scratch files / clear them /
+    show the real path. Reads/mutates the on-disk scratch dir directly (no
+    graph/model call), mirroring ``/memory``."""
+    from ziro.core.paths import resolve_workspace_root
+
+    ws = resolve_workspace_root()
+    console.print(_scratch_command_text(arg, session.thread_id, ws))
+    return CommandResult()
+
+
 def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/reload-skills: force a re-index of the skills vector store across the F39
     layer roots (project → global → bundled), so a skill added/edited/removed since
@@ -1135,6 +1217,16 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("reload-skills", "Re-index skills across project + global roots.",
                 _reload_skills, usage="/reload-skills", category="tools")
+    )
+    registry.register(
+        Command("memory", "List / forget project memory facts (or show the path).",
+                _memory, usage="/memory [forget <name>|path]", interactive_only=True,
+                category="tools")
+    )
+    registry.register(
+        Command("scratch", "List / clear the thread's tmp:// scratch files (or show the path).",
+                _scratch, usage="/scratch [clear|path]", interactive_only=True,
+                category="tools")
     )
     registry.register(
         Command("plugins", "List plugins; install / enable / disable / marketplace.",

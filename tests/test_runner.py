@@ -93,6 +93,11 @@ class _FakeProfile:
     def load_mcp_config(self):
         return {}
 
+    def load_fs_config(self):
+        from ziro.fs.models import FsConfig
+
+        return FsConfig()
+
 
 class _FakeInterrupt:
     """Mimics a LangGraph ``Interrupt`` (``.value`` dict + ``.id``)."""

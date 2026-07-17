@@ -27,7 +27,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from loguru import logger
 
-from ziro.core.paths import WORKSPACE_ROOT
+from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
 # F27: Git Bash install locations probed on Windows when interpreter=="bash" and no
@@ -269,7 +269,12 @@ class ShellGate:
     def root(self) -> Path:
         return self._root
 
-    def check(self, command: str, cwd: str | None) -> GateDecision:
+    def check(
+        self,
+        command: str,
+        cwd: str | None,
+        scratch_root: Path | str | None = None,
+    ) -> GateDecision:
         cfg = self._cfg
         if not cfg.enabled:
             return GateDecision(allow=False, reason="shell disabled for this agent")
@@ -302,12 +307,26 @@ class ShellGate:
             if not argv:
                 return GateDecision(allow=False, reason="empty command")
 
-        # 4) optional cwd confinement.
+        # 4) optional cwd confinement. A cwd under the workspace root OR the
+        #    thread's scratch dir (Task 13: ``ZIRO_SCRATCH``) is accepted — the
+        #    scratch dir is deliberately outside the workspace so scratch writes
+        #    never land in the repo, but it is still a sanctioned, agent-owned
+        #    location, so confine must not reject cwd there.
         target = (self._root / cwd).resolve() if cwd else self._root
         if cfg.confine:
+            in_root = True
             try:
                 target.relative_to(self._root)
             except ValueError:
+                in_root = False
+            in_scratch = False
+            if not in_root and scratch_root is not None:
+                try:
+                    target.relative_to(Path(scratch_root).resolve())
+                    in_scratch = True
+                except ValueError:
+                    in_scratch = False
+            if not in_root and not in_scratch:
                 return GateDecision(
                     allow=False,
                     reason=f"cwd escapes confinement root {self._root}",
@@ -322,7 +341,9 @@ def make_shell_tool(cfg: ShellConfig):
     """Build the async ``run_shell`` deferred tool bound to ``cfg``."""
     gate = ShellGate(cfg)
 
-    async def _spawn(command: str, decision: GateDecision, env: dict):
+    async def _spawn(
+        command: str, decision: GateDecision, env: dict, scratch: str = ""
+    ):
         kwargs: dict = dict(
             cwd=decision.resolved_cwd,
             env=env,
@@ -343,6 +364,7 @@ def make_shell_tool(cfg: ShellConfig):
                     workdir=gate.root,
                     cwd=decision.resolved_cwd,
                     image=cfg.sandbox_image,
+                    scratch=scratch,
                 ),
                 posix=(os.name != "nt"),
             )
@@ -374,7 +396,23 @@ def make_shell_tool(cfg: ShellConfig):
         its output. Gated by the permission system — most calls require human
         approval. Use for local inspection, builds, tests, and scripted tasks.
         ``cwd`` is optional and resolves against the project root."""
-        decision = gate.check(command, cwd)
+        # Scratch: resolve the thread's scratch dir BEFORE the gate check, so
+        # ``ShellGate.confine`` can accept a ``cwd`` under it (in addition to the
+        # workspace root) and so shell-driven doc builds (pdflatex, pandoc, …) can
+        # write intermediates outside the repo. Only computable when a thread_id
+        # is present (e.g. a headless one-off call has none) — ``scratch_dir``
+        # stays ``None`` in that case, and downstream consumers (the gate, the
+        # sandbox launcher interpolation) degrade to "no scratch" rather than
+        # erroring.
+        configurable = config.get("configurable") or {}
+        tid = configurable.get("thread_id")
+        ws = configurable.get("workspace")
+        scratch_dir: Path | None = None
+        if tid:
+            scratch_dir = resolve_scratch_dir(tid, Path(ws) if ws else None)
+            scratch_dir.mkdir(parents=True, exist_ok=True)
+
+        decision = gate.check(command, cwd, scratch_root=scratch_dir)
         if not decision.allow:
             logger.warning(
                 "run_shell blocked: {} | command={!r}", decision.reason, command
@@ -388,6 +426,9 @@ def make_shell_tool(cfg: ShellConfig):
         env.setdefault("PYTHONIOENCODING", "utf-8")
         if os.name != "nt":
             env.setdefault("LC_ALL", "C.UTF-8")
+
+        if scratch_dir is not None:
+            env["ZIRO_SCRATCH"] = str(scratch_dir)
 
         # F27 Phase 4: persistent-session path (bash host mode only). One bash per
         # thread_id keeps cd/venv/env across calls. Any other mode → oneshot below.
@@ -428,7 +469,9 @@ def make_shell_tool(cfg: ShellConfig):
             return "\n".join(parts)
 
         try:
-            proc = await _spawn(command, decision, env)
+            proc = await _spawn(
+                command, decision, env, scratch=str(scratch_dir) if scratch_dir else ""
+            )
             try:
                 out, err = await asyncio.wait_for(
                     proc.communicate(), timeout=cfg.timeout_s

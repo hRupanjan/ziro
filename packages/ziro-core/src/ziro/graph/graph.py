@@ -106,6 +106,9 @@ def _build_compaction_node(
             # AGENTS.md block size (F31) isn't counted here, mirroring the
             # pre-existing simplification for per-user memories.
             project_instructions="",
+            # Same approximation for the project-memory index block — not
+            # counted here, mirroring project_instructions="" above.
+            project_memory="",
         )
         custom = agent_cfg.get("system_prompt", "")
         if custom:

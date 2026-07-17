@@ -24,9 +24,11 @@ import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Annotated
 
 import pathspec
-from langchain_core.tools import tool
+from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import InjectedToolArg, tool
 
 from ziro.core.paths import WORKSPACE_ROOT
 from ziro.fs.models import FsConfig
@@ -90,10 +92,24 @@ def _denied_component(target: Path, cfg: FsConfig) -> str | None:
     return None
 
 
-def _resolve(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
-    """Resolve ``path`` against WORKSPACE_ROOT. Returns (resolved, "") or
-    (None, reason) when confinement is on and the path escapes the root, or when
-    the path hits the sensitive-path denylist (read or write)."""
+def _resolve(
+    path: str,
+    cfg: FsConfig,
+    thread_id: str | None = None,
+    workspace: "Path | None" = None,
+) -> tuple[Path | None, str]:
+    """Resolve ``path``. A ``tmp://`` path resolves against this thread's scratch
+    dir (D6) — one anchor, confined there; everything else resolves against
+    WORKSPACE_ROOT exactly as before. Returns (resolved, "") or (None, reason)."""
+    from ziro.fs.scratch import is_scratch_uri, resolve_scratch_path
+
+    if is_scratch_uri(path):
+        if not cfg.scratch_enabled:
+            return None, "[refused: scratchpad disabled for this agent]"
+        if not thread_id:
+            return None, "[refused: tmp:// needs a thread context]"
+        return resolve_scratch_path(path, thread_id, workspace)
+
     root = WORKSPACE_ROOT.resolve()
     candidate = Path(path)
     target = candidate if candidate.is_absolute() else root / candidate
@@ -108,6 +124,16 @@ def _resolve(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
     return target, ""
 
 
+def _turn_ctx(config: "RunnableConfig | None") -> "tuple[str | None, Path | None]":
+    """Pull ``thread_id``/``workspace`` off the injected ``RunnableConfig``,
+    tolerating ``config=None`` (direct tool invocation, tests, no turn context)."""
+    if not config:
+        return None, None
+    c = config.get("configurable", {})
+    ws = c.get("workspace")
+    return c.get("thread_id"), (Path(ws) if ws else None)
+
+
 def _looks_binary(data: bytes) -> bool:
     return b"\x00" in data
 
@@ -119,12 +145,18 @@ def make_fs_tools(cfg: FsConfig) -> list:
         return _GitignoreOracle(WORKSPACE_ROOT.resolve()) if cfg.respect_gitignore else None
 
     @tool
-    def read_file(path: str, offset: int | None = None, limit: int | None = None) -> str:
+    def read_file(
+        path: str,
+        offset: int | None = None,
+        limit: int | None = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    ) -> str:
         """Read a UTF-8 text file from the project and return numbered lines
         (``lineno\\tline``). ``offset`` is the 1-based first line (default 1);
         ``limit`` caps the number of lines returned. Use to inspect source,
         configs, or docs by path relative to the project root."""
-        target, reason = _resolve(path, cfg)
+        tid, ws = _turn_ctx(config)
+        target, reason = _resolve(path, cfg, tid, ws)
         if target is None:
             return reason
         if not target.is_file():
@@ -158,6 +190,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
         glob: str | None = None,
         output_mode: str = "content",
         case_insensitive: bool = False,
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
     ) -> str:
         """Search file contents by regular expression under ``path`` (a directory
         or file, relative to the project root). ``glob`` filters filenames (e.g.
@@ -169,7 +202,8 @@ def make_fs_tools(cfg: FsConfig) -> list:
             rx = re.compile(pattern, flags)
         except re.error as exc:
             return f"[error: invalid pattern: {exc}]"
-        base, reason = _resolve(path, cfg)
+        tid, ws = _turn_ctx(config)
+        base, reason = _resolve(path, cfg, tid, ws)
         if base is None:
             return reason
         if not base.exists():
@@ -238,11 +272,20 @@ def make_fs_tools(cfg: FsConfig) -> list:
         return body or f"[no matches for {pattern!r}]"
 
     @tool
-    def glob_files(pattern: str, path: str = ".") -> str:
+    def glob_files(
+        pattern: str,
+        path: str = ".",
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    ) -> str:
         """Find files by glob pattern (e.g. ``**/*.py``, ``src/*.ts``) under
         ``path`` relative to the project root. Returns matching repo-relative
         paths sorted by modification time (newest first)."""
-        base, reason = _resolve(path, cfg)
+        from ziro.fs.scratch import is_scratch_uri
+
+        if is_scratch_uri(path):
+            return "[error: glob_files does not support tmp:// paths]"
+        tid, ws = _turn_ctx(config)
+        base, reason = _resolve(path, cfg, tid, ws)
         if base is None:
             return reason
         if not base.is_dir():
@@ -279,15 +322,28 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
     """
 
     @tool
-    def write_file(path: str, content: str, overwrite: bool = True) -> str:
+    def write_file(
+        path: str,
+        content: str,
+        overwrite: bool = True,
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    ) -> str:
         """Create or replace a UTF-8 text file under the project root. Writes
         ``content`` verbatim — no shell, no quoting. PREFER THIS over
         ``run_shell`` with ``python -c`` or shell heredocs for creating scripts,
         configs, reports, or data files. Parent directories are created. Set
-        ``overwrite=False`` to refuse an existing file."""
+        ``overwrite=False`` to refuse an existing file.
+
+        For THROWAWAY files that should not land in the user's repo — build
+        intermediates, generated scripts, scratch drafts on the way to a PDF or
+        doc — write to a ``tmp://<name>`` path instead of a repo path. ``tmp://``
+        maps to a per-thread scratch dir outside the project; ``run_shell`` sees
+        it via ``$ZIRO_SCRATCH``. Use a normal repo path only for files the user
+        keeps."""
         if not cfg.allow_write:
             return "[refused: file writing disabled for this agent]"
-        target, reason = _resolve(path, cfg)
+        tid, ws = _turn_ctx(config)
+        target, reason = _resolve(path, cfg, tid, ws)
         if target is None:
             return reason
         if target.exists() and target.is_dir():
@@ -300,6 +356,16 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
                 f"[refused: {len(data)} bytes exceeds "
                 f"max_write_bytes={cfg.max_write_bytes}]"
             )
+        from ziro.fs.scratch import is_scratch_uri
+
+        if is_scratch_uri(path) and tid:
+            from ziro.fs.scratch import scratch_size_bytes
+
+            if scratch_size_bytes(tid, ws) + len(data) > cfg.max_scratch_bytes:
+                return (
+                    f"[refused: scratch write would exceed max_scratch_bytes="
+                    f"{cfg.max_scratch_bytes}]"
+                )
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             # Atomic: write a temp sibling then replace, so a failure never leaves
@@ -312,14 +378,21 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         return f"[wrote {len(data)} bytes to {path}]"
 
     @tool
-    def edit_file(path: str, old: str, new: str, count: int = 1) -> str:
+    def edit_file(
+        path: str,
+        old: str,
+        new: str,
+        count: int = 1,
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    ) -> str:
         """Replace an exact substring ``old`` with ``new`` in a UTF-8 text file.
         Default replaces the first occurrence; ``count<=0`` replaces all. ``old``
         must match exactly; when ``count==1`` it must be unique. Use for surgical
         edits instead of rewriting the whole file."""
         if not cfg.allow_write:
             return "[refused: file writing disabled for this agent]"
-        target, reason = _resolve(path, cfg)
+        tid, ws = _turn_ctx(config)
+        target, reason = _resolve(path, cfg, tid, ws)
         if target is None:
             return reason
         if not target.is_file():

@@ -11,6 +11,7 @@ import pytest
 from app.commands.builtins import register_builtins
 from app.commands.registry import Command, CommandRegistry, CommandResult
 from app.commands.session import ChatSession
+from ziro.core.paths import resolve_workspace_root
 
 
 # --------------------------------------------------------------------------- #
@@ -396,6 +397,10 @@ def test_make_config_shape():
         "thread_id": "u1_researcher_abc123",
         "user_id": "u1",
         "agent_id": "researcher",
+        # project-memory/scratch (2026-07-15): the turn config now carries an
+        # explicit workspace (gateway seam) so memory/scratch resolve per-
+        # workspace instead of reading process cwd.
+        "workspace": str(resolve_workspace_root()),
         # flavour-core (Phase C): no flavour was passed to make_session() here —
         # graph nodes fall back to keying memory on agent_id.
         "flavour": None,
@@ -444,6 +449,16 @@ def test_help_lists_core_only_and_hints_plugin_sheet():
     # a hint points users at the # plugin sheet
     assert "#" in con.text
     assert "plugin" in con.text.lower()
+
+
+def test_memory_and_scratch_are_interactive_only():
+    """/memory and /scratch must be interactive_only, matching siblings
+    /mcp and /skills. Without it, chat_once forwards the literal text as a
+    turn instead of dispatching the command (see app/cli/chat_once.py's
+    interactive_only gate)."""
+    s = make_session()
+    assert s.commands.get("memory").interactive_only is True
+    assert s.commands.get("scratch").interactive_only is True
 
 
 def test_thread_new_starts_fresh_thread():
@@ -877,12 +892,13 @@ def test_both_entry_points_use_register_builtins():
     # an alias. Flavour is chosen once at launch and is NOT switchable mid-chat,
     # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
     # adds /plugins + /reload-plugins; /new is the dedicated spelling of
-    # /thread new (2026-07-15) (19).
+    # /thread new (2026-07-15); /memory (D8) lists/forgets project-memory facts;
+    # /scratch (2026-07-16) lists/clears the thread's tmp:// scratch dir (21).
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
-        "plugins", "reload-plugins", "new",
+        "plugins", "reload-plugins", "new", "memory", "scratch",
     }
 
 

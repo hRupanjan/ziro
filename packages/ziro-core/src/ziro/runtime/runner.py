@@ -47,6 +47,7 @@ from ziro.graph.state import collect_turn_reply, extract_text
 from ziro.io.attachments import build_human_message, parse_attachments
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
+from ziro.core.paths import resolve_workspace_root
 from ziro.core.thread_titles import maybe_title_thread
 from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
@@ -104,6 +105,15 @@ def _flavour_safe_agent_id(flavour: str | None, agent_id: str) -> str:
     if members and agent_id not in members:
         return get_flavour(flavour).default_agent
     return agent_id
+
+
+def _maybe_clear_scratch_on_resume(thread_id: str, workspace, clear: bool) -> None:
+    """Wipe a resumed thread's scratch when clear_on_resume is set. No-op
+    otherwise (a fresh thread already gets a fresh, empty dir)."""
+    if clear:
+        from ziro.fs.scratch import clear_thread_scratch
+
+        clear_thread_scratch(thread_id, workspace)
 
 
 def _foreground_recursion_limit() -> int:
@@ -197,9 +207,23 @@ class TurnRunner:
         self._injected_llm = llm
         self._injected_store = store
         self._injected_checkpointer = checkpointer
+        # Scratchpad (Task 15): a caller-supplied ``thread_id`` means an EXISTING
+        # thread is being resumed (``--thread``/the launch thread picker); a fresh
+        # thread (``None`` here — the launch flow's "+ New thread" row, or no
+        # ``--thread`` at all) already gets an empty scratch dir, so there is
+        # nothing to clear. Captured before the fallback below overwrites it.
+        resuming_thread = thread_id is not None
         self.thread_id = (
             thread_id or f"{user_id}_{self.profile.agent_id}_{uuid.uuid4().hex[:8]}"
         )
+        # fs_policy.yaml: loaded once here (mirrors attach_cfg/plugin_gate below) so
+        # both the clear-on-resume check right below and the launch GC sweep in
+        # session() can read it without a second profile round-trip.
+        self.fs_cfg = self.profile.load_fs_config()
+        if resuming_thread:
+            _maybe_clear_scratch_on_resume(
+                self.thread_id, resolve_workspace_root(), clear=self.fs_cfg.clear_on_resume
+            )
         # F: provider↔model coupling. Precedence for a thread's pair: an explicit
         # --model/--provider flag, else a resumed thread's stored choice, else the
         # agent/global defaults (resolved live in _resolve_provider_model). A
@@ -260,6 +284,9 @@ class TurnRunner:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
+                # Gateway seam: memory/scratch resolvers read this instead of
+                # falling back to process cwd (Task 7).
+                "workspace": str(resolve_workspace_root()),
                 # flavour-core (Phase C): graph nodes key memory/threads by this —
                 # a thread keeps the memory of the flavour it was started under
                 # even after an in-place /agent switch (every agent in a flavour
@@ -477,6 +504,25 @@ class TurnRunner:
         )
         self._config = self._build_config()
 
+    def _start_scratch_gc(self) -> None:
+        """Task 15: launch-time GC of stale thread-scratch dirs, on a daemon
+        thread so it never touches the paint path (mirrors the F24 embedding
+        warm thread). Called once per ``session()`` — NOT from ``_rebuild()``,
+        which also runs on every ``/agent`` switch — so a live session never
+        spawns more than one sweep. Tolerant: a GC failure must never break a
+        launch."""
+        import threading
+
+        def _gc() -> None:
+            from ziro.fs.scratch import gc_sweep
+
+            try:
+                gc_sweep(self.fs_cfg.ttl_days)
+            except Exception:  # noqa: BLE001
+                pass
+
+        threading.Thread(target=_gc, daemon=True).start()
+
     @asynccontextmanager
     async def session(self) -> AsyncIterator["TurnRunner"]:
         """Open checkpointer + store, build registry + graph. The single copy of the
@@ -496,11 +542,21 @@ class TurnRunner:
                 store = stack.enter_context(get_store())
             self._store = store
             self._checkpointer = checkpointer
+            self._start_scratch_gc()  # Task 15: launch-time GC sweep, off the paint path
             await self._rebuild()
             try:
                 yield self
             finally:
                 self._fire_session_end()  # F30: teardown hook, before MCP cleanup
+                # Kill persistent bash sessions while the loop is still alive, else
+                # their asyncio subprocess transports get GC'd after loop close and
+                # Windows' proactor __del__ spews "I/O operation on closed pipe".
+                try:
+                    from ziro.tools.shell import close_all_bash_sessions
+
+                    close_all_bash_sessions()
+                except Exception:  # noqa: BLE001 — never raise during teardown
+                    pass
                 await self._cancel_mcp_task()  # F25: stop a bg connect first
                 if self.mcp_manager is not None:
                     await self.mcp_manager.aclose()
@@ -604,6 +660,12 @@ class TurnRunner:
         prev = (self.active_provider, self.active_model)
         self._close_bash_session()  # must precede the reassign — it reads thread_id
         self.thread_id = thread_id
+        # Scratchpad (Task 15): an in-chat /thread <id> is always resuming an
+        # EXISTING thread (the "start fresh" case is /thread new → new_thread(),
+        # a separate method that never calls this).
+        _maybe_clear_scratch_on_resume(
+            self.thread_id, resolve_workspace_root(), clear=self.fs_cfg.clear_on_resume
+        )
         self.provider_override, self.model_override = thread_llm(thread_id)
         provider, model = self._resolve_provider_model()
         self.active_provider, self.active_model = provider, model

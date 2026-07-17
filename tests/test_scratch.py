@@ -1,0 +1,67 @@
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+import ziro.fs.scratch as sc
+
+
+def _ws(tmp_path: Path) -> Path:
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    return ws
+
+
+def test_is_scratch_uri():
+    assert sc.is_scratch_uri("tmp://a.txt")
+    assert not sc.is_scratch_uri("a.txt")
+
+
+def test_resolve_maps_under_thread_dir(tmp_path: Path):
+    ws = _ws(tmp_path)
+    resolved, reason = sc.resolve_scratch_path("tmp://draft.tex", "t1", ws)
+    assert reason == ""
+    from ziro.core.paths import resolve_scratch_dir
+
+    assert resolved == resolve_scratch_dir("t1", ws) / "draft.tex"
+
+
+def test_resolve_refuses_escape(tmp_path: Path):
+    ws = _ws(tmp_path)
+    resolved, reason = sc.resolve_scratch_path("tmp://../../etc/passwd", "t1", ws)
+    assert resolved is None
+    assert "escapes" in reason
+
+
+def test_clear_removes_files(tmp_path: Path):
+    ws = _ws(tmp_path)
+    resolved, _ = sc.resolve_scratch_path("tmp://f.txt", "t1", ws)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved.write_bytes(b"hello")
+    assert sc.scratch_size_bytes("t1", ws) == 5
+    removed = sc.clear_thread_scratch("t1", ws)
+    assert removed >= 5
+    assert sc.scratch_size_bytes("t1", ws) == 0
+
+
+def test_gc_sweep_removes_old(tmp_path: Path, monkeypatch):
+    ws = _ws(tmp_path)
+    resolved, _ = sc.resolve_scratch_path("tmp://f.txt", "t1", ws)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved.write_bytes(b"x")
+    # backdate mtime 10 days
+    old = time.time() - 10 * 86400
+    os.utime(resolved.parent, (old, old))
+    removed = sc.gc_sweep(ttl_days=7)
+    assert removed >= 1
+    assert not resolved.parent.exists()
+
+
+def test_gc_sweep_keeps_fresh(tmp_path: Path):
+    ws = _ws(tmp_path)
+    resolved, _ = sc.resolve_scratch_path("tmp://f.txt", "t2", ws)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved.write_bytes(b"x")
+    sc.gc_sweep(ttl_days=7)
+    assert resolved.parent.exists()

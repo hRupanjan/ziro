@@ -191,6 +191,7 @@ class ChatSession:
 
     def _make_config(self) -> RunnableConfig:
         """Rebuild the RunnableConfig from the current user/thread/agent."""
+        from ziro.core.paths import resolve_workspace_root
         from ziro.runtime.runner import _foreground_recursion_limit
 
         cfg: RunnableConfig = {
@@ -200,6 +201,9 @@ class ChatSession:
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
                 "agent_id": self.profile.agent_id,
+                # Gateway seam: memory/scratch resolvers read this instead of
+                # falling back to process cwd (Task 7).
+                "workspace": str(resolve_workspace_root()),
                 # flavour-core (Phase C): graph nodes key memory/threads by this —
                 # a thread keeps the memory of the flavour it was started under
                 # even after an in-place /agent switch (every agent in a flavour

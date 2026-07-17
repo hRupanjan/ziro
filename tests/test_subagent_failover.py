@@ -84,6 +84,11 @@ async def test_provider_round_trips_from_a_real_runner_config(_wire, monkeypatch
         def load_attachment_config(self):
             return AttachmentConfig()
 
+        def load_fs_config(self):
+            from ziro.fs.models import FsConfig
+
+            return FsConfig()
+
     # A provider OVERRIDE → active_provider ("openrouter") ≠ get_default_provider() ("anthropic").
     r = TurnRunner("u", agent=None, thread_id="u_default_zz", interactive=True,
                    provider="openrouter", profile=_P())

@@ -542,6 +542,11 @@ def _make_runner(monkeypatch, *, model=None, profile_model=None,
 
             return RetryConfig()
 
+        def load_fs_config(self):
+            from ziro.fs.models import FsConfig
+
+            return FsConfig()
+
     prof = _Prof()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)
     monkeypatch.setattr(runner_mod, "select_profile",
@@ -666,6 +671,11 @@ def _make_runner_with_effort(monkeypatch, effort):
             from ziro.compaction.models import CompactionConfig
 
             return CompactionConfig()
+
+        def load_fs_config(self):
+            from ziro.fs.models import FsConfig
+
+            return FsConfig()
 
     prof = _Prof()
     monkeypatch.setattr(ap, "select_profile", lambda agent, interactive: prof)

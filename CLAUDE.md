@@ -545,7 +545,8 @@ unchanged. See `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md`
 | `search_rag(query)` | Core | Semantic search over indexed documents ("docs" collection) |
 | `search_skills(query)` | Core | Semantic search over SKILL.md files ("skills" collection); returns available references |
 | `load_skill_ref(skill_name, filename)` | Core | Load a specific reference/script file from a skill directory on demand |
-| `save_memory(content)` | Core | Persist a user fact to long-term store |
+| `save_memory(content, scope?, name?, description?)` | Core | Persist a fact to long-term store; `scope="user"` (default) hits the personal store, `scope="project"` writes a file to this project's memory dir (layer 0) |
+| `load_project_memory(name)` | Core | Load the full body of a project-memory fact by name (names come from the injected project-memory index) |
 | `write_todos(todos)` | Core (`tasks`) | F08: rewrite the turn's todo list; returns a `Command` (state merge); renders in the TUI side pane |
 | `update_todo(id, …)` | Core (`tasks`) | F08: update one todo's `status`/`content`/`result` |
 | `request_handoff(reason)` | Core (`handoff`) | F07: pause the turn for a human operator, inject their reply as the next message. Gated by `handoff_policy.yaml` `enabled` |
@@ -884,6 +885,90 @@ persona/soul, before memories, **top-level turns only** (gated on
 fixed system content. Distinct from `ziro.core.agent_md` (which parses
 `*.agent.md` subagent definitions).
 
+### Project Memory & Scratchpad
+
+Two per-project state areas, both keyed outside the repo by a stable
+**workspace key** — `ziro/core/paths.py::workspace_key(workspace)` →
+`<basename>-<sha256(realpath)[:8]>` (e.g. `deepagent-test-a3f9c2e1`; readable
+under `ls`, bounded, symlink-normalized, collision-free between two
+same-named repos). Every new function takes `workspace: Path | None = None`
+(→ `resolve_workspace_root()`) as an explicit parameter rather than reading
+process cwd — the seam a future multi-workspace gateway needs.
+
+- **`resolve_project_dir(workspace=)`** → `~/.ziro/projects/<key>` (holds
+  project memory today; a later gateway migration moves checkpoints/FAISS
+  here through the same seam).
+- **`memory_layers(workspace=)`** → most-specific-first memory dirs. A plain
+  dir or main repo yields one layer; a linked git **worktree** yields its own
+  layer *plus* its main repo's as an inherited lower layer —
+  `_git_main_worktree()` parses the worktree's `.git` *file*
+  (`gitdir: <main>/.git/worktrees/<name>`, no shelling out to git) and walks
+  up to the main working dir. An unparseable `.git` degrades to a single
+  layer, never raises.
+- **`resolve_scratch_dir(thread_id, workspace=)`** →
+  `<tempfile.gettempdir()>/ziro/<key>/<thread>` (`::` in namespaced subagent
+  thread ids sanitized to `--`).
+- **`~/.ziro/projects.json`** (`ziro/state/projects_index.py`) —
+  `register_project`/`lookup_path`/`list_projects`, a `key -> {path,
+  last_seen}` index mirroring `threads_index.py`; heals an orphaned memory
+  dir when a repo moves, rebuildable metadata (never a source of truth).
+
+**Project memory** (`ziro/memory/project_memory.py`) — one durable fact per
+Markdown file at `~/.ziro/projects/<key>/memory/<slug>.md` (YAML frontmatter
+`name`/`description`/`type` ∈ `convention|constraint|goal|reference`, body
+below the `---`). `read_facts()` merges the layer chain by `name` (child
+shadows parent); `write_fact()` always writes layer 0 (a worktree never
+pollutes its main repo); `forget_fact()` deletes from layer 0 only. There is
+no stored index file — the prompt injection is **derived** by scanning
+frontmatter at each turn (D5: nothing shared to lock or race). In
+`make_agent_node`, top-level turns only (same `subagent_depth` gate as
+AGENTS.md), the derived index (`name — description` lines, capped by
+`MemoryConfig.max_index_tokens`) is injected as a "Project memory" block
+right after AGENTS.md and before user memories; only the index rides in the
+prompt — full bodies load on demand via the `load_project_memory(name)` tool,
+mirroring `search_skills` → `load_skill_ref`. Writing goes through
+`save_memory`, which gained a `scope: "user" | "project"` parameter (default
+`"user"`, so every existing call site is unchanged) — `scope="project"` takes
+`name`/`description` and calls `write_fact()` instead of hitting the store.
+Config folds into `memory_policy.yaml`/`MemoryConfig`: `project_memory_enabled`
+(default `true` for YAML agents), `max_index_tokens` (2000),
+`inherit_from_parent` (worktree layering, default `true`). SDK stays hermetic
+(D8) — `SpecProfile.load_memory_config()` forces `project_memory_enabled=False`
+unless a code-first `AgentSpec.memory` explicitly turns it on. **`/memory`**
+command (no arg: list every fact as `name — description (layer N)`; `forget
+<name>`: layer-0 delete; `path`: print the layer-0 dir).
+
+**Scratchpad** (`ziro/fs/scratch.py`) — the agent writes `tmp://draft.tex`;
+`is_scratch_uri()` + `resolve_scratch_path()` map the prefix onto
+`resolve_scratch_dir(thread_id, workspace)` and refuse anything that resolves
+outside it (`tmp://../../etc/passwd`-style escapes), the same class of check
+`fs/tools.py::_resolve` already applies to the workspace root. `_resolve`
+gained one branch at the top: a `tmp://` path selects the scratch anchor,
+everything else is unchanged. `read_file`, `write_file`, and `edit_file`
+accept `tmp://` paths (`thread_id` reaches them via the same
+`InjectedToolArg` config mechanism `scoped_skills` uses); `glob_files`
+explicitly refuses a `tmp://` path (glob has no meaningful cross-thread
+scope). A scratch write checks `scratch_size_bytes()` against
+`FsConfig.max_scratch_bytes` and is refused past it. `run_shell` gets
+`ZIRO_SCRATCH` (the real resolved path — a shell cannot parse `tmp://`) added
+to its scrubbed env, and `ShellGate.confine` accepts a `cwd` under **either**
+the workspace or the scratch dir. The sandbox `sandbox_launcher` template
+supports an additional `{scratch}` interpolation token (e.g. `-v
+{scratch}:/scratch`) alongside `{workdir}`/`{cwd}`/`{image}`, for a launcher
+that wants to mount it (the shipped `researcher_docker` launcher does not
+currently opt in). Config folds into `fs_policy.yaml`/`FsConfig`:
+`scratch_enabled` (default `true` — off refuses `tmp://`), `ttl_days` (7, GC
+age threshold), `clear_on_resume` (default `false`), `max_scratch_bytes`
+(256MB per thread). Lifecycle: a background daemon thread runs
+`gc_sweep(ttl_days)` once at launch (and on every `/agent` rebuild),
+deleting `<temp>/ziro/**` thread dirs older than the TTL; when
+`clear_on_resume` is on, resuming an existing thread (`--thread <id>`,
+`/thread <n|id>`, or the thread picker — never `/new` or a fresh thread,
+which already get an empty dir) wipes its scratch first
+(`ziro/runtime/runner.py::_maybe_clear_scratch_on_resume`). **`/scratch`**
+command (no arg: list files under the thread's scratch dir with sizes;
+`clear`: wipe it; `path`: print the real dir).
+
 ### Plugins — Track J (COMPLETE: F32–F36, F39–F42)
 
 `ziro/plugins/` is a full Claude-Code-plugin system: **discover → surface
@@ -1066,7 +1151,8 @@ reply. Build order was **Commands → Voice/Queue → CLI Revamp** (serialized o
   `app/commands/registry.py` (`Command`, `CommandRegistry.dispatch` — exact-match-
   or-text), `app/commands/builtins.py` (built-in commands grouped by category:
   control `/help /stop /quit`, session `/user /agent /thread`, config `/settings
-  /model /think`, tools `/voice /img /mcp /capability /skills`, transcript `/save`),
+  /model /think`, tools `/voice /img /mcp /capability /skills /memory /scratch`,
+  transcript `/save`),
   and `app/commands/session.py`
   (`ChatSession` — the mutable session object whose `rebuild_for_agent` /
   `rebuild_for_model` / `switch_thread` / `clear_thread` power session control, plus
@@ -1175,7 +1261,10 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/llm/capabilities.py` | Provider-neutral capability facade — `list_models`/`get_context_length`/`get_max_completion_tokens`/`supports_parameter`/`supports_multimodal`, dispatched by provider (`provider=None` → default) |
 | `app/llm/providers/openrouter/` | The live provider, self-contained: `adapter.py` (`OpenrouterAdapter` + OpenRouter kwargs-gating), `catalog.py` (the `/models` client — `ModelSpec`/disk cache/`list_model_ids`/`supports_parameter`/… — **plus** `OpenRouterCapabilities`/`CAPABILITIES`), `connection.py` (`OpenRouterConnection`), `__init__.py` (`PROVIDER` descriptor) |
 | `app/llm/providers/anthropic/` | Live registered provider (`stub=False`): `adapter.py` wraps `langchain_anthropic.ChatAnthropic` (forced `max_tokens`, reasoning→`thinking`), `catalog.py` live `/v1/models` + documented context/max fallback, `connection.py`, `__init__.py` `PROVIDER` |
-| `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
+| `ziro/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root; `workspace_key()`, `resolve_project_dir()`, `memory_layers()` (+ `_git_main_worktree()`), `resolve_scratch_dir()` — the project-memory/scratchpad keying seam, every function taking `workspace:` as an explicit param rather than reading cwd |
+| `ziro/state/projects_index.py` | `~/.ziro/projects.json` — `register_project`/`lookup_path`/`list_projects`, a `key -> {path, last_seen}` index mirroring `threads_index.py`; rebuildable, never a source of truth |
+| `ziro/memory/project_memory.py` | File-based per-project memory: `Fact`, `read_facts()` (layer-merged, child shadows parent), `write_fact()` (always layer 0), `forget_fact()`, `render_index()` (derived `name — description` index, no stored file) |
+| `ziro/fs/scratch.py` | The `tmp://` seam: `is_scratch_uri()`, `resolve_scratch_path()` (confine + escape refusal), `scratch_size_bytes()`, `clear_thread_scratch()`, `gc_sweep(ttl_days)` |
 | `app/compaction/node.py` | `make_compaction_node()`, `pick_split()` — orphan-safe boundary split + `RemoveMessage` emission |
 | `app/compaction/window.py` | `resolve_context_window` / `resolve_output_budget` / `usable_input_budget` / `trigger_tokens` / `target_tokens` |
 | `app/compaction/summarizer.py` | `make_summarizer()` — folds a dropped span into the running summary (clean tool-free LLM) |

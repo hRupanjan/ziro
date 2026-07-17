@@ -29,7 +29,10 @@ this module only introduces the roots and the data partition.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
+import tempfile
 from pathlib import Path
 
 CONFIG_DIRNAME = ".ziro"
@@ -123,6 +126,75 @@ def resolve_workspace_root() -> Path:
     if _is_dev_checkout():
         return PACKAGE_ROOT
     return Path.cwd().resolve()
+
+
+def workspace_key(workspace: Path | None = None) -> str:
+    """A stable, filesystem-safe key naming a workspace: ``<basename>-<8hex>``
+    where the hash is ``sha256`` of the resolved real path. Readable under
+    ``ls``, bounded (no MAX_PATH risk), collision-free across two repos that
+    share a basename. Symlinks normalize (the real path is hashed). This is the
+    primary key for per-project memory and per-workspace scratch, and the join
+    key a gateway uses to enumerate projects."""
+    root = (workspace or resolve_workspace_root()).resolve()
+    digest = hashlib.sha256(str(root).encode("utf-8")).hexdigest()[:8]
+    return f"{root.name}-{digest}"
+
+
+def resolve_project_dir(workspace: Path | None = None) -> Path:
+    """The per-project state root outside the repo: ``~/.ziro/projects/<key>``.
+    Holds project memory today; the gateway migration moves checkpoints / FAISS
+    here later via this same seam."""
+    root = workspace or resolve_workspace_root()
+    return resolve_user_root() / "projects" / workspace_key(root)
+
+
+def _git_main_worktree(root: Path) -> Path | None:
+    """If ``root`` is a linked git worktree, return its MAIN repo working dir;
+    else None. A worktree's ``.git`` is a FILE ``gitdir: <main>/.git/worktrees/
+    <name>`` — the main working tree is the grandparent-of-``worktrees`` parent.
+    Never shells out to git (torch-free, off the startup path); any parse
+    failure yields None (→ no inheritance)."""
+    gitfile = root / ".git"
+    if not gitfile.is_file():
+        return None  # a real repo (.git dir) or no repo → no parent to inherit
+    try:
+        text = gitfile.read_text("utf-8").strip()
+        m = re.match(r"gitdir:\s*(.+)$", text)
+        if not m:
+            return None
+        gitdir = Path(m.group(1).strip())
+        # .../<main>/.git/worktrees/<name>  → main working dir is gitdir.parents[2]
+        parts = gitdir.parts
+        if "worktrees" not in parts or gitdir.name == "":
+            return None
+        git_root = gitdir.parent.parent  # the <main>/.git dir
+        if git_root.name != ".git":
+            return None
+        return git_root.parent
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def memory_layers(workspace: Path | None = None) -> list[Path]:
+    """Project-memory directories, most-specific first. A plain dir or a main
+    repo → one layer. A linked git worktree → its own layer, then the main
+    repo's as an inherited lower layer (reads merge, child shadows; writes
+    always target layer 0)."""
+    root = (workspace or resolve_workspace_root()).resolve()
+    layers = [resolve_project_dir(root) / "memory"]
+    main = _git_main_worktree(root)
+    if main is not None and main.resolve() != root:
+        layers.append(resolve_project_dir(main) / "memory")
+    return layers
+
+
+def resolve_scratch_dir(thread_id: str, workspace: Path | None = None) -> Path:
+    """Per-thread scratch under platform temp: ``<temp>/ziro/<key>/<thread>``.
+    ``::`` in namespaced subagent thread ids is sanitized to ``--`` so the path
+    is filesystem-legal. Created lazily by callers, not here."""
+    root = workspace or resolve_workspace_root()
+    safe = thread_id.replace("::", "--")
+    return Path(tempfile.gettempdir()) / "ziro" / workspace_key(root) / safe
 
 
 def resolve_config_layers() -> list[Path]:

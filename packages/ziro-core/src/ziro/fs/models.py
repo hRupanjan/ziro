@@ -60,3 +60,8 @@ class FsConfig(BaseModel):
         "dist",
         "build",
     ]
+    # Scratchpad (tmp:// virtual prefix → <temp>/ziro/<key>/<thread>/).
+    scratch_enabled: bool = True  # off → tmp:// refused
+    ttl_days: int = 7  # gc: delete thread scratch dirs older than this
+    clear_on_resume: bool = False  # wipe a thread's scratch when it is resumed
+    max_scratch_bytes: int = 268_435_456  # 256 MB per thread; writes past it refused
