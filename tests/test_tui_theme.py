@@ -68,7 +68,8 @@ async def test_header_bar_renders_wordmark_and_session():
     hb.set_session(agent="researcher", model="gpt-4o")
     assert "ZIRO" in hb.last_text
     assert "researcher" in hb.last_text
-    assert "gpt-4o" in hb.last_text
+    # Two-stage header: the model is shown in the footer, not the identity row.
+    assert "gpt-4o" not in hb.last_text
 
 
 async def test_app_mounts_header_and_activates_carbon_theme():

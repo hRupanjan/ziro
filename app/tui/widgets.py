@@ -177,20 +177,22 @@ class HeaderBar(Static):
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None, flavour: str | None = None,
                     provider: str | None = None) -> None:
-        # Escape EVERY '[' in data (agent/model/flavour/provider/effort) — see
+        # Upper header row: ``ZIRO <version>    <flavour> › <agent>``. The model,
+        # provider, and effort are DELIBERATELY omitted — the footer already carries
+        # them (``agent · model · think``), so repeating them here is pure noise.
+        # ``model``/``effort``/``provider`` stay in the signature so the store binding
+        # (and existing callers) don't need to change. Escape EVERY '[' in data — see
         # ``escape_markup``; only our literal tags below are markup.
+        del model, effort, provider  # intentionally unused (kept in signature)
         primary = active().primary
         steel = active().secondary
-        eff = f" [dim]·[/dim] [dim]think: {escape_markup(effort)}[/dim]" if effort else ""
         # The flavour is the top-level container — show it as an amber badge before
-        # the agent it scopes (``flavour › agent / model``). Omitted when unset.
+        # the agent it scopes (``flavour › agent``). Omitted when unset.
         fl = f"[b][{primary}]{escape_markup(flavour)}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
-        prov = f" [dim]({escape_markup(provider)})[/dim]" if provider else ""
         ver = _ziro_version()
         text = (
             f"[b]ZIRO[/b] [dim]{ver}[/dim]    {fl}"
-            f"[{steel}]{escape_markup(agent)}[/{steel}] [dim]/[/dim] "
-            f"[dim]{escape_markup(model)}[/dim]{prov}{eff}"
+            f"[{steel}]{escape_markup(agent)}[/{steel}]"
         )
         self.last_text = text
         self.update(text)

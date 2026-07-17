@@ -12,23 +12,26 @@ Screen {
     height: 1fr;
 }
 
-/* Identity strip: workspace · agent/model(+version) · context, with an amber
-   hairline underneath. height 2 = one row of text + the border-bottom rule
-   (height 1 clips the text). Three regions, left/center/right. */
+/* Two-stage identity strip with an amber hairline underneath. height 3 = two
+   rows of text + the border-bottom rule. Upper row: ZIRO · version · flavour ›
+   agent. Lower row (#header-meta): workspace (left) + context badge (right). */
 #header {
-    height: 2;
+    height: 3;
     border-bottom: solid $primary;
     background: $background;
 }
-#header-ws {
-    width: auto;
-    max-width: 45%;
+#header-identity {
+    height: 1;
+    width: 1fr;
     padding: 0 2;
     content-align: left middle;
 }
-#header-identity {
+#header-meta {
+    height: 1;
+}
+#header-ws {
     width: 1fr;
-    padding: 0 1;
+    padding: 0 2;
     content-align: left middle;
 }
 #header-context {

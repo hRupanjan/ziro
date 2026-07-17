@@ -423,10 +423,13 @@ class ZiroTUI(App):
         yield self.store
         with Horizontal():
             with Vertical(id="main"):
-                with Horizontal(id="header"):
-                    yield HeaderWorkspace(id="header-ws")
+                # Two-stage header: upper row is identity (ZIRO · version · flavour ›
+                # agent); lower row carries the workspace (left) + context badge (right).
+                with Vertical(id="header"):
                     yield HeaderBar(id="header-identity")
-                    yield ContextBadge(id="header-context")
+                    with Horizontal(id="header-meta"):
+                        yield HeaderWorkspace(id="header-ws")
+                        yield ContextBadge(id="header-context")
                 yield TranscriptLog(id="transcript")
                 yield LiveTurn(id="live")          # streaming tail
                 # Above the chatbox: suggestions (when typing '/') and the loader.

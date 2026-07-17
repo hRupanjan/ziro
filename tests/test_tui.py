@@ -250,14 +250,17 @@ async def test_footer_and_header_show_meta_name():
         assert "Researcher" in header.last_text
 
 
-async def test_header_and_footer_show_provider_when_set():
-    """The active LLM provider renders in both HeaderBar and StatusFooter."""
+async def test_footer_shows_provider_header_omits_model():
+    """The active LLM model + provider render in the StatusFooter. The two-stage
+    HeaderBar deliberately omits them (they'd only duplicate the footer) — its
+    upper row is identity only (ZIRO · version · flavour › agent)."""
     from app.tui.widgets import HeaderBar
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="claude-sonnet-5", provider="anthropic")
-    assert "claude-sonnet-5" in hb.last_text
-    assert "anthropic" in hb.last_text
+    assert "researcher" in hb.last_text
+    assert "claude-sonnet-5" not in hb.last_text   # model lives in the footer now
+    assert "anthropic" not in hb.last_text          # provider too
 
     sf = StatusFooter()
     sf.set_session(agent="researcher", thread="t1", model="claude-sonnet-5",
