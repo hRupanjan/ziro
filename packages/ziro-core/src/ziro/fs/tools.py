@@ -332,7 +332,14 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         ``content`` verbatim — no shell, no quoting. PREFER THIS over
         ``run_shell`` with ``python -c`` or shell heredocs for creating scripts,
         configs, reports, or data files. Parent directories are created. Set
-        ``overwrite=False`` to refuse an existing file."""
+        ``overwrite=False`` to refuse an existing file.
+
+        For THROWAWAY files that should not land in the user's repo — build
+        intermediates, generated scripts, scratch drafts on the way to a PDF or
+        doc — write to a ``tmp://<name>`` path instead of a repo path. ``tmp://``
+        maps to a per-thread scratch dir outside the project; ``run_shell`` sees
+        it via ``$ZIRO_SCRATCH``. Use a normal repo path only for files the user
+        keeps."""
         if not cfg.allow_write:
             return "[refused: file writing disabled for this agent]"
         tid, ws = _turn_ctx(config)
