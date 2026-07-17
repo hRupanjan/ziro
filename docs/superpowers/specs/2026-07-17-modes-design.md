@@ -1,236 +1,230 @@
-# Modes (Spec B): Plan / Auto / Ask + Shift+Tab
+# Modes (Spec B): Per-Agent, Config-Driven Execution Modes + Shift+Tab
 
 **Date:** 2026-07-17
 **Status:** Design — approved for planning
-**Scope:** A per-thread **mode** that overlays the F06 permission layer, adds a
-Plan-approval gate, and is switchable live with Shift+Tab. Engine + UI. Spec B of
-the two-spec split (Spec A — TUI chrome cleanup — shipped in PR #56).
+**Scope:** A **per-agent, config-driven** execution-mode system that overlays the
+F06 permission layer, is switchable live with Shift+Tab, and supports a
+plan-approval gate. Engine + UI. Spec B of the two-spec split (Spec A — TUI chrome
+cleanup — shipped in PR #56).
 
 ## Goal
 
-Give the user a Claude-Code-style mode switch that changes how much the agent may
-do without asking, live in one thread:
+Each agent declares its own set of modes in a `modes_policy.yaml` (like
+`permissions.yaml` / `guardrails_policy.yaml`). A mode overlays how much the agent
+may do without asking. The engine is **generic** over whatever the YAML declares:
 
-- **normal** — no overlay; the agent's own permission policy applies unchanged
-  (today's behavior — full back-compat, the default).
-- **plan** — read-only. Mutating tools are hard-denied; the agent researches and
-  drafts a plan, then calls `exit_plan_mode(plan)`, which pauses for human
-  approval before any execution.
-- **ask** — mutations (`fs_write:*`, `shell:*`) require per-call approval.
-- **auto** — hands-off: mutations run without confirmation (lifts the built-in
-  `shell:*` dangerous-default-deny and every `ask`).
+- An agent with **no `modes_policy.yaml`** has no modes at all — no Shift+Tab, no
+  badge, no overlay. Byte-identical to today (opt-in).
+- The shipped `default` (Generalist) agent ships a config with four modes —
+  `normal` / `plan` / `auto` / `ask` — built from the four **presets**.
+- Any agent can rename, reorder, add, or drop modes, and define custom modes with
+  their own permission rules.
 
-`Shift+Tab` cycles normal → plan → auto → ask → normal, at any time (including
-between the approval pauses of a plan-execution flow).
+`Shift+Tab` cycles through **that agent's** mode list, live (including between the
+approval pauses of a plan-execution flow). Switching agents reloads the mode set.
 
 ## Non-goals
 
-- No change to the pure `evaluate()` core (`ziro/permissions/policy.py`) — modes
-  are a *wrapper* around it, so the 8-step precedence stays tested and intact.
-- Subagents have no mode of their own — they run under the parent's
-  already-resolved rights (mode is a top-level concern).
-- No new persisted policy files; a mode is runtime state (like the per-thread llm
-  override), never written into `permissions.yaml`.
+- No change to the pure `evaluate()` core — modes wrap it.
+- No mode for subagents — they run under the parent's already-resolved rights.
+- Not in `AgentState` — mode is per-thread runtime state (`threads.json` + config),
+  resolved live so a mid-turn switch takes effect on the next tool-eval.
 
-## Core decisions (from brainstorming)
+## Config model (`ziro/modes/models.py`)
 
-| Decision | Choice |
-|---|---|
-| Mutating set | `["fs_write:*", "shell:*"]` (configurable) |
-| Plan → Ask/Auto mapping | Plan=hard-deny mutating; Ask=force-ask mutating; Auto=force-allow mutating + `ask`→`allow` |
-| Plan exit | `exit_plan_mode(plan)` tool → `PLAN_APPROVAL` interrupt |
-| Post-approval mode | **ask** (approve the plan, still confirm each edit); user may Shift+Tab to auto mid-execution |
-| Default new-thread mode | **normal** (no overlay) |
-| Cycle order | normal → plan → auto → ask → normal |
-| Persistence | per-thread in `threads.json`; live-read per tool-eval (mid-turn switch takes effect next tool call) |
-| Surfaces | TUI (Shift+Tab + footer badge + `/mode`), REPL (`/mode`), headless (`--mode`) |
+```python
+Preset = Literal["passthrough", "readonly", "confirm", "auto"]
+BadgeColor = Literal["steel", "amber", "red", "muted"]
 
-## Components
+class ModeSpec(BaseModel):
+    name: str                              # id, e.g. "plan"; unique within an agent
+    label: str | None = None               # footer badge text; default name.upper()
+    preset: Preset = "passthrough"         # base behavior on the mutating set
+    # Custom overlay globs (applied to ANY qname, higher precedence than the preset):
+    deny: list[str] = []
+    ask: list[str] = []
+    allow: list[str] = []
+    plan_gate: bool = False                # this mode enables exit_plan_mode approval
+    exec_mode: str = ""                    # plan_gate: mode to switch to on approval (default: config.default)
+    note: str = ""                         # system-prompt guidance (empty → nothing injected)
+    badge_color: BadgeColor | None = None  # footer badge color; None → hidden badge (a plain "normal")
 
-### 1. Mode state + persistence
+class ModesConfig(BaseModel):
+    version: str = "1"
+    enabled: bool = False                  # a MISSING file resolves to this → no modes (opt-in)
+    modes: list[ModeSpec] = []             # the cycle order IS this list
+    default: str = ""                      # default mode name (empty → first mode, else "normal")
+    mutating_globs: list[str] = ["fs_write:*", "shell:*"]
 
-- `Mode = Literal["normal","plan","auto","ask"]` in a new `ziro/modes/models.py`
-  (with `CYCLE = ["normal","plan","auto","ask"]` and `next_mode(m)`).
-- `ziro/state/threads_index.py` gains `set_thread_mode(thread_id, mode)` /
-  `thread_mode(thread_id) -> Mode` (default `"normal"`), mirroring
-  `set_thread_llm`/`thread_llm` exactly (namespaced `::` thread ids skipped;
-  tolerant of a missing entry).
-- `TurnRunner` / `ChatSession` hold `self.mode`, expose `set_mode(mode)` (persists
-  via `set_thread_mode` + updates in-memory), and thread `mode` into every
-  `RunnableConfig["configurable"]`. On `switch_thread`/resume, `self.mode =
-  thread_mode(thread_id)`. `new_thread` → `"normal"`.
-
-### 2. Live mode resolution (the mid-turn-switch requirement)
-
-The permission gate must honor a Shift+Tab pressed **during** a turn's approval
-pause. So the effective mode is resolved **live per tool evaluation**, not frozen
-in the turn's config:
-
-```
-resolve_mode(config) -> Mode:
-    # explicit config mode wins (headless --mode, subagent inheritance=normal);
-    # else the live persisted thread mode (so a mid-turn Shift+Tab that persisted
-    # takes effect on the very next tool eval).
-    tid = config["configurable"].get("thread_id")
-    return config["configurable"].get("mode") or thread_mode(tid) or "normal"
+    def by_name(self, name: str) -> ModeSpec | None: ...
+    def default_name(self) -> str: ...     # default if set+valid, else first mode's name, else "normal"
+    def next_name(self, current: str) -> str: ...  # next in `modes` (wrap); current-not-found → default
 ```
 
-`TurnRunner.set_mode` persists to `threads.json` **and** does NOT put a frozen
-`mode` in the running turn's config (it passes `mode=None` in configurable so the
-live read governs). Headless passes an explicit `mode` (no live switching there).
+- **Presets** encode the built-in behaviors so common cases need no globs:
+  - `passthrough` — no overlay (the "normal" mode).
+  - `readonly` — hard-deny the mutating set (the Plan behavior).
+  - `confirm` — force `ask` on mutating tools whose base verdict is `allow` (the Ask behavior).
+  - `auto` — force `allow` on mutating tools + turn any base `ask` into `allow`; never lifts an explicit `policy.deny`, only the built-in `dangerous_default_deny` (the Auto behavior).
+- **Custom globs** (`deny`/`ask`/`allow` on a `ModeSpec`) let a mode override *any*
+  tool, not just the mutating set (e.g. a "safe" mode that `ask`s on `mcp:*`), and
+  compose above the preset.
 
-### 3. Permission overlay (`ziro/permissions/mode.py`)
+### `AgentProfile.load_modes_config()`
 
-A pure function wrapping `evaluate()`, the single new decision seam:
+Per-file root fallback like `load_permissions_config()` (`_resolve`: per-agent dir →
+project `.ziro` → `~/.ziro` → bundled). **A missing file resolves to
+`ModesConfig(enabled=False)`** — the opt-in default (mirrors the plugin-config
+default-off precedent). A malformed file → `ModesConfig(enabled=False)` + a loud
+warning (fail-safe: don't silently apply a broken overlay).
+
+### Shipped configs
+
+- `app/agents/default/modes_policy.yaml`:
+  ```yaml
+  enabled: true
+  default: normal
+  modes:
+    - {name: normal, preset: passthrough}
+    - {name: plan,   preset: readonly, plan_gate: true, exec_mode: ask,
+       badge_color: steel, note: "PLAN MODE: read-only — file writes and shell are
+       blocked. Research, then call exit_plan_mode with a concise plan to approve."}
+    - {name: auto,   preset: auto, badge_color: red,
+       note: "AUTO MODE: your edits and shell commands run without confirmation."}
+    - {name: ask,    preset: confirm, badge_color: amber,
+       note: "ASK MODE: file writes and shell commands require approval per call."}
+  ```
+- `researcher`, `researcher_docker`, and any user-scaffolded agent ship **no file** →
+  mode-free.
+
+## Engine
+
+### 1. Live mode resolution (`ziro/permissions/mode.py::resolve_mode`)
 
 ```
-def apply_mode(policy, qname, source, mode, thread_grants, durable_grants,
-               mutating_globs=("fs_write:*", "shell:*")) -> PermissionDecision:
-    mutating = any(fnmatch.fnmatchcase(qname, g) for g in mutating_globs)
+resolve_mode(config) -> str:   # the mode NAME
+    conf = config["configurable"]
+    if conf.get("mode") in <known names>: return conf["mode"]   # explicit (headless)
+    return thread_mode(conf.get("thread_id")) or config-default or "normal"
+```
 
-    # Plan: hard-deny mutating tools ABOVE grants (returns before evaluate), so a
-    # remembered thread-grant can't punch through read-only.
-    if mode == "plan" and mutating:
-        return PermissionDecision(action="deny",
-            reason="read-only in Plan mode — draft a plan and call exit_plan_mode")
+Resolved **per tool-eval** so a mid-turn Shift+Tab (which persists to `threads.json`)
+takes effect on the next tool call. The gate then looks up the `ModeSpec` by name in
+the agent's `ModesConfig`; an unknown name or a disabled config → a synthetic
+`passthrough` spec (⇒ no overlay).
+
+### 2. Generic overlay (`apply_mode`)
+
+```python
+def apply_mode(policy, mode, qname, source, thread_grants, durable_grants,
+               mutating_globs) -> PermissionDecision:
+    mutating = any(fnmatch(qname, g) for g in mutating_globs)
+
+    # (a) custom mode-deny → hard deny (above grants)
+    if _matches(qname, mode.deny):
+        return deny("mode '%s' denies this" % mode.name)
+    # (b) preset readonly → hard-deny mutating (above grants)
+    if mode.preset == "readonly" and mutating:
+        return deny("read-only in %s mode — use exit_plan_mode" % mode.name)
 
     d = evaluate(policy, qname, source, thread_grants, durable_grants)
 
-    if mode == "ask" and mutating and d.action == "allow":
-        return PermissionDecision(action="ask", reason="Ask mode: confirm mutation",
-                                  scope=policy.remember_default_scope)
-
-    if mode == "auto":
-        # An explicit hand-written `deny:` rule is NEVER lifted (deliberate hard
-        # deny). Only the built-in shell dangerous-default-deny + any `ask` are
-        # relaxed to allow.
-        explicit_deny = d.action == "deny" and _matches(qname, policy.deny) is not None
+    # (c) custom mode-ask
+    if _matches(qname, mode.ask) and d.action != "deny":
+        return ask(scope=policy.remember_default_scope)
+    # (d) preset confirm on mutating (base allow → ask)
+    if mode.preset == "confirm" and mutating and d.action == "allow":
+        return ask(scope=policy.remember_default_scope)
+    # (e) preset auto (keep explicit policy.deny; lift dangerous-default-deny + ask)
+    if mode.preset == "auto":
+        explicit_deny = d.action == "deny" and _matches(qname, policy.deny)
         if not explicit_deny and (mutating or d.action == "ask"):
-            return PermissionDecision(action="allow", reason="Auto mode")
+            return allow("%s mode" % mode.name)
+    # (f) custom mode-allow (turn a base ask into allow for matched)
+    if _matches(qname, mode.allow) and d.action == "ask":
+        return allow("mode '%s' allows this" % mode.name)
 
-    return d  # normal, or a case no mode overrides
+    return d
 ```
 
-- **Plan deny is above grants** — a remembered thread-grant can't lift read-only.
-- **Auto keeps explicit `deny`** — `explicit_deny` checks the match against
-  `policy.deny` (an agent's hand-written rule); only the built-in
-  `dangerous_default_deny` (`shell:*`) and any `ask` are relaxed. `_matches` is the
-  same helper `policy.py` uses (exported or re-implemented in `mode.py`).
+`passthrough` with no custom globs ⇒ returns `evaluate(...)` verbatim (back-compat).
+`evaluate()` is untouched; `_matches` is the same helper `policy.py` uses.
 
-### 4. Two call sites (parity)
+### 3. Two call sites (parity)
 
-`apply_mode` replaces the bare `evaluate` call in:
-- **`ziro/graph/nodes.py`** — the inline `dynamic_tool_node` gate (the resumable
-  path that raises the real HITL interrupt). Resolves the live mode via
-  `resolve_mode(config)`.
-- **`ziro/permissions/hook.py`** — the `pre_tool` hook (degraded-interrupt
-  parity), same resolution.
+`apply_mode` runs at both permission call sites, each resolving the live mode +
+`ModeSpec` and **forcing `passthrough` for subagents** (`config` carries
+`scoped_skills`):
+- `ziro/graph/nodes.py` — inline `dynamic_tool_node` gate (raises the real HITL
+  interrupt). The `ModesConfig` reaches the node like `_perm_policy` does (threaded
+  from the profile through `make_dynamic_tool_node`).
+- `ziro/permissions/hook.py` — `pre_tool` hook (degraded-interrupt parity).
 
-Both are top-level-only for the overlay: a subagent config carries `mode="normal"`
-(or no mode → `thread_mode` of a `::sub::` id → default normal), so children are
-never plan/ask/auto-overlaid — they run under the intersection rights the parent
-already computed.
+### 4. Plan gate — `exit_plan_mode` (`ziro/modes/tools.py`)
 
-### 5. Plan gate — `exit_plan_mode` tool + interrupt
+A core tool registered **only when the agent has at least one `plan_gate` mode**
+(else omitted, so an agent without a plan mode never sees it). It reads the live
+mode; if the current `ModeSpec.plan_gate` is false → guard no-op message. Else raises
+`InterruptKind.PLAN_APPROVAL` with the plan. On **approve** →
+`set_thread_mode(thread_id, spec.exec_mode or config.default_name())` and inject
+"Plan approved — proceeding in <exec> mode:\n<plan>"; on **reject** → stay, return
+the reviewer's note. TUI `PlanApprovalModal` / REPL y-N / headless auto-reject.
 
-- New core tool `exit_plan_mode(plan: str)` (namespace `mode`,
-  `ziro/modes/tools.py`), registered like the other core tools. It reads
-  `resolve_mode(config)`:
-  - not in plan → returns a `ToolMessage` "not in Plan mode" (no-op; the model is
-    only told about it in Plan mode, so this is a guard).
-  - in plan → raises the shared interrupt
-    `InterruptKind.PLAN_APPROVAL` (added to `ziro/graph/interrupts.py`, same
-    `raise_interrupt` chokepoint as F06/F07/clarify) with the plan text.
-- **Resume:** on **approve** → `set_thread_mode(thread_id, "ask")` and fold the
-  approved plan back as the `ToolMessage` result ("Plan approved — proceeding in
-  Ask mode:\n<plan>") so the agent continues executing it. On **reject** → stay in
-  Plan; the `ToolMessage` carries the reviewer's note.
-- TUI: a `PlanApprovalModal` (mirrors `ApprovalModal`) rendering the plan +
-  Approve/Reject. REPL: prints the plan + y/N. Headless: auto-reject (fail-closed,
-  like `chat_once` auto-denies `ask`), leaving mode in plan.
+### 5. System-prompt note
 
-### 6. System-prompt injection
+`make_agent_node` (top-level turns only) appends `resolve_spec(config).note` when
+non-empty — from the mode's YAML `note`, so an agent controls its own wording.
 
-`make_agent_node` appends a one-paragraph mode note (top-level turns only — the
-existing `not cfg.get("scoped_skills")` / `subagent_depth` gate, same as AGENTS.md
-and project memory), from `resolve_mode(config)`:
-- plan → "PLAN MODE: you are read-only (file writes and shell are blocked).
-  Research the task, then call `exit_plan_mode` with a concise plan for approval."
-- ask → "ASK MODE: file writes and shell require the user's approval per call."
-- auto → "AUTO MODE: your edits and commands run without confirmation."
-- normal → nothing (byte-identical to today).
+## UI
 
-### 7. UI
+- **Shift+Tab** — `Binding("shift+tab"/"backtab", "cycle_mode", priority)`.
+  `action_cycle_mode` → `runner.set_mode(modes_config.next_name(current))`; a no-op
+  when the agent's modes are disabled/empty. Persists + repaints. Works while busy
+  (flips persisted state + badge; the live gate picks it up next tool-eval).
+- **Footer badge** — left of `agent:`, showing `spec.label` in `spec.badge_color`;
+  **hidden** when the mode's `badge_color is None` (a plain passthrough) so a
+  mode-free or normal-mode session looks exactly like today.
+- **REPL** — `/mode [name]` (no arg: current + the agent's list). Rejects a name not
+  in the agent's modes.
+- **Headless** — `--mode <name>` on `main.py` + `chat_once` (validated against the
+  resolved agent's modes; unknown/omitted → the agent's default).
 
-- **TUI** — `Binding("shift+tab", "cycle_mode", priority=True)` on `ZiroTUI`
-  (priority so it intercepts before `ChatInput`'s reverse-focus). `action_cycle_mode`
-  → `runner.set_mode(next_mode(current))`, persists, repaints the footer. Works
-  while busy (it only flips persisted state + badge; the live gate picks it up on
-  the next tool eval — the mid-turn requirement). A new `ModeChanged` message +
-  `UIStore.mode` reactive drives the badge.
-- **Footer badge** — `StatusFooter` renders the mode **left of `agent:`** when mode
-  != normal, e.g. `[PLAN] · agent: … | model: … | think: …`. Colors: plan =
-  secondary (steel), ask = primary (amber), auto = error (red) — the loudest color
-  for the most permissive mode. normal → no badge.
-- **REPL** — `/mode [normal|plan|auto|ask]` (no arg: print current + list). In
-  `SAFE_WHILE_BUSY_COMMANDS`.
-- **Headless** — `--mode` on `main.py` + `chat_once` (default `normal`), passed as
-  an explicit `configurable["mode"]` (no live switching in a one-shot run).
+## Per-thread persistence + agent switch
 
-## Architecture / data flow
-
-```
-Shift+Tab / /mode / --mode ─► runner.set_mode ─► set_thread_mode(threads.json)
-                                        └─► UIStore.mode ─► StatusFooter badge
-tool call ─► dynamic_tool_node gate ─► resolve_mode(config)=live thread_mode
-                                     ─► apply_mode(policy, qname, mode, grants…)
-                                          ├─ plan+mutating → deny (read-only)
-                                          ├─ ask+mutating  → HITL approve
-                                          ├─ auto          → allow
-                                          └─ else          → evaluate() verdict
-exit_plan_mode(plan) ─► PLAN_APPROVAL interrupt ─► approve → mode=ask + inject plan
-make_agent_node ─► resolve_mode ─► mode note in system prompt (top-level only)
-```
-
-No `AgentState` field is added — mode lives in `threads.json` + config, resolved
-live. (Contrast: it is deliberately NOT in `AgentState`, so a mid-turn switch is a
-one-line persisted write, not a graph-state mutation that would need a reducer.)
+- `threads_index.set_thread_mode`/`thread_mode` store the mode **name** (default
+  `"normal"`; namespaced `::` ids skipped) — as before.
+- On `/agent` switch (`switch`/`rebuild_for_agent`), if the stored mode name is not
+  in the new agent's `ModesConfig` → reset to the new agent's `default_name()`. The
+  runner reloads `modes_config` from the new profile.
 
 ## Testing
 
-- **`apply_mode` unit matrix** (pure, offline): for each mode × {mutating tool,
-  read tool, explicitly-denied tool, mcp tool, thread-granted tool} assert the
-  decision. Pin: plan denies mutating above a thread grant; auto keeps an explicit
-  `deny` but lifts `shell:*` dangerous-default-deny; ask only escalates a base
-  `allow`; normal == `evaluate()` exactly.
-- **`resolve_mode`** — config override wins; else live `thread_mode`; else normal.
-- **threads_index** — `set/get_thread_mode` round-trip; namespaced id skipped;
-  missing entry → normal.
-- **exit_plan_mode** — not-in-plan → no-op ToolMessage; in-plan → raises
-  `PLAN_APPROVAL`; approve resume switches thread mode to ask + injects plan;
-  reject stays plan.
-- **Live mid-turn switch** — persist a new mode, assert the next `resolve_mode`
-  read reflects it (proves a Shift+Tab during an approval pause takes effect).
-- **TUI** — `action_cycle_mode` advances the cycle + repaints; footer badge shows
-  the mode left of agent (and is absent in normal); Shift+Tab binding reaches the
-  app over ChatInput. Snapshot: a `[PLAN]`/`[AUTO]` footer (stub mode like Spec A
-  stubs workspace/version — keep baselines portable).
-- **Headless** — `--mode auto` allows a mutating tool without prompting; `--mode
-  plan` denies it; `exit_plan_mode` auto-rejects headless.
-- **Back-compat** — with mode normal (default), every existing permission test is
-  unchanged (`apply_mode(..., "normal", ...) is evaluate(...)`-equivalent).
+- **Config model** — `by_name`/`default_name`/`next_name` (wrap, unknown→default);
+  `load_modes_config` missing→disabled, malformed→disabled+warning, shipped `default`
+  agent parses to 4 modes.
+- **`apply_mode` matrix** — for `passthrough`(==evaluate), `readonly`(deny mutating
+  above grants), `confirm`(escalate allowed mutating), `auto`(allow + keep explicit
+  deny), and a **custom mode** (`ask:["mcp:*"]`, `deny:["shell:*"]`, `allow:[...]`)
+  × {mutating, read, mcp, explicitly-denied, granted} tools.
+- **resolve_mode** — explicit config wins; else live thread_mode; else default.
+- **Opt-in** — an agent with no config: `apply_mode(passthrough) == evaluate`;
+  Shift+Tab no-op; no `exit_plan_mode` registered; no badge.
+- **Plan gate** — registered only with a `plan_gate` mode; approve switches to
+  `exec_mode` + injects; reject stays; headless auto-rejects.
+- **Agent switch** — a stored mode absent from the new agent resets to its default.
+- **UI** — cycle advances over the agent's list + repaints; badge shows label/color,
+  hidden for passthrough; snapshots stub a fixed mode (Spec A portability fixture).
+- **Back-compat** — every existing permission test unchanged (disabled/passthrough).
 
 ## Risks / open questions
 
-- **Mid-turn effect granularity** — a Shift+Tab lands on the *next tool
-  evaluation*, not the tool already in flight. Documented; acceptable (you can't
-  un-run a call already executing). The plan notes this in the `/mode` + Shift+Tab
-  help text.
-- **Auto + explicit deny** — the corrected `apply_mode` must distinguish an
-  explicit `policy.deny` match from the built-in `dangerous_default_deny`; the plan
-  carries a dedicated test so Auto can't silently lift a hand-written deny.
-- **`exit_plan_mode` misuse outside plan** — guarded by a mode check + only
-  instructed in the Plan system-prompt note; harmless no-op otherwise.
-- **Shift+Tab terminal support** — some terminals send `shift+tab` as `backtab`;
-  the binding registers both (`"shift+tab"` and Textual's `"backtab"` alias) to be
-  safe.
+- **Mid-turn granularity** — a switch lands on the *next* tool-eval, not the call in
+  flight. Documented in the `/mode` + Shift+Tab help.
+- **Auto vs explicit deny** — `apply_mode` distinguishes `policy.deny` from
+  `dangerous_default_deny` (dedicated test) so Auto can't lift a hand-written deny.
+- **Custom-glob precedence** — a mode's `deny` is a HARD deny above grants (like a
+  readonly preset); `ask`/`allow` compose above the preset but below a deny. The test
+  matrix pins each rung.
+- **Name collisions on agent switch** — handled by the reset-to-default rule.
+- **exit_plan_mode misuse** — guarded by the live-mode `plan_gate` check; only
+  instructed via the plan mode's `note`.
