@@ -729,6 +729,7 @@ def test_clear_touches_only_thread_and_config():
     old_thread = s.thread_id
     s.clear_thread()
     assert s.thread_id != old_thread
+    assert "_" not in s.thread_id and len(s.thread_id) == 32  # pure UUID, no user/agent prefix
     # llm/registry/graph identity unchanged
     assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
 

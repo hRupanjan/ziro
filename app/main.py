@@ -114,7 +114,7 @@ async def chat(
     # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
     # (vs. minting a fresh one below) — used after the banner to replay its history.
     resumed = thread_id is not None
-    thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
+    thread_id = thread_id or uuid.uuid4().hex
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > carbon) before building the console.
     try:

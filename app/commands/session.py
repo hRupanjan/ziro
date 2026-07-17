@@ -38,8 +38,8 @@ if TYPE_CHECKING:
     from ziro.voice.pipeline import VoiceSession
 
 
-def _short_uuid() -> str:
-    return uuid.uuid4().hex[:8]
+def _new_thread_id() -> str:
+    return uuid.uuid4().hex
 
 
 def _empty_config() -> RunnableConfig:
@@ -473,7 +473,7 @@ class ChatSession:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
         history for the new turns; old checkpoints remain resumable by id)."""
         self._close_bash_session()
-        self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
+        self.thread_id = _new_thread_id()
         self.config = self._make_config()
 
     async def delete_thread(self, thread_id: str) -> bool:
@@ -501,7 +501,7 @@ class ChatSession:
         touch_user(user_id)  # validates + stamps + sets last_user
         self._close_bash_session()
         self.user_id = user_id
-        self.thread_id = f"{user_id}_{self.profile.agent_id}_{_short_uuid()}"
+        self.thread_id = _new_thread_id()
         self.config = self._make_config()
 
     async def get_state_messages(self) -> list:
