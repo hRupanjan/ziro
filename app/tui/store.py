@@ -24,7 +24,7 @@ class UIStore(Static):
     # lifecycle — busy drives WorkingIndicator; startup drives StatusFooter.set_startup
     busy: reactive[bool] = reactive(False)
     startup: reactive[dict] = reactive(dict)
-    # content — todos/active_tools drive SidePane; used_tokens drives footer+ContextMeter
+    # content — todos/active_tools drive SidePane; used_tokens drives footer+ContextBadge
     todos: reactive[list] = reactive(list)
     active_tools: reactive[list] = reactive(list)
     active_plugins: reactive[list] = reactive(list)  # plugins active in this thread → SidePane

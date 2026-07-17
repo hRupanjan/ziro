@@ -49,14 +49,15 @@ def escape_markup(value: object) -> str:
     return str(value).replace("[", r"\[")
 
 
+_VERSION_CACHE: str | None = None
+
+
 def _ziro_version() -> str:
     """Short ``vMAJOR.MINOR.PATCH`` badge from ziro-core's version. Cached; never
     raises (a source checkout without version metadata → ``vdev``)."""
     global _VERSION_CACHE
-    try:
+    if _VERSION_CACHE is not None:
         return _VERSION_CACHE
-    except NameError:
-        pass
     try:
         from ziro import __version_tuple__ as vt
         _VERSION_CACHE = "v" + ".".join(str(x) for x in vt[:3])
@@ -797,7 +798,7 @@ class StatusFooter(Static):
 
     @staticmethod
     def _read_usage(values: dict) -> int | str | None:
-        # Numeric extraction is shared with the ContextMeter via read_total_tokens
+        # Numeric extraction is shared with the ContextBadge via read_total_tokens
         # (single source of the numerator). The footer keeps its richer string
         # fallback (k=v pairs) for a dict-shaped usage with no total.
         total = read_total_tokens(values)
@@ -815,7 +816,7 @@ class StatusFooter(Static):
 def read_total_tokens(values: dict) -> int | None:
     """Extract the total-token count from a stream ``values`` payload, tolerant of
     the ``usage`` / ``token_usage`` / ``usage_metadata`` shapes. Single source of the
-    numerator for the footer (absolute) and the ContextMeter (% of budget). Returns
+    numerator for the footer (absolute) and the ContextBadge (% of budget). Returns
     ``None`` when no numeric total is present (e.g. a k=v-only usage dict), so the
     meter stays hidden — fail-safe (F16)."""
     if not isinstance(values, dict):
