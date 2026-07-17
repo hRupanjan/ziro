@@ -116,6 +116,28 @@ class ChatInput(TextArea):
         await super()._on_key(event)
 
 
+class HeaderWorkspace(Static):
+    """Left header region: the workspace path, middle-truncated to keep the drive +
+    basename visible (``d:\\…\\deepagent_test``). Static after mount."""
+
+    last_text: str = ""
+    MAX = 40  # target character width before eliding
+
+    def set_path(self, path: str) -> None:
+        text = self._elide(str(path))
+        muted = active().muted
+        self.last_text = f"[{muted}]{escape_markup(text)}[/{muted}]"
+        self.update(self.last_text)
+
+    def _elide(self, s: str) -> str:
+        if len(s) <= self.MAX:
+            return s
+        keep = self.MAX - 1  # room for the ellipsis
+        head = keep // 2
+        tail = keep - head
+        return f"{s[:head]}…{s[-tail:]}"
+
+
 class HeaderBar(Static):
     """Top identity strip: ``ZIRO`` wordmark + ``agent / model`` (steel, dim).
 
@@ -152,8 +174,9 @@ class HeaderBar(Static):
         # the agent it scopes (``flavour › agent / model``). Omitted when unset.
         fl = f"[b][{primary}]{escape_markup(flavour)}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
         prov = f" [dim]({escape_markup(provider)})[/dim]" if provider else ""
+        ver = _ziro_version()
         text = (
-            f"[b]ZIRO[/b]    {fl}"
+            f"[b]ZIRO[/b] [dim]{ver}[/dim]    {fl}"
             f"[{steel}]{escape_markup(agent)}[/{steel}] [dim]/[/dim] "
             f"[dim]{escape_markup(model)}[/dim]{prov}{eff}"
         )
@@ -851,97 +874,6 @@ def _tokens_from_messages(messages: object) -> int | None:
         if val is not None:
             return int(val)
     return None
-
-
-class ContextMeter(Static):
-    """Bottom-right context-usage gauge (F16). Hidden under ``REVEAL_PCT`` of the
-    usable input budget; revealed at/above it, ramping amber → red toward the
-    compaction trigger. Read-only: it paints a count the stream already produced
-    against the budget math (``window.py``) the compaction layer already owns, so the
-    bar's red line is the real compaction line. The footer keeps the absolute count;
-    the meter shows the percentage of the usable budget — they complement."""
-
-    #: Below this fraction of the usable budget the meter is hidden entirely.
-    REVEAL_PCT = 0.5
-    #: Rendered bar width in cells (sized to the right pane's inner width).
-    WIDTH = 20
-
-    #: Last text passed to ``update`` — exposed for tests/inspection.
-    last_text: str = ""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._cfg: "CompactionConfig | None" = None
-        self._model: str | None = None
-        self._provider: str | None = None
-
-    def on_mount(self) -> None:
-        self.display = False  # nothing to show until usage is known and >= 50%
-
-    def _bind_store(self, store: "UIStore") -> None:
-        """Repaint the context gauge when token usage changes."""
-        self.watch(
-            store, "used_tokens",
-            lambda _v: self.update_usage(store.used_tokens),
-            init=False,
-        )
-
-    def configure(
-        self, *, model: str | None, cfg: "CompactionConfig", provider: str | None = None,
-    ) -> None:
-        """Bind the active model + provider + the agent's compaction config (called on
-        mount and on every /agent or /model switch, so the denominator tracks the
-        session)."""
-        self._model = model
-        self._cfg = cfg
-        self._provider = provider
-
-    def update_usage(self, used_tokens: int | None) -> None:
-        """Recompute + repaint from a usage total (or hide if usage is unknown).
-
-        ``used_tokens`` is the figure ``read_total_tokens`` already extracted — we do
-        NOT re-tokenize. Cheap enough to call on every stream ``values`` tick."""
-        from ziro.compaction.window import resolve_budget_gauge
-
-        if used_tokens is None or self._cfg is None:
-            self.display = False
-            return
-        gauge = resolve_budget_gauge(used_tokens, self._model, self._cfg, self._provider)
-        if gauge.used_pct < self.REVEAL_PCT:
-            self.display = False
-            return
-        self.display = True
-        self._set(self._render_bar(gauge))
-
-    def _set(self, text: str) -> None:
-        self.last_text = text
-        self.update(text)
-
-    def _render_bar(self, g: "BudgetGauge") -> str:
-        p = active()
-        # Subtle by default: a muted track that only gains color as it matters.
-        # Steel/muted comfortably below the line; hot amber as it nears the
-        # trigger; error red once at/over the compaction line.
-        ratio = g.used_pct
-        if ratio >= g.trigger_pct:
-            color = p.error
-        elif ratio >= g.trigger_pct * 0.85:
-            color = p.primary       # hot amber: about to compact
-        else:
-            color = p.muted         # quiet until it matters
-        filled = min(self.WIDTH, round(ratio * self.WIDTH))
-        # F16: mark the compaction line — the cell at trigger_pct is a trip-line glyph
-        # (▏, precedence over fill), so the bar shows WHERE compaction fires, not just
-        # how full it is. Thin track (▱) fills to a thin block (▰) — lower visual
-        # weight than █/░.
-        trip = min(self.WIDTH - 1, round(g.trigger_pct * self.WIDTH))
-        bar = "".join(
-            "▏" if i == trip else ("▰" if i < filled else "▱")
-            for i in range(self.WIDTH)
-        )
-        pct = round(ratio * 100)
-        header = f"[b][{p.secondary}]Context[/{p.secondary}][/b]"
-        return f"{header}\n[{color}]{bar}[/{color}] [dim]{pct}%[/dim]"
 
 
 def _fmt_tokens(n: int) -> str:

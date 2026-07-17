@@ -7,8 +7,8 @@ Covered:
 - ``resolve_budget_gauge`` math + parity with ``trigger_tokens`` (load-bearing).
 - ``BudgetGauge`` properties incl. the zero-budget guard.
 - ``read_total_tokens`` extraction shapes + footer-parity.
-- ``ContextMeter`` reveal threshold, color ramp, trip-line cell, no-re-tokenize,
-  usage-absent fail-safe.
+- ``ContextBadge`` hidden-until-known / shown-with-count-and-tooltip behavior,
+  no-re-tokenize.
 """
 
 from __future__ import annotations
@@ -106,7 +106,7 @@ def test_read_total_tokens_absent_is_none():
 
     assert read_total_tokens({}) is None
     assert read_total_tokens("not a dict") is None
-    # a k=v-only usage dict (no total) → None for the meter (footer keeps the string)
+    # a k=v-only usage dict (no total) → None for the badge (footer keeps the string)
     assert read_total_tokens({"usage": {"prompt": 5, "completion": 3}}) is None
 
 
@@ -123,104 +123,62 @@ def test_read_total_tokens_matches_footer_numeric_path():
 
 
 # ===========================================================================
-# ContextMeter widget — reveal / ramp / trip-line / fail-safe
+# ContextBadge widget — hidden/shown + no-re-tokenize
 # ===========================================================================
 
 
-def _meter():
-    from app.tui.widgets import ContextMeter
+def _badge():
+    from app.tui.widgets import ContextBadge
 
-    m = ContextMeter()
-    m.configure(model="m", cfg=_cfg())
-    return m
+    b = ContextBadge()
+    b.configure(model="m", cfg=_cfg())
+    return b
 
 
-def test_meter_hidden_below_reveal():
-    m = _meter()
+def test_badge_hidden_below_usage():
+    b = _badge()
+    b.update_usage(None)
+    assert b.display is False
+
+
+def test_badge_shown_with_count_and_tooltip():
+    b = _badge()
     usable = usable_input_budget(WINDOW, _cfg(), "m")
-    m.update_usage(int(usable * 0.49))
-    assert m.display is False
+    b.update_usage(int(usable * 0.55))
+    assert b.display is True
+    assert "/" in b.last_text
+    assert "%" in str(b.tooltip)
 
 
-def test_meter_revealed_at_and_above_reveal():
-    m = _meter()
-    usable = usable_input_budget(WINDOW, _cfg(), "m")
-    m.update_usage(int(usable * 0.50) + 1)
-    assert m.display is True
-    assert "%" in m.last_text
+def test_badge_usage_absent_hides():
+    b = _badge()
+    b.update_usage(None)
+    assert b.display is False
 
 
-def test_meter_pct_increases_with_usage():
-    m = _meter()
-    usable = usable_input_budget(WINDOW, _cfg(), "m")
-    m.update_usage(int(usable * 0.55))
-    text_low = m.last_text
-    m.update_usage(int(usable * 0.90))
-    text_high = m.last_text
-    # extract NN% from each
-    import re
+def test_badge_no_config_hides():
+    from app.tui.widgets import ContextBadge
 
-    pct_low = int(re.search(r"(\d+)%", text_low).group(1))
-    pct_high = int(re.search(r"(\d+)%", text_high).group(1))
-    assert pct_high > pct_low
+    b = ContextBadge()  # not configured
+    b.update_usage(5000)
+    assert b.display is False
 
 
-def test_meter_color_ramp():
-    from app.tui.theme import active
-
-    m = _meter()
-    cfg = _cfg()
-    usable = usable_input_budget(WINDOW, cfg, "m")
-    trigger = trigger_tokens(WINDOW, cfg, "m")
-    p = active()
-
-    # Comfortably below the line (just above reveal) → secondary.
-    m.update_usage(int(usable * 0.55))
-    assert p.secondary in m.last_text
-
-    # At/over the trigger → error.
-    m.update_usage(trigger + 10)
-    assert p.error in m.last_text
-
-
-def test_meter_trip_line_cell_marked():
-    m = _meter()
-    cfg = _cfg()
-    usable = usable_input_budget(WINDOW, cfg, "m")
-    m.update_usage(int(usable * 0.80))
-    # the trip-line glyph is present in the rendered bar
-    assert "▏" in m.last_text  # ▏ trip-line cell
-
-
-def test_meter_usage_absent_hides():
-    m = _meter()
-    m.update_usage(None)
-    assert m.display is False
-
-
-def test_meter_no_config_hides():
-    from app.tui.widgets import ContextMeter
-
-    m = ContextMeter()  # not configured
-    m.update_usage(5000)
-    assert m.display is False
-
-
-def test_meter_does_not_retokenize(monkeypatch):
+def test_badge_does_not_retokenize(monkeypatch):
     import ziro.compaction.tokenizer as tok
 
     def boom(*a, **k):
-        raise AssertionError("ContextMeter must not call count_request_tokens")
+        raise AssertionError("ContextBadge must not call count_request_tokens")
 
     monkeypatch.setattr(tok, "count_request_tokens", boom)
-    m = _meter()
+    b = _badge()
     usable = usable_input_budget(WINDOW, _cfg(), "m")
-    m.update_usage(int(usable * 0.80))  # would raise if it re-tokenized
-    assert m.display is True
+    b.update_usage(int(usable * 0.80))  # would raise if it re-tokenized
+    assert b.display is True
 
 
 # ===========================================================================
-# TUI integration — mounted meter, reveal via stream events, switch-follows
+# TUI integration — mounted badge, follows model switch
 # ===========================================================================
 
 
@@ -228,67 +186,58 @@ def _usable() -> int:
     return usable_input_budget(WINDOW, _cfg(), "m")
 
 
-async def test_meter_mounted_hidden_initially():
+async def test_badge_mounted_hidden_initially():
     async def body():
         from tests.test_tui import _FakeRunner
         from app.tui.app import ZiroTUI
-        from app.tui.widgets import ContextMeter
+        from app.tui.widgets import ContextBadge
 
         app = ZiroTUI(_FakeRunner())
         async with app.run_test() as pilot:
             await pilot.pause()
-            meter = app.query_one(ContextMeter)
-            assert meter.display is False
+            badge = app.query_one(ContextBadge)
+            assert badge.display is False
 
     await body()
 
 
-async def test_meter_hidden_at_30pct_visible_at_80pct():
+async def test_badge_shows_at_known_usage():
     async def body():
         from tests.test_tui import _FakeRunner
         from app.tui.app import ZiroTUI
-        from app.tui.widgets import ContextMeter
+        from app.tui.widgets import ContextBadge
 
         app = ZiroTUI(_FakeRunner())
         async with app.run_test() as pilot:
             await pilot.pause()
-            meter = app.query_one(ContextMeter)
+            badge = app.query_one(ContextBadge)
 
-            # 30% of usable → hidden
             app._on_event({
                 "type": "state",
                 "values": {"usage": {"total_tokens": int(_usable() * 0.30)}},
             })
             await pilot.pause()
-            assert meter.display is False
-
-            # 80% of usable → visible with a bar
-            app._on_event({
-                "type": "state",
-                "values": {"usage": {"total_tokens": int(_usable() * 0.80)}},
-            })
-            await pilot.pause()
-            assert meter.display is True
-            assert "%" in meter.last_text
+            assert badge.display is True
+            assert "/" in badge.last_text
 
     await body()
 
 
-async def test_meter_follows_model_switch():
+async def test_badge_follows_model_switch():
     async def body():
         from tests.test_tui import _FakeRunner
         from app.tui.app import ZiroTUI
-        from app.tui.widgets import ContextMeter
+        from app.tui.widgets import ContextBadge
 
         runner = _FakeRunner()
         app = ZiroTUI(runner)
         async with app.run_test() as pilot:
             await pilot.pause()
-            meter = app.query_one(ContextMeter)
-            # Switch model then refresh — the meter is reconfigured with the session.
+            badge = app.query_one(ContextBadge)
+            # Switch model then refresh — the badge is reconfigured with the session.
             await runner.switch_model("other/model")
             app._refresh_footer()
             await pilot.pause()
-            assert meter._model == "other/model"
+            assert badge._model == "other/model"
 
     await body()

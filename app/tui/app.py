@@ -59,8 +59,9 @@ from app.tui.turn_stream import StreamEvent, TurnStream  # torch/config-free
 from app.tui.widgets import (
     ChatInput,
     CommandSuggestions,
-    ContextMeter,
+    ContextBadge,
     HeaderBar,
+    HeaderWorkspace,
     LiveTurn,
     SidePane,
     StatusFooter,
@@ -420,7 +421,10 @@ class ZiroTUI(App):
         yield self.store
         with Horizontal():
             with Vertical(id="main"):
-                yield HeaderBar(id="header")
+                with Horizontal(id="header"):
+                    yield HeaderWorkspace(id="header-ws")
+                    yield HeaderBar(id="header-identity")
+                    yield ContextBadge(id="header-context")
                 yield TranscriptLog(id="transcript")
                 yield LiveTurn(id="live")          # streaming tail
                 # Above the chatbox: suggestions (when typing '/') and the loader.
@@ -435,12 +439,9 @@ class ZiroTUI(App):
                                 "PgUp/PgDn to scroll)…",
                     id="prompt",
                 )
-            # Right pane: todos/active-tools scroll above; context gauge docked at
-            # the pane's bottom (F16), so the lists never push it off-screen.
             with Vertical(id="side"):
                 with VerticalScroll(id="side-scroll"):
                     yield SidePane(id="side-content")
-                yield ContextMeter(id="context-meter")
         yield StatusFooter(id="footer")
 
     def on_mount(self) -> None:
@@ -463,10 +464,12 @@ class ZiroTUI(App):
             self.query_one(SidePane),
             self.query_one(StatusFooter),
             self.query_one(HeaderBar),
-            self.query_one(ContextMeter),
+            self.query_one(ContextBadge),
             self.query_one(WorkingIndicator),
         ):
             w._bind_store(self.store)
+        from ziro.core.paths import resolve_workspace_root
+        self.query_one(HeaderWorkspace).set_path(str(resolve_workspace_root()))
         # F28: run the launch flow (wizard/pickers) before the engine build starts.
         if self._flow_state is not None:
             self._advance_flow()
@@ -638,7 +641,7 @@ class ZiroTUI(App):
         cfg_loader = getattr(self.runner.profile, "load_compaction_config", None)
         if cfg_loader is not None:
             try:
-                self.query_one(ContextMeter).configure(
+                self.query_one(ContextBadge).configure(
                     model=self.runner.active_model, cfg=cfg_loader(),
                     provider=self.runner.active_provider)
             except Exception:  # noqa: BLE001 — never let meter setup wedge the UI

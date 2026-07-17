@@ -12,13 +12,29 @@ Screen {
     height: 1fr;
 }
 
-/* Identity strip: wordmark + session, with an amber hairline underneath.
-   height 2 = one row of text + the border-bottom rule (height 1 clips the text). */
+/* Identity strip: workspace · agent/model(+version) · context, with an amber
+   hairline underneath. height 2 = one row of text + the border-bottom rule
+   (height 1 clips the text). Three regions, left/center/right. */
 #header {
     height: 2;
-    padding: 0 2;
     border-bottom: solid $primary;
     background: $background;
+}
+#header-ws {
+    width: auto;
+    max-width: 45%;
+    padding: 0 2;
+    content-align: left middle;
+}
+#header-identity {
+    width: 1fr;
+    padding: 0 1;
+    content-align: left middle;
+}
+#header-context {
+    width: auto;
+    padding: 0 2;
+    content-align: right middle;
 }
 
 #transcript {
@@ -95,20 +111,6 @@ Screen {
     background: $panel;
     color: $text-muted;
     padding: 0 2;
-}
-
-/* F16: context-usage gauge — bottom-right, one row above the footer. Hidden by the
-   widget (display:none) until usage >= REVEAL_PCT, so it costs nothing when idle. */
-/* F16 gauge — docked at the BOTTOM of the right pane, under a quiet hairline.
-   In column flow now (no overlay), so it never covers the input or transcript. */
-#context-meter {
-    dock: bottom;
-    height: auto;
-    width: 1fr;
-    padding: 1 2;
-    border-top: solid $secondary;   /* separates the gauge from the scrolling list */
-    background: $background;
-    color: $text-muted;
 }
 
 /* ---- Shared modal chrome ------------------------------------------------

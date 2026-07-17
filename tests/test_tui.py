@@ -3220,8 +3220,8 @@ async def test_model_picker_uses_active_provider(monkeypatch):
     assert modal._all_models == ["claude-sonnet-5"]
 
 
-def test_context_meter_passes_active_provider(monkeypatch):
-    from app.tui.widgets import ContextMeter
+def test_context_badge_passes_active_provider(monkeypatch):
+    from app.tui.widgets import ContextBadge
 
     seen = {}
 
@@ -3235,7 +3235,7 @@ def test_context_meter_passes_active_provider(monkeypatch):
 
     from ziro.compaction.models import CompactionConfig
 
-    m = ContextMeter()
+    m = ContextBadge()
     m.configure(model="claude-sonnet-5", cfg=CompactionConfig(), provider="anthropic")
     assert m._provider == "anthropic"
     # simulate update_usage's gauge call (update_usage imports resolve_budget_gauge
