@@ -9,7 +9,7 @@ from __future__ import annotations
 import subprocess
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import PurePosixPath
 from typing import Any
 
 import pytest
@@ -29,8 +29,12 @@ def _deterministic_header(monkeypatch):
     import ziro.core.paths as paths
     import ziro.state.threads_index as threads_index
 
+    # PurePosixPath (not Path): the header renders str(resolve_workspace_root()), and
+    # a native Path stringifies with OS separators (\workspace\ziro on Windows,
+    # /workspace/ziro on the Linux CI runner) — the ONE byte that differed and broke
+    # CI. PurePosixPath forces forward slashes on every OS.
     monkeypatch.setattr(paths, "resolve_workspace_root",
-                        lambda *a, **k: Path("/workspace/ziro"))
+                        lambda *a, **k: PurePosixPath("/workspace/ziro"))
     monkeypatch.setattr(widgets, "_ziro_version", lambda: "v0.0.0")
     monkeypatch.setattr(threads_index, "load_index", lambda *a, **k: {})
 
