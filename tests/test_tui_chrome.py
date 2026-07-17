@@ -177,6 +177,36 @@ def test_sidebar_is_safe_while_busy():
     assert is_safe_while_busy("/sidebar") is True
 
 
+async def test_header_workspace_recolors_on_live_theme_switch():
+    """HeaderWorkspace bakes active().muted into markup at set_path() time (like
+    HeaderBar bakes primary/secondary). A live /settings theme switch must
+    re-run set_path so the path doesn't keep the old palette's color until
+    relaunch. Mirrors test_settings_theme_edit_posts_theme_changed in test_tui.py."""
+    import app.tui.theme as theme_mod
+    from app.tui.app import ZiroTUI
+    from app.tui.screens.wizard import SettingsResult
+    from tests.test_tui import _FakeRunner
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        ws = app.query_one(HeaderWorkspace)
+        before = ws.last_text
+        assert theme_mod.active().name == "carbon"
+        try:
+            handled = await app._handle_command("/settings")
+            assert handled is True
+            theme_mod.set_active("nord")  # as if the wizard theme section applied it
+            app.screen.dismiss(SettingsResult("theme", "openrouter"))
+            await pilot.pause()
+            await pilot.pause()
+            assert ws.last_text != before          # repainted with the new palette
+            assert theme_mod.active().muted in ws.last_text
+        finally:
+            theme_mod.set_active("carbon")
+
+
 def test_terminal_title_defaults_to_ziro(monkeypatch):
     from app.tui.app import ZiroTUI
     from ziro.state import threads_index as ti

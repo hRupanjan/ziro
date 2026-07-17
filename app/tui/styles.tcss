@@ -85,9 +85,8 @@ Screen {
     padding: 0 1;
 }
 
-/* Right pane is now a column: a scrollable list region + a docked gauge. The
-   border-left + width live on the container; padding moves to the children so the
-   gauge's hairline rule can span the full pane width. */
+/* Right pane is list-only: a single scrollable region. Border-left + width live
+   on the container; padding lives on the child. */
 #side {
     width: 32;
     height: 1fr;
@@ -96,7 +95,7 @@ Screen {
 }
 
 #side-scroll {
-    height: 1fr;                     /* take all the room the gauge doesn't */
+    height: 1fr;
     padding: 1 2;
     background: $background;
 }

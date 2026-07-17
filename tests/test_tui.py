@@ -44,7 +44,7 @@ class _FakeProfile:
         return VoiceConfig(enabled=self.voice_enabled)
 
     def load_compaction_config(self):
-        # F16: a fixed window so the ContextMeter denominator is deterministic offline.
+        # F16: a fixed window so the ContextBadge denominator is deterministic offline.
         from ziro.compaction.models import CompactionConfig
 
         return CompactionConfig(

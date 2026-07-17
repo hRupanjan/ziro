@@ -468,6 +468,7 @@ class ZiroTUI(App):
             self.query_one(SidePane),
             self.query_one(StatusFooter),
             self.query_one(HeaderBar),
+            self.query_one(HeaderWorkspace),
             self.query_one(ContextBadge),
             self.query_one(WorkingIndicator),
         ):

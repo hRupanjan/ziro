@@ -123,10 +123,20 @@ class HeaderWorkspace(Static):
     basename visible (``d:\\…\\deepagent_test``). Static after mount."""
 
     last_text: str = ""
+    _path: str = ""
     MAX = 40  # target character width before eliding
 
+    def _bind_store(self, store: "UIStore") -> None:
+        """Re-bake the muted color when the theme changes (mirrors HeaderBar)."""
+        self.watch(
+            store, "theme",
+            lambda _v: self.set_path(self._path) if self._path else None,
+            init=False,
+        )
+
     def set_path(self, path: str) -> None:
-        text = self._elide(str(path))
+        self._path = str(path)
+        text = self._elide(self._path)
         muted = active().muted
         self.last_text = f"[{muted}]{escape_markup(text)}[/{muted}]"
         self.update(self.last_text)
