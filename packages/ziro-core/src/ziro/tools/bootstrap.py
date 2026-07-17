@@ -109,11 +109,15 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
 
         for t in make_clarify_tools(ccfg):
             registry.register(t, "clarify")
-    # Modes: exit_plan_mode registered ONLY when the agent has a plan-gate mode
-    # (ModesConfig.has_plan_gate()) — an agent with no plan-gate mode never sees
-    # this tool at all (mirrors the clarify/handoff enabled-flag gates above).
+    # Modes: exit_plan_mode registered ONLY when modes are enabled AND the agent
+    # has a plan-gate mode (ModesConfig.has_plan_gate()) — an agent with no
+    # plan-gate mode never sees this tool at all (mirrors the clarify/handoff
+    # enabled-flag gates above). The explicit ``enabled`` check is defense in
+    # depth: resolve_spec() already returns passthrough when disabled, so a
+    # disabled config with a stray plan_gate mode entry shouldn't register the
+    # tool either.
     modes_cfg = profile.load_modes_config() if profile is not None else load_modes_config()
-    if modes_cfg.has_plan_gate():
+    if modes_cfg.enabled and modes_cfg.has_plan_gate():
         from ziro.modes.tools import make_mode_tools
 
         for t in make_mode_tools(modes_cfg):

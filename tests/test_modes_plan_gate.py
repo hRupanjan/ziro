@@ -138,3 +138,65 @@ def test_bootstrap_skips_exit_plan_mode_without_plan_gate(monkeypatch):
     registry = bootstrap.build_local_registry(InMemoryStore())
     names = [d.qualified_name for d in registry.all_descriptors()]
     assert "mode:exit_plan_mode" not in names
+
+
+def test_bootstrap_skips_exit_plan_mode_when_disabled_even_with_plan_gate_entry(monkeypatch):
+    """Defense in depth: a plan_gate mode entry in a *disabled* ModesConfig must
+    not register the tool (resolve_spec already returns passthrough when
+    disabled, so the tool would be a dead escape hatch)."""
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.tools.bootstrap import build_local_registry
+
+    profile = get_agent_profile("default")
+    monkeypatch.setattr(
+        profile,
+        "load_modes_config",
+        lambda: ModesConfig(
+            enabled=False,
+            modes=[ModeSpec(name="plan", preset="readonly", plan_gate=True)],
+        ),
+    )
+    registry = build_local_registry(InMemoryStore(), profile=profile)
+    names = [d.qualified_name for d in registry.all_descriptors()]
+    assert "mode:exit_plan_mode" not in names
+
+
+# --------------------------------------------------------------------------- #
+# graph.py — exit_plan_mode must be CORE (always bound), not deferred: it is
+# the only escape hatch out of a plan-gate mode, where all mutating tools
+# (including load_tools' discovery cousins) may be gated/denied.
+# --------------------------------------------------------------------------- #
+async def test_exit_plan_mode_is_bound_as_core_tool_for_default_agent(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from langchain_core.messages import AIMessage, HumanMessage
+    from langgraph.checkpoint.memory import MemorySaver
+    from langgraph.store.memory import InMemoryStore
+
+    import ziro.graph.graph as graph_mod
+    from ziro.core.agent_profiles import get_agent_profile
+    from ziro.tools.bootstrap import build_local_registry
+
+    monkeypatch.setattr(graph_mod, "_schedule_tool_index", lambda registry: None)
+    monkeypatch.setattr(graph_mod, "_schedule_skills_reindex", lambda: None)
+
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.with_retry.return_value = llm
+    llm.invoke.return_value = AIMessage(content="pong")
+
+    profile = get_agent_profile("default")  # ships a "plan" mode with plan_gate=True
+    store = InMemoryStore()
+    registry = build_local_registry(store, profile=profile)
+    graph = graph_mod.build_graph(llm, store, MemorySaver(), registry=registry, profile=profile)
+
+    cfg = {"configurable": {"thread_id": "t-core", "user_id": "u", "agent_id": "default"}}
+    await graph.ainvoke({"messages": [HumanMessage(content="hi")]}, cfg)
+
+    bound = llm.bind_tools.call_args[0][0]
+    assert any(getattr(t, "name", "") == "exit_plan_mode" for t in bound), (
+        "exit_plan_mode must be bound every turn (core), not deferred behind "
+        "search_tools/load_tools"
+    )
