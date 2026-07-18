@@ -15,6 +15,21 @@ services:
       timeout: 5s
       retries: 5
 
+  # SearXNG — keyless meta-search backend for the native web_search tool
+  # (websearch_policy.yaml → provider: searxng, searxng_url: http://localhost:8080).
+  # settings.yml enables JSON output (the image ships html+rss only, so the tool's
+  # format=json call would otherwise 403). Start it with:
+  #   docker compose up -d searxng
+  searxng:
+    image: searxng/searxng:latest
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./docker/searxng:/etc/searxng:rw
+    environment:
+      SEARXNG_BASE_URL: "http://localhost:8080/"
+    restart: unless-stopped
+
   # F10 sandbox image for the `researcher_docker` agent's run_shell. Build-only —
   # the `build` profile keeps it out of `docker compose up`. Build it with:
   #   docker compose build pdf-sandbox      (tags ziro-pdf:latest)

@@ -20,7 +20,10 @@
 #
 # Transport coverage below (one live + one template per transport):
 #   stdio           -> filesystem (live), github/brave/fetch (templates)
-#   streamable_http -> tavily-search / deepwiki / github-pat (live), custom (template)
+#   streamable_http -> deepwiki / github-pat (live), custom (template)
+#
+# Web search is a NATIVE tool now (websearch:web_search), not an MCP server — see
+# websearch_policy.yaml. The old tavily-search MCP entry was removed.
 #   sse             -> custom-sse (template; DeepWiki's sse endpoint is 410 Gone)
 #   websocket       -> custom-ws (template)
 
@@ -55,11 +58,6 @@ servers:
   #   command: npx
   #   args: ["-y", "@modelcontextprotocol/server-brave-search"]
   #   enabled: false
-
-  tavily-search:
-    transport: streamable_http
-    url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
-    enabled: true
 
   # DeepWiki — public, no key required. NOTE: the old SSE endpoint
   # (https://mcp.deepwiki.com/sse) now returns 410 Gone — DeepWiki retired SSE

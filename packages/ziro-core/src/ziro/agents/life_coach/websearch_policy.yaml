@@ -1,0 +1,19 @@
+# Life-coach web_search policy (native web_search, replaces the Tavily MCP).
+# Deferred tool: discovered via search_tools, activated with
+# load_tools(["websearch:web_search"]). Set `enabled: false` to disable.
+enabled: true
+
+# Backend: "duckduckgo" (keyless, via the ddgs lib) or "searxng" (set searxng_url).
+provider: duckduckgo
+
+max_results: 5
+timeout_seconds: 15.0
+max_snippet_chars: 500
+
+# --- DuckDuckGo knobs ---
+region: wt-wt          # region code, e.g. "us-en"; "wt-wt" = no region
+safesearch: moderate   # on | moderate | off
+
+# --- SearXNG knobs (used only when provider: searxng) ---
+searxng_url: ""
+searxng_categories: general

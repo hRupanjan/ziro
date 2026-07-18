@@ -23,6 +23,7 @@ from ziro.core.config import (
     load_modes_config,
     load_shell_config,
     load_webfetch_config,
+    load_websearch_config,
 )
 from ziro.tools.registry import ToolRegistry
 
@@ -41,6 +42,13 @@ def register_optional_tool(registry: ToolRegistry, profile, namespace: str) -> N
 
             for t in make_webfetch_tools(wcfg):
                 registry.register(t, "webfetch")
+    elif namespace == "websearch":
+        scfg = profile.load_websearch_config() if profile else load_websearch_config()
+        if scfg.enabled:
+            from ziro.websearch.tool import make_websearch_tools
+
+            for t in make_websearch_tools(scfg):
+                registry.register(t, "websearch")
     elif namespace == "shell":
         scfg = profile.load_shell_config() if profile else load_shell_config()
         if scfg.enabled:
@@ -101,6 +109,9 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     # per-agent webfetch_policy.yaml `enabled` flag. Single source of truth for the
     # gate + the F21 capability on_enable hook (register_optional_tool).
     register_optional_tool(registry, profile, "webfetch")
+    # Native web_search: register web_search under "websearch" (deferred tool),
+    # gated by websearch_policy.yaml `enabled` (default on). Replaces the Tavily MCP.
+    register_optional_tool(registry, profile, "websearch")
     # ask_user_question: register under "clarify" (core tool), gated by the
     # per-agent clarify_policy.yaml `enabled` flag (off → tool unregistered).
     ccfg = profile.load_clarify_config() if profile is not None else load_clarify_config()

@@ -1,0 +1,22 @@
+# Researcher (Docker-sandbox) web_search policy (native web_search, replaces the
+# Tavily MCP). Same persona as `researcher`: prime search user, pairs results with
+# web_fetch to read + cite sources. Set `enabled: false` to disable.
+enabled: true
+
+# Backend: "searxng" (meta-search, better results) via the local instance from
+# `docker compose up -d searxng`. Falls over? Switch to keyless "duckduckgo".
+# NB: web_search runs in the HOST process (only run_shell is sandboxed), so
+# localhost:8080 reaches the searxng container fine.
+provider: searxng
+
+max_results: 8          # researcher casts a wider net than the default agent
+timeout_seconds: 15.0
+max_snippet_chars: 500
+
+# --- DuckDuckGo knobs ---
+region: wt-wt          # region code, e.g. "us-en"; "wt-wt" = no region
+safesearch: moderate   # on | moderate | off
+
+# --- SearXNG knobs (used only when provider: searxng) ---
+searxng_url: "http://localhost:8080"  # local instance from `docker compose up -d searxng`
+searxng_categories: general           # comma-separated SearXNG categories
