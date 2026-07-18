@@ -96,7 +96,7 @@ works regardless of which CLI is present.)
 | Input/output safety filters | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
 | Long-conversation compression | `compaction_policy.yaml` | `enabled`, `trigger_pct`, `keep_recent_min` |
 | Let it spawn subagents | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
-| Operating modes (plan/auto/ask) | `modes_policy.yaml` | `default`, `modes:` (preset, `plan_gate`) |
+| Operating modes w/ per-mode permissions | `modes_policy.yaml` | `default`, `mutating_globs`, `modes:` (preset + per-mode `deny`/`ask`/`allow`, `plan_gate`) |
 | Attach images | `attachment_policy.yaml` | `enabled`, `max_image_bytes` |
 | Voice (speech in/out) | `voice_policy.yaml` | `enabled`, `tts_backend`, `tts_model` |
 | Background job queue | `queue_policy.yaml` | worker `enabled` |

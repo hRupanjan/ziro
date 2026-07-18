@@ -432,7 +432,7 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/agents/<id>/fs_policy.yaml` | Per-agent filesystem-tools policy (`enabled`, `confine`, read byte/line caps, grep/glob result caps, `ignore_dirs`) |
 | `app/agents/<id>/shell_policy.yaml` | Per-agent shell policy (`enabled`, `mode` host/sandbox, denylist/allowlist, timeout, output cap, env passthrough, sandbox launcher/image) |
 | `app/agents/<id>/permissions.yaml` | Per-agent F06 tool-permission policy (allow/deny/ask globs; `shell:*` default-deny; remember scope) |
-| `app/agents/<id>/modes_policy.yaml` | Per-agent operating modes (`normal`/`plan`/`auto`/`ask`) — each a preset that gates writes/shell (read-only, confirm, passthrough), sets the TUI badge colour, and optionally a `plan_gate`; the live mode is switched in-session |
+| `app/agents/<id>/modes_policy.yaml` | Per-agent operating modes — each a `preset` baseline (`passthrough`/`readonly`/`confirm`/`auto` over `mutating_globs`) plus optional per-mode `deny`/`ask`/`allow` globs (its own permission surface), `plan_gate`, `badge_color`, `note`; switched live in-session |
 | `app/agents/<id>/plugin_config.yaml` | Per-agent plugin policy gate (`enabled`, `allow`/`deny` globs, `preapproved_marketplaces`); absent file ⇒ zero plugins for that agent (only `default` ships a permissive one) |
 | `app/agents/<id>/hooks.yaml` | Per-agent F01 lifecycle hooks (events, glob matcher, Python/shell callable; e.g. `*run_shell` audit pre/post_tool) |
 | `app/agents/<id>/handoff_policy.yaml` | Per-agent F07 human-handoff policy (`enabled`, operator prompt, timeout/fallback, `inject_as`) |

@@ -205,9 +205,10 @@ exactly what to return. Convention: end the reply with a line starting `HANDOFF:
 containing the final answer the parent receives.
 ```
 
-**Frontmatter fields:** `name`, `description`, `enabled`, `model`, `tools`,
-`namespaces`, `skills`, `soul`. `tools` accepts qualified names (`rag:search_rag`),
-namespace globs (`rag:*`), or you can list bare namespaces under `namespaces:`.
+**Frontmatter fields:** `name`, `description`, `enabled`, `model`,
+`reasoning_effort` (`low`/`medium`/`high`), `tools`, `namespaces`, `skills`,
+`soul`. `tools` accepts qualified names (`rag:search_rag`), namespace globs
+(`rag:*`), or list bare namespaces under `namespaces:`.
 
 **Permission inheritance (never widen):** a child's actual tool rights are the
 **intersection** of its declared surface and the *parent's current rights at

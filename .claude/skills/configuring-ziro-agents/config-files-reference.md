@@ -1,0 +1,522 @@
+# Ziro config files — full reference
+
+Per-agent files resolve **most-specific-first** across three roots (first hit
+wins): `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled
+package (`packages/ziro-core/src/ziro/agents/<id>/` in a source checkout). Edit
+the layer that matches your setup — see `authoring-agents.md` §1. Every file is
+optional: absent at every layer ⇒ built-in defaults for that concern. Indent with
+two spaces, never tabs.
+
+For authoring *workflows* (personas, subagents, flavours, code-first), see
+`authoring-agents.md`. This file is the per-file field reference.
+
+Legend: **(default OFF)** = the feature does nothing until you add/enable the
+file. **(default ON)** = shipped enabled unless you set `enabled: false`.
+
+---
+
+## meta.yaml — identity, model, provider, on/off
+
+```yaml
+name: My Agent                 # shown in the picker
+description: One-line summary of what this agent is for.
+enabled: true                  # false → hidden from pickers, rejected by --agent
+model: minimax/minimax-m3      # provider model id; omit / null → global default model
+                               # may be a tier token: ${PLANNING_MODEL} | ${EXECUTION_MODEL} | ${FAST_EXECUTION_MODEL}
+provider: openrouter           # openrouter | anthropic | openai | <custom label>; omit → ZIRO_LLM_PROVIDER
+retry:                         # optional; transient-failure transport retry (timeout/429/5xx)
+  enabled: true                # false or max_attempts:1 → fail fast
+  max_attempts: 3
+  exponential_jitter: true
+  base_delay: 1.0
+  max_delay: 20.0
+  max_elapsed: 60.0
+```
+`reasoning_effort: low|medium|high` may also be set here (per-agent override of
+`ZIRO_REASONING_EFFORT`).
+CLI shortcuts: `manage_agents set-model <id> <model|none>`,
+`enable|disable <id>`, `set-default <id>`.
+
+---
+
+## agent_config.yaml — persona / instructions (the "voice")
+
+```yaml
+intro: |
+  You are a capable, autonomous assistant.        # one-line identity, opens the system prompt
+system_prompt: |
+  Longer behavioural instructions: how to think, plan, act, when to use tools…
+soul_prompt: |
+  A short durable description of who this agent is (survives compaction).
+fallback_messages:                                 # used if a turn produces no reply
+  - "I hit a snag — let me restate where things stand."
+```
+This is the file you edit to change **what the agent does and how it talks**.
+
+---
+
+## tool_policy.yaml — which tools are in hand
+
+```yaml
+core_tools:                    # always bound every turn (qualified names ns:tool)
+  - "rag:search_rag"
+  - "rag:search_skills"
+  - "memory:save_memory"
+  - "fs:read_file"
+  - "fs:grep"
+  - "fs:glob_files"
+search_k: 5                    # results per tool-discovery search
+max_active: 20                 # max simultaneously-loaded deferred tools (LRU evicts)
+denylist: []                   # tools this agent may never load
+soft_tool_round_budget: 40     # nudge to wrap up after N tool rounds (null disables)
+hard_tool_round_budget: 60     # force an answer after N rounds — runaway-loop backstop
+```
+Tools NOT in `core_tools` are **deferred** — the agent discovers them at runtime
+via `search_tools` → `load_tools`. Put a tool in `core_tools` to guarantee it is
+always available (and inheritable by subagents).
+
+---
+
+## permissions.yaml — allow / deny / ask per tool  (default ON)
+
+Precedence, highest first: `dangerous_default_deny` → `deny` → `ask` → `allow`
+→ `default_action`.
+
+```yaml
+version: "1"
+enabled: true
+default_action: allow          # verdict when nothing matches; set "ask" to lock down
+dangerous_default_deny:
+  - "shell:*"                   # deny-unless-explicitly-allowed
+deny:
+  - "*:*delete*"               # glob over ns:tool qualified names
+ask:                           # raises a human approval (TUI modal / REPL prompt)
+  - "shell:run_shell"
+  - "fs_write:*"               # ask before any write_file / edit_file
+allow:
+  - "rag:*"
+  - "memory:*"
+  - "shell:run_shell"          # lifts the shell:* default-deny (still ask-gated)
+dangerous_default_deny: ["shell:*"]   # (repeated for completeness) highest precedence
+mcp_default_ask: true          # unmatched MCP-server tools default to ask (not default_action)
+remember_default_scope: thread  # once | thread | always — how long an approval sticks
+```
+`chat_once` (headless) auto-**denies** an `ask` (fail-closed), so scripted runs
+never hang.
+
+---
+
+## guardrails_policy.yaml — input/output safety filters
+
+```yaml
+version: "1"
+enable_input_guard: true       # scan the user message before the LLM
+enable_output_guard: true      # scan the reply before the user sees it
+backends:                      # named, reusable — reference them from rules
+  regex_injection: { type: regex_injection, detect_base64: true }
+  deberta:  { type: local_classifier, model_name: protectai/deberta-v3-base-prompt-injection, threshold: 0.5, fail_open: true }
+  presidio: { type: presidio, entities: [EMAIL_ADDRESS, US_SSN, CREDIT_CARD], fail_open: false }
+  llama_guard: { type: llama_guard, model_path: ./data/models/Llama-Guard-3-1B.Q4_K_M.gguf, block_categories: [S1, S10] }
+input_rules:
+  - { name: injection, backend: regex_injection, enabled: true, severity: block }
+output_rules:
+  - { name: pii, backend: presidio, enabled: false, severity: block }
+```
+Backend types: `regex_injection` (zero-dep patterns), `local_classifier` (HF ML),
+`presidio` (PII), `llama_guard` (content safety, GGUF), `openai` (LLM judge).
+Multiple backends run concurrently; first block in declaration order wins. Local
+models need `python -m app.cli.startup` to download. `fail_open: true` = allow if
+the backend errors; `false` = block on error.
+
+---
+
+## mcp_servers.yaml — external MCP tool servers  (default: none)
+
+```yaml
+servers:
+  filesystem:
+    transport: stdio                 # stdio | sse | streamable_http | websocket
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "${PROJECT_ROOT}"]
+    allowlist: []                    # optional: only surface these tool names ("<server>:<tool>"); empty = all
+    enabled: true
+  tavily:
+    transport: streamable_http
+    url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
+    enabled: true
+  linear:                            # OAuth-protected example
+    transport: streamable_http
+    url: "https://mcp.linear.app/mcp"
+    auth: { type: oauth, client_id: "${LINEAR_CLIENT_ID}", flow: auto }
+    enabled: true
+```
+`${VAR}` interpolates from `~/.ziro/.env`. Server failures are non-fatal. MCP
+tools are deferred (discovered, not auto-bound). Manage live with `/mcp` /
+Ctrl+O in the TUI.
+
+---
+
+## shell_policy.yaml — run real commands  (default OFF)
+
+```yaml
+enabled: true                  # registers shell:run_shell (STILL default-deny at F06)
+mode: host                     # host | sandbox
+workdir: null                  # default cwd for commands; null → project root
+confine: false                 # true → cwd must stay under project/scratch
+allow: []                      # empty = allow-all subject to permissions + denylist
+deny: []                       # extra denylist on top of the shipped hardened defaults
+timeout_s: 30.0
+max_output_bytes: 16000        # ~4k tokens; capped again at ingestion
+interpreter: bash              # bash (cross-platform, default) | host (cmd.exe/sh)
+bash_path: null                # explicit bash binary (interpreter: bash); null → auto-probe
+session: oneshot               # oneshot | persistent (keeps cd/env across calls; bash+host)
+use_shell: true                # interpreter: host only — run via the OS shell
+shell_executable: null         # interpreter: host only — pin the interpreter binary
+env_passthrough: [PATH, HOME, USERPROFILE, TEMP, TMP]   # only these reach the child
+# sandbox mode only:
+sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"
+sandbox_image: "ziro-pdf:latest"   # filled into {image}; also {cwd}/{scratch} tokens
+```
+**Enabling `enabled: true` is not enough** — you must also allow `shell:run_shell`
+in `permissions.yaml` (recommended: `allow` + `ask`). Copy the `researcher`
+agent's `shell_policy.yaml` + `permissions.yaml` as a known-good pair. Sandbox
+image: `docker compose build pdf-sandbox`.
+
+---
+
+## fs_policy.yaml — file read/write tools  (default ON, read-only writes gated)
+
+```yaml
+enabled: true                  # master: off → fs tools not registered
+confine: true                  # refuse any path outside the project root
+respect_gitignore: true        # skip .gitignore-d paths on reads/grep/glob
+deny_paths: []                 # extra path globs always refused (e.g. ".env", "secrets/**")
+max_read_bytes: 256000
+max_read_lines: 2000
+max_grep_matches: 200
+max_glob_results: 200
+ignore_dirs: [.git, node_modules, .venv, __pycache__]   # pruned by grep/glob
+allow_write: true              # register write_file / edit_file (fs_write namespace)
+max_write_bytes: 512000        # larger than reads (generated scripts/reports)
+scratch_enabled: true          # off → tmp:// per-thread scratchpad refused
+ttl_days: 7                    # GC: delete thread scratch dirs older than this
+clear_on_resume: false         # wipe a thread's scratch when it is resumed
+max_scratch_bytes: 268435456   # 256 MB per thread; writes past it refused
+```
+Reads are `allow`; writes go under the separate `fs_write:*` namespace so
+`permissions.yaml` can `ask` on them. Set `allow_write: false` for a read-only
+agent. `deny_paths` + `respect_gitignore` keep secrets/ignored files out of reads.
+
+---
+
+## webfetch_policy.yaml — fetch web pages  (default OFF)
+
+```yaml
+enabled: true                  # off = web_fetch tool is never registered
+timeout_seconds: 15.0
+max_redirects: 5
+max_content_chars: 20000       # cap fold-back text (truncated with a marker)
+allowed_schemes: [http, https]
+block_private_hosts: true      # SSRF guard: refuse loopback/private/link-local/reserved
+denylist_hosts: []             # substring host blocklist
+user_agent: "ziro-webfetch/1.0 (+https://example.invalid/bot)"
+```
+
+---
+
+## compaction_policy.yaml — long-conversation compression  (default ON)
+
+```yaml
+enabled: true                  # false = never compress (exact un-compacted behavior)
+strategy: hybrid               # hybrid (summarize dropped span) | trim (drop only)
+trigger_pct: 0.75              # compress when request > this fraction of usable budget
+target_pct: 0.50               # compress down toward this fraction (hysteresis)
+keep_recent_min: 6             # newest N messages always kept verbatim
+# --- budget resolution (model-aware; usually leave as-is) ---
+reserved_output_tokens: null   # explicit output reservation; null → auto-derive
+auto_output_ceiling: 8192      # ceiling when auto-deriving the output budget
+schema_headroom_pct: 0.05      # cushion for system prompt + bound tool schemas
+model_context_window: null     # explicit window override; null → resolve from catalog
+default_context_window: 32000  # fallback when catalog resolution fails
+absolute_trigger_cap: null     # optional cost cap: effective = min(pct-budget, cap)
+# --- summariser (strategy: hybrid) ---
+summary_model: null            # null → reuse the agent's model; set a cheaper/faster one
+summary_max_tokens: 512        # cap on the running summary itself
+# --- single-ToolMessage cap (applies even when enabled: false) ---
+max_tool_message_tokens: 4000  # cap one oversized ToolMessage at ingestion
+max_tool_message_pct: null     # alternative % cap (of usable budget)
+extract_facts: false           # also push durable facts to long-term store on compact
+```
+Budget math is model-aware (reads the provider `/models` catalog). See
+`docs/chat-compression.md`.
+
+---
+
+## subagent_policy.yaml — delegating to child agents  (default ON for YAML agents)
+
+```yaml
+enabled: true
+allowed_children: [scout, solver, reflector]   # [] = any enabled subagent except self + denylist
+denylist: []                   # child ids that can never be spawned
+max_depth: 1                   # 1 = child cannot spawn a grandchild; 0 = parent only
+max_spawns_per_thread: 8       # hard cap on total spawns in one parent thread
+enable_parallel: false         # gate dispatch_subagents (fan-out)
+max_parallel: 3                # concurrency cap when parallel enabled
+inherit_permissions: true      # intersect child rights with parent's (F06); never widen
+child_recursion_count_default: 25   # child graph recursion_limit
+transcript_max_chars: 20000    # cap returned by get_subagent_transcript
+model_defaults: {}             # per-child, per-provider model fallback:
+#   model_defaults:
+#     scout:   { openrouter: { model: "google/gemini-2.5-flash", reasoning_effort: low } }
+#     default: { anthropic:  { model: "claude-haiku-4-5" } }   # applies to any child
+```
+`model_defaults` resolves a child's model when its `*.agent.md` pins none:
+`model_defaults[child][provider]` → `model_defaults["default"][provider]` → a
+`${EXECUTION_MODEL}` tier fallback. `run_subagent` fails over across the resulting
+candidate list on a call error.
+Children live in `packages/ziro-core/src/ziro/agents/.subagents/<id>.agent.md`.
+A child's tool rights are the **intersection** of its declared surface and the
+parent's current rights — never wider. Scaffold one:
+`manage_agents add-subagent <id> --tools rag:search_rag --namespaces rag --skills deep-research`.
+
+---
+
+## modes_policy.yaml — operating modes  (`ModesConfig`, default OFF)
+
+An **overlay on the F06 permission layer**: a mode picks a preset baseline, then
+optionally layers its own allow/deny/ask globs on top. This is how you build "a
+mode with a different permission system."
+
+```yaml
+version: "1"
+enabled: true                  # false ⇒ modes off; F06 permissions apply as-is
+default: normal                # starting mode ("" → first mode, else "normal")
+mutating_globs: ["fs_write:*", "shell:*"]   # what the PRESETS treat as "mutating"
+modes:
+  - name: normal
+    label: null                # optional badge text (else NAME upper-cased)
+    preset: passthrough        # passthrough | readonly | confirm | auto
+    deny:  []                  # per-mode EXTRA deny globs (layered on the preset)
+    ask:   []                  # per-mode EXTRA ask globs
+    allow: []                  # per-mode EXTRA allow globs
+    plan_gate: false           # true → must call exit_plan_mode to leave this mode
+    exec_mode: ""              # free-form posture tag (e.g. "ask") read by the runtime
+    note: ""                   # injected into the system prompt while in this mode
+    badge_color: null          # steel | amber | red | muted (TUI badge colour)
+  - name: plan
+    preset: readonly
+    plan_gate: true
+    badge_color: steel
+    note: "PLAN MODE: read-only. Present the plan by calling exit_plan_mode."
+  - name: locked            # ← example of a CUSTOM per-mode permission system
+    preset: confirm         #   confirm baseline…
+    deny:  ["shell:*", "*:*delete*"]   # …but hard-deny shell + destructive verbs
+    ask:   ["fs_write:*", "playwright:*"]
+    allow: ["rag:*", "memory:*"]
+    badge_color: amber
+```
+
+**Preset baselines** (what happens to `mutating_globs` = fs writes + shell):
+- `passthrough` — no extra gating (F06 as-is).
+- `readonly` — block the mutating globs (read-only agent).
+- `confirm` — `ask` (human approval) on the mutating globs.
+- `auto` — allow the mutating globs to run without confirmation.
+
+**Per-mode `deny`/`ask`/`allow`** layer on top of the preset (F06 precedence:
+deny > ask > allow), so you can start from a preset and carve exceptions —
+defining a genuinely different permission surface per mode. `mutating_globs`
+redefines *which* tools the presets act on. `label`/`badge_color` drive the TUI
+badge; `plan_gate` forces an `exit_plan_mode` approval to leave; `note` is
+injected while the mode is active. Modes cycle in order (`next_name`), switched
+live in-session. **All fields are pydantic — an unknown key is silently dropped**,
+so a typo (`asks:` for `ask:`) fails quietly; verify after editing.
+
+---
+
+## plugin_config.yaml — which plugins this agent may use  (per-agent opt-in)
+
+```yaml
+enabled: true                  # true = plugins allowed; ABSENT FILE = zero plugins
+allow: []                      # globs; empty = any installed plugin (subject to trust)
+deny: []
+preapproved_marketplaces: []   # auto-register these fetch origins (still consent-gated)
+```
+Only the `default` agent ships a permissive copy. A new agent has **no** plugin
+file → surfaces zero plugins until you add one. A malformed file **fails closed**.
+Installing/trusting plugins is separate (`/plugins`, `ziro plugin …`).
+
+**To make an agent surface no plugins:** the idiomatic way is to **omit the file
+entirely** (absent ⇒ zero plugins). Only write an explicit `enabled: false` file
+if you want the intent self-documenting in the folder — same effect either way.
+
+---
+
+## hooks.yaml — lifecycle interception (audit, guards)  (default: none)
+
+```yaml
+hooks:
+  - name: shell-audit-intent
+    event: pre_tool            # session_start|pre_turn|post_turn|pre_tool|post_tool|pre_model|post_model|session_end|pre_compact|subagent_stop|notification
+    matcher: "*run_shell"      # fnmatch over tool qualified names (tool events only)
+    callable: "ziro.tools.shell_audit.log_intent"   # python dotted path OR shell command
+    on_error: allow            # allow | deny
+```
+Powers the F06 permission gate, shell audit, and loop guards
+(`ziro.hooks.guards.shell_loop_guard`, `verification_loop_guard`). Advanced —
+copy an existing agent's `hooks.yaml` rather than writing from scratch.
+
+---
+
+## memory_policy.yaml — long-term memory + project memory  (default ON)
+
+```yaml
+enabled: true                  # off → blind-append (no scoring/dedup/reflection)
+top_n: 12                      # max records injected into the prompt
+recency_half_life_days: 30.0   # recency weight half-life
+salience_weight: 0.6           # score = w*salience + (1-w)*recency
+dedup_threshold: 0.88          # cosine sim ≥ this → merge instead of append
+dedup_search_k: 5              # nearest neighbours inspected on upsert
+reflect_every_k: 6             # run reflection at most every K turns…
+reflect_record_threshold: 20   # …or when active records exceed this
+reflect_model: null            # null → reuse agent model; set a cheaper one
+reflect_max_tokens: 1024
+hard_prune: false              # actually delete tombstones (default off)
+# --- project memory (the load_project_memory tool + injected index) ---
+project_memory_enabled: true   # SDK (SpecProfile) forces false unless opted in
+max_index_tokens: 2000         # cap on the injected name — description index
+inherit_from_parent: true      # a worktree also reads its main repo's memory
+```
+
+---
+
+## attachment_policy.yaml — image attachments  (default ON)
+
+```yaml
+enabled: true
+max_image_bytes: 4000000       # raw-byte cap BEFORE base64 (~5.3MB encoded)
+allowed_image_types: [.png, .jpg, .jpeg, .gif, .webp]
+vision_unsupported_notice: "[image attached but this model can't see images]"
+oversize_notice: "[image '{name}' skipped: {size} bytes exceeds cap of {cap} bytes]"
+unreadable_notice: "[image '{name}' skipped: {reason}]"
+```
+Vision-capable models get image blocks; text-only models get the notice instead.
+
+---
+
+## voice_policy.yaml — push-to-talk speech I/O  (default OFF)
+
+```yaml
+enabled: false
+# --- STT (speech → user message) ---
+stt_backend: local             # local (faster-whisper) | a cloud kind
+stt_model: base                # whisper size (tiny/base/small/…) or cloud model id
+stt_language: null             # null → auto-detect; pin "en" for speed/accuracy
+stt_api_key_env: OPENAI_API_KEY   # cloud only; ENV VAR NAME, never the key itself
+stt_base_url: null             # cloud only (OpenAI-compatible / Deepgram)
+# --- TTS (reply → audio) ---
+tts_backend: local             # local (Piper) | a cloud kind
+tts_model: en_US-amy-medium    # Piper voice id, or cloud model id
+tts_voice: null                # cloud voice name (e.g. "alloy", an ElevenLabs id)
+tts_api_key_env: OPENAI_API_KEY
+tts_base_url: null
+# --- audio / capture ---
+sample_rate: 16000             # Whisper expects 16 kHz mono
+channels: 1
+max_record_seconds: 60.0       # hard cap on one utterance
+input_device: null             # null → default mic; pin an index for portability
+output_device: null            # null → default speaker
+max_tts_chars: 4000
+speak_refusals: true
+fail_open: true                # a voice error degrades to text, never blocks the turn
+```
+Also run `uv sync --group voice-local` + `python -m app.cli.startup` for the
+local models.
+
+---
+
+## queue_policy.yaml — background job worker  (worker default OFF)
+
+```yaml
+enabled: false                 # worker pool off unless opted in (inflight buffer always on)
+workers: 2                     # asyncio worker-pool size
+max_depth: 32                  # bound on QUEUED jobs (backpressure)
+inflight_max_depth: 16         # bound on the per-thread inflight buffer
+job_recursion_limit: 50        # recursion_limit passed to a job's run
+requeue_running_on_start: true # recover orphaned RUNNING jobs after a crash
+result_ttl_days: 7             # reap DONE/ERROR job rows older than this
+```
+
+---
+
+## handoff_policy.yaml — escalate to a human  (default ON)
+
+```yaml
+enabled: true                  # off → request_handoff tool not registered
+operator_prompt: "Agent needs help: {reason}"   # {reason} interpolated
+timeout_seconds: null          # null → wait indefinitely (bound it in prod)
+on_timeout: fallback           # fallback | refuse | keep_waiting
+fallback_message: "No operator was available; proceeding without input."
+inject_as: assistant           # assistant | tool — how the human reply re-enters
+```
+
+---
+
+## clarify_policy.yaml — ask_user_question tool  (default ON; no file needed)
+
+```yaml
+enabled: true                  # off → ask_user_question tool not registered
+non_interactive_default: first_option   # headless: pick the first option
+max_questions: 4               # may only tighten below the schema ceiling (4)
+max_options: 4                 # per-question ceiling
+```
+
+---
+
+## agents_md_policy.yaml — AGENTS.md / CLAUDE.md ingestion  (default ON)
+
+```yaml
+enabled: true                  # inject the workspace AGENTS.md as project instructions
+max_tokens: 4000               # size cap (chars/4 proxy); over → truncated
+fallback: true                 # if no AGENTS.md, fall back to CLAUDE.md
+```
+Injected top-level turns only, after persona, before memories. Counts against the
+compaction budget as fixed system content.
+
+---
+
+## Global (per-user) files — not per-agent
+
+### ~/.ziro/.env
+Written by `ziro setup`. Keys and defaults:
+```env
+OPENROUTER_API_KEY=sk-or-...          # required when active provider is openrouter
+OPENROUTER_MODEL=google/gemini-2.5-flash-lite
+ANTHROPIC_API_KEY=sk-ant-...          # + ANTHROPIC_MODEL
+OPENAI_API_KEY=sk-...                 # + OPENAI_MODEL
+MYLAB_API_KEY=...                     # <LABEL>_API_KEY for a custom provider
+ZIRO_LLM_PROVIDER=openrouter          # global default provider
+ZIRO_REASONING_EFFORT=medium          # low|medium|high; empty disables reasoning
+DATABASE_URL=postgres://…             # set → production PostgreSQL + pgvector backends
+```
+
+### ~/.ziro/custom_providers.json
+Adds providers with no code change. Each label reuses a native adapter (`style`)
+pointed at your endpoint:
+```json
+{
+  "mylab": {
+    "style": "openai",
+    "base_url": "https://api.mylab.example/v1",
+    "headers": { "X-Org": "acme" },
+    "models": ["mylab-large", "mylab-fast"]
+  }
+}
+```
+- `style`: `openai` or `anthropic` (the wire format).
+- `models`: fallback list used when the endpoint's live `/models` can't be fetched.
+- Add `MYLAB_API_KEY` to `.env`. Label can't be a built-in name. Malformed →
+  silently ignored. Easiest path: `ziro setup` → **add a custom provider**.
+
+### agents/registry.yaml
+Records the default agent id. Prefer `manage_agents set-default <id>` over
+hand-editing.
