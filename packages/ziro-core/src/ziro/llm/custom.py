@@ -17,12 +17,17 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ziro.core.paths import resolve_user_data_dir
 from ziro.llm.models import Connection, ProviderSpec
 from ziro.state.env_store import persist_env, provider_env
+
+_CACHE_TTL_S = 24 * 3600
 
 if TYPE_CHECKING:
     # Annotation-only — keeps the adapter SDK import off this module's load
@@ -110,15 +115,86 @@ def commit_custom_provider(
     register_custom_providers(_PROVIDERS)
 
 
-class StaticCapabilities:
-    """A permissive ``CapabilitySource`` over a user-supplied model list — there
-    is no live catalog to query for an arbitrary third-party endpoint."""
+class CustomCapabilities:
+    """A permissive ``CapabilitySource`` for a custom provider. ``list_models``
+    fetches the endpoint's live model list — ``{base_url}/models`` for an
+    openai-compatible endpoint, ``{base_url}/v1/models`` for an
+    anthropic-compatible one — disk-cached (24h) like the native catalogs, and
+    falls back to the user-entered model list whenever the endpoint can't be
+    reached (no key, no ``base_url``, no ``/models`` endpoint, network error).
+    The remaining capabilities stay permissive: the user's own endpoint decides
+    what it accepts, so params are sent as-is."""
 
-    def __init__(self, models: list[str]) -> None:
-        self._models = list(models)
+    def __init__(
+        self,
+        *,
+        label: str,
+        style: str,
+        base_url: str,
+        headers: dict[str, str],
+        models: list[str],
+    ) -> None:
+        self._key_env = provider_env(label)["key"]
+        self._style = style
+        self._base_url = (base_url or "").rstrip("/")
+        self._headers = dict(headers or {})
+        self._fallback = list(models)
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", label)
+        self._cache_path = resolve_user_data_dir() / f"custom_{stem}_model_catalog.json"
+        self._cached: list[str] | None = None
 
     def list_models(self) -> list[str]:
-        return list(self._models)
+        if self._cached is None:
+            self._cached = self._resolve()
+        return list(self._cached) if self._cached else list(self._fallback)
+
+    def _resolve(self) -> list[str]:
+        key = os.getenv(self._key_env, "")
+        if not key or not self._base_url:
+            return []  # no credentials/endpoint → caller uses the typed fallback
+        disk = self._read_disk()
+        if disk is not None:
+            return disk
+        live = self._fetch(key)
+        if live:
+            self._write_disk(live)
+        return live
+
+    def _fetch(self, key: str) -> list[str]:
+        try:
+            import httpx
+
+            if self._style == "anthropic":
+                suffix = "/models" if self._base_url.endswith("/v1") else "/v1/models"
+                url = self._base_url + suffix
+                headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+            else:
+                url = self._base_url + "/models"
+                headers = {"Authorization": f"Bearer {key}"}
+            headers.update(self._headers)  # user extra_headers (org, version, …)
+            resp = httpx.get(url, headers=headers, timeout=5.0)
+            resp.raise_for_status()
+            return sorted(
+                m["id"] for m in resp.json().get("data", [])
+                if isinstance(m, dict) and isinstance(m.get("id"), str)
+            )
+        except Exception:  # noqa: BLE001 — a catalog read must never crash a build/turn
+            return []
+
+    def _read_disk(self) -> list[str] | None:
+        try:
+            if (time.time() - os.path.getmtime(self._cache_path)) > _CACHE_TTL_S:
+                return None
+            return json.loads(self._cache_path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _write_disk(self, models: list[str]) -> None:
+        try:
+            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+            self._cache_path.write_text(json.dumps(models), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
 
     def context_length(self, model: str) -> int | None:
         return 128_000
@@ -179,7 +255,13 @@ def register_custom_providers(providers: dict[str, ProviderSpec]) -> None:
             providers[label] = ProviderSpec(
                 name=label,
                 adapter_loader=_loader_for(style),
-                capabilities=StaticCapabilities(cfg.get("models", [])),
+                capabilities=CustomCapabilities(
+                    label=label,
+                    style=style,
+                    base_url=cfg.get("base_url", ""),
+                    headers=cfg.get("headers", {}),
+                    models=cfg.get("models", []),
+                ),
                 connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
                 stub=False,
             )

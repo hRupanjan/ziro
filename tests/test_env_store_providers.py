@@ -104,7 +104,7 @@ def _register_custom_acme() -> dict:
     ``registry._PROVIDERS`` in a ``finally`` so the label never leaks into the
     process-global registry across tests."""
     import ziro.llm.registry as registry
-    from ziro.llm.custom import StaticCapabilities
+    from ziro.llm.custom import CustomCapabilities
     from ziro.llm.models import ProviderSpec
     from ziro.state.env_store import provider_env
 
@@ -116,7 +116,9 @@ def _register_custom_acme() -> dict:
     registry._PROVIDERS["acme"] = ProviderSpec(
         name="acme",
         adapter_loader=lambda: (_ for _ in ()).throw(NotImplementedError()),
-        capabilities=StaticCapabilities(["acme-model"]),
+        capabilities=CustomCapabilities(
+            label="acme", style="openai", base_url="", headers={}, models=["acme-model"]
+        ),
         connection=_DummyConnection(),
         stub=False,
     )

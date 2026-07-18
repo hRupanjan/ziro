@@ -49,6 +49,104 @@ def test_load_and_register(tmp_path, monkeypatch):
     assert providers["acme"].capabilities.list_models() == ["acme-lg", "acme-sm"]
 
 
+class _Resp:
+    def __init__(self, ids: list[str]) -> None:
+        self._ids = ids
+
+    def raise_for_status(self) -> None:
+        pass
+
+    def json(self) -> dict:
+        return {"data": [{"id": i} for i in self._ids]}
+
+
+def _register_one(tmp_path, monkeypatch, cfg: dict) -> object:
+    f = _write(tmp_path, {"acme": cfg})
+    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", f)
+    # Isolate the per-label model cache from the real ~/.ziro data dir.
+    monkeypatch.setattr(custom, "resolve_user_data_dir", lambda: tmp_path)
+    providers: dict = {}
+    custom.register_custom_providers(providers)
+    return providers["acme"].capabilities
+
+
+def test_list_models_live_fetch_openai_style(tmp_path, monkeypatch):
+    """A configured openai-style custom provider fetches {base_url}/models with a
+    Bearer key and uses the fetched (sorted) ids, not the typed fallback."""
+    monkeypatch.setenv("ACME_API_KEY", "sk-acme")
+    captured: dict = {}
+
+    def fake_get(url, headers=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        return _Resp(["live-b", "live-a"])
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    caps = _register_one(
+        tmp_path, monkeypatch,
+        {"style": "openai", "base_url": "https://api.acme/v1", "headers": {"X-Org": "foo"},
+         "models": ["typed-only"]},
+    )
+    assert caps.list_models() == ["live-a", "live-b"]  # fetched, sorted
+    assert captured["url"] == "https://api.acme/v1/models"
+    assert captured["headers"]["Authorization"] == "Bearer sk-acme"
+    assert captured["headers"]["X-Org"] == "foo"  # user extra_headers merged in
+
+
+def test_list_models_anthropic_style_url(tmp_path, monkeypatch):
+    """Anthropic-style probes {base_url}/v1/models with x-api-key."""
+    monkeypatch.setenv("ACME_API_KEY", "sk-acme")
+    captured: dict = {}
+
+    def fake_get(url, headers=None, timeout=None):
+        captured["url"] = url
+        captured["headers"] = headers
+        return _Resp(["claude-x"])
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    caps = _register_one(
+        tmp_path, monkeypatch,
+        {"style": "anthropic", "base_url": "https://api.acme", "headers": {},
+         "models": ["typed"]},
+    )
+    assert caps.list_models() == ["claude-x"]
+    assert captured["url"] == "https://api.acme/v1/models"
+    assert captured["headers"]["x-api-key"] == "sk-acme"
+
+
+def test_list_models_falls_back_without_key(tmp_path, monkeypatch):
+    """No key -> no probe -> the typed list is used (deterministic, no network)."""
+    monkeypatch.delenv("ACME_API_KEY", raising=False)
+    caps = _register_one(
+        tmp_path, monkeypatch,
+        {"style": "openai", "base_url": "https://api.acme/v1", "headers": {},
+         "models": ["acme-lg", "acme-sm"]},
+    )
+    assert caps.list_models() == ["acme-lg", "acme-sm"]
+
+
+def test_list_models_falls_back_on_fetch_error(tmp_path, monkeypatch):
+    """A key is set but the endpoint errors -> fall back to the typed list."""
+    monkeypatch.setenv("ACME_API_KEY", "sk-acme")
+
+    def boom(url, headers=None, timeout=None):
+        raise RuntimeError("network down")
+
+    import httpx
+
+    monkeypatch.setattr(httpx, "get", boom)
+    caps = _register_one(
+        tmp_path, monkeypatch,
+        {"style": "openai", "base_url": "https://api.acme/v1", "headers": {},
+         "models": ["acme-lg"]},
+    )
+    assert caps.list_models() == ["acme-lg"]
+
+
 def test_custom_connection_reads_env(tmp_path, monkeypatch):
     _write(
         tmp_path,
