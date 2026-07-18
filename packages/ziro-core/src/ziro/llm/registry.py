@@ -26,6 +26,15 @@ _PROVIDERS: dict[str, ProviderSpec] = {
     "openai": openai.PROVIDER,
 }
 
+# Fold in user-defined custom providers (~/.ziro/custom_providers.json). No
+# import cycle here (ziro.llm.custom only imports models.py + env_store, never
+# registry.py) — the import is placed below _PROVIDERS purely so the mutation
+# happens after the dict exists, letting register_custom_providers skip a
+# label that collides with a built-in instead of shadowing one.
+from ziro.llm.custom import register_custom_providers  # noqa: E402
+
+register_custom_providers(_PROVIDERS)
+
 
 def get_provider(provider: str | None) -> ProviderSpec:
     """Resolve a provider descriptor. ``None`` → ``DEFAULT_PROVIDER``. Unknown
