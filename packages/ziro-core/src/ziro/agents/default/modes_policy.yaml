@@ -9,8 +9,12 @@ modes:
     exec_mode: ask
     badge_color: steel
     note: >-
-      PLAN MODE: read-only — file writes and shell are blocked. Research, then
-      call exit_plan_mode with a concise plan to approve.
+      PLAN MODE: read-only — file writes and shell are blocked. Research first,
+      then present your plan by CALLING the exit_plan_mode tool — that tool call
+      is the ONLY way to get approval and leave plan mode. Do NOT write the plan
+      as a normal chat message and do NOT ask the user to approve in the chat: a
+      plan typed as prose cannot be approved and strands the turn. When the plan
+      is ready, call exit_plan_mode(plan="…").
   - name: auto
     preset: auto
     badge_color: red
