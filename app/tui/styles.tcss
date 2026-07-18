@@ -158,8 +158,8 @@ ModalScreen Button:focus { text-style: bold reverse; }
    box never centered on the SCREEN. Same idiom as WizardScreen/the F28
    pickers' DEFAULT_CSS; added here (not per-class DEFAULT_CSS) since these
    classes' box CSS already lives in this shared sheet. */
-ApprovalModal, QuestionModal, SkillsModal, McpPanel, McpToolsModal, OAuthPromptModal,
-PluginPanel, PluginInfoModal {
+ApprovalModal, QuestionModal, PlanApprovalModal, SkillsModal, McpPanel, McpToolsModal,
+OAuthPromptModal, PluginPanel, PluginInfoModal {
     align: center middle;
 }
 
@@ -191,6 +191,15 @@ PluginPanel, PluginInfoModal {
 .question-modal {
     width: 78;
     max-height: 90%;
+}
+/* PlanApprovalModal (modes plan gate) — same wide+scrollable treatment as
+   .question-modal, since a plan can run many lines of Markdown. */
+.plan-modal {
+    width: 78;
+    max-height: 90%;
+}
+#plan-body {
+    padding: 1 0;
 }
 .question-block {
     height: auto;

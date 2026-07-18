@@ -198,13 +198,22 @@ def load_mcp_config(path: str | Path | None = None) -> dict:
 def load_tool_policy(path: str | Path | None = None) -> dict:
     path = Path(path) if path is not None else Path("tool_policy.yaml")
     if not path.exists():
-        return {"core_tools": [], "search_k": 5, "max_active": 20, "denylist": []}
+        return {
+            "core_tools": [],
+            "search_k": 5,
+            "max_active": 20,
+            "denylist": [],
+            "soft_tool_round_budget": None,
+            "hard_tool_round_budget": None,
+        }
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     data.setdefault("core_tools", [])
     data.setdefault("search_k", 5)
     data.setdefault("max_active", 20)
     data.setdefault("denylist", [])
+    data.setdefault("soft_tool_round_budget", None)
+    data.setdefault("hard_tool_round_budget", None)
     return data
 
 
@@ -533,6 +542,29 @@ def load_subagent_policy(path: str | Path | None = None):
     with path.open() as f:
         data = yaml.safe_load(f) or {}
     return SpawnPolicy(**data)
+
+
+def load_modes_config(path: str | Path | None = None):
+    """Load ``modes_policy.yaml`` → ``ModesConfig`` (per-agent execution modes).
+
+    Mirrors ``load_permissions_policy()``: opt-in, not backward-compatible-on —
+    a missing file yields ``ModesConfig(enabled=False)`` (no modes, no Shift+Tab,
+    no badge), and a malformed file fails safe the same way (+ a stderr warning),
+    never applying a broken overlay.
+    """
+    from ziro.modes.models import ModesConfig
+
+    path = Path(path) if path is not None else Path("modes_policy.yaml")
+    if not path.is_file():
+        return ModesConfig(enabled=False)
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        return ModesConfig(**data)
+    except Exception as e:  # noqa: BLE001 — a broken overlay must fail safe, not apply
+        import sys
+
+        print(f"[ziro] ignoring malformed {path.name}: {e}", file=sys.stderr)
+        return ModesConfig(enabled=False)
 
 
 def get_reflection_llm(

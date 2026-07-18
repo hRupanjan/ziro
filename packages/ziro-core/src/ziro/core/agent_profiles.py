@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from ziro.hooks.models import HooksConfig
     from ziro.io.attachments import AttachmentConfig
     from ziro.memory.models import MemoryConfig
+    from ziro.modes.models import ModesConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
     from ziro.spec import PluginConfig
@@ -195,6 +196,8 @@ class AgentProfile:
                 "search_k": int(frontmatter.get("search_k", 5)),
                 "max_active": int(frontmatter.get("max_active", 20)),
                 "denylist": list(frontmatter.get("denylist", []) or []),
+                "soft_tool_round_budget": frontmatter.get("soft_tool_round_budget"),
+                "hard_tool_round_budget": frontmatter.get("hard_tool_round_budget"),
             }
         from ziro.core.config import load_tool_policy
 
@@ -233,6 +236,11 @@ class AgentProfile:
         from ziro.core.config import load_permissions_policy
 
         return load_permissions_policy(self._resolve("permissions.yaml"))
+
+    def load_modes_config(self) -> "ModesConfig":
+        from ziro.core.config import load_modes_config
+
+        return load_modes_config(self._resolve("modes_policy.yaml"))
 
     def load_handoff_config(self) -> "HandoffConfig":
         from ziro.core.config import load_handoff_config

@@ -95,6 +95,7 @@ async def chat(
     theme: str | None = None,
     think: str | None = None,
     flavour: str | None = None,
+    mode: str | None = None,
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
@@ -151,6 +152,23 @@ async def chat(
                 session.reasoning_effort = think
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
+
+            # Modes (Spec B): --mode seeds this thread's mode AFTER the build (so
+            # modes_config is loaded) via set_mode — same persisted-state path as
+            # /mode / Shift+Tab, not a one-shot override like headless `mode=`.
+            # Unknown/disabled -> a stderr warning, agent default left in place.
+            if mode:
+                mcfg = session.modes_config
+                if mcfg is not None and mcfg.enabled and mcfg.by_name(mode):
+                    session.set_mode(mode)
+                else:
+                    import sys as _sys
+
+                    print(
+                        f"[ziro] mode '{mode}' is not defined for agent "
+                        f"'{profile.agent_id}' — staying on '{session.mode}'.",
+                        file=_sys.stderr,
+                    )
 
             # ---- F11 Voice I/O: build the session once, default OFF ----
             voice_cfg = profile.load_voice_config()
@@ -597,6 +615,26 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
                     reasoning_effort=getattr(args, "think", None), flavour=flavour_id,
                 )
                 async with runner.session():  # build graph; keep store/cp open
+                    # Modes (Spec B): --mode seeds THIS thread's mode after the
+                    # build (modes_config is loaded) via set_mode — same
+                    # persisted-state path as /mode / Shift+Tab. A stderr print
+                    # here is safe (never crashes the writer thread) — main.py's
+                    # _make_console_encoding_safe() already wrapped stdout/stderr
+                    # before this background thread started (see
+                    # tui-bg-thread-stdout-freeze).
+                    cli_mode = getattr(args, "mode", "") or ""
+                    if cli_mode:
+                        if runner.modes_config.enabled and runner.modes_config.by_name(cli_mode):
+                            runner.set_mode(cli_mode)
+                        else:
+                            import sys as _sys
+
+                            print(
+                                f"[ziro] mode '{cli_mode}' is not defined for "
+                                f"agent '{runner.profile.agent_id}' — staying "
+                                f"on '{runner.mode}'.",
+                                file=_sys.stderr,
+                            )
                     app.call_from_thread(app.attach_runner, runner)
                     while not stop.is_set():
                         await asyncio.sleep(0.1)
@@ -732,6 +770,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Flavour to launch (scopes agents/threads/memory). Omit to pick "
              "interactively when multiple are configured, or resume the last one.",
     )
+    parser.add_argument(
+        "--mode", default="",
+        help="Execution mode to run in (agent-defined; Spec B). Empty = the "
+             "agent's default / the thread's stored mode. /mode to change live.",
+    )
     return parser
 
 
@@ -804,6 +847,7 @@ def main() -> None:
                 user_id=user_id, message=msg, thread_id=args.thread,
                 agent=args.agent, attach=args.attach,
                 reasoning_effort=getattr(args, "think", None),
+                mode=getattr(args, "mode", "") or None,
                 flavour=flavour,
             ))
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
@@ -841,6 +885,7 @@ def main() -> None:
                 theme=args.theme,
                 think=args.think,
                 flavour=flavour_id,
+                mode=getattr(args, "mode", "") or None,
             )
         )
     except KeyboardInterrupt:

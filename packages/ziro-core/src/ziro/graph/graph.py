@@ -401,10 +401,25 @@ def build_graph(
     # ~ms when unchanged) so added/edited skills become searchable without a command.
     _schedule_skills_reindex()
 
+    # Modes: per-agent execution-mode overlay (missing/disabled modes_policy.yaml →
+    # ModesConfig(enabled=False), resolved to passthrough by resolve_spec — no
+    # behavior change for a mode-free agent). ``SpecProfile`` (code-first agents)
+    # also has ``load_modes_config`` (defaults to disabled) — the getattr guard
+    # below is belt-and-suspenders for any older/duck-typed profile that doesn't.
+    _load_modes = getattr(profile, "load_modes_config", None)
+    modes_config = _load_modes() if callable(_load_modes) else None
+
     # Resolve core tools from policy (always bound to LLM every turn). Namespace
     # tokens (``rag`` / ``rag:*``) declared in a subagent ``*.agent.md`` expand to
     # the concrete tools present in this registry/view before binding.
-    core_tools = registry.get(registry.expand(policy["core_tools"]))
+    _core_names = list(policy["core_tools"])
+    if modes_config is not None and modes_config.enabled and modes_config.has_plan_gate():
+        # exit_plan_mode is the ONLY escape hatch out of a plan-gate mode (all
+        # mutating tools are denied there) — it must be core (always bound), not
+        # deferred behind search_tools/load_tools, for ANY agent that declares a
+        # plan-gate mode. No tool_policy.yaml edit needed (registry.expand dedupes).
+        _core_names.append("mode:exit_plan_mode")
+    core_tools = registry.get(registry.expand(_core_names))
 
     # Don't bind ``search_rag`` when the ``docs`` corpus is empty: an empty RAG index
     # is useless, yet the persona tells the agent to search it, so the model burns a
@@ -441,8 +456,13 @@ def build_graph(
     else:
         _tool_cap = None
 
+    # modes_config resolved above (before core_tools) so the plan-gate core-tool
+    # include has it available; reused here unchanged.
     agent_node = make_agent_node(
-        llm, registry, core_tools, meta_tools, store, profile, runner=runner
+        llm, registry, core_tools, meta_tools, store, profile, runner=runner,
+        modes_config=modes_config,
+        soft_budget=policy.get("soft_tool_round_budget"),
+        hard_budget=policy.get("hard_tool_round_budget"),
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the
@@ -456,6 +476,7 @@ def build_graph(
         runner=runner,
         permission_policy=permission_policy,
         store=store,
+        modes_config=modes_config,
     )
 
     policies = profile.load_policies()

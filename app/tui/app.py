@@ -45,6 +45,7 @@ from app.tui.widgets import escape_markup as markup_escape
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from app.tui.messages import (
     BusyChanged,
+    ModeChanged,
     PluginsChanged,
     SessionSwitched,
     StartupTicked,
@@ -52,7 +53,7 @@ from app.tui.messages import (
     ThemeChanged,
     UsageChanged,
 )
-from app.tui.modals import ApprovalModal, QuestionModal
+from app.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal
 from app.tui.store import UIStore
 from app.tui.theme import apply_theme
 from app.tui.turn_stream import StreamEvent, TurnStream  # torch/config-free
@@ -91,6 +92,12 @@ class _LogConsole:
 
 _QUIT_DOUBLE_TAP_SECONDS = 1.0  # Ctrl+C must be pressed twice within this window to quit
 
+# Task 8: a ModeSpec.badge_color names an abstract color, not a hex — map it to the
+# Palette SLOT (app/tui/theme.py) so the badge follows a live theme switch.
+_MODE_BADGE_COLOR_SLOTS = {
+    "steel": "secondary", "amber": "primary", "red": "error", "muted": "muted",
+}
+
 
 class ZiroTUI(App):
     """The Ziro Textual application."""
@@ -121,6 +128,12 @@ class ZiroTUI(App):
         # F15: cycle reasoning effort off → low → medium → high → off.
         Binding("ctrl+t", "cycle_think", "Reasoning effort", show=False),
         Binding("ctrl+o", "open_mcp", "MCP panel", show=False),
+        # Modes: cycle the agent's mode list (a no-op for a mode-free agent).
+        # Priority so it reaches the App before ChatInput's own key handling /
+        # Tab focus traversal; "backtab" is the alternate spelling some terminals
+        # send for Shift+Tab.
+        Binding("shift+tab", "cycle_mode", "Mode", show=False, priority=True),
+        Binding("backtab", "cycle_mode", show=False, priority=True),
         # Fresh thread (also via /new, the picker's "+ New thread" row, and
         # /thread new). Deliberately NOT priority: ctrl+n is unbound on
         # TextArea/Input/OptionList (verified), so nothing swallows it, and a
@@ -177,7 +190,7 @@ class ZiroTUI(App):
         # stopped/errored turn would otherwise leave it orphaned on the screen stack —
         # and an orphaned ModalScreen disables EVERY nav/scroll binding (check_action).
         # _drive's finally pops whatever is tracked here on any turn end.
-        self._approval_modal: "ApprovalModal | QuestionModal | None" = None
+        self._approval_modal: "ApprovalModal | QuestionModal | PlanApprovalModal | None" = None
         # F26: a provided runner ⇒ already built (tests / back-compat). None ⇒ BOOT
         # mode — the shell paints and accepts input while the engine builds on a
         # background thread; the built runner arrives via attach_runner(). Input typed
@@ -493,6 +506,12 @@ class ZiroTUI(App):
         self.store.flavour = msg.flavour
         self.store.model = msg.model
         self.store.provider = msg.provider
+        # Task 8: a switch/resume may load a different agent's modes (or land on a
+        # thread whose stored mode differs) — re-resolve the badge on every
+        # SessionSwitched (posted by _refresh_footer), same as every other field
+        # here reads fresh off the runner rather than off the message.
+        self.store.mode = getattr(self.runner, "mode", "normal")
+        self.store.mode_badge, self.store.mode_color = self._mode_badge_color()
         self.store.thread = msg.thread
         self.store.effort = msg.effort
 
@@ -546,6 +565,10 @@ class ZiroTUI(App):
 
     def on_usage_changed(self, msg: UsageChanged) -> None:
         self.store.used_tokens = msg.used_tokens
+
+    def on_mode_changed(self, msg: ModeChanged) -> None:
+        self.store.mode = msg.mode
+        self.store.mode_badge, self.store.mode_color = self._mode_badge_color()
 
     def on_theme_changed(self, msg: ThemeChanged) -> None:
         self.store.theme = msg.theme
@@ -603,10 +626,24 @@ class ZiroTUI(App):
             self._turn_future = None
 
     def _on_event_cross(self, ev: dict) -> None:
-        """Stream sink fired on the graph thread → marshal onto the UI loop."""
+        """Stream sink fired on the graph thread → marshal onto the UI loop
+        WITHOUT blocking the graph thread.
+
+        ``call_from_thread`` blocks the caller until the UI thread has processed
+        the event. Under output backpressure — Textual's writer thread has a
+        bounded queue that fills during heavy streaming (LaTeX/plan bodies, rapid
+        tokens), stalling the UI thread in ``queue.put`` — the blocked graph
+        thread then deadlocks with the stalled UI thread → total TUI freeze, and
+        any queued ``ModeChanged`` (the mode badge) never renders. Streaming
+        updates are fire-and-forget (``on_event`` returns nothing), so schedule
+        them non-blocking and order-preserving instead. A late event after the
+        turn ends is dropped by ``_on_event`` itself (``self._stream is None``)."""
+        loop = self._ui_loop
+        if loop is None:  # pre-mount / shutting down — nothing to marshal onto
+            return
         try:
-            self.call_from_thread(self._on_event, ev)
-        except Exception:  # noqa: BLE001 — app shutting down; drop the late event
+            loop.call_soon_threadsafe(self._on_event, ev)
+        except RuntimeError:  # loop closed during shutdown — drop the late event
             pass
 
     async def _approve_cross(self, req: InterruptRequest) -> InterruptResponse:
@@ -644,6 +681,24 @@ class ZiroTUI(App):
             except Exception:  # noqa: BLE001 — never let title lookup wedge the UI
                 title = "ziro"
         self.title = title
+
+    def _mode_badge_color(self) -> tuple[str, str | None]:
+        """Resolve the footer badge text + theme-slot color from the runner's
+        ACTIVE mode spec (``runner.modes_config.by_name(runner.mode)``).
+
+        Empty text / ``None`` color ⇒ ``StatusFooter`` hides the badge entirely —
+        that is the case for a mode-free agent (no ``modes_config``/no runner), an
+        unresolved mode name, or a spec with ``badge_color: None`` (a plain
+        passthrough mode should look exactly like an agent with no modes at all)."""
+        if self.runner is None:
+            return "", None
+        modes_config = getattr(self.runner, "modes_config", None)
+        if modes_config is None:
+            return "", None
+        spec = modes_config.by_name(getattr(self.runner, "mode", ""))
+        if spec is None or spec.badge_color is None:
+            return "", None
+        return spec.badge(), _MODE_BADGE_COLOR_SLOTS.get(spec.badge_color)
 
     def _refresh_footer(self) -> None:
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
@@ -804,6 +859,16 @@ class ZiroTUI(App):
         else:
             nxt = "low"
         self._switch(self.runner.switch_effort(nxt), f"reasoning → {nxt}", clear=False)
+
+    def action_cycle_mode(self) -> None:
+        """Shift+Tab (or backtab): cycle the agent's execution mode list, live —
+        no graph rebuild, no turn interruption (unlike /model or /think). A no-op
+        for a mode-free agent — ``runner.cycle_mode()`` already returns the current
+        mode unchanged when ``modes_config`` is disabled/empty."""
+        if self.runner is None:  # F26: ignore engine-bound keys while booting
+            return
+        self.runner.cycle_mode()
+        self.post_message(ModeChanged(mode=self.runner.mode))
 
     def action_new_thread(self) -> None:
         """Start a fresh thread on the same agent/model — the shared entry point
@@ -1645,6 +1710,12 @@ class ZiroTUI(App):
         except Exception as exc:  # noqa: BLE001 — a bad command must not wedge the UI
             log.write(f"[bold red]/{cmd.name} failed:[/bold red] {exc}")
             return
+        # Modes (Spec B): /mode's handler calls runner.set_mode() synchronously (no
+        # pending_coro — same reason Shift+Tab's action_cycle_mode doesn't rebuild
+        # anything) but that means nothing else here would repaint the footer badge.
+        # Post the same message action_cycle_mode posts so /mode and Shift+Tab agree.
+        if cmd.name == "mode":
+            self.post_message(ModeChanged(mode=self.runner.mode))
         coro = self.runner.pending_coro
         if coro is not None:
             self.runner.pending_coro = None
@@ -2258,6 +2329,38 @@ class ZiroTUI(App):
             self._set_phase(f"Using {se.name}…")
         elif se.kind == "tool_end":
             log.commit_tool_end(se.status, se.preview)
+            self._sync_mode_badge(se)
+
+    def _sync_mode_badge(self, se: "StreamEvent") -> None:
+        """Repaint the mode badge when a tool transitioned the thread's mode
+        mid-turn. ``exit_plan_mode`` (plan → its ``exec_mode``) writes
+        threads.json DIRECTLY, bypassing ``runner.mode`` and posting no
+        ``ModeChanged`` — so without a re-sync the badge stays stale on ``[PLAN]``
+        through the whole execution phase.
+
+        Re-sync on EVERY tool_end, NOT gated on the ``exit_plan_mode`` tool name:
+        the interrupt-resumed ``exit_plan_mode`` ToolMessage comes back with
+        ``name=None`` (verified in live traces + tui.log — TurnStream then falls
+        back to the literal ``"tool"``), so the old ``se.name == "exit_plan_mode"``
+        gate never matched and the badge never repainted in a real run. Syncing on
+        any tool_end makes the badge self-heal on the next tool activity regardless
+        of which tool changed the mode. ``sync_mode_from_thread`` self-gates — it
+        only returns True (and we only post ``ModeChanged``) when the persisted
+        mode actually differs from ``runner.mode`` — so a no-drift tool_end is a
+        single cheap threads.json read and nothing else."""
+        runner = self.runner
+        sync = getattr(runner, "sync_mode_from_thread", None)
+        if runner is None or sync is None:
+            return
+        try:
+            changed = sync()
+        except Exception as exc:  # noqa: BLE001 — a badge sync must never break the turn
+            from loguru import logger
+
+            logger.warning("mode badge sync failed on tool_end {!r}: {}", se.name, exc)
+            return
+        if changed:
+            self.post_message(ModeChanged(mode=runner.mode))
 
     def _commit_reasoning_if_open(self, log: "TranscriptLog", live: "LiveTurn") -> None:
         if live.has_reasoning:
@@ -2297,7 +2400,12 @@ class ZiroTUI(App):
         # Don't leave the slash-command popup open behind the modal — it would capture
         # Up/Down after the modal closes (the user-reported "popup + modal" freeze).
         self._hide_suggestions()
-        modal_cls = QuestionModal if req.kind == InterruptKind.ASK_USER_QUESTION else ApprovalModal
+        if req.kind == InterruptKind.ASK_USER_QUESTION:
+            modal_cls: type[ApprovalModal] | type[QuestionModal] | type[PlanApprovalModal] = QuestionModal
+        elif req.kind == InterruptKind.PLAN_APPROVAL:
+            modal_cls = PlanApprovalModal
+        else:
+            modal_cls = ApprovalModal
         modal = modal_cls(req)
         # Track it so a stopped/errored turn can pop it: push_screen_wait shields the
         # modal from this turn's cancellation, so without cleanup it would orphan on the

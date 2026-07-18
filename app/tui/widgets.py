@@ -731,8 +731,11 @@ class StatusFooter(Static):
                 model=store.model or "—",
                 effort=store.effort or "default",
                 provider=store.provider or None,
+                mode_badge=store.mode_badge,
+                mode_color=store.mode_color,
             )
-        for field in ("agent_name", "thread", "model", "effort", "provider"):
+        for field in ("agent_name", "thread", "model", "effort", "provider",
+                      "mode", "mode_badge", "mode_color"):
             self.watch(store, field, _session, init=False)
         self.watch(
             store, "startup",
@@ -748,15 +751,24 @@ class StatusFooter(Static):
         self.update(text)
 
     def set_session(self, *, agent: str, thread: str, model: str,
-                    effort: str | None = None, provider: str | None = None) -> None:
+                    effort: str | None = None, provider: str | None = None,
+                    mode_badge: str = "", mode_color: str | None = None) -> None:
         # Escape EVERY '[' in data (thread title / agent / model / …) — see
         # ``escape_markup``: rich/textual escape helpers under-escape a lone '[Context:'
         # and Textual's visualize parser then crashes the footer.
         eff = f"  |  think: {escape_markup(effort or 'default')}"
         prov = f" ({escape_markup(provider)})" if provider else ""
         th = f"thread: {escape_markup(thread)}  |  " if get_show_thread_in_footer() else ""
+        # Task 8: the mode badge (e.g. "[PLAN]"), left of "agent:". mode_color is a
+        # theme-SLOT name (resolved fresh from active() so it follows a theme
+        # switch); hidden entirely (a plain passthrough mode) when either is empty.
+        badge = ""
+        if mode_badge and mode_color:
+            color = getattr(active(), mode_color, None)
+            if color:
+                badge = f"[{color}]\\[{escape_markup(mode_badge)}][/{color}]  "
         self._session_line = (
-            f"agent: {escape_markup(agent)}  |  {th}"
+            f"{badge}agent: {escape_markup(agent)}  |  {th}"
             f"model: {escape_markup(model)}{prov}{eff}"
         )
         self._recompose()
