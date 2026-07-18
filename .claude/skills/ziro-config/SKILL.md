@@ -1,128 +1,157 @@
 ---
 name: configuring-ziro-agents
-description: Use when creating or editing a Ziro agent's configuration — its persona, model, provider, tools, permissions, guardrails, MCP servers, shell, memory, modes, or any per-agent `*.yaml` policy file, or setting up a custom LLM provider. For anyone (novice included) who is unsure which file controls what, where the files live, or how to change an agent safely.
+description: Use when creating, authoring, or editing anything in a Ziro agent framework — a new agent persona, subagent, or flavour; the model/provider/tools/permissions/guardrails/MCP/shell/memory/modes or any per-agent `*.yaml` policy; a custom LLM provider; or code-first `create_agent` setup. Works for any Ziro deployment (source checkout, pip-installed, or the Ziro repo itself). For any agent harness or person configuring Ziro, novice or not.
 ---
 
-# Configuring Ziro Agents
+# Configuring & Authoring Ziro Agents
 
-## Overview
+## What this skill is
 
-A **Ziro agent** is a folder of small YAML files — one file per concern. You
-configure an agent by editing those files (or letting a CLI/wizard edit them for
-you). There is no single giant config; each capability (model, tools, guardrails,
-shell, …) has its own file, and **a missing file just means "use the built-in
-defaults."** So the safest change is the smallest one: touch only the file that
-owns the thing you want to change.
+A complete, self-contained guide for changing **any** Ziro configuration on
+**any** Ziro deployment — without reading the source. Use it to create a new
+agent persona from scratch, add a subagent or flavour, wire tools/permissions/
+guardrails/MCP/shell, add an LLM provider, or drive Ziro code-first. It works
+whether Ziro is a source checkout, a `pip install ziro`, or this very repo.
 
-This skill tells a novice **which file to edit, what to put in it, and how to
-check it worked** — without needing to read the source.
+**Companion files in this skill folder — read the one you need:**
+- `config-files-reference.md` — exhaustive field-by-field reference for **every**
+  config file (per-agent YAML + global files). Open before hand-editing a file.
+- `authoring-agents.md` — the deep guide: config-layer model, writing a persona,
+  building a full agent, subagents (`*.agent.md`), flavours, the code-first
+  `create_agent` / `AgentSpec` path, and the validation loop.
 
-## Where agents live
+## The one thing to understand first: config layers
 
-Each agent is a folder:
+A Ziro agent is a **folder of small YAML files, one file per concern.** There is
+no monolith. A missing file simply means "use built-in defaults," so the safest
+change is the smallest: edit only the file that owns the thing you're changing.
+
+Those files are looked up **most-specific-first across three roots**, first hit wins:
 
 ```
-packages/ziro-core/src/ziro/agents/<agent_id>/
+1. <project>/.ziro/agents/<id>/<file>      ← this repo/workspace (project override)
+2. ~/.ziro/agents/<id>/<file>              ← per-user (your machine)
+3. <bundled package>/ziro/agents/<id>/<file>   ← shipped defaults
 ```
+(each root also has a bare `<root>/<file>` fallback shared by all agents).
 
-Shipped agents: `default` (the Generalist), `life_coach`, `researcher`,
-`researcher_docker`. `registry.yaml` (in the `agents/` folder) records the
-default agent.
+**→ Where you write depends on the deployment:**
 
-> **Note on paths:** older docs say `app/agents/<id>/`. That's a historical
-> import alias — the real files are under `packages/ziro-core/src/ziro/agents/`.
-> Always edit the files at that real path.
+| Your setup | Edit / create files under |
+|---|---|
+| **Source checkout** of this repo (developing Ziro itself) | `packages/ziro-core/src/ziro/agents/<id>/` |
+| **Installed** Ziro (`pip`/`pipx`), configuring for yourself | `~/.ziro/agents/<id>/` |
+| Per-project override (any setup) | `<project>/.ziro/agents/<id>/` |
 
-Global (per-user, not per-agent) settings live in your home dir:
-- `~/.ziro/.env` — API keys, default model, database URL (managed by `ziro setup`)
-- `~/.ziro/custom_providers.json` — custom LLM endpoints (see recipe below)
+You never have to edit the installed package. To add or override an agent on an
+installed Ziro, create `~/.ziro/agents/<my-agent>/` and drop files in it — they
+shadow the bundled ones by the layer rule above. **Security note:** a *dangerous*
+file (`permissions.yaml`, `mcp_servers.yaml`, `hooks.yaml`, `plugin_config.yaml`)
+is ignored from an **untrusted** project `.ziro/` layer, so an untrusted project
+can't widen permissions or spawn shell/stdio-MCP. See `authoring-agents.md`.
 
-## Golden rules (read before editing)
+### Commands differ by setup
+The `python -m app.cli.*` / `python -m app.main` forms below work only in a
+**source checkout**. On an **installed** Ziro (pipx/pip) use the console scripts:
 
-1. **One concern, one file.** Want a different model? Edit only `meta.yaml`.
-   Want to allow a tool? Edit only `permissions.yaml`. Don't touch unrelated files.
-2. **Missing file = defaults.** If an agent has no `shell_policy.yaml`, shell is
-   simply off. To turn a feature *off*, you can often just delete its file (or
-   set `enabled: false`); to turn it *on*, add/enable the file.
-3. **Prefer the CLI when one exists.** `manage_agents` and the `ziro setup` wizard
-   write these files correctly for you — use them for create/model/enable/default.
-4. **Restart to apply.** Config is read when the agent builds. After editing a
-   file, restart the session (or use the matching in-session `/` command, which
-   rebuilds). Editing a file mid-turn does nothing until rebuild.
-5. **Keep it valid YAML.** Two-space indent, no tabs. A malformed *security* file
-   (permissions/guardrails/plugin) fails **closed** (locks things down) — good for
-   safety, confusing if unexpected. Validate after editing (see Verify below).
+| Action | Source checkout | Installed Ziro |
+|---|---|---|
+| Manage agents | `python -m app.cli.manage_agents <cmd>` | `ziro agents <cmd>` (or `manage-agents <cmd>`) |
+| Single-shot turn | `python -m app.cli.chat_once …` | `ziro-once …` |
+| Launch chat | `python -m app.main --user … [--agent …]` | `ziro --user … [--agent …]` |
+| Wizard / plugins | `python -m app.main setup` / `… plugin …` | `ziro setup` / `ziro plugin …` |
+
+Below, recipes use the source-checkout spelling; translate via this table for an
+installed Ziro. (Agent management by hand — editing `~/.ziro/agents/…` — always
+works regardless of which CLI is present.)
+
+## Golden rules
+
+1. **One concern, one file.** New model → only `meta.yaml`. Allow a tool → only
+   `permissions.yaml`. Don't touch unrelated files.
+2. **Missing file = defaults.** Delete/`enabled: false` to turn a feature off;
+   add/enable its file to turn it on.
+3. **Prefer the CLI/wizard when one exists** — they write valid files:
+   `manage_agents` (create/model/enable/default/subagent) and `ziro setup`
+   (keys, model, provider, custom provider, theme).
+4. **Restart to apply.** Config loads at build time. After editing, restart the
+   session — or use the matching `/` command (`/agent`, `/model`, `/settings`),
+   which rebuilds. Editing mid-turn does nothing until rebuild.
+5. **Valid YAML only** — two-space indent, no tabs. A malformed **security** file
+   (permissions/guardrails/plugin) fails **closed** (locks down) by design.
 6. **Back up before a big edit:** `cp meta.yaml meta.yaml.bak`.
 
-## Which file do I edit? (novice lookup)
+## Which file do I edit? (lookup)
 
-| I want to… | Edit this file | Key knobs |
+| I want to… | File | Key knobs |
 |---|---|---|
-| Change the agent's personality / instructions | `agent_config.yaml` | `intro`, `system_prompt`, `soul_prompt`, `fallback_messages` |
-| Change the model, provider, or on/off state | `meta.yaml` | `model`, `provider`, `enabled`, `retry` |
-| Choose which tools are always available | `tool_policy.yaml` | `core_tools`, `max_active`, `denylist` |
+| Change personality / instructions | `agent_config.yaml` | `intro`, `system_prompt`, `soul_prompt`, `fallback_messages` |
+| Change model / provider / on-off | `meta.yaml` | `model`, `provider`, `enabled`, `retry` |
+| Choose always-available tools | `tool_policy.yaml` | `core_tools`, `max_active`, `denylist`, tool-round budgets |
 | Allow / block / ask-before a tool | `permissions.yaml` | `allow`, `deny`, `ask`, `default_action` |
-| Turn on web page fetching | `webfetch_policy.yaml` | `enabled` |
-| Turn on running shell commands | `shell_policy.yaml` **+** `permissions.yaml` | `enabled`, `mode`; allow `shell:run_shell` |
-| Let the agent write/edit files | `fs_policy.yaml` **+** `permissions.yaml` | `allow_write`; ask on `fs_write:*` |
+| Turn on web fetching | `webfetch_policy.yaml` | `enabled` |
+| Turn on shell commands | `shell_policy.yaml` **+** `permissions.yaml` | `enabled`, `mode`; allow+ask `shell:run_shell` |
+| Let it write/edit files | `fs_policy.yaml` **+** `permissions.yaml` | `allow_write`; ask on `fs_write:*` |
 | Connect an external MCP server | `mcp_servers.yaml` | `servers:` (transport, command/url, `enabled`) |
-| Filter unsafe input/output (guardrails) | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
-| Control long-conversation compression | `compaction_policy.yaml` | `enabled`, `trigger_pct`, `keep_recent_min` |
-| Let the agent spawn subagents | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
-| Add operating modes (plan / auto / ask) | `modes_policy.yaml` | `default`, `modes:` (preset, `plan_gate`) |
+| Input/output safety filters | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
+| Long-conversation compression | `compaction_policy.yaml` | `enabled`, `trigger_pct`, `keep_recent_min` |
+| Let it spawn subagents | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
+| Operating modes (plan/auto/ask) | `modes_policy.yaml` | `default`, `modes:` (preset, `plan_gate`) |
 | Attach images | `attachment_policy.yaml` | `enabled`, `max_image_bytes` |
-| Enable voice (speech in/out) | `voice_policy.yaml` | `enabled`, `tts_backend`, `tts_model` |
-| Enable background job queue | `queue_policy.yaml` | worker `enabled` |
-| Human handoff / ask-a-question tools | `handoff_policy.yaml` / `clarify_policy.yaml` | `enabled` |
-| How facts are remembered | `memory_policy.yaml` | extraction / reflection knobs |
+| Voice (speech in/out) | `voice_policy.yaml` | `enabled`, `tts_backend`, `tts_model` |
+| Background job queue | `queue_policy.yaml` | worker `enabled` |
+| Handoff / clarifying-question tools | `handoff_policy.yaml` / `clarify_policy.yaml` | `enabled` |
+| How facts are remembered | `memory_policy.yaml` | extraction / reflection; project-memory |
 | Which plugins this agent may use | `plugin_config.yaml` | `enabled`, `allow`, `deny` |
 | Lifecycle hooks (audit, guards) | `hooks.yaml` | `hooks:` (event, matcher, callable) |
 
-**Full annotated reference for every file** (each field, valid values, and a
-copy-paste example): see `config-files-reference.md` in this skill folder. Read
-it before hand-editing a file you're unsure about.
+Full schema for each → `config-files-reference.md`.
 
-## Top recipes (step by step)
+## Recipes
 
-### Create a new agent
+### Create a new agent (CLI, fastest)
 ```bash
-# Scaffolds packages/ziro-core/src/ziro/agents/my-agent/ seeded from `default`
 python -m app.cli.manage_agents add my-agent --name "My Agent"
+# scaffolds a full agent folder seeded from `default`; then edit what you want
 ```
-Then edit `agent_config.yaml` (persona) and any policy files you want to change.
-Verify: `python -m app.cli.manage_agents list`.
+On an installed Ziro without that CLI, create the folder by hand — see
+"Build a full agent from scratch" in `authoring-agents.md`.
 
-### Change an agent's model
-```bash
-python -m app.cli.manage_agents set-model my-agent google/gemini-2.5-flash
-# or set-model my-agent none   → fall back to the env default model
+### Write / change the persona
+Edit `agent_config.yaml`. Four fields, each with a distinct job — see the
+**"Writing a persona"** section of `authoring-agents.md` for what each does, how
+they compose, and a full annotated template. Minimal:
+```yaml
+intro: |
+  You are <one-line identity that opens the system prompt>.
+system_prompt: |
+  <how the agent thinks, plans, uses tools, and behaves — the bulk of the persona>
+soul_prompt: |
+  <a short durable description of who this agent is; survives compaction>
+fallback_messages:
+  - "I hit a snag — let me restate where things stand."
 ```
-Or hand-edit `meta.yaml` → `model:`. Omit / `null` = use the global default.
-**A model id must match its provider's own naming**, because provider + model are
-a coupled pair:
-- `openrouter` → vendor-prefixed, e.g. `anthropic/claude-sonnet-4-5`, `google/gemini-2.5-flash`
-- `anthropic`  → the bare Anthropic id, e.g. `claude-sonnet-4-5`
-- `openai`     → the bare OpenAI id, e.g. `gpt-5`
+
+### Change model / provider
+```bash
+python -m app.cli.manage_agents set-model my-agent <model|none>   # model only
+```
+Or hand-edit `meta.yaml`. **A model id must match its provider's naming** (they're
+a coupled pair):
+- `openrouter` → vendor-prefixed: `anthropic/claude-sonnet-4-5`, `google/gemini-2.5-flash`
+- `anthropic` → bare Anthropic id: `claude-sonnet-4-5`
+- `openai` → bare OpenAI id: `gpt-5`
 - custom label → whatever your endpoint's `/models` returns
 
-> `set-model` only changes `model` — it does **not** touch `provider`. If you're
-> also switching providers, hand-edit `provider:` in `meta.yaml` too (next recipe).
+> `set-model` changes only `model`. To switch provider, also set `provider:` in
+> `meta.yaml` and put that provider's key in `~/.ziro/.env`. Anthropic example:
+> ```yaml
+> provider: anthropic
+> model: claude-sonnet-4-5      # bare id, NOT anthropic/claude-...
+> ```
 
-### Switch an agent to a different provider
-In `meta.yaml`, set `provider:` to a registered provider (`openrouter`,
-`anthropic`, `openai`, or a custom label), **and** set `model:` to an id that
-provider serves (see the naming rules above), or leave `model` unset to use the
-provider's default. Make sure that provider's API key is in `~/.ziro/.env`
-(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). Full Anthropic example:
-```yaml
-# meta.yaml
-provider: anthropic
-model: claude-sonnet-4-5      # bare Anthropic id, NOT anthropic/claude-...
-```
-
-### Add a custom LLM provider (any OpenAI-/Anthropic-compatible endpoint)
-Easiest: run `ziro setup` and choose **"add a custom provider"** — the wizard
-writes the file and key for you. To do it by hand, create
+### Add a custom LLM provider (any OpenAI-/Anthropic-compatible endpoint, no code)
+Easiest: `ziro setup` → **"add a custom provider"**. By hand, create
 `~/.ziro/custom_providers.json`:
 ```json
 {
@@ -134,85 +163,73 @@ writes the file and key for you. To do it by hand, create
   }
 }
 ```
-Then add the key to `~/.ziro/.env`: `MYLAB_API_KEY=sk-...`. Now `mylab` is a
-first-class provider — set `provider: mylab` in an agent's `meta.yaml`.
-- `style`: `openai` or `anthropic` — which wire format your endpoint speaks.
-- The label can't be `openrouter` / `anthropic` / `openai` (reserved).
-- A missing/broken file is ignored, never crashes the app.
+Add `MYLAB_API_KEY=...` to `~/.ziro/.env`, then set `provider: mylab` in any
+agent. `style` = `openai` or `anthropic` (the wire format). Label can't be a
+built-in name; a broken file is ignored, never crashes.
 
 ### Turn on web fetching
-In `webfetch_policy.yaml` set `enabled: true`. That's it — the `web_fetch` tool
-becomes discoverable. (SSRF protection stays on by default.)
+`webfetch_policy.yaml` → `enabled: true`. Done (SSRF guard stays on).
 
-### Turn on shell — SAFELY (two files)
-Shell is powerful and off by default. Enabling it takes two edits **on purpose**:
-1. `shell_policy.yaml` → `enabled: true` (use `mode: host` unless you have Docker
-   set up for `mode: sandbox`).
-2. `permissions.yaml` → keep `shell:*` under `dangerous_default_deny`, then
-   **allow** and **ask** the specific tool:
+### Turn on shell — SAFELY (two files, on purpose)
+1. `shell_policy.yaml` → `enabled: true` (use `mode: host` unless Docker is set
+   up for `mode: sandbox`).
+2. `permissions.yaml` → keep `shell:*` under `dangerous_default_deny`, then:
    ```yaml
-   ask:
-     - "shell:run_shell"     # human approves EVERY command (recommended)
-   allow:
-     - "shell:run_shell"     # lifts the default-deny (still gated by `ask`)
+   ask:   ["shell:run_shell"]     # human approves EVERY command (recommended)
+   allow: ["shell:run_shell"]     # lifts the default-deny (still ask-gated)
    ```
-Copy the shipped `researcher` agent's two files as a known-good template. For
-extra isolation use `mode: sandbox` (needs Docker; see the reference file).
-
-> `run_shell` is a **deferred** tool — the agent discovers it via `search_tools`
-> then `load_tools` before the first use, so give it a task that actually needs a
-> command. And you can only see the per-call approval prompt in an **interactive**
-> session: `chat_once` (headless) auto-denies every `ask`, so it can't test this.
+Copy the shipped `researcher` agent's two files as a known-good template.
+> `run_shell` is **deferred** — the agent discovers it (`search_tools` →
+> `load_tools`) before first use, so give it a task that needs a command. The
+> per-call approval only appears in an **interactive** session; `chat_once`
+> auto-denies every `ask`, so it can't test this.
 
 ### Add an MCP server
-Add an entry under `servers:` in `mcp_servers.yaml`, then restart:
+Add under `servers:` in `mcp_servers.yaml`, restart:
 ```yaml
 servers:
   filesystem:
-    transport: stdio
+    transport: stdio        # stdio | sse | streamable_http | websocket
     command: npx
     args: ["-y", "@modelcontextprotocol/server-filesystem", "${PROJECT_ROOT}"]
     enabled: true
 ```
-Env vars like `${TAVILY_API_KEY}` interpolate from `~/.ziro/.env`. Transports:
-`stdio`, `sse`, `streamable_http`, `websocket` (+ OAuth). In-session: `/mcp`.
+`${VAR}` interpolates from `~/.ziro/.env`. Live control: `/mcp` / Ctrl+O.
 
-### Make an agent the default
+### Add a subagent, a flavour, or configure Ziro from code
+These are larger — full instructions in `authoring-agents.md`:
+- **Subagent** (`manage_agents add-subagent …` → a single `*.agent.md` file).
+- **Flavour** (a `flavours/<name>/` folder that scopes agents + overlays policy).
+- **Code-first** (`create_agent(...)` / `AgentSpec` — build an agent in Python
+  with no YAML at all).
+
+### Make default / enable / disable an agent
 ```bash
 python -m app.cli.manage_agents set-default my-agent
+python -m app.cli.manage_agents enable|disable my-agent
 ```
-
-### Enable / disable an agent
-```bash
-python -m app.cli.manage_agents enable  my-agent
-python -m app.cli.manage_agents disable my-agent
-```
-Or `meta.yaml` → `enabled: true|false`. A disabled agent is hidden from pickers.
 
 ## Verify your change worked
 
 ```bash
-python -m app.cli.manage_agents list                     # agents + on/off + model
-python -m app.cli.chat_once --user test --agent my-agent --message "hi"   # one real turn, JSON out
+python -m app.cli.manage_agents list                 # agents + on/off + model
+python -m app.cli.chat_once --user test --agent my-agent --message "hi"   # one real turn (JSON)
 ```
-- If the agent vanished from `list`, you likely broke its YAML — check indentation.
-- For provider/model changes, a bad key or unreachable endpoint shows as an
-  error in the `chat_once` JSON, not a crash.
+- Agent vanished from `list`? Broken YAML — check indentation.
+- Provider/model issues surface as an error in the `chat_once` JSON, not a crash.
 - **`ask`-gated tools (shell, writes) can't be tested with `chat_once`** — it
-  auto-denies every approval. Test those in an interactive session, where you'll
-  get the approval prompt per call.
-- In an interactive session, `/settings`, `/model`, `/agent`, `/skills`, `/mcp`
-  reflect and switch config live.
+  auto-denies. Test those interactively (you'll get the approval prompt).
+- Interactive `/settings`, `/model`, `/agent`, `/skills`, `/mcp` reflect/switch config live.
 
 ## Common mistakes
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Edited a file, nothing changed | Config only loads at build | Restart the session (or use the matching `/` command) |
-| Enabled shell, agent still can't run it | Only edited `shell_policy.yaml` | Also allow+ask `shell:run_shell` in `permissions.yaml` |
-| Agent disappeared from the picker | Invalid YAML or `enabled: false` | Fix indentation / set `enabled: true` |
-| Custom provider not offered | No `<LABEL>_API_KEY`, or label reserved/collides | Add the key to `.env`; rename the label |
-| Editing files under `app/agents/…` does nothing | That path is an alias | Edit `packages/ziro-core/src/ziro/agents/<id>/` |
-| Tool `deny`/`ask` seems ignored | Precedence: `deny` > `ask` > `allow` > `default_action` | Check a higher-precedence list isn't matching first |
-| Provider switched but 404s | Model doesn't belong to that provider | Pick a compatible model, or unset `model` |
-```
+| Edited a file, nothing changed | Config loads at build | Restart / use the matching `/` command |
+| Enabled shell, still can't run it | Only edited `shell_policy.yaml` | Also allow+ask `shell:run_shell` in `permissions.yaml` |
+| Agent gone from the picker | Invalid YAML or `enabled: false` | Fix indentation / `enabled: true` |
+| Change to installed Ziro ignored | Edited the wrong layer | Put files under `~/.ziro/agents/<id>/` (see layers) |
+| Custom provider not offered | No `<LABEL>_API_KEY`, or reserved/colliding label | Add key to `.env`; rename label |
+| `deny`/`ask` seems ignored | Precedence: `dangerous_default_deny` > `deny` > `ask` > `allow` > `default_action` | A higher list is matching first |
+| Provider switched but 404s | Model isn't that provider's | Use a matching model, or unset `model` |
+| Project `.ziro` permissions/mcp/hooks ignored | Untrusted project layer (F19b) | Trust the folder, or use `~/.ziro`/package layer |

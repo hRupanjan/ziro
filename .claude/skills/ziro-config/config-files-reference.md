@@ -1,9 +1,14 @@
 # Ziro config files — full reference
 
-Every per-agent file lives in
-`packages/ziro-core/src/ziro/agents/<agent_id>/`. Every file is optional: if it
-is absent, the built-in defaults for that concern apply. Indent with two spaces,
-never tabs.
+Per-agent files resolve **most-specific-first** across three roots (first hit
+wins): `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled
+package (`packages/ziro-core/src/ziro/agents/<id>/` in a source checkout). Edit
+the layer that matches your setup — see `authoring-agents.md` §1. Every file is
+optional: absent at every layer ⇒ built-in defaults for that concern. Indent with
+two spaces, never tabs.
+
+For authoring *workflows* (personas, subagents, flavours, code-first), see
+`authoring-agents.md`. This file is the per-file field reference.
 
 Legend: **(default OFF)** = the feature does nothing until you add/enable the
 file. **(default ON)** = shipped enabled unless you set `enabled: false`.
@@ -17,6 +22,7 @@ name: My Agent                 # shown in the picker
 description: One-line summary of what this agent is for.
 enabled: true                  # false → hidden from pickers, rejected by --agent
 model: minimax/minimax-m3      # provider model id; omit / null → global default model
+                               # may be a tier token: ${PLANNING_MODEL} | ${EXECUTION_MODEL} | ${FAST_EXECUTION_MODEL}
 provider: openrouter           # openrouter | anthropic | openai | <custom label>; omit → ZIRO_LLM_PROVIDER
 retry:                         # optional; transient-failure transport retry
   enabled: true
@@ -262,6 +268,10 @@ preapproved_marketplaces: []   # auto-register these fetch origins (still consen
 Only the `default` agent ships a permissive copy. A new agent has **no** plugin
 file → surfaces zero plugins until you add one. A malformed file **fails closed**.
 Installing/trusting plugins is separate (`/plugins`, `ziro plugin …`).
+
+**To make an agent surface no plugins:** the idiomatic way is to **omit the file
+entirely** (absent ⇒ zero plugins). Only write an explicit `enabled: false` file
+if you want the intent self-documenting in the folder — same effect either way.
 
 ---
 

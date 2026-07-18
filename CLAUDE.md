@@ -100,7 +100,7 @@ The agent node injects long-term user memories, the configured persona (`agent_c
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails. Plug-and-play is **per agent**: every agent has its own on/off flag, so individual agents can be turned on or off independently — there is no global single-vs-multi toggle.
 
-- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the life-coach persona), `researcher` (a factual research aide with lighter guardrails; shell enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode).
+- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the autonomous **Generalist**), `life_coach` (the Four-Blocks coaching persona), `researcher` (a factual research aide with lighter guardrails; shell enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode). Files resolve most-specific-first across `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled package, so an installed ziro is configured/overridden under `~/.ziro/agents/<id>/` without editing the package.
 - **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model id for that agent; it flows through `AgentProfile.model` into `get_llm(model)` at startup. Omit it (or set `model: null`) to use the `OPENROUTER_MODEL` env default. Change it with `python manage_agents.py set-model <id> <model>` (or `set-model <id> none` to clear).
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. A disabled agent is hidden from the picker and rejected if requested by `--agent`. Toggle with `python manage_agents.py enable|disable <id>`.
 - **Manifest** — `app/agents/registry.yaml` holds only `default` (the agent used when none is named). If the default agent is disabled, the first enabled agent is used.
@@ -617,7 +617,9 @@ keyed by `(agent_id, permission_fingerprint)`).
   plus `namespaces:` bare names), and the scoped `skills:` allowlist. The
   `.subagents/` dir is dot-prefixed so the top-level agent-folder enumeration skips it
   — **subagents are spawn-only and never appear in the interactive picker**. The
-  shipped subagents are `scout` (research) and `reflector` (reflection coach).
+  shipped subagents are `scout` (source-grounded research), `solver` (a capable
+  generalist that drives a self-contained problem to a verified result), and
+  `reflector` (reflection coach).
 - **AgentProfile bridge** — an `AgentProfile` with `agent_md_path` set reads its
   persona (`load_agent_config`) and tool policy (`load_tool_policy`) from the
   `*.agent.md` instead of the split YAML files; every other policy file (guardrails,
