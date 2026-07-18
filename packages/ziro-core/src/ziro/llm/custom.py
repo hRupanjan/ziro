@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ziro.llm.models import Connection, ProviderSpec
-from ziro.state.env_store import provider_env
+from ziro.state.env_store import persist_env, provider_env
 
 if TYPE_CHECKING:
     # Annotation-only — keeps the adapter SDK import off this module's load
@@ -30,6 +30,9 @@ if TYPE_CHECKING:
     from ziro.llm.adapter import LLMAdapter
 
 CUSTOM_PROVIDERS_FILE = Path.home() / ".ziro" / "custom_providers.json"
+
+# Never let a user-defined label shadow a shipped provider.
+_BUILTIN_LABELS = {"openrouter", "anthropic", "openai"}
 
 
 def load_custom_providers() -> dict[str, dict]:
@@ -56,6 +59,55 @@ def save_custom_provider(
     data[label] = {"style": style, "base_url": base_url, "headers": headers, "models": models}
     CUSTOM_PROVIDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
     CUSTOM_PROVIDERS_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+def commit_custom_provider(
+    *,
+    label: str,
+    style: str,
+    base_url: str,
+    api_key: str,
+    extra_headers_json: str,
+    models_csv: str,
+) -> None:
+    """Validate a user-filled "add custom provider" form, persist it, and
+    register it live in this process. Raises ``ValueError`` (message meant
+    for inline display) on any bad input — the caller (wizard screen /
+    console prompt, Task 6) shows it and lets the user retry; nothing is
+    written on a rejected form.
+
+    Shared by both entry points so validation lives in exactly one place."""
+    label = label.strip()
+    if not label:
+        raise ValueError("label required")
+    if label in _BUILTIN_LABELS:
+        raise ValueError(f"'{label}' is a built-in provider name")
+    if style not in {"openai", "anthropic"}:
+        raise ValueError("style must be openai or anthropic")
+    if extra_headers_json.strip():
+        try:
+            headers = json.loads(extra_headers_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"extra headers: invalid JSON ({exc})") from exc
+        if not isinstance(headers, dict):
+            raise ValueError("extra headers must be a JSON object")
+    else:
+        headers = {}
+    models = [m.strip() for m in models_csv.split(",") if m.strip()]
+    if not models:
+        raise ValueError("at least one model required")
+
+    save_custom_provider(label, style=style, base_url=base_url.strip(),
+                          headers=headers, models=models)
+    env = provider_env(label)
+    persist_env({env["key"]: api_key, env["model"]: models[0]})
+
+    # Function-local: registry.py imports THIS module at module load time
+    # (the register_custom_providers call at its bottom) — importing registry
+    # back at module scope here would be a circular import.
+    from ziro.llm.registry import _PROVIDERS
+
+    register_custom_providers(_PROVIDERS)
 
 
 class StaticCapabilities:

@@ -54,6 +54,8 @@ def _load_model_ids(provider: str) -> list[str]:
     except Exception:  # noqa: BLE001 — a catalog read must never block setup
         return []
 
+_CUSTOM_PROVIDER_OPTION = "+ Add custom…"
+
 _TITLES = {
     "provider": "LLM provider  ·  Esc to skip",
     "key": "API key  ·  required",
@@ -65,6 +67,8 @@ _TITLES = {
     "theme": "Theme  ·  Esc to skip",
     "footer_thread_id": "Show thread id in footer  ·  Esc to skip",
     "advanced": "Langfuse & database  ·  Esc to skip",
+    "custom_style": "Custom provider style  ·  Esc to cancel",
+    "custom_form": "Custom provider connection  ·  Esc to cancel",
 }
 
 
@@ -151,6 +155,7 @@ class WizardScreen(ModalScreen[bool | str]):
         self._staged_theme: str | None = None
         self._staged_footer_thread: bool | None = None
         self._all_models: list[str] = []  # live model list for the model section's filter
+        self._custom_style: str = "openai"  # style picked in the "custom_style" section
         # Bug fix: the key section (mandatory, no key saved yet) has no other way
         # out — Esc there used to be a dead-end no-op. First Esc arms this flag and
         # shows a hint instead; a SECOND CONSECUTIVE Esc quits the app outright. ANY
@@ -190,7 +195,11 @@ class WizardScreen(ModalScreen[bool | str]):
             from ziro.llm.registry import available_providers
 
             names = available_providers()
-            ol = OptionList(*[Option(p, id=p) for p in names], id="wizard-provider-list")
+            ol = OptionList(
+                *[Option(p, id=p) for p in names],
+                Option(_CUSTOM_PROVIDER_OPTION, id="__custom__"),
+                id="wizard-provider-list",
+            )
             hint = (
                 "Choose your LLM provider (Esc cancels — nothing changes):"
                 if self._settings_mode
@@ -266,6 +275,29 @@ class WizardScreen(ModalScreen[bool | str]):
             body.mount(ol)
             ol.highlighted = 0 if shown_now else 1
             ol.focus()
+        elif sec == "custom_style":
+            ol = OptionList(Option("openai", id="openai"), Option("anthropic", id="anthropic"),
+                             id="wizard-custom-style-list")
+            body.mount(Static(
+                "Which API shape does this endpoint speak? "
+                "(openai-compatible, or anthropic-compatible)"
+            ))
+            body.mount(ol)
+            ol.focus()
+        elif sec == "custom_form":
+            body.mount(Static("All fields but headers are required."))
+            body.mount(Input(placeholder="label (e.g. acme)", id="wizard-custom-label"))
+            body.mount(Input(placeholder="base_url (e.g. https://api.acme.com/v1)",
+                              id="wizard-custom-base-url"))
+            body.mount(Input(password=True, placeholder="api_key",
+                              id="wizard-custom-api-key"))
+            body.mount(Input(placeholder='extra_headers JSON (optional, e.g. {"X-Org":"foo"})',
+                              id="wizard-custom-headers"))
+            body.mount(Input(placeholder="models (comma-separated, first is default)",
+                              id="wizard-custom-models"))
+            body.mount(Button("Save & continue", id="wizard-custom-save",
+                               variant="primary"))
+            self.query_one("#wizard-custom-label", Input).focus()
         else:  # advanced
             body.mount(Static("All optional — leave blank to skip a field."))
             body.mount(Input(placeholder="LANGFUSE_PUBLIC_KEY", id="wizard-lf-pub"))
@@ -435,9 +467,22 @@ class WizardScreen(ModalScreen[bool | str]):
         self._esc_quit_armed = False
         sec = self._section()
         if sec == "provider" and event.option_list.id == "wizard-provider-list":
+            if str(event.option.id) == "__custom__":
+                # Insert the two transient sections right after "provider" and
+                # jump into the first of them. Drop any leftover copy from an
+                # earlier Ctrl+B-then-reselect of this same option first, so
+                # repeated attempts don't stack duplicate custom_* sections.
+                self._sections = [s for s in self._sections
+                                   if s not in ("custom_style", "custom_form")]
+                self._sections[self._idx + 1:self._idx + 1] = ["custom_style", "custom_form"]
+                self._advance()
+                return
             self._provider = str(event.option.id)  # live: drives the model section's list
             self._staged["ZIRO_LLM_PROVIDER"] = self._provider
             self.sections_changed.add("provider")
+            self._advance()
+        elif sec == "custom_style" and event.option_list.id == "wizard-custom-style-list":
+            self._custom_style = str(event.option.id)
             self._advance()
         elif (sec == "model" or sec in TIER_SECTIONS) and event.option_list.id == "wizard-model-list":
             self._staged[_model_env_var(self._provider, sec)] = str(event.option.id)
@@ -478,6 +523,33 @@ class WizardScreen(ModalScreen[bool | str]):
             if filled:
                 self.sections_changed.add("advanced")
             self._advance()
+        elif event.button.id == "wizard-custom-save":
+            self._submit_custom_form()
+
+    def _submit_custom_form(self) -> None:
+        from ziro.llm.custom import commit_custom_provider
+
+        label = self.query_one("#wizard-custom-label", Input).value
+        try:
+            commit_custom_provider(
+                label=label,
+                style=self._custom_style,
+                base_url=self.query_one("#wizard-custom-base-url", Input).value,
+                api_key=self.query_one("#wizard-custom-api-key", Input).value,
+                extra_headers_json=self.query_one("#wizard-custom-headers", Input).value,
+                models_csv=self.query_one("#wizard-custom-models", Input).value,
+            )
+        except ValueError as exc:
+            self.query_one("#wizard-status", Static).update(str(exc))
+            return  # stay on the form — nothing was written
+        self._provider = label.strip()
+        self._staged["ZIRO_LLM_PROVIDER"] = self._provider
+        self.sections_changed.add("provider")
+        # The key was already collected in this form — drop the now-redundant
+        # "key" section if the flow still has one ahead of us.
+        if "key" in self._sections[self._idx + 1:]:
+            self._sections.remove("key")
+        self._advance()
 
 
 _SETTINGS_ROWS = [
