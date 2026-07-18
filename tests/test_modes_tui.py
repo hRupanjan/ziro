@@ -171,14 +171,17 @@ async def test_exit_plan_mode_tool_end_repaints_badge():
         assert "PLAN" not in footer.last_text
 
 
-async def test_tool_end_for_other_tool_does_not_touch_mode():
-    """A normal tool's ``tool_end`` must not trigger a mode re-sync/repaint —
-    the re-sync is gated on the ``exit_plan_mode`` tool name."""
+async def test_tool_end_self_heals_stale_mode_badge():
+    """The badge self-heals on ANY tool_end (not just ``exit_plan_mode``): if the
+    thread's persisted mode drifted from ``runner.mode`` — e.g. ``exit_plan_mode``
+    transitioned it but its own tool_end repaint was missed — the next tool's
+    tool_end re-syncs and repaints. ``sync_mode_from_thread`` self-gates, so a
+    tool_end with NO drift is a no-op (see ``test_tool_end_no_drift_is_noop``)."""
     from app.tui.turn_stream import StreamEvent
 
     runner = _FakeRunner()
     runner.mode = "plan"
-    runner.stored_mode = "ask"  # even if the thread drifted, a normal tool must not react
+    runner.stored_mode = "ask"  # thread drifted to ask; badge still shows plan
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -191,8 +194,27 @@ async def test_tool_end_for_other_tool_does_not_touch_mode():
         )
         await pilot.pause()
 
-        assert app.store.mode == "plan"
-        assert app.runner.mode == "plan"
+        assert app.store.mode == "ask"
+        assert app.runner.mode == "ask"
+
+
+async def test_tool_end_no_drift_is_noop():
+    """A tool_end with the badge already matching the thread's mode must not
+    repaint — ``sync_mode_from_thread`` returns False (no drift), so no
+    ``ModeChanged`` fires and the badge is left exactly as it was."""
+    from app.tui.turn_stream import StreamEvent
+
+    runner = _FakeRunner()
+    runner.mode = "ask"
+    runner.stored_mode = "ask"  # no drift
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._dispatch_stream_event(
+            StreamEvent(kind="tool_end", name="read_file", status="ok")
+        )
+        await pilot.pause()
+        assert app.runner.mode == "ask"
 
 
 async def test_mode_free_agent_shift_tab_is_noop():

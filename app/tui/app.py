@@ -2329,21 +2329,38 @@ class ZiroTUI(App):
             self._set_phase(f"Using {se.name}…")
         elif se.kind == "tool_end":
             log.commit_tool_end(se.status, se.preview)
-            # Modes: exit_plan_mode transitions the thread's mode mid-turn
-            # (plan → its exec_mode) by writing threads.json directly — it
-            # bypasses runner.mode and posts no ModeChanged, so the badge would
-            # stay stale on [PLAN] through the whole execution phase. Re-sync
-            # here, at the deterministic point the tool's result surfaces (the
-            # mode is already persisted), and let ModeChanged repaint the
-            # reactive badge. Gated on the tool name so no other tool_end pays
-            # a threads.json read.
-            if (
-                se.name == "exit_plan_mode"
-                and self.runner is not None
-                and getattr(self.runner, "sync_mode_from_thread", None)
-                and self.runner.sync_mode_from_thread()
-            ):
-                self.post_message(ModeChanged(mode=self.runner.mode))
+            self._sync_mode_badge(se)
+
+    def _sync_mode_badge(self, se: "StreamEvent") -> None:
+        """Repaint the mode badge when a tool transitioned the thread's mode
+        mid-turn. ``exit_plan_mode`` (plan → its ``exec_mode``) writes
+        threads.json DIRECTLY, bypassing ``runner.mode`` and posting no
+        ``ModeChanged`` — so without a re-sync the badge stays stale on ``[PLAN]``
+        through the whole execution phase.
+
+        Re-sync on EVERY tool_end, NOT gated on the ``exit_plan_mode`` tool name:
+        the interrupt-resumed ``exit_plan_mode`` ToolMessage comes back with
+        ``name=None`` (verified in live traces + tui.log — TurnStream then falls
+        back to the literal ``"tool"``), so the old ``se.name == "exit_plan_mode"``
+        gate never matched and the badge never repainted in a real run. Syncing on
+        any tool_end makes the badge self-heal on the next tool activity regardless
+        of which tool changed the mode. ``sync_mode_from_thread`` self-gates — it
+        only returns True (and we only post ``ModeChanged``) when the persisted
+        mode actually differs from ``runner.mode`` — so a no-drift tool_end is a
+        single cheap threads.json read and nothing else."""
+        runner = self.runner
+        sync = getattr(runner, "sync_mode_from_thread", None)
+        if runner is None or sync is None:
+            return
+        try:
+            changed = sync()
+        except Exception as exc:  # noqa: BLE001 — a badge sync must never break the turn
+            from loguru import logger
+
+            logger.warning("mode badge sync failed on tool_end {!r}: {}", se.name, exc)
+            return
+        if changed:
+            self.post_message(ModeChanged(mode=runner.mode))
 
     def _commit_reasoning_if_open(self, log: "TranscriptLog", live: "LiveTurn") -> None:
         if live.has_reasoning:
