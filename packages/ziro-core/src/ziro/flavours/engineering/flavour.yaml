@@ -1,0 +1,12 @@
+# Engineering workspace — a small software company: PM defines, Architect
+# designs, Coder builds. Shared long-term memory across all three, so a spec
+# written with the PM is remembered when chatting with the Coder.
+name: engineering
+description: Software-team workspace — product manager, architect, and coder sharing one memory.
+default_agent: product_manager
+agents: [product_manager, architect, coder]
+shared_policies:
+  webfetch_policy.yaml:
+    enabled: true
+  websearch_policy.yaml:
+    enabled: true

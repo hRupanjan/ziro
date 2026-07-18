@@ -1,0 +1,13 @@
+# Coder tool permissions (F06). Trusted-dev posture, mirroring `researcher`:
+# `allow` lifts the shell:* dangerous-default-deny so the coder (and its solver
+# child) can run build/test commands in non-interactive flows too — chat_once
+# and subagent runs auto-deny every `ask`, which would break headless builds.
+#
+# For ask-every-time HITL instead, move the entries to `ask`:
+#   ask: ["shell:run_shell", "fs_write:*"]
+version: "1"
+enabled: true
+default_action: allow
+allow: ["shell:run_shell", "fs_write:*"]
+ask: []
+deny: []

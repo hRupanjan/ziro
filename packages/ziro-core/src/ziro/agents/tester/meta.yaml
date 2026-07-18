@@ -1,0 +1,7 @@
+# NOT a top-level agent. This folder exists only so the `tester` SUBAGENT
+# (.subagents/tester.agent.md) resolves a permissions.yaml through the config
+# layers — subagent profiles have config_dir=None, but per-file resolution
+# still checks agents/<id>/<file>. enabled:false keeps it out of the picker.
+name: Tester (subagent config)
+description: Config layer for the tester subagent — not directly selectable.
+enabled: false

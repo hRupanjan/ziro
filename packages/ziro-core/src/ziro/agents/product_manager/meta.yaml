@@ -1,0 +1,14 @@
+name: Product Manager
+description: Turns ideas into concrete requirements, specs, and prioritized task lists.
+enabled: true
+# Planning-tier model (resolves via <PROVIDER>_PLANNING_MODEL, falls back to
+# <PROVIDER>_MODEL). Requirements work is reasoning-heavy, not tool-heavy.
+model: ${PLANNING_MODEL}
+
+retry:
+  enabled: true
+  max_attempts: 3
+  exponential_jitter: true
+  base_delay: 1.0
+  max_delay: 20.0
+  max_elapsed: 60.0

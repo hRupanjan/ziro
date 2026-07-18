@@ -1,0 +1,16 @@
+# Analyst delegation: solver for side computations, scout for dataset /
+# methodology hunts, fact_checker for external claims the analysis rests on.
+# Children inherit within the analyst's rights (shell + fs_write are core).
+enabled: true
+
+allowed_children: [solver, scout, fact_checker]
+denylist: []
+max_depth: 1
+max_spawns_per_thread: 8
+
+enable_parallel: true
+max_parallel: 3
+
+inherit_permissions: true
+child_recursion_count_default: 25
+transcript_max_chars: 20000

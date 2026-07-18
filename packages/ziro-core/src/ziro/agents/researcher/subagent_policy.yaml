@@ -4,7 +4,9 @@
 # rights within the parent researcher's current rights.
 enabled: true
 
-allowed_children: []        # [] = any enabled profile except self + denylist
+# Research crew: scout gathers, fact_checker adversarially verifies claims,
+# summarizer compresses long sources, solver drives self-contained tasks.
+allowed_children: [scout, fact_checker, summarizer, solver]
 denylist: []
 max_depth: 1                # one level of delegation; grandchildren blocked
 max_spawns_per_thread: 6

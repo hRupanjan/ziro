@@ -1,8 +1,8 @@
 # Factual research aide — web fetch + shell on, lighter guardrails.
 name: research
-description: Factual research aide — web fetch + shell on, lighter guardrails.
+description: Research team — investigator, analyst, and writer sharing one memory; web + shell on, lighter guardrails.
 default_agent: researcher
-agents: [researcher, researcher_docker]
+agents: [researcher, researcher_docker, analyst, writer]
 shared_policies:
   guardrails_policy.yaml:
     enable_input_guard: false
@@ -11,6 +11,8 @@ shared_policies:
     enabled: true
     mode: host
   webfetch_policy.yaml:
+    enabled: true
+  websearch_policy.yaml:
     enabled: true
 # Per-agent overrides win over shared_policies on a key clash. researcher_docker's
 # whole point is Docker-sandbox isolation (--network none), so restore mode:sandbox

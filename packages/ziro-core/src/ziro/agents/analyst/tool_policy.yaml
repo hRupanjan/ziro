@@ -1,0 +1,26 @@
+# Analyst tool policy. Full quantitative surface held as CORE — fs read/write,
+# shell, web — so it is always bound AND inherited by solver/scout/fact_checker
+# children at spawn (children only inherit tools the parent currently holds).
+core_tools:
+  - "rag:search_rag"
+  - "rag:search_skills"
+  - "rag:load_skill_ref"
+  - "memory:save_memory"
+  - "memory:load_project_memory"
+  - "tasks:write_todos"
+  - "tasks:update_todo"
+  - "clarify:ask_user_question"
+  - "handoff:request_handoff"
+  - "fs:read_file"
+  - "fs:grep"
+  - "fs:glob_files"
+  - "fs_write:write_file"
+  - "fs_write:edit_file"
+  - "shell:run_shell"
+  - "webfetch:web_fetch"
+  - "websearch:web_search"
+
+search_k: 5
+max_active: 25
+
+denylist: []
