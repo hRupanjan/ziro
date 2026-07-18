@@ -19,12 +19,24 @@ class UIStore(Static):
     flavour: reactive[str] = reactive("")
     model: reactive[str] = reactive("")
     provider: reactive[str] = reactive("")
-    thread: reactive[str] = reactive("")
+    # always_update: StatusFooter's thread segment is gated by a pref read fresh
+    # on every set_session (get_show_thread_in_footer), not by this field's value
+    # — a same-thread _refresh_footer() (e.g. the /settings footer-toggle row)
+    # must still re-fire the watcher so the segment repaints. Only StatusFooter
+    # watches "thread", so this is footer-local, not a broader repaint-storm risk.
+    thread: reactive[str] = reactive("", always_update=True)
     effort: reactive[str] = reactive("")
+    # Task 8: the active execution mode (Shift+Tab cycle) + footer badge, resolved
+    # by the App from runner.mode / runner.modes_config. mode_color is a THEME SLOT
+    # name (e.g. "secondary"), not a hex — so a theme switch re-resolves it live.
+    # mode_badge=="" (or mode_color is None) ⇒ StatusFooter hides the badge.
+    mode: reactive[str] = reactive("normal")
+    mode_badge: reactive[str] = reactive("")
+    mode_color: reactive[str | None] = reactive(None)
     # lifecycle — busy drives WorkingIndicator; startup drives StatusFooter.set_startup
     busy: reactive[bool] = reactive(False)
     startup: reactive[dict] = reactive(dict)
-    # content — todos/active_tools drive SidePane; used_tokens drives footer+ContextMeter
+    # content — todos/active_tools drive SidePane; used_tokens drives footer+ContextBadge
     todos: reactive[list] = reactive(list)
     active_tools: reactive[list] = reactive(list)
     active_plugins: reactive[list] = reactive(list)  # plugins active in this thread → SidePane

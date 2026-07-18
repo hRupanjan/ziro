@@ -19,9 +19,25 @@ from typing import Any
 
 from ziro.runtime.runner import TurnResult
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
+from ziro.modes.models import ModeSpec, ModesConfig
 from app.tui.app import ZiroTUI
 from app.tui.modals import ApprovalModal
 from app.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
+
+
+def _default_modes_config() -> ModesConfig:
+    """Mirrors the shipped ``default`` agent's ``modes_policy.yaml`` (4 modes,
+    enabled) — the config a mode-aware ``_FakeRunner`` carries by default."""
+    return ModesConfig(
+        enabled=True, default="normal",
+        modes=[
+            ModeSpec(name="normal", preset="passthrough"),
+            ModeSpec(name="plan", preset="readonly", plan_gate=True,
+                     exec_mode="ask", badge_color="steel"),
+            ModeSpec(name="auto", preset="auto", badge_color="red"),
+            ModeSpec(name="ask", preset="confirm", badge_color="amber"),
+        ],
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +60,7 @@ class _FakeProfile:
         return VoiceConfig(enabled=self.voice_enabled)
 
     def load_compaction_config(self):
-        # F16: a fixed window so the ContextMeter denominator is deterministic offline.
+        # F16: a fixed window so the ContextBadge denominator is deterministic offline.
         from ziro.compaction.models import CompactionConfig
 
         return CompactionConfig(
@@ -123,6 +139,30 @@ class _FakeRunner:
     # test can simulate a missing entry (delete_result=False).
     delete_calls: list = field(default_factory=list)
     delete_result: bool = True
+    # Task 8: modes (mirrors TurnRunner.mode/modes_config/cycle_mode). Defaults to
+    # the default-agent-style 4-mode config so cycle tests exercise a real cycle;
+    # a mode-free test overrides with ``ModesConfig(enabled=False)``.
+    mode: str = "normal"
+    modes_config: Any = field(default_factory=_default_modes_config)
+    # Mirrors TurnRunner.sync_mode_from_thread: the thread's persisted mode,
+    # which exit_plan_mode writes directly (bypassing runner.mode). A test sets
+    # this to simulate a mid-turn plan-approval transition.
+    stored_mode: str | None = None
+
+    def cycle_mode(self) -> str:
+        if not self.modes_config.enabled or not self.modes_config.modes:
+            return self.mode
+        self.mode = self.modes_config.next_name(self.mode)
+        return self.mode
+
+    def set_mode(self, name: str) -> None:
+        self.mode = name
+
+    def sync_mode_from_thread(self) -> bool:
+        if self.stored_mode and self.stored_mode != self.mode:
+            self.mode = self.stored_mode
+            return True
+        return False
 
     def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
         return _FakeHuman(text), []
@@ -212,7 +252,12 @@ class _HistoryRunner(_FakeRunner):
 # ---------------------------------------------------------------------------
 
 
-async def test_app_mounts_core_widgets():
+async def test_app_mounts_core_widgets(monkeypatch):
+    from app.tui import widgets as W
+
+    # thread id in the footer is an opt-in pref (default off) — turn it on to
+    # exercise the full session-line contract this test checks.
+    monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -245,14 +290,17 @@ async def test_footer_and_header_show_meta_name():
         assert "Researcher" in header.last_text
 
 
-async def test_header_and_footer_show_provider_when_set():
-    """The active LLM provider renders in both HeaderBar and StatusFooter."""
+async def test_footer_shows_provider_header_omits_model():
+    """The active LLM model + provider render in the StatusFooter. The two-stage
+    HeaderBar deliberately omits them (they'd only duplicate the footer) — its
+    upper row is identity only (ZIRO · version · flavour › agent)."""
     from app.tui.widgets import HeaderBar
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="claude-sonnet-5", provider="anthropic")
-    assert "claude-sonnet-5" in hb.last_text
-    assert "anthropic" in hb.last_text
+    assert "researcher" in hb.last_text
+    assert "claude-sonnet-5" not in hb.last_text   # model lives in the footer now
+    assert "anthropic" not in hb.last_text          # provider too
 
     sf = StatusFooter()
     sf.set_session(agent="researcher", thread="t1", model="claude-sonnet-5",
@@ -1843,6 +1891,35 @@ async def test_settings_theme_edit_posts_theme_changed():
             theme_mod.set_active("carbon")
 
 
+async def test_settings_footer_thread_edit_refreshes_footer(monkeypatch):
+    """A /settings → footer_thread_id edit must repaint the footer live: the
+    dismiss callback calls _refresh_footer() directly (pure UI, no runner/graph
+    mutation) so the thread segment reflects the freshly toggled pref without a
+    rebuild. Mirrors test_settings_theme_edit_posts_theme_changed's shape — an
+    "as if the wizard section applied it" step (toggling the pref, like
+    theme_mod.set_active) followed by the SettingsResult dismiss."""
+    from app.tui import widgets as W
+
+    runner = _FakeRunner()
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: False, raising=False)
+        footer = app.query_one(StatusFooter)
+        footer.set_session(agent="fake", thread="t1", model="fake-model")
+        assert "thread:" not in footer.last_text
+
+        handled = await app._handle_command("/settings")
+        assert handled is True
+        from app.tui.screens.wizard import SettingsResult
+
+        monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
+        app.screen.dismiss(SettingsResult("footer_thread_id", "openrouter"))
+        await pilot.pause()
+        await pilot.pause()
+        assert "thread:" in footer.last_text
+
+
 async def test_settings_provider_edit_calls_switch_provider_with_compatible_model(
     monkeypatch,
 ):
@@ -3164,6 +3241,11 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
     """Deleting the CURRENT thread mints a fresh one (runner.delete_thread's
     contract) — the /threads handler must clear the transcript + refresh the
     footer so the UI doesn't keep showing the purged thread's stale state."""
+    from app.tui import widgets as W
+
+    # thread id in the footer is an opt-in pref (default off) — turn it on so
+    # this test can check the footer reflects the fresh thread id.
+    monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
     monkeypatch.setattr(
         "ziro.state.threads_index.threads_for",
         lambda user_id, flavour=None: [("t1", {"title": "current chat", "agent": "fake"})],
@@ -3220,8 +3302,8 @@ async def test_model_picker_uses_active_provider(monkeypatch):
     assert modal._all_models == ["claude-sonnet-5"]
 
 
-def test_context_meter_passes_active_provider(monkeypatch):
-    from app.tui.widgets import ContextMeter
+def test_context_badge_passes_active_provider(monkeypatch):
+    from app.tui.widgets import ContextBadge
 
     seen = {}
 
@@ -3235,7 +3317,7 @@ def test_context_meter_passes_active_provider(monkeypatch):
 
     from ziro.compaction.models import CompactionConfig
 
-    m = ContextMeter()
+    m = ContextBadge()
     m.configure(model="claude-sonnet-5", cfg=CompactionConfig(), provider="anthropic")
     assert m._provider == "anthropic"
     # simulate update_usage's gauge call (update_usage imports resolve_budget_gauge
@@ -3344,3 +3426,31 @@ async def test_replay_renders_plugin_chip_not_template():
         assert "▶ plugin · caveman:cs-caveman — hi" in text  # the chip
         assert "HUGE TEMPLATE BODY" not in text              # not the template dump
         assert "just a normal message" in text               # plain human still shown
+
+
+def test_on_event_cross_is_non_blocking():
+    """Regression (modes plan-approval TUI freeze): the graph-thread stream sink
+    must marshal onto the UI loop WITHOUT blocking the graph thread. A blocking
+    call_from_thread deadlocks with a UI thread stalled on Textual's bounded
+    writer queue (output backpressure) → total freeze + stale mode badge. It must
+    schedule via the UI loop's call_soon_threadsafe instead."""
+    class _FakeLoop:
+        def __init__(self): self.calls = []
+        def call_soon_threadsafe(self, fn, *a): self.calls.append((fn, a))
+
+    app = ZiroTUI(_FakeRunner())
+    loop = _FakeLoop()
+    app._ui_loop = loop
+    # Would raise/deadlock if it tried real call_from_thread off a running app.
+    app.call_from_thread = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must not block via call_from_thread"))
+    ev = {"type": "token", "chunk": "x"}
+    app._on_event_cross(ev)
+    assert loop.calls == [(app._on_event, (ev,))]
+
+
+def test_on_event_cross_noop_before_ui_loop():
+    """No UI loop captured yet (pre-mount / shutdown) → drop the event, never raise."""
+    app = ZiroTUI(_FakeRunner())
+    app._ui_loop = None
+    app._on_event_cross({"type": "token", "chunk": "x"})  # must not raise

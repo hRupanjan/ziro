@@ -95,6 +95,7 @@ async def chat(
     theme: str | None = None,
     think: str | None = None,
     flavour: str | None = None,
+    mode: str | None = None,
 ) -> None:
     from app.tui.theme import active, set_active, to_rich_theme
     # F26: lazy (pull the graph stack / torch) — keeps `import app.main` torch-free.
@@ -114,7 +115,7 @@ async def chat(
     # A3: an explicit thread_id means the launch flow resolved a thread to RESUME
     # (vs. minting a fresh one below) — used after the banner to replay its history.
     resumed = thread_id is not None
-    thread_id = thread_id or f"{user_id}_{profile.agent_id}_{uuid.uuid4().hex[:8]}"
+    thread_id = thread_id or uuid.uuid4().hex
     langfuse_handler = get_langfuse_handler()
     # Resolve the startup theme (flag > saved pref > carbon) before building the console.
     try:
@@ -151,6 +152,23 @@ async def chat(
                 session.reasoning_effort = think
             await session.rebuild_for_agent(profile.agent_id)
             session.switch_thread(thread_id)
+
+            # Modes (Spec B): --mode seeds this thread's mode AFTER the build (so
+            # modes_config is loaded) via set_mode — same persisted-state path as
+            # /mode / Shift+Tab, not a one-shot override like headless `mode=`.
+            # Unknown/disabled -> a stderr warning, agent default left in place.
+            if mode:
+                mcfg = session.modes_config
+                if mcfg is not None and mcfg.enabled and mcfg.by_name(mode):
+                    session.set_mode(mode)
+                else:
+                    import sys as _sys
+
+                    print(
+                        f"[ziro] mode '{mode}' is not defined for agent "
+                        f"'{profile.agent_id}' — staying on '{session.mode}'.",
+                        file=_sys.stderr,
+                    )
 
             # ---- F11 Voice I/O: build the session once, default OFF ----
             voice_cfg = profile.load_voice_config()
@@ -597,6 +615,26 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
                     reasoning_effort=getattr(args, "think", None), flavour=flavour_id,
                 )
                 async with runner.session():  # build graph; keep store/cp open
+                    # Modes (Spec B): --mode seeds THIS thread's mode after the
+                    # build (modes_config is loaded) via set_mode — same
+                    # persisted-state path as /mode / Shift+Tab. A stderr print
+                    # here is safe (never crashes the writer thread) — main.py's
+                    # _make_console_encoding_safe() already wrapped stdout/stderr
+                    # before this background thread started (see
+                    # tui-bg-thread-stdout-freeze).
+                    cli_mode = getattr(args, "mode", "") or ""
+                    if cli_mode:
+                        if runner.modes_config.enabled and runner.modes_config.by_name(cli_mode):
+                            runner.set_mode(cli_mode)
+                        else:
+                            import sys as _sys
+
+                            print(
+                                f"[ziro] mode '{cli_mode}' is not defined for "
+                                f"agent '{runner.profile.agent_id}' — staying "
+                                f"on '{runner.mode}'.",
+                                file=_sys.stderr,
+                            )
                     app.call_from_thread(app.attach_runner, runner)
                     while not stop.is_set():
                         await asyncio.sleep(0.1)
@@ -632,8 +670,11 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         flow_state=state,
         on_flow_complete=_on_flow_complete,
     )
+    resume_id: str | None = None
     try:
         app.run()  # paints the shell immediately; the engine attaches when built
+        r = getattr(app, "runner", None)
+        resume_id = getattr(r, "thread_id", None) if r else None
     finally:
         stop.set()
         graph_loop.call_soon_threadsafe(lambda: None)  # wake the hold loop
@@ -641,6 +682,9 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
             threads[0].join(timeout=5)
         else:
             graph_loop.close()  # flow never completed → nobody else closes it
+    if resume_id:
+        # Main thread, post-teardown (alt-screen released) — never from the graph bg thread.
+        print(f"\nResume:  ziro --resume {resume_id}")
     return True
 
 
@@ -675,49 +719,13 @@ def _maybe_prompt_trust() -> None:
         print("Left untrusted — project permissions/MCP/hooks/.env are ignored.\n")
 
 
-def main() -> None:
-    import json
-    import sys
-
-    # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
-    # the chat session (the common case), parsed by the argparse below.
-    argv = sys.argv[1:]
-    if argv and argv[0] == "init":
-        from app.cli.init import main as init_main
-
-        sys.argv = ["ziro init", *argv[1:]]
-        return init_main()
-    if argv and argv[0] == "agents":
-        from app.cli.manage_agents import main as agents_main
-
-        sys.argv = ["ziro agents", *argv[1:]]
-        return agents_main()
-    if argv and argv[0] == "plugin":
-        # F36: `ziro plugin {list|install|remove|enable|disable|update|info|marketplace}`
-        from app.cli.plugin import main as plugin_main
-
-        sys.argv = ["ziro plugin", *argv[1:]]
-        return plugin_main()
-    # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
-    # when a key is already configured. Strip the subcommand and keep parsing flags
-    # normally (e.g. `ziro setup --theme nord`).
-    setup_forced = False
-    if argv and argv[0] == "setup":
-        setup_forced = True
-        sys.argv = [sys.argv[0], *argv[1:]]
-    # `ziro flavour` forces the flavour picker open at launch — even for a returning
-    # user with a remembered flavour — so they can re-scope the session. Strip the
-    # subcommand and keep parsing flags normally (mirrors `ziro setup`).
-    flavour_forced = False
-    if argv and argv[0] == "flavour":
-        flavour_forced = True
-        sys.argv = [sys.argv[0], *argv[1:]]
-
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
     parser.add_argument("--user", default=None,
                         help="User ID (scopes long-term memory). Omit: last-used "
                              "user, or the first-run picker.")
-    parser.add_argument("--thread", default=None, help="Thread ID to resume a previous session")
+    parser.add_argument("--thread", "--resume", dest="thread", default=None,
+                        help="Thread ID to resume a previous session (alias: --resume).")
     parser.add_argument(
         "--agent",
         default=None,
@@ -762,7 +770,53 @@ def main() -> None:
         help="Flavour to launch (scopes agents/threads/memory). Omit to pick "
              "interactively when multiple are configured, or resume the last one.",
     )
-    args = parser.parse_args()
+    parser.add_argument(
+        "--mode", default="",
+        help="Execution mode to run in (agent-defined; Spec B). Empty = the "
+             "agent's default / the thread's stored mode. /mode to change live.",
+    )
+    return parser
+
+
+def main() -> None:
+    import json
+    import sys
+
+    # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
+    # the chat session (the common case), parsed by the argparse below.
+    argv = sys.argv[1:]
+    if argv and argv[0] == "init":
+        from app.cli.init import main as init_main
+
+        sys.argv = ["ziro init", *argv[1:]]
+        return init_main()
+    if argv and argv[0] == "agents":
+        from app.cli.manage_agents import main as agents_main
+
+        sys.argv = ["ziro agents", *argv[1:]]
+        return agents_main()
+    if argv and argv[0] == "plugin":
+        # F36: `ziro plugin {list|install|remove|enable|disable|update|info|marketplace}`
+        from app.cli.plugin import main as plugin_main
+
+        sys.argv = ["ziro plugin", *argv[1:]]
+        return plugin_main()
+    # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
+    # when a key is already configured. Strip the subcommand and keep parsing flags
+    # normally (e.g. `ziro setup --theme nord`).
+    setup_forced = False
+    if argv and argv[0] == "setup":
+        setup_forced = True
+        sys.argv = [sys.argv[0], *argv[1:]]
+    # `ziro flavour` forces the flavour picker open at launch — even for a returning
+    # user with a remembered flavour — so they can re-scope the session. Strip the
+    # subcommand and keep parsing flags normally (mirrors `ziro setup`).
+    flavour_forced = False
+    if argv and argv[0] == "flavour":
+        flavour_forced = True
+        sys.argv = [sys.argv[0], *argv[1:]]
+
+    args = _build_parser().parse_args()
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
@@ -793,6 +847,7 @@ def main() -> None:
                 user_id=user_id, message=msg, thread_id=args.thread,
                 agent=args.agent, attach=args.attach,
                 reasoning_effort=getattr(args, "think", None),
+                mode=getattr(args, "mode", "") or None,
                 flavour=flavour,
             ))
         except Exception as exc:  # noqa: BLE001 — match chat_once's error contract
@@ -830,6 +885,7 @@ def main() -> None:
                 theme=args.theme,
                 think=args.think,
                 flavour=flavour_id,
+                mode=getattr(args, "mode", "") or None,
             )
         )
     except KeyboardInterrupt:

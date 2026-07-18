@@ -17,6 +17,17 @@ from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
+_SOFT_BUDGET_NUDGE = (
+    "\n\n## Tool-call budget\n"
+    "You have made {n} tool-call rounds this turn. Wrap up and give the user "
+    "your final answer now unless another tool call is truly necessary.\n"
+)
+_HARD_BUDGET_NUDGE = (
+    "\n\n## Tool-call budget\n"
+    "Tool-call budget reached ({n} rounds). No further tools are available "
+    "this turn — respond now with your best answer from what you already have.\n"
+)
+
 
 def _schema_bytes(tools: list) -> int:
     """Approximate JSON-schema size in bytes for the given tools (proxy for token cost)."""
@@ -176,6 +187,28 @@ def _pair_tool_calls(messages: list) -> list:
     return out
 
 
+def tool_round_count(msgs) -> int:
+    """Count AI messages carrying tool_calls since the last real user message.
+
+    A "round" is one AI turn that requested one or more tools (a parallel
+    fan-out counts once). The count is scoped to the current user turn: a real
+    HumanMessage ends the scan, but our own injected nudges
+    (``reprompt_nudge`` / ``budget_nudge``) are skipped so they don't look like
+    a new turn. No persisted counter needed — same self-resetting approach as
+    ``_empty_reply_streak``.
+    """
+    n = 0
+    for m in reversed(msgs):
+        if getattr(m, "type", None) == "human":
+            ak = getattr(m, "additional_kwargs", None) or {}
+            if ak.get("reprompt_nudge") or ak.get("budget_nudge"):
+                continue
+            break
+        if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
+            n += 1
+    return n
+
+
 def make_agent_node(
     llm,
     registry: ToolRegistry,
@@ -184,6 +217,9 @@ def make_agent_node(
     store: BaseStore,
     profile=None,
     runner=None,
+    modes_config=None,
+    soft_budget: int | None = None,
+    hard_budget: int | None = None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
@@ -231,6 +267,25 @@ def make_agent_node(
         already_bound = {t.name for t in core_tools + meta_tools}
         active = [t for t in active if t.name not in already_bound]
         tools = core_tools + meta_tools + active
+
+        # Per-turn tool-round budget (tool_policy.yaml). Hard first: at/above the
+        # hard budget, offer NO tools so the reply cannot contain tool_calls →
+        # guaranteed termination (a blank reply then rides the existing
+        # empty-reply reprompt/fallback). Soft: keep tools, append an advisory
+        # note. Both None → skipped entirely (byte-identical to pre-budget).
+        _budget_note = ""
+        if soft_budget or hard_budget:
+            _rounds = tool_round_count(state["messages"])
+            if hard_budget and hard_budget > 0 and _rounds >= hard_budget:
+                if soft_budget and hard_budget <= soft_budget:
+                    logger.warning(
+                        "tool-round budgets overlap (hard={} <= soft={}); hard wins",
+                        hard_budget, soft_budget,
+                    )
+                tools = []
+                _budget_note = _HARD_BUDGET_NUDGE.format(n=_rounds)
+            elif soft_budget and soft_budget > 0 and _rounds >= soft_budget:
+                _budget_note = _SOFT_BUDGET_NUDGE.format(n=_rounds)
 
         # Observability: log per-turn tool binding metrics
         try:
@@ -303,6 +358,20 @@ def make_agent_node(
             mem_cfg, config["configurable"].get("workspace"), bool(cfg.get("subagent_depth"))
         )
 
+        # Modes (Task 6): fold the active mode's system-prompt note in beside
+        # AGENTS.md/project-memory — same top-level-only gate (subagent_depth;
+        # resolve_spec also forces passthrough for a subagent config via its own
+        # `scoped_skills` check, so this is belt-and-suspenders). Never break a
+        # turn on this: a disabled/missing modes config resolves to passthrough,
+        # whose note is "".
+        mode_note = ""
+        if not cfg.get("subagent_depth"):
+            from ziro.permissions.mode import resolve_spec
+
+            spec = resolve_spec(config, modes_config)
+            if spec.note:
+                mode_note = "\n## Mode\n" + spec.note + "\n"
+
         prompt = BASE_SYSTEM.format(
             intro=intro,
             memories=memory_str,
@@ -311,6 +380,8 @@ def make_agent_node(
             project_instructions=project_instructions,
             project_memory=project_memory,
         )
+        if mode_note:
+            prompt = prompt + mode_note
         custom = agent_cfg.get("system_prompt", "")
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
@@ -347,6 +418,9 @@ def make_agent_node(
                 "you make progress; keep at most one task in_progress.\n"
                 + todos_block
             )
+
+        if _budget_note:
+            prompt = prompt + _budget_note
 
         system = SystemMessage(content=prompt)
 
@@ -475,6 +549,7 @@ def make_dynamic_tool_node(
     runner=None,
     permission_policy=None,
     store: BaseStore | None = None,
+    modes_config=None,
 ):
     """Dispatch tool calls against the turn's active tool set.
 
@@ -493,6 +568,12 @@ def make_dynamic_tool_node(
     dispatch. ``deny`` returns an error ``ToolMessage`` (same shape as the
     "not active" path); ``ask`` raises the shared F02 HITL interrupt and only runs
     on approval (grant remembered per scope). ``None`` → no gate (today's behavior).
+
+    Modes: ``modes_config`` (an agent's ``modes_policy.yaml``) is resolved per-call
+    to a ``ModeSpec`` via ``resolve_spec`` (thread mode, or passthrough for a
+    subagent / disabled config) and layered onto the F06 verdict via ``apply_mode``.
+    ``None`` (or a disabled/subagent config) resolves to the passthrough spec, which
+    is byte-equivalent to the old bare ``check_permission``/``evaluate`` call.
     """
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
@@ -509,6 +590,7 @@ def make_dynamic_tool_node(
     # is supplied (tests / offline) the gate is skipped entirely (zero overhead).
     _perm_policy = permission_policy
     _perm_store = store
+    _modes_config = modes_config
 
     async def dynamic_tool_node(state: AgentState, config: RunnableConfig):
         active_names = state.get("active_tools", [])
@@ -602,15 +684,14 @@ def make_dynamic_tool_node(
             # ── F06 permission gate (resolve qualified name, then allow/deny/ask) ──
             if _perm_policy is not None:
                 source = tool_source
-                from ziro.permissions.gate import check_permission, redact_args
+                from ziro.permissions.gate import redact_args
+                from ziro.permissions.mode import apply_mode, resolve_spec
 
-                decision = check_permission(
-                    _perm_policy,
-                    qname,
-                    source,
-                    thread_grants=set(state.get("tool_permissions", [])),
-                    durable_grants=durable_grants,
-                )
+                spec = resolve_spec(config, _modes_config)
+                mut = _modes_config.mutating_globs if _modes_config else ("fs_write:*", "shell:*")
+                decision = apply_mode(
+                    _perm_policy, spec, qname, source,
+                    set(state.get("tool_permissions", [])), durable_grants, tuple(mut))
                 if decision.action == "deny":
                     out_messages.append(
                         ToolMessage(

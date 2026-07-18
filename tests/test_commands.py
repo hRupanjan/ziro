@@ -729,6 +729,7 @@ def test_clear_touches_only_thread_and_config():
     old_thread = s.thread_id
     s.clear_thread()
     assert s.thread_id != old_thread
+    assert "_" not in s.thread_id and len(s.thread_id) == 32  # pure UUID, no user/agent prefix
     # llm/registry/graph identity unchanged
     assert s.llm == "LLM" and s.tool_registry == "REG" and s.graph == "GRAPH"
 
@@ -893,12 +894,15 @@ def test_both_entry_points_use_register_builtins():
     # so there is deliberately no /flavour command. F40 adds /reload-skills; F42
     # adds /plugins + /reload-plugins; /new is the dedicated spelling of
     # /thread new (2026-07-15); /memory (D8) lists/forgets project-memory facts;
-    # /scratch (2026-07-16) lists/clears the thread's tmp:// scratch dir (21).
+    # /scratch (2026-07-16) lists/clears the thread's tmp:// scratch dir (21);
+    # /sidebar (Task 6) toggles the TUI's right pane (default off). /mode
+    # (Task 9, Spec B) shows/switches the agent's execution mode.
     assert {c.name for c in r1.all()} == {
         "help", "agent", "thread", "model", "img", "save", "quit",
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
-        "plugins", "reload-plugins", "new", "memory", "scratch",
+        "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
+        "mode",
     }
 
 

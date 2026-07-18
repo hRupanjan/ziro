@@ -12,13 +12,39 @@ Screen {
     height: 1fr;
 }
 
-/* Identity strip: wordmark + session, with an amber hairline underneath.
-   height 2 = one row of text + the border-bottom rule (height 1 clips the text). */
+/* Two-stage identity strip with an amber hairline underneath. height 3 = two
+   rows of text + the border-bottom rule. Upper row: ZIRO · version · flavour ›
+   agent. Lower row (#header-meta): workspace (left) + context badge (right). */
 #header {
-    height: 2;
-    padding: 0 2;
+    height: 3;
     border-bottom: solid $primary;
     background: $background;
+}
+#header-top {
+    height: 1;
+}
+#header-brand {
+    width: 1fr;
+    padding: 0 2;
+    content-align: left middle;
+}
+#header-identity {
+    width: auto;
+    padding: 0 2;
+    content-align: right middle;
+}
+#header-meta {
+    height: 1;
+}
+#header-ws {
+    width: 1fr;
+    padding: 0 2;
+    content-align: left middle;
+}
+#header-context {
+    width: auto;
+    padding: 0 2;
+    content-align: right middle;
 }
 
 #transcript {
@@ -69,9 +95,8 @@ Screen {
     padding: 0 1;
 }
 
-/* Right pane is now a column: a scrollable list region + a docked gauge. The
-   border-left + width live on the container; padding moves to the children so the
-   gauge's hairline rule can span the full pane width. */
+/* Right pane is list-only: a single scrollable region. Border-left + width live
+   on the container; padding lives on the child. */
 #side {
     width: 32;
     height: 1fr;
@@ -80,7 +105,7 @@ Screen {
 }
 
 #side-scroll {
-    height: 1fr;                     /* take all the room the gauge doesn't */
+    height: 1fr;
     padding: 1 2;
     background: $background;
 }
@@ -95,20 +120,6 @@ Screen {
     background: $panel;
     color: $text-muted;
     padding: 0 2;
-}
-
-/* F16: context-usage gauge — bottom-right, one row above the footer. Hidden by the
-   widget (display:none) until usage >= REVEAL_PCT, so it costs nothing when idle. */
-/* F16 gauge — docked at the BOTTOM of the right pane, under a quiet hairline.
-   In column flow now (no overlay), so it never covers the input or transcript. */
-#context-meter {
-    dock: bottom;
-    height: auto;
-    width: 1fr;
-    padding: 1 2;
-    border-top: solid $secondary;   /* separates the gauge from the scrolling list */
-    background: $background;
-    color: $text-muted;
 }
 
 /* ---- Shared modal chrome ------------------------------------------------
@@ -147,8 +158,8 @@ ModalScreen Button:focus { text-style: bold reverse; }
    box never centered on the SCREEN. Same idiom as WizardScreen/the F28
    pickers' DEFAULT_CSS; added here (not per-class DEFAULT_CSS) since these
    classes' box CSS already lives in this shared sheet. */
-ApprovalModal, QuestionModal, SkillsModal, McpPanel, McpToolsModal, OAuthPromptModal,
-PluginPanel, PluginInfoModal {
+ApprovalModal, QuestionModal, PlanApprovalModal, SkillsModal, McpPanel, McpToolsModal,
+OAuthPromptModal, PluginPanel, PluginInfoModal {
     align: center middle;
 }
 
@@ -180,6 +191,15 @@ PluginPanel, PluginInfoModal {
 .question-modal {
     width: 78;
     max-height: 90%;
+}
+/* PlanApprovalModal (modes plan gate) — same wide+scrollable treatment as
+   .question-modal, since a plan can run many lines of Markdown. */
+.plan-modal {
+    width: 78;
+    max-height: 90%;
+}
+#plan-body {
+    padding: 1 0;
 }
 .question-block {
     height: auto;

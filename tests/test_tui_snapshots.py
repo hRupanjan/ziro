@@ -9,9 +9,34 @@ from __future__ import annotations
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 from typing import Any
 
+import pytest
+
 from app.tui.app import ZiroTUI
+
+
+@pytest.fixture(autouse=True)
+def _deterministic_header(monkeypatch):
+    """Pin the environment-dependent header cells so the SVG baselines are portable
+    across machines and CI. The two-stage header renders the live workspace path
+    (``resolve_workspace_root``) and the version badge (``_ziro_version``) — both differ
+    per checkout (``/mnt/d/…`` vs ``/home/runner/work/…`` vs ``d:\\…``, and the vcs
+    version) — and the terminal title reads the real thread index. Stub all three to
+    fixed values so every environment renders byte-identical output."""
+    import app.tui.widgets as widgets
+    import ziro.core.paths as paths
+    import ziro.state.threads_index as threads_index
+
+    # PurePosixPath (not Path): the header renders str(resolve_workspace_root()), and
+    # a native Path stringifies with OS separators (\workspace\ziro on Windows,
+    # /workspace/ziro on the Linux CI runner) — the ONE byte that differed and broke
+    # CI. PurePosixPath forces forward slashes on every OS.
+    monkeypatch.setattr(paths, "resolve_workspace_root",
+                        lambda *a, **k: PurePosixPath("/workspace/ziro"))
+    monkeypatch.setattr(widgets, "_ziro_version", lambda: "v0.0.0")
+    monkeypatch.setattr(threads_index, "load_index", lambda *a, **k: {})
 
 
 @dataclass
@@ -68,6 +93,7 @@ def test_sidepane_populated(snap_compare):
     from app.tui.messages import StateChanged
 
     async def run_before(pilot):
+        pilot.app.action_toggle_sidebar()  # hidden by default (Task 6) — show it
         pilot.app.post_message(StateChanged(
             todos=[
                 {"content": "Search the corpus", "status": "done"},

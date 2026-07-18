@@ -21,7 +21,6 @@ from __future__ import annotations
 
 from ziro.permissions.gate import redact_args
 from ziro.permissions.models import PermissionRequest
-from ziro.permissions.policy import evaluate
 from ziro.permissions.store import load_durable_grants
 
 
@@ -39,7 +38,18 @@ def make_permission_pre_tool_hook(policy, store):
         thread = set((ctx.state or {}).get("tool_permissions", []))
         durable = load_durable_grants(store, user_id, agent_id) if store is not None else set()
 
-        d = evaluate(policy, qname, source, thread, durable)
+        from ziro.permissions.mode import apply_mode, resolve_spec
+
+        # The pre_tool hook has no modes_config handle → passthrough unless the node
+        # gate already applied the overlay (the node is the authoritative overlay
+        # site — see ziro/graph/nodes.py). This hook keeps deny/allow parity for
+        # callers that use it standalone (Phase 3 parity, see module docstring).
+        # WARNING: this hook is currently unregistered (dead). If you ever wire it
+        # as a real pre_tool hook, thread modes_config through here first — a
+        # passthrough spec re-denies/re-asks exactly what the node's auto/plan mode
+        # just lifted, silently breaking auto and plan modes.
+        spec = resolve_spec({"configurable": cfg}, None)
+        d = apply_mode(policy, spec, qname, source, thread, durable, ("fs_write:*", "shell:*"))
         if d.action == "allow":
             return HookDecision(verb="allow", reason=d.reason)
         if d.action == "deny":

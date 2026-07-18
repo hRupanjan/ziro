@@ -32,7 +32,7 @@ def test_rebuild_for_user_swaps_scope_and_thread(iso):
     s = _session()
     asyncio.run(s.rebuild_for_user("newbie"))
     assert s.user_id == "newbie"
-    assert s.thread_id.startswith("newbie_default_")      # fresh thread, new scope
+    assert "_" not in s.thread_id and len(s.thread_id) == 32  # fresh thread, pure UUID
     assert s.config["configurable"]["user_id"] == "newbie"
     assert users.last_user() == "newbie"
 
@@ -161,7 +161,8 @@ def test_thread_new_starts_fresh(iso):
     old = s.thread_id
     res = _thread(s, "new", Console())
     assert res.handled
-    assert s.thread_id != old and s.thread_id.startswith("old_default_")
+    assert s.thread_id != old
+    assert "_" not in s.thread_id and len(s.thread_id) == 32  # pure UUID
 
 
 def test_thread_raw_id_fallback(iso):
@@ -238,7 +239,7 @@ async def test_chat_session_delete_thread_current_thread_starts_fresh(iso, monke
 
     assert ok is True
     assert s.thread_id != old
-    assert s.thread_id.startswith("old_default_")
+    assert "_" not in s.thread_id and len(s.thread_id) == 32  # pure UUID
 
 
 def test_thread_delete_command_confirms_and_queues_delete(iso, monkeypatch):

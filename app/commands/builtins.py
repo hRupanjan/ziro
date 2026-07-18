@@ -123,7 +123,8 @@ def is_stop_command(line: str) -> bool:
 # Shared so every front-end agrees on the set.
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
-    "user", "voice", "agent", "model", "capability", "cap", "new",
+    "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
+    "mode",
 })
 
 
@@ -563,6 +564,38 @@ def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _mode(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/mode [name]: show or switch this agent's execution mode (Spec B).
+
+    Bare /mode prints the current mode + the agent's list (marking the active
+    one); an unknown name errors, listing the valid ones. A mode-free agent (no
+    modes_policy.yaml, or one that's disabled/empty) gets a one-line hint —
+    /mode is a no-op knob for it, same as Shift+Tab. Purely synchronous (no
+    pending_coro): unlike /think or /model this never rebuilds anything — the
+    live permission gate re-reads the persisted mode on the next tool-eval.
+    Duck-types identically against ``ChatSession`` (REPL) and ``TurnRunner``
+    (TUI, via the generic CommandRegistry fall-through in app/tui/app.py) —
+    both expose ``modes_config`` / ``mode`` / ``set_mode``."""
+    cfg = session.modes_config
+    if cfg is None or not cfg.enabled or not cfg.modes:
+        console.print("[dim]This agent has no execution modes.[/dim]")
+        return CommandResult()
+    if not arg:
+        listing = ", ".join(
+            f"*{m.name}*" if m.name == session.mode else m.name for m in cfg.modes
+        )
+        console.print(f"[dim]Current mode: {session.mode}. Available: {listing}.[/dim]")
+        return CommandResult()
+    name = arg.strip()
+    if cfg.by_name(name) is None:
+        valid = ", ".join(m.name for m in cfg.modes)
+        console.print(f"[yellow]Unknown mode: {name}. Choose one of: {valid}.[/yellow]")
+        return CommandResult()
+    session.set_mode(name)
+    console.print(f"[green]Mode → '{name}'.[/green]")
+    return CommandResult()
+
+
 def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """REPL /settings: numbered sections over input(); persists via env_store,
     then queues the safe live rebinds (key/model → llm rebuild; langfuse →
@@ -572,7 +605,8 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
     from ziro.state.env_store import persist_env, read_env_file
 
     console.print("[bold]Settings[/bold]  1. api key  2. default model  "
-                  "3. langfuse  4. database url  (Enter = done)")
+                  "3. langfuse  4. database url  5. show thread id in footer  "
+                  "(Enter = done)")
     picked = (arg or input("Section [done]: ")).strip()
     if picked == "1":
         key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
@@ -607,7 +641,27 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
         persist_env({"DATABASE_URL": url})
         console.print("[yellow]DATABASE_URL saved — applies on the next launch "
                       "(the persistence backend cannot hot-swap).[/yellow]")
+    elif picked == "5":
+        from ziro.core.ui_prefs import get_show_thread_in_footer, set_show_thread_in_footer
+
+        current = get_show_thread_in_footer()
+        ans = input(f"Show thread id in footer [{'on' if current else 'off'}] "
+                     "(on/off, Enter keeps): ").strip().lower()
+        if ans in ("on", "off"):
+            set_show_thread_in_footer(ans == "on")
+            console.print(f"[dim]show thread id in footer → {ans}[/dim]")
     return CommandResult(handled=True)
+
+
+def _sidebar(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/sidebar: TUI-only — toggles the right pane (todos / tools / plugins).
+
+    The REPL has no side pane to toggle (see ZiroTUI.action_toggle_sidebar, wired
+    directly in ZiroTUI._handle_command since it needs the live app instance, not
+    the session); recognised here only so /help and chat_once's command surface
+    know the name and print a redirect instead of "Unknown command"."""
+    console.print("[dim]/sidebar is TUI-only (Ctrl+G there toggles it).[/dim]")
+    return CommandResult()
 
 
 def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
@@ -1194,6 +1248,10 @@ def register_builtins(registry: CommandRegistry) -> None:
                 usage="/think <high|medium|low|off>", category="config")
     )
     registry.register(
+        Command("mode", "Show / switch the agent's execution mode.", _mode,
+                usage="/mode [name]", interactive_only=True, category="config")
+    )
+    registry.register(
         Command("voice", "Toggle push-to-talk voice I/O.", _voice,
                 usage="/voice [on|off]", interactive_only=True, category="tools")
     )
@@ -1204,6 +1262,10 @@ def register_builtins(registry: CommandRegistry) -> None:
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
                 usage="/mcp [server]", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("sidebar", "Toggle the side pane (todos / tools / plugins).",
+                _sidebar, usage="/sidebar", interactive_only=True, category="tools")
     )
     registry.register(
         Command("capability", "List / add / remove a capability.", _capability,

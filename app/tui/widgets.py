@@ -23,6 +23,7 @@ from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
 from app.tui.theme import active
+from ziro.core.ui_prefs import get_show_thread_in_footer
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -47,6 +48,23 @@ def escape_markup(value: object) -> str:
     literal ``[`` in Textual markup) is the robust fix; verified through the real
     ``Static.update`` path against both escape helpers, which do NOT prevent the crash."""
     return str(value).replace("[", r"\[")
+
+
+_VERSION_CACHE: str | None = None
+
+
+def _ziro_version() -> str:
+    """Short ``vMAJOR.MINOR.PATCH`` badge from ziro-core's version. Cached; never
+    raises (a source checkout without version metadata → ``vdev``)."""
+    global _VERSION_CACHE
+    if _VERSION_CACHE is not None:
+        return _VERSION_CACHE
+    try:
+        from ziro import __version_tuple__ as vt
+        _VERSION_CACHE = "v" + ".".join(str(x) for x in vt[:3])
+    except Exception:  # noqa: BLE001 — no metadata / editable checkout
+        _VERSION_CACHE = "vdev"
+    return _VERSION_CACHE
 
 
 class ChatInput(TextArea):
@@ -100,11 +118,56 @@ class ChatInput(TextArea):
         await super()._on_key(event)
 
 
-class HeaderBar(Static):
-    """Top identity strip: ``ZIRO`` wordmark + ``agent / model`` (steel, dim).
+class HeaderWorkspace(Static):
+    """Left header region: the workspace path, middle-truncated to keep the drive +
+    basename visible (``d:\\…\\deepagent_test``). Static after mount."""
 
-    The accent rule beneath it lives in the stylesheet (``#header`` border-bottom),
-    so this widget only renders the one line of text. Colors follow the active theme."""
+    last_text: str = ""
+    _path: str = ""
+    MAX = 40  # target character width before eliding
+
+    def _bind_store(self, store: "UIStore") -> None:
+        """Re-bake the muted color when the theme changes (mirrors HeaderBar)."""
+        self.watch(
+            store, "theme",
+            lambda _v: self.set_path(self._path) if self._path else None,
+            init=False,
+        )
+
+    def set_path(self, path: str) -> None:
+        self._path = str(path)
+        text = self._elide(self._path)
+        muted = active().muted
+        self.last_text = f"[{muted}]{escape_markup(text)}[/{muted}]"
+        self.update(self.last_text)
+
+    def _elide(self, s: str) -> str:
+        if len(s) <= self.MAX:
+            return s
+        keep = self.MAX - 1  # room for the ellipsis
+        head = keep // 2
+        tail = keep - head
+        return f"{s[:head]}…{s[-tail:]}"
+
+
+class HeaderBrand(Static):
+    """Upper-LEFT header cell: the ``ZIRO`` wordmark + version. Static after mount —
+    the version is fixed for the process, so there is nothing to re-render (``dim`` is
+    a theme-independent style, so no theme watcher is needed either)."""
+
+    last_text: str = ""
+
+    def on_mount(self) -> None:
+        self.last_text = f"[b]ZIRO[/b] [dim]{_ziro_version()}[/dim]"
+        self.update(self.last_text)
+
+
+class HeaderBar(Static):
+    """Upper-RIGHT header cell: ``<flavour> › <agent>`` (the session identity).
+
+    The model, provider, and effort are deliberately omitted — the footer already
+    carries them. The wordmark + version live in :class:`HeaderBrand` (upper-left);
+    this cell is right-aligned by the stylesheet. Colors follow the active theme."""
 
     last_text: str = ""
 
@@ -127,20 +190,18 @@ class HeaderBar(Static):
     def set_session(self, *, agent: str, model: str,
                     effort: str | None = None, flavour: str | None = None,
                     provider: str | None = None) -> None:
-        # Escape EVERY '[' in data (agent/model/flavour/provider/effort) — see
-        # ``escape_markup``; only our literal tags below are markup.
+        # Upper-right identity: ``<flavour> › <agent>``. Model/provider/effort are
+        # DELIBERATELY omitted — the footer already carries them, so repeating them
+        # here is pure noise; the wordmark+version live in HeaderBrand. They stay in
+        # the signature so the store binding (and existing callers) don't change.
+        # Escape EVERY '[' in data — see ``escape_markup``; only our tags are markup.
+        del model, effort, provider  # intentionally unused (kept in signature)
         primary = active().primary
         steel = active().secondary
-        eff = f" [dim]·[/dim] [dim]think: {escape_markup(effort)}[/dim]" if effort else ""
-        # The flavour is the top-level container — show it as an amber badge before
-        # the agent it scopes (``flavour › agent / model``). Omitted when unset.
+        # The flavour is the top-level container — an amber badge before the agent it
+        # scopes (``flavour › agent``). Omitted when unset.
         fl = f"[b][{primary}]{escape_markup(flavour)}[/{primary}][/b] [dim]›[/dim] " if flavour else ""
-        prov = f" [dim]({escape_markup(provider)})[/dim]" if provider else ""
-        text = (
-            f"[b]ZIRO[/b]    {fl}"
-            f"[{steel}]{escape_markup(agent)}[/{steel}] [dim]/[/dim] "
-            f"[dim]{escape_markup(model)}[/dim]{prov}{eff}"
-        )
+        text = f"{fl}[{steel}]{escape_markup(agent)}[/{steel}]"
         self.last_text = text
         self.update(text)
 
@@ -647,8 +708,8 @@ class CommandSuggestions(Static):
 
 
 class StatusFooter(Static):
-    """``agent · thread · model · tokens``. Usage read from stream ``values`` if
-    present; otherwise the static session line is shown."""
+    """``agent · thread · model · think``. Token usage is NOT shown here — the
+    top-right context badge in the header is the single source for it."""
 
     #: Last text passed to ``update`` — exposed for tests/inspection.
     last_text: str = ""
@@ -656,15 +717,13 @@ class StatusFooter(Static):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._session_line: str = ""
-        # The footer renders three independent concerns into one line: the startup
-        # indicator (prefix), the session identity, and the token usage (suffix).
-        # They are kept as state and re-composed on every change so none clobbers the
-        # others — e.g. a startup tick must not wipe the live token count.
+        # The footer renders two independent concerns into one line: the startup
+        # indicator (prefix) and the session identity. They are kept as state and
+        # re-composed on every change so a startup tick never wipes the identity.
         self._startup: dict | None = None
-        self._usage: int | str | None = None
 
     def _bind_store(self, store: "UIStore") -> None:
-        """Repaint session identity and usage from the store."""
+        """Repaint session identity from the store."""
         def _session(_v: object = None) -> None:
             self.set_session(
                 agent=store.agent_name or "—",
@@ -672,21 +731,18 @@ class StatusFooter(Static):
                 model=store.model or "—",
                 effort=store.effort or "default",
                 provider=store.provider or None,
+                mode_badge=store.mode_badge,
+                mode_color=store.mode_color,
             )
-            if store.used_tokens is not None:
-                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
-        for field in ("agent_name", "thread", "model", "effort", "provider"):
+        for field in ("agent_name", "thread", "model", "effort", "provider",
+                      "mode", "mode_badge", "mode_color"):
             self.watch(store, field, _session, init=False)
-        def _on_tokens(_v: object = None) -> None:
-            if store.used_tokens is not None:
-                self.update_usage({"usage": {"total_tokens": store.used_tokens}})
-        self.watch(store, "used_tokens", _on_tokens, init=False)
         self.watch(
             store, "startup",
             lambda _v: self.set_startup(store.startup),
             init=False,
         )
-        # Re-render with the new palette when the theme changes (update_usage /
+        # Re-render with the new palette when the theme changes (set_session /
         # set_startup bake active() colors into markup on every call).
         self.watch(store, "theme", _session, init=False)
 
@@ -695,14 +751,24 @@ class StatusFooter(Static):
         self.update(text)
 
     def set_session(self, *, agent: str, thread: str, model: str,
-                    effort: str | None = None, provider: str | None = None) -> None:
+                    effort: str | None = None, provider: str | None = None,
+                    mode_badge: str = "", mode_color: str | None = None) -> None:
         # Escape EVERY '[' in data (thread title / agent / model / …) — see
         # ``escape_markup``: rich/textual escape helpers under-escape a lone '[Context:'
         # and Textual's visualize parser then crashes the footer.
         eff = f"  |  think: {escape_markup(effort or 'default')}"
         prov = f" ({escape_markup(provider)})" if provider else ""
+        th = f"thread: {escape_markup(thread)}  |  " if get_show_thread_in_footer() else ""
+        # Task 8: the mode badge (e.g. "[PLAN]"), left of "agent:". mode_color is a
+        # theme-SLOT name (resolved fresh from active() so it follows a theme
+        # switch); hidden entirely (a plain passthrough mode) when either is empty.
+        badge = ""
+        if mode_badge and mode_color:
+            color = getattr(active(), mode_color, None)
+            if color:
+                badge = f"[{color}]\\[{escape_markup(mode_badge)}][/{color}]  "
         self._session_line = (
-            f"agent: {escape_markup(agent)}  |  thread: {escape_markup(thread)}  |  "
+            f"{badge}agent: {escape_markup(agent)}  |  {th}"
             f"model: {escape_markup(model)}{prov}{eff}"
         )
         self._recompose()
@@ -712,10 +778,6 @@ class StatusFooter(Static):
         while background startup work is in flight; cleared once ``ready`` (or no
         status). Honest progress — never implies wrong data."""
         self._startup = status
-        self._recompose()
-
-    def update_usage(self, values: dict) -> None:
-        self._usage = self._read_usage(values)
         self._recompose()
 
     def _startup_prefix(self) -> str | None:
@@ -744,39 +806,19 @@ class StatusFooter(Static):
         return f"[{amber}]● {' · '.join(parts)}…[/{amber}]"
 
     def _recompose(self) -> None:
-        """Compose the three concerns — startup prefix, session line, token suffix —
-        into one line. Each is independent state, so a change to one (e.g. a startup
-        tick) never clobbers another (e.g. the live token count)."""
+        """Compose the two concerns — startup prefix + session line — into one line.
+        Each is independent state, so a startup tick never clobbers the identity."""
         line = self._session_line
-        if self._usage is not None:
-            amber = active().primary
-            line = f"{line}  [dim]|[/dim]  [{amber}]tokens: {self._usage}[/{amber}]"
         prefix = self._startup_prefix()
         if prefix:
             line = f"{prefix}  [dim]|[/dim]  {line}"
         self._set(line)
 
-    @staticmethod
-    def _read_usage(values: dict) -> int | str | None:
-        # Numeric extraction is shared with the ContextMeter via read_total_tokens
-        # (single source of the numerator). The footer keeps its richer string
-        # fallback (k=v pairs) for a dict-shaped usage with no total.
-        total = read_total_tokens(values)
-        if total is not None:
-            return total
-        if not isinstance(values, dict):
-            return None
-        for key in ("usage", "token_usage", "usage_metadata"):
-            u = values.get(key)
-            if isinstance(u, dict):
-                return ", ".join(f"{k}={v}" for k, v in u.items())
-        return None
-
 
 def read_total_tokens(values: dict) -> int | None:
     """Extract the total-token count from a stream ``values`` payload, tolerant of
     the ``usage`` / ``token_usage`` / ``usage_metadata`` shapes. Single source of the
-    numerator for the footer (absolute) and the ContextMeter (% of budget). Returns
+    numerator for the footer (absolute) and the ContextBadge (% of budget). Returns
     ``None`` when no numeric total is present (e.g. a k=v-only usage dict), so the
     meter stays hidden — fail-safe (F16)."""
     if not isinstance(values, dict):
@@ -837,20 +879,23 @@ def _tokens_from_messages(messages: object) -> int | None:
     return None
 
 
-class ContextMeter(Static):
-    """Bottom-right context-usage gauge (F16). Hidden under ``REVEAL_PCT`` of the
-    usable input budget; revealed at/above it, ramping amber → red toward the
-    compaction trigger. Read-only: it paints a count the stream already produced
-    against the budget math (``window.py``) the compaction layer already owns, so the
-    bar's red line is the real compaction line. The footer keeps the absolute count;
-    the meter shows the percentage of the usable budget — they complement."""
+def _fmt_tokens(n: int) -> str:
+    """Compact token count: 25000 → '25K', 1_200_000 → '1.2M', 900 → '900'."""
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M"
+    if n >= 1_000:
+        return f"{round(n / 1_000)}K"
+    return str(n)
 
-    #: Below this fraction of the usable budget the meter is hidden entirely.
-    REVEAL_PCT = 0.5
-    #: Rendered bar width in cells (sized to the right pane's inner width).
-    WIDTH = 20
 
-    #: Last text passed to ``update`` — exposed for tests/inspection.
+class ContextBadge(Static):
+    """Top-right context indicator: ``<used> / <budget>`` always visible once usage
+    is known; the hover tooltip carries the full gauge (bar + pct + compaction line).
+    Single source for context usage — replaces the old bottom ContextMeter. Read-only:
+    it paints a count the stream already produced against the same budget math
+    (``window.py``) the compaction layer owns."""
+
+    WIDTH = 20  # gauge bar width, in cells (tooltip only)
     last_text: str = ""
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -860,69 +905,34 @@ class ContextMeter(Static):
         self._provider: str | None = None
 
     def on_mount(self) -> None:
-        self.display = False  # nothing to show until usage is known and >= 50%
+        self.display = False  # nothing until usage is known
 
     def _bind_store(self, store: "UIStore") -> None:
-        """Repaint the context gauge when token usage changes."""
-        self.watch(
-            store, "used_tokens",
-            lambda _v: self.update_usage(store.used_tokens),
-            init=False,
-        )
+        self.watch(store, "used_tokens",
+                   lambda _v: self.update_usage(store.used_tokens), init=False)
 
-    def configure(
-        self, *, model: str | None, cfg: "CompactionConfig", provider: str | None = None,
-    ) -> None:
-        """Bind the active model + provider + the agent's compaction config (called on
-        mount and on every /agent or /model switch, so the denominator tracks the
-        session)."""
-        self._model = model
-        self._cfg = cfg
-        self._provider = provider
+    def configure(self, *, model: str | None, cfg: "CompactionConfig",
+                  provider: str | None = None) -> None:
+        self._model, self._cfg, self._provider = model, cfg, provider
 
     def update_usage(self, used_tokens: int | None) -> None:
-        """Recompute + repaint from a usage total (or hide if usage is unknown).
-
-        ``used_tokens`` is the figure ``read_total_tokens`` already extracted — we do
-        NOT re-tokenize. Cheap enough to call on every stream ``values`` tick."""
         from ziro.compaction.window import resolve_budget_gauge
 
         if used_tokens is None or self._cfg is None:
             self.display = False
             return
-        gauge = resolve_budget_gauge(used_tokens, self._model, self._cfg, self._provider)
-        if gauge.used_pct < self.REVEAL_PCT:
-            self.display = False
-            return
+        g = resolve_budget_gauge(used_tokens, self._model, self._cfg, self._provider)
         self.display = True
-        self._set(self._render_bar(gauge))
+        count = f"[dim]{_fmt_tokens(g.used)} / {_fmt_tokens(g.usable)}[/dim]"
+        self.last_text = count
+        self.update(count)
+        self.tooltip = self._gauge_text(g)
 
-    def _set(self, text: str) -> None:
-        self.last_text = text
-        self.update(text)
-
-    def _render_bar(self, g: "BudgetGauge") -> str:
-        p = active()
-        # Subtle by default: a muted track that only gains color as it matters.
-        # Steel/muted comfortably below the line; hot amber as it nears the
-        # trigger; error red once at/over the compaction line.
+    def _gauge_text(self, g: "BudgetGauge") -> str:
         ratio = g.used_pct
-        if ratio >= g.trigger_pct:
-            color = p.error
-        elif ratio >= g.trigger_pct * 0.85:
-            color = p.primary       # hot amber: about to compact
-        else:
-            color = p.muted         # quiet until it matters
         filled = min(self.WIDTH, round(ratio * self.WIDTH))
-        # F16: mark the compaction line — the cell at trigger_pct is a trip-line glyph
-        # (▏, precedence over fill), so the bar shows WHERE compaction fires, not just
-        # how full it is. Thin track (▱) fills to a thin block (▰) — lower visual
-        # weight than █/░.
         trip = min(self.WIDTH - 1, round(g.trigger_pct * self.WIDTH))
-        bar = "".join(
-            "▏" if i == trip else ("▰" if i < filled else "▱")
-            for i in range(self.WIDTH)
-        )
-        pct = round(ratio * 100)
-        header = f"[b][{p.secondary}]Context[/{p.secondary}][/b]"
-        return f"{header}\n[{color}]{bar}[/{color}] [dim]{pct}%[/dim]"
+        bar = "".join("|" if i == trip else ("#" if i < filled else "-")
+                      for i in range(self.WIDTH))
+        return (f"Context {round(ratio * 100)}%\n{bar}\n"
+                f"compaction at {round(g.trigger_pct * 100)}%")

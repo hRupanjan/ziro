@@ -32,14 +32,15 @@ if TYPE_CHECKING:
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.io.attachments import AttachmentConfig
+    from ziro.modes.models import ModesConfig
     from ziro.spec import PluginConfig
     from ziro.tools.mcp_manager import McpManager
     from ziro.tools.registry import ToolRegistry
     from ziro.voice.pipeline import VoiceSession
 
 
-def _short_uuid() -> str:
-    return uuid.uuid4().hex[:8]
+def _new_thread_id() -> str:
+    return uuid.uuid4().hex
 
 
 def _empty_config() -> RunnableConfig:
@@ -107,6 +108,12 @@ class ChatSession:
     # F15: live reasoning effort (None ⇒ env / meta.yaml default). The /think command
     # mutates this and rebuilds; /model and /agent preserve it across their rebuilds.
     reasoning_effort: str | None = None
+    # Modes (Spec B): this agent's execution-mode config + the thread's live mode
+    # name. Resolved in __post_init__ (mirrors plugin_gate) and re-resolved on an
+    # agent/thread switch (rebuild_for_agent / switch_thread); reset to "normal" on
+    # a brand-new thread (clear_thread / rebuild_for_user).
+    modes_config: "ModesConfig | None" = None
+    mode: str = "normal"
 
     # loop-coordination fields: a handler may queue an awaitable for the loop to
     # await (rebuilds are async), or a turn for the loop to invoke (/img).
@@ -147,6 +154,14 @@ class ChatSession:
         from ziro.plugins.discovery import _resolve_plugin_gate
 
         self.plugin_gate = _resolve_plugin_gate(self.profile)
+        # Modes (Spec B): resolve this agent's mode config + the thread's stored
+        # mode once at build (mirrors plugin_gate directly above; no reset-to-
+        # default reconciliation here — that's only meaningful on a SWITCH, see
+        # _refresh_mode, since a mismatch on first build has nothing to correct).
+        from ziro.state.threads_index import thread_mode
+
+        self.modes_config = self._load_modes_config()
+        self.mode = thread_mode(self.thread_id)
         # plugin-config: register any preapproved marketplaces as fetch origins,
         # mirroring TurnRunner.__init__ (the driver-mirror convention this class
         # already documents above) so a REPL-only user — no TurnRunner ever
@@ -186,6 +201,54 @@ class ChatSession:
 
         self.langfuse_handler = reset_langfuse_handler()
         self.config = self._make_config()
+
+    # ---- modes (Spec B) ----
+
+    def _load_modes_config(self) -> "ModesConfig":
+        """Load ``self.profile``'s modes config, defensively — a test double
+        (e.g. ``FakeProfile`` in tests/test_commands.py) may not implement
+        ``load_modes_config`` at all, unlike the real ``AgentProfile``/
+        ``SpecProfile``, so a missing method degrades to the same opt-in-off
+        default the loader itself returns for a missing file."""
+        from ziro.modes.models import ModesConfig
+
+        loader = getattr(self.profile, "load_modes_config", None)
+        return loader() if loader is not None else ModesConfig(enabled=False)
+
+    def _refresh_mode(self) -> None:
+        """Reload ``modes_config`` from the (possibly new) profile and re-resolve
+        the thread's stored mode against it. Used on an agent/thread switch — a
+        stored mode name the new config doesn't define resets to its default and
+        persists the correction; a disabled/mode-less config is left alone (no
+        spurious write)."""
+        from ziro.state.threads_index import set_thread_mode, thread_mode
+
+        self.modes_config = self._load_modes_config()
+        self.mode = thread_mode(self.thread_id)
+        if (
+            self.modes_config.enabled
+            and self.modes_config.modes
+            and self.modes_config.by_name(self.mode) is None
+        ):
+            self.mode = self.modes_config.default_name()
+            set_thread_mode(self.thread_id, self.mode)
+
+    def set_mode(self, name: str) -> None:
+        """Persist a live mode switch (``/mode``) and update the in-memory
+        badge/cycle state to match."""
+        from ziro.state.threads_index import set_thread_mode
+
+        set_thread_mode(self.thread_id, name)
+        self.mode = name
+
+    def cycle_mode(self) -> str:
+        """Advance to the next mode in the agent's list (wrapping) and persist
+        it. A no-op — returns the current mode unchanged — when the agent has
+        modes disabled or declares none."""
+        if self.modes_config is None or not self.modes_config.enabled or not self.modes_config.modes:
+            return self.mode
+        self.set_mode(self.modes_config.next_name(self.mode))
+        return self.mode
 
     # ---- config ----
 
@@ -309,6 +372,10 @@ class ChatSession:
         from ziro.plugins.discovery import _resolve_plugin_gate
 
         self.plugin_gate = _resolve_plugin_gate(self.profile)
+        # Modes (Spec B): a different agent has a different modes_policy.yaml (or
+        # none) — reload it and reset the thread's stored mode if the new agent
+        # doesn't define it (mirrors the plugin_gate re-resolve directly above).
+        self._refresh_mode()
         # F: provider↔model coupling — resolve the SAME pair get_agent_llm just
         # built the llm from (provider = the agent's pin or the global default;
         # model = the agent's pin if compatible with that provider, else the
@@ -436,6 +503,9 @@ class ChatSession:
             provider = self.profile.provider or get_default_provider()
             model = compatible_model(self.profile.model, provider)
         self.active_provider, self.active_model = provider, model
+        # Modes (Spec B): same agent, but a DIFFERENT thread has its own stored
+        # mode — reload + reconcile it against this (unchanged) agent's config.
+        self._refresh_mode()
         if (provider, model) != prev and self.tool_registry is not None:
             self._build_override_llm(model, provider)
             self._bind_graph()
@@ -473,7 +543,8 @@ class ChatSession:
         """/clear: start a fresh thread on the SAME agent/model (drops in-context
         history for the new turns; old checkpoints remain resumable by id)."""
         self._close_bash_session()
-        self.thread_id = f"{self.user_id}_{self.profile.agent_id}_{_short_uuid()}"
+        self.thread_id = _new_thread_id()
+        self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 
     async def delete_thread(self, thread_id: str) -> bool:
@@ -501,7 +572,8 @@ class ChatSession:
         touch_user(user_id)  # validates + stamps + sets last_user
         self._close_bash_session()
         self.user_id = user_id
-        self.thread_id = f"{user_id}_{self.profile.agent_id}_{_short_uuid()}"
+        self.thread_id = _new_thread_id()
+        self.mode = "normal"  # a brand-new thread has no stored mode yet
         self.config = self._make_config()
 
     async def get_state_messages(self) -> list:

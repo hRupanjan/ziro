@@ -125,6 +125,28 @@ def thread_llm(thread_id: str) -> tuple[str | None, str | None]:
     return (entry.get("provider"), entry.get("model"))
 
 
+def set_thread_mode(thread_id: str, mode: str) -> None:
+    """Persist a thread's live execution-mode choice (Shift+Tab / ``/mode``).
+    Creates a minimal, flavour-aware entry when the switch precedes the thread's
+    first turn (mirrors ``set_thread_llm``). Namespaced ids are never indexed.
+    Best-effort atomic write; never raises."""
+    if "::" in thread_id:
+        return
+    idx = load_index()
+    entry = idx.setdefault(thread_id, {
+        "user": "", "agent": "", "title": "", "created_at": monotonic_now(),
+        "last_at": monotonic_now(), "title_source": "fallback", "flavour": None,
+    })
+    entry["mode"] = mode
+    atomic_write_json(index_path(), idx)
+
+
+def thread_mode(thread_id: str) -> str:
+    """A thread's stored execution-mode name, or ``"normal"`` when unset/legacy."""
+    entry = load_index().get(thread_id)
+    return entry.get("mode", "normal") if isinstance(entry, dict) else "normal"
+
+
 def set_thread_plugin(thread_id: str, plugin_id: str, active: bool) -> None:
     """Persist ONE per-thread plugin activation override (thread-scoped plugins).
     Only the plugins a thread explicitly toggled are stored; unset plugins fall

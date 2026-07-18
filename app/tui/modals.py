@@ -17,6 +17,11 @@ prompt renders (``render_interactive`` in ``app/graph/interrupts.py``), but as a
 ``InterruptResponse(action="answered", payload={"answers": {...}})`` — the same
 contract the REPL's ``render_interactive`` produces, so ``app/clarify/tools.py``
 consumes both identically.
+
+:class:`PlanApprovalModal` renders a ``PLAN_APPROVAL`` :class:`InterruptRequest`
+(the modes plan gate's ``exit_plan_mode`` tool): the plan as scrollable Markdown
+plus Approve/Reject buttons, dismissing with
+``InterruptResponse(action="approve"|"reject", source="human")``.
 """
 
 from __future__ import annotations
@@ -24,6 +29,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
+from rich.markdown import Markdown
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
@@ -307,3 +313,44 @@ class QuestionModal(ModalScreen[InterruptResponse]):
             self.dismiss(
                 InterruptResponse(action="answered", payload={"answers": self._collect_answers()}, source="human")
             )
+
+
+class PlanApprovalModal(ModalScreen[InterruptResponse]):
+    """Render a ``PLAN_APPROVAL`` :class:`InterruptRequest` (the modes plan
+    gate's ``exit_plan_mode`` tool, ``ziro/modes/tools.py``): the proposed
+    plan rendered as Markdown in a scrollable body, plus Approve/Reject
+    buttons. Dismisses with ``InterruptResponse(action="approve"|"reject",
+    source="human")`` — the same contract the REPL's ``_render_plan_approval``
+    produces, so ``ziro/modes/tools.py`` handles both identically.
+
+    Esc rejects (the safe default, mirroring ``ApprovalModal.action_cancel``'s
+    deny-first-if-present rule — ``reject`` here is always the declared
+    "stop" option)."""
+
+    BINDINGS = [
+        Binding("escape", "cancel", "Reject", show=False),
+    ]
+
+    def __init__(self, req: InterruptRequest) -> None:
+        super().__init__()
+        self.req = req
+        self.plan = str(req.payload.get("plan", ""))
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="modal", classes="plan-modal"):
+            yield Static("⏸  Review plan", id="title", classes="modal-title")
+            yield Static(Markdown(self.plan), id="plan-body")
+            yield Static("Enter/click Approve · Esc rejects", classes="modal-hint")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Reject", id="opt-reject", variant="error")
+                yield Button("Approve", id="opt-approve", variant="primary")
+
+    def on_mount(self) -> None:
+        self.query_one("#opt-approve", Button).focus()
+
+    def action_cancel(self) -> None:
+        self.dismiss(InterruptResponse(action="reject", source="human"))
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        action = (event.button.id or "").removeprefix("opt-")
+        self.dismiss(InterruptResponse(action=action, source="human"))

@@ -6,6 +6,12 @@ name: release
 #   1. push a tag  v0.2.0            -> build + publish to TestPyPI  (smoke test)
 #   2. publish a GitHub Release      -> build + publish to PyPI      (promote)
 #
+# Pre-releases (PEP 440 rc/a/b/.dev, e.g. v0.2.0rc1) go to PyPI too: PyPI marks
+# them pre-release by the version string alone, so `pip install ziro` skips them
+# and `pip install --pre ziro` picks them up. To keep the two truths in sync, the
+# pypi job hard-fails if the version's pre-release marker disagrees with the
+# GitHub Release "pre-release" checkbox (tick it for v*rc*/a/b/.dev, untick for finals).
+#
 # See docs/RELEASING.md for the runbook and the one-time PyPI/TestPyPI setup.
 
 on:
@@ -27,6 +33,21 @@ jobs:
           fetch-depth: 0        # hatch-vcs needs full history + tags to resolve the version
       - name: Install uv
         uses: astral-sh/setup-uv@v5
+      - name: Guard — version pre-release marker must match the Release flag
+        if: github.event_name == 'release'    # only a published Release carries the flag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          GH_PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          version="${TAG#v}"                    # strip the leading v (hatch-vcs tag)
+          # PEP 440 truth: Version.is_prerelease covers rc/a/b AND .dev segments.
+          version_is_pre=$(uv run --no-project --with packaging \
+            python -c "from packaging.version import Version; print(str(Version('$version').is_prerelease).lower())")
+          echo "tag=$TAG version=$version version_is_pre=$version_is_pre gh_prerelease=$GH_PRERELEASE"
+          if [ "$version_is_pre" != "$GH_PRERELEASE" ]; then
+            echo "::error::Version '$version' is_prerelease=$version_is_pre but the GitHub Release 'pre-release' flag is $GH_PRERELEASE. Fix the tag version or the Release flag so they agree, then re-publish."
+            exit 1
+          fi
       - name: Build
         run: uv build --all-packages   # -> dist/: ziro + ziro-core, sdist + wheel each
       - name: Show version
@@ -56,12 +77,14 @@ jobs:
   pypi:
     name: publish to PyPI
     needs: build
-    if: github.event_name == 'release'        # fires when a GitHub Release is published
+    if: github.event_name == 'release'        # fires for any published Release (pre-release or final)
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
       id-token: write
     steps:
+      # Version<->flag guard runs in the unprivileged build job (no id-token there),
+      # keeping this OIDC-privileged job down to two trusted actions only.
       - uses: actions/download-artifact@v4
         with:
           name: dist

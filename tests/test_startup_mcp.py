@@ -255,13 +255,16 @@ def test_escape_markup_escapes_every_open_bracket():
     assert escape_markup("[dim]x[/dim]") == r"\[dim]x\[/dim]"   # EVERY '[' escaped (both)
 
 
-def test_footer_survives_unclosed_bracket_title_full_render_path():
+def test_footer_survives_unclosed_bracket_title_full_render_path(monkeypatch):
     """THE regression: an UNCLOSED '[Context: …' thread title (a plugin fallback title)
-    plus the startup prefix + token markup crashed Textual's visualize with a
-    MarkupError on resume. Drive the exact failing path: set_session → set_startup →
-    update_usage. (The prior rich.markup.escape "fix" did NOT prevent this.)"""
+    plus the startup prefix crashed Textual's visualize with a MarkupError on resume.
+    Drive the exact failing path: set_session → set_startup. (The prior
+    rich.markup.escape "fix" did NOT prevent this.) The thread segment is gated by the
+    footer pref, so opt in to exercise the title-bearing render path."""
+    from app.tui import widgets as W
     from app.tui.widgets import StatusFooter
 
+    monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True)
     f = StatusFooter()
     f.set_session(
         agent="Generalist",
@@ -270,7 +273,6 @@ def test_footer_survives_unclosed_bracket_title_full_render_path():
     )
     f.set_startup({"model_ready": True, "mcp_done": False, "mcp_total": 3,
                    "mcp_connected": 2, "mcp_error": 0, "ready": False})
-    f.update_usage({"usage": {"total_tokens": 7295}})  # ← raised MarkupError before the fix
     assert "Context:" in f.last_text
 
 
