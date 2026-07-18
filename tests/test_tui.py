@@ -3426,3 +3426,31 @@ async def test_replay_renders_plugin_chip_not_template():
         assert "▶ plugin · caveman:cs-caveman — hi" in text  # the chip
         assert "HUGE TEMPLATE BODY" not in text              # not the template dump
         assert "just a normal message" in text               # plain human still shown
+
+
+def test_on_event_cross_is_non_blocking():
+    """Regression (modes plan-approval TUI freeze): the graph-thread stream sink
+    must marshal onto the UI loop WITHOUT blocking the graph thread. A blocking
+    call_from_thread deadlocks with a UI thread stalled on Textual's bounded
+    writer queue (output backpressure) → total freeze + stale mode badge. It must
+    schedule via the UI loop's call_soon_threadsafe instead."""
+    class _FakeLoop:
+        def __init__(self): self.calls = []
+        def call_soon_threadsafe(self, fn, *a): self.calls.append((fn, a))
+
+    app = ZiroTUI(_FakeRunner())
+    loop = _FakeLoop()
+    app._ui_loop = loop
+    # Would raise/deadlock if it tried real call_from_thread off a running app.
+    app.call_from_thread = lambda *a, **k: (_ for _ in ()).throw(
+        AssertionError("must not block via call_from_thread"))
+    ev = {"type": "token", "chunk": "x"}
+    app._on_event_cross(ev)
+    assert loop.calls == [(app._on_event, (ev,))]
+
+
+def test_on_event_cross_noop_before_ui_loop():
+    """No UI loop captured yet (pre-mount / shutdown) → drop the event, never raise."""
+    app = ZiroTUI(_FakeRunner())
+    app._ui_loop = None
+    app._on_event_cross({"type": "token", "chunk": "x"})  # must not raise

@@ -626,10 +626,24 @@ class ZiroTUI(App):
             self._turn_future = None
 
     def _on_event_cross(self, ev: dict) -> None:
-        """Stream sink fired on the graph thread → marshal onto the UI loop."""
+        """Stream sink fired on the graph thread → marshal onto the UI loop
+        WITHOUT blocking the graph thread.
+
+        ``call_from_thread`` blocks the caller until the UI thread has processed
+        the event. Under output backpressure — Textual's writer thread has a
+        bounded queue that fills during heavy streaming (LaTeX/plan bodies, rapid
+        tokens), stalling the UI thread in ``queue.put`` — the blocked graph
+        thread then deadlocks with the stalled UI thread → total TUI freeze, and
+        any queued ``ModeChanged`` (the mode badge) never renders. Streaming
+        updates are fire-and-forget (``on_event`` returns nothing), so schedule
+        them non-blocking and order-preserving instead. A late event after the
+        turn ends is dropped by ``_on_event`` itself (``self._stream is None``)."""
+        loop = self._ui_loop
+        if loop is None:  # pre-mount / shutting down — nothing to marshal onto
+            return
         try:
-            self.call_from_thread(self._on_event, ev)
-        except Exception:  # noqa: BLE001 — app shutting down; drop the late event
+            loop.call_soon_threadsafe(self._on_event, ev)
+        except RuntimeError:  # loop closed during shutdown — drop the late event
             pass
 
     async def _approve_cross(self, req: InterruptRequest) -> InterruptResponse:
