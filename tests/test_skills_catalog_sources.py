@@ -55,3 +55,15 @@ def test_skill_info_source_plugin_default(tmp_path: Path) -> None:
     [info] = sc.list_skills(tmp_path)
     assert info.source == "bundled"
     assert info.plugin is None
+
+
+def test_skill_source_tag() -> None:
+    p = Path("x/SKILL.md")
+    assert sc.skill_source_tag(sc.SkillInfo("N", "d", "i", p, "bundled")) == "bundled"
+    assert sc.skill_source_tag(sc.SkillInfo("N", "d", "i", p, "workspace")) == "workspace"
+    assert sc.skill_source_tag(
+        sc.SkillInfo("N", "d", "i", p, "plugin", "acme")
+    ) == "plugin: acme"
+    assert sc.skill_source_tag(
+        sc.SkillInfo("N", "d", "i", p, "plugin", None)
+    ) == "plugin"

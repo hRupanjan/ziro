@@ -17,6 +17,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Markdown, Static
 
 from app.tui.theme import active
+from ziro.core.skills_catalog import skill_source_tag
 
 if TYPE_CHECKING:
     from ziro.core.skills_catalog import SkillInfo
@@ -48,6 +49,7 @@ class SkillsModal(ModalScreen[None]):
                             if sk.skill_id != sk.name
                             else f"[b]{sk.name}[/b]"
                         )
+                        title += f"  [dim]· {skill_source_tag(sk)}[/dim]"
                         with Vertical(classes="skill-entry"):
                             yield Static(title, classes="skill-name")
                             if sk.description:

@@ -32,6 +32,16 @@ class SkillInfo:
     plugin: str | None = None  # short plugin name, set only when source == "plugin"
 
 
+def skill_source_tag(info: SkillInfo) -> str:
+    """Display tag for a skill's origin: ``"bundled"``, ``"workspace"``, or
+    ``"plugin: <name>"`` (bare ``"plugin"`` when no plugin name is known). The
+    one place both the TUI modal and the REPL list format this, so they never
+    drift apart."""
+    if info.source == "plugin" and info.plugin:
+        return f"plugin: {info.plugin}"
+    return info.source
+
+
 def _read_frontmatter(md_path: Path) -> dict:
     """Parse the leading ``---`` fenced YAML frontmatter of a SKILL.md.
 
