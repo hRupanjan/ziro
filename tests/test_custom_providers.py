@@ -9,6 +9,16 @@ from pathlib import Path
 
 import ziro.llm.custom as custom
 
+# Force ziro.llm.registry's module-level `register_custom_providers(_PROVIDERS)`
+# to run HERE, at collection time, before any test's monkeypatch touches
+# custom.CUSTOM_PROVIDERS_FILE. Otherwise, if this test module is the first to
+# import ziro.llm.registry (e.g. run in isolation or under -k), the import
+# would happen mid-test with CUSTOM_PROVIDERS_FILE already patched to a fake
+# "acme" provider, permanently baking "acme" into the real, process-global
+# ziro.llm.registry._PROVIDERS dict (monkeypatch only restores the attribute
+# *reference* at teardown, not in-place mutations of the original dict object).
+import ziro.llm.registry as registry
+
 
 def _write(tmp: Path, data: dict) -> Path:
     f = tmp / "custom_providers.json"
@@ -88,14 +98,20 @@ def test_registry_picks_up_custom_provider(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", tmp_path / "custom_providers.json")
 
-    import ziro.llm.registry as registry
-
-    fresh: dict = {
-        "openrouter": registry._PROVIDERS["openrouter"],
-        "anthropic": registry._PROVIDERS["anthropic"],
-        "openai": registry._PROVIDERS["openai"],
-    }
-    custom.register_custom_providers(fresh)
-    monkeypatch.setattr(registry, "_PROVIDERS", fresh)
-    assert "acme" in registry.available_providers()
-    assert registry.get_provider("acme").name == "acme"
+    # Reference to the REAL dict object (imported at module load, above, before
+    # any monkeypatch ran) — guaranteed clean of "acme". Defensive pop in
+    # `finally` below guards against leaking into it even if that invariant is
+    # ever broken (e.g. by a future edit), regardless of assertion outcome.
+    real_providers = registry._PROVIDERS
+    try:
+        fresh: dict = {
+            "openrouter": real_providers["openrouter"],
+            "anthropic": real_providers["anthropic"],
+            "openai": real_providers["openai"],
+        }
+        custom.register_custom_providers(fresh)
+        monkeypatch.setattr(registry, "_PROVIDERS", fresh)
+        assert "acme" in registry.available_providers()
+        assert registry.get_provider("acme").name == "acme"
+    finally:
+        real_providers.pop("acme", None)
