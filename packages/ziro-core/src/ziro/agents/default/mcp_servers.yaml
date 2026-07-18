@@ -19,27 +19,17 @@
 #   enabled:    set to false to disable without removing the entry (default: true)
 #
 # Transport coverage below (one live + one template per transport):
-#   stdio           -> filesystem (live), github/brave/fetch (templates)
+#   stdio           -> github/brave/fetch (templates; filesystem is native now)
 #   streamable_http -> deepwiki / github-pat (live), custom (template)
+#   sse             -> custom-sse (template; DeepWiki's sse endpoint is 410 Gone)
+#   websocket       -> custom-ws (template)
 #
 # Web search is a NATIVE tool now (websearch:web_search), not an MCP server — see
 # websearch_policy.yaml. The old tavily-search MCP entry was removed.
-#   sse             -> custom-sse (template; DeepWiki's sse endpoint is 410 Gone)
-#   websocket       -> custom-ws (template)
 
+# Native fs tools (read_file / grep / glob_files / write_file / edit_file) plus
+# run_shell replace the old filesystem MCP server — it is no longer declared here.
 servers:
-  filesystem:
-    transport: stdio
-    command: npx
-    # Use ${PROJECT_ROOT} token — resolved at runtime to the actual repo root.
-    # This works on any machine and in Docker/CI environments.
-    args:
-      - "-y"
-      - "--prefer-offline"   # skip npm registry re-resolution when cached (faster spawn)
-      - "@modelcontextprotocol/server-filesystem"
-      - "${PROJECT_ROOT}"
-    enabled: true
-
   # GitHub — requires GITHUB_TOKEN env var
   # github:
   #   transport: stdio

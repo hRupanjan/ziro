@@ -13,18 +13,9 @@
 #               (omit or leave empty = all tools from that server)
 #   enabled:    set to false to disable without removing the entry (default: true)
 
-servers:
-  filesystem:
-    transport: stdio
-    command: npx
-    # Use ${PROJECT_ROOT} token — resolved at runtime to the actual repo root.
-    # This works on any machine and in Docker/CI environments.
-    args:
-      - "-y"
-      - "--prefer-offline"   # skip npm registry re-resolution when cached (faster spawn)
-      - "@modelcontextprotocol/server-filesystem"
-      - "${PROJECT_ROOT}"
-    enabled: true
+# Native fs tools (read_file / grep / glob_files / write_file / edit_file) plus
+# run_shell replace the old filesystem MCP server — nothing enabled here now.
+servers: {}
 
   # GitHub — requires GITHUB_TOKEN env var
   # github:

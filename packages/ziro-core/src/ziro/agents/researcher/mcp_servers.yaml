@@ -3,16 +3,9 @@
 # Distinct from the life-coach config: filesystem write access is disabled (the
 # researcher reads and reasons, it doesn't modify the project tree). Add a web
 # fetch / search server here to give the researcher live sources.
-servers:
-  filesystem:
-    transport: stdio
-    command: npx
-    args:
-      - "-y"
-      - "--prefer-offline"   # skip npm registry re-resolution when cached (faster spawn)
-      - "@modelcontextprotocol/server-filesystem"
-      - "${PROJECT_ROOT}"
-    enabled: true
+# Native fs tools (read_file / grep / glob_files / write_file / edit_file) plus
+# run_shell replace the old filesystem MCP server — nothing enabled here now.
+servers: {}
 
   # Web search is a NATIVE tool now (websearch:web_search) — the tavily-search MCP
   # entry was removed. Keyless (DuckDuckGo) by default; see websearch_policy.yaml.
