@@ -17,7 +17,7 @@ from pathlib import Path
 
 import yaml
 
-from ziro.core.paths import SKILLS_DIR, skill_roots
+from ziro.core.paths import BUNDLED_SKILLS_DIR, SKILLS_DIR, skill_roots
 
 
 @dataclass(frozen=True)
@@ -28,6 +28,8 @@ class SkillInfo:
     description: str    # frontmatter `description`, or "" when absent
     skill_id: str       # the directory name (the id load_skill_ref expects)
     path: Path          # the SKILL.md path
+    source: str = "bundled"    # "bundled" | "workspace" | "plugin"
+    plugin: str | None = None  # short plugin name, set only when source == "plugin"
 
 
 def _read_frontmatter(md_path: Path) -> dict:
@@ -68,8 +70,31 @@ def _plugin_skill_roots() -> list[Path]:
         return []
 
 
-def _skills_in_root(root: Path, scope: set[str] | None) -> list[SkillInfo]:
-    """Every skill directly under a single ``root``, honoring ``scope``."""
+def _plugin_skill_owners_safe() -> dict[str, str]:
+    """``plugin_skill_owners()`` (F33.1) — ``{skill_id: plugin_id}`` for every
+    installed plugin's skill, import-guarded like ``_plugin_skill_roots`` so a
+    plugins-package failure never breaks ``/skills``."""
+    try:
+        from ziro.plugins.discovery import plugin_skill_owners
+
+        return plugin_skill_owners()
+    except Exception:  # noqa: BLE001 — plugin surfacing must never break /skills
+        return {}
+
+
+def _skills_in_root(
+    root: Path,
+    scope: set[str] | None,
+    *,
+    source: str = "bundled",
+    owners: dict[str, str] | None = None,
+) -> list[SkillInfo]:
+    """Every skill directly under a single ``root``, honoring ``scope``.
+
+    ``source`` stamps every emitted :class:`SkillInfo`; ``owners`` (a
+    ``{skill_id: plugin_id}`` map, only meaningful when ``source == "plugin"``)
+    resolves the short plugin name shown alongside it.
+    """
     if not root.is_dir():
         return []
     out: list[SkillInfo] = []
@@ -84,8 +109,19 @@ def _skills_in_root(root: Path, scope: set[str] | None) -> list[SkillInfo]:
         fm = _read_frontmatter(md)
         name = str(fm.get("name") or child.name)
         desc = str(fm.get("description") or "").strip()
+        plugin = None
+        if owners is not None:
+            owner = owners.get(child.name)
+            plugin = owner.rsplit("/", 1)[-1] if owner else None
         out.append(
-            SkillInfo(name=name, description=desc, skill_id=child.name, path=md)
+            SkillInfo(
+                name=name,
+                description=desc,
+                skill_id=child.name,
+                path=md,
+                source=source,
+                plugin=plugin,
+            )
         )
     return out
 
@@ -99,19 +135,35 @@ def list_skills(
     :func:`ziro.core.paths.skill_roots` (F39) — ``<proj>/.ziro/skills`` →
     ``~/.ziro/skills`` → bundled ``skills/`` — deduped by ``skill_id`` so a
     more-specific layer shadows a bundled skill of the same id. A positional
-    ``skills_dir`` restricts the scan to that one root (back-compat).
+    ``skills_dir`` restricts the scan to that one root (back-compat; stamped
+    ``source="bundled"``, the ``SkillInfo`` default).
 
     ``scope`` (a set of skill ids) restricts the result to those skills — used to
     mirror a subagent's ``skills:`` allowlist; ``None`` returns the full library
     (the top-level agent's reach).
+
+    Each result is classified by the root it was found in: ``source="bundled"``
+    for the shipped ``skills/`` dir, ``"workspace"`` for any other native layer
+    (project/user), ``"plugin"`` for an enabled plugin's ``skills/`` dir (with
+    ``.plugin`` set to that plugin's short name).
     """
-    if skills_dir is not None:
-        roots: list[Path] = [skills_dir]
-    else:
-        roots = list(skill_roots()) + _plugin_skill_roots()
-        roots = roots or [SKILLS_DIR]
     seen: dict[str, SkillInfo] = {}
-    for root in roots:
-        for info in _skills_in_root(root, scope):
+    if skills_dir is not None:
+        for info in _skills_in_root(skills_dir, scope):
+            seen.setdefault(info.skill_id, info)
+        return sorted(seen.values(), key=lambda s: s.skill_id)
+
+    native = list(skill_roots())
+    plugin_roots = _plugin_skill_roots()
+    if not native and not plugin_roots:
+        native = [SKILLS_DIR]
+    for root in native:
+        source = "bundled" if root == BUNDLED_SKILLS_DIR else "workspace"
+        for info in _skills_in_root(root, scope, source=source):
             seen.setdefault(info.skill_id, info)  # first (most-specific) layer wins
+    if plugin_roots:
+        owners = _plugin_skill_owners_safe()
+        for root in plugin_roots:
+            for info in _skills_in_root(root, scope, source="plugin", owners=owners):
+                seen.setdefault(info.skill_id, info)
     return sorted(seen.values(), key=lambda s: s.skill_id)
