@@ -12,10 +12,14 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 from ziro.state.fileio import atomic_write_text
+
+if TYPE_CHECKING:
+    from ziro.llm.models import ProviderSpec
 
 # The global default-provider selector, and each provider's key/model env names.
 # This is the config-free single source of truth the wizard AND config read.
@@ -84,10 +88,24 @@ USER_ENV_KEYS: tuple[str, ...] = (
 )
 
 
+def _known_providers() -> "dict[str, ProviderSpec]":
+    """Built-in labels plus any custom provider registered into the live LLM
+    registry (Task 4's ``~/.ziro/custom_providers.json`` labels). Function-local
+    import: reading ``ziro.llm.registry`` is torch-free and config-free (every
+    provider's ``connection.py`` imports ``ziro.core.config`` only inside its
+    ``resolve()``, never at module load — see registry.py/providers/*/__init__.py),
+    but env_store must still never import it at module scope (this module loads
+    very early, before config/the registry are wanted)."""
+    from ziro.llm.registry import _PROVIDERS
+
+    return _PROVIDERS
+
+
 def default_provider() -> str:
-    """The global default provider from env; unknown → openrouter (never crash)."""
+    """The global default provider from env; unknown → openrouter (never crash).
+    A label registered as a custom provider (Task 4) counts as known."""
     p = os.environ.get(DEFAULT_PROVIDER_ENV, "openrouter")
-    return p if p in PROVIDER_ENV else "openrouter"
+    return p if p in _known_providers() else "openrouter"
 
 
 def user_env_path() -> Path:
@@ -157,8 +175,8 @@ def resolve_api_key(provider: str | None = None) -> str:
     ``read_env_file``) to detect an already-configured key, so a dev-mode key living
     in the repo ``.env`` / the process env is honoured instead of re-prompted."""
     load_env_layers()
-    prov = provider if provider in PROVIDER_ENV else default_provider()
-    return os.environ.get(PROVIDER_ENV[prov]["key"], "")
+    prov = provider if provider in _known_providers() else default_provider()
+    return os.environ.get(provider_env(prov)["key"], "")
 
 
 def api_key_present(provider: str | None = None) -> bool:

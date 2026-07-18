@@ -94,3 +94,85 @@ def test_provider_env_mapping_unchanged():
 
     assert PROVIDER_ENV["openrouter"] == {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"}
     assert PROVIDER_ENV["anthropic"] == {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"}
+
+
+def _register_custom_acme() -> dict:
+    """Register a throwaway 'acme' custom provider into the REAL registry
+    ``_PROVIDERS`` dict (mirrors the acme-leak-safe pattern in
+    test_custom_providers.py::test_registry_picks_up_custom_provider). Returns
+    its {"key", "model"} env names. Caller MUST pop "acme" from
+    ``registry._PROVIDERS`` in a ``finally`` so the label never leaks into the
+    process-global registry across tests."""
+    import ziro.llm.registry as registry
+    from ziro.llm.custom import StaticCapabilities
+    from ziro.llm.models import ProviderSpec
+    from ziro.state.env_store import provider_env
+
+    class _DummyConnection:
+        def resolve(self):  # pragma: no cover - never called in these tests
+            raise NotImplementedError
+
+    env = provider_env("acme")
+    registry._PROVIDERS["acme"] = ProviderSpec(
+        name="acme",
+        adapter_loader=lambda: (_ for _ in ()).throw(NotImplementedError()),
+        capabilities=StaticCapabilities(["acme-model"]),
+        connection=_DummyConnection(),
+        stub=False,
+    )
+    return env
+
+
+def test_default_provider_accepts_registered_custom_label(user_home, monkeypatch):
+    """A custom provider registered into ziro.llm.registry._PROVIDERS (Task 4)
+    must be treated as a known/valid label by default_provider() — not silently
+    demoted to openrouter."""
+    import ziro.llm.registry as registry
+    from ziro.state import env_store
+
+    assert "acme" not in registry._PROVIDERS
+    env = _register_custom_acme()
+    try:
+        monkeypatch.setenv("ZIRO_LLM_PROVIDER", "acme")
+        assert env_store.default_provider() == "acme"
+    finally:
+        registry._PROVIDERS.pop("acme", None)
+        monkeypatch.delenv(env["key"], raising=False)
+
+
+def test_resolve_api_key_reads_custom_label_env_var(user_home, monkeypatch):
+    """resolve_api_key()/api_key_present() for a custom label must read that
+    label's derived ``<LABEL>_API_KEY`` var (via provider_env), not
+    OPENROUTER_API_KEY, and must not KeyError on a provider absent from the
+    static PROVIDER_ENV table."""
+    import ziro.llm.registry as registry
+    from ziro.state import env_store
+
+    assert "acme" not in registry._PROVIDERS
+    env = _register_custom_acme()
+    try:
+        monkeypatch.setenv("ZIRO_LLM_PROVIDER", "acme")
+        assert env_store.resolve_api_key() == ""
+        assert env_store.api_key_present() is False
+        monkeypatch.setenv(env["key"], "sk-acme")
+        assert env_store.resolve_api_key() == "sk-acme"
+        assert env_store.api_key_present() is True
+    finally:
+        registry._PROVIDERS.pop("acme", None)
+        monkeypatch.delenv(env["key"], raising=False)
+
+
+def test_default_provider_builtin_behavior_unchanged(user_home, monkeypatch):
+    """Built-in / unknown-label behavior must stay byte-identical: explicit
+    openrouter stays openrouter, and a garbage label still falls back to
+    openrouter (never crashes, never resolves to a bogus provider)."""
+    from ziro.state import env_store
+
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "openrouter")
+    assert env_store.default_provider() == "openrouter"
+
+    monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
+    assert env_store.default_provider() == "openrouter"
+
+    monkeypatch.setenv("ZIRO_LLM_PROVIDER", "totally-bogus-label")
+    assert env_store.default_provider() == "openrouter"
