@@ -39,6 +39,7 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "")
 PROVIDER_DEFAULT_MODEL: dict[str, str] = {
     "openrouter": "google/gemini-2.5-flash-lite",
     "anthropic": "claude-sonnet-5",
+    "openai": "gpt-4o",
 }
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")

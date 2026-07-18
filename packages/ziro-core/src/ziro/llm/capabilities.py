@@ -23,14 +23,20 @@ def provider_of_model(model: str) -> str | None:
     """Infer which provider owns a model id — the coupling backstop.
 
     A deterministic, offline heuristic (NOT a catalog call): OpenRouter ids are
-    ``vendor/slug``; native Anthropic ids start with ``claude``. Unknown ids
-    return ``None`` (the caller keeps the explicit choice / falls back to a
-    default). Extend per provider as new native providers land."""
+    ``vendor/slug``; native Anthropic ids start with ``claude``; native OpenAI
+    ids start with ``gpt-`` or the ``o<N>`` reasoning-model prefixes (checked
+    BEFORE the ``"/" in id`` → openrouter rule, so ``gpt-4o`` is never misread
+    as an openrouter vendor/slug id — OpenAI ids never contain a slash).
+    Unknown ids return ``None`` (the caller keeps the explicit choice / falls
+    back to a default). Extend per provider as new native providers land."""
     if not model:
         return None
+    lowered = model.lower()
+    if lowered.startswith(("gpt-", "o1", "o3", "o4")):
+        return "openai"
     if "/" in model:
         return "openrouter"
-    if model.lower().startswith("claude"):
+    if lowered.startswith("claude"):
         return "anthropic"
     return None
 

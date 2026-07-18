@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ziro.llm.models import GenParams, ProviderSpec
-from ziro.llm.providers import anthropic, openrouter
+from ziro.llm.providers import anthropic, openai, openrouter
 
 if TYPE_CHECKING:
     # Annotation-only here — importing the ABC pulls langchain_core (→ transformers
@@ -23,6 +23,7 @@ DEFAULT_PROVIDER = "openrouter"
 _PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": openrouter.PROVIDER,
     "anthropic": anthropic.PROVIDER,
+    "openai": openai.PROVIDER,
 }
 
 

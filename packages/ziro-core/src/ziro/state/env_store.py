@@ -22,6 +22,7 @@ DEFAULT_PROVIDER_ENV = "ZIRO_LLM_PROVIDER"
 PROVIDER_ENV: dict[str, dict[str, str]] = {
     "openrouter": {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"},
     "anthropic": {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"},
+    "openai": {"key": "OPENAI_API_KEY", "model": "OPENAI_MODEL"},
 }
 
 # Model tiers: role-based per-provider defaults. Append here to add a tier —
