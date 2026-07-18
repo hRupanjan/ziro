@@ -54,7 +54,7 @@ def _wizard_console(state: FlowState) -> bool:
     BACK to the OUTER run_flow_console loop."""
     from ziro.core.config import get_default_provider
     from ziro.llm.registry import available_providers
-    from ziro.state.env_store import PROVIDER_ENV
+    from ziro.state.env_store import provider_env
 
     provider = get_default_provider()
     while True:  # provider loop
@@ -68,8 +68,8 @@ def _wizard_console(state: FlowState) -> bool:
             provider = raw
         persist_env({"ZIRO_LLM_PROVIDER": provider})
 
-        key_env = PROVIDER_ENV[provider]["key"]
-        model_env = PROVIDER_ENV[provider]["model"]
+        key_env = provider_env(provider)["key"]
+        model_env = provider_env(provider)["model"]
         went_back_to_provider = False
         while True:  # key+model loop for THIS provider
             current = resolve_api_key(provider)  # any env layer, not just the user file

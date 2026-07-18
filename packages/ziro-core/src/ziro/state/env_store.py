@@ -10,6 +10,7 @@ to be able to run before config is ever imported)."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
@@ -40,19 +41,42 @@ def tier_env_var(provider: str, tier: str) -> str:
     return f"{provider.upper()}_{tier.upper()}_MODEL"
 
 
+def _env_stem(label: str) -> str:
+    """A provider label sanitized into a valid env-var stem: uppercased,
+    non-alphanumeric runs collapsed to a single underscore (e.g.
+    "my-corp" -> "MY_CORP")."""
+    return re.sub(r"[^A-Z0-9]+", "_", label.upper())
+
+
+def provider_env(provider: str) -> dict[str, str]:
+    """The ``{"key", "model"}`` env-var names for ``provider``: the static
+    ``PROVIDER_ENV`` entry for a shipped built-in, else derived
+    ``<UPPER>_API_KEY``/``<UPPER>_MODEL`` for a dynamic custom label (Task 4
+    registers user-defined providers under arbitrary labels not in
+    ``PROVIDER_ENV``). Use this instead of indexing ``PROVIDER_ENV`` directly
+    wherever a provider string might be a custom label."""
+    if provider in PROVIDER_ENV:
+        return PROVIDER_ENV[provider]
+    stem = _env_stem(provider)
+    return {"key": f"{stem}_API_KEY", "model": f"{stem}_MODEL"}
+
+
 # The keys the wizard / settings screen may write. Anything else in the file
-# is preserved verbatim on merge but never authored by us.
+# is preserved verbatim on merge but never authored by us. Base per-provider
+# key/model entries are derived from PROVIDER_ENV (not hardcoded literals) so
+# every built-in provider — including future ones — is covered automatically;
+# custom labels are authored explicitly by the wizard, never added here.
 USER_ENV_KEYS: tuple[str, ...] = (
     "ZIRO_LLM_PROVIDER",
     "ZIRO_REASONING_EFFORT",
-    "OPENROUTER_API_KEY",
-    "OPENROUTER_MODEL",
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_MODEL",
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
     "LANGFUSE_HOST",
     "DATABASE_URL",
+) + tuple(
+    entry[field]
+    for entry in PROVIDER_ENV.values()
+    for field in ("key", "model")
 ) + tuple(
     tier_env_var(provider, tier)
     for provider in PROVIDER_ENV

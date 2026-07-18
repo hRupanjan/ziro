@@ -73,6 +73,20 @@ def test_user_env_keys_includes_generated_tier_vars():
     assert "DATABASE_URL" in USER_ENV_KEYS
 
 
+def test_user_env_keys_includes_openai():
+    """Base key/model entries are derived from PROVIDER_ENV (not hardcoded
+    literals), so a shipped provider like openai is automatically covered."""
+    from ziro.state.env_store import USER_ENV_KEYS
+
+    assert "OPENAI_API_KEY" in USER_ENV_KEYS
+    assert "OPENAI_MODEL" in USER_ENV_KEYS
+    # existing built-ins still present
+    assert "OPENROUTER_API_KEY" in USER_ENV_KEYS
+    assert "OPENROUTER_MODEL" in USER_ENV_KEYS
+    assert "ANTHROPIC_API_KEY" in USER_ENV_KEYS
+    assert "ANTHROPIC_MODEL" in USER_ENV_KEYS
+
+
 def test_provider_env_mapping_unchanged():
     """PROVIDER_ENV keeps its original 2-key shape — tier vars are DERIVED via
     tier_env_var(), never added as extra keys here."""

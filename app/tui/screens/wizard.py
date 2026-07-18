@@ -22,7 +22,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, OptionList, Static
 from textual.widgets.option_list import Option
 
-from ziro.state.env_store import MODEL_TIERS, PROVIDER_ENV, persist_env, resolve_api_key, tier_env_var
+from ziro.state.env_store import MODEL_TIERS, persist_env, provider_env, resolve_api_key, tier_env_var
 from app.onboarding.flow import BACK
 from app.onboarding.validate import check_provider_key
 
@@ -39,7 +39,7 @@ def _model_env_var(provider: str, sec: str) -> str:
     """The env var a model-ish wizard section writes: "model" -> <PROVIDER>_MODEL,
     "<tier>_model" -> <PROVIDER>_<TIER>_MODEL."""
     if sec == "model":
-        return PROVIDER_ENV[provider]["model"]
+        return provider_env(provider)["model"]
     return tier_env_var(provider, sec[: -len("_model")])
 
 
@@ -204,7 +204,7 @@ class WizardScreen(ModalScreen[bool | str]):
             ol.focus()
         elif sec == "key":
             # a key staged earlier this run (then backed into) wins over the on-disk one
-            current = self._staged.get(PROVIDER_ENV[self._provider]["key"]) or resolve_api_key(self._provider)
+            current = self._staged.get(provider_env(self._provider)["key"]) or resolve_api_key(self._provider)
             hint = (
                 f"{self._provider} key — current: ····{current[-4:]}  (Enter keeps it)"
                 if current
@@ -419,7 +419,7 @@ class WizardScreen(ModalScreen[bool | str]):
         status.update("validating…")
         verdict = await check_provider_key(self._provider, key)
         if verdict == "ok" or (verdict == "network" and self._network_soft_fail):
-            self._staged[PROVIDER_ENV[self._provider]["key"]] = key
+            self._staged[provider_env(self._provider)["key"]] = key
             self._key_saved = True
             self.sections_changed.add("key")
             note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
