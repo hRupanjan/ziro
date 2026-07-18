@@ -23,7 +23,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Web fetch** — optional SSRF-guarded `web_fetch(url)` tool that returns cleaned, length-capped page text
 - **Shell execution** — optional `run_shell` tool that runs real commands on the host or in a Docker sandbox; default-deny + human approval (F06/HITL), denylist backstop, timeout + process-tree kill, output caps, env scrubbing, and full audit.
 - **Bash parity** — a cross-platform `bash` interpreter (Git Bash/WSL-probed on Windows) makes pipes/quoting/heredocs behave identically on every OS; optional persistent per-thread bash session keeps `cd`/env vars across calls
-- **LLM adapter** — `LLMAdapter` abstraction (`app/llm/`) decouples the graph from OpenRouter specifically, the first step toward multi-provider support; per-agent `provider:` selection in `meta.yaml`
+- **Multi-provider LLM adapter** — an `LLMAdapter` abstraction (`ziro/llm/`) decouples the graph from any single provider. **OpenRouter, Anthropic, and OpenAI ship live**; per-agent `provider:` selection in `meta.yaml`, global default via `ZIRO_LLM_PROVIDER`. **Custom providers** (any OpenAI- or Anthropic-compatible endpoint) are user-definable in `~/.ziro/custom_providers.json` or added interactively via the setup wizard — no code change
 - **Local voice** — optional push-to-talk speech I/O (F11): faster-whisper STT + Piper TTS, fully on-device, no cloud key required (cloud STT/TTS also pluggable)
 - **MCP support (F18)** — connect external MCP servers (stdio, SSE, streamable HTTP, WebSocket) with **OAuth**; a live `McpManager` (re)ingests tools into the shared registry, persistent sessions cut per-call latency, failures non-fatal
 - **Plugins (Track J)** — install Claude-Code plugins from a git url, local path, or **marketplace** and use their skills, agents, prompt-macro commands, MCP servers, and hooks in the running agent — from the `/plugins` command or the `ziro plugin` CLI. Third-party code (shell hooks, stdio-MCP subprocesses) is **trust-gated**: inert until you consent, and any file edit re-revokes trust. Live hot-load (no restart): a newly installed plugin's skills/MCP/commands surface immediately. Reads native Claude-Code layout (`~/.claude/plugins`) — no re-authoring
@@ -92,9 +92,12 @@ python -m app.cli.chat_once --user alice --message "Hello"
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `OPENROUTER_API_KEY` | Yes | LLM access via OpenRouter |
+| `OPENROUTER_API_KEY` | Yes* | LLM access via OpenRouter (*required only when the active provider is `openrouter`) |
 | `OPENROUTER_MODEL` | No | Model override (default: `google/gemini-2.5-flash-lite`) |
-| `OPENROUTER_REASONING_EFFORT` | No | Enable extended reasoning: `low` / `medium` / `high` (leave empty to disable) |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | No | Key for the `anthropic` / `openai` provider (with `ANTHROPIC_MODEL` / `OPENAI_MODEL`) |
+| `<LABEL>_API_KEY` | No | Key for a custom provider named `<label>` in `~/.ziro/custom_providers.json` |
+| `ZIRO_LLM_PROVIDER` | No | Global default provider when an agent pins no `provider:` (default: `openrouter`) |
+| `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables; `OPENROUTER_REASONING_EFFORT` back-compat) |
 | `DATABASE_URL` | No | Enables production PostgreSQL + pgvector backends |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | No | Langfuse observability |
 | `LANGFUSE_HOST` | No | Langfuse host (default: `https://cloud.langfuse.com`) |
@@ -163,7 +166,7 @@ Typed into the running session (TUI or REPL), dispatched before the LLM — no m
 | `/img <path> [text]` | Attach an image to this turn (F02) |
 | `/mcp [server]` | Show MCP servers (TUI: open the control panel, Ctrl+O) |
 | `/capability [list\|add\|remove]` | Manage optional capabilities (dependencies + models) |
-| `/skills` | Show the agent's reachable skills (TUI: popup; REPL: list) |
+| `/skills` | Show the agent's reachable skills, each tagged by source — `bundled` / `workspace` / `plugin` (TUI: popup; REPL: list) |
 | `/plugins` (`/plugin`) | No-arg opens a **scrollable plugin panel** (TUI) with inline enable/disable + an info peek; subcommands: `install <src>` → `confirm [safe]`\|`cancel`, `update`\|`remove`\|`info`\|`enable`\|`disable <id>`, `marketplace …`, `reload` (Track J; live hot-load) |
 | `/plugins/<plugin>:<cmd>` | Prompt-macro command surfaced from an installed plugin (expands a template → normal turn) |
 | `/stop` (`/halt`) | Abort the turn currently in flight (Ctrl+S in the TUI) |
@@ -314,7 +317,11 @@ Images attach via the `/img <path>` directive or the CLI `--attach` flag (`app/i
 
 ### LLM Adapter
 
-`app/llm/` wraps LangChain's `Runnable` behind an `LLMAdapter` ABC (`invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `context_window()`/`supports()`), decoupling the graph from any single provider. `app/llm/registry.py` resolves a provider (`meta.yaml`'s `provider:` field, default `openrouter`) to a `ProviderSpec` and `build_adapter()` builds the adapter after resolving its connection — only `openrouter` ships live today (`anthropic` is an inert scaffold), unknown providers fail fast, and `get_llm()`/`get_agent_llm()`/`get_summary_llm()` in `app/core/config.py` are thin wrappers over `build_adapter()`. Everything provider-specific lives in a self-contained `app/llm/providers/<name>/` folder (adapter + catalog + connection); a neutral `app/llm/capabilities.py` facade serves per-model capability lookups so consumers never import a provider module.
+`ziro/llm/` wraps LangChain's `Runnable` behind an `LLMAdapter` ABC (`invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `context_window()`/`supports()`), decoupling the graph from any single provider. `ziro/llm/registry.py` resolves a provider (`meta.yaml`'s `provider:` field, else the `ZIRO_LLM_PROVIDER` global default) to a `ProviderSpec` and `build_adapter()` builds the adapter after resolving its connection; unknown providers fail fast, and `get_llm()`/`get_agent_llm()`/`get_summary_llm()` in `ziro/core/config.py` are thin wrappers over `build_adapter()`. Everything provider-specific lives in a self-contained `ziro/llm/providers/<name>/` folder (adapter + catalog + connection); a neutral `ziro/llm/capabilities.py` facade serves per-model capability lookups so consumers never import a provider module.
+
+**Live providers** — `openrouter`, `anthropic`, and `openai` all ship registered (`stub=False`). Each folder is drop-in: a new native provider is a new `providers/<name>/` folder plus one registry line.
+
+**Custom providers** — any OpenAI- or Anthropic-compatible third-party endpoint can be added *without code* by defining a labelled entry in `~/.ziro/custom_providers.json` (`ziro/llm/custom.py`): `{"mylab": {"style": "openai"|"anthropic", "base_url": "...", "headers": {...}, "models": ["..."]}}`. Each label registers as a first-class `ProviderSpec` at import (reusing the matching native adapter pointed at your `base_url`), so it appears in the provider picker and `provider:` field exactly like a built-in. Its capability source fetches the endpoint's live `/models` list (24h disk-cached) and falls back to the typed `models` when the endpoint is unreachable. The parsing is tolerant — a missing/malformed file, one bad entry, or a label colliding with a built-in name is skipped, never fatal. The setup wizard's **"add a custom provider"** flow (TUI + console) writes this file and its `<LABEL>_API_KEY` for you.
 
 ### Context Compaction
 
@@ -423,6 +430,8 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/agents/<id>/fs_policy.yaml` | Per-agent filesystem-tools policy (`enabled`, `confine`, read byte/line caps, grep/glob result caps, `ignore_dirs`) |
 | `app/agents/<id>/shell_policy.yaml` | Per-agent shell policy (`enabled`, `mode` host/sandbox, denylist/allowlist, timeout, output cap, env passthrough, sandbox launcher/image) |
 | `app/agents/<id>/permissions.yaml` | Per-agent F06 tool-permission policy (allow/deny/ask globs; `shell:*` default-deny; remember scope) |
+| `app/agents/<id>/modes_policy.yaml` | Per-agent operating modes (`normal`/`plan`/`auto`/`ask`) — each a preset that gates writes/shell (read-only, confirm, passthrough), sets the TUI badge colour, and optionally a `plan_gate`; the live mode is switched in-session |
+| `app/agents/<id>/plugin_config.yaml` | Per-agent plugin policy gate (`enabled`, `allow`/`deny` globs, `preapproved_marketplaces`); absent file ⇒ zero plugins for that agent (only `default` ships a permissive one) |
 | `app/agents/<id>/hooks.yaml` | Per-agent F01 lifecycle hooks (events, glob matcher, Python/shell callable; e.g. `*run_shell` audit pre/post_tool) |
 | `app/agents/<id>/handoff_policy.yaml` | Per-agent F07 human-handoff policy (`enabled`, operator prompt, timeout/fallback, `inject_as`) |
 | `app/agents/<id>/attachment_policy.yaml` | Per-agent F02 multimodal policy (`enabled`, `max_image_bytes`, `allowed_image_types`) |
