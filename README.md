@@ -23,7 +23,7 @@ LangGraph conversational agent with persistent memory, RAG, progressive tool loa
 - **Web fetch** — optional SSRF-guarded `web_fetch(url)` tool that returns cleaned, length-capped page text
 - **Shell execution** — optional `run_shell` tool that runs real commands on the host or in a Docker sandbox; default-deny + human approval (F06/HITL), denylist backstop, timeout + process-tree kill, output caps, env scrubbing, and full audit.
 - **Bash parity** — a cross-platform `bash` interpreter (Git Bash/WSL-probed on Windows) makes pipes/quoting/heredocs behave identically on every OS; optional persistent per-thread bash session keeps `cd`/env vars across calls
-- **LLM adapter** — `LLMAdapter` abstraction (`app/llm/`) decouples the graph from OpenRouter specifically, the first step toward multi-provider support; per-agent `provider:` selection in `meta.yaml`
+- **Multi-provider LLM adapter** — an `LLMAdapter` abstraction (`ziro/llm/`) decouples the graph from any single provider. **OpenRouter, Anthropic, and OpenAI ship live**; per-agent `provider:` selection in `meta.yaml`, global default via `ZIRO_LLM_PROVIDER`. **Custom providers** (any OpenAI- or Anthropic-compatible endpoint) are user-definable in `~/.ziro/custom_providers.json` or added interactively via the setup wizard — no code change
 - **Local voice** — optional push-to-talk speech I/O (F11): faster-whisper STT + Piper TTS, fully on-device, no cloud key required (cloud STT/TTS also pluggable)
 - **MCP support (F18)** — connect external MCP servers (stdio, SSE, streamable HTTP, WebSocket) with **OAuth**; a live `McpManager` (re)ingests tools into the shared registry, persistent sessions cut per-call latency, failures non-fatal
 - **Plugins (Track J)** — install Claude-Code plugins from a git url, local path, or **marketplace** and use their skills, agents, prompt-macro commands, MCP servers, and hooks in the running agent — from the `/plugins` command or the `ziro plugin` CLI. Third-party code (shell hooks, stdio-MCP subprocesses) is **trust-gated**: inert until you consent, and any file edit re-revokes trust. Live hot-load (no restart): a newly installed plugin's skills/MCP/commands surface immediately. Reads native Claude-Code layout (`~/.claude/plugins`) — no re-authoring
@@ -92,9 +92,12 @@ python -m app.cli.chat_once --user alice --message "Hello"
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `OPENROUTER_API_KEY` | Yes | LLM access via OpenRouter |
+| `OPENROUTER_API_KEY` | Yes* | LLM access via OpenRouter (*required only when the active provider is `openrouter`) |
 | `OPENROUTER_MODEL` | No | Model override (default: `google/gemini-2.5-flash-lite`) |
-| `OPENROUTER_REASONING_EFFORT` | No | Enable extended reasoning: `low` / `medium` / `high` (leave empty to disable) |
+| `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` | No | Key for the `anthropic` / `openai` provider (with `ANTHROPIC_MODEL` / `OPENAI_MODEL`) |
+| `<LABEL>_API_KEY` | No | Key for a custom provider named `<label>` in `~/.ziro/custom_providers.json` |
+| `ZIRO_LLM_PROVIDER` | No | Global default provider when an agent pins no `provider:` (default: `openrouter`) |
+| `ZIRO_REASONING_EFFORT` | No | Extended reasoning: `low` / `medium` / `high` (empty disables; `OPENROUTER_REASONING_EFFORT` back-compat) |
 | `DATABASE_URL` | No | Enables production PostgreSQL + pgvector backends |
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | No | Langfuse observability |
 | `LANGFUSE_HOST` | No | Langfuse host (default: `https://cloud.langfuse.com`) |
@@ -163,7 +166,7 @@ Typed into the running session (TUI or REPL), dispatched before the LLM — no m
 | `/img <path> [text]` | Attach an image to this turn (F02) |
 | `/mcp [server]` | Show MCP servers (TUI: open the control panel, Ctrl+O) |
 | `/capability [list\|add\|remove]` | Manage optional capabilities (dependencies + models) |
-| `/skills` | Show the agent's reachable skills (TUI: popup; REPL: list) |
+| `/skills` | Show the agent's reachable skills, each tagged by source — `bundled` / `workspace` / `plugin` (TUI: popup; REPL: list) |
 | `/plugins` (`/plugin`) | No-arg opens a **scrollable plugin panel** (TUI) with inline enable/disable + an info peek; subcommands: `install <src>` → `confirm [safe]`\|`cancel`, `update`\|`remove`\|`info`\|`enable`\|`disable <id>`, `marketplace …`, `reload` (Track J; live hot-load) |
 | `/plugins/<plugin>:<cmd>` | Prompt-macro command surfaced from an installed plugin (expands a template → normal turn) |
 | `/stop` (`/halt`) | Abort the turn currently in flight (Ctrl+S in the TUI) |
@@ -182,8 +185,9 @@ User input → [input_guard] → [compaction] → agent node → LLM with tools 
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails.
 
-- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, with its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, and `meta.yaml`. The shipped agents are `default` (life-coach persona), `researcher` (factual research aide with lighter guardrails; `run_shell` enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode).
-- **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model for that agent. Omit it (or `model: null`) to use the `OPENROUTER_MODEL` env default. A `provider:` field selects the LLM adapter (default `openrouter` — see [LLM Adapter](#llm-adapter)).
+- **Per-agent folders** — each agent lives in `packages/ziro-core/src/ziro/agents/<agent_id>/` (older docs say `app/agents/<id>/` — a historical import alias) and is self-contained, with its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, `meta.yaml`, and the other per-concern policy files. The shipped agents are `default` (the autonomous **Generalist**), `life_coach` (the Four-Blocks coaching persona), `researcher` (factual research aide with lighter guardrails; `run_shell` enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode).
+- **Config layering** — an agent's files resolve **most-specific-first** across three roots: `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled package. So you can override or add agents for an *installed* ziro without touching the package: drop files under `~/.ziro/agents/<id>/`. A missing file at every layer degrades to built-in defaults; a *dangerous* file (permissions/mcp/hooks) in an **untrusted** project `.ziro` is skipped (F19b trust gate).
+- **Per-agent model & provider** — `meta.yaml`'s `model` sets the model for that agent (in the naming its `provider` uses); omit / `null` → the provider's env default. `provider:` selects the LLM adapter (`openrouter` / `anthropic` / `openai` / a custom label; default `ZIRO_LLM_PROVIDER` — see [LLM Adapter](#llm-adapter)).
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. Toggle with `manage_agents enable|disable <id>`.
 - **Manifest** — `app/agents/registry.yaml` records the default agent. If the default is disabled, the first enabled agent is used.
 - **Memory isolation** — long-term memory is keyed per `(user_id, agent_id)`, so each agent keeps its own facts per user.
@@ -221,7 +225,7 @@ The two surfaces are equivalent: `/plugins …` in-chat and `ziro plugin …` on
 
 The parent can delegate a subtask to a **child subagent** via `spawn_subagent` (or `dispatch_subagents` for parallel fan-out). Each child is a fresh graph on a namespaced thread with its own persona, empty history, and a **restricted** toolset; only a compact result is folded back into the parent.
 
-- **Single-file definitions** — subagents live in `app/agents/.subagents/<id>.agent.md`: YAML frontmatter (`name`, `description`, `enabled`, `model`, allowed `tools:`/`namespaces:`, scoped `skills:`, optional `soul`) plus a Markdown body that becomes the system prompt. The `.subagents/` dir is spawn-only — subagents never appear in the interactive picker. Shipped: `scout` (research) and `reflector` (reflection coach).
+- **Single-file definitions** — subagents live in `app/agents/.subagents/<id>.agent.md`: YAML frontmatter (`name`, `description`, `enabled`, `model` — accepts a `${EXECUTION_MODEL}`-style tier token, allowed `tools:`/`namespaces:`, scoped `skills:`, optional `soul`) plus a Markdown body that becomes the system prompt. The `.subagents/` dir is spawn-only — subagents never appear in the interactive picker. Shipped: `scout` (source-grounded research), `solver` (a capable generalist that drives a self-contained problem to a verified result), and `reflector` (reflection coach).
 - **Permission inheritance** — a child's tool rights are the **intersection** of its declared surface and the parent's current rights; never wider. Namespace tokens (`rag`, `rag:*`) expand to the concrete tools available in the (possibly restricted) registry view.
 - **Skill scoping** — a subagent's `skills:` allowlist restricts its `search_skills` / `load_skill_ref` to only those skills.
 - **Runaway guards** — per-parent `subagent_policy.yaml` sets `enabled`, `allowed_children`/`denylist`, `max_depth` (default 1), `max_spawns_per_thread`, and parallelism limits; each child runs under a `recursion_limit`.
@@ -314,7 +318,11 @@ Images attach via the `/img <path>` directive or the CLI `--attach` flag (`app/i
 
 ### LLM Adapter
 
-`app/llm/` wraps LangChain's `Runnable` behind an `LLMAdapter` ABC (`invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `context_window()`/`supports()`), decoupling the graph from any single provider. `app/llm/registry.py` resolves a provider (`meta.yaml`'s `provider:` field, default `openrouter`) to a `ProviderSpec` and `build_adapter()` builds the adapter after resolving its connection — only `openrouter` ships live today (`anthropic` is an inert scaffold), unknown providers fail fast, and `get_llm()`/`get_agent_llm()`/`get_summary_llm()` in `app/core/config.py` are thin wrappers over `build_adapter()`. Everything provider-specific lives in a self-contained `app/llm/providers/<name>/` folder (adapter + catalog + connection); a neutral `app/llm/capabilities.py` facade serves per-model capability lookups so consumers never import a provider module.
+`ziro/llm/` wraps LangChain's `Runnable` behind an `LLMAdapter` ABC (`invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `context_window()`/`supports()`), decoupling the graph from any single provider. `ziro/llm/registry.py` resolves a provider (`meta.yaml`'s `provider:` field, else the `ZIRO_LLM_PROVIDER` global default) to a `ProviderSpec` and `build_adapter()` builds the adapter after resolving its connection; unknown providers fail fast, and `get_llm()`/`get_agent_llm()`/`get_summary_llm()` in `ziro/core/config.py` are thin wrappers over `build_adapter()`. Everything provider-specific lives in a self-contained `ziro/llm/providers/<name>/` folder (adapter + catalog + connection); a neutral `ziro/llm/capabilities.py` facade serves per-model capability lookups so consumers never import a provider module.
+
+**Live providers** — `openrouter`, `anthropic`, and `openai` all ship registered (`stub=False`). Each folder is drop-in: a new native provider is a new `providers/<name>/` folder plus one registry line.
+
+**Custom providers** — any OpenAI- or Anthropic-compatible third-party endpoint can be added *without code* by defining a labelled entry in `~/.ziro/custom_providers.json` (`ziro/llm/custom.py`): `{"mylab": {"style": "openai"|"anthropic", "base_url": "...", "headers": {...}, "models": ["..."]}}`. Each label registers as a first-class `ProviderSpec` at import (reusing the matching native adapter pointed at your `base_url`), so it appears in the provider picker and `provider:` field exactly like a built-in. Its capability source fetches the endpoint's live `/models` list (24h disk-cached) and falls back to the typed `models` when the endpoint is unreachable. The parsing is tolerant — a missing/malformed file, one bad entry, or a label colliding with a built-in name is skipped, never fatal. The setup wizard's **"add a custom provider"** flow (TUI + console) writes this file and its `<LABEL>_API_KEY` for you.
 
 ### Context Compaction
 
@@ -368,7 +376,8 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/core/agent_md.py` | Parses single-file `*.agent.md` subagent definitions (frontmatter + Markdown body) |
 | `app/llm/adapter.py` | `LLMAdapter` ABC wrapping a LangChain `Runnable` — `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools()`, `build(model, connection, params, ...)` classmethod |
 | `app/llm/models.py` / `registry.py` / `capabilities.py` | Normalized contracts (`Connection`/`GenParams`/`ProviderSpec` + protocols); central `_PROVIDERS` registry + `build_adapter`; provider-neutral capability facade |
-| `app/llm/providers/openrouter/` | The live provider, self-contained — `adapter.py`, `catalog.py` (the `/models` client + `OpenRouterCapabilities`), `connection.py`, `__init__.py` (`PROVIDER`). `app/llm/providers/anthropic/` is the inert copy-me scaffold |
+| `ziro/llm/providers/{openrouter,anthropic,openai}/` | Three live providers (`stub=False`), each self-contained — `adapter.py`, `catalog.py` (the `/models` client + `<Name>Capabilities`), `connection.py`, `__init__.py` (`PROVIDER`). A new native provider = a new folder + one registry line |
+| `ziro/llm/custom.py` | Dynamic custom providers from `~/.ziro/custom_providers.json` — `register_custom_providers` (one `ProviderSpec` per label, reusing a native adapter by `style`), `CustomCapabilities` (live `/models` + 24h cache + typed fallback), `save_/commit_custom_provider` (wizard entry points); tolerant, never shadows a built-in |
 | `app/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root |
 | `app/compaction/` | `node.py` (`make_compaction_node`, `pick_split`), `window.py` (budget/trigger math), `summarizer.py`, `tokenizer.py`, `models.py` (`CompactionConfig` / `CompactionResult`) |
 | `app/memory/store.py` | `save_memory` / `load_memories` — user-scoped long-term facts |
@@ -423,6 +432,8 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/agents/<id>/fs_policy.yaml` | Per-agent filesystem-tools policy (`enabled`, `confine`, read byte/line caps, grep/glob result caps, `ignore_dirs`) |
 | `app/agents/<id>/shell_policy.yaml` | Per-agent shell policy (`enabled`, `mode` host/sandbox, denylist/allowlist, timeout, output cap, env passthrough, sandbox launcher/image) |
 | `app/agents/<id>/permissions.yaml` | Per-agent F06 tool-permission policy (allow/deny/ask globs; `shell:*` default-deny; remember scope) |
+| `app/agents/<id>/modes_policy.yaml` | Per-agent operating modes — each a `preset` baseline (`passthrough`/`readonly`/`confirm`/`auto` over `mutating_globs`) plus optional per-mode `deny`/`ask`/`allow` globs (its own permission surface), `plan_gate`, `badge_color`, `note`; switched live in-session |
+| `app/agents/<id>/plugin_config.yaml` | Per-agent plugin policy gate (`enabled`, `allow`/`deny` globs, `preapproved_marketplaces`); absent file ⇒ zero plugins for that agent (only `default` ships a permissive one) |
 | `app/agents/<id>/hooks.yaml` | Per-agent F01 lifecycle hooks (events, glob matcher, Python/shell callable; e.g. `*run_shell` audit pre/post_tool) |
 | `app/agents/<id>/handoff_policy.yaml` | Per-agent F07 human-handoff policy (`enabled`, operator prompt, timeout/fallback, `inject_as`) |
 | `app/agents/<id>/attachment_policy.yaml` | Per-agent F02 multimodal policy (`enabled`, `max_image_bytes`, `allowed_image_types`) |

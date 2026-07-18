@@ -67,7 +67,7 @@ def test_get_provider_unknown_raises():
 def test_available_providers_lists_registered_non_stub():
     from ziro.llm.registry import available_providers
 
-    assert available_providers() == ["anthropic", "openrouter"]
+    assert available_providers() == ["anthropic", "openai", "openrouter"]
 
 
 def test_build_adapter_anthropic(monkeypatch):

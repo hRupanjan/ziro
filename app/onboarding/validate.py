@@ -14,6 +14,10 @@ _CHECK = {
         "https://api.anthropic.com/v1/models",
         lambda key: {"x-api-key": key, "anthropic-version": "2023-06-01"},
     ),
+    "openai": (
+        "https://api.openai.com/v1/models",
+        lambda key: {"Authorization": f"Bearer {key}"},
+    ),
 }
 
 

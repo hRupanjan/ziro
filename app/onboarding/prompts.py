@@ -39,6 +39,62 @@ def _load_console_models(provider: str) -> list[str]:
         return []
 
 
+def _custom_provider_console() -> str | None:
+    """Console mirror of WizardScreen's ``custom_style``/``custom_form``
+    sections: prompt style/label/base_url/key/headers/models, then call the
+    SAME shared helper (``commit_custom_provider``) so validation lives in one
+    place. Re-prompts the whole form on ``ValueError`` (its message is meant
+    for inline display). Returns the new label on success, or ``None`` if the
+    style prompt itself is 'b' (cancel back to the provider prompt) — there is
+    nothing else worth backing out of mid-form since nothing is written until
+    the helper succeeds."""
+    from ziro.llm.custom import commit_custom_provider
+
+    while True:
+        style = input("Custom provider style [openai/anthropic, b=back]: ").strip().lower()
+        if style == _BACK_INPUT:
+            return None
+        if style not in {"openai", "anthropic"}:
+            print("style must be openai or anthropic")
+            continue
+        label = input("Label (e.g. acme): ").strip()
+        base_url = input("base_url (e.g. https://api.acme.com/v1): ").strip()
+        api_key = getpass.getpass("api_key (input hidden): ").strip()
+        extra_headers_json = input(
+            'extra_headers JSON (optional, e.g. {"X-Org":"foo"}): '
+        ).strip()
+        models_csv = input("models (comma-separated, first is default): ").strip()
+        try:
+            commit_custom_provider(
+                label=label, style=style, base_url=base_url, api_key=api_key,
+                extra_headers_json=extra_headers_json, models_csv=models_csv,
+            )
+        except ValueError as exc:
+            print(str(exc))
+            continue
+        return label.strip()
+
+
+def _model_prompt_console(provider: str, model_env: str, state: FlowState) -> bool:
+    """The model step shared by the ordinary key->model path and the
+    custom-provider path (whose key is already saved by
+    ``commit_custom_provider``, so it jumps straight here). Returns True on
+    'b' (caller decides what "back" means for its path), else stages the
+    model and returns False."""
+    models = _load_console_models(provider)
+    hint = f" e.g. {models[0]}" if models else ""
+    model = input(
+        f"Default model for {provider}{hint} [Enter skips, b=back]: "
+    ).strip()
+    if model.lower() == _BACK_INPUT:
+        return True
+    if model:
+        persist_env({model_env: model})
+    state.key_present = True
+    state.setup_forced = False
+    return False
+
+
 def _wizard_console(state: FlowState) -> bool:
     """Runs the wizard's provider + key + model prompts (parity with
     WizardScreen's provider → key → model section order). Internal-only
@@ -51,25 +107,46 @@ def _wizard_console(state: FlowState) -> bool:
     BACK there are observably identical). A blank Enter on an already-saved
     key keeps it and skips the model prompt entirely (no re-validation of a
     key that already worked). Returns False: the console wizard never signals
-    BACK to the OUTER run_flow_console loop."""
+    BACK to the OUTER run_flow_console loop.
+
+    Typing 'custom' at the provider prompt opens ``_custom_provider_console``
+    (parity with WizardScreen's "+ Add custom…" row) — on success it sets the
+    provider, persists ``ZIRO_LLM_PROVIDER``, and drops straight to the model
+    prompt (the key was already collected by ``commit_custom_provider``)."""
     from ziro.core.config import get_default_provider
     from ziro.llm.registry import available_providers
-    from ziro.state.env_store import PROVIDER_ENV
+    from ziro.state.env_store import provider_env
 
     provider = get_default_provider()
     while True:  # provider loop
         print("\n-- Ziro setup --")
         provs = available_providers()
-        raw = input(f"LLM provider {provs} [Enter keeps {provider}]: ").strip().lower()
+        raw = input(
+            f"LLM provider {provs} or 'custom' [Enter keeps {provider}]: "
+        ).strip().lower()
         if raw == _BACK_INPUT:
             print("Already at the first step.")
             continue
+        if raw == "custom":
+            new_label = _custom_provider_console()
+            if new_label is None:
+                continue  # cancelled -> re-prompt provider
+            # commit_custom_provider already saved the key + a default model;
+            # persist the provider switch and drop straight to the model step
+            # (mirrors WizardScreen._submit_custom_form removing "key" from
+            # the remaining sections but leaving "model" in place).
+            provider = new_label
+            persist_env({"ZIRO_LLM_PROVIDER": provider})
+            model_env = provider_env(provider)["model"]
+            while _model_prompt_console(provider, model_env, state):
+                pass
+            return False
         if raw in provs:
             provider = raw
         persist_env({"ZIRO_LLM_PROVIDER": provider})
 
-        key_env = PROVIDER_ENV[provider]["key"]
-        model_env = PROVIDER_ENV[provider]["model"]
+        key_env = provider_env(provider)["key"]
+        model_env = provider_env(provider)["model"]
         went_back_to_provider = False
         while True:  # key+model loop for THIS provider
             current = resolve_api_key(provider)  # any env layer, not just the user file
@@ -108,17 +185,8 @@ def _wizard_console(state: FlowState) -> bool:
             if went_back_to_provider:
                 break  # out of the key+model loop -> re-prompt provider
 
-            models = _load_console_models(provider)
-            hint = f" e.g. {models[0]}" if models else ""
-            model = input(
-                f"Default model for {provider}{hint} [Enter skips, b=back]: "
-            ).strip()
-            if model.lower() == _BACK_INPUT:
-                continue  # restart at the key prompt (same provider)
-            if model:
-                persist_env({model_env: model})
-            state.key_present = True
-            state.setup_forced = False
+            if _model_prompt_console(provider, model_env, state):
+                continue  # 'b' -> restart at the key prompt (same provider)
             return False
         # went_back_to_provider: loop back to the provider prompt
 

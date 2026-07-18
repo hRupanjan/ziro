@@ -94,11 +94,12 @@ async def test_wizard_provider_section_stages_then_persists_on_completion(iso, m
             await pilot.pause()
             assert app.screen._section() == "provider"
             # pick "anthropic" (down to it, enter). available_providers() is sorted →
-            # ["anthropic", "openrouter"], so anthropic is the FIRST option — but the
-            # OptionList opens highlighting the CURRENT default ("openrouter", the
-            # 2nd/last option) per the "Esc keeps the current default" hint, so a
-            # single "down" (wraps from last to first) reaches anthropic first.
-            await pilot.press("down")              # openrouter (current default) → anthropic
+            # ["anthropic", "openai", "openrouter"], then a trailing "+ Add custom…"
+            # row — so the OptionList has 4 entries. It opens highlighting the CURRENT
+            # default ("openrouter", 2nd-to-last) per the "Esc keeps the current
+            # default" hint; one "down" reaches "+ Add custom…", a second wraps to
+            # anthropic (the first real provider).
+            await pilot.press("down", "down")      # openrouter → +custom → wraps → anthropic
             await pilot.press("enter")             # select anthropic
             await pilot.pause()
             assert app.screen._section() == "key"
@@ -136,7 +137,7 @@ async def test_wizard_abandoned_flow_persists_nothing(iso, monkeypatch):
             await pilot.pause()
             app.exit = lambda *a, **k: None  # type: ignore[method-assign]
             assert app.screen._section() == "provider"
-            await pilot.press("down", "enter")     # stage provider=anthropic
+            await pilot.press("down", "down", "enter")  # +custom, wraps → anthropic
             await pilot.pause()
             assert app.screen._section() == "key"
             assert app.screen._staged["ZIRO_LLM_PROVIDER"] == "anthropic"
@@ -168,7 +169,7 @@ async def test_settings_provider_escape_cancels_without_persisting(iso, monkeypa
             await pilot.pause()
             assert isinstance(app.screen, wz.WizardScreen)
             assert app.screen._settings_mode is True
-            await pilot.press("down", "enter")     # stage provider=anthropic
+            await pilot.press("down", "down", "enter")  # +custom, wraps → anthropic
             await pilot.pause()
             assert app.screen._section() == "key"
             await pilot.press("escape")            # settings Esc = cancel the whole edit

@@ -100,7 +100,7 @@ The agent node injects long-term user memories, the configured persona (`agent_c
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails. Plug-and-play is **per agent**: every agent has its own on/off flag, so individual agents can be turned on or off independently — there is no global single-vs-multi toggle.
 
-- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the life-coach persona), `researcher` (a factual research aide with lighter guardrails; shell enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode).
+- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the autonomous **Generalist**), `life_coach` (the Four-Blocks coaching persona), `researcher` (a factual research aide with lighter guardrails; shell enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode). Files resolve most-specific-first across `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled package, so an installed ziro is configured/overridden under `~/.ziro/agents/<id>/` without editing the package.
 - **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model id for that agent; it flows through `AgentProfile.model` into `get_llm(model)` at startup. Omit it (or set `model: null`) to use the `OPENROUTER_MODEL` env default. Change it with `python manage_agents.py set-model <id> <model>` (or `set-model <id> none` to clear).
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. A disabled agent is hidden from the picker and rejected if requested by `--agent`. Toggle with `python manage_agents.py enable|disable <id>`.
 - **Manifest** — `app/agents/registry.yaml` holds only `default` (the agent used when none is named). If the default agent is disabled, the first enabled agent is used.
@@ -167,8 +167,11 @@ but no consumer ever returns a degraded result; it *waits* for the real model.
 top level holds only cross-provider infrastructure, and everything
 provider-specific lives in a self-contained folder under `app/llm/providers/<name>/`
 so a new native provider is drop-in (a new folder + one registry line).
-`openrouter` and `anthropic` both ship live today; unknown providers fail fast
-rather than silently falling back.
+`openrouter`, `anthropic`, and `openai` all ship live today (`stub=False`);
+unknown providers fail fast rather than silently falling back. On top of the
+built-ins, **dynamic custom providers** (any OpenAI-/Anthropic-compatible
+endpoint) register themselves at import from `~/.ziro/custom_providers.json`
+(see Custom Providers below).
 
 - **`app/llm/adapter.py`** — the `LLMAdapter` ABC wrapping a LangChain `Runnable`:
   `invoke`/`ainvoke`/`stream`/`astream`, `bind_tools(tools) -> LLMAdapter` (a new
@@ -184,7 +187,9 @@ rather than silently falling back.
   lookup through the facade) never imports the adapter's heavy provider SDK
   (`langchain_openai` → torch). Only `build_adapter` calls the loader.
 - **`app/llm/registry.py`** — the ONE central place: `_PROVIDERS: dict[str,
-  ProviderSpec]` (both `openrouter` and `anthropic` registered, `stub=False`),
+  ProviderSpec]` (`openrouter`, `anthropic`, and `openai` registered,
+  `stub=False`; `register_custom_providers(_PROVIDERS)` runs at the bottom to
+  fold in any `~/.ziro/custom_providers.json` labels),
   `get_provider()` (unknown →
   `ValueError`, no silent fallback), and `build_adapter(provider, *, model,
   max_tokens=None, reasoning_effort=None, temperature=None, retry_cfg=None)` — it
@@ -225,6 +230,34 @@ rather than silently falling back.
   `/v1/models` list with a documented fallback for context/max-output (capabilities
   Anthropic's API doesn't expose). Selectable per agent via `meta.yaml`'s
   `provider:` field or the global default provider.
+- **`app/llm/providers/openai/`** — a **live, registered provider** (`stub=False`);
+  `adapter.py` (`OpenAIAdapter`) wraps `langchain_openai.ChatOpenAI`, forwarding
+  `base_url`/`headers` from the resolved `Connection` when set (so a custom
+  openai-compatible endpoint reuses it); `catalog.py` fetches `/v1/models`;
+  `connection.py` reads `OPENAI_*`. The anthropic adapter likewise forwards
+  `base_url`/`headers` when set, so both native adapters double as the engines
+  behind custom providers.
+- **Custom providers (`ziro/llm/custom.py`)** — user-defined labels in
+  `~/.ziro/custom_providers.json`, each `{style: openai|anthropic, base_url,
+  headers, models}`. `register_custom_providers(_PROVIDERS)` (called at the
+  bottom of `registry.py`) mints one `ProviderSpec` per label, reusing the
+  native adapter named by `style` pointed at the label's `base_url` — so a
+  custom label is a first-class provider through the same
+  `available_providers()`/`get_provider()`/`provider:` surface.
+  `CustomCapabilities` fetches the endpoint's live `/models` (openai-style) or
+  `/v1/models` (anthropic-style), disk-cached 24h under
+  `custom_<label>_model_catalog.json`, falling back to the typed `models` list
+  when unreachable; other capabilities stay permissive (the user's own endpoint
+  decides). Tolerant by design: a missing/malformed file, a bad entry, or a
+  label colliding with a built-in (`openrouter`/`anthropic`/`openai`) is
+  skipped, never fatal. `save_custom_provider` / `commit_custom_provider`
+  (single-place validation, raises `ValueError` with an inline-display message
+  on bad input) persist the file and the `<LABEL>_API_KEY` via `env_store`
+  (`provider_env(label)` resolves a dynamic label's env-var names); the wizard's
+  **add-custom-provider** flow (`WizardScreen` + console `_wizard_console`) are
+  the two entry points. `env_store`'s `default_provider`/`resolve_api_key`
+  recognize registered custom labels, so a custom provider can be the global
+  default.
 - **`app/core/config.py`** stays a thin wrapper — `get_llm()` / `get_agent_llm()` /
   `get_summary_llm()` / `get_reflection_llm()` keep their signatures, resolve
   env-fallback precedence, thread `profile.load_retry_config()` + `profile.provider`,
@@ -584,7 +617,9 @@ keyed by `(agent_id, permission_fingerprint)`).
   plus `namespaces:` bare names), and the scoped `skills:` allowlist. The
   `.subagents/` dir is dot-prefixed so the top-level agent-folder enumeration skips it
   — **subagents are spawn-only and never appear in the interactive picker**. The
-  shipped subagents are `scout` (research) and `reflector` (reflection coach).
+  shipped subagents are `scout` (source-grounded research), `solver` (a capable
+  generalist that drives a self-contained problem to a verified result), and
+  `reflector` (reflection coach).
 - **AgentProfile bridge** — an `AgentProfile` with `agent_md_path` set reads its
   persona (`load_agent_config`) and tool policy (`load_tool_policy`) from the
   `*.agent.md` instead of the split YAML files; every other policy file (guardrails,
@@ -1260,7 +1295,9 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/llm/registry.py` | Central provider registry — `_PROVIDERS`, `get_provider()` (unknown → `ValueError`), `build_adapter(provider, *, model, ...)` (resolves connection via the provider's own `ConnectionResolver`); `DEFAULT_PROVIDER = "openrouter"` |
 | `app/llm/capabilities.py` | Provider-neutral capability facade — `list_models`/`get_context_length`/`get_max_completion_tokens`/`supports_parameter`/`supports_multimodal`, dispatched by provider (`provider=None` → default) |
 | `app/llm/providers/openrouter/` | The live provider, self-contained: `adapter.py` (`OpenrouterAdapter` + OpenRouter kwargs-gating), `catalog.py` (the `/models` client — `ModelSpec`/disk cache/`list_model_ids`/`supports_parameter`/… — **plus** `OpenRouterCapabilities`/`CAPABILITIES`), `connection.py` (`OpenRouterConnection`), `__init__.py` (`PROVIDER` descriptor) |
-| `app/llm/providers/anthropic/` | Live registered provider (`stub=False`): `adapter.py` wraps `langchain_anthropic.ChatAnthropic` (forced `max_tokens`, reasoning→`thinking`), `catalog.py` live `/v1/models` + documented context/max fallback, `connection.py`, `__init__.py` `PROVIDER` |
+| `app/llm/providers/anthropic/` | Live registered provider (`stub=False`): `adapter.py` wraps `langchain_anthropic.ChatAnthropic` (forced `max_tokens`, reasoning→`thinking`, forwards `base_url`/`headers` when set), `catalog.py` live `/v1/models` + documented context/max fallback, `connection.py`, `__init__.py` `PROVIDER` |
+| `app/llm/providers/openai/` | Live registered provider (`stub=False`): `adapter.py` (`OpenAIAdapter`) wraps `langchain_openai.ChatOpenAI` (forwards `base_url`/`headers` when set — doubles as a custom-provider engine), `catalog.py` `/v1/models`, `connection.py` (`OPENAI_*`), `__init__.py` `PROVIDER` |
+| `ziro/llm/custom.py` | Dynamic custom providers from `~/.ziro/custom_providers.json`: `register_custom_providers` (one `ProviderSpec` per label, reusing a native adapter by `style`), `CustomCapabilities` (live `/models` fetch + 24h disk cache + typed fallback), `CustomConnection`, `save_/commit_custom_provider` (wizard entry points, single-place validation); tolerant — never fatal, never shadows a built-in |
 | `ziro/core/paths.py` | `PROJECT_ROOT` + resolved dirs (`AGENTS_DIR`, `DATA_DIR`, `SKILLS_DIR`) anchored to the repo root; `workspace_key()`, `resolve_project_dir()`, `memory_layers()` (+ `_git_main_worktree()`), `resolve_scratch_dir()` — the project-memory/scratchpad keying seam, every function taking `workspace:` as an explicit param rather than reading cwd |
 | `ziro/state/projects_index.py` | `~/.ziro/projects.json` — `register_project`/`lookup_path`/`list_projects`, a `key -> {path, last_seen}` index mirroring `threads_index.py`; rebuildable, never a source of truth |
 | `ziro/memory/project_memory.py` | File-based per-project memory: `Fact`, `read_facts()` (layer-merged, child shadows parent), `write_fact()` (always layer 0), `forget_fact()`, `render_index()` (derived `name — description` index, no stored file) |
@@ -1275,6 +1312,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/rag/retriever.py` | `search_rag`, `search_skills`, `load_skill_ref` tools; lazy FAISS/PGVector loading with module-level cache |
 | `app/rag/indexer.py` | Chunking (1000 tokens, 200 overlap), embedding (HuggingFace `all-MiniLM-L6-v2`), indexing |
 | `skills/loader.py` | Walks `./skills/` for `SKILL.md` files; indexes them as the "skills" collection |
+| `ziro/core/skills_catalog.py` | Classifies each reachable skill's source — `bundled` (shipped) / `workspace` (project `./skills/`) / `plugin` (surfaced by an installed plugin) — into `SkillInfo`; the `/skills` TUI modal (`app/tui/skills_panel.py`) and REPL list render the tag next to each name |
 | `app/tools/registry.py` | `ToolRegistry` — unified source of truth for all tools; semantic + keyword search; `ToolDescriptor`; `expand()` (namespace tokens → concrete qualified names); `view(allowed)` restricted facade |
 | `app/tools/meta_tools.py` | `search_tools`, `load_tools`, `list_tools`, `unload_tools` — the progressive-loading discovery surface |
 | `app/tools/bootstrap.py` | `build_local_registry()` / `ingest_mcp_tools()` — startup wiring of local + MCP tools |

@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from ziro.llm.models import GenParams, ProviderSpec
-from ziro.llm.providers import anthropic, openrouter
+from ziro.llm.providers import anthropic, openai, openrouter
 
 if TYPE_CHECKING:
     # Annotation-only here — importing the ABC pulls langchain_core (→ transformers
@@ -23,7 +23,17 @@ DEFAULT_PROVIDER = "openrouter"
 _PROVIDERS: dict[str, ProviderSpec] = {
     "openrouter": openrouter.PROVIDER,
     "anthropic": anthropic.PROVIDER,
+    "openai": openai.PROVIDER,
 }
+
+# Fold in user-defined custom providers (~/.ziro/custom_providers.json). No
+# import cycle here (ziro.llm.custom only imports models.py + env_store, never
+# registry.py) — the import is placed below _PROVIDERS purely so the mutation
+# happens after the dict exists, letting register_custom_providers skip a
+# label that collides with a built-in instead of shadowing one.
+from ziro.llm.custom import register_custom_providers  # noqa: E402
+
+register_custom_providers(_PROVIDERS)
 
 
 def get_provider(provider: str | None) -> ProviderSpec:

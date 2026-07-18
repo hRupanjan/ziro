@@ -50,6 +50,89 @@ def test_wizard_console_persists_provider_key_model(iso, monkeypatch):
         os.environ.pop("ANTHROPIC_MODEL", None)
 
 
+def test_wizard_console_custom_provider_branch(iso, monkeypatch):
+    """Task 6: typing 'custom' at the provider prompt opens the custom-provider
+    form and calls the SAME shared helper the TUI uses (commit_custom_provider)
+    — then drops straight to the model prompt without re-asking for a key
+    (the helper already saved one), mirroring WizardScreen._submit_custom_form
+    dropping "key" from its remaining sections."""
+    import os
+
+    import ziro.llm.custom as custom
+    import ziro.llm.registry as registry
+    from app.onboarding import prompts
+    from app.onboarding.flow import FlowState
+
+    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", iso / "custom_providers.json")
+
+    inputs = iter([
+        "custom",                 # provider prompt -> open the custom form
+        "openai",                 # style
+        "acme",                   # label
+        "https://api.acme/v1",    # base_url
+        "",                       # extra_headers (blank ok)
+        "acme-lg,acme-sm",        # models (first is default)
+        "acme-lg",                # model prompt confirms the default
+    ])
+    monkeypatch.setattr("builtins.input", lambda *a: next(inputs))
+    monkeypatch.setattr(prompts.getpass, "getpass", lambda *a: "sk-acme")
+
+    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None)
+    try:
+        went_back = prompts._wizard_console(state)
+        assert went_back is False
+
+        from ziro.state.env_store import read_env_file
+
+        env = read_env_file()
+        assert env["ZIRO_LLM_PROVIDER"] == "acme"
+        assert env["ACME_API_KEY"] == "sk-acme"
+        assert env["ACME_MODEL"] == "acme-lg"
+        assert "acme" in registry.available_providers()
+        assert state.key_present is True
+    finally:
+        registry._PROVIDERS.pop("acme", None)
+        for var in ("ZIRO_LLM_PROVIDER", "ACME_API_KEY", "ACME_MODEL"):
+            os.environ.pop(var, None)
+
+
+def test_wizard_console_custom_provider_reprompts_on_bad_form(iso, monkeypatch):
+    """A ValueError from commit_custom_provider (e.g. an empty label) prints
+    the message and re-prompts the whole form, rather than crashing — mirrors
+    the TUI form staying open with the error shown in its status line."""
+    import os
+
+    import ziro.llm.custom as custom
+    import ziro.llm.registry as registry
+    from app.onboarding import prompts
+    from app.onboarding.flow import FlowState
+
+    monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", iso / "custom_providers.json")
+
+    inputs = iter([
+        "custom",                 # provider prompt -> open the custom form
+        "openai", "", "https://api.acme/v1", "", "acme-lg",   # 1st attempt: empty label -> ValueError
+        "openai", "acme2", "https://api.acme/v1", "", "acme-lg",  # 2nd attempt: succeeds
+        "acme-lg",                 # model prompt
+    ])
+    monkeypatch.setattr("builtins.input", lambda *a: next(inputs))
+    monkeypatch.setattr(prompts.getpass, "getpass", lambda *a: "sk-acme2")
+
+    state = FlowState(user_flag=None, agent_flag=None, thread_flag=None)
+    try:
+        went_back = prompts._wizard_console(state)
+        assert went_back is False
+
+        from ziro.state.env_store import read_env_file
+
+        assert read_env_file()["ZIRO_LLM_PROVIDER"] == "acme2"
+        assert "acme2" in registry.available_providers()
+    finally:
+        registry._PROVIDERS.pop("acme2", None)
+        for var in ("ZIRO_LLM_PROVIDER", "ACME2_API_KEY", "ACME2_MODEL"):
+            os.environ.pop(var, None)
+
+
 def test_console_flow_first_run(iso, monkeypatch):
     """Wizard provider/key prompt (getpass) → user prompt → flavour pick →
     agent pick → done. (Picking the "research" flavour keeps 2 agents in

@@ -39,6 +39,7 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "")
 PROVIDER_DEFAULT_MODEL: dict[str, str] = {
     "openrouter": "google/gemini-2.5-flash-lite",
     "anthropic": "claude-sonnet-5",
+    "openai": "gpt-4o",
 }
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 OPENROUTER_REASONING_EFFORT = os.getenv("OPENROUTER_REASONING_EFFORT", "")
@@ -57,20 +58,24 @@ def get_default_provider() -> str:
 
 
 def provider_api_key(provider: str) -> str:
-    """The current API key for ``provider`` (re-read from env at call time)."""
-    from ziro.state.env_store import PROVIDER_ENV
+    """The current API key for ``provider`` (re-read from env at call time).
+    ``provider`` may be a built-in or a dynamic custom label (resolved via
+    ``provider_env``)."""
+    from ziro.state.env_store import provider_env
 
-    entry = PROVIDER_ENV.get(provider, PROVIDER_ENV["openrouter"])
+    entry = provider_env(provider)
     return os.getenv(entry["key"], "")
 
 
 def get_default_model(provider: str | None = None) -> str:
     """The CURRENT default model for ``provider`` (default: the global default
-    provider) — re-read from os.environ so an in-session change takes effect."""
-    from ziro.state.env_store import PROVIDER_ENV
+    provider) — re-read from os.environ so an in-session change takes effect.
+    ``provider`` may be a built-in or a dynamic custom label (resolved via
+    ``provider_env``)."""
+    from ziro.state.env_store import provider_env
 
     prov = provider or get_default_provider()
-    entry = PROVIDER_ENV.get(prov, PROVIDER_ENV["openrouter"])
+    entry = provider_env(prov)
     fallback = PROVIDER_DEFAULT_MODEL.get(prov, PROVIDER_DEFAULT_MODEL["openrouter"])
     return os.getenv(entry["model"], fallback)
 

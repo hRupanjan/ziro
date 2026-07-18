@@ -70,6 +70,34 @@ def _reset_active_flavour():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_custom_providers(monkeypatch, tmp_path_factory):
+    """A developer's real ``~/.ziro/custom_providers.json`` is loaded into
+    ``registry._PROVIDERS`` at import time, so tests that assert the exact
+    provider set (``available_providers``, the wizard snapshot) would otherwise
+    fail on any machine that has a custom provider configured. Point the
+    custom-providers file at a nonexistent path (``load_custom_providers()`` →
+    ``{}``) and strip any already-registered custom labels from the
+    process-global registry for the duration of the test, restoring them after.
+    A test that needs a custom provider sets its own ``CUSTOM_PROVIDERS_FILE``
+    and registers into its own dict."""
+    import ziro.llm.custom as custom
+    import ziro.llm.registry as registry
+
+    monkeypatch.setattr(
+        custom,
+        "CUSTOM_PROVIDERS_FILE",
+        tmp_path_factory.mktemp("no-custom") / "custom_providers.json",
+    )
+    stripped = {
+        k: registry._PROVIDERS.pop(k)
+        for k in list(registry._PROVIDERS)
+        if k not in custom._BUILTIN_LABELS
+    }
+    yield
+    registry._PROVIDERS.update(stripped)
+
+
+@pytest.fixture(autouse=True)
 def _reset_plugin_registry():
     """F33.1: the plugin registry cache (``discovery._REGISTRY``) is a process
     global. A test that builds it (or any surfacing seam calling ``get_registry()``

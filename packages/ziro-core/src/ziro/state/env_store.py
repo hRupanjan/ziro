@@ -10,11 +10,16 @@ to be able to run before config is ever imported)."""
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dotenv import dotenv_values, find_dotenv, load_dotenv
 
 from ziro.state.fileio import atomic_write_text
+
+if TYPE_CHECKING:
+    from ziro.llm.models import ProviderSpec
 
 # The global default-provider selector, and each provider's key/model env names.
 # This is the config-free single source of truth the wizard AND config read.
@@ -22,6 +27,7 @@ DEFAULT_PROVIDER_ENV = "ZIRO_LLM_PROVIDER"
 PROVIDER_ENV: dict[str, dict[str, str]] = {
     "openrouter": {"key": "OPENROUTER_API_KEY", "model": "OPENROUTER_MODEL"},
     "anthropic": {"key": "ANTHROPIC_API_KEY", "model": "ANTHROPIC_MODEL"},
+    "openai": {"key": "OPENAI_API_KEY", "model": "OPENAI_MODEL"},
 }
 
 # Model tiers: role-based per-provider defaults. Append here to add a tier —
@@ -39,19 +45,42 @@ def tier_env_var(provider: str, tier: str) -> str:
     return f"{provider.upper()}_{tier.upper()}_MODEL"
 
 
+def _env_stem(label: str) -> str:
+    """A provider label sanitized into a valid env-var stem: uppercased,
+    non-alphanumeric runs collapsed to a single underscore (e.g.
+    "my-corp" -> "MY_CORP")."""
+    return re.sub(r"[^A-Z0-9]+", "_", label.upper())
+
+
+def provider_env(provider: str) -> dict[str, str]:
+    """The ``{"key", "model"}`` env-var names for ``provider``: the static
+    ``PROVIDER_ENV`` entry for a shipped built-in, else derived
+    ``<UPPER>_API_KEY``/``<UPPER>_MODEL`` for a dynamic custom label (Task 4
+    registers user-defined providers under arbitrary labels not in
+    ``PROVIDER_ENV``). Use this instead of indexing ``PROVIDER_ENV`` directly
+    wherever a provider string might be a custom label."""
+    if provider in PROVIDER_ENV:
+        return PROVIDER_ENV[provider]
+    stem = _env_stem(provider)
+    return {"key": f"{stem}_API_KEY", "model": f"{stem}_MODEL"}
+
+
 # The keys the wizard / settings screen may write. Anything else in the file
-# is preserved verbatim on merge but never authored by us.
+# is preserved verbatim on merge but never authored by us. Base per-provider
+# key/model entries are derived from PROVIDER_ENV (not hardcoded literals) so
+# every built-in provider — including future ones — is covered automatically;
+# custom labels are authored explicitly by the wizard, never added here.
 USER_ENV_KEYS: tuple[str, ...] = (
     "ZIRO_LLM_PROVIDER",
     "ZIRO_REASONING_EFFORT",
-    "OPENROUTER_API_KEY",
-    "OPENROUTER_MODEL",
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_MODEL",
     "LANGFUSE_PUBLIC_KEY",
     "LANGFUSE_SECRET_KEY",
     "LANGFUSE_HOST",
     "DATABASE_URL",
+) + tuple(
+    entry[field]
+    for entry in PROVIDER_ENV.values()
+    for field in ("key", "model")
 ) + tuple(
     tier_env_var(provider, tier)
     for provider in PROVIDER_ENV
@@ -59,10 +88,24 @@ USER_ENV_KEYS: tuple[str, ...] = (
 )
 
 
+def _known_providers() -> "dict[str, ProviderSpec]":
+    """Built-in labels plus any custom provider registered into the live LLM
+    registry (Task 4's ``~/.ziro/custom_providers.json`` labels). Function-local
+    import: reading ``ziro.llm.registry`` is torch-free and config-free (every
+    provider's ``connection.py`` imports ``ziro.core.config`` only inside its
+    ``resolve()``, never at module load — see registry.py/providers/*/__init__.py),
+    but env_store must still never import it at module scope (this module loads
+    very early, before config/the registry are wanted)."""
+    from ziro.llm.registry import _PROVIDERS
+
+    return _PROVIDERS
+
+
 def default_provider() -> str:
-    """The global default provider from env; unknown → openrouter (never crash)."""
+    """The global default provider from env; unknown → openrouter (never crash).
+    A label registered as a custom provider (Task 4) counts as known."""
     p = os.environ.get(DEFAULT_PROVIDER_ENV, "openrouter")
-    return p if p in PROVIDER_ENV else "openrouter"
+    return p if p in _known_providers() else "openrouter"
 
 
 def user_env_path() -> Path:
@@ -132,8 +175,8 @@ def resolve_api_key(provider: str | None = None) -> str:
     ``read_env_file``) to detect an already-configured key, so a dev-mode key living
     in the repo ``.env`` / the process env is honoured instead of re-prompted."""
     load_env_layers()
-    prov = provider if provider in PROVIDER_ENV else default_provider()
-    return os.environ.get(PROVIDER_ENV[prov]["key"], "")
+    prov = provider if provider in _known_providers() else default_provider()
+    return os.environ.get(provider_env(prov)["key"], "")
 
 
 def api_key_present(provider: str | None = None) -> bool:
