@@ -112,14 +112,6 @@
       "description": "Agent to run",
       "options": [
         {
-          "label": "Generalist",
-          "value": "default"
-        },
-        {
-          "label": "Researcher",
-          "value": "researcher"
-        },
-        {
           "label": "Analyst",
           "value": "analyst"
         },
@@ -132,12 +124,20 @@
           "value": "coder"
         },
         {
+          "label": "Generalist",
+          "value": "default"
+        },
+        {
           "label": "Life Coach",
           "value": "life_coach"
         },
         {
           "label": "Product Manager",
           "value": "product_manager"
+        },
+        {
+          "label": "Researcher",
+          "value": "researcher"
         },
         {
           "label": "Researcher (Docker sandbox)",
