@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import sys
 
 import pytest
 
@@ -26,6 +27,20 @@ def pytest_pyfunc_call(pyfuncitem):
         asyncio.run(func(**kwargs))
         return True
     return None
+
+
+@pytest.fixture(autouse=True)
+def _snapshots_linux_only(request):
+    """Textual SVG snapshots are platform-specific: font-metric rounding and the
+    Rich ``terminal-<id>`` content hash differ across OSes, so a baseline
+    generated on one platform fails the byte-comparison on another. The committed
+    baselines are generated on the **Linux CI runner** (``pytest
+    tests/test_*_snapshots.py --snapshot-update`` on Linux), so any ``snap_compare``
+    test would spuriously fail on a Windows/macOS dev machine. Skip them off Linux;
+    CI (Linux) still runs them. Regenerate baselines on Linux (or WSL) after a UI
+    change. See docs — CLAUDE.md "UI snapshots (Linux-only)"."""
+    if "snap_compare" in request.fixturenames and sys.platform != "linux":
+        pytest.skip("Textual SVG snapshots run on Linux (CI) only; baselines are Linux-generated")
 
 
 @pytest.fixture(autouse=True)
