@@ -10,3 +10,13 @@ shared_policies:
     enabled: true
   websearch_policy.yaml:
     enabled: true
+# Per-agent overrides win over shared_policies on a key clash. The coder runs
+# autonomous shell + fs_write with no per-call HITL, so it must NOT also ingest
+# untrusted web content (the prompt-injection "lethal trifecta"): disable web for
+# the coder. The PM/architect (read-only — no shell/write) keep web and do the
+# research, handing vetted specs to the coder via the shared memory.
+policies:
+  coder/webfetch_policy.yaml:
+    enabled: false
+  coder/websearch_policy.yaml:
+    enabled: false

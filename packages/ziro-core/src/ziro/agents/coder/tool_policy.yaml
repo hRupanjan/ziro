@@ -17,7 +17,11 @@ core_tools:
   - "fs_write:write_file"
   - "fs_write:edit_file"
   - "shell:run_shell"
-  - "webfetch:web_fetch"
+  # No web tools: the coder acts on VETTED specs from the PM/architect (who hold
+  # web_search/web_fetch) via shared memory — keeping untrusted web content out of
+  # the one agent that also runs autonomous shell + writes (prompt-injection
+  # segmentation). webfetch/websearch are also disabled for coder in
+  # flavours/engineering/flavour.yaml so they are never registered here.
 
 search_k: 5
 max_active: 25

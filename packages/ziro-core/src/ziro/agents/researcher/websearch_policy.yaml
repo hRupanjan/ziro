@@ -4,9 +4,10 @@
 # read + cite source pages. Set `enabled: false` to disable.
 enabled: true
 
-# Backend: "searxng" (meta-search, better results) via the local instance from
-# `docker compose up -d searxng`. Falls over? Switch to keyless "duckduckgo".
-provider: searxng
+# Backend: "duckduckgo" (keyless, works on a fresh install — no infra). Upgrade
+# to "searxng" (meta-search, better results) by running `docker compose up -d
+# searxng` and setting provider: searxng below (searxng_url already points at it).
+provider: duckduckgo
 
 max_results: 8          # researcher casts a wider net than the default agent
 timeout_seconds: 15.0

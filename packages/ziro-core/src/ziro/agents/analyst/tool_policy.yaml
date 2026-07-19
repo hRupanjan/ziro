@@ -17,8 +17,11 @@ core_tools:
   - "fs_write:write_file"
   - "fs_write:edit_file"
   - "shell:run_shell"
-  - "webfetch:web_fetch"
-  - "websearch:web_search"
+  # No web tools: the researcher/writer do the web research and hand vetted
+  # material to the analyst via shared memory — keeping untrusted web content out
+  # of the one agent that also runs autonomous shell + writes (prompt-injection
+  # segmentation). webfetch/websearch are also disabled for analyst in
+  # flavours/research/flavour.yaml so they are never registered here.
 
 search_k: 5
 max_active: 25

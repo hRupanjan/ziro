@@ -20,3 +20,11 @@ shared_policies:
 policies:
   researcher_docker/shell_policy.yaml:
     mode: sandbox
+  # The analyst runs autonomous shell + fs_write with no per-call HITL, so keep
+  # untrusted web content out of it (the prompt-injection "lethal trifecta"): the
+  # researcher/writer do the web research and hand vetted material to the analyst
+  # via the shared memory.
+  analyst/webfetch_policy.yaml:
+    enabled: false
+  analyst/websearch_policy.yaml:
+    enabled: false

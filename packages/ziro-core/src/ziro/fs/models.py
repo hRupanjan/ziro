@@ -37,7 +37,9 @@ class FsConfig(BaseModel):
         "id_ed25519.*",
         "*_policy.yaml",  # the agent's own guardrail/permission/tool policy
         "permissions.yaml",
+        "hooks.yaml",     # the agent's own hook wiring (egress/audit/loop guards)
         ".git",           # git internals: hooks (RCE-on-commit), config, objects
+        ".github",        # CI/CD workflows (RCE-on-trigger / supply-chain backdoor)
         ".ziro",          # ~/.ziro state (key, users, token cache)
     ]
     max_read_bytes: int = 256_000

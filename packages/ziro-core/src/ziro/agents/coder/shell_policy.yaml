@@ -11,7 +11,20 @@ workdir: null
 confine: true
 
 allow: []
-deny: []
+# Per-agent denylist EXTENSIONS (regex, ADDED to the shipped DEFAULT_DENY). The
+# coder runs autonomous (no per-call HITL), so these deterministically block the
+# residual network-exfil / secret-read shapes the egress-guard hook's shape
+# heuristic can miss. Backstop only — not a substitute for sandbox isolation.
+deny:
+  - '/dev/tcp/'           # bash raw-socket exfil / reverse shell
+  - '\bnc\b'              # netcat
+  - '\bncat\b'
+  - '\bscp\b'             # copy off-box
+  - '\bsftp\b'
+  - '\bgit\s+push\b'      # push the repo upstream (exfil / plant a backdoor)
+  - '\.ssh/'              # ssh keys / authorized_keys
+  - '\.aws/credentials'   # cloud credentials
+  - '/etc/shadow'         # password hashes
 
 # Builds and test suites run longer than one-off research commands.
 timeout_s: 120
