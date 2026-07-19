@@ -582,7 +582,7 @@ async def test_agent_picker_filters_to_active_flavour(iso):
         await pilot.pause()
         ol = app.screen.query_one("#agent-list", OptionList)
         ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
-    assert ids == {"researcher", "researcher_docker"}
+    assert ids == {"researcher", "researcher_docker", "analyst", "writer"}
 
 
 async def test_agent_picker_chat_flavour_lists_its_members(iso):
@@ -627,8 +627,8 @@ async def test_flavour_picker_esc_cancels(iso):
 
 
 async def test_flavour_picker_lists_bundled_flavours(iso):
-    """The 3 bundled flavours (chat/research/safe) all show up, and Enter
-    dismisses the highlighted one's name."""
+    """The bundled flavours (chat/engineering/research/safe) all show up, and
+    Enter dismisses the highlighted one's name."""
     from textual.widgets import OptionList
 
     from app.tui.screens.pickers import FlavourPickerScreen
@@ -638,7 +638,7 @@ async def test_flavour_picker_lists_bundled_flavours(iso):
         await pilot.pause()
         ol = app.screen.query_one("#flavour-list", OptionList)
         ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
-        assert ids == {"chat", "research", "safe"}
+        assert ids == {"chat", "engineering", "research", "safe"}
         await pilot.press("enter")  # highlighted default = first row
         await pilot.pause()
     assert app.result in ids

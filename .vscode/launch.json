@@ -116,16 +116,36 @@
           "value": "default"
         },
         {
-          "label": "Life Coach",
-          "value": "life_coach"
-        },
-        {
           "label": "Researcher",
           "value": "researcher"
         },
         {
+          "label": "Analyst",
+          "value": "analyst"
+        },
+        {
+          "label": "Architect",
+          "value": "architect"
+        },
+        {
+          "label": "Coder",
+          "value": "coder"
+        },
+        {
+          "label": "Life Coach",
+          "value": "life_coach"
+        },
+        {
+          "label": "Product Manager",
+          "value": "product_manager"
+        },
+        {
           "label": "Researcher (Docker sandbox)",
           "value": "researcher_docker"
+        },
+        {
+          "label": "Writer",
+          "value": "writer"
         }
       ],
       "default": "default"

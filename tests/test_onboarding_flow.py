@@ -144,7 +144,7 @@ def test_apply_flavour_choice_activates_and_refreshes_agent_count(iso):
     apply_flavour_choice(s, "research")
     assert s.flavour == "research"
     assert fr.active_flavour() is not None and fr.active_flavour().name == "research"
-    assert s.agent_count == 2  # research ships [researcher, researcher_docker]
+    assert s.agent_count == 4  # research ships [researcher, researcher_docker, analyst, writer]
 
 
 def test_apply_flavour_choice_scopes_thread_count(iso):

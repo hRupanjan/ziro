@@ -2447,12 +2447,17 @@ async def test_agent_type_ahead_suggestions_filter_to_active_flavour():
         await pilot.pause()
         # The method feeding the "agent" arg provider is flavour-scoped + dynamic.
         ids = {aid for _name, aid in app._agent_arg_choices()}
-        assert ids == {"researcher", "researcher_docker"}
+        assert ids == {"researcher", "researcher_docker", "analyst", "writer"}
         # And it is actually wired into the live suggestion widget: driving the
         # real "/agent " type-ahead yields only those two, never `default`.
         sugg = app.query_one(CommandSuggestions)
         matches = sugg.update_for("/agent ")
-        assert set(matches) == {"/agent researcher", "/agent researcher_docker"}
+        assert set(matches) == {
+            "/agent researcher",
+            "/agent researcher_docker",
+            "/agent analyst",
+            "/agent writer",
+        }
 
 
 async def test_help_modal_lists_grouped_commands_and_esc_closes():

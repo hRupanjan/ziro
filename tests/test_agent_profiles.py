@@ -57,7 +57,7 @@ def test_unknown_lists_names_and_ids(monkeypatch):
 def test_list_agent_profiles_filtered_by_flavour():
     from ziro.core.agent_profiles import list_agent_profiles
     ids = {p.agent_id for p in list_agent_profiles(flavour="research")}
-    assert ids == {"researcher", "researcher_docker"}
+    assert ids == {"researcher", "researcher_docker", "analyst", "writer"}
     ids_chat = {p.agent_id for p in list_agent_profiles(flavour="chat")}
     assert ids_chat == {"default", "life_coach"}
     assert len(list_agent_profiles(flavour=None)) >= 3  # unfiltered
