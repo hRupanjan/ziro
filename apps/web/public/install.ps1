@@ -178,7 +178,11 @@ foreach ($name in $Shims) {
 }
 
 Write-Step "Verifying"
-$installed = & $VenvPy -c 'from importlib.metadata import version; print(version("ziro"))'
+# Quote style matters here: Windows PowerShell 5.1 strips double quotes out of a
+# native command's arguments, so python received version(ziro) and died with a
+# NameError. Keep the Python string in SINGLE quotes inside a double-quoted
+# PowerShell string, which survives both 5.1 and pwsh 7+.
+$installed = & $VenvPy -c "from importlib.metadata import version; print(version('ziro'))"
 if ($LASTEXITCODE -ne 0 -or -not $installed) { Stop-With "ziro was not importable after install" }
 if (-not (Test-Path (Join-Path $BinDir 'ziro.cmd'))) { Stop-With "the ziro shim is missing from $BinDir" }
 $installed = $installed.Trim()
