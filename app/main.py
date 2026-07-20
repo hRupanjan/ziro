@@ -11,7 +11,7 @@ from rich.rule import Rule
 from rich.text import Text
 from rich.theme import Theme as RichTheme
 
-from app.tui.theme import AMBER, MUTED, STEEL
+from app.tui.theme import BONE, NEON, NEON_DIM, SLATE
 # F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
 # stack (torch). It is used only by the REPL ``chat`` and is imported lazily there, so
 # ``import app.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
@@ -22,14 +22,14 @@ from app.tui.theme import AMBER, MUTED, STEEL
 _TITLE_TASKS: set = set()
 
 
-# Centralized REPL palette — mirrors the carbon TUI theme so the two faces match.
+# Centralized REPL palette — mirrors the ziro TUI theme so the two faces match.
 REPL_THEME = RichTheme(
     {
-        "you": f"bold {AMBER}",
-        "agent": f"bold {STEEL}",
-        "meta": MUTED,
-        "wordmark": "bold #D7D3CA",
-        "rule.line": AMBER,
+        "you": f"bold {NEON}",
+        "agent": f"bold {NEON_DIM}",
+        "meta": SLATE,
+        "wordmark": f"bold {BONE}",
+        "rule.line": NEON,
     }
 )
 
@@ -59,10 +59,10 @@ def render_banner(
 
 
 def _resolve_initial_theme(flag: str | None) -> str:
-    """Startup theme precedence: --theme flag > saved pref > 'carbon'."""
+    """Startup theme precedence: --theme flag > saved pref > 'ziro'."""
     from ziro.core.ui_prefs import get_theme_pref
 
-    return flag or get_theme_pref() or "carbon"
+    return flag or get_theme_pref() or "ziro"
 
 
 def _resolve_headless_flavour(flag: str | None, user_id: str) -> str | None:
@@ -117,11 +117,11 @@ async def chat(
     resumed = thread_id is not None
     thread_id = thread_id or uuid.uuid4().hex
     langfuse_handler = get_langfuse_handler()
-    # Resolve the startup theme (flag > saved pref > carbon) before building the console.
+    # Resolve the startup theme (flag > saved pref > ziro) before building the console.
     try:
         set_active(_resolve_initial_theme(theme))
-    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → carbon
-        set_active("carbon")
+    except Exception:  # noqa: BLE001 — unknown saved/flagged theme → ziro
+        set_active("ziro")
     # Make console writes UTF-8/encoding-safe before the themed banner emits box-drawing
     # (the accent rule) — a legacy Windows cp1252 console would otherwise crash on it.
     _make_console_encoding_safe()

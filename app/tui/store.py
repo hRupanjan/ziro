@@ -42,7 +42,7 @@ class UIStore(Static):
     active_plugins: reactive[list] = reactive(list)  # plugins active in this thread → SidePane
     used_tokens: reactive[int | None] = reactive(None)
     # chrome — theme drives HeaderBar/SidePane/StatusFooter repaint in new palette
-    theme: reactive[str] = reactive("carbon")
+    theme: reactive[str] = reactive("ziro")
 
     # ---- MIRROR / INSPECTION-ONLY fields (written but not currently watched) ----
     # These mirror App-level booleans (_build_ready, _turn_active) for external

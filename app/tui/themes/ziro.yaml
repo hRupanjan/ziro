@@ -1,0 +1,12 @@
+name: ziro
+label: Ziro
+# Brand palette, kept byte-identical to apps/web/app/globals.css so the TUI, the
+# landing site, and the docs read as one product.
+background: "#0E100F"  # --ink
+surface: "#161917"     # --ink-raised
+panel: "#232725"       # --ink-line
+foreground: "#E8EAE3"  # --bone
+primary: "#C4F03C"     # --neon
+secondary: "#9FD11E"   # --neon-dim
+muted: "#8A8F86"       # --muted
+error: "#E2564D"

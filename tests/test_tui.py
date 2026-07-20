@@ -1876,7 +1876,7 @@ async def test_settings_theme_edit_posts_theme_changed():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        assert app.store.theme == "carbon"  # store default
+        assert app.store.theme == "ziro"  # store default
         try:
             handled = await app._handle_command("/settings")
             assert handled is True
@@ -1888,7 +1888,7 @@ async def test_settings_theme_edit_posts_theme_changed():
             await pilot.pause()
             assert app.store.theme == "nord"
         finally:
-            theme_mod.set_active("carbon")
+            theme_mod.set_active("ziro")
 
 
 async def test_settings_footer_thread_edit_refreshes_footer(monkeypatch):

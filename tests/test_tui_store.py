@@ -13,7 +13,7 @@ def test_store_defaults():
     assert s.todos == []
     assert s.active_tools == []
     assert s.used_tokens is None
-    assert s.theme == "carbon"
+    assert s.theme == "ziro"
 
 
 def test_store_assignment_sticks():

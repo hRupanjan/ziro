@@ -7,7 +7,7 @@ assertions reuse the fake runner from ``tests/test_tui.py`` under Textual's
 
 from __future__ import annotations
 
-from app.tui.theme import AMBER, CARBON, ERROR, MUTED, STEEL, apply_theme
+from app.tui.theme import AMBER, CARBON, ERROR, MUTED, STEEL, active, apply_theme
 
 
 # ---------------------------------------------------------------------------
@@ -111,10 +111,10 @@ def test_sidepane_marks_are_colored_but_vocabulary_preserved():
     assert "[~] doing" in text
     assert "[✓] finished" in text
     assert "[ ] pend" in text
-    # ... and the in-progress mark now carries the amber accent.
-    assert AMBER in text
-    # section headers are steel.
-    assert STEEL in text
+    # ... and the in-progress mark now carries the active palette's primary accent.
+    assert active().primary in text
+    # section headers use the secondary accent.
+    assert active().secondary in text
 
 
 async def test_tui_theme_command_is_retired(monkeypatch):

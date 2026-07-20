@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ import pytest
 from app.tui.theme import (
     AMBER,
     BUILTIN_CARBON,
+    BUILTIN_ZIRO,
     CARBON,
     STEEL,
     Palette,
@@ -16,11 +18,34 @@ from app.tui.theme import (
     to_rich_theme,
     to_textual_theme,
 )
+from ziro.core.paths import PROJECT_ROOT
 
 
 # ---------------------------------------------------------------------------
 # Task 1 — palette model + loader + converters
 # ---------------------------------------------------------------------------
+
+
+def test_builtin_ziro_stays_in_sync_with_the_web_brand_tokens():
+    """The default TUI palette IS the landing-site palette. If either side drifts
+    the product stops reading as one thing, so pin them to each other."""
+    css = (PROJECT_ROOT / "apps" / "web" / "app" / "globals.css").read_text("utf-8")
+    tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
+    assert BUILTIN_ZIRO.primary.lower() == tokens["neon"]
+    assert BUILTIN_ZIRO.secondary.lower() == tokens["neon-dim"]
+    assert BUILTIN_ZIRO.background.lower() == tokens["ink"]
+    assert BUILTIN_ZIRO.surface.lower() == tokens["ink-raised"]
+    assert BUILTIN_ZIRO.panel.lower() == tokens["ink-line"]
+    assert BUILTIN_ZIRO.foreground.lower() == tokens["bone"]
+    assert BUILTIN_ZIRO.muted.lower() == tokens["muted"]
+
+
+def test_bundled_ziro_yaml_matches_the_builtin():
+    """The YAML copy exists so the shipped default is authorable like any other
+    theme — it must not disagree with the in-code fallback."""
+    from app.tui.theme import BUNDLED_THEMES
+
+    assert load_palette(BUNDLED_THEMES / "ziro.yaml") == BUILTIN_ZIRO
 
 
 def test_builtin_carbon_matches_the_shipped_palette():
@@ -203,4 +228,4 @@ def test_resolve_initial_theme_precedence(monkeypatch):
     assert _resolve_initial_theme(None) == "nord"          # else saved pref
 
     monkeypatch.setattr(ui_prefs, "get_theme_pref", lambda: None)
-    assert _resolve_initial_theme(None) == "carbon"        # else default
+    assert _resolve_initial_theme(None) == "ziro"          # else default
