@@ -156,15 +156,29 @@ class HeaderWorkspace(Static):
 
 
 class HeaderBrand(Static):
-    """Upper-LEFT header cell: the ``ZIRO`` wordmark + version. Static after mount —
-    the version is fixed for the process, so there is nothing to re-render (``dim`` is
-    a theme-independent style, so no theme watcher is needed either)."""
+    """Upper-LEFT header cell: the ``ZIRO`` wordmark + version. Repaints once if the
+    background update check (``ziro.core.update_check``) finds a newer PyPI release,
+    appending an ``↑ vX.Y.Z`` upgrade hint in the accent color beside the version."""
 
     last_text: str = ""
+    _update_latest: str | None = None
 
     def on_mount(self) -> None:
-        self.last_text = f"[b]ZIRO[/b] [dim]{_ziro_version()}[/dim]"
-        self.update(self.last_text)
+        self._paint_brand()
+
+    def _paint_brand(self) -> None:
+        # NB: name deliberately not ``_render`` — Textual's Widget._render() is its
+        # internal render hook (returns a Visual); overriding it blanks the widget.
+        text = f"[b]ZIRO[/b] [dim]{_ziro_version()}[/dim]"
+        if self._update_latest is not None:
+            text += f"  [{active().primary}]↑ {self._update_latest}[/]"
+        self.last_text = text
+        self.update(text)
+
+    def set_update(self, short_latest: str) -> None:
+        """Show ``↑ <short_latest>`` beside the version (idempotent repaint)."""
+        self._update_latest = short_latest
+        self._paint_brand()
 
 
 class HeaderBar(Static):
