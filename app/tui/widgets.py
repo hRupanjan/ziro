@@ -60,8 +60,13 @@ def _ziro_version() -> str:
     if _VERSION_CACHE is not None:
         return _VERSION_CACHE
     try:
-        from ziro import __version_tuple__ as vt
-        _VERSION_CACHE = "v" + ".".join(str(x) for x in vt[:3])
+        # ziro re-exports only __version__ (not __version_tuple__) — importing
+        # the tuple from the package raises and would pin the badge to "vdev".
+        from ziro import __version__
+        if __version__.startswith("0.0.0"):
+            _VERSION_CACHE = "vdev"
+        else:
+            _VERSION_CACHE = "v" + ".".join(__version__.split("+")[0].split(".")[:3])
     except Exception:  # noqa: BLE001 — no metadata / editable checkout
         _VERSION_CACHE = "vdev"
     return _VERSION_CACHE

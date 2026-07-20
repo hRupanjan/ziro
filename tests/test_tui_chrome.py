@@ -44,6 +44,10 @@ def test_ziro_version_short():
     v = _ziro_version()
     assert v.startswith("v")
     assert v.count(".") <= 2  # short form, not the full dev+local string
+    # A repo checkout has hatch-vcs metadata — "vdev" here means the badge's
+    # import path broke again (it must read ziro.__version__, which is exported,
+    # not __version_tuple__, which is not).
+    assert v != "vdev"
 
 
 def test_context_badge_hidden_until_usage():
