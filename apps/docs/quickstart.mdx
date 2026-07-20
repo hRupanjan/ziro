@@ -12,10 +12,22 @@ is the default and gives you access to most models with one key.
 <Steps>
   <Step title="Install Ziro">
     <Tabs>
-      <Tab title="Published package">
+      <Tab title="Install script">
         ```bash
-        pipx install ziro
+        gh api repos/hRupanjan/ziro/contents/scripts/install.sh \
+          -H 'Accept: application/vnd.github.raw' | bash
         ```
+
+        On Windows:
+
+        ```powershell
+        gh api repos/hRupanjan/ziro/contents/scripts/install.ps1 `
+          -H 'Accept: application/vnd.github.raw' | Out-String | Invoke-Expression
+        ```
+
+        The script needs only Python 3.11.9 or newer. It creates an isolated
+        environment and puts `ziro` on your PATH. See
+        [Installation](/installation) for what it does and how to configure it.
       </Tab>
       <Tab title="Source checkout">
         Needs [uv](https://docs.astral.sh/uv/). From the repository root:

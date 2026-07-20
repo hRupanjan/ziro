@@ -17,17 +17,59 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
 ## Choose an install path
 
 <Tabs>
-  <Tab title="Published package">
-    The fastest way in. Installs the `ziro` command into its own isolated
-    environment:
+  <Tab title="Install script">
+    The recommended way in. The script creates an isolated environment under
+    `~/.ziro/venv`, installs Ziro into it, and puts a `ziro` command on your PATH.
+    It needs nothing but Python 3.11.9 or newer: no pipx, no uv, no admin rights.
 
-    ```bash
-    pipx install ziro
-    ziro
+    <CodeGroup>
+
+    ```bash macOS and Linux
+    gh api repos/hRupanjan/ziro/contents/scripts/install.sh \
+      -H 'Accept: application/vnd.github.raw' | bash
     ```
 
-    Bare `ziro` walks the first-run setup wizard, then the pickers, then drops you
-    into chat. Upgrade later with `ziro upgrade`.
+    ```powershell Windows
+    gh api repos/hRupanjan/ziro/contents/scripts/install.ps1 `
+      -H 'Accept: application/vnd.github.raw' | Out-String | Invoke-Expression
+    ```
+
+    </CodeGroup>
+
+    <Note>
+    The repository is private today, so fetching the script needs an
+    authenticated client such as the [GitHub CLI](https://cli.github.com). The
+    Ziro package itself is on a public index, so only reaching the script needs
+    credentials. Once the repository is public, the same scripts work over plain
+    `curl -fsSL <raw-url> | bash` or `iwr -useb <raw-url> | iex`.
+    </Note>
+
+    Run `ziro` when it finishes. The first launch walks you through setup.
+
+    Both scripts accept the same options:
+
+    | Option | Effect |
+    |---|---|
+    | `--version <v>` | Install a specific version instead of the latest |
+    | `--uninstall` | Remove the environment and the shims. Your settings and data are kept |
+    | `--help` | Print usage (`Get-Help` on the PowerShell script) |
+
+    Configuration is by environment variable, so the options survive being piped
+    to a shell: `ZIRO_HOME`, `ZIRO_BIN_DIR`, `ZIRO_VERSION`, `ZIRO_PYTHON`,
+    `ZIRO_INDEX_URL`, `ZIRO_EXTRA_INDEX`, and on Windows `ZIRO_NO_MODIFY_PATH`.
+  </Tab>
+  <Tab title="pip">
+    Ziro is a normal Python package, so any installer that makes isolated
+    environments works. Point it at the release index:
+
+    ```bash
+    pipx install --index-url https://test.pypi.org/simple/ \
+      --pip-args="--extra-index-url https://pypi.org/simple/" ziro
+    ```
+
+    The two indexes are needed because Ziro publishes to TestPyPI today while its
+    third-party dependencies resolve from prod PyPI. This is the same pair
+    `ziro upgrade` uses.
   </Tab>
   <Tab title="Source checkout">
     Use this when you want to modify the engine, add agents to the package itself,
@@ -47,6 +89,42 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
     the `ziro` entry point.
   </Tab>
 </Tabs>
+
+### What the install script does
+
+<Steps>
+  <Step title="Finds a suitable Python">
+    Checks the `py` launcher and the usual interpreter names for one at 3.11.9 or
+    newer, and stops with a clear message rather than failing deep inside pip.
+    Set `ZIRO_PYTHON` to force a specific interpreter.
+  </Step>
+  <Step title="Creates an isolated environment">
+    A plain `venv` at `~/.ziro/venv`. Nothing is installed into your system or
+    user site-packages, and an existing environment is reused and upgraded in
+    place.
+  </Step>
+  <Step title="Installs from the release index">
+    Ziro from TestPyPI, dependencies from prod PyPI.
+  </Step>
+  <Step title="Puts a command on your PATH">
+    Small wrapper scripts for `ziro`, `ziro-once`, and `manage-agents` in
+    `~/.local/bin` (macOS and Linux) or `%LOCALAPPDATA%\Programs\ziro\bin`
+    (Windows). Only those three are exposed; the environment's own `python` and
+    `pip` stay off your PATH. On Windows the directory is added to your user PATH
+    and to the current session. On macOS and Linux the script prints the line to
+    add if the directory is not already there.
+  </Step>
+  <Step title="Verifies">
+    Confirms the package reports a version and that the `ziro` command exists
+    before claiming success.
+  </Step>
+</Steps>
+
+<Tip>
+Re-running the script upgrades an existing install in place. `ziro upgrade` does
+the same thing from inside the app, and works here because pip lives in the
+environment the script creates.
+</Tip>
 
 `uv sync` installs the runtime plus the local guardrail backends, Presidio for PII
 detection and Llama Guard for content safety, so guardrails work without any cloud
