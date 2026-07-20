@@ -1,4 +1,9 @@
-# Ziro
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/docs/images/png/ziro-logo-full-dark.png">
+    <img src="apps/docs/images/png/ziro-logo-full-light.png" alt="Ziro" width="300">
+  </picture>
+</p>
 
 LangGraph conversational agent with persistent memory, RAG, progressive tool loading, MCP support, skills library, configurable guardrails, and automatic context compaction. Backed by OpenRouter (any LLM) and Langfuse (observability). Two runtime modes: SQLite/FAISS for local dev, PostgreSQL/pgvector for production.
 
@@ -87,6 +92,22 @@ Single-shot (JSON output, for programmatic / LLM-driven use):
 ```bash
 python -m app.cli.chat_once --user alice --message "Hello"
 ```
+
+## Documentation
+
+The full docs site lives in `apps/docs/` and is built with
+[Mintlify](https://mintlify.com). It is a `pnpm` + `turborepo` workspace,
+independent of the Python `uv` workspace — the two never import each other.
+
+```bash
+pnpm install
+pnpm docs          # preview at http://localhost:3000
+pnpm build         # mint validate (strict)
+pnpm check         # mint broken-links
+```
+
+`apps/docs/docs.json` owns the sidebar: a page not listed in its `navigation`
+does not appear. See `apps/docs/README.md` for the page layout and brand tokens.
 
 ## Environment Variables
 

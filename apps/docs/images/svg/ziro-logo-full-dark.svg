@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 196 72" width="392" height="144" font-family="&#39;Space Grotesk&#39;,sans-serif">
+  <defs></defs>
+  <g transform="translate(0,4) scale(0.64)">
+  <g>
+    <circle cx="50" cy="50" r="46" stroke="#E8EAE3" stroke-width="2" opacity="0.22"></circle>
+    <g transform="rotate(34 50 50)"><ellipse cx="50" cy="50" rx="46" ry="27" stroke="#E8EAE3" stroke-width="2" opacity="0.16"></ellipse></g>
+    <g transform="rotate(-26 50 50)">
+      <ellipse cx="50" cy="50" rx="46" ry="16.5" stroke="#E8EAE3" stroke-width="2.2" opacity="0.5"></ellipse>
+      <circle cx="4" cy="50" r="3.6" fill="#C4F03C"></circle>
+      <circle cx="96" cy="50" r="3.6" fill="#C4F03C"></circle>
+    </g>
+  </g>
+  <path d="M24,28 L76,28 L76,39 L46,61 L76,61 L76,72 L24,72 L24,61 L54,39 L24,39 Z" fill="#C4F03C"></path>
+  </g>
+  <text x="70" y="55" font-size="52" font-weight="600" letter-spacing="-1" fill="#E8EAE3">iro</text>
+</svg>

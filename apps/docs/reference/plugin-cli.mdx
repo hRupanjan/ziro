@@ -1,0 +1,34 @@
+---
+title: "ziro plugin"
+description: "Install, update, and manage plugins and marketplaces from the command line."
+icon: "puzzle"
+keywords: ["plugins", "marketplace", "install", "trust", "cli"]
+---
+
+This page will document every `ziro plugin` subcommand: `list` for installed
+plugins; `install <git-url|path|market:plugin> [ref]` with `--scope user|project`,
+`--yes` to trust and install without prompting, and `--safe` to install with the
+dangerous parts inert; `update <id>` to re-fetch at the pinned ref; and
+`remove`, `enable`, `disable`, and `info` for a single plugin id. Consent is
+interactive on a TTY and fails closed otherwise, so a non-interactive `install`
+without `--yes` or `--safe` will not silently grant shell or subprocess rights.
+
+It also covers the marketplace registry: `ziro plugin marketplace add <name>
+<source> [ref]`, `list`, `remove <name>`, and `search <query>`. A marketplace
+resolves `market:plugin` shorthand into a concrete source and ref, and
+`preapproved_marketplaces` in an agent's `plugin_config.yaml` only auto-registers
+fetch origins. It never skips the consent manifest and never grants trust.
+
+<Note>
+This page is in progress. See the [plugins guide](/guides/plugins) for the trust
+model and thread-scoped activation.
+</Note>
+
+<Columns cols={2}>
+  <Card title="Plugins" icon="puzzle" href="/guides/plugins">
+    Discovery, surfacing, trust, and the policy gate.
+  </Card>
+  <Card title="Slash commands" icon="terminal" href="/interfaces/commands">
+    The in-chat `/plugins` equivalent.
+  </Card>
+</Columns>
