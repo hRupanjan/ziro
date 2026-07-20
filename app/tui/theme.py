@@ -26,12 +26,15 @@ if TYPE_CHECKING:
 
 from ziro.core.paths import PROJECT_ROOT
 
-# Brand literals — kept byte-identical to apps/web/app/globals.css so the TUI, the
-# landing site, and the docs read as one product.
-NEON = "#C4F03C"
-NEON_DIM = "#9FD11E"
-BONE = "#E8EAE3"
-SLATE = "#8A8F86"
+# Brand literals. NEON and INK/BONE are the shared brand identity (byte-identical
+# to apps/web/app/globals.css); the neutrals below are a three-step contrast ramp
+# of the same desaturated green-grey. Neon is *punctuation* — the one accent, used
+# for focus and the active thing — never for body text, or every element reads as
+# the same green wash and nothing stands out.
+NEON = "#C4F03C"       # accent: focus borders, the agent name, the active todo
+ASH = "#8A8F86"        # structure: hairlines, section rules, detail text
+SLATE = "#5F645D"      # dim: meta text, done todos, elapsed times
+BONE = "#E8EAE3"       # body text
 CRIMSON = "#E2564D"
 
 # Back-compat carbon literals (some tests + the carbon palette reference these).
@@ -65,8 +68,11 @@ class Palette:
 
 BUILTIN_ZIRO = Palette(
     name="ziro", label="Ziro",
-    background="#0E100F", surface="#161917", panel="#232725",
-    foreground=BONE, primary=NEON, secondary=NEON_DIM, muted=SLATE, error=CRIMSON,
+    # Three background steps (ink → raised → a barely-lifted panel) and three text
+    # steps (bone → ash → slate), so depth and hierarchy come from contrast rather
+    # than from colouring everything with the accent.
+    background="#0E100F", surface="#161917", panel="#121513",
+    foreground=BONE, primary=NEON, secondary=ASH, muted=SLATE, error=CRIMSON,
 )
 
 BUILTIN_CARBON = Palette(

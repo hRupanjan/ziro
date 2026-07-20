@@ -1,12 +1,14 @@
 name: ziro
 label: Ziro
-# Brand palette, kept byte-identical to apps/web/app/globals.css so the TUI, the
-# landing site, and the docs read as one product.
+# The brand palette. Neon is punctuation, not paint: it marks focus and the one
+# active thing, while hierarchy comes from a three-step neutral ramp of the same
+# desaturated green-grey (bone > ash > slate). NEON, background, and foreground
+# match apps/web/app/globals.css so the TUI and the site read as one product.
 background: "#0E100F"  # --ink
-surface: "#161917"     # --ink-raised
-panel: "#232725"       # --ink-line
-foreground: "#E8EAE3"  # --bone
-primary: "#C4F03C"     # --neon
-secondary: "#9FD11E"   # --neon-dim
-muted: "#8A8F86"       # --muted
+surface: "#161917"     # --ink-raised: modals, the input box, tables
+panel: "#121513"       # side pane / footer, lifted just off the background
+foreground: "#E8EAE3"  # --bone: body text
+primary: "#C4F03C"     # --neon: focus borders, agent name, active todo
+secondary: "#8A8F86"   # ash: hairlines, section rules, detail text
+muted: "#5F645D"       # slate: meta text, done todos
 error: "#E2564D"

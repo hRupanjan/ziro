@@ -11,7 +11,7 @@ from rich.rule import Rule
 from rich.text import Text
 from rich.theme import Theme as RichTheme
 
-from app.tui.theme import BONE, NEON, NEON_DIM, SLATE
+from app.tui.theme import ASH, BONE, NEON, SLATE
 # F26: the rest of the app surface (commands/session/graph/memory) pulls in the graph
 # stack (torch). It is used only by the REPL ``chat`` and is imported lazily there, so
 # ``import app.main`` stays torch-free and the TUI shell (``_launch_tui``) can paint
@@ -25,8 +25,10 @@ _TITLE_TASKS: set = set()
 # Centralized REPL palette — mirrors the ziro TUI theme so the two faces match.
 REPL_THEME = RichTheme(
     {
+        # The human's turn carries the accent; the agent's label stays quiet, so
+        # the two speakers are told apart by contrast instead of two similar greens.
         "you": f"bold {NEON}",
-        "agent": f"bold {NEON_DIM}",
+        "agent": f"bold {ASH}",
         "meta": SLATE,
         "wordmark": f"bold {BONE}",
         "rule.line": NEON,

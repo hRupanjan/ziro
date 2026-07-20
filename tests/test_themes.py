@@ -26,18 +26,45 @@ from ziro.core.paths import PROJECT_ROOT
 # ---------------------------------------------------------------------------
 
 
-def test_builtin_ziro_stays_in_sync_with_the_web_brand_tokens():
-    """The default TUI palette IS the landing-site palette. If either side drifts
-    the product stops reading as one thing, so pin them to each other."""
+def test_builtin_ziro_shares_the_web_brand_identity():
+    """Accent, page, and body text are the brand and must match the site exactly.
+    The remaining slots are deliberately NOT pinned: a TUI needs more contrast
+    steps than a web page (hairlines, panels, and three text weights all have to
+    survive on one dark background), so it carries its own ramp."""
     css = (PROJECT_ROOT / "apps" / "web" / "app" / "globals.css").read_text("utf-8")
     tokens = dict(re.findall(r"--([\w-]+):\s*(#[0-9a-fA-F]{6})", css))
     assert BUILTIN_ZIRO.primary.lower() == tokens["neon"]
-    assert BUILTIN_ZIRO.secondary.lower() == tokens["neon-dim"]
     assert BUILTIN_ZIRO.background.lower() == tokens["ink"]
     assert BUILTIN_ZIRO.surface.lower() == tokens["ink-raised"]
-    assert BUILTIN_ZIRO.panel.lower() == tokens["ink-line"]
     assert BUILTIN_ZIRO.foreground.lower() == tokens["bone"]
-    assert BUILTIN_ZIRO.muted.lower() == tokens["muted"]
+
+
+def test_builtin_ziro_ramp_is_actually_distinguishable():
+    """The first cut of this theme made primary and secondary two shades of the
+    same neon, so speaker labels, hairlines, and headers all collapsed into one
+    green wash. Hierarchy needs separation, so assert the ramp really descends and
+    that only ONE slot carries the accent hue."""
+
+    def luma(hex_: str) -> float:
+        r, g, b = (int(hex_[i:i + 2], 16) for i in (1, 3, 5))
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    def chroma(hex_: str) -> int:
+        c = [int(hex_[i:i + 2], 16) for i in (1, 3, 5)]
+        return max(c) - min(c)
+
+    p = BUILTIN_ZIRO
+    # Three text steps, each a clear step apart (not two near-identical greens).
+    assert luma(p.foreground) > luma(p.secondary) > luma(p.muted)
+    assert luma(p.foreground) - luma(p.secondary) > 40
+    assert luma(p.secondary) - luma(p.muted) > 25
+    # Three background steps, all far below the dimmest text.
+    assert luma(p.surface) > luma(p.panel) > luma(p.background)
+    assert luma(p.muted) - luma(p.surface) > 40
+    # Exactly one saturated accent — the neutrals stay neutral.
+    assert chroma(p.primary) > 100
+    for slot in (p.foreground, p.secondary, p.muted, p.panel, p.background):
+        assert chroma(slot) < 30
 
 
 def test_bundled_ziro_yaml_matches_the_builtin():
