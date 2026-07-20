@@ -9,6 +9,7 @@ uv sync                                    # install dependencies (incl. local g
 uv sync --group voice-local                # + faster-whisper STT + Piper TTS (optional F11 local voice)
 ziro                                       # first run: in-TUI setup wizard (API key) → user/thread/agent pickers → chat
 ziro setup                                 # re-run the setup wizard (prefilled)
+ziro upgrade                               # pip-upgrade the installed ziro dist from its release index (ZIRO_PYPI_HOST, default test.pypi.org)
 python -m app.main --user <USER_ID>            # start chat session (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <USER_ID> --agent <AGENT_ID>    # start with a specific agent
 python -m app.main --user <USER_ID> --flavour <FLAVOUR_ID>  # start scoped to a flavour (chat|research|safe)

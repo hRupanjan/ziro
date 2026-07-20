@@ -282,6 +282,10 @@ class ZiroTUI(App):
         self._drain_pending()
         self.run_worker(self._replay_history(), group="history-replay")
         self._refresh_plugin_sidebar()
+        # Best-effort "newer version on PyPI" check — only on a real engine attach
+        # (never bare-mount tests, snapshots, or the demo's constructor runner), off
+        # the paint path, fail-silent.
+        self.run_worker(self._check_for_update(), group="update-check")
 
     def _advance_flow(self) -> None:
         """F28: present the next launch-flow step as a full-screen Screen; when no
@@ -596,6 +600,19 @@ class ZiroTUI(App):
         if status.get("ready") and self._startup_timer is not None:
             self._startup_timer.stop()
             self._startup_timer = None
+
+    async def _check_for_update(self) -> None:
+        """Off-loop PyPI update check; on a hit, append ``↑ vX.Y.Z`` to the brand.
+        Fail-silent — offline/opt-out/source-checkout all no-op (returns None)."""
+        from ziro.core.update_check import check_for_update
+
+        info = await asyncio.to_thread(check_for_update)
+        if info is None:
+            return
+        try:
+            self.query_one(HeaderBrand).set_update(info.short_latest)
+        except Exception:  # noqa: BLE001 — header unmounted / torn down mid-check
+            pass
 
     # ---- cross-loop plumbing: run graph work on the background loop ----
 
