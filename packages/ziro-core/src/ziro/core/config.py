@@ -177,7 +177,7 @@ def load_mcp_config(path: str | Path | None = None) -> dict:
             from loguru import logger
 
             logger.warning(
-                "MCP config: environment variable {} is unset — left unexpanded", unresolved
+                "MCP config: environment variable {} is unset, left unexpanded", unresolved
             )
         return value
 
@@ -433,8 +433,8 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
         )
     except Exception as exc:  # noqa: BLE001 — fail closed, loudly (see docstring)
         warnings.warn(
-            f"Could not load {path}: {exc}. Disabling all plugins for safety "
-            f"— fix the file to re-enable them.",
+            f"Could not load {path}: {exc}. Disabling all plugins for safety. "
+            f"Fix the file to re-enable them.",
             UserWarning,
             stacklevel=2,
         )

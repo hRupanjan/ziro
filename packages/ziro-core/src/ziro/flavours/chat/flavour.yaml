@@ -1,6 +1,6 @@
 # Chat — the default everyday-copilot flavour: one capable assistant (plus the
 # life coach) that searches by default, handles files, and remembers the user.
 name: chat
-description: Everyday copilot — answers, research, writing, files, and memory in one assistant.
+description: Everyday copilot. Answers, research, writing, files, and memory in one assistant.
 default_agent: default
 agents: [default, life_coach]

@@ -96,7 +96,7 @@ def group_plugin_commands(
 RETIRED_COMMANDS: dict[str, str] = {
     "clear": "merged into /thread new",
     "theme": "moved into /settings",
-    "flavour": "removed — a flavour is chosen once at launch",
+    "flavour": "removed: a flavour is chosen once at launch",
 }
 
 
@@ -162,9 +162,9 @@ class CommandRegistry:
                     return CommandResult(handled=True)
             return CommandResult(handled=False)
         if trigger == "/" and cmd.source == "plugin":
-            console.print(f"[dim]/{key} is a plugin command — use #{key}.[/dim]")
+            console.print(f"[dim]/{key} is a plugin command: use #{key}.[/dim]")
             return CommandResult(handled=True)
         if trigger == "#" and cmd.source == "builtin":
-            console.print(f"[dim]#{key} is a core command — use /{key}.[/dim]")
+            console.print(f"[dim]#{key} is a core command: use /{key}.[/dim]")
             return CommandResult(handled=True)
         return cmd.handler(session, arg.strip(), console)

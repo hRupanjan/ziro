@@ -30,7 +30,7 @@ def _consent_for(args: argparse.Namespace):
             return "install"
         if not sys.stdin.isatty():
             if manifest.has_dangerous:
-                print("(non-interactive: dangerous grants denied — installing safe parts only)")
+                print("(non-interactive: dangerous grants denied, installing safe parts only)")
             return auto_deny_dangerous(manifest)
         if not manifest.has_dangerous:
             ans = input("Install? [Y/n] ").strip().lower()
@@ -155,7 +155,7 @@ def _marketplace(args: argparse.Namespace) -> int:
             print("no matches.")
             return 0
         for h in hits:
-            desc = f"  — {h.description}" if h.description else ""
+            desc = f"  ({h.description})" if h.description else ""
             print(f"  {h.marketplace}:{h.name}{desc}")
         return 0
     # list (default)

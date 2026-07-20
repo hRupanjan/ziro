@@ -1,6 +1,6 @@
 ---
 name: Scout
-description: Focused research scout — gathers and reports grounded findings
+description: Focused research scout. Gathers and reports grounded findings
 enabled: true
 model: ${EXECUTION_MODEL}
 tools:

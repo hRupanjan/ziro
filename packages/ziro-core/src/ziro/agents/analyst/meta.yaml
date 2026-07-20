@@ -1,5 +1,5 @@
 name: Analyst
-description: Quantitative researcher — datasets, statistics, and reproducible analysis scripts.
+description: Quantitative researcher. Datasets, statistics, and reproducible analysis scripts.
 enabled: true
 # Execution-tier model — analysis is tool-heavy iterative work.
 model: ${EXECUTION_MODEL}

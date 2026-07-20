@@ -99,7 +99,7 @@ def test_make_prompt_command_declines_when_plugin_inactive(monkeypatch):
 def test_plugin_command_label():
     from app.commands.prompt_macros import plugin_command_label
 
-    assert plugin_command_label("caveman:cs-caveman", "hi") == "▶ plugin · caveman:cs-caveman — hi"
+    assert plugin_command_label("caveman:cs-caveman", "hi") == "▶ plugin · caveman:cs-caveman: hi"
     assert plugin_command_label("mp:x", "") == "▶ plugin · mp:x"
     assert plugin_command_label("mp:x") == "▶ plugin · mp:x"
 

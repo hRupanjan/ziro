@@ -193,10 +193,10 @@ async def _fetch_one(client: "MultiServerMCPClient", server_name: str) -> list[B
         while hasattr(inner, "exceptions") and inner.exceptions:  # type: ignore[union-attr]
             inner = inner.exceptions[0]  # type: ignore[union-attr]
         if inner is exc:
-            logger.warning("MCP '{}' unavailable — skipping. Reason: {}", server_name, exc)
+            logger.warning("MCP '{}' unavailable, skipping. Reason: {}", server_name, exc)
         else:
             logger.warning(
-                "MCP '{}' unavailable — skipping. Reason: {} (inner: {})",
+                "MCP '{}' unavailable, skipping. Reason: {} (inner: {})",
                 server_name,
                 exc,
                 inner,
@@ -210,7 +210,7 @@ def _server_timeout(cfg: dict[str, Any]) -> float:
     try:
         return float(raw)
     except (TypeError, ValueError):
-        logger.warning("MCP: invalid timeout_s {!r} — using default {}s", raw, DEFAULT_MCP_INVOKE_TIMEOUT_S)
+        logger.warning("MCP: invalid timeout_s {!r}, using default {}s", raw, DEFAULT_MCP_INVOKE_TIMEOUT_S)
         return DEFAULT_MCP_INVOKE_TIMEOUT_S
 
 
@@ -283,7 +283,7 @@ async def build_mcp_tools(
         try:
             connections[name] = await _build_connection({**cfg, "__server_name__": name})
         except (KeyError, ValueError) as exc:
-            logger.warning("MCP '%s': invalid config — skipping. %s", name, exc)
+            logger.warning("MCP '%s': invalid config, skipping. %s", name, exc)
 
     if not connections:
         return {}

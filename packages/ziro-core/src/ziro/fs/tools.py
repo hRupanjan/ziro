@@ -408,7 +408,7 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
             return f"[error: `old` not found in {path}]"
         if count == 1 and occurrences > 1:
             return (
-                f"[refused: `old` matches {occurrences}x in {path} — make it unique "
+                f"[refused: `old` matches {occurrences}x in {path}. Make it unique "
                 f"or pass count<=0 to replace all]"
             )
         replaced = occurrences if count <= 0 else min(count, occurrences)

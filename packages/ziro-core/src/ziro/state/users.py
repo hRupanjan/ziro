@@ -48,7 +48,7 @@ def touch_user(user_id: str) -> None:
     """Create-if-missing + stamp ``last_used_at`` + set ``last_user``."""
     if not validate_user_id(user_id):
         raise ValueError(
-            f"Invalid user id {user_id!r} — use 1-64 chars of [A-Za-z0-9_-]."
+            f"Invalid user id {user_id!r}: use 1-64 chars of [A-Za-z0-9_-]."
         )
     reg = load_registry()
     entry = reg["users"].setdefault(user_id, {"created_at": monotonic_now()})

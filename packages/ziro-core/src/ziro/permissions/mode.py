@@ -35,7 +35,7 @@ def apply_mode(policy: PermissionPolicy, mode: ModeSpec, qname: str, source: str
         return PermissionDecision(action="deny", reason=f"mode '{mode.name}' denies this")
     if mode.preset == "readonly" and mutating:
         return PermissionDecision(action="deny",
-            reason=f"read-only in {mode.name} mode — use exit_plan_mode")
+            reason=f"read-only in {mode.name} mode: use exit_plan_mode")
 
     d = evaluate(policy, qname, source, thread_grants, durable_grants)
 

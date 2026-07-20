@@ -194,8 +194,8 @@ class HeaderBar(Static):
         """Repaint the header when session identity changes."""
         def _session(_v: object = None) -> None:
             self.set_session(
-                agent=store.agent_name or "—",
-                model=store.model or "—",
+                agent=store.agent_name or "-",
+                model=store.model or "-",
                 effort=store.effort or None,
                 flavour=store.flavour or None,
                 provider=store.provider or None,
@@ -745,9 +745,9 @@ class StatusFooter(Static):
         """Repaint session identity from the store."""
         def _session(_v: object = None) -> None:
             self.set_session(
-                agent=store.agent_name or "—",
-                thread=store.thread or "—",
-                model=store.model or "—",
+                agent=store.agent_name or "-",
+                thread=store.thread or "-",
+                model=store.model or "-",
                 effort=store.effort or "default",
                 provider=store.provider or None,
                 mode_badge=store.mode_badge,

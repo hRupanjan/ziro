@@ -157,7 +157,7 @@ class PluginPanel(ModalScreen[None]):
             detail.update("")
             return
         ver = f" v{p.version}" if p.version else ""
-        extra = f" — {p.description}" if p.description else ""
+        extra = f": {p.description}" if p.description else ""
         detail.update(f"[dim]{p.id}{ver}{extra}[/dim]")
 
     # ---- actions ---------------------------------------------------------

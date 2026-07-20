@@ -182,7 +182,7 @@ class ModelPickerModal(ModalScreen[str | None]):
                 id="model-title", classes="modal-title",
             )
             yield Input(
-                placeholder="filter, or type a custom model id — Enter to pick",
+                placeholder="filter, or type a custom model id (Enter to pick)",
                 id="model-filter",
             )
             # markup=False: model ids come from the OpenRouter catalog (external

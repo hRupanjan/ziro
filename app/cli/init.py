@@ -126,7 +126,7 @@ def main() -> None:
             res = manager.add(cap_id, mode="auto")
             if res.deps_pending:
                 guided = [s.detail for s in res.steps if s.kind == "guided"]
-                hint = f" — run: {guided[0]}" if guided else ""
+                hint = f" (run: {guided[0]})" if guided else ""
                 print(f"  capability '{cap_id}': pending{hint}")
             else:
                 print(f"  capability '{cap_id}': ready")

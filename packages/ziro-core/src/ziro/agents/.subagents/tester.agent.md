@@ -1,6 +1,6 @@
 ---
 name: Tester
-description: QA engineer — runs the test suite and checks, writes missing tests, reports failures with evidence
+description: QA engineer. Runs the test suite and checks, writes missing tests, reports failures with evidence
 enabled: true
 model: ${EXECUTION_MODEL}
 tools:

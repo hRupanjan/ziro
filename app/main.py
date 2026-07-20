@@ -166,7 +166,7 @@ async def chat(
 
                     print(
                         f"[ziro] mode '{mode}' is not defined for agent "
-                        f"'{profile.agent_id}' — staying on '{session.mode}'.",
+                        f"'{profile.agent_id}'. Staying on '{session.mode}'.",
                         file=_sys.stderr,
                     )
 
@@ -317,7 +317,7 @@ async def chat(
                                 AIMessage(
                                     content=(
                                         "I stopped because I hit the step limit for "
-                                        "this turn without finishing — likely repeating "
+                                        "this turn without finishing: likely repeating "
                                         "an approach that wasn't working. Let me know if "
                                         "you'd like me to continue differently."
                                     )
@@ -631,7 +631,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
 
                             print(
                                 f"[ziro] mode '{cli_mode}' is not defined for "
-                                f"agent '{runner.profile.agent_id}' — staying "
+                                f"agent '{runner.profile.agent_id}'. Staying "
                                 f"on '{runner.mode}'.",
                                 file=_sys.stderr,
                             )
@@ -716,11 +716,11 @@ def _maybe_prompt_trust() -> None:
         trust.record_trust(proj)
         print("Trusted. Its project config will load.\n")
     else:
-        print("Left untrusted — project permissions/MCP/hooks/.env are ignored.\n")
+        print("Left untrusted: project permissions/MCP/hooks/.env are ignored.\n")
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Ziro — LangGraph conversational agent")
+    parser = argparse.ArgumentParser(description="Ziro: LangGraph conversational agent")
     parser.add_argument("--user", default=None,
                         help="User ID (scopes long-term memory). Omit: last-used "
                              "user, or the first-run picker.")
@@ -835,13 +835,13 @@ def main() -> None:
         load_env_layers()
         user_id = args.user or last_user()
         if not user_id:
-            print("error: no user configured — run 'ziro' once interactively "
+            print("error: no user configured. Run 'ziro' once interactively "
                   "or pass --user", file=sys.stderr)
             sys.exit(1)
         import os as _os
 
         if not _os.getenv("OPENROUTER_API_KEY"):
-            print("error: OPENROUTER_API_KEY is not configured — run 'ziro' "
+            print("error: OPENROUTER_API_KEY is not configured. Run 'ziro' "
                   "(or 'ziro setup') to set it", file=sys.stderr)
             sys.exit(1)
 

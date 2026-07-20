@@ -85,7 +85,7 @@ class ScriptedRunner:
         from ziro.runtime.runner import TurnResult
         self.runs.append(human)
         if on_event is not None:
-            for r in ("The user is asking about ", "the loader experience — ",
+            for r in ("The user is asking about ", "the loader experience, ",
                       "let me check the widget code…"):
                 on_event({"type": "token", "chunk": (_DemoChunk(reasoning=r), _DEMO_AGENT)})
                 await asyncio.sleep(0.15)

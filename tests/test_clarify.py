@@ -153,7 +153,7 @@ def test_ask_user_question_headless_best_effort_default(monkeypatch):
     )
     tool = _get_clarify_tool()
     out = tool.invoke({"questions": _questions_payload()})
-    assert out.startswith("No human responded — proceeding with recommended defaults:")
+    assert out.startswith("No human responded, proceeding with recommended defaults:")
     assert "- Auth method: OAuth" in out  # first option of the question
 
 
@@ -164,7 +164,7 @@ def test_ask_user_question_headless_blank_action_treated_as_best_effort(monkeypa
     )
     tool = _get_clarify_tool()
     out = tool.invoke({"questions": _questions_payload()})
-    assert out.startswith("No human responded — proceeding with recommended defaults:")
+    assert out.startswith("No human responded, proceeding with recommended defaults:")
 
 
 def test_ask_user_question_rejects_too_many_questions_per_config():

@@ -52,8 +52,8 @@ def test_render_index_lines(tmp_path: Path):
     pm.write_fact("a", "first", "b", workspace=ws)
     pm.write_fact("b", "second", "b", workspace=ws)
     idx = pm.render_index(pm.read_facts(ws), 2000)
-    assert "- a — first" in idx
-    assert "- b — second" in idx
+    assert "- a: first" in idx
+    assert "- b: second" in idx
 
 
 def test_index_respects_token_cap(tmp_path: Path):

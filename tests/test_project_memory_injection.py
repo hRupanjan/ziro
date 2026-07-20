@@ -20,7 +20,7 @@ def test_render_block_helper(tmp_path: Path):
     pm.write_fact("uses-uv", "deps via uv", "body", workspace=ws)
     block = _project_memory_block(MemoryConfig(), str(ws), subagent=False)
     assert "Project memory" in block
-    assert "- uses-uv — deps via uv" in block
+    assert "- uses-uv: deps via uv" in block
 
 
 def test_disabled_returns_empty(tmp_path: Path):

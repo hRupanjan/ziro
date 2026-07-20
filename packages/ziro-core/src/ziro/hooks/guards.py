@@ -174,7 +174,7 @@ _VERIFICATION_STEER = (
     "row across different attempts. Repeating verification runs (tests, build, "
     "lint, ...) is not converging. Before the next attempt, read the full "
     "output and the implementation under test (read_file) to confirm the "
-    "actual root cause, then make one deliberate change — or use "
+    "actual root cause, then make one deliberate change, or use "
     "request_handoff if you are stuck."
 )
 
@@ -254,7 +254,7 @@ _SENSITIVE_REF = re.compile(
 
 _EGRESS_STEER = (
     "Egress guard: this run_shell command was blocked because it combines an "
-    "outbound-network command with {why} — the signature of a prompt-injected "
+    "outbound-network command with {why}: the signature of a prompt-injected "
     "exfiltration or fetch-and-run attack. If this is legitimate, split it into "
     "separate steps (fetch to a file, inspect it, then act) or ask the operator "
     "to run it manually. Never pipe downloaded content straight into a shell, and "

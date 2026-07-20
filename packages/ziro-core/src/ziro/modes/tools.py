@@ -46,7 +46,7 @@ def make_mode_tools(modes_config: ModesConfig | None = None) -> list[BaseTool]:
 
         resp = request_plan_approval(plan)
         if (resp.action or "").strip().lower() != "approve":
-            return "Plan rejected — keep refining the plan in Plan mode."
+            return "Plan rejected. Keep refining the plan in Plan mode."
 
         # Side effect runs only after the interrupt returns (raise_interrupt's
         # docstring: code before it re-runs on every resume).
@@ -57,6 +57,6 @@ def make_mode_tools(modes_config: ModesConfig | None = None) -> list[BaseTool]:
             from ziro.state.threads_index import set_thread_mode
 
             set_thread_mode(thread_id, exec_mode)
-        return f"Plan approved — proceeding in {exec_mode}:\n{plan}"
+        return f"Plan approved, proceeding in {exec_mode}:\n{plan}"
 
     return [exit_plan_mode]

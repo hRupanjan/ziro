@@ -105,7 +105,7 @@ class UserPickerScreen(ModalScreen[str | None]):
             self.dismiss(uid)
         else:
             self.query_one("#pick-hint", Static).update(
-                "Invalid id — 1-64 chars of letters, digits, - and _."
+                "Invalid id: 1-64 chars of letters, digits, - and _."
             )
 
 

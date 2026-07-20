@@ -83,7 +83,7 @@ def validate_agent_security(profile, registry, *, strict: bool | None = None) ->
         if d.action == "allow":
             msg = (
                 f"[R1] agent '{agent_id}': shell:run_shell resolves to 'allow' "
-                f"(reason: {d.reason}) — a prompt injection becomes host command "
+                f"(reason: {d.reason}), so a prompt injection becomes host command "
                 f"execution with no human approval. Add 'shell:run_shell' to "
                 f"permissions.yaml `ask:` (precedence ask > allow)."
             )
@@ -94,7 +94,7 @@ def validate_agent_security(profile, registry, *, strict: bool | None = None) ->
     if untrusted and not fs.confine:
         msg = (
             f"[R2/R4] agent '{agent_id}': fs confine=false while untrusted-content "
-            f"tools (web_fetch/RAG/MCP) are enabled — an injection can read/write "
+            f"tools (web_fetch/RAG/MCP) are enabled, so an injection can read/write "
             f"outside the project root. Set fs_policy.yaml `confine: true`."
         )
         violations.append(msg)
@@ -105,7 +105,7 @@ def validate_agent_security(profile, registry, *, strict: bool | None = None) ->
         if dw.action == "allow":
             msg = (
                 f"[R2/R4] agent '{agent_id}': file writes resolve to 'allow' "
-                f"(reason: {dw.reason}) with untrusted content enabled — an injection "
+                f"(reason: {dw.reason}) with untrusted content enabled, so an injection "
                 f"can write anywhere in the project root unprompted. Add 'fs_write:*' "
                 f"to permissions.yaml `ask:`."
             )

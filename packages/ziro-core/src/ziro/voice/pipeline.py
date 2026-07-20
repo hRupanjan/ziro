@@ -41,7 +41,7 @@ def capture_audio(cfg: VoiceConfig) -> bytes:
         device=cfg.input_device,
         callback=lambda indata, *_: frames.append(bytes(indata)),
     ):
-        input("🎙  Recording — press Enter to stop…")  # push-to-talk stop
+        input("🎙  Recording, press Enter to stop…")  # push-to-talk stop
     raw = b"".join(frames)
 
     buf = io.BytesIO()

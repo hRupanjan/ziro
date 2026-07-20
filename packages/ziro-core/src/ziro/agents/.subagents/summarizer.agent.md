@@ -1,6 +1,6 @@
 ---
 name: Summarizer
-description: Long-document compressor — faithful map-reduce summaries of a source, flagging what was dropped
+description: Long-document compressor. Faithful map-reduce summaries of a source, flagging what was dropped
 enabled: true
 model: ${FAST_EXECUTION_MODEL}
 reasoning_effort: low

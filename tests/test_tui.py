@@ -3428,7 +3428,7 @@ async def test_replay_renders_plugin_chip_not_template():
         await app._replay_history()
         await pilot.pause()
         text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
-        assert "▶ plugin · caveman:cs-caveman — hi" in text  # the chip
+        assert "▶ plugin · caveman:cs-caveman: hi" in text  # the chip
         assert "HUGE TEMPLATE BODY" not in text              # not the template dump
         assert "just a normal message" in text               # plain human still shown
 

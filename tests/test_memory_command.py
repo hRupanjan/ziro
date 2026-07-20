@@ -18,7 +18,7 @@ def test_memory_list_and_forget(tmp_path: Path):
     ws.mkdir()
     pm.write_fact("a", "first", "b", workspace=ws)
     out = _memory_command_text("", ws)
-    assert "- a — first" in out and "(layer 0)" in out
+    assert "- a: first" in out and "(layer 0)" in out
     out2 = _memory_command_text("forget a", ws)
     assert "forgot" in out2.lower()
     assert pm.read_facts(ws) == []

@@ -1381,7 +1381,7 @@ def test_repl_resume_renders_plugin_chip(monkeypatch):
     s.get_state_messages = _fake_msgs  # type: ignore[method-assign]
     con = FakeConsole()
     asyncio.run(_print_resume_history(s, con))
-    assert "▶ plugin · mp:go — x" in con.text
+    assert "▶ plugin · mp:go: x" in con.text
     assert "BIG TEMPLATE" not in con.text
 
 

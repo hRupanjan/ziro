@@ -1,5 +1,5 @@
 name: Coder
-description: Implements designs — writes, edits, runs, and verifies code.
+description: Implements designs. Writes, edits, runs, and verifies code.
 enabled: true
 # Execution-tier model (resolves via <PROVIDER>_EXECUTION_MODEL, falls back to
 # <PROVIDER>_MODEL) — fast, capable implementation work.

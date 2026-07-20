@@ -61,7 +61,7 @@ def make_clarify_tools(cfg: ClarifyConfig | None = None) -> list:
 
         if not action or action == "__best_effort__":
             lines = [f"- {q.header}: {q.options[0].label}" for q in questions]
-            return "No human responded — proceeding with recommended defaults:\n" + "\n".join(lines)
+            return "No human responded, proceeding with recommended defaults:\n" + "\n".join(lines)
 
         answers = resp.payload.get("answers", {})
         lines = [f"- {q.header}: {_format_answer(answers.get(q.header))}" for q in questions]
