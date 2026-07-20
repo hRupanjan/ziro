@@ -1,0 +1,16 @@
+# Normalize text files in the repository, let Git pick the working-copy ending.
+* text=auto
+
+# Shell scripts must stay LF even when checked out on Windows. A CRLF checkout
+# breaks the shebang under Git Bash and WSL with a confusing
+# "bad interpreter: /usr/bin/env bash^M" error.
+*.sh text eol=lf
+
+# PowerShell is CRLF by convention on Windows.
+*.ps1 text eol=crlf
+
+# Binary assets: never touch them.
+*.png binary
+*.gif binary
+*.ico binary
+*.db  binary
