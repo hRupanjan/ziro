@@ -7,7 +7,17 @@ assertions reuse the fake runner from ``tests/test_tui.py`` under Textual's
 
 from __future__ import annotations
 
-from app.tui.theme import AMBER, CARBON, ERROR, MUTED, STEEL, active, apply_theme
+from app.tui.theme import (
+    AMBER,
+    BUILTIN_ZIRO,
+    CARBON,
+    ERROR,
+    MUTED,
+    STEEL,
+    active,
+    apply_theme,
+    to_textual_theme,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -52,8 +62,9 @@ def test_apply_theme_registers_and_activates_on_a_stub_app():
 
     app = _StubApp()
     assert apply_theme(app) is True
-    assert app.registered is CARBON
-    assert app.theme == "ziro-carbon"
+    # No name ⇒ the current active palette, i.e. the shipped default.
+    assert app.registered is to_textual_theme(BUILTIN_ZIRO)
+    assert app.theme == "ziro-ziro"
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +84,7 @@ async def test_header_bar_renders_wordmark_and_session():
     assert "gpt-4o" not in hb.last_text
 
 
-async def test_app_mounts_header_and_activates_carbon_theme():
+async def test_app_mounts_header_and_activates_default_theme():
     from app.tui.app import ZiroTUI
     from app.tui.widgets import HeaderBar
     from tests.test_tui import _FakeRunner
@@ -86,7 +97,7 @@ async def test_app_mounts_header_and_activates_carbon_theme():
         brand = app.query_one(HeaderBrand)
         assert "ZIRO" in brand.last_text           # wordmark in the brand cell
         assert "fake" in header.last_text          # agent id from the fake profile
-        assert app.theme == "ziro-carbon"     # theme activated on mount
+        assert app.theme == "ziro-ziro"       # default theme activated on mount
 
 
 # ---------------------------------------------------------------------------
@@ -136,8 +147,8 @@ async def test_tui_theme_command_is_retired(monkeypatch):
         handled = await app._handle_command("/theme nord")
         assert handled is True
         await pilot.pause()
-        assert app.theme == "ziro-carbon"           # unchanged — no live switch
-        assert theme_mod.active().name == "carbon"  # active palette untouched
+        assert app.theme == "ziro-ziro"           # unchanged — no live switch
+        assert theme_mod.active().name == "ziro"  # active palette untouched
         assert saved == {}                          # nothing persisted
         assert "moved into /settings" in _transcript_text(app)
 
@@ -151,7 +162,7 @@ async def test_tui_initial_theme_applied_on_mount():
     async with app.run_test() as pilot:
         await pilot.pause()
         assert app.theme == "ziro-gruvbox"
-    theme_mod.set_active("carbon")
+    theme_mod.set_active("ziro")  # _reset_active_palette also covers this
 
 
 def test_transcript_labels_import_the_accents():

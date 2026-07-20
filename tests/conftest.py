@@ -94,6 +94,20 @@ def _reset_active_flavour():
 
 
 @pytest.fixture(autouse=True)
+def _reset_active_palette():
+    """The active palette is a process global (``theme._ACTIVE``) that several
+    tests switch to exercise a live theme change. They each restored it by hand,
+    which made "the palette is unchanged" assertions depend on test ORDER — they
+    passed only when an earlier test happened to leave the right palette behind.
+    Reset to the shipped default after every test so those assertions mean what
+    they say, exactly as _reset_active_flavour does for the active flavour."""
+    yield
+    import app.tui.theme as theme_mod
+
+    theme_mod.set_active(theme_mod.BUILTIN_ZIRO)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_custom_providers(monkeypatch, tmp_path_factory):
     """A developer's real ``~/.ziro/custom_providers.json`` is loaded into
     ``registry._PROVIDERS`` at import time, so tests that assert the exact

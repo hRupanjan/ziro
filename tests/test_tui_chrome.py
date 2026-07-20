@@ -210,7 +210,7 @@ async def test_header_workspace_recolors_on_live_theme_switch():
         await pilot.pause()
         ws = app.query_one(HeaderWorkspace)
         before = ws.last_text
-        assert theme_mod.active().name == "carbon"
+        assert theme_mod.active().name == "ziro"
         try:
             handled = await app._handle_command("/settings")
             assert handled is True
@@ -221,7 +221,7 @@ async def test_header_workspace_recolors_on_live_theme_switch():
             assert ws.last_text != before          # repainted with the new palette
             assert theme_mod.active().muted in ws.last_text
         finally:
-            theme_mod.set_active("carbon")
+            theme_mod.set_active("ziro")  # _reset_active_palette also covers this
 
 
 def test_terminal_title_defaults_to_ziro(monkeypatch):
