@@ -685,8 +685,11 @@ class ZiroTUI(App):
         return f"…{thread_id[-8:]}"
 
     def _set_terminal_title(self) -> None:
-        """Textual writes the OS terminal tab/window title from ``title``/``sub_title``.
-        Show ``<thread title> — ziro`` (or just ``ziro`` before a title exists)."""
+        """Set the app title and the OS terminal tab/window title.
+
+        Textual does NOT write the terminal title itself (``App.title`` only feeds
+        the ``Header`` widget), so we emit OSC 0 through the driver ourselves.
+        Shows ``ziro`` before a thread title exists, else ``ziro: <thread title>``."""
         self.sub_title = "ziro"
         title = "ziro"
         runner = getattr(self, "runner", None)
@@ -698,6 +701,14 @@ class ZiroTUI(App):
             except Exception:  # noqa: BLE001 — never let title lookup wedge the UI
                 title = "ziro"
         self.title = title
+        term_title = "ziro" if title == "ziro" else f"ziro: {title}"
+        driver = getattr(self, "_driver", None)
+        if driver is not None:
+            try:  # OSC 0 sets both the icon name and window/tab title
+                driver.write(f"\x1b]0;{term_title}\x07")
+                driver.flush()
+            except Exception:  # noqa: BLE001 — never let a title write wedge the UI
+                pass
 
     def _mode_badge_color(self) -> tuple[str, str | None]:
         """Resolve the footer badge text + theme-slot color from the runner's
@@ -722,6 +733,7 @@ class ZiroTUI(App):
             self.post_message(SessionSwitched(
                 agent_name="-", agent_id="-", model="starting…",
                 thread="-", effort="default", flavour="", provider=""))
+            self._set_terminal_title()  # plain "ziro" from the first paint
             return
         # Display the meta.yaml name (the source of truth); fall back to the id for
         # degraded/fake profiles that carry no name.
