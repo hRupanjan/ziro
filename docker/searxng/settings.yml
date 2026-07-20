@@ -1,0 +1,19 @@
+# Minimal SearXNG config for the native web_search tool (provider: searxng).
+# `use_default_settings: true` merges these overrides on top of the image defaults,
+# so only the deltas the web_search backend needs are listed here.
+use_default_settings: true
+
+server:
+  # Required — the image refuses to boot on the "ultrasecretkey" placeholder. This
+  # is a DEV key; regenerate for any shared/prod instance:  openssl rand -hex 32
+  secret_key: "8059e8c4ac6d9eea73d79f0a4c061a6f4e1775d4f3df0d32ceb68ac8936f0658"
+  # Disable the bot-detection limiter — it 403s programmatic API calls and needs a
+  # valkey/redis sidecar. Fine to leave off for a local single-consumer instance.
+  limiter: false
+
+search:
+  # CRITICAL: the image ships html+rss only. web_search requests format=json, which
+  # 403s unless json is enabled here.
+  formats:
+    - html
+    - json

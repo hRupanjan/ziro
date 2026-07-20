@@ -296,6 +296,26 @@ def load_webfetch_config(path: str | Path | None = None, overrides: dict | None 
     return WebFetchConfig(**data)
 
 
+def load_websearch_config(path: str | Path | None = None, overrides: dict | None = None):
+    """Load ``websearch_policy.yaml`` → ``WebSearchConfig`` (native web_search).
+
+    Mirrors ``load_webfetch_config()``: a missing file yields library defaults
+    (feature on, DuckDuckGo backend). Resolved per-agent (with project-root
+    fallback) by ``AgentProfile.load_websearch_config``. ``overrides`` follows the
+    same flavour-merge contract as ``load_webfetch_config``.
+    """
+    from ziro.websearch.models import WebSearchConfig
+
+    path = Path(path) if path is not None else Path("websearch_policy.yaml")
+    data: dict = {}
+    if path.exists():
+        with path.open() as f:
+            data = yaml.safe_load(f) or {}
+    if overrides:
+        data = {**data, **overrides}
+    return WebSearchConfig(**data)
+
+
 def load_agents_md_config(path: str | Path | None = None, overrides: dict | None = None):
     """Load ``agents_md_policy.yaml`` → ``AgentsMdConfig`` (F31).
 

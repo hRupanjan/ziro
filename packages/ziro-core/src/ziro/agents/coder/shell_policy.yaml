@@ -1,0 +1,47 @@
+# Coder shell policy — the build/test/verify loop needs a real shell.
+# enabled:true registers shell:run_shell; it is STILL default-deny at the F06
+# permission layer until permissions.yaml allow-lists it (see that file).
+enabled: true
+
+mode: host
+
+workdir: null
+# Confine cwd to the workspace (+ tmp:// scratch): the coder builds THIS repo,
+# it has no business running commands elsewhere.
+confine: true
+
+allow: []
+# Per-agent denylist EXTENSIONS (regex, ADDED to the shipped DEFAULT_DENY). The
+# coder runs autonomous (no per-call HITL), so these deterministically block the
+# residual network-exfil / secret-read shapes the egress-guard hook's shape
+# heuristic can miss. Backstop only — not a substitute for sandbox isolation.
+deny:
+  - '/dev/tcp/'           # bash raw-socket exfil / reverse shell
+  - '\bnc\b'              # netcat
+  - '\bncat\b'
+  - '\bscp\b'             # copy off-box
+  - '\bsftp\b'
+  - '\bgit\s+push\b'      # push the repo upstream (exfil / plant a backdoor)
+  - '\.ssh/'              # ssh keys / authorized_keys
+  - '\.aws/credentials'   # cloud credentials
+  - '/etc/shadow'         # password hashes
+
+# Builds and test suites run longer than one-off research commands.
+timeout_s: 120
+max_output_bytes: 16000
+use_shell: true
+shell_executable: null
+
+# Language-agnostic passthrough: OS basics + version-manager/toolchain roots for
+# the common ecosystems (Python, Node, Go, Rust, JVM, .NET), so builds and tests
+# work whatever the project's stack. Secrets are still scrubbed (never listed).
+env_passthrough: [PATH, LANG, LC_ALL, HOME, USERPROFILE, TEMP, TMP, SYSTEMROOT,
+                  PYENV, PYENV_ROOT, PYENV_HOME, VIRTUAL_ENV,
+                  NVM_DIR, NODE_PATH, NPM_CONFIG_PREFIX,
+                  GOPATH, GOROOT, GOMODCACHE,
+                  CARGO_HOME, RUSTUP_HOME,
+                  JAVA_HOME, MAVEN_HOME, GRADLE_USER_HOME,
+                  DOTNET_ROOT, DOTNET_CLI_HOME]
+
+sandbox_launcher: null
+sandbox_image: ""

@@ -15,12 +15,20 @@ core_tools:
   - "tasks:update_todo"
   - "handoff:request_handoff"
   - "webfetch:web_fetch"
+  # web_search core too (ChatGPT-style search-by-default: no discovery round-trip
+  # for an everyday "look this up", and children inherit it at spawn).
+  - "websearch:web_search"
   - "clarify:ask_user_question"
   - "subagent:spawn_subagent"
   - "subagent:dispatch_subagents"
   - "fs:read_file"
   - "fs:grep"
   - "fs:glob_files"
+  # File writes core (Cowork-style deliverables: documents/files at hand, no
+  # discovery step) — still HITL: permissions.yaml `ask: fs_write:*` prompts the
+  # user per write, remembered per thread.
+  - "fs_write:write_file"
+  - "fs_write:edit_file"
 
 search_k: 5
 max_active: 20

@@ -1,0 +1,22 @@
+# Product Manager tool policy. Planning + writing surface: RAG, memory, todos,
+# clarifying questions, read-only fs, and web_fetch held as core so the scout
+# subagent inherits it at spawn (children inherit only tools the parent HOLDS).
+core_tools:
+  - "rag:search_rag"
+  - "rag:search_skills"
+  - "rag:load_skill_ref"
+  - "memory:save_memory"
+  - "memory:load_project_memory"
+  - "tasks:write_todos"
+  - "tasks:update_todo"
+  - "clarify:ask_user_question"
+  - "handoff:request_handoff"
+  - "fs:read_file"
+  - "fs:grep"
+  - "fs:glob_files"
+  - "webfetch:web_fetch"
+
+search_k: 5
+max_active: 20
+
+denylist: []

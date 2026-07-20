@@ -1,0 +1,22 @@
+# Engineering workspace — a small software company: PM defines, Architect
+# designs, Coder builds. Shared long-term memory across all three, so a spec
+# written with the PM is remembered when chatting with the Coder.
+name: engineering
+description: Software-team workspace — product manager, architect, and coder sharing one memory.
+default_agent: product_manager
+agents: [product_manager, architect, coder]
+shared_policies:
+  webfetch_policy.yaml:
+    enabled: true
+  websearch_policy.yaml:
+    enabled: true
+# Per-agent overrides win over shared_policies on a key clash. The coder runs
+# autonomous shell + fs_write with no per-call HITL, so it must NOT also ingest
+# untrusted web content (the prompt-injection "lethal trifecta"): disable web for
+# the coder. The PM/architect (read-only — no shell/write) keep web and do the
+# research, handing vetted specs to the coder via the shared memory.
+policies:
+  coder/webfetch_policy.yaml:
+    enabled: false
+  coder/websearch_policy.yaml:
+    enabled: false

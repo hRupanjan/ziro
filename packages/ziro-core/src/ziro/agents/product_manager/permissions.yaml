@@ -1,0 +1,9 @@
+# PM permissions (F06): read-only role. Specs, todos, and memory are its
+# outputs — it never writes workspace files or runs shell (deny beats the
+# default allow, and silences the R2/R4 writes-with-untrusted-content warning).
+version: "1"
+enabled: true
+default_action: allow
+allow: []
+ask: []
+deny: ["fs_write:*", "shell:*"]

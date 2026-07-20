@@ -12,6 +12,11 @@ core_tools:
   - "fs:read_file"
   - "fs:grep"
   - "fs:glob_files"
+  # Held as core so scout / fact_checker / summarizer children inherit them at
+  # spawn (children only inherit tools the parent currently HOLDS). Registered
+  # only when webfetch_policy / websearch_policy enable them.
+  - "webfetch:web_fetch"
+  - "websearch:web_search"
 
 search_k: 8
 max_active: 25

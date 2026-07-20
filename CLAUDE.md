@@ -42,8 +42,9 @@ python -m app.cli.startup                 # download embeddings + spaCy + Llama 
 python -m app.cli.show_graph              # visualize the graph (ASCII; --format mermaid|png)
 python -m app.tui.demo                    # scripted TUI demo (torch-free fake runner, UI peek); textual serve "python -m app.tui.demo" for a live browser demo
 mypy .                                    # type check
-pytest tests/test_tui_snapshots.py --snapshot-update  # regenerate TUI SVG snapshot baselines after a UI change
+pytest tests/test_*_snapshots.py --snapshot-update  # regenerate SVG snapshot baselines after a UI change — RUN ON LINUX (see UI snapshots note); auto-skipped off Linux
 docker compose up -d                      # start PostgreSQL + pgvector (prod mode)
+docker compose up -d searxng              # optional SearXNG backend for web_search (researchers can use provider: searxng)
 docker compose build pdf-sandbox          # build the F10 sandbox image (ziro-pdf:latest) for researcher_docker
 ```
 
@@ -100,7 +101,7 @@ The agent node injects long-term user memories, the configured persona (`agent_c
 
 The agent can run as one of several named agents, each with its own persona, tool policy, MCP servers, and guardrails. Plug-and-play is **per agent**: every agent has its own on/off flag, so individual agents can be turned on or off independently — there is no global single-vs-multi toggle.
 
-- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the autonomous **Generalist**), `life_coach` (the Four-Blocks coaching persona), `researcher` (a factual research aide with lighter guardrails; shell enabled in host mode), and `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode). Files resolve most-specific-first across `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled package, so an installed ziro is configured/overridden under `~/.ziro/agents/<id>/` without editing the package.
+- **Per-agent folders** — each agent lives in `app/agents/<agent_id>/` and is self-contained, carrying its own `agent_config.yaml`, `tool_policy.yaml`, `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, plus `meta.yaml` (`name`, `description`, `enabled`, `model`). There are no agent config files in the project root anymore; if an agent omits a file the loader degrades to built-in defaults. The shipped agents are `default` (the autonomous **Generalist**; `web_search` + `fs_write` are core), `life_coach` (the Four-Blocks coaching persona), `researcher` (a factual research aide with lighter guardrails; shell + web on, host mode), `researcher_docker` (same persona with `run_shell` in Docker-sandbox mode — a doc/example agent, not for routine use), the **engineering**-flavour team `product_manager` / `architect` (read-only roles: `permissions.yaml` denies `fs_write:*` + `shell:*`) and `coder` (full autonomous build surface: shell + writes, no per-call HITL), and the **research**-flavour team `analyst` (quantitative, autonomous host shell) and `writer` (synthesis; shell denied, writes allowed). The autonomous shell/write agents (`coder`/`analyst`/`researcher`) are hardened rather than HITL-gated — see "Autonomous-agent security posture" below. Files resolve most-specific-first across `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled package, so an installed ziro is configured/overridden under `~/.ziro/agents/<id>/` without editing the package.
 - **Per-agent model** — `meta.yaml`'s `model` field sets the OpenRouter model id for that agent; it flows through `AgentProfile.model` into `get_llm(model)` at startup. Omit it (or set `model: null`) to use the `OPENROUTER_MODEL` env default. Change it with `python manage_agents.py set-model <id> <model>` (or `set-model <id> none` to clear).
 - **Per-agent on/off** — `meta.yaml`'s `enabled` flag controls whether an agent is selectable. A disabled agent is hidden from the picker and rejected if requested by `--agent`. Toggle with `python manage_agents.py enable|disable <id>`.
 - **Manifest** — `app/agents/registry.yaml` holds only `default` (the agent used when none is named). If the default agent is disabled, the first enabled agent is used.
@@ -411,11 +412,17 @@ model/theme, …).
 A **flavour** is a top-level container selected once at launch — before user/
 agent/thread — that scopes which agents are visible, which threads exist, and
 one shared long-term memory, and overlays a common policy baseline onto its
-member agents. Bundled flavours: `chat` (`agents: [default]`), `research`
-(`agents: [researcher, researcher_docker]`, default `researcher`, lighter
-guardrails + webfetch/shell on), `safe` (`agents: [default]`, guardrails
+member agents. Bundled flavours: `chat` (`agents: [default, life_coach]`,
+everyday copilot), `engineering` (`agents: [product_manager, architect,
+coder]`, default `product_manager`; a software team sharing one memory —
+web on for all, writes/shell only for the coder), `research` (`agents:
+[researcher, researcher_docker, analyst, writer]`, default `researcher`,
+lighter guardrails + web/shell on), `safe` (`agents: [default]`, guardrails
 forced on). Selecting/switching a flavour is **scope-only** — it never writes
-a policy file (contrast with `ziro init --flavour`, below).
+a policy file (contrast with `ziro init --flavour`, below). A flavour's
+per-agent `policies:` overlay can narrow a member (e.g. `engineering`
+disables `web_search`/`web_fetch` for the `coder`, `research` for the
+`analyst` — see the security posture note).
 
 - **`app/core/flavour_runtime.py`** — the process-level active flavour:
   `set_active_flavour(manifest | None)` / `active_flavour()`. Fixed per
@@ -514,8 +521,9 @@ turns** (`make_agent_node` gates on `cfg.get("flavour")`, which top-level
 `RunnableConfig`s carry and subagent child configs never do — `scout`/
 `reflector` keep their own specialized souls unconditionally). No active
 flavour, or a flavour with no `persona.md` → `compose_soul` returns the
-agent's own soul unchanged, byte-identical to pre-persona behavior. Three
-personas ship: `chat` (warm, concise, everyday), `research` (rigorous, cites
+agent's own soul unchanged, byte-identical to pre-persona behavior. Four
+personas ship: `chat` (warm, concise, everyday), `engineering` (a shared
+software-team voice for PM/architect/coder), `research` (rigorous, cites
 sources, separates fact from inference), `safe` (measured, privacy-first,
 flags uncertainty). See
 `docs/superpowers/specs/2026-07-05-flavour-persona-design.md` and
@@ -540,9 +548,23 @@ out of scope per the design doc).
   App's `on_<message>` handlers fold each into `self.store`; widgets bind via
   `_bind_store(store)` → `self.watch(store, field, cb, init=False)` and never
   mutate the store directly.
+- **UI snapshots are Linux-only** — the Textual SVG render is platform-specific
+  (font-metric rounding + the Rich `terminal-<id>` content hash differ across
+  OSes), so a baseline generated on Windows/macOS fails the byte-compare on the
+  Linux CI runner (and vice-versa). The committed baselines are **Linux**
+  artifacts; the `_snapshots_linux_only` autouse fixture (`tests/conftest.py`)
+  **skips every `snap_compare` test off Linux** so a Windows/macOS dev run is
+  clean, while CI (Linux) still runs them. **Regenerate on Linux (or WSL):**
+  `pytest tests/test_*_snapshots.py --snapshot-update`. (Related fragility:
+  `test_launch_sync::test_real_launch_json_is_in_sync` compares the shipped
+  `.vscode/launch.json` against the **live** agent folders incl. the
+  `~/.ziro/agents` home layer, so regenerate `launch.json` with an empty
+  `ZIRO_HOME` — `ZIRO_HOME=<empty> python -m app.cli.launch_sync` — to match CI's
+  clean-home order, or it will drift on a dev box that has home-layer agents.)
 - **UI peek** — SVG snapshot regression tests (`pytest-textual-snapshot`,
-  `tests/test_tui_snapshots.py`, baselines in `tests/__snapshots__/`; update via
-  `pytest tests/test_tui_snapshots.py --snapshot-update`) plus a live-browser
+  `tests/test_tui_snapshots.py` + `tests/test_onboarding_snapshots.py`, baselines
+  in `tests/__snapshots__/`; update via
+  `pytest tests/test_*_snapshots.py --snapshot-update` **on Linux**) plus a live-browser
   demo: `app/tui/demo.py`'s `ScriptedRunner` (a torch-free fake `TurnRunner`
   scripting canned tokens/todos/active_tools/usage) + `build_demo_app()`.
   `python -m app.tui.demo` runs it locally; `textual serve "python -m
@@ -592,6 +614,7 @@ unchanged. See `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md`
 | `dispatch_subagents(tasks)` | Deferred (`subagent`) | Parallel fan-out (gated by `enable_parallel`); one result block per child |
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page, return cleaned text (HTML stripped, truncated); SSRF-guarded. Gated by `webfetch_policy.yaml` `enabled` |
+| `web_search(query, max_results?)` | Deferred (`websearch`) | Search the web, return ranked results (title/url/snippet). Backend `duckduckgo` (keyless, `ddgs` lib) or `searxng` (self-hosted). Replaced the Tavily MCP. Gated by `websearch_policy.yaml` `enabled` |
 | `run_shell(command, cwd?)` | Deferred (`shell`) | Run a shell command on the host (or a sandbox container) and return its output. Gated by F06 (`shell:*` default-deny) + HITL; `ShellGate` denylist/cwd backstop; timeout + process-tree kill; output capped twice; env scrubbed. Gated by `shell_policy.yaml` `enabled` |
 | `read_file(path, offset?, limit?)` | Core (`fs`) | Read a project text file as numbered lines; byte/line capped, binary-safe, path-confined |
 | `grep(pattern, path, glob?, output_mode?, case_insensitive?)` | Core (`fs`) | Regex search over file contents (content/files/count); skips ignored dirs + binaries |
@@ -618,8 +641,14 @@ keyed by `(agent_id, permission_fingerprint)`).
   `.subagents/` dir is dot-prefixed so the top-level agent-folder enumeration skips it
   — **subagents are spawn-only and never appear in the interactive picker**. The
   shipped subagents are `scout` (source-grounded research), `solver` (a capable
-  generalist that drives a self-contained problem to a verified result), and
-  `reflector` (reflection coach).
+  generalist that drives a self-contained problem to a verified result),
+  `reflector` (reflection coach), and the language/tech-agnostic crew
+  `reviewer` (read-only code review), `tester` (runs/writes tests — holds
+  `shell` + `fs_write`), `doc_writer` (holds `fs_write`), `fact_checker`
+  (read + web), and `summarizer` (read-only). `solver`/`tester`/`doc_writer`
+  hold shell and/or `fs_write`, so a HITL-gated parent must not put them in its
+  `subagent_policy.yaml allowed_children` — see "Autonomous-agent security
+  posture" below.
 - **AgentProfile bridge** — an `AgentProfile` with `agent_md_path` set reads its
   persona (`load_agent_config`) and tool policy (`load_tool_policy`) from the
   `*.agent.md` instead of the split YAML files; every other policy file (guardrails,
@@ -702,6 +731,66 @@ absence is the disable switch (no separate runtime gate needed).
   explicit `denylist_hosts` substring blocklist.
 - **Output** — HTML is reduced to text with the stdlib parser (no new dep beyond
   `httpx`) and truncated to `max_content_chars`.
+
+### Web Search (native, replaced Tavily MCP)
+
+A `web_search(query, max_results?)` **deferred** tool (namespace `websearch`,
+`ziro/websearch/`) that queries the web and folds back ranked results
+(title/url/snippet). Composed exactly like `web_fetch`: per-agent
+`websearch_policy.yaml` (`WebSearchConfig`, `AgentProfile.load_websearch_config`,
+per-file + flavour-overlay merge) with an `enabled` master flag — **off ⇒ never
+registered** in `build_local_registry` (invisible to discovery + the F09 view).
+Registered via `register_optional_tool(registry, profile, "websearch")`; wired
+through `config.load_websearch_config` + `SpecProfile` (SDK default-on, like
+webfetch).
+
+- **Backends** (`provider`) — `duckduckgo` (keyless, via the `ddgs` lib — a hard
+  dep despite the "optional lib" comments) or `searxng` (a self-hosted instance
+  over `httpx`; `searxng_url` REQUIRED, `docker compose up -d searxng`). No
+  auto-fallback: a `searxng` provider with the container down returns a readable
+  error string, so keyless `duckduckgo` is the shipped default for
+  `default`/`researcher`/the flavour overlays. Add a backend = one
+  `_search_<provider>` fn + a `_dispatch` branch.
+- Pair with `web_fetch` to read a result's full page. Tests: `tests/test_websearch.py`.
+
+### Autonomous-agent security posture
+
+Some agents run tools with `default_action: allow` and **no per-call HITL**
+(`ask`), so they work in headless / subagent flows: `researcher`, `coder`,
+`analyst` hold `shell:run_shell` + `fs_write:*` autonomously. That is the
+prompt-injection "lethal trifecta" (untrusted content → autonomous shell/write →
+exfil), so autonomy is bought back with **deterministic, HITL-free containment**
+instead of a human gate:
+
+- **Segment the ingress (B)** — the shell/write agents do **not** hold the web
+  tools: `web_search`/`web_fetch` are disabled for `coder` (engineering) and
+  `analyst` (research) via each flavour's per-agent `policies:` overlay + removed
+  from `core_tools`. The read-only `product_manager`/`architect` (engineering) and
+  `researcher`/`writer` (research) keep web and hand vetted material over via the
+  shared flavour memory.
+- **Deterministic backstops (C)** — `FsConfig.deny_paths` (library default, every
+  agent) refuses `fs_write` to the control plane: secrets (`.env`, `*.key`,
+  `*.pem`, ssh keys), `*_policy.yaml`, `permissions.yaml`, **`hooks.yaml`** (can't
+  disable its own egress/audit guards), `.git`, **`.github`** (CI backdoor),
+  `.ziro`. `coder`/`analyst` `shell_policy.yaml` add a per-agent `deny` regex list
+  (added to the non-removable `ShellGate.DEFAULT_DENY`) for the residual
+  exfil/secret shapes the `egress_guard` hook's heuristic can miss (`nc`, `scp`,
+  `sftp`, `git push`, `/dev/tcp`, `~/.ssh`, `~/.aws/credentials`, `/etc/shadow`);
+  build/test commands are unaffected. Plus the always-on `egress_guard` /
+  `shell_loop_guard` / `verification_loop_guard` hooks, `confine: true`, and env
+  scrubbing (`env_passthrough`).
+- **HITL-boundary invariant (subagents)** — a spawned subagent evaluates its
+  **own** F06 policy (`build_graph` uses the child profile's `load_permissions()`),
+  so a child can silently drop a parent's `ask` gate: the rights *intersection*
+  caps *which* tools a child holds but not the *ask* posture. Therefore a
+  HITL-gated agent must **not** list a shell/write-capable subagent in its
+  `subagent_policy.yaml allowed_children`. The `default` Generalist (which
+  `ask:`-gates `fs_write:*`/`shell:run_shell`) pins
+  `allowed_children: [scout, fact_checker, reflector, reviewer, summarizer]`
+  (read-only children only); `solver`/`tester`/`doc_writer` stay reachable only
+  by the trusted-dev agents that hold those tools themselves. `[]` (any enabled
+  child) on a HITL-gated agent is a bypass — do not use it.
+- Coverage lives in `tests/test_autonomous_agent_hardening.py`.
 
 ### Shell Execution (F10)
 

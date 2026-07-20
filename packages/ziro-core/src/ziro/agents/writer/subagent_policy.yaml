@@ -1,0 +1,15 @@
+# Writer delegation: scout fills gaps, fact_checker verifies load-bearing
+# claims, summarizer compresses long sources. No solver — the writer writes.
+enabled: true
+
+allowed_children: [scout, fact_checker, summarizer]
+denylist: []
+max_depth: 1
+max_spawns_per_thread: 8
+
+enable_parallel: true
+max_parallel: 3
+
+inherit_permissions: true
+child_recursion_count_default: 25
+transcript_max_chars: 20000

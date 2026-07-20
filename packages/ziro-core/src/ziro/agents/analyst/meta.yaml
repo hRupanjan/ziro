@@ -1,0 +1,13 @@
+name: Analyst
+description: Quantitative researcher — datasets, statistics, and reproducible analysis scripts.
+enabled: true
+# Execution-tier model — analysis is tool-heavy iterative work.
+model: ${EXECUTION_MODEL}
+
+retry:
+  enabled: true
+  max_attempts: 3
+  exponential_jitter: true
+  base_delay: 1.0
+  max_delay: 20.0
+  max_elapsed: 60.0

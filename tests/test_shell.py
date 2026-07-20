@@ -245,6 +245,11 @@ def _registry_with_shell(enabled: bool):
 
             return WebFetchConfig(enabled=False)
 
+        def load_websearch_config(self):
+            from ziro.websearch.models import WebSearchConfig
+
+            return WebSearchConfig(enabled=False)
+
         def load_clarify_config(self):
             from ziro.clarify.models import ClarifyConfig
 

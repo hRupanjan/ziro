@@ -135,7 +135,7 @@ def test_wizard_console_custom_provider_reprompts_on_bad_form(iso, monkeypatch):
 
 def test_console_flow_first_run(iso, monkeypatch):
     """Wizard provider/key prompt (getpass) → user prompt → flavour pick →
-    agent pick → done. (Picking the "research" flavour keeps 2 agents in
+    agent pick → done. (Picking the "research" flavour keeps >=2 agents in
     play, so the agent step still runs — "chat"/"safe" would skip it, having
     only 1.)"""
     from app.onboarding import prompts
@@ -148,9 +148,9 @@ def test_console_flow_first_run(iso, monkeypatch):
     monkeypatch.setattr(prompts, "_load_console_models", lambda p: [])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-or-console")
     # Enter keeps the default "openrouter" provider; Enter skips the model
-    # prompt; "ribhu" = user id; "2" = the "research" flavour (chat, research,
-    # safe — alphabetical); "1" = first agent.
-    answers = iter(["", "", "ribhu", "2", "1"])
+    # prompt; "ribhu" = user id; "3" = the "research" flavour (chat,
+    # engineering, research, safe — alphabetical); "1" = first agent.
+    answers = iter(["", "", "ribhu", "3", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
@@ -285,9 +285,9 @@ def test_console_flavour_prompt_picks_by_number(iso, monkeypatch):
     from app.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    # "alice" resolves the USER step; "2" picks the "research" flavour
-    # (chat, research, safe — alphabetical); pinned agent skips the AGENT step.
-    answers = iter(["alice", "2"])
+    # "alice" resolves the USER step; "3" picks the "research" flavour
+    # (chat, engineering, research, safe — alphabetical); pinned agent skips the AGENT step.
+    answers = iter(["alice", "3"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
@@ -348,4 +348,4 @@ def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "(researcher)" in out and "(researcher_docker)" in out
     assert "(default)" not in out  # out-of-flavour agent never listed
-    assert state.agent_id in {"researcher", "researcher_docker"}
+    assert state.agent_id in {"researcher", "researcher_docker", "analyst", "writer"}

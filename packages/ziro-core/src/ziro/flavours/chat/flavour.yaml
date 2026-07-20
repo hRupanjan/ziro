@@ -1,5 +1,6 @@
-# Chat — the default single-agent flavour, standard behaviour, no overrides.
+# Chat — the default everyday-copilot flavour: one capable assistant (plus the
+# life coach) that searches by default, handles files, and remembers the user.
 name: chat
-description: Standard chat — the default life-coach persona, no special overrides.
+description: Everyday copilot — answers, research, writing, files, and memory in one assistant.
 default_agent: default
 agents: [default, life_coach]

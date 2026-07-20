@@ -1,0 +1,10 @@
+# Analyst permissions (F06). Trusted-dev posture mirroring `researcher`/`coder`:
+# `allow` lifts the shell:* dangerous-default-deny so analysis runs work in
+# non-interactive flows too (chat_once / subagent runs auto-deny every `ask`).
+# For ask-every-time HITL move the entries to `ask:`.
+version: "1"
+enabled: true
+default_action: allow
+allow: ["shell:run_shell", "fs_write:*"]
+ask: []
+deny: []

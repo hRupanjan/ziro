@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
+    from ziro.websearch.models import WebSearchConfig
 
 __all__ = ["SpecProfile", "CUSTOM_NAMESPACE"]
 
@@ -216,6 +217,11 @@ class SpecProfile:
         from ziro.core.config import load_webfetch_config
 
         return load_webfetch_config(_MISSING)
+
+    def load_websearch_config(self) -> "WebSearchConfig":
+        from ziro.core.config import load_websearch_config
+
+        return load_websearch_config(_MISSING)
 
     def load_clarify_config(self) -> "ClarifyConfig":
         from ziro.core.config import load_clarify_config

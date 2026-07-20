@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
+    from ziro.websearch.models import WebSearchConfig
 
 from ziro.core.paths import (
     AGENTS_DIR,
@@ -269,6 +270,15 @@ class AgentProfile:
         return load_webfetch_config(
             self._resolve("webfetch_policy.yaml"),
             overrides=flavour_overrides(self.agent_id, "webfetch_policy.yaml"),
+        )
+
+    def load_websearch_config(self) -> "WebSearchConfig":
+        from ziro.core.config import load_websearch_config
+        from ziro.core.flavour_runtime import flavour_overrides
+
+        return load_websearch_config(
+            self._resolve("websearch_policy.yaml"),
+            overrides=flavour_overrides(self.agent_id, "websearch_policy.yaml"),
         )
 
     def load_clarify_config(self) -> "ClarifyConfig":

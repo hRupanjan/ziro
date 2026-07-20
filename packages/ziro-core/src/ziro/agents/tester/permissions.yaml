@@ -1,0 +1,12 @@
+# Tester subagent permissions (F06). The child graph evaluates the CHILD's own
+# policy — without this file the library default's dangerous_default_deny
+# ["shell:*"] blocks run_shell even when the parent coder holds and allows it.
+# `allow` lifts that default-deny (policy step 2: deny-unless-allowlisted).
+# Rights are still capped by inheritance: the tester only ever SEES run_shell
+# when its parent (coder) holds it at spawn.
+version: "1"
+enabled: true
+default_action: allow
+allow: ["shell:run_shell"]
+ask: []
+deny: []

@@ -112,6 +112,18 @@
       "description": "Agent to run",
       "options": [
         {
+          "label": "Analyst",
+          "value": "analyst"
+        },
+        {
+          "label": "Architect",
+          "value": "architect"
+        },
+        {
+          "label": "Coder",
+          "value": "coder"
+        },
+        {
           "label": "Generalist",
           "value": "default"
         },
@@ -120,12 +132,20 @@
           "value": "life_coach"
         },
         {
+          "label": "Product Manager",
+          "value": "product_manager"
+        },
+        {
           "label": "Researcher",
           "value": "researcher"
         },
         {
           "label": "Researcher (Docker sandbox)",
           "value": "researcher_docker"
+        },
+        {
+          "label": "Writer",
+          "value": "writer"
         }
       ],
       "default": "default"

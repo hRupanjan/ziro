@@ -213,6 +213,6 @@ def test_shared_policies_parsed(tmp_path):
 def test_bundled_flavours_are_chat_research_safe():
     from ziro.core.agent_profiles import all_flavours
     names = {f.name for f in all_flavours()}
-    assert {"chat", "research", "safe"} <= names
+    assert {"chat", "engineering", "research", "safe"} <= names
     research = next(f for f in all_flavours() if f.name == "research")
-    assert set(research.agents) == {"researcher", "researcher_docker"}
+    assert set(research.agents) == {"researcher", "researcher_docker", "analyst", "writer"}

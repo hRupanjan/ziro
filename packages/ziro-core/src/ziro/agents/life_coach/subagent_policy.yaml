@@ -2,7 +2,9 @@
 # library defaults — identical convention to tool_policy.yaml / permissions.yaml.
 enabled: true
 
-allowed_children: []        # [] = any enabled profile except self + denylist
+# Coaching-appropriate crew only: reflector (structured reflection) + scout
+# (occasional lookup). The build/QA/writing subagents stay out of a coaching persona.
+allowed_children: [reflector, scout]
 denylist: []                # agent_ids that can never be spawned
 max_depth: 1                # 0 = no spawning; 1 = parent may spawn, child may not
 max_spawns_per_thread: 8    # total spawns allowed within one parent thread
