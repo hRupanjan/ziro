@@ -244,7 +244,7 @@ def _migrate_legacy_index() -> None:
         return  # every entry is already flavour-core-aware — nothing legacy here
     os.replace(path, bak)
     print(
-        f"[ziro] found a pre-flavour thread index — archived it to {bak.name}; "
+        f"[ziro] found a pre-flavour thread index, archived it to {bak.name}; "
         "starting a fresh, flavour-scoped index.",
         file=sys.stderr,
     )

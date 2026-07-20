@@ -20,7 +20,7 @@ MAX_EMPTY_REPROMPTS = 1
 _REPROMPT_NUDGE = {"reprompt_nudge": True}
 
 _REPROMPT_TEXT = (
-    "Your previous reply was empty — it contained only internal reasoning, with "
+    "Your previous reply was empty: it contained only internal reasoning, with "
     "no answer and no tool call. Using the information already gathered, write your "
     "final answer to the user now as plain text."
 )

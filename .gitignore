@@ -13,12 +13,18 @@ tmp/
 
 # Virtual environments
 .venv
+# A second env for regenerating Linux-only UI snapshots from WSL, kept separate
+# so it never clobbers the Windows .venv sharing this working tree.
+.venv-linux
 
 # Local git worktrees
 .worktrees/
 
 # Environment variables
 .env
+# Next.js reads these; .env.example is committed as the template.
+.env.local
+.env*.local
 .mcp.json
 
 # Dev data (SQLite checkpoints and FAISS indexes)
@@ -35,3 +41,21 @@ data/*
 snapshot_report.html
 data/threads.json
 data/threads.json.pre-flavour.bak
+
+# Node / pnpm / turborepo
+node_modules/
+.turbo/
+.pnpm-store/
+
+# Mintlify local build
+.mintlify/
+apps/docs/.mintlify/
+
+# Playwright MCP scratch output
+.playwright-mcp/
+
+# Next.js (apps/web)
+.next/
+next-env.d.ts
+.vercel/
+*.tsbuildinfo

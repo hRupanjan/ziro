@@ -1,6 +1,6 @@
 ---
 name: Reviewer
-description: Code and design reviewer — checks a diff or design against the codebase and reports concrete findings
+description: Code and design reviewer. Checks a diff or design against the codebase and reports concrete findings
 enabled: true
 model: ${PLANNING_MODEL}
 tools:

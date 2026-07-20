@@ -1,0 +1,353 @@
+/* Ziro brand tokens. Mirrors apps/docs/style.css; keep the two in sync. */
+:root {
+  --neon: #c4f03c;
+  --neon-dim: #9fd11e;
+  --ink: #0e100f;
+  --ink-raised: #161917;
+  --ink-line: #232725;
+  --bone: #e8eae3;
+  --muted: #8a8f86;
+
+  --shell-max: 1180px;
+  --radius: 6px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--bone);
+  font-family: var(--font-grotesk), system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* A faint gimbal ring echoing the mark, anchored behind the hero. Ambient, not
+   decoration for its own sake: it is the logo's geometry at page scale. */
+body::before {
+  content: "";
+  position: fixed;
+  top: -22vw;
+  right: -18vw;
+  width: 62vw;
+  height: 62vw;
+  border: 1px solid var(--neon);
+  border-radius: 50%;
+  opacity: 0.06;
+  pointer-events: none;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--neon);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.shell {
+  width: 100%;
+  max-width: var(--shell-max);
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+/* ---------- nav ---------- */
+
+.nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 22px 0 0;
+}
+
+.nav-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-decoration: none;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-size: 18px;
+}
+
+.nav-links {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.nav-links a {
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.nav-links a:hover {
+  color: var(--neon);
+}
+
+/* ---------- hero ---------- */
+
+.hero {
+  display: grid;
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+  gap: 52px;
+  align-items: center;
+  padding: 76px 0 40px;
+}
+
+.eyebrow {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--neon-dim);
+  margin: 0 0 20px;
+}
+
+.hero h1 {
+  margin: 0;
+  font-size: clamp(38px, 5.4vw, 62px);
+  line-height: 1.02;
+  letter-spacing: -0.035em;
+  font-weight: 600;
+  text-wrap: balance;
+}
+
+.hero h1 em {
+  font-style: normal;
+  color: var(--neon);
+}
+
+.hero p {
+  margin: 22px 0 0;
+  max-width: 46ch;
+  color: var(--muted);
+  font-size: 17px;
+}
+
+.hero p strong {
+  color: var(--bone);
+  font-weight: 500;
+}
+
+/* ---------- install ---------- */
+
+.install {
+  margin-top: 34px;
+}
+
+.os-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 10px;
+}
+
+.os-tab {
+  appearance: none;
+  background: none;
+  border: 0;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--muted);
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.os-tab:hover {
+  color: var(--bone);
+}
+
+.os-tab[data-active="true"] {
+  color: var(--ink);
+  background: var(--neon);
+}
+
+.cmd {
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+  border: 1px solid var(--ink-line);
+  border-radius: var(--radius);
+  background: var(--ink-raised);
+  overflow: hidden;
+}
+
+.cmd code {
+  flex: 1;
+  min-width: 0;
+  padding: 13px 15px;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 13px;
+  color: var(--bone);
+  overflow-x: auto;
+  white-space: nowrap;
+  /* The copy button is the real affordance here, so the scrollbar is noise. It
+     still scrolls by drag or shift-wheel for anyone who wants to read it. */
+  scrollbar-width: none;
+}
+
+.cmd code::-webkit-scrollbar {
+  display: none;
+}
+
+.cmd code .sigil {
+  color: var(--neon);
+  user-select: none;
+}
+
+.copy {
+  appearance: none;
+  border: 0;
+  border-left: 1px solid var(--ink-line);
+  background: transparent;
+  color: var(--muted);
+  padding: 0 16px;
+  cursor: pointer;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.copy:hover {
+  color: var(--neon);
+  background: rgb(196 240 60 / 0.06);
+}
+
+.install-note {
+  margin: 12px 0 0;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.install-note a {
+  color: var(--muted);
+  text-decoration-color: var(--ink-line);
+  text-underline-offset: 3px;
+}
+
+.install-note a:hover {
+  color: var(--neon);
+}
+
+/* ---------- spec list ---------- */
+
+.spec {
+  padding: 64px 0 88px;
+  border-top: 1px solid var(--ink-line);
+  margin-top: 64px;
+}
+
+.spec h2 {
+  margin: 0 0 28px;
+  font-size: 13px;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-weight: 400;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.spec dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: 210px minmax(0, 1fr);
+  gap: 0;
+}
+
+.spec dt {
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 13px;
+  color: var(--neon-dim);
+  padding: 14px 0;
+  border-top: 1px solid var(--ink-line);
+}
+
+.spec dd {
+  margin: 0;
+  padding: 14px 0;
+  border-top: 1px solid var(--ink-line);
+  color: var(--muted);
+  font-size: 15px;
+}
+
+.spec dd b {
+  color: var(--bone);
+  font-weight: 500;
+}
+
+/* ---------- footer ---------- */
+
+.foot {
+  border-top: 1px solid var(--ink-line);
+  padding: 26px 0 40px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-mono), ui-monospace, monospace;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.foot nav {
+  display: flex;
+  gap: 20px;
+}
+
+.foot a {
+  text-decoration: none;
+}
+
+.foot a:hover {
+  color: var(--neon);
+}
+
+/* ---------- responsive ---------- */
+
+@media (max-width: 900px) {
+  .hero {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+    padding-top: 52px;
+  }
+
+  .spec dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .spec dd {
+    border-top: 0;
+    padding-top: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

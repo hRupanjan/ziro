@@ -1005,7 +1005,7 @@ class TurnRunner:
         from loguru import logger
 
         logger.warning(
-            "Graph hit recursion_limit for thread '{}' — returning partial result.",
+            "Graph hit recursion_limit for thread '{}', returning partial result.",
             self.thread_id,
         )
         messages: list = []
@@ -1017,7 +1017,7 @@ class TurnRunner:
         notice = AIMessage(
             content=(
                 "I stopped because I hit the step limit for a single turn without "
-                "finishing — I was likely repeating an approach that wasn't working. "
+                "finishing. I was likely repeating an approach that wasn't working. "
                 "Here's where I got to; tell me if you'd like me to continue with a "
                 "different approach."
             )
@@ -1064,7 +1064,7 @@ def _resolve_headless_mode(agent: str | None, requested: str | None) -> str | No
         return requested
     print(
         f"[ziro] mode '{requested}' is not defined for agent "
-        f"'{profile.agent_id}' — using the default.",
+        f"'{profile.agent_id}', using the default.",
         file=sys.stderr,
     )
     return mcfg.default_name() if mcfg.enabled else None

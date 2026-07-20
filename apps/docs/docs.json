@@ -1,0 +1,142 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "maple",
+  "name": "Ziro",
+  "description": "A local-first agent runtime: multi-agent flavours, progressive tool loading, guardrails, and a terminal UI.",
+  "colors": {
+    "primary": "#9FD11E",
+    "light": "#C4F03C",
+    "dark": "#7FAE12"
+  },
+  "logo": {
+    "light": "/logo/ziro-logo-full-light.svg",
+    "dark": "/logo/ziro-logo-full-dark.svg",
+    "href": "/"
+  },
+  "favicon": "/images/png/favicon-512.png",
+  "icons": {
+    "library": "lucide"
+  },
+  "fonts": {
+    "heading": {
+      "family": "Space Grotesk",
+      "weight": 600
+    },
+    "body": {
+      "family": "Inter",
+      "weight": 400
+    }
+  },
+  "appearance": {
+    "default": "system"
+  },
+  "styling": {
+    "eyebrows": "breadcrumbs",
+    "codeblocks": {
+      "theme": {
+        "light": "github-light",
+        "dark": "github-dark"
+      }
+    }
+  },
+  "search": {
+    "prompt": "Search the Ziro docs..."
+  },
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Getting started",
+            "pages": ["index", "quickstart", "installation"]
+          },
+          {
+            "group": "Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/agents",
+              "concepts/flavours",
+              "concepts/tools",
+              "concepts/subagents",
+              "concepts/memory",
+              "concepts/guardrails",
+              "concepts/compaction"
+            ]
+          },
+          {
+            "group": "Interfaces",
+            "pages": [
+              "interfaces/tui",
+              "interfaces/commands",
+              "interfaces/headless"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/configuration",
+              "guides/providers",
+              "guides/permissions",
+              "guides/shell-and-files",
+              "guides/web",
+              "guides/mcp",
+              "guides/skills",
+              "guides/plugins",
+              "guides/background-jobs",
+              "guides/voice"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "Command line",
+            "pages": [
+              "reference/cli",
+              "reference/chat-once",
+              "reference/manage-agents",
+              "reference/plugin-cli"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": ["reference/agent-files", "reference/environment"]
+          },
+          {
+            "group": "SDK",
+            "pages": ["reference/sdk"]
+          }
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "type": "github",
+        "href": "https://github.com/hRupanjan/ziro"
+      }
+    ],
+    "primary": {
+      "type": "button",
+      "label": "Quickstart",
+      "href": "/quickstart"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/hRupanjan/ziro"
+    }
+  },
+  "contextual": {
+    "options": ["copy", "view", "claude", "chatgpt", "cursor", "vscode"]
+  },
+  "integrations": {
+    "ga4": {
+      "measurementId": "G-XXXXXXXXXX"
+    }
+  }
+}

@@ -51,7 +51,38 @@ docker compose build pdf-sandbox          # build the F10 sandbox image (ziro-pd
 
 ## Architecture
 
-**Monorepo layout** — the engine lives in `packages/ziro-core` (import package
+**Two workspaces in one repo** — Python and JS/TS are managed independently and
+never import each other. `pyproject.toml` + `uv.lock` own the Python side
+(`[tool.uv.workspace] members = ["packages/*"]`); `pnpm-workspace.yaml` +
+`turbo.json` + the root `package.json` own the JS side (`apps/*`,
+`packages/*` — pnpm skips any directory without a `package.json`, so
+`packages/ziro-core` is invisible to it). Adding a JS app means a new
+`apps/<name>/package.json`; nothing about the Python layout changes.
+
+```
+apps/docs/          # @ziro/docs — the Mintlify documentation site (docs.ziro-agent.com)
+apps/web/           # @ziro/web — the Next.js landing site (ziro-agent.com)
+packages/ziro-core/ # the Python engine (uv workspace member)
+app/                # the Python frontends
+```
+
+**The install scripts live in `apps/web/public/`**, and that is the only copy in
+the repo. They are served at `https://ziro-agent.com/install.{sh,ps1}` with a
+forced `text/plain` content type (`apps/web/next.config.ts`), which is what
+makes `curl -fsSL … | bash` work. They are NOT in `apps/docs`: Mintlify serves
+only an allowlist of extensions (images, `.json`, `.yaml`, `.css`, `.js`,
+fonts; `.txt`/`.pdf` are Enterprise) and `.sh` is not on it. They are not in
+`scripts/` either, because only what the web app publishes is reachable by URL.
+
+Root scripts: `pnpm dev` / `pnpm build` / `pnpm check` fan out through turbo;
+`pnpm docs` runs the docs site alone. The docs app's own tasks are `mint dev`
+(preview on :3000), `mint validate` (strict build check), and
+`mint broken-links`. Docs live at `apps/docs/` and are configured by
+`apps/docs/docs.json`, which **owns the sidebar** — a page not listed in its
+`navigation` does not appear. Brand assets are committed under
+`apps/docs/logo/` and `apps/docs/images/{svg,png,animated}/`.
+
+**Python monorepo layout** — the engine lives in `packages/ziro-core` (import package
 `ziro`; a `uv.workspace` member with its own `pyproject.toml`/wheel); the root
 project (`app/`) holds the frontends — `main.py`, `tui/`, `commands/`,
 `onboarding/` (minus four state-file modules), `cli/` (minus the `runner.py`

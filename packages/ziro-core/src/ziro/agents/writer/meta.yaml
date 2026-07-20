@@ -1,5 +1,5 @@
 name: Writer
-description: Research writer — turns the team's verified findings into structured, cited reports.
+description: Research writer. Turns the team's verified findings into structured, cited reports.
 enabled: true
 # Planning-tier model — synthesis and structure are reasoning-heavy.
 model: ${PLANNING_MODEL}

@@ -1,0 +1,14 @@
+{
+  "name": "@ziro/docs",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Ziro documentation site (Mintlify)",
+  "scripts": {
+    "dev": "mint dev",
+    "build": "mint validate",
+    "check": "mint broken-links"
+  },
+  "devDependencies": {
+    "mint": "^4.2.61"
+  }
+}

@@ -220,7 +220,7 @@ def cmd_add_subagent(args: argparse.Namespace) -> int:
 
     body = (
         f"You are {name}, a focused subagent.\n\n"
-        "Describe the job here — this Markdown body becomes the system prompt. You "
+        "Describe the job here: this Markdown body becomes the system prompt. You "
         "run in ISOLATION: everything you need is in the task handed to you.\n\n"
         "- Consult your scoped skills (search_skills) before non-trivial work.\n"
         "- Be concise; lead with the answer.\n"

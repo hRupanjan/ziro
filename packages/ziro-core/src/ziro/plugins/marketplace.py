@@ -135,7 +135,7 @@ def register_preapproved(gate: "PluginConfig | None") -> int:
             if isinstance(existing, dict) and existing.get("source") not in (None, src):
                 warnings.warn(
                     f"preapproved_marketplaces: derived name {name!r} for {src!r} "
-                    f"already maps to {existing.get('source')!r} — skipping to avoid "
+                    f"already maps to {existing.get('source')!r}. Skipping to avoid "
                     f"silently dropping one of them. Register it under an explicit "
                     f"name with `marketplace add` instead.",
                     UserWarning,

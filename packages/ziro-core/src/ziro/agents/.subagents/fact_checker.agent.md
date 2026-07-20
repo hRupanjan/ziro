@@ -1,6 +1,6 @@
 ---
 name: Fact Checker
-description: Adversarial claim verifier — actively tries to refute claims via independent sources and returns per-claim verdicts
+description: Adversarial claim verifier. Actively tries to refute claims via independent sources and returns per-claim verdicts
 enabled: true
 model: ${PLANNING_MODEL}
 tools:

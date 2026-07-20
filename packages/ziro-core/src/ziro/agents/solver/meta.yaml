@@ -3,5 +3,5 @@
 # layers — subagent profiles have config_dir=None, but per-file resolution
 # still checks agents/<id>/<file>. enabled:false keeps it out of the picker.
 name: Solver (subagent config)
-description: Config layer for the solver subagent — not directly selectable.
+description: Config layer for the solver subagent, not directly selectable.
 enabled: false

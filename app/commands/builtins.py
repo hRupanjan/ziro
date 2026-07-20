@@ -165,7 +165,7 @@ def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print("Available agents:")
         for p in list_agent_profiles(flavour=flavour_name):
             # Show the meta.yaml name; keep the id (what /agent expects) alongside it.
-            console.print(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim] — {p.description}")
+            console.print(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim]: {p.description}")
         cur = session.profile
         cur_name = getattr(cur, "name", None) or cur.agent_id
         console.print(f"[dim]Current: {cur_name} ({cur.agent_id})[/dim]")
@@ -199,9 +199,9 @@ def _capability(session: ChatSession, arg: str, console: Console) -> CommandResu
         for cid, st in manager.status().items():
             table.add_row(
                 cid,
-                "✓" if st.deps_present else "—",
-                "✓" if st.models_present else "—",
-                "✓" if st.enabled else "—",
+                "✓" if st.deps_present else "-",
+                "✓" if st.models_present else "-",
+                "✓" if st.enabled else "-",
                 "[green]ready[/green]" if st.ready else "[dim]no[/dim]",
             )
         console.print(table)
@@ -285,7 +285,7 @@ def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
     rows = threads_for(session.user_id, session.flavour)
     if not arg:
         if not rows:
-            console.print("[dim]No indexed threads yet — /new starts one.[/dim]")
+            console.print("[dim]No indexed threads yet. /new starts one.[/dim]")
             return CommandResult()
         console.print("[bold]Threads:[/bold]")
         for i, (t, e) in enumerate(rows, start=1):
@@ -341,7 +341,7 @@ def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
         console.print("[dim]/user <id> switches (fresh thread, own memories).[/dim]")
         return CommandResult(handled=True)
     if not validate_user_id(arg):
-        console.print("[red]Invalid user id — 1-64 chars of [A-Za-z0-9_-].[/red]")
+        console.print("[red]Invalid user id: 1-64 chars of [A-Za-z0-9_-].[/red]")
         return CommandResult(handled=True)
     session.pending_coro = session.rebuild_for_user(arg)
     console.print(f"[dim]user → {arg} (fresh thread)[/dim]")
@@ -404,8 +404,8 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
         return
     tail = lines[-10:]
     console.print(
-        f"[dim]— resumed thread {session.thread_id}: replaying last "
-        f"{len(tail)} message(s) —[/dim]"
+        f"[dim]resumed thread {session.thread_id}: replaying last "
+        f"{len(tail)} message(s)[/dim]"
     )
     for role, text in tail:
         if role == "plugin":
@@ -615,7 +615,7 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
             model = session.active_model or session.profile.model or \
                 read_env_file().get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
             session.pending_coro = session.rebuild_for_model(model)
-            console.print("[dim]key saved — rebinding the model with it[/dim]")
+            console.print("[dim]key saved, rebinding the model with it[/dim]")
     elif picked == "2":
         model = input("Default model id (Enter keeps): ").strip()
         if model:
@@ -635,11 +635,11 @@ def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult
             updates["LANGFUSE_HOST"] = host
         persist_env(updates)
         session.reset_langfuse()
-        console.print("[dim]langfuse updated — tracer reset[/dim]")
+        console.print("[dim]langfuse updated, tracer reset[/dim]")
     elif picked == "4":
         url = input("DATABASE_URL (blank clears): ").strip()
         persist_env({"DATABASE_URL": url})
-        console.print("[yellow]DATABASE_URL saved — applies on the next launch "
+        console.print("[yellow]DATABASE_URL saved, applies on the next launch "
                       "(the persistence backend cannot hot-swap).[/yellow]")
     elif picked == "5":
         from ziro.core.ui_prefs import get_show_thread_in_footer, set_show_thread_in_footer
@@ -765,7 +765,7 @@ def _memory_command_text(arg: str, workspace: Path) -> str:
     if not facts:
         return "No project memory yet. The agent saves it with save_memory(scope=\"project\")."
     lines = [
-        f"- {f.name} — {f.description}  (layer {f.layer})" if f.description
+        f"- {f.name}: {f.description}  (layer {f.layer})" if f.description
         else f"- {f.name}  (layer {f.layer})"
         for f in facts
     ]

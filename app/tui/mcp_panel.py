@@ -165,7 +165,7 @@ class McpPanel(ModalScreen[None]):
             p = active()
             detail.update(f"[{p.error}]error:[/{p.error}] {st.last_error}")
         elif st is not None and st.tools:
-            detail.update(f"[dim]{name}: {st.tool_count} tools — press Enter to peek[/dim]")
+            detail.update(f"[dim]{name}: {st.tool_count} tools, press Enter to peek[/dim]")
         else:
             detail.update("")
 
@@ -252,7 +252,7 @@ class McpToolsModal(ModalScreen[None]):
         p = active()
         with Vertical(id="mcp-tools"):
             yield Static(
-                f"{st.name} — {st.tool_count} tools",
+                f"{st.name}: {st.tool_count} tools",
                 id="mcp-tools-title", classes="modal-title",
             )
             with VerticalScroll(id="mcp-tools-list"):

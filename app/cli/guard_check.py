@@ -29,7 +29,7 @@ def check(name: str, ok: bool, detail: str = "") -> None:
     global _failures
     if not ok:
         _failures += 1
-    print(f"  [{PASS if ok else FAIL}] {name}" + (f" — {detail}" if detail else ""))
+    print(f"  [{PASS if ok else FAIL}] {name}" + (f": {detail}" if detail else ""))
 
 
 # ── 1. Policy loads & is well-formed ───────────────────────────────────────────

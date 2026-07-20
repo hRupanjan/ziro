@@ -1,6 +1,6 @@
 ---
 name: Reflector
-description: Reflection coach — structures experiences into actionable insight
+description: Reflection coach. Structures experiences into actionable insight
 enabled: true
 model: ${FAST_EXECUTION_MODEL}
 reasoning_effort: low

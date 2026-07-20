@@ -1,6 +1,6 @@
 ---
 name: Doc Writer
-description: Technical writer — READMEs, changelogs, docstrings, and user-facing docs grounded in the actual code
+description: Technical writer. READMEs, changelogs, docstrings, and user-facing docs grounded in the actual code
 enabled: true
 model: ${FAST_EXECUTION_MODEL}
 tools:

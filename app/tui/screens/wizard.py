@@ -165,7 +165,7 @@ class WizardScreen(ModalScreen[bool | str]):
     # ---- layout -----------------------------------------------------------
     def compose(self) -> ComposeResult:
         with Vertical(id="wizard-box"):
-            yield Static("ZIRO — setup", id="wizard-wordmark")
+            yield Static("ZIRO setup", id="wizard-wordmark")
             yield Static("", id="wizard-dots")
             yield Static("", id="wizard-title")
             yield Vertical(id="wizard-body")
@@ -201,7 +201,7 @@ class WizardScreen(ModalScreen[bool | str]):
                 id="wizard-provider-list",
             )
             hint = (
-                "Choose your LLM provider (Esc cancels — nothing changes):"
+                "Choose your LLM provider (Esc cancels, nothing changes):"
                 if self._settings_mode
                 else "Choose your LLM provider (Esc keeps the current default):"
             )
@@ -215,9 +215,9 @@ class WizardScreen(ModalScreen[bool | str]):
             # a key staged earlier this run (then backed into) wins over the on-disk one
             current = self._staged.get(provider_env(self._provider)["key"]) or resolve_api_key(self._provider)
             hint = (
-                f"{self._provider} key — current: ····{current[-4:]}  (Enter keeps it)"
+                f"{self._provider} key, current: ····{current[-4:]}  (Enter keeps it)"
                 if current
-                else f"{self._provider} API key — pasted input is hidden."
+                else f"{self._provider} API key. Pasted input is hidden."
             )
             body.mount(Static(hint))
             body.mount(Input(password=True, placeholder="sk-…",
@@ -236,17 +236,17 @@ class WizardScreen(ModalScreen[bool | str]):
             current = self._staged.get(env_var) or seed_model or os.environ.get(env_var, "") or ""
             if sec == "model":
                 hint = (
-                    "Type to filter the live model list, pick one, or type a custom id — Enter:"
+                    "Type to filter the live model list, pick one, or type a custom id (Enter):"
                     if self._all_models
-                    else "Catalog unavailable — type a model id (Enter), or Esc to skip:"
+                    else "Catalog unavailable: type a model id (Enter), or Esc to skip:"
                 )
             else:
                 from ziro.core.config import get_default_model
 
                 fallback = get_default_model(self._provider)
                 hint = (
-                    f"Optional — blank uses '{fallback}' (this provider's default model) "
-                    "for this tier. Type to filter, pick, or type a custom id — Enter:"
+                    f"Optional: blank uses '{fallback}' (this provider's default model) "
+                    "for this tier. Type to filter, pick, or type a custom id (Enter):"
                 )
             body.mount(Static(hint))
             body.mount(Input(value=current, placeholder="filter or custom model id",
@@ -299,13 +299,13 @@ class WizardScreen(ModalScreen[bool | str]):
                                variant="primary"))
             self.query_one("#wizard-custom-label", Input).focus()
         else:  # advanced
-            body.mount(Static("All optional — leave blank to skip a field."))
+            body.mount(Static("All optional: leave blank to skip a field."))
             body.mount(Input(placeholder="LANGFUSE_PUBLIC_KEY", id="wizard-lf-pub"))
             body.mount(Input(placeholder="LANGFUSE_SECRET_KEY", password=True,
                               id="wizard-lf-sec"))
             body.mount(Input(placeholder="LANGFUSE_HOST (default cloud.langfuse.com)",
                               id="wizard-lf-host"))
-            body.mount(Input(placeholder="DATABASE_URL (Postgres/pgvector — advanced)",
+            body.mount(Input(placeholder="DATABASE_URL (Postgres/pgvector, advanced)",
                               id="wizard-db-url"))
             body.mount(Button("Save & continue", id="wizard-adv-save",
                                variant="primary"))
@@ -379,7 +379,7 @@ class WizardScreen(ModalScreen[bool | str]):
                 return
             self._esc_quit_armed = True
             self.query_one("#wizard-status", Static).update(
-                "API key required — press Esc again to quit ziro"
+                "API key required: press Esc again to quit ziro"
             )
             return
         self._esc_quit_armed = False
@@ -454,14 +454,14 @@ class WizardScreen(ModalScreen[bool | str]):
             self._staged[provider_env(self._provider)["key"]] = key
             self._key_saved = True
             self.sections_changed.add("key")
-            note = " (saved unverified — network unreachable)" if verdict != "ok" else ""
+            note = " (saved unverified, network unreachable)" if verdict != "ok" else ""
             status.update(f"key saved{note}")
             self._advance()
         elif verdict == "network":
             self._network_soft_fail = True
-            status.update("Could not reach the provider — press Enter again to save anyway.")
+            status.update("Could not reach the provider. Press Enter again to save anyway.")
         else:
-            status.update("That key looks invalid — check it and retry.")
+            status.update("That key looks invalid. Check it and retry.")
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
         self._esc_quit_armed = False
@@ -603,7 +603,7 @@ class SettingsScreen(ModalScreen[SettingsResult | None]):
         from textual.widgets.option_list import Option
 
         with Vertical(id="wizard-box"):
-            yield Static("ZIRO — settings", id="wizard-wordmark")
+            yield Static("ZIRO settings", id="wizard-wordmark")
             yield OptionList(
                 *[Option(f"{name}  ·  {desc}", id=name) for name, desc in _SETTINGS_ROWS],
                 id="settings-menu",

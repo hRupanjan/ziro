@@ -179,9 +179,9 @@ def _wizard_console(state: FlowState) -> bool:
                     break
                 if verdict == "network":
                     saved_anyway = True
-                    print(f"Could not reach {provider} — enter it again to save unverified.")
+                    print(f"Could not reach {provider}. Enter it again to save unverified.")
                 else:
-                    print("That key looks invalid — check it and try again.")
+                    print("That key looks invalid. Check it and try again.")
             if went_back_to_provider:
                 break  # out of the key+model loop -> re-prompt provider
 
@@ -210,7 +210,7 @@ def _user_console(state: FlowState) -> bool:
         if validate_user_id(raw):
             apply_user(state, raw)
             return False
-        print("Invalid id — 1-64 chars of letters, digits, - and _.")
+        print("Invalid id: 1-64 chars of letters, digits, - and _.")
 
 
 def _flavour_console(state: FlowState) -> bool:
@@ -219,7 +219,7 @@ def _flavour_console(state: FlowState) -> bool:
     flavours = all_flavours()
     print("\nFlavours:")
     for i, m in enumerate(flavours, start=1):
-        print(f"  {i}. {m.name} — {m.description}")
+        print(f"  {i}. {m.name}: {m.description}")
     raw = input("Pick [1, b=back]: ").strip()
     if raw.lower() == _BACK_INPUT:
         return True
@@ -256,7 +256,7 @@ def _agent_console(state: FlowState) -> bool:
     profiles = list_agent_profiles(flavour=state.flavour)
     print("\nAgents:")
     for i, p in enumerate(profiles, start=1):
-        print(f"  {i}. {p.name} ({p.agent_id}) — {p.description}")
+        print(f"  {i}. {p.name} ({p.agent_id}): {p.description}")
     raw = input("Pick [1, b=back]: ").strip()
     if raw.lower() == _BACK_INPUT:
         return True

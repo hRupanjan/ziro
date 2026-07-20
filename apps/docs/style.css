@@ -1,0 +1,63 @@
+/* Ziro brand theme.
+   Monotone charcoal + one neon lime. Mark = a geometric Z cradled in gyroscope
+   gimbal rings. Tokens mirror the source asset README; keep them in sync. */
+
+:root {
+  --ziro-neon: #c4f03c; /* neon lime, on dark surfaces */
+  --ziro-neon-lt: #9fd11e; /* neon lime, on light surfaces */
+  --ziro-ink: #0e100f; /* charcoal: rings + text on light */
+  --ziro-bone: #e8eae3; /* bone: rings + text on dark */
+  --ziro-muted: #8a8f86; /* secondary text */
+}
+
+/* Headings carry the wordmark's voice: Space Grotesk, tight tracking. */
+h1,
+h2,
+h3 {
+  letter-spacing: -0.02em;
+}
+
+/* Inline code reads as a lime-tinted chip rather than a red alert. */
+:not(pre) > code {
+  color: var(--ziro-neon-lt);
+  background-color: rgb(159 209 30 / 0.1);
+  border: 1px solid rgb(159 209 30 / 0.22);
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+  font-weight: 500;
+}
+
+.dark :not(pre) > code {
+  color: var(--ziro-neon);
+  background-color: rgb(196 240 60 / 0.12);
+  border-color: rgb(196 240 60 / 0.24);
+}
+
+/* The gimbal-ring motif: a lime rule under the page title. */
+#content-area h1:first-of-type {
+  padding-bottom: 0.4rem;
+  border-bottom: 2px solid rgb(159 209 30 / 0.35);
+}
+
+.dark #content-area h1:first-of-type {
+  border-bottom-color: rgb(196 240 60 / 0.3);
+}
+
+/* Dark surfaces use the brand's ink, not a generic slate. */
+.dark body,
+.dark #navbar,
+.dark #sidebar {
+  background-color: var(--ziro-ink);
+}
+
+/* Secondary text token. Used by <span class="ziro-muted"> in MDX. */
+.ziro-muted {
+  color: var(--ziro-muted);
+}
+
+/* Centered hero mark on the landing page. */
+.ziro-hero {
+  display: flex;
+  justify-content: center;
+  padding: 1.5rem 0 0.5rem;
+}

@@ -1,6 +1,6 @@
 # Factual research aide — web fetch + shell on, lighter guardrails.
 name: research
-description: Research team — investigator, analyst, and writer sharing one memory; web + shell on, lighter guardrails.
+description: Research team. Investigator, analyst, and writer sharing one memory; web + shell on, lighter guardrails.
 default_agent: researcher
 agents: [researcher, researcher_docker, analyst, writer]
 shared_policies:

@@ -96,7 +96,7 @@ class Agent:
             raise NotImplementedError("flavour selection lands in F22; pass agent=… for now")
         if provider is not None:
             raise NotImplementedError(
-                "per-instance provider override is not wired yet — set `provider:` in "
+                "per-instance provider override is not wired yet: set `provider:` in "
                 "the agent's meta.yaml (or build a custom LLMAdapter and pass llm=)"
             )
         if spec is not None and (agent is not None or model is not None):
@@ -130,7 +130,7 @@ class Agent:
             return self._runner
         if self._user is None:
             raise RuntimeError(
-                "no user bound — pass user= to the constructor or to the first "
+                "no user bound: pass user= to the constructor or to the first "
                 "chat/turn/stream call"
             )
         from ziro.runtime.runner import TurnRunner  # lazy: pulls the graph stack (torch)

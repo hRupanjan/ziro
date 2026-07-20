@@ -36,7 +36,7 @@ class SkillsModal(ModalScreen[None]):
         p = active()
         with Vertical(id="skills-panel"):
             yield Static(
-                f"Skills — {len(self._skills)} available",
+                f"Skills: {len(self._skills)} available",
                 id="skills-title", classes="modal-title",
             )
             with VerticalScroll(id="skills-list"):

@@ -162,7 +162,7 @@ def build_initial_state(
         import sys
 
         print(
-            f"error: invalid user id {user_flag!r} — use 1-64 chars of "
+            f"error: invalid user id {user_flag!r}. Use 1-64 chars of "
             "[A-Za-z0-9_-] (pre-F28 ids with other characters still work with "
             "the headless -p/ziro-once paths)",
             file=sys.stderr,

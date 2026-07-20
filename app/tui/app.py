@@ -459,7 +459,7 @@ class ZiroTUI(App):
                 )
                 yield WorkingIndicator(id="working")
                 yield ChatInput(
-                    placeholder="Message — Enter to send, Shift+Enter for newline "
+                    placeholder="Message. Enter to send, Shift+Enter for newline "
                                 "(/ for commands, ↑↓ to pick, Tab to complete, "
                                 "PgUp/PgDn to scroll)…",
                     id="prompt",
@@ -553,7 +553,7 @@ class ZiroTUI(App):
         more = f" (+{len(failed) - 3} more)" if len(failed) > 3 else ""
         try:
             self.query_one(TranscriptLog).write(
-                f"[dim]MCP: {connected}/{total} connected · {len(failed)} failed — "
+                f"[dim]MCP: {connected}/{total} connected · {len(failed)} failed: "
                 f"{named}{more}. Ctrl+O for details.[/dim]"
             )
         except Exception:  # noqa: BLE001
@@ -720,8 +720,8 @@ class ZiroTUI(App):
     def _refresh_footer(self) -> None:
         if self.runner is None:  # F26: boot mode — no session yet, show placeholders
             self.post_message(SessionSwitched(
-                agent_name="—", agent_id="—", model="starting…",
-                thread="—", effort="default", flavour="", provider=""))
+                agent_name="-", agent_id="-", model="starting…",
+                thread="-", effort="default", flavour="", provider=""))
             return
         # Display the meta.yaml name (the source of truth); fall back to the id for
         # degraded/fake profiles that carry no name.
@@ -790,13 +790,13 @@ class ZiroTUI(App):
         log = self.query_one(TranscriptLog)
         if len(capped) < total:
             log.write(
-                f"[dim]— resumed thread {self.runner.thread_id}: replaying "
-                f"last {len(capped)} of {total} earlier messages —[/dim]"
+                f"[dim]resumed thread {self.runner.thread_id}: replaying "
+                f"last {len(capped)} of {total} earlier messages[/dim]"
             )
         else:
             log.write(
-                f"[dim]— resumed thread {self.runner.thread_id}: replaying "
-                f"{len(capped)} earlier messages —[/dim]"
+                f"[dim]resumed thread {self.runner.thread_id}: replaying "
+                f"{len(capped)} earlier messages[/dim]"
             )
         from app.commands.prompt_macros import plugin_command_label
 
@@ -898,7 +898,7 @@ class ZiroTUI(App):
         if self.runner is None:  # F26: ignore engine-bound gestures while booting
             return
         if self._defer_or_run(
-            "[dim]new thread queued — starts when this turn finishes[/dim]",
+            "[dim]new thread queued, starts when this turn finishes[/dim]",
             "new thread",
             lambda: self._switch_worker(self._start_new_thread(),
                                         "Started a fresh thread", clear=False),
@@ -1310,7 +1310,7 @@ class ZiroTUI(App):
                 if not rows:
                     # Not a dead end, and not a one-row picker either: a menu whose
                     # only entry is "+ New thread" is a menu with one item.
-                    log.write("[dim]No indexed threads yet — /new starts one.[/dim]")
+                    log.write("[dim]No indexed threads yet: /new starts one.[/dim]")
                     return True
 
                 async def _delete_thread_live(tid: str) -> bool:
@@ -1329,7 +1329,7 @@ class ZiroTUI(App):
                         self._refresh_footer()
                         await self._refresh_usage()
                         log.write(
-                            f"[dim]Deleted the current thread — started a fresh "
+                            f"[dim]Deleted the current thread, started a fresh "
                             f"one: {self.runner.thread_id}[/dim]"
                         )
                     return ok
@@ -1357,7 +1357,7 @@ class ZiroTUI(App):
                         self._refresh_plugin_sidebar()
 
                     if self._defer_or_run(
-                        f"[dim]{notice} queued — applies when this turn finishes[/dim]",
+                        f"[dim]{notice} queued, applies when this turn finishes[/dim]",
                         notice,
                         lambda: self._switch_worker(_go(), notice, clear=True,
                                                      replay_history=True),
@@ -1403,7 +1403,7 @@ class ZiroTUI(App):
                 await self._replay_history()  # A3: show its prior chat history
 
             if self._defer_or_run(
-                f"[dim]thread → {resolved_tid} queued — applies when this turn "
+                f"[dim]thread → {resolved_tid} queued, applies when this turn "
                 f"finishes[/dim]",
                 f"Resumed thread: {resolved_tid}",
                 lambda: _apply_thread_arg(),
@@ -1438,7 +1438,7 @@ class ZiroTUI(App):
                         await self.runner.switch_agent(aid)
 
                     if self._defer_or_run(
-                        f"[dim]{notice} queued — applies when this turn "
+                        f"[dim]{notice} queued, applies when this turn "
                         f"finishes[/dim]",
                         notice,
                         lambda: self._switch_worker(
@@ -1470,7 +1470,7 @@ class ZiroTUI(App):
                         await self.runner.switch_model(model)
 
                     if self._defer_or_run(
-                        f"[dim]{notice} queued — applies when this turn "
+                        f"[dim]{notice} queued, applies when this turn "
                         f"finishes[/dim]",
                         notice,
                         lambda: self._switch_worker(
@@ -1538,7 +1538,7 @@ class ZiroTUI(App):
                     await self.runner.rebuild_for_user(arg)
 
                 if self._defer_or_run(
-                    f"[dim]{notice} queued — applies when this turn finishes[/dim]",
+                    f"[dim]{notice} queued, applies when this turn finishes[/dim]",
                     notice,
                     lambda: self._switch_worker(_apply_user_arg(), notice, clear=True),
                 ):
@@ -1560,7 +1560,7 @@ class ZiroTUI(App):
                         await self.runner.rebuild_for_user(uid)
 
                     if self._defer_or_run(
-                        f"[dim]{notice} queued — applies when this turn finishes[/dim]",
+                        f"[dim]{notice} queued, applies when this turn finishes[/dim]",
                         notice,
                         lambda: self._switch_worker(
                             _apply_user_pick(), notice, clear=True,
@@ -1588,7 +1588,7 @@ class ZiroTUI(App):
                         await self.runner.switch_model(self.runner.active_model)
 
                     if self._defer_or_run(
-                        f"[dim]{notice} — queued, applies when this turn "
+                        f"[dim]{notice}: queued, applies when this turn "
                         f"finishes[/dim]",
                         notice,
                         lambda: self._switch_worker(_apply_key(), notice, clear=False),
@@ -1606,7 +1606,7 @@ class ZiroTUI(App):
                         await self.runner.switch_provider(p, m)
 
                     if self._defer_or_run(
-                        f"[dim]{notice} — queued, applies when this turn "
+                        f"[dim]{notice}: queued, applies when this turn "
                         f"finishes[/dim]",
                         notice,
                         lambda: self._switch_worker(_apply_provider(), notice, clear=False),
@@ -1625,7 +1625,7 @@ class ZiroTUI(App):
                             await self.runner.switch_model(m)
 
                         if self._defer_or_run(
-                            f"[dim]{notice} — queued, applies when this turn "
+                            f"[dim]{notice}: queued, applies when this turn "
                             f"finishes[/dim]",
                             notice,
                             lambda: self._switch_worker(
@@ -1651,7 +1651,7 @@ class ZiroTUI(App):
                     self._refresh_footer()
                 elif section == "advanced":
                     notice = (
-                        "langfuse reset — DATABASE_URL (if changed) applies "
+                        "langfuse reset. DATABASE_URL (if changed) applies "
                         "next launch"
                     )
 
@@ -1661,7 +1661,7 @@ class ZiroTUI(App):
                         self.query_one(TranscriptLog).write(f"[dim]{notice}[/dim]")
 
                     if self._defer_or_run(
-                        "[dim]langfuse reset queued — applies when this turn "
+                        "[dim]langfuse reset queued, applies when this turn "
                         "finishes[/dim]",
                         notice,
                         lambda: _apply_advanced(),
@@ -1687,7 +1687,7 @@ class ZiroTUI(App):
         cmd = self.commands.get(name) if self.commands else None
         if cmd is not None:
             if cmd.source == "plugin":
-                log.write(f"[dim]/{name} is a plugin command — use #{name}.[/dim]")
+                log.write(f"[dim]/{name} is a plugin command: use #{name}.[/dim]")
                 return True
             self._run_registry_command(cmd, arg, log)
             return True
@@ -1709,7 +1709,7 @@ class ZiroTUI(App):
         if cmd is None:
             return False  # '#…' that isn't a command → normal turn (agent text)
         if cmd.source != "plugin":
-            log.write(f"[dim]#{name} is a core command — use /{name}.[/dim]")
+            log.write(f"[dim]#{name} is a core command: use /{name}.[/dim]")
             return True
         self._run_registry_command(cmd, arg, log)
         return True
@@ -1850,7 +1850,7 @@ class ZiroTUI(App):
                 # still be iterating, so this can't safely run concurrently with
                 # a turn even though the popup itself was allowed to open mid-turn.
                 if self._defer_or_run(
-                    "[dim]voice setup queued — starts when this turn finishes[/dim]",
+                    "[dim]voice setup queued, starts when this turn finishes[/dim]",
                     "voice setup",
                     lambda: self._voice_setup_worker(arg),
                 ):
@@ -1880,7 +1880,7 @@ class ZiroTUI(App):
             # prevent. Report + leave voice off instead.
             log.write(
                 f"[red]voice setup failed: {markup_escape(str(exc))}[/red] "
-                "[dim]— you can retry with /voice or run the guided install "
+                "[dim]You can retry with /voice or run the guided install "
                 "manually (ziro capability add voice-local)[/dim]"
             )
             return
@@ -1892,7 +1892,7 @@ class ZiroTUI(App):
             for g in guided:
                 log.write(f"[yellow]run: {markup_escape(g)}[/yellow]")
             log.write(
-                "[yellow]voice-local isn't fully installed yet — rerun /voice "
+                "[yellow]voice-local isn't fully installed yet. Rerun /voice "
                 "once the step above completes.[/yellow]"
             )
             return
@@ -1902,7 +1902,7 @@ class ZiroTUI(App):
         if not cfg.enabled:
             log.write(
                 "[yellow]voice-local installed, but the policy flip needs a "
-                "restart to take effect here — restart ziro to turn voice on.[/yellow]"
+                "restart to take effect here. Restart ziro to turn voice on.[/yellow]"
             )
             return
         try:
@@ -1961,7 +1961,7 @@ class ZiroTUI(App):
         except Exception as exc:  # noqa: BLE001 — no mic / no PortAudio
             self.query_one(TranscriptLog).write(f"[red]mic unavailable: {exc}[/red]")
             return
-        self.query_one(WorkingIndicator).start("🎙 recording — Ctrl+R to stop, Esc to cancel")
+        self.query_one(WorkingIndicator).start("🎙 recording: Ctrl+R to stop, Esc to cancel")
         secs = float(getattr(self._voice_session.cfg, "max_record_seconds", 60.0) or 60.0)
         self._record_timer = self.set_timer(secs, self._auto_stop_record)
 
@@ -1999,7 +1999,7 @@ class ZiroTUI(App):
             if not text:
                 self.query_one(WorkingIndicator).stop()
                 self._busy = False
-                log.write("[dim](no speech captured — install voice-local for STT)[/dim]")
+                log.write("[dim](no speech captured: install voice-local for STT)[/dim]")
                 return
             log.write(f"[dim]You (voice):[/dim] {text}")
             log.add_user(text)

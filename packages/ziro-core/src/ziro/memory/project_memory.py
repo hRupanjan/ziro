@@ -88,7 +88,7 @@ def write_fact(
         existing_fact = _parse(path, 0)
         if existing_fact is not None and existing_fact.name != name:
             logger.warning(
-                "project memory: slug collision at {} — existing name '{}' differs from incoming '{}'",
+                "project memory: slug collision at {}: existing name '{}' differs from incoming '{}'",
                 path,
                 existing_fact.name,
                 name,
@@ -119,12 +119,12 @@ def read_facts(workspace: Path | None = None, *, inherit: bool = True) -> list[F
 
 
 def render_index(facts: list[Fact], max_tokens: int) -> str:
-    """``- name — description`` lines, capped at ~``max_tokens`` (chars/4 proxy)."""
+    """``- name: description`` lines, capped at ~``max_tokens`` (chars/4 proxy)."""
     budget = max_tokens * 4
     lines: list[str] = []
     used = 0
     for f in facts:
-        line = f"- {f.name} — {f.description}" if f.description else f"- {f.name}"
+        line = f"- {f.name}: {f.description}" if f.description else f"- {f.name}"
         if used + len(line) + 1 > budget:
             break
         lines.append(line)

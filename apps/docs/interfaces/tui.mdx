@@ -1,0 +1,32 @@
+---
+title: "Terminal UI"
+description: "The Textual front end: streaming transcript, side pane, status footer, themes, and modals."
+icon: "terminal"
+keywords: ["tui", "textual", "themes", "streaming", "modals"]
+---
+
+This page will cover the Textual terminal UI you get from a bare `ziro` on a TTY.
+It documents the streaming transcript (reasoning deltas collapse to a
+`thought for Ns` line, tool calls render inline, and the final answer commits as
+Markdown) alongside the side pane (todos, active tools, active plugins), the
+status footer with its context meter that reveals at 50% of the usable input
+budget and shades toward the compaction trigger, the theme system (`carbon` by
+default, plus `nord` and `gruvbox`), and the two human-in-the-loop modals: the
+approval modal for gated tool calls and the question modal for
+`ask_user_question`. It also covers the instant-shell behaviour, where the UI
+paints before the engine is built and queues anything you type in the meantime.
+
+<Note>
+This page is in progress. For the command surface it drives, see
+[slash commands](/interfaces/commands); for launch flags, see the
+[CLI reference](/reference/cli).
+</Note>
+
+<Columns cols={2}>
+  <Card title="Slash commands" icon="terminal" href="/interfaces/commands">
+    Keyboard equivalents and the mid-turn popup rules.
+  </Card>
+  <Card title="Permissions" icon="shield" href="/guides/permissions">
+    What raises the approval modal.
+  </Card>
+</Columns>

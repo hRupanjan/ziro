@@ -265,7 +265,7 @@ def _render_ask_user_question(
         options = q["options"]
         say(f"\n[bold yellow]?[/bold yellow] {q['question']}" if console else f"\n? {q['question']}")
         for i, opt in enumerate(options, 1):
-            desc = f" — {opt['description']}" if opt.get("description") else ""
+            desc = f": {opt['description']}" if opt.get("description") else ""
             say(f"  {i}. {opt['label']}{desc}")
         raw = ask(f"{header} [1-{len(options)}, blank=1, or type free text]: ").strip()
 
@@ -314,7 +314,7 @@ def render_non_interactive(req: InterruptRequest) -> InterruptResponse:
 
 def _format_prompt(req: InterruptRequest) -> str:
     lines = [
-        f"\n[bold yellow]⏸ {req.kind.value} — action required[/bold yellow]",
+        f"\n[bold yellow]⏸ {req.kind.value}: action required[/bold yellow]",
         req.reason,
     ]
     if req.payload:

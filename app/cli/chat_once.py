@@ -153,7 +153,7 @@ async def status(user_id: str, job_id: str) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Ziro — single-shot LLM-operable invocation"
+        description="Ziro: single-shot LLM-operable invocation"
     )
     parser.add_argument("--user", default=None,
                         help="User ID (scopes long-term memory). Omit: last-used user.")
@@ -199,7 +199,7 @@ def main() -> None:
     load_env_layers()
     user_id = args.user or last_user()
     if not user_id:
-        print("error: no user configured — run 'ziro' once interactively "
+        print("error: no user configured. Run 'ziro' once interactively "
               "or pass --user", file=sys.stderr)
         raise SystemExit(1)
 
@@ -208,7 +208,7 @@ def main() -> None:
     import os
 
     if not os.getenv("OPENROUTER_API_KEY"):
-        print("error: OPENROUTER_API_KEY is not configured — run 'ziro' "
+        print("error: OPENROUTER_API_KEY is not configured. Run 'ziro' "
               "(or 'ziro setup') to set it", file=sys.stderr)
         raise SystemExit(1)
 

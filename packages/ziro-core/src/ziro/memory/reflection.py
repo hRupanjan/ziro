@@ -23,7 +23,7 @@ id and the fact text), return a consolidated JSON array. Rules:
 - Merge records stating the same fact into ONE canonical record (keep the clearest id).
 - If a newer record contradicts an older one, mark the OLDER as superseded_by the newer id.
 - Assign each surviving record a salience in [0,1]: 1.0 = load-bearing identity/preference/
-  constraint; 0.2 = trivia. Do NOT invent facts. Do NOT delete — only merge/supersede/rank.
+  constraint; 0.2 = trivia. Do NOT invent facts. Do NOT delete, only merge/supersede/rank.
 
 Current records (JSON):
 {records}

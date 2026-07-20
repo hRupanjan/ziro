@@ -64,7 +64,7 @@ def plugin_gate_denies(plugin_id: str, gate: "PluginConfig | None") -> bool:
 def plugin_command_label(name: str, args: str = "") -> str:
     """The compact transcript chip for a plugin-command turn — the single source used
     by the live path and both resume-replay paths so they can never drift."""
-    return f"▶ plugin · {name}" + (f" — {args}" if args else "")
+    return f"▶ plugin · {name}" + (f": {args}" if args else "")
 
 
 def _split_args(arg: str) -> list[str]:

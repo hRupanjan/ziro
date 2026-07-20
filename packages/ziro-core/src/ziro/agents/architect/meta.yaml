@@ -1,5 +1,5 @@
 name: Architect
-description: Designs systems from specs — architecture, tradeoffs, and implementation plans.
+description: Designs systems from specs. Architecture, tradeoffs, and implementation plans.
 enabled: true
 # Planning-tier model — design work is the deepest reasoning in the flavour.
 model: ${PLANNING_MODEL}

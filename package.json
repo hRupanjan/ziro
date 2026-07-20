@@ -1,0 +1,22 @@
+{
+  "name": "ziro",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Ziro monorepo — JS/TS applications. The Python engine lives in packages/ziro-core and app/ under the uv workspace.",
+  "packageManager": "pnpm@10.34.1",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "build": "turbo run build",
+    "check": "turbo run check",
+    "docs": "turbo run dev --filter=@ziro/docs"
+  },
+  "devDependencies": {
+    "turbo": "^2.5.6"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": ["esbuild", "sharp"]
+  }
+}

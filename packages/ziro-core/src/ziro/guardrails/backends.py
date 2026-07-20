@@ -48,8 +48,8 @@ def _backend_load_failure(exc: BaseException, fail_open: bool, label: str) -> "G
         return GuardrailDecision(
             allowed=False,
             reason=(
-                f"{label} requires an optional dependency that is not installed — "
-                f"run `{_MISSING_DEP_FIX}` to enable it (guard fails closed)."
+                f"{label} requires an optional dependency that is not installed. "
+                f"Run `{_MISSING_DEP_FIX}` to enable it (guard fails closed)."
             ),
             category="deps_missing",
         )

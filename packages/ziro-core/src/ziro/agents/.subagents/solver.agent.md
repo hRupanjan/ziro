@@ -1,6 +1,6 @@
 ---
 name: Solver
-description: Generalist problem-solver subagent — takes a self-contained task and drives it to a verified result using whatever tools it inherits
+description: Generalist problem-solver subagent. Takes a self-contained task and drives it to a verified result using whatever tools it inherits
 enabled: true
 # model omitted → inherits the OPENROUTER_MODEL env default (a capable model),
 # so the solver is genuinely smart, not a fast-but-shallow scratch worker.

@@ -79,7 +79,7 @@ class ApprovalModal(ModalScreen[InterruptResponse]):
     def compose(self) -> ComposeResult:
         with Vertical(id="modal"):
             yield Static(
-                f"⏸  {self.req.kind.value} — action required",
+                f"⏸  {self.req.kind.value}: action required",
                 id="title", classes="modal-title",
             )
             yield Static(self.req.reason, id="reason")
