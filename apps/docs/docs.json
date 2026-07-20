@@ -114,29 +114,18 @@
     ]
   },
   "navbar": {
-    "links": [
-      {
-        "type": "github",
-        "href": "https://github.com/hRupanjan/ziro"
-      }
-    ],
     "primary": {
       "type": "button",
       "label": "Quickstart",
       "href": "/quickstart"
     }
   },
-  "footer": {
-    "socials": {
-      "github": "https://github.com/hRupanjan/ziro"
-    }
-  },
   "contextual": {
-    "options": ["copy", "view", "claude", "chatgpt", "cursor", "vscode"]
+    "options": ["copy", "claude", "chatgpt", "cursor", "vscode"]
   },
   "integrations": {
     "ga4": {
-      "measurementId": "G-XXXXXXXXXX"
+      "measurementId": "G-E45L41L3Y2"
     }
   }
 }

@@ -11,7 +11,7 @@ discovery roots and it appears in `/theme` automatically — no code change.
 
 ## Authoring a theme
 
-Copy any file here (e.g. `carbon.yaml`) and change the colors:
+Copy any file here (e.g. `ziro.yaml`, the shipped default) and change the colors:
 
 ```yaml
 name: dracula          # unique id; also the /theme argument

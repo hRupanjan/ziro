@@ -68,23 +68,6 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
     third-party dependencies resolve from prod PyPI. This is the same pair
     `ziro upgrade` uses.
   </Tab>
-  <Tab title="Source checkout">
-    Use this when you want to modify the engine, add agents to the package itself,
-    or run the test suite:
-
-    ```bash
-    git clone https://github.com/hRupanjan/ziro.git
-    cd ziro
-    uv sync
-    ```
-
-    Ziro is a `uv` workspace: the engine lives in `packages/ziro-core` (import
-    package `ziro`) and the frontends live in the root project (`app/`). Both
-    install together.
-
-    From a checkout, launch with `python -m app.main --user <USER_ID>` as well as
-    the `ziro` entry point.
-  </Tab>
 </Tabs>
 
 ### What the install script does

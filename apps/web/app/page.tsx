@@ -2,7 +2,6 @@ import InstallCommand from "./InstallCommand";
 import Terminal from "./Terminal";
 
 const DOCS = "https://docs.ziro-agent.com";
-const REPO = "https://github.com/hRupanjan/ziro";
 
 // Each row names a thing you can point at in the running product, not a benefit.
 const SPEC: [string, React.ReactNode][] = [
@@ -62,7 +61,7 @@ export default function Home() {
           </a>
           <div className="nav-links">
             <a href={DOCS}>docs</a>
-            <a href={REPO}>github</a>
+            <a href={`${DOCS}/quickstart`}>quickstart</a>
           </div>
         </nav>
 
@@ -98,11 +97,10 @@ export default function Home() {
         </section>
 
         <footer className="foot">
-          <span>Ziro is open source. Run it, read it, change it.</span>
+          <span>Ziro runs on your machine. Your keys, your files, your disk.</span>
           <nav>
             <a href={DOCS}>documentation</a>
             <a href={`${DOCS}/installation`}>install</a>
-            <a href={REPO}>source</a>
           </nav>
         </footer>
       </div>

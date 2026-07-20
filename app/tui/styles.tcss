@@ -1,4 +1,4 @@
-/* Ziro TUI — Carbon theme. Colors come from app/tui/theme.py (ziro-carbon);
+/* Ziro TUI — Ziro theme. Colors come from app/tui/theme.py (ziro-ziro);
    this sheet only references design tokens so the palette stays single-sourced. */
 
 Screen {

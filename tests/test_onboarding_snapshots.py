@@ -36,6 +36,11 @@ def iso(tmp_path, monkeypatch):
     # The user picker's "+ New user (<id>)" row comes from suggest_user_id() →
     # getpass.getuser() — pin it so the baseline never embeds the OS username.
     monkeypatch.setattr("getpass.getuser", lambda: "you")
+    # Pin the palette (as tests/test_tui_snapshots.py does via initial_theme) so
+    # these stay LAYOUT baselines — changing the shipped default must not churn them.
+    import app.tui.theme as theme_mod
+
+    monkeypatch.setattr(theme_mod, "_ACTIVE", theme_mod.BUILTIN_CARBON)
 
 
 def test_wizard_snapshot(snap_compare):

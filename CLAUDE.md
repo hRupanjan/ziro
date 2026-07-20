@@ -1386,7 +1386,8 @@ graph/`AgentState` change.
   peek, and `OAuthPromptModal` for device-code prompts. REPL `/mcp [server]` prints a
   status table / one server's tools (sync, non-raising).
 - **Themes** — `app/tui/theme.py` maps semantic color slots (8-slot `Palette`, not
-  literal hex) to Textual + Rich. Carbon (amber + steel on carbon black) is the
+  literal hex) to Textual + Rich. Ziro (neon lime on ink, the brand palette kept
+  byte-identical to `apps/web/app/globals.css`) is the
   built-in default; `nord` + `gruvbox` ship in `app/tui/themes/`. Three-root
   discovery (bundled / project `./themes/` / home `~/.ziro/themes/`; later wins
   by name). Theme is selected in the setup wizard and switched via `/settings` (or
@@ -1452,7 +1453,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/io/attachments.py` | F02: `AttachmentConfig`, `parse_attachments`, `to_image_block`, `build_human_message` (multimodal vs text-only via `supports_multimodal`) |
 | `app/tools/mcp_manager.py` | F18: `McpManager` — live connect/disconnect/reconnect, persistent per-server sessions, tool re-ingest into the shared registry |
 | `app/tools/mcp_models.py` | F18: `ServerStatus` (immutable snapshot), `ToolSpec` (peek), `OAuthConfig` (flow + endpoints/discovery) |
-| `app/tui/theme.py` + `app/tui/themes/` | Theme palettes (`Palette`, carbon/nord/gruvbox, `discover_palettes`, live `set_active`, `to_textual_theme`/`to_rich_theme`); `app/core/ui_prefs.py` persists the pick |
+| `app/tui/theme.py` + `app/tui/themes/` | Theme palettes (`Palette`, ziro/carbon/nord/gruvbox, `discover_palettes`, live `set_active`, `to_textual_theme`/`to_rich_theme`); `app/core/ui_prefs.py` persists the pick |
 | `app/tui/mcp_panel.py` | F17: `McpPanel` modal + `OAuthPromptModal` (device-code) — live MCP control over `McpManager` |
 | `app/tui/widgets.py` | F12/F16: transcript, footer, todo/active-tools side pane, `ContextMeter` (context-usage gauge), `HeaderBar` |
 | `app/tools/shell_models.py` | F10: `ShellConfig` (off by default; `DEFAULT_DENY` + `effective_deny`; sandbox validator; F27: `interpreter`/`bash_path`/`session`), `GateDecision`, `ExecMode` |

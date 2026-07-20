@@ -471,7 +471,7 @@ class ZiroTUI(App):
 
     def on_mount(self) -> None:
         self._ui_loop = asyncio.get_event_loop()
-        # named ⇒ that palette; None ⇒ current active (carbon default). Safe on failure.
+        # named ⇒ that palette; None ⇒ current active (ziro default). Safe on failure.
         apply_theme(self, self._initial_theme)
         self._refresh_footer()
         # Initial side-pane paint. NOT a dead poke: the store watchers are init=False

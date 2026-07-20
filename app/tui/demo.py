@@ -120,7 +120,7 @@ class ScriptedRunner:
 
 
 def build_demo_app() -> ZiroTUI:
-    return ZiroTUI(ScriptedRunner(), initial_theme="carbon")  # type: ignore[arg-type]
+    return ZiroTUI(ScriptedRunner(), initial_theme="ziro")  # type: ignore[arg-type]
 
 
 def main() -> None:

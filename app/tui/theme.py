@@ -5,8 +5,9 @@ color names). This module owns the palette model, a loader, three-root discovery
 Textual+Rich converters, and a module-level *active palette* pointer that widgets
 read at render time so a ``/theme`` switch recolors everything live.
 
-Carbon (the shipped default, amber + steel on carbon black) is synthesized in code
-(``BUILTIN_CARBON``) so the app is never themeless even if its YAML is absent.
+Ziro (the shipped default, neon lime on ink) is synthesized in code
+(``BUILTIN_ZIRO``) so the app is never themeless even if its YAML is absent.
+Carbon (amber + steel) ships alongside it as the previous default.
 """
 
 from __future__ import annotations
@@ -24,6 +25,17 @@ if TYPE_CHECKING:
     from textual.app import App
 
 from ziro.core.paths import PROJECT_ROOT
+
+# Brand literals. NEON and INK/BONE are the shared brand identity (byte-identical
+# to apps/web/app/globals.css); the neutrals below are a three-step contrast ramp
+# of the same desaturated green-grey. Neon is *punctuation* — the one accent, used
+# for focus and the active thing — never for body text, or every element reads as
+# the same green wash and nothing stands out.
+NEON = "#C4F03C"       # accent: focus borders, the agent name, the active todo
+ASH = "#8A8F86"        # structure: hairlines, section rules, detail text
+SLATE = "#5F645D"      # dim: meta text, done todos, elapsed times
+BONE = "#E8EAE3"       # body text
+CRIMSON = "#E2564D"
 
 # Back-compat carbon literals (some tests + the carbon palette reference these).
 AMBER = "#E8A33D"
@@ -53,6 +65,15 @@ class Palette:
     muted: str
     error: str
 
+
+BUILTIN_ZIRO = Palette(
+    name="ziro", label="Ziro",
+    # Three background steps (ink → raised → a barely-lifted panel) and three text
+    # steps (bone → ash → slate), so depth and hierarchy come from contrast rather
+    # than from colouring everything with the accent.
+    background="#0E100F", surface="#161917", panel="#121513",
+    foreground=BONE, primary=NEON, secondary=ASH, muted=SLATE, error=CRIMSON,
+)
 
 BUILTIN_CARBON = Palette(
     name="carbon", label="Carbon",
@@ -133,15 +154,15 @@ def _scan(root: Path, out: dict[str, Palette]) -> None:
 
 def discover_palettes() -> dict[str, Palette]:
     """All themes by name, across the three roots (later overrides earlier).
-    Carbon is always present even if no file defines it."""
-    out: dict[str, Palette] = {"carbon": BUILTIN_CARBON}
+    Ziro and carbon are always present even if no file defines them."""
+    out: dict[str, Palette] = {"ziro": BUILTIN_ZIRO, "carbon": BUILTIN_CARBON}
     _scan(BUNDLED_THEMES, out)
     _scan(PROJECT_ROOT / "themes", out)
     _scan(HOME_THEMES, out)
     return out
 
 
-_ACTIVE: Palette = BUILTIN_CARBON
+_ACTIVE: Palette = BUILTIN_ZIRO
 
 
 def active() -> Palette:
