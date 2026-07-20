@@ -1,9 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512">
+  <style>
+    /* The two tilted gimbals counter-rotate about the mark's centre. The outer
+       ring is a true circle, so spinning it would read as motionless; it stays
+       put as the housing. Each keyframe starts at that ring's own static tilt,
+       so the transform attribute below remains the resting pose for
+       reduced-motion and for any renderer that ignores CSS. */
+    .gimbal { transform-box: view-box; transform-origin: 50px 50px; }
+    .gimbal-mid { animation: ziro-gimbal-mid 18s linear infinite; }
+    .gimbal-inner { animation: ziro-gimbal-inner 12s linear infinite; }
+    @keyframes ziro-gimbal-mid {
+      from { transform: rotate(34deg); }
+      to { transform: rotate(-326deg); }
+    }
+    @keyframes ziro-gimbal-inner {
+      from { transform: rotate(-26deg); }
+      to { transform: rotate(334deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .gimbal-mid, .gimbal-inner { animation: none; }
+    }
+  </style>
   <g>
-    
     <circle cx="50" cy="50" r="46" stroke="#E8EAE3" stroke-width="2" opacity="0.22" fill="none"></circle>
-    <g transform="rotate(34 50 50)"><ellipse cx="50" cy="50" rx="46" ry="27" stroke="#E8EAE3" stroke-width="2" opacity="0.16" fill="none"></ellipse></g>
-    <g transform="rotate(-26 50 50)">
+    <g class="gimbal gimbal-mid" transform="rotate(34 50 50)"><ellipse cx="50" cy="50" rx="46" ry="27" stroke="#E8EAE3" stroke-width="2" opacity="0.16" fill="none"></ellipse></g>
+    <g class="gimbal gimbal-inner" transform="rotate(-26 50 50)">
       <ellipse cx="50" cy="50" rx="46" ry="16.5" stroke="#E8EAE3" stroke-width="2.2" opacity="0.5" fill="none"></ellipse>
       <circle cx="4" cy="50" r="3.6" fill="#C4F03C"></circle>
       <circle cx="96" cy="50" r="3.6" fill="#C4F03C"></circle>
