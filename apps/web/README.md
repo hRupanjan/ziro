@@ -41,6 +41,41 @@ downloads them as an attachment; with it they open as readable text, so telling
 people to read a script before piping it into a shell is honest advice rather
 than a formality. Editing either file ships it on the next deploy.
 
+## Analytics
+
+Google Analytics loads only when `NEXT_PUBLIC_GA_ID` is set. Copy
+`.env.example` to `.env.local` for local work, and set the same variable in the
+Vercel project for production:
+
+```bash
+NEXT_PUBLIC_GA_ID=G-XXXXXXXXXX
+```
+
+Unset means no tag loads at all, which is the right behaviour for local
+development, preview deployments, and forks. Two things to know:
+
+- `NEXT_PUBLIC_` values are inlined into the client bundle at **build** time, so
+  changing this in Vercel needs a redeploy before it takes effect.
+- The ID is a public identifier, not a secret. Every site running GA serves it
+  in the page source. `.env.local` is gitignored regardless.
+
+The docs site has its own analytics config in `apps/docs/docs.json`, which takes
+a literal ID because `docs.json` does not read environment variables.
+
+## Redirects
+
+`/docs` and everything under it forward to the documentation site with a 308:
+
+```
+/docs                   -> https://docs.ziro-agent.com
+/docs/guides/providers  -> https://docs.ziro-agent.com/guides/providers
+```
+
+The `:path*` form preserves deep links, so a shared URL lands on the page it
+names instead of the docs home page. These are permanent redirects, which
+browsers cache aggressively. Flip `permanent: false` in `next.config.ts` before
+deploying if `/docs` might later become a page on this site.
+
 ## Layout
 
 ```
@@ -52,7 +87,8 @@ apps/web/
 │   ├── Terminal.tsx        # the hero: a scripted replay of a real turn
 │   ├── terminal.css
 │   └── InstallCommand.tsx  # OS tabs and copy button
-├── next.config.ts          # text/plain headers for the scripts
+├── next.config.ts          # /docs redirects + text/plain headers for the scripts
+├── .env.example            # NEXT_PUBLIC_GA_ID template
 └── public/                 # install scripts + brand assets, served at /
 ```
 
@@ -81,7 +117,12 @@ directory:
 | Framework Preset | Next.js |
 | Install Command | default (Vercel detects pnpm) |
 | Build Command | default (`next build`) |
+| Environment Variables | `NEXT_PUBLIC_GA_ID` for production |
 
-Then add `ziro-agent.com` as the production domain. Verify after the first
-deploy that `https://ziro-agent.com/install.sh` returns `200` with
-`content-type: text/plain`.
+Then add `ziro-agent.com` as the production domain. After the first deploy,
+check both of the things that can only be confirmed in production:
+
+```bash
+curl -sI https://ziro-agent.com/install.sh | head -3   # 200, text/plain
+curl -sI https://ziro-agent.com/docs | head -3         # 308 to docs.ziro-agent.com
+```

@@ -1,6 +1,13 @@
 import type { Metadata } from "next";
 import { Space_Grotesk, JetBrains_Mono } from "next/font/google";
+import { GoogleAnalytics } from "@next/third-parties/google";
 import "./globals.css";
+
+// Set NEXT_PUBLIC_GA_ID to switch analytics on. Unset (local dev, previews, a
+// fork) means the tag never loads at all, rather than loading and reporting to
+// nowhere. NEXT_PUBLIC_ values are inlined at build time, so changing it in
+// Vercel needs a redeploy to take effect.
+const GA_ID = process.env.NEXT_PUBLIC_GA_ID;
 
 const grotesk = Space_Grotesk({
   subsets: ["latin"],
@@ -41,6 +48,7 @@ export default function RootLayout({
   return (
     <html lang="en" className={`${grotesk.variable} ${mono.variable}`}>
       <body>{children}</body>
+      {GA_ID ? <GoogleAnalytics gaId={GA_ID} /> : null}
     </html>
   );
 }

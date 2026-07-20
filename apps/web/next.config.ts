@@ -1,6 +1,18 @@
 import type { NextConfig } from "next";
 
+const DOCS = "https://docs.ziro-agent.com";
+
 const nextConfig: NextConfig = {
+  async redirects() {
+    return [
+      // /docs is a convenience shortcut to the documentation site. The :path*
+      // form is what makes a deep link like /docs/guides/providers land on the
+      // matching page instead of dumping the reader on the docs home page.
+      { source: "/docs", destination: DOCS, permanent: true },
+      { source: "/docs/:path*", destination: `${DOCS}/:path*`, permanent: true },
+    ];
+  },
+
   async headers() {
     return [
       {

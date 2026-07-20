@@ -22,6 +22,9 @@ tmp/
 
 # Environment variables
 .env
+# Next.js reads these; .env.example is committed as the template.
+.env.local
+.env*.local
 .mcp.json
 
 # Dev data (SQLite checkpoints and FAISS indexes)
