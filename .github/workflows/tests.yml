@@ -1,15 +1,35 @@
 name: tests
 
-# Runs the full pytest suite with coverage on every push to master (a "master
-# publish"), plus on PRs targeting master and manual dispatch. Coverage is
+# Runs the full pytest suite with coverage on pushes to master and PRs targeting
+# master, but ONLY when Python-side source changed (see `paths` below) — a
+# docs-only or apps/web-only change skips the suite entirely. Coverage is
 # summarized in the job summary, uploaded as XML/HTML artifacts, and posted as a
 # sticky comment on the PR (native GitHub API — no third-party service).
 
 on:
   push:
     branches: [master]
+    paths:
+      - '**/*.py'
+      # agent/flavour/policy YAML is asserted on by the suite, so it counts as source
+      - 'app/**/*.yaml'
+      - 'packages/**/*.yaml'
+      - 'skills/**'
+      - '**/pyproject.toml'
+      - 'uv.lock'
+      - 'tests/**'
+      - '.github/workflows/tests.yml'
   pull_request:
     branches: [master]
+    paths:
+      - '**/*.py'
+      - 'app/**/*.yaml'
+      - 'packages/**/*.yaml'
+      - 'skills/**'
+      - '**/pyproject.toml'
+      - 'uv.lock'
+      - 'tests/**'
+      - '.github/workflows/tests.yml'
   workflow_dispatch:
 
 permissions:
