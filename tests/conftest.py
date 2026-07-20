@@ -61,6 +61,15 @@ def _neutralize_llm_env(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _disable_update_check(monkeypatch):
+    """Keep the TUI's background PyPI update check (``ziro.core.update_check``,
+    fired on ``attach_runner``) from doing a live network call in any test. The
+    dedicated ``test_update_check.py`` monkeypatches the internals it needs, so
+    this global opt-out never hides its own coverage."""
+    monkeypatch.setenv("ZIRO_NO_UPDATE_CHECK", "1")
+
+
+@pytest.fixture(autouse=True)
 def _dummy_llm_credentials(monkeypatch):
     """Building a real adapter (``langchain_openai.ChatOpenAI`` /
     ``langchain_anthropic.ChatAnthropic``) requires an ``api_key`` at construction

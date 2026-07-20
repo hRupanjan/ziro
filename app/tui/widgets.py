@@ -60,8 +60,13 @@ def _ziro_version() -> str:
     if _VERSION_CACHE is not None:
         return _VERSION_CACHE
     try:
-        from ziro import __version_tuple__ as vt
-        _VERSION_CACHE = "v" + ".".join(str(x) for x in vt[:3])
+        # ziro re-exports only __version__ (not __version_tuple__) — importing
+        # the tuple from the package raises and would pin the badge to "vdev".
+        from ziro import __version__
+        if __version__.startswith("0.0.0"):
+            _VERSION_CACHE = "vdev"
+        else:
+            _VERSION_CACHE = "v" + ".".join(__version__.split("+")[0].split(".")[:3])
     except Exception:  # noqa: BLE001 — no metadata / editable checkout
         _VERSION_CACHE = "vdev"
     return _VERSION_CACHE
@@ -151,15 +156,29 @@ class HeaderWorkspace(Static):
 
 
 class HeaderBrand(Static):
-    """Upper-LEFT header cell: the ``ZIRO`` wordmark + version. Static after mount —
-    the version is fixed for the process, so there is nothing to re-render (``dim`` is
-    a theme-independent style, so no theme watcher is needed either)."""
+    """Upper-LEFT header cell: the ``ZIRO`` wordmark + version. Repaints once if the
+    background update check (``ziro.core.update_check``) finds a newer PyPI release,
+    appending an ``↑ vX.Y.Z`` upgrade hint in the accent color beside the version."""
 
     last_text: str = ""
+    _update_latest: str | None = None
 
     def on_mount(self) -> None:
-        self.last_text = f"[b]ZIRO[/b] [dim]{_ziro_version()}[/dim]"
-        self.update(self.last_text)
+        self._paint_brand()
+
+    def _paint_brand(self) -> None:
+        # NB: name deliberately not ``_render`` — Textual's Widget._render() is its
+        # internal render hook (returns a Visual); overriding it blanks the widget.
+        text = f"[b]ZIRO[/b] [dim]{_ziro_version()}[/dim]"
+        if self._update_latest is not None:
+            text += f"  [{active().primary}]↑ {self._update_latest}[/]"
+        self.last_text = text
+        self.update(text)
+
+    def set_update(self, short_latest: str) -> None:
+        """Show ``↑ <short_latest>`` beside the version (idempotent repaint)."""
+        self._update_latest = short_latest
+        self._paint_brand()
 
 
 class HeaderBar(Static):
