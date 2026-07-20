@@ -47,10 +47,15 @@ class UpdateInfo:
 
 
 def _installed() -> str | None:
-    try:
-        return _dist_version(DIST)
-    except PackageNotFoundError:
-        return None  # source checkout / not pip-installed → nothing to update
+    for dist in (DIST, "ziro-core"):
+        # ziro-core is the fallback: a half-finished pip uninstall (Windows can't
+        # replace a running ziro.exe) removes the `ziro` dist-info but leaves the
+        # engine's, and without this the check would silently stop notifying.
+        try:
+            return _dist_version(dist)
+        except PackageNotFoundError:
+            continue
+    return None  # source checkout / not pip-installed → nothing to update
 
 
 def _read_cache() -> str | None:
