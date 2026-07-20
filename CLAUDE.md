@@ -60,10 +60,19 @@ never import each other. `pyproject.toml` + `uv.lock` own the Python side
 `apps/<name>/package.json`; nothing about the Python layout changes.
 
 ```
-apps/docs/          # @ziro/docs — the Mintlify documentation site
+apps/docs/          # @ziro/docs — the Mintlify documentation site (docs.ziro-agent.com)
+apps/web/           # @ziro/web — the Next.js landing site (ziro-agent.com)
 packages/ziro-core/ # the Python engine (uv workspace member)
 app/                # the Python frontends
 ```
+
+**The install scripts live in `apps/web/public/`**, and that is the only copy in
+the repo. They are served at `https://ziro-agent.com/install.{sh,ps1}` with a
+forced `text/plain` content type (`apps/web/next.config.ts`), which is what
+makes `curl -fsSL … | bash` work. They are NOT in `apps/docs`: Mintlify serves
+only an allowlist of extensions (images, `.json`, `.yaml`, `.css`, `.js`,
+fonts; `.txt`/`.pdf` are Enterprise) and `.sh` is not on it. They are not in
+`scripts/` either, because only what the web app publishes is reachable by URL.
 
 Root scripts: `pnpm dev` / `pnpm build` / `pnpm check` fan out through turbo;
 `pnpm docs` runs the docs site alone. The docs app's own tasks are `mint dev`

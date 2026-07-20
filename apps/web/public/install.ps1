@@ -6,17 +6,13 @@
   Installs ziro into its own virtual environment and puts a `ziro` shim on your
   user PATH. Needs nothing but Python 3.11.9+; no pipx, no uv, no admin rights.
 
-  While the repo is private, fetch it with an authenticated client:
+    iwr -useb https://ziro-agent.com/install.ps1 | iex
 
-    gh api repos/hRupanjan/ziro/contents/scripts/install.ps1 `
-      -H 'Accept: application/vnd.github.raw' | Out-String | Invoke-Expression
+  Served as a static asset by the web app (apps/web), which is why it lives in
+  its public/ directory. It is the ONLY copy in the repo: edit it here and it
+  ships on the next deploy.
 
-  Once the repo is public this also works:
-
-    iwr -useb https://raw.githubusercontent.com/hRupanjan/ziro/master/scripts/install.ps1 | iex
-
-  The ziro package itself is on a public index, so the install works either way;
-  only reaching THIS script needs credentials.
+  To run it straight from a checkout:  .\apps\web\public\install.ps1
 
 .PARAMETER Version
   Install a specific version instead of the latest.

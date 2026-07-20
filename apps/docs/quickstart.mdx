@@ -14,15 +14,13 @@ is the default and gives you access to most models with one key.
     <Tabs>
       <Tab title="Install script">
         ```bash
-        gh api repos/hRupanjan/ziro/contents/scripts/install.sh \
-          -H 'Accept: application/vnd.github.raw' | bash
+        curl -fsSL https://ziro-agent.com/install.sh | bash
         ```
 
         On Windows:
 
         ```powershell
-        gh api repos/hRupanjan/ziro/contents/scripts/install.ps1 `
-          -H 'Accept: application/vnd.github.raw' | Out-String | Invoke-Expression
+        iwr -useb https://ziro-agent.com/install.ps1 | iex
         ```
 
         The script needs only Python 3.11.9 or newer. It creates an isolated

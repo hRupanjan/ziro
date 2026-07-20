@@ -36,6 +36,27 @@ apps/docs/
 └── images/            # svg/, png/, animated/ brand assets
 ```
 
+## Analytics
+
+Google Analytics 4 is wired in `docs.json`:
+
+```json
+"integrations": {
+  "ga4": { "measurementId": "G-XXXXXXXXXX" }
+}
+```
+
+**Replace `G-XXXXXXXXXX` with the real Measurement ID** from Google Analytics
+(Admin, then Data Streams, then your web stream). Until you do, the site loads
+the GA script against a property that does not exist, which is harmless but
+records nothing.
+
+`docs.json` does not interpolate environment variables, so the ID has to be
+committed literally. That is fine: a GA4 Measurement ID is not a secret. It is
+served to every visitor in the page source of any site running GA, and it grants
+no access to the analytics property. Use a build step to rewrite `docs.json`
+only if you need different properties for staging and production.
+
 ## Adding a page
 
 1. Create the `.mdx` file with `title` and `description` frontmatter.

@@ -51,14 +51,12 @@ creates an isolated environment; no pipx, no uv, no admin rights.
 
 ```bash
 # macOS / Linux
-gh api repos/hRupanjan/ziro/contents/scripts/install.sh \
-  -H 'Accept: application/vnd.github.raw' | bash
+curl -fsSL https://ziro-agent.com/install.sh | bash
 ```
 
 ```powershell
 # Windows
-gh api repos/hRupanjan/ziro/contents/scripts/install.ps1 `
-  -H 'Accept: application/vnd.github.raw' | Out-String | Invoke-Expression
+iwr -useb https://ziro-agent.com/install.ps1 | iex
 ```
 
 Then:
@@ -67,11 +65,10 @@ Then:
 ziro
 ```
 
-The repo is private, so fetching the script needs an authenticated client such
-as the [GitHub CLI](https://cli.github.com); the package itself is on a public
-index. Once the repo is public, `curl -fsSL <raw-url> | bash` and
-`iwr -useb <raw-url> | iex` work too. Both scripts take `--version <v>`,
-`--uninstall`, and `--help`.
+Both scripts take `--version <v>`, `--uninstall`, and `--help`. They are served
+as static assets by the web app and live in
+[`apps/web/public/`](apps/web/public/), which is the single source of truth for
+them. To run one from a checkout: `bash apps/web/public/install.sh`.
 
 `ziro` with no arguments walks you through first-run setup in the TUI: an
 API-key wizard (get one at [openrouter.ai/keys](https://openrouter.ai/keys)),

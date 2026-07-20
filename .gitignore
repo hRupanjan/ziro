@@ -50,3 +50,9 @@ apps/docs/.mintlify/
 
 # Playwright MCP scratch output
 .playwright-mcp/
+
+# Next.js (apps/web)
+.next/
+next-env.d.ts
+.vercel/
+*.tsbuildinfo

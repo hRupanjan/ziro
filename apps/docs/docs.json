@@ -133,5 +133,10 @@
   },
   "contextual": {
     "options": ["copy", "view", "claude", "chatgpt", "cursor", "vscode"]
+  },
+  "integrations": {
+    "ga4": {
+      "measurementId": "G-XXXXXXXXXX"
+    }
   }
 }

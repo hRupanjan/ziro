@@ -25,26 +25,23 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
     <CodeGroup>
 
     ```bash macOS and Linux
-    gh api repos/hRupanjan/ziro/contents/scripts/install.sh \
-      -H 'Accept: application/vnd.github.raw' | bash
+    curl -fsSL https://ziro-agent.com/install.sh | bash
     ```
 
     ```powershell Windows
-    gh api repos/hRupanjan/ziro/contents/scripts/install.ps1 `
-      -H 'Accept: application/vnd.github.raw' | Out-String | Invoke-Expression
+    iwr -useb https://ziro-agent.com/install.ps1 | iex
     ```
 
     </CodeGroup>
 
-    <Note>
-    The repository is private today, so fetching the script needs an
-    authenticated client such as the [GitHub CLI](https://cli.github.com). The
-    Ziro package itself is on a public index, so only reaching the script needs
-    credentials. Once the repository is public, the same scripts work over plain
-    `curl -fsSL <raw-url> | bash` or `iwr -useb <raw-url> | iex`.
-    </Note>
-
     Run `ziro` when it finishes. The first launch walks you through setup.
+
+    <Tip>
+    Piping a script from the internet into a shell is worth being careful about.
+    Read it first: both are served as plain text over HTTPS at
+    [ziro-agent.com/install.sh](https://ziro-agent.com/install.sh) and
+    [ziro-agent.com/install.ps1](https://ziro-agent.com/install.ps1).
+    </Tip>
 
     Both scripts accept the same options:
 
