@@ -9,6 +9,11 @@
 # PowerShell is CRLF by convention on Windows.
 *.ps1 text eol=crlf
 
+# UI snapshot baselines are compared byte for byte and are generated on Linux.
+# Disable all line-ending conversion so a Windows checkout cannot rewrite them
+# into a form that fails the comparison on the CI runner.
+tests/__snapshots__/** -text
+
 # Binary assets: never touch them.
 *.png binary
 *.gif binary
