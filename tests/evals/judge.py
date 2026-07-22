@@ -17,6 +17,9 @@ OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 # 1M context (fits clamped traces), reasoning-capable — the whole loop
 # (agent turn + 3 judge metrics per golden, several rounds) rides this model.
 JUDGE_MODEL = os.getenv("ZIRO_EVAL_JUDGE_MODEL", "deepseek/deepseek-v4-flash")
+# OpenRouter reasoning effort for the judge: high|medium|low, or "off" to
+# send no reasoning knob at all (for models that reject the parameter).
+JUDGE_REASONING = os.getenv("ZIRO_EVAL_JUDGE_REASONING", "high").lower()
 
 
 def make_judge() -> GPTModel:
@@ -39,8 +42,11 @@ def make_judge() -> GPTModel:
         cost_per_output_token=float(
             os.getenv("ZIRO_EVAL_JUDGE_COST_OUT", "0.000000196")
         ),
-        # OpenRouter reasoning knob — judge thinks hard before scoring.
-        generation_kwargs={
-            "extra_body": {"reasoning": {"effort": "high"}},
-        },
+        # OpenRouter reasoning knob — judge thinks before scoring
+        # (ZIRO_EVAL_JUDGE_REASONING; "off" omits the parameter entirely).
+        generation_kwargs=(
+            {"extra_body": {"reasoning": {"effort": JUDGE_REASONING}}}
+            if JUDGE_REASONING != "off"
+            else None
+        ),
     )
