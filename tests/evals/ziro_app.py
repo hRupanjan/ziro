@@ -25,6 +25,9 @@ load_env_layers()
 
 EVAL_USER = os.getenv("ZIRO_EVAL_USER", "deepeval")
 EVAL_AGENT = os.getenv("ZIRO_EVAL_AGENT", "default")
+# Optional model override for eval turns (e.g. an OpenRouter @preset/... id).
+# Empty/unset = the agent's own pinned model — the normal system under test.
+EVAL_MODEL = os.getenv("ZIRO_EVAL_MODEL") or None
 # Hard bound per turn — a wedged turn (lost future, hung remote) becomes a
 # named test failure instead of freezing the whole suite.
 TURN_TIMEOUT_S = float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "300"))
@@ -43,6 +46,7 @@ async def _run_turn(
         agent=EVAL_AGENT,
         thread_id=thread_id,
         interactive=False,
+        model=EVAL_MODEL,
         callbacks=callbacks,
     )
     async with runner.session():
