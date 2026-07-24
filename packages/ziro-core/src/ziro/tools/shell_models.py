@@ -66,6 +66,14 @@ class ShellConfig(BaseModel):
     timeout_s: float = 30.0
     max_output_bytes: int = 16_000  # ~4k tokens; capped again at ingestion
 
+    # Durable background shells (opt-in). Off ⇒ today's in-memory registry +
+    # kill-on-exit, byte-identical. On ⇒ run_shell_bg output is file-backed and its
+    # handle is mirrored to the store, so a shell survives a ziro restart and is
+    # reattached (queried/killed) on the next session — with a psutil PID-reuse
+    # guard. See docs/superpowers/specs/2026-07-24-durable-background-shells-design.md.
+    persist_background: bool = False
+    bg_shell_ttl_hours: int = 24  # GC bound for a tracked still-running orphan
+
     # F27 Bash parity. "bash" → run the command through bash on EVERY OS via
     # `create_subprocess_exec(<bash>, "-lc", command)` (Git Bash / WSL located on
     # Windows), so quoting, heredocs, and `$'…'` behave identically everywhere —

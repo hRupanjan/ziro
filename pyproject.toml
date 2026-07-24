@@ -43,6 +43,7 @@ dev = [
     "pytest~=9.0.3",
     "pytest-cov~=7.0.0",
     "types-pyyaml~=6.0.12",
+    "types-psutil~=7.0.0",
     "grandalf~=0.8.0",
     "textual-dev~=1.8.0",
     "pytest-textual-snapshot~=1.0.0",

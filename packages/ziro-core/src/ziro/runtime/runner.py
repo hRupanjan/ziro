@@ -650,6 +650,7 @@ class TurnRunner:
             self._checkpointer = checkpointer
             self._start_scratch_gc()  # Task 15: launch-time GC sweep, off the paint path
             await self._rebuild()
+            self._recover_bg_shells()  # durable bg shells: adopt any still running from a prior process
             try:
                 yield self
             finally:
@@ -821,6 +822,29 @@ class TurnRunner:
 
         reset_langfuse_handler()  # flush completed spans; the fresh handler is built below
         self._config = self._build_config()
+
+    def _recover_bg_shells(self) -> None:
+        """Durable bg shells: on session start, adopt any background shells still
+        running (or freshly finished) from a PRIOR ziro process for this thread, so
+        ``read_shell_bg``/``kill_shell_bg`` work after a restart. Gated on
+        ``persist_background``; non-fatal."""
+        try:
+            scfg = self.profile.load_shell_config()
+            if not scfg.persist_background:
+                return
+            from ziro.core.paths import resolve_workspace_root
+            from ziro.tools.shell import recover_bg_shells
+
+            n = recover_bg_shells(
+                self.thread_id, resolve_workspace_root(),
+                ttl_hours=scfg.bg_shell_ttl_hours,
+            )
+            if n:
+                from loguru import logger
+
+                logger.info("recovered {} background shell(s) for thread {}", n, self.thread_id)
+        except Exception:  # noqa: BLE001 — recovery must never break session start
+            pass
 
     def _close_bash_session(self) -> None:
         """F27: tear down any persistent bash session bound to the CURRENT thread

@@ -649,7 +649,8 @@ unchanged. See `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md`
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page, return cleaned text (HTML stripped, truncated); SSRF-guarded. Gated by `webfetch_policy.yaml` `enabled` |
 | `web_search(query, max_results?)` | Deferred (`websearch`) | Search the web, return ranked results (title/url/snippet). Backend `duckduckgo` (keyless, `ddgs` lib) or `searxng` (self-hosted). Replaced the Tavily MCP. Gated by `websearch_policy.yaml` `enabled` |
 | `run_shell(command, cwd?)` | Deferred (`shell`) | Run a shell command on the host (or a sandbox container) and return its output. Blocks until it finishes. Gated by F06 (`shell:*` default-deny) + HITL; `ShellGate` denylist/cwd backstop; timeout + process-tree kill; output capped twice; env scrubbed. Gated by `shell_policy.yaml` `enabled` |
-| `run_shell_bg(command, cwd?)` / `read_shell_bg(handle)` / `kill_shell_bg(handle)` | Deferred (`shell`) | Background execution: `run_shell_bg` spawns detached and returns a `bg_N` handle immediately; `read_shell_bg` folds back output *since the last read* plus running/finished status + exit code; `kill_shell_bg` kills the tree. Same `shell` namespace ⇒ same F06 gate + HITL. NOT subject to `timeout_s` (runs until exit or kill). Killed on thread teardown via `close_bash_session` |
+| `run_shell_bg(command, cwd?)` / `read_shell_bg(handle)` / `kill_shell_bg(handle)` | Deferred (`shell`) | Background execution: `run_shell_bg` spawns detached and returns a `bg_N` handle immediately; `read_shell_bg` folds back output *since the last read* plus running/finished status + exit code; `kill_shell_bg` kills the tree. Same `shell` namespace ⇒ same F06 gate + HITL. NOT subject to `timeout_s` (runs until exit or kill). Killed on thread teardown via `close_bash_session` (unless `persist_background` — durable bg shells, below) |
+| `/tasks` (command) | — | Lists the current thread's running background tasks (bg shells + bg subagents). Read-only, safe mid-turn |
 | `read_file(path, offset?, limit?)` | Core (`fs`) | Read a project text file as numbered lines; byte/line capped, binary-safe, path-confined |
 | `grep(pattern, path, glob?, output_mode?, case_insensitive?)` | Core (`fs`) | Regex search over file contents (content/files/count); skips ignored dirs + binaries |
 | `glob_files(pattern, path?)` | Core (`fs`) | Find files by glob, mtime-sorted, repo-relative, path-confined |
@@ -905,6 +906,27 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   subject to `timeout_s`. Per-stream buffer capped 10× `max_output_bytes` (oldest
   kept). Shared gate+env+scratch resolution factored into `make_shell_tool._prep`,
   used by the blocking and background paths alike.
+- **Durable / reattachable background shells** — opt-in via `shell_policy.yaml`
+  `persist_background` (default OFF ⇒ everything above is byte-identical). On, a
+  `run_shell_bg` command **survives a ziro restart** and is re-attached (queried via
+  `read_shell_bg`, killed via `kill_shell_bg`) by the next session — the Claude-Code
+  "resume and check an hours-long command" behavior. Mechanism: (1) the child's
+  stdout/stderr are redirected **straight to files** `<scratch>/bg/<handle>.{out,err}`
+  (inherited fds) so it writes to disk itself and survives our death — a PIPE child
+  would take SIGPIPE the moment our read end closed; (2) a per-handle JSON meta record
+  `<scratch>/bg/<handle>.meta.json` (`ziro/tools/bg_shell_store.py`) mirrors
+  pid/create_time/files/status — deliberately a **file** registry, not the `BaseStore`
+  (a bg PID is host-local, so a Postgres-shared store would surface another host's
+  unusable PIDs); (3) `recover_bg_shells(thread_id)` runs at `TurnRunner.session()`
+  start, adopting each live record as a `ReattachedBackgroundShell` (tails the files,
+  no `Process`), finalizing dead/expired ones. **PID-reuse guard** (`ziro/tools/procinfo.py`,
+  psutil): a recovered `kill` fires only when the live process's start-time still
+  matches the record — never a reused PID. Persist-marked shells are **left running**
+  on thread teardown (`close_bash_session` skips them; non-persist still killed) so the
+  next process can reattach; `bg_shell_ttl_hours` GCs stale records + their files. The
+  rich REPL (`ChatSession`) is not yet wired for recovery (TUI/headless `TurnRunner` is
+  the path). **`/tasks`** lists a thread's running bg shells + bg subagents. See
+  `docs/superpowers/{specs,plans}/2026-07-24-durable-background-shells*.md`.
 - **Safety always-on** — `timeout_s` + process-tree kill (`taskkill /T` Windows /
   `killpg` POSIX); output capped twice (`_cap_shell_output` at source +
   `_cap_tool_text` at ingestion); env scrubbed to `env_passthrough` only (secrets
@@ -1497,7 +1519,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/mcp_panel.py` | F17: `McpPanel` modal + `OAuthPromptModal` (device-code) — live MCP control over `McpManager` |
 | `app/tui/widgets.py` | F12/F16: transcript, footer, todo/active-tools side pane, `ContextMeter` (context-usage gauge), `HeaderBar` |
 | `app/tools/shell_models.py` | F10: `ShellConfig` (off by default; `DEFAULT_DENY` + `effective_deny`; sandbox validator; F27: `interpreter`/`bash_path`/`session`), `GateDecision`, `ExecMode` |
-| `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors, `_prep` shared gate+env+scratch); F27: `_resolve_bash()` (Git Bash/WSL probing), `PersistentBashSession` (long-lived per-thread `bash -l`); background: `BackgroundShell` + `run_shell_bg`/`read_shell_bg`/`kill_shell_bg`, `_BG` registry reaped by `close_bash_session`/`close_all_bash_sessions` |
+| `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors, `_prep` shared gate+env+scratch); F27: `_resolve_bash()` (Git Bash/WSL probing), `PersistentBashSession` (long-lived per-thread `bash -l`); background: `BackgroundShell` + `run_shell_bg`/`read_shell_bg`/`kill_shell_bg`, `_BG` registry reaped by `close_bash_session`/`close_all_bash_sessions`; durable bg (`persist_background`): file-redirect output, `ReattachedBackgroundShell`, `recover_bg_shells`, `list_background_shells`; `bg_shell_store.py` (file registry) + `procinfo.py` (psutil liveness/PID-reuse guard) |
 | `app/tools/shell_audit.py` | F10: `log_intent`/`log_outcome` audit hooks → `data/audit/shell-audit.jsonl` (dev) + `tool_audit` table (prod) |
 | `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab) for `researcher_docker`; built via the `pdf-sandbox` compose service |
 | `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check`; `runner.py` (F12 `TurnRunner` shared turn core + `print_once`) |

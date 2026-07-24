@@ -687,3 +687,55 @@ def test_read_unknown_bg_handle_is_graceful():
     _, read_bg, _ = _bg_tools(cfg)
     out = asyncio.run(_invoke(read_bg, {"handle": "bg_999"}, "bg-test-3"))
     assert "no such background command" in out
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_background_shell_persists_output_to_file(tmp_path):
+    """persist_background ⇒ bg output lands in <scratch>/bg/<handle>.out so a
+    restarted process can tail it. (Durable bg shells, Phase 1.)"""
+    from ziro.core.paths import resolve_scratch_dir
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path), persist_background=True
+    )
+    run_bg, read_bg, _ = _bg_tools(cfg)
+    tid = "bg-persist-1"
+
+    async def _go():
+        started = await _invoke(run_bg, {"command": "echo HELLO"}, tid)
+        handle = started.split("'")[1]
+        for _ in range(60):
+            out = await _invoke(read_bg, {"handle": handle}, tid)
+            if "finished" in out:
+                break
+            await asyncio.sleep(0.05)
+        close_bash_session(tid)
+        return handle
+
+    handle = asyncio.run(_go())
+    out_file = resolve_scratch_dir(tid, None) / "bg" / f"{handle}.out"
+    assert out_file.exists()
+    assert "HELLO" in out_file.read_text(encoding="utf-8")
+
+
+def test_background_shell_no_file_when_persist_off(tmp_path):
+    """persist_background off ⇒ no bg/ dir written (in-memory only, unchanged)."""
+    from ziro.core.paths import resolve_scratch_dir
+
+    cfg = ShellConfig(enabled=True, interpreter="bash", persist_background=False)
+    run_bg, read_bg, _ = _bg_tools(cfg)
+    tid = "bg-nopersist-1"
+    if not _HAS_BASH:
+        pytest.skip("bash not on PATH")
+
+    async def _go():
+        started = await _invoke(run_bg, {"command": "echo HI"}, tid)
+        handle = started.split("'")[1]
+        for _ in range(40):
+            if "finished" in await _invoke(read_bg, {"handle": handle}, tid):
+                break
+            await asyncio.sleep(0.05)
+        close_bash_session(tid)
+
+    asyncio.run(_go())
+    assert not (resolve_scratch_dir(tid, None) / "bg").exists()

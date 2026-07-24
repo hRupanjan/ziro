@@ -124,7 +124,7 @@ def is_stop_command(line: str) -> bool:
 SAFE_WHILE_BUSY_COMMANDS = frozenset({
     "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
     "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
-    "mode",
+    "mode", "tasks",
 })
 
 
@@ -828,6 +828,38 @@ def _scratch(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
+def _tasks_command_text(thread_id: str) -> str:
+    """Pure text helper for ``/tasks``: the current thread's background shells
+    (``run_shell_bg``) + background subagents (``spawn_subagent_bg``), so anyone
+    can see what is running. No console/session dependency (unit-testable)."""
+    from ziro.subagents.orchestrator import list_background_subagents
+    from ziro.tools.shell import list_background_shells
+
+    shells = list_background_shells(thread_id)
+    subs = list_background_subagents(thread_id)
+    if not shells and not subs:
+        return "No background tasks running."
+    lines: list[str] = []
+    if shells:
+        lines.append("Background shells:")
+        for s in shells:
+            state = "running" if s["running"] else "finished"
+            cmd = (s["command"] or "")[:60]
+            lines.append(f"  {s['handle']}  [{state}]  pid={s['pid']}  {cmd}")
+    if subs:
+        lines.append("Background subagents:")
+        for s in subs:
+            lines.append(f"  {s['handle']}  [{s['status']}]  {s['run_id']}")
+    return "\n".join(lines)
+
+
+def _tasks(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/tasks: list the current thread's running background tasks (bg shells +
+    bg subagents). Read-only; no graph/model call."""
+    console.print(_tasks_command_text(session.thread_id))
+    return CommandResult()
+
+
 def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/reload-skills: force a re-index of the skills vector store across the F39
     layer roots (project → global → bundled), so a skill added/edited/removed since
@@ -1289,6 +1321,10 @@ def register_builtins(registry: CommandRegistry) -> None:
         Command("scratch", "List / clear the thread's tmp:// scratch files (or show the path).",
                 _scratch, usage="/scratch [clear|path]", interactive_only=True,
                 category="tools")
+    )
+    registry.register(
+        Command("tasks", "List running background tasks (bg shells + subagents).",
+                _tasks, usage="/tasks", category="tools")
     )
     registry.register(
         Command("plugins", "List plugins; install / enable / disable / marketplace.",
