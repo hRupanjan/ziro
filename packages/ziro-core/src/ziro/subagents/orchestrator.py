@@ -536,6 +536,15 @@ def start_background_subagent(
     return handle
 
 
+def list_background_subagents(thread_id: str) -> list[dict]:
+    """Snapshot of a thread's background subagents for the ``/tasks`` view:
+    ``[{handle, run_id, status}]``."""
+    return [
+        {"handle": h, "run_id": bg.run_id, "status": bg.status}
+        for h, bg in _SUB_BG.get(thread_id, {}).items()
+    ]
+
+
 def read_background_subagent(
     thread_id: str, handle: str
 ) -> tuple[str, SubagentRunResult | None]:
