@@ -450,3 +450,128 @@ async def run_subagents(
             )
 
     return list(await asyncio.gather(*[_one(i, t) for i, t in enumerate(tasks)]))
+
+
+# --------------------------------------------------------------------------- #
+# Background subagents — detached run + poll (mirrors ``_BG`` in tools/shell.py).
+# TUI-only: a detached task survives across turns only while the event loop
+# lives, which is true in the TUI and false headless (``asyncio.run`` closes the
+# loop at turn end). The bg spawn tool guards on the persistent-loop marker and
+# falls back to blocking headless (see tool.py). Reaped at thread teardown by
+# ``close_subagent_bg`` beside ``close_bash_session`` (see runner.py/session.py).
+# --------------------------------------------------------------------------- #
+class BackgroundSubagent:
+    """Holds one detached ``run_subagent`` task + its live status/result.
+
+    The done-callback records the result (or a failed/cancelled status) and then
+    fires an optional ``on_done`` sink — the Phase-2 completion push (default None
+    ⇒ poll-only). Not a security boundary: ``run_subagent`` already applied the
+    F09 rights intersection + policy before this ever spawned.
+    """
+
+    def __init__(self, coro, run_id: str, on_done=None):
+        self.run_id = run_id
+        self.status = "running"  # running | completed | failed | cancelled
+        self.result: SubagentRunResult | None = None
+        self._on_done = on_done
+        self._task = asyncio.ensure_future(coro)
+        self._task.add_done_callback(self._finish)
+
+    def _finish(self, task) -> None:
+        try:
+            self.result = task.result()
+            self.status = self.result.status if self.result else "completed"
+        except asyncio.CancelledError:
+            self.status = "cancelled"
+            return  # a reap/kill cancelled it — no completion push
+        except Exception as exc:  # noqa: BLE001 — a child crash must not raise here
+            self.status = "failed"
+            logger.warning("background subagent {} failed: {}", self.run_id, exc)
+        if self._on_done is not None:
+            try:
+                aid = self.result.agent_id if self.result else "?"
+                self._on_done(self.run_id, aid, self.status)
+            except Exception as exc:  # noqa: BLE001 — a sink error must never crash the cb
+                logger.warning("on_subagent_done sink error: {}", exc)
+
+    def cancel(self) -> None:
+        if not self._task.done():
+            self._task.cancel()
+
+
+# Process-lifetime registry: {thread_id: {handle: BackgroundSubagent}}.
+_SUB_BG: dict[str, dict[str, BackgroundSubagent]] = {}
+_SUB_SEQ: dict[str, int] = {}
+
+
+def start_background_subagent(
+    agent_id: str,
+    task: str,
+    *,
+    state: dict,
+    config: "RunnableConfig",
+    spawn_ctx: SpawnContext,
+    policy: SpawnPolicy,
+    on_done=None,
+) -> str:
+    """Spawn ``run_subagent`` on a detached task; return a ``sub_N`` handle at once.
+
+    ``state`` is snapshotted (shallow copy) so the detached run never reads live
+    parent state later. The handle is unique per thread_id."""
+    thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
+    n = _SUB_SEQ.get(thread_id, 0) + 1
+    _SUB_SEQ[thread_id] = n
+    handle = f"sub_{n}"
+    snapshot = dict(state)
+    coro = run_subagent(
+        agent_id, task, state=snapshot, config=config,
+        spawn_ctx=spawn_ctx, policy=policy,
+    )
+    _SUB_BG.setdefault(thread_id, {})[handle] = BackgroundSubagent(
+        coro, run_id=f"{thread_id}::bg::{agent_id}::{n}", on_done=on_done
+    )
+    return handle
+
+
+def read_background_subagent(
+    thread_id: str, handle: str
+) -> tuple[str, SubagentRunResult | None]:
+    """Return ``(status, result-or-None)`` for a detached run. Unknown handle →
+    ``("unknown", None)``."""
+    bg = _SUB_BG.get(thread_id, {}).get(handle)
+    if bg is None:
+        return "unknown", None
+    return bg.status, bg.result
+
+
+def count_background_subagents(thread_id: str) -> int:
+    """Live (non-terminal) detached runs for a thread — the ``max_background`` cap."""
+    return sum(
+        1 for bg in _SUB_BG.get(thread_id, {}).values() if bg.status == "running"
+    )
+
+
+def kill_background_subagent(thread_id: str, handle: str) -> bool:
+    """Cancel + drop one detached run. False if no such handle."""
+    bg = _SUB_BG.get(thread_id, {}).pop(handle, None)
+    if bg is None:
+        return False
+    bg.cancel()
+    return True
+
+
+def close_subagent_bg(thread_id: str) -> None:
+    """Cancel + drop every detached run for ``thread_id`` (thread switch / ``/new`` /
+    ``/user`` switch). No-op if none. Mirrors ``close_bash_session``."""
+    for bg in _SUB_BG.pop(thread_id, {}).values():
+        bg.cancel()
+    _SUB_SEQ.pop(thread_id, None)
+
+
+def close_all_subagent_bg() -> None:
+    """Cancel + drop every detached run (process shutdown)."""
+    for bucket in _SUB_BG.values():
+        for bg in bucket.values():
+            bg.cancel()
+    _SUB_BG.clear()
+    _SUB_SEQ.clear()

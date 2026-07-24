@@ -42,6 +42,11 @@ class SpawnPolicy(BaseModel):
     max_spawns_per_thread: int = 8       # hard cap on total spawns in one parent thread
     enable_parallel: bool = False        # gate dispatch_subagents (fan-out)
     max_parallel: int = 3                # concurrency cap when parallel enabled
+    # Background execution (TUI-only; headless falls back to blocking — the event
+    # loop dies at turn end there, so a detached task would have nothing to poll).
+    # Off ⇒ spawn_subagent_bg/read_subagent_bg/kill_subagent_bg are not registered.
+    enable_background: bool = False      # gate the bg spawn tools
+    max_background: int = 4              # cap on concurrent detached children/thread
     inherit_permissions: bool = True     # intersect child rights with parent's (F06)
     child_recursion_count_default: int = 25  # child graph recursion_limit (ainvoke)
     transcript_max_chars: int = 20000    # cap returned by get_subagent_transcript

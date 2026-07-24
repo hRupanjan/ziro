@@ -553,12 +553,14 @@ class ChatSession:
         live checkpointer. If it was the CURRENT thread, follow with the fresh-
         thread path — the session can't keep pointing at a purged thread."""
         from ziro.memory.checkpointer import delete_thread as _del
+        from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
         ok = await _del(thread_id, checkpointer=self.checkpointer)
         # The thread is gone for good; clear_thread() below only covers the
         # CURRENT-thread case.
         close_bash_session(thread_id)
+        close_subagent_bg(thread_id)
         if thread_id == self.thread_id:
             self.clear_thread()
         return ok
@@ -593,6 +595,8 @@ class ChatSession:
         """F27: tear down any persistent bash session bound to the CURRENT thread
         before we leave it, so a poisoned env / stray `cd` never leaks into the next
         thread. No-op unless shell ran in ``session: persistent`` mode."""
+        from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
         close_bash_session(self.thread_id)
+        close_subagent_bg(self.thread_id)  # cancel detached bg subagents too

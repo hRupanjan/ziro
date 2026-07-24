@@ -20,9 +20,13 @@ from langgraph.types import Command
 from ziro.subagents.models import SpawnPolicy, SubagentRunResult
 from ziro.subagents.orchestrator import (
     SpawnContext,
+    count_background_subagents,
+    kill_background_subagent,
     load_transcript,
+    read_background_subagent,
     run_subagent,
     run_subagents,
+    start_background_subagent,
 )
 
 
@@ -139,9 +143,83 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         compact result is insufficient — keeps the default path lean."""
         return load_transcript(spawn_ctx.store, config, run_id, policy.transcript_max_chars)
 
+    @tool
+    async def spawn_subagent_bg(
+        agent_id: str,
+        task: str,
+        state: Annotated[dict, InjectedState],
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Start a subagent in the BACKGROUND and return a handle immediately — the
+        child runs while you keep working. Use for a long, self-contained subtask
+        (deep research, a big review) you don't want to block this turn on. Poll it
+        with read_subagent_bg(handle); stop it with kill_subagent_bg(handle). The
+        child runs in ISOLATED context (pass everything it needs in `task`).
+        Note: only truly backgrounds in the interactive app; a headless run executes
+        it inline and returns the result directly."""
+        gate = _plugin_gate(agent_id, config)
+        if gate is not None:
+            return gate
+        configurable = config.get("configurable") or {}
+        # Headless (no persistent event loop) → a detached task would be killed at
+        # turn end with nothing to poll, so run inline and return the result.
+        if not configurable.get("interactive"):
+            result = await run_subagent(
+                agent_id, task, state=state, config=config,
+                spawn_ctx=spawn_ctx, policy=policy,
+            )
+            return _render(result)
+        thread_id = configurable.get("thread_id") or "_default"
+        if count_background_subagents(thread_id) >= policy.max_background:
+            return (f"[background cap reached: {policy.max_background} concurrent "
+                    f"subagents; wait for one to finish or kill_subagent_bg one]")
+        # on_subagent_done is the Phase-2 completion push; getattr keeps Phase 1
+        # working (field absent → None → poll-only) and tolerates spawn_ctx=None.
+        handle = start_background_subagent(
+            agent_id, task, state=state, config=config,
+            spawn_ctx=spawn_ctx, policy=policy,
+            on_done=getattr(spawn_ctx, "on_subagent_done", None),
+        )
+        return (f"Started subagent '{agent_id}' in the background as {handle!r} "
+                f"(still running). Poll with read_subagent_bg({handle!r}); "
+                f"stop with kill_subagent_bg({handle!r}).")
+
+    @tool
+    async def read_subagent_bg(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Read a background subagent's status; once finished, its concise result.
+        Use get_subagent_transcript(run_id) for the full transcript if needed."""
+        thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
+        status, result = read_background_subagent(thread_id, handle)
+        if status == "unknown":
+            return f"[no such background subagent: {handle!r}]"
+        if result is not None:  # completed / failed / terminal
+            return _render(result)
+        return f"[subagent {handle} {status}]"
+
+    @tool
+    async def kill_subagent_bg(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Cancel a background subagent and drop its handle."""
+        thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
+        if kill_background_subagent(thread_id, handle):
+            return f"Killed background subagent {handle!r}."
+        return f"[no such background subagent: {handle!r}]"
+
     # Append the enumerated child menu to the spawn tool's description so the parent
     # LLM sees which children are dispatchable (docstrings must be literals, so we
     # extend the resolved tool description here rather than at definition time).
     spawn_subagent.description = f"{spawn_subagent.description}\nChildren available: {child_menu}"
 
-    return [spawn_subagent, dispatch_subagents, get_subagent_transcript]
+    tools = [spawn_subagent, dispatch_subagents, get_subagent_transcript]
+    # Background spawn tools are opt-in (TUI-only; headless falls back to blocking).
+    if policy.enable_background:
+        spawn_subagent_bg.description = (
+            f"{spawn_subagent_bg.description}\nChildren available: {child_menu}"
+        )
+        tools += [spawn_subagent_bg, read_subagent_bg, kill_subagent_bg]
+    return tools

@@ -303,6 +303,10 @@ class TurnRunner:
                 # shares one memory), superseding the retired N2 agent-pinned
                 # memory-key mechanism. None (no flavour) falls back to agent_id.
                 "flavour": self.flavour,
+                # Background subagents only truly detach on a persistent event loop
+                # (the TUI); a headless one-shot's loop dies at turn end, so the bg
+                # spawn tool reads this to fall back to blocking there.
+                "interactive": self.interactive,
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
                 # plugin-config: the policy ceiling every surfacing seam filters
@@ -634,9 +638,11 @@ class TurnRunner:
                 # their asyncio subprocess transports get GC'd after loop close and
                 # Windows' proactor __del__ spews "I/O operation on closed pipe".
                 try:
+                    from ziro.subagents.orchestrator import close_all_subagent_bg
                     from ziro.tools.shell import close_all_bash_sessions
 
                     close_all_bash_sessions()
+                    close_all_subagent_bg()
                 except Exception:  # noqa: BLE001 — never raise during teardown
                     pass
                 await self._cancel_mcp_task()  # F25: stop a bg connect first
@@ -803,9 +809,11 @@ class TurnRunner:
         the life of the process, and resuming a thread reuses its stale session
         while the REPL hands back a fresh one. No-op unless shell ran in
         ``session: persistent`` mode."""
+        from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
         close_bash_session(self.thread_id)
+        close_subagent_bg(self.thread_id)  # cancel detached bg subagents too
 
     def new_thread(self) -> None:
         """/clear: start a fresh thread on the same agent/model."""
@@ -821,12 +829,15 @@ class TurnRunner:
         thread, mint a fresh one — the session can't keep pointing at a purged
         thread."""
         from ziro.memory.checkpointer import delete_thread as _del
+        from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
         ok = await _del(thread_id, checkpointer=self._checkpointer)
         # The thread is gone for good, so nothing will ever reclaim its bash
-        # session. new_thread() below only covers the CURRENT-thread case.
+        # session or detached subagents. new_thread() below only covers the
+        # CURRENT-thread case.
         close_bash_session(thread_id)
+        close_subagent_bg(thread_id)
         if thread_id == self.thread_id:
             self.new_thread()
         return ok
