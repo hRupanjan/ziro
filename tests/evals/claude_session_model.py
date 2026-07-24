@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 from typing import Optional
 
 from deepeval.models.base_model import DeepEvalBaseLLM
@@ -81,6 +82,9 @@ class ClaudeSessionEvalModel(DeepEvalBaseLLM):
         self._model = model
         self._timeout = timeout
         self._bin = _resolve_bin()
+        # Judge is pure text scoring — run from a neutral cwd so the session
+        # does NOT cold-load the project's (huge) CLAUDE.md/skills each call.
+        self._cwd = tempfile.gettempdir()
         super().__init__(model=model)
 
     # DeepEvalBaseLLM contract ------------------------------------------------
@@ -99,6 +103,7 @@ class ClaudeSessionEvalModel(DeepEvalBaseLLM):
             text=True,
             timeout=self._timeout,
             encoding="utf-8",
+            cwd=self._cwd,
         )
         if proc.returncode != 0:
             raise RuntimeError(
@@ -112,6 +117,7 @@ class ClaudeSessionEvalModel(DeepEvalBaseLLM):
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            cwd=self._cwd,
         )
         payload = (prompt + _schema_suffix(schema)).encode("utf-8")
         out, err = await asyncio.wait_for(
@@ -127,7 +133,16 @@ class ClaudeSessionEvalModel(DeepEvalBaseLLM):
 
     def _argv(self) -> list[str]:
         # -p reads the prompt from stdin; json wrapper carries .result.
-        return [self._bin, "-p", "--output-format", "json", "--model", self._model]
+        # Scoring needs no tools/MCP: --strict-mcp-config (no --mcp-config given)
+        # boots zero MCP servers; --disallowedTools "*" drops tool init. Together
+        # with the neutral cwd this cuts each judge call from minutes to seconds.
+        return [
+            self._bin, "-p",
+            "--output-format", "json",
+            "--model", self._model,
+            "--strict-mcp-config",
+            "--disallowedTools", "*",
+        ]
 
 
 def make_claude_judge() -> ClaudeSessionEvalModel:
