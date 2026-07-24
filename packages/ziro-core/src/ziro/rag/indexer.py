@@ -82,13 +82,17 @@ def _load_sources(sources: list[str]) -> list[Document]:
         if os.path.isdir(source):
             from langchain_community.document_loaders import DirectoryLoader, TextLoader
 
-            loader = DirectoryLoader(
-                source,
-                glob="**/*.txt",
-                loader_cls=TextLoader,
-                silent_errors=True,
-            )
-            docs.extend(loader.load())
+            # Markdown is the dominant docs format in real repos — index it
+            # alongside plain text (TextLoader reads both verbatim).
+            for pattern in ("**/*.txt", "**/*.md"):
+                loader = DirectoryLoader(
+                    source,
+                    glob=pattern,
+                    loader_cls=TextLoader,
+                    loader_kwargs={"encoding": "utf-8"},
+                    silent_errors=True,
+                )
+                docs.extend(loader.load())
         elif source.lower().endswith(".pdf"):
             from langchain_community.document_loaders import PyPDFLoader
 

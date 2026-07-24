@@ -73,15 +73,21 @@ def get_store():
         from langgraph.store.postgres import PostgresStore
 
         database_url = config.get_database_url()
-        try:
-            with PostgresStore.from_conn_string(database_url, index=index) as store:
+        # The retry `except` must wrap ONLY store.setup() (the index build),
+        # never the `yield` — else an exception thrown into the store at
+        # teardown (a turn timeout/cancel) is swallowed and the generator
+        # yields a second time → RuntimeError("generator didn't stop after
+        # throw()"), masking the real error and crashing session teardown.
+        with PostgresStore.from_conn_string(database_url, index=index) as store:
+            try:
                 store.setup()
+            except Exception as exc:  # noqa: BLE001 — index build can fail; retry plain
+                if index is None:
+                    raise
+                logger.warning("postgres index setup failed; retrying without index: {}", exc)
+            else:
                 yield store
                 return
-        except Exception as exc:  # noqa: BLE001 — index build can fail; retry plain
-            if index is None:
-                raise
-            logger.warning("postgres index setup failed; retrying without index: {}", exc)
         with PostgresStore.from_conn_string(database_url) as store:
             store.setup()
             yield store
@@ -94,15 +100,19 @@ def get_store():
         user_dir = resolve_user_data_dir()
         user_dir.mkdir(parents=True, exist_ok=True)
         db_path = str(user_dir / "memories.db")
-        try:
-            with SqliteStore.from_conn_string(db_path, index=index) as store:
+        # Retry `except` wraps ONLY setup(), never the `yield` — see the
+        # postgres branch above for why (thrown-in teardown exception must
+        # propagate, not trigger a second yield).
+        with SqliteStore.from_conn_string(db_path, index=index) as store:
+            try:
                 store.setup()
+            except Exception as exc:  # noqa: BLE001 — sqlite-vec may be absent; retry plain
+                if index is None:
+                    raise
+                logger.warning("sqlite index setup failed; retrying without index: {}", exc)
+            else:
                 yield store
                 return
-        except Exception as exc:  # noqa: BLE001 — sqlite-vec may be absent; retry plain
-            if index is None:
-                raise
-            logger.warning("sqlite index setup failed; retrying without index: {}", exc)
         with SqliteStore.from_conn_string(db_path) as store:
             store.setup()
             yield store

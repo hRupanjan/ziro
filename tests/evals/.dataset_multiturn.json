@@ -1,0 +1,98 @@
+[
+    {
+        "scenario": "A developer configures ziro agents for asynchronous multi-threaded code refactoring tasks.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "Developer and assistant debate ethical implications of AI-generated code in sensitive projects.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer troubleshoots Ziro’s memory loss while limited to 3 assistant replies only.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer and assistant compare adding and configuring various tools in ziro’s agent framework.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer optimizes ziro’s performance while avoiding any downtime during peak hours.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "Developer and assistant debate policy changes if enforcement triggers false positives repeatedly.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer compares ziro’s persistent memory setup with session-based context retrieval methods.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "Developer and assistant iteratively negotiate tool permissions and thread priorities, resolving conflicts through layered reasoning.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer configures ziro agents for asynchronous multi-threaded code refactoring tasks.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "Developer and assistant debate ethical implications of AI-generated code in sensitive projects.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer troubleshoots Ziro’s memory loss while limited to 3 assistant replies only.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer and assistant compare adding and configuring various tools in ziro’s agent framework.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer optimizes ziro’s performance while avoiding any downtime during peak hours.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "Developer and assistant debate policy changes if enforcement triggers false positives repeatedly.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "A developer compares ziro’s persistent memory setup with session-based context retrieval methods.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    },
+    {
+        "scenario": "Developer and assistant iteratively negotiate tool permissions and thread priorities, resolving conflicts through layered reasoning.",
+        "expected_outcome": null,
+        "context": null,
+        "source_files": null
+    }
+]

@@ -75,6 +75,7 @@ def test_build_config_carries_the_gate(monkeypatch):
     r.flavour = None
     r.active_provider = "openrouter"
     r.plugin_gate = gate
+    r._extra_callbacks = []
 
     cfg = TurnRunner._build_config(r)
     assert cfg["configurable"]["plugin_gate"] == gate

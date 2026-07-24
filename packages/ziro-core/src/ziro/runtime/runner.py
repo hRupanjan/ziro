@@ -26,6 +26,7 @@ from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 
 if TYPE_CHECKING:
+    from langchain_core.callbacks import BaseCallbackHandler
     from langchain_core.language_models import BaseChatModel
     from langchain_core.messages import HumanMessage
     from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -178,9 +179,14 @@ class TurnRunner:
         llm: "BaseChatModel | None" = None,
         store: "BaseStore | None" = None,
         checkpointer: "BaseCheckpointSaver | None" = None,
+        callbacks: "list[BaseCallbackHandler] | None" = None,
     ):
         self.user_id = user_id
         self.interactive = interactive
+        # Observability seam: extra LangChain callback handlers folded into every
+        # RunnableConfig this runner builds (eval harnesses — e.g. DeepEval's
+        # CallbackHandler — inject tracing here; langfuse rides the same slot).
+        self._extra_callbacks: "list[BaseCallbackHandler]" = list(callbacks or [])
         # flavour-core (Phase B): the flavour selected at launch. Resolved +
         # activated ONCE here, before the profile/policy loaders below run, so
         # every load_*_config() call this build makes sees the right overlay.
@@ -319,13 +325,16 @@ class TurnRunner:
         # value, so it's the only case that puts an explicit value in the config.
         if not getattr(self, "interactive", True) and getattr(self, "_mode_override", None):
             cfg["configurable"]["mode"] = self._mode_override
+        callbacks = list(self._extra_callbacks)
         handler = get_langfuse_handler()
         if handler:
-            cfg["callbacks"] = [handler]
+            callbacks.append(handler)
             cfg["metadata"] = {
                 "langfuse_user_id": self.user_id,
                 "langfuse_session_id": self.thread_id,
             }
+        if callbacks:
+            cfg["callbacks"] = callbacks
         return cfg
 
     def _load_modes_config(self) -> "ModesConfig":
