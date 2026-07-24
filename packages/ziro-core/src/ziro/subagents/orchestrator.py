@@ -31,7 +31,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
@@ -66,6 +66,9 @@ class SpawnContext:
     registry: "ToolRegistry"
     parent_core: list[str] = field(default_factory=list)
     runner: "HookRunner | None" = None  # F30: optional HookRunner for subagent_stop
+    # Phase 2 completion push: (run_id, agent_id, status) → None. Fired by a
+    # detached bg subagent's done-callback. None ⇒ poll-only (Phase 1).
+    on_subagent_done: Callable[[str, str, str], None] | None = None
 
 
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost

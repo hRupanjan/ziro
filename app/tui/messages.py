@@ -72,3 +72,15 @@ class PluginsChanged(Message):
     def __init__(self, *, active_plugins: list) -> None:
         self.active_plugins = active_plugins
         super().__init__()
+
+
+class SubagentDone(Message):
+    """A background subagent finished. Posted (thread-safe) from the detached
+    run's done-callback via the runner's sink; the App's handler surfaces a
+    notice and, when policy allows, injects an event-driven turn."""
+
+    def __init__(self, *, run_id: str, agent_id: str, status: str) -> None:
+        self.run_id = run_id
+        self.agent_id = agent_id
+        self.status = status
+        super().__init__()

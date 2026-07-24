@@ -644,6 +644,7 @@ unchanged. See `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md`
 | `unload_tools(names)` | Meta | Deactivate tools to free context |
 | `spawn_subagent(agent_id, task)` | Deferred (`subagent`) | Delegate a self-contained subtask to a child agent in ISOLATED context; returns one concise result |
 | `dispatch_subagents(tasks)` | Deferred (`subagent`) | Parallel fan-out (gated by `enable_parallel`); one result block per child |
+| `spawn_subagent_bg(agent_id, task)` / `read_subagent_bg(handle)` / `kill_subagent_bg(handle)` | Deferred (`subagent`) | Background delegation (gated by `enable_background`): `spawn_subagent_bg` starts a detached child and returns a `sub_N` handle immediately (parent turn ends instead of blocking); `read_subagent_bg` polls status → concise result; `kill_subagent_bg` cancels. TUI-only async path — headless (`interactive=False`) falls back to blocking. Reaped on thread teardown via `close_subagent_bg` |
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page, return cleaned text (HTML stripped, truncated); SSRF-guarded. Gated by `webfetch_policy.yaml` `enabled` |
 | `web_search(query, max_results?)` | Deferred (`websearch`) | Search the web, return ranked results (title/url/snippet). Backend `duckduckgo` (keyless, `ddgs` lib) or `searxng` (self-hosted). Replaced the Tavily MCP. Gated by `websearch_policy.yaml` `enabled` |
@@ -704,7 +705,31 @@ keyed by `(agent_id, permission_fingerprint)`).
   like `compaction_policy.yaml`): `enabled`, `allowed_children`/`denylist`, `max_depth`
   (default 1 → child→grandchild blocked), `max_spawns_per_thread`, `enable_parallel`/
   `max_parallel`, `inherit_permissions`, `child_recursion_count_default`,
-  `transcript_max_chars`. Loaded via `AgentProfile.load_subagent_policy()`.
+  `transcript_max_chars`, `enable_background`/`max_background` (below),
+  `notify_on_completion`/`auto_reinvoke` (below). Loaded via
+  `AgentProfile.load_subagent_policy()`.
+- **Background subagents** — a Claude-Code-parity path so the parent spawns a child
+  that runs **off the turn** instead of blocking. Opt-in via `enable_background`;
+  `max_background` caps concurrent detached children/thread. **Phase 1 (poll)** —
+  `spawn_subagent_bg` snapshots `InjectedState`, starts `run_subagent` on a detached
+  task held in `orchestrator._SUB_BG[thread_id][handle]` (a `BackgroundSubagent`
+  holder), returns a `sub_N` handle at once; `read_subagent_bg` polls status → the
+  compact result; `kill_subagent_bg` cancels. TUI-only async path — a detached task
+  survives across turns only while the event loop lives, so a **headless** run
+  (`config["interactive"]` false) falls back to **blocking** (runs inline). Reaped at
+  every thread switch/`/new`/`/user`/shutdown by `close_subagent_bg`/
+  `close_all_subagent_bg` beside the existing `close_bash_session` calls
+  (`runner.py`/`session.py`). **Phase 2 (push)** — `SpawnContext.on_subagent_done`
+  (fired by the holder's done-callback) → `TurnRunner._emit_subagent_done` (a stable
+  bound method, captured at build before `attach_runner` can set the sink) →
+  `TurnRunner._subagent_done_sink`. The TUI sets that sink to post a `SubagentDone`
+  message; `ZiroTUI.on_subagent_done` writes a transcript notice when idle (queues to
+  `_pending_subagent_events`, drained at the turn boundary, when busy). Gated by
+  `notify_on_completion` (default on; off ⇒ poll-only silence) + `auto_reinvoke`
+  (default off ⇒ notice only, the model acts on the user's next turn; on ⇒ an
+  event-driven turn fires immediately — full parity, so opt-in since the agent then
+  speaks unprompted). The rich REPL is Phase-1-only (no idle event pump). Design/plan:
+  `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.
 - **Runaway guards** — depth limit checked from `config["subagent_depth"]` *before* any
   compile/LLM; spawn cap from `len(state["subagent_runs"])`; each child runs under a
   `recursion_limit` so a stuck child surfaces as `status="recursion"` (no hang).
@@ -1456,7 +1481,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tools/mcp_client.py` | Connects to MCP servers from `mcp_servers.yaml`; fetches + allowlist-filters tools eagerly |
 | `app/tools/indexer.py` | CLI (`python -m app.tools.indexer`) to re-index tool descriptions into the `tools` vector-store collection |
 | `app/guardrails/` | `models.py`, `backends.py`, `evaluator.py`, `nodes.py`, `policy_loader.py` — policy-driven input/output guards |
-| `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext`, graph cache, `run_subagent`/`run_subagents`, child resolved via `get_subagent_profile`, rights intersection + namespace expansion, skill-scope threading, transcript persist/load, handoff extraction), `tool.py` (`make_subagent_tools`, children enumerated from `.subagents/`) |
+| `app/subagents/` | F09: `models.py` (`SpawnPolicy`/`SubagentRunRef`/`SubagentRunResult`), `orchestrator.py` (`SpawnContext` + `on_subagent_done` sink, graph cache, `run_subagent`/`run_subagents`, child resolved via `get_subagent_profile`, rights intersection + namespace expansion, skill-scope threading, transcript persist/load, handoff extraction; background: `BackgroundSubagent` + `_SUB_BG` registry, `start/read/kill/count_background_subagent`, `close_subagent_bg`/`close_all_subagent_bg`), `tool.py` (`make_subagent_tools`, children enumerated from `.subagents/`; bg tools `spawn_subagent_bg`/`read_subagent_bg`/`kill_subagent_bg` when `enable_background`) |
 | `app/webfetch/` | F-webfetch: `models.py` (`WebFetchConfig`), `tool.py` (`make_webfetch_tools` — `web_fetch`, SSRF guard, HTML→text). Gated by `webfetch_policy.yaml` `enabled` |
 | `app/fs/` | Cross-platform file tools: `models.py` (`FsConfig` — `allow_write`/`max_write_bytes`), `tools.py` (`make_fs_tools` — `read_file`/`grep`/`glob_files`; `make_fs_write_tools` (F27) — `write_file`/`edit_file` under the separate `fs_write` namespace, `_resolve` path confinement). Pure stdlib. Gated by `fs_policy.yaml` `enabled` (on by default) |
 | `app/hooks/` | F01: `models.py` (`HookEvent`/`HookSpec`/`HookContext`/`HookDecision`/`HookOutcome`), `registry.py` (`HookRegistry`), `runner.py` (`HookRunner`), `callables.py` (Python/shell callables), `guards.py` (`shell_loop_guard`, `verification_loop_guard` — repeated-failure-signature detection). Loaded via `hooks.yaml` |

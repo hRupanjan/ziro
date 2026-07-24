@@ -47,6 +47,13 @@ class SpawnPolicy(BaseModel):
     # Off ⇒ spawn_subagent_bg/read_subagent_bg/kill_subagent_bg are not registered.
     enable_background: bool = False      # gate the bg spawn tools
     max_background: int = 4              # cap on concurrent detached children/thread
+    # Phase 2 completion push (TUI). notify_on_completion off ⇒ poll-only (no
+    # notice). On ⇒ a finished bg subagent writes a transcript notice. auto_reinvoke
+    # off (default) ⇒ notice only, the model acts on the user's next turn; on ⇒ an
+    # event-driven turn fires immediately (Claude-Code parity — the agent speaks
+    # unprompted and spends tokens, so it is opt-in).
+    notify_on_completion: bool = True
+    auto_reinvoke: bool = False
     inherit_permissions: bool = True     # intersect child rights with parent's (F06)
     child_recursion_count_default: int = 25  # child graph recursion_limit (ainvoke)
     transcript_max_chars: int = 20000    # cap returned by get_subagent_transcript

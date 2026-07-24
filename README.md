@@ -438,7 +438,7 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/cli/run_scenarios.py` | Replay scenario JSON files through the agent; writes side-by-side transcripts |
 | `app/cli/manage_agents.py` | Scaffold, list, enable/disable, and configure agents |
 | `app/cli/show_graph.py` | Visualize the LangGraph state machine (ASCII, Mermaid, PNG) |
-| `app/subagents/` | `models.py` (`SpawnPolicy` etc.), `orchestrator.py` (`SpawnContext`, graph cache, rights intersection, skill-scope threading), `tool.py` (`make_subagent_tools`) |
+| `app/subagents/` | `models.py` (`SpawnPolicy` etc.), `orchestrator.py` (`SpawnContext`, graph cache, rights intersection, skill-scope threading; background `BackgroundSubagent` + `_SUB_BG` registry), `tool.py` (`make_subagent_tools`; bg `spawn_subagent_bg`/`read_subagent_bg`/`kill_subagent_bg`) |
 | `app/permissions/` | F06: `models.py` (`PermissionPolicy`/`PermissionDecision`/`PermissionRequest`), `gate.py`/`policy.py` (evaluate + arg redaction), `hook.py` (pre_tool wiring), `store.py` (durable grants) |
 | `app/hooks/` | F01: `models.py` (`HookEvent`/`HookSpec`/`HookContext`/`HookDecision`), `registry.py`, `runner.py`, `callables.py` (Python/shell callables), `guards.py` (`shell_loop_guard`/`verification_loop_guard`, for repeated-command / repeated-failure loop detection) |
 | `app/graph/interrupts.py` | Shared HITL interrupt module for F06/F07/clarify: `InterruptKind`, `raise_interrupt()`, `InterruptRequest`/`InterruptResponse`, `render_interactive()` |

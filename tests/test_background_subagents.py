@@ -171,6 +171,36 @@ def test_new_thread_reaps_background_subagents(monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
+# Task 6 — on_subagent_done completion sink
+# --------------------------------------------------------------------------- #
+def test_on_done_sink_fires_on_completion(monkeypatch):
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("res", status="completed"))
+    seen: list[tuple] = []
+
+    async def go():
+        orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "td1"}},
+            spawn_ctx=None, policy=SpawnPolicy(enable_background=True),
+            on_done=lambda rid, aid, st: seen.append((aid, st)),
+        )
+        for _ in range(40):
+            if seen:
+                break
+            await asyncio.sleep(0.02)
+        orch.close_subagent_bg("td1")
+
+    asyncio.run(go())
+    assert seen and seen[0][1] == "completed"
+
+
+def test_spawn_context_carries_on_subagent_done():
+    from ziro.subagents.orchestrator import SpawnContext
+
+    ctx = SpawnContext(llm=None, store=None, checkpointer=None, registry=None)
+    assert ctx.on_subagent_done is None  # default = poll-only
+
+
+# --------------------------------------------------------------------------- #
 # Task 5 — headless (interactive=False) falls back to blocking, nothing detached
 # --------------------------------------------------------------------------- #
 def test_spawn_bg_headless_runs_inline(monkeypatch):
