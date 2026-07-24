@@ -255,7 +255,14 @@ class BackgroundShell:
     before it ever spawned. Killed on thread teardown via ``close_bash_session``.
     """
 
-    def __init__(self, proc: asyncio.subprocess.Process, command: str, cap: int):
+    def __init__(
+        self,
+        proc: asyncio.subprocess.Process,
+        command: str,
+        cap: int,
+        out_file: "Path | None" = None,
+        err_file: "Path | None" = None,
+    ):
         self._proc = proc
         self.command = command
         self._cap = cap  # ponytail: per-stream buffer ceiling; oldest kept, rest dropped
@@ -265,14 +272,23 @@ class BackgroundShell:
         self._err_read = 0
         self._out_dropped = False
         self._err_dropped = False
+        # Durable bg (persist_background): also append output to these files so a
+        # future process can tail them after a restart (an OS pipe can't be
+        # recovered). The live shell still reads from its own buffer — the files
+        # are for cross-process reattach (see ReattachedBackgroundShell).
+        self.out_file = out_file
+        self.err_file = err_file
+        self._fh_out = open(out_file, "ab") if out_file else None
+        self._fh_err = open(err_file, "ab") if err_file else None
+        self.pid = proc.pid
         self._lock = asyncio.Lock()
         self._waiter = asyncio.ensure_future(proc.wait())
         self._drains = [
-            asyncio.ensure_future(self._drain(proc.stdout, self._out, "out")),
-            asyncio.ensure_future(self._drain(proc.stderr, self._err, "err")),
+            asyncio.ensure_future(self._drain(proc.stdout, self._out, "out", self._fh_out)),
+            asyncio.ensure_future(self._drain(proc.stderr, self._err, "err", self._fh_err)),
         ]
 
-    async def _drain(self, stream, buf: bytearray, which: str) -> None:
+    async def _drain(self, stream, buf: bytearray, which: str, fh=None) -> None:
         if stream is None:
             return
         while True:
@@ -281,7 +297,15 @@ class BackgroundShell:
                 return
             async with self._lock:
                 if len(buf) < self._cap:
-                    buf.extend(chunk[: self._cap - len(buf)])
+                    room = self._cap - len(buf)
+                    piece = chunk[:room]
+                    buf.extend(piece)
+                    if fh is not None:
+                        try:
+                            fh.write(piece)
+                            fh.flush()  # so a reader in another process sees it live
+                        except Exception:  # noqa: BLE001 — file write must not kill the drain
+                            pass
                     if len(buf) >= self._cap:
                         setattr(self, f"_{which}_dropped", True)
 
@@ -308,19 +332,25 @@ class BackgroundShell:
             _kill_tree(self._proc)
         for t in (*self._drains, self._waiter):
             t.cancel()
+        for fh in (self._fh_out, self._fh_err):
+            if fh is not None:
+                try:
+                    fh.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
 
 # Module-level registry: {thread_id: {handle: BackgroundShell}}. Process-lifetime.
-_BG: dict[str, dict[str, BackgroundShell]] = {}
+_BG: dict[str, dict[str, "BackgroundShell"]] = {}
 _BG_SEQ: dict[str, int] = {}
 
 
-def _register_bg(thread_id: str, bg: BackgroundShell) -> str:
+def _next_bg_handle(thread_id: str) -> str:
+    """Reserve the next ``bg_N`` handle for a thread (so file names can be built
+    before the shell is constructed)."""
     n = _BG_SEQ.get(thread_id, 0) + 1
     _BG_SEQ[thread_id] = n
-    handle = f"bg_{n}"
-    _BG.setdefault(thread_id, {})[handle] = bg
-    return handle
+    return f"bg_{n}"
 
 
 def close_bash_session(thread_id: str) -> None:
@@ -619,11 +649,24 @@ def make_shell_tool(cfg: ShellConfig):
         except Exception as exc:
             logger.warning("run_shell_bg spawn error: {}", exc)
             return f"[error: {exc}]"
+        tid = (config.get("configurable") or {}).get("thread_id") or "_default"
+        handle = _next_bg_handle(tid)
+        # Durable bg (persist_background): back the output with files under
+        # <scratch>/bg/ so a restarted process can tail them. Needs a thread scratch
+        # dir; headless (no thread_id → no _scratch) stays in-memory-only.
+        out_file = err_file = None
+        if cfg.persist_background and _scratch is not None:
+            bg_dir = Path(_scratch) / "bg"
+            bg_dir.mkdir(parents=True, exist_ok=True)
+            out_file = bg_dir / f"{handle}.out"
+            err_file = bg_dir / f"{handle}.err"
         # ponytail: per-stream buffer ceiling = 10× the sync cap; a runaway producer
         # keeps the first N bytes and drops the rest (noted on read), never OOMs.
-        bg = BackgroundShell(proc, command, cap=cfg.max_output_bytes * 10)
-        tid = (config.get("configurable") or {}).get("thread_id") or "_default"
-        handle = _register_bg(tid, bg)
+        bg = BackgroundShell(
+            proc, command, cap=cfg.max_output_bytes * 10,
+            out_file=out_file, err_file=err_file,
+        )
+        _BG.setdefault(tid, {})[handle] = bg
         return (
             f"Started background command as {handle!r} (still running).\n"
             f"Poll it with read_shell_bg({handle!r}); stop it with kill_shell_bg({handle!r})."

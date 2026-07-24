@@ -44,6 +44,7 @@ dependencies = [
     "langchain-anthropic~=1.4.8",
     "pathspec~=1.1.1",
     "ddgs>=9,<10",  # keyless DuckDuckGo backend for the native web_search tool
+    "psutil~=7.0.0",  # cross-platform proc liveness + start-time (durable bg shells PID-reuse guard)
 ]
 
 [project.optional-dependencies]
