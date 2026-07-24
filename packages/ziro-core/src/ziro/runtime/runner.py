@@ -321,8 +321,10 @@ class TurnRunner:
                 "flavour": self.flavour,
                 # Background subagents only truly detach on a persistent event loop
                 # (the TUI); a headless one-shot's loop dies at turn end, so the bg
-                # spawn tool reads this to fall back to blocking there.
-                "interactive": self.interactive,
+                # spawn tool reads this to fall back to blocking there. getattr keeps
+                # config-only stubs (object.__new__ in tests) working, like the
+                # `mode` gate below.
+                "interactive": getattr(self, "interactive", True),
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
                 # plugin-config: the policy ceiling every surfacing seam filters
