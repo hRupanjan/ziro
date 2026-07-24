@@ -48,6 +48,10 @@ dev = [
     "textual-dev~=1.8.0",
     "pytest-textual-snapshot~=1.0.0",
 ]
+evals = [
+    "chromadb>=1.5.9",
+    "deepeval>=3.0",
+]
 # uv dev mirror of the PyPI extras above, so a `uv sync` dev checkout still gets
 # the guardrail + voice backends (kept installed by default via default-groups).
 guardrails-local = [
@@ -65,6 +69,10 @@ voice-local = [
 # A dev `uv sync` keeps guardrails/voice available (tests exercise them). A lean
 # pipx/PyPI install honors the extras above instead.
 default-groups = ["dev", "guardrails-local", "voice-local"]
+# deepeval (evals group) pins rich<15; ziro ships rich 15 and deepeval's rich
+# usage is API-compatible with it. Override the bound rather than downgrade the
+# app's own dependency.
+override-dependencies = ["rich~=15.0.0"]
 
 [tool.uv.workspace]
 members = ["packages/*"]
