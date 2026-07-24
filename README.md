@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="apps/docs/images/png/ziro-logo-full-dark.png">
-    <img src="apps/docs/images/png/ziro-logo-full-light.png" alt="Ziro" width="300">
+    <source media="(prefers-color-scheme: dark)" srcset="https://ziro-agent.com/ziro-logo-full-dark.png">
+    <img src="https://ziro-agent.com/ziro-logo-full-light.png" alt="Ziro" width="300">
   </picture>
 </p>
 
