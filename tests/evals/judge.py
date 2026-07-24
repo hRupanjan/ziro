@@ -6,7 +6,7 @@ no extra credentials. Override the judge with ZIRO_EVAL_JUDGE_MODEL.
 
 import os
 
-from deepeval.models import GPTModel
+from deepeval.models import OpenRouterModel
 
 from ziro.state.env_store import load_env_layers
 
@@ -22,13 +22,13 @@ JUDGE_MODEL = os.getenv("ZIRO_EVAL_JUDGE_MODEL", "deepseek/deepseek-v4-flash")
 JUDGE_REASONING = os.getenv("ZIRO_EVAL_JUDGE_REASONING", "high").lower()
 
 
-def make_judge() -> GPTModel:
+def make_judge() -> OpenRouterModel:
     key = os.getenv("OPENROUTER_API_KEY")
     if not key:
         raise RuntimeError(
             "OPENROUTER_API_KEY is not configured — run 'ziro setup' first"
         )
-    return GPTModel(
+    return OpenRouterModel(
         model=JUDGE_MODEL,
         base_url=OPENROUTER_BASE_URL,
         api_key=key,
