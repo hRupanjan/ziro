@@ -458,7 +458,7 @@ Budget math is model-aware: `app/llm/openrouter_catalog.py` (formerly `app/core/
 | `app/cli/plugin.py` | F36: the `ziro plugin {list\|install\|update\|remove\|enable\|disable\|info\|marketplace}` CLI over the installer + marketplace |
 | `app/webfetch/` | `models.py` (`WebFetchConfig`), `tool.py` (`web_fetch`, SSRF guard, HTML→text); gated by `webfetch_policy.yaml` |
 | `app/fs/` | `models.py` (`FsConfig`: read caps + `allow_write`/`max_write_bytes`), `tools.py` (`make_fs_tools` for `read_file`/`grep`/`glob_files`; `make_fs_write_tools` for `write_file`/`edit_file` under the separate `fs_write` namespace; `_resolve` path confinement); pure stdlib, cross-platform; gated by `fs_policy.yaml` (on by default) |
-| `app/tools/shell.py` + `shell_models.py` | F10/F27 shell: `ShellGate`, host + sandbox executors, `make_shell_tool`, output caps, process-tree kill; `_resolve_bash()` (Git Bash/WSL probing) + `PersistentBashSession`; `ShellConfig`/`GateDecision` |
+| `app/tools/shell.py` + `shell_models.py` | F10/F27 shell: `ShellGate`, host + sandbox executors, `make_shell_tool`, output caps, process-tree kill; `_resolve_bash()` (Git Bash/WSL probing) + `PersistentBashSession`; background `run_shell_bg`/`read_shell_bg`/`kill_shell_bg` (`BackgroundShell` + `_BG` registry); `ShellConfig`/`GateDecision` |
 | `app/tools/shell_audit.py` | F10 audit hooks (`log_intent`/`log_outcome`) → `data/audit/shell-audit.jsonl` / `tool_audit` table |
 | `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab); built via the `pdf-sandbox` compose service |
 | `skills/loader.py` | Walks `./skills/` for `SKILL.md` files; indexes them as the "skills" collection |

@@ -240,19 +240,110 @@ class PersistentBashSession:
 _SESSIONS: dict[str, PersistentBashSession] = {}
 
 
+class BackgroundShell:
+    """A detached command whose output is drained live into a buffer (Claude-Code
+    ``run_in_background`` + ``BashOutput`` parity).
+
+    ``run_shell_bg`` returns a handle immediately while the process keeps running;
+    ``read_shell_bg`` returns whatever has accumulated *since the last read* plus the
+    running/done status and exit code, and ``kill_shell_bg`` stops a runaway. A
+    dedicated drain task per stream is mandatory: if nobody reads the pipe, the ~64KB
+    OS pipe buffer fills and the child blocks forever. A ``wait()`` task tracks exit
+    reliably (``proc.returncode`` alone can lag behind stream EOF).
+
+    Not a security boundary: the same F06 gate + ``ShellGate`` vetted the command
+    before it ever spawned. Killed on thread teardown via ``close_bash_session``.
+    """
+
+    def __init__(self, proc: asyncio.subprocess.Process, command: str, cap: int):
+        self._proc = proc
+        self.command = command
+        self._cap = cap  # ponytail: per-stream buffer ceiling; oldest kept, rest dropped
+        self._out = bytearray()
+        self._err = bytearray()
+        self._out_read = 0
+        self._err_read = 0
+        self._out_dropped = False
+        self._err_dropped = False
+        self._lock = asyncio.Lock()
+        self._waiter = asyncio.ensure_future(proc.wait())
+        self._drains = [
+            asyncio.ensure_future(self._drain(proc.stdout, self._out, "out")),
+            asyncio.ensure_future(self._drain(proc.stderr, self._err, "err")),
+        ]
+
+    async def _drain(self, stream, buf: bytearray, which: str) -> None:
+        if stream is None:
+            return
+        while True:
+            chunk = await stream.read(4096)
+            if not chunk:
+                return
+            async with self._lock:
+                if len(buf) < self._cap:
+                    buf.extend(chunk[: self._cap - len(buf)])
+                    if len(buf) >= self._cap:
+                        setattr(self, f"_{which}_dropped", True)
+
+    @property
+    def running(self) -> bool:
+        return not self._waiter.done()
+
+    async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
+        """Return (new_stdout, new_stderr, running, exit_code) since the last read."""
+        async with self._lock:
+            out = bytes(self._out[self._out_read :])
+            err = bytes(self._err[self._err_read :])
+            self._out_read = len(self._out)
+            self._err_read = len(self._err)
+        out_txt = out.decode("utf-8", "replace").replace("\r\n", "\n")
+        err_txt = err.decode("utf-8", "replace").replace("\r\n", "\n")
+        out_s, _ = _cap_shell_output(out_txt, max_bytes)
+        err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        code = None if self.running else self._proc.returncode
+        return out_s, err_s, self.running, code
+
+    def close(self) -> None:
+        if self._proc.returncode is None:
+            _kill_tree(self._proc)
+        for t in (*self._drains, self._waiter):
+            t.cancel()
+
+
+# Module-level registry: {thread_id: {handle: BackgroundShell}}. Process-lifetime.
+_BG: dict[str, dict[str, BackgroundShell]] = {}
+_BG_SEQ: dict[str, int] = {}
+
+
+def _register_bg(thread_id: str, bg: BackgroundShell) -> str:
+    n = _BG_SEQ.get(thread_id, 0) + 1
+    _BG_SEQ[thread_id] = n
+    handle = f"bg_{n}"
+    _BG.setdefault(thread_id, {})[handle] = bg
+    return handle
+
+
 def close_bash_session(thread_id: str) -> None:
-    """Kill + drop the persistent bash session for ``thread_id`` (thread switch /
-    ``/clear`` / ``/reset``). No-op if none exists."""
+    """Kill + drop the persistent bash session AND any background shells for
+    ``thread_id`` (thread switch / ``/clear`` / ``/reset``). No-op if none exists."""
     sess = _SESSIONS.pop(thread_id, None)
     if sess is not None:
         sess.close()
+    for bg in _BG.pop(thread_id, {}).values():
+        bg.close()
+    _BG_SEQ.pop(thread_id, None)
 
 
 def close_all_bash_sessions() -> None:
-    """Kill every persistent bash session (process shutdown)."""
+    """Kill every persistent bash session + background shell (process shutdown)."""
     for sess in list(_SESSIONS.values()):
         sess.close()
     _SESSIONS.clear()
+    for bucket in _BG.values():
+        for bg in bucket.values():
+            bg.close()
+    _BG.clear()
+    _BG_SEQ.clear()
 
 
 class ShellGate:
@@ -386,24 +477,15 @@ def make_shell_tool(cfg: ShellConfig):
             )
         return await asyncio.create_subprocess_exec(*decision.argv, **kwargs)
 
-    @tool
-    async def run_shell(
-        command: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-        cwd: str | None = None,
-    ) -> str:
-        """Run a shell command on the host (or in the configured sandbox) and return
-        its output. Gated by the permission system — most calls require human
-        approval. Use for local inspection, builds, tests, and scripted tasks.
-        ``cwd`` is optional and resolves against the project root."""
-        # Scratch: resolve the thread's scratch dir BEFORE the gate check, so
-        # ``ShellGate.confine`` can accept a ``cwd`` under it (in addition to the
-        # workspace root) and so shell-driven doc builds (pdflatex, pandoc, …) can
-        # write intermediates outside the repo. Only computable when a thread_id
-        # is present (e.g. a headless one-off call has none) — ``scratch_dir``
-        # stays ``None`` in that case, and downstream consumers (the gate, the
-        # sandbox launcher interpolation) degrade to "no scratch" rather than
-        # erroring.
+    def _prep(
+        config: RunnableConfig, command: str, cwd: str | None
+    ) -> tuple[GateDecision | None, dict, Path | None, str | None]:
+        """Shared gate + env + scratch resolution for every shell entry point.
+
+        Returns ``(decision, env, scratch_dir, error)``: on a gate block, ``error``
+        is the ``[blocked: …]`` string and the rest are None; otherwise ``error`` is
+        None. Scratch is resolved BEFORE the gate so ``ShellGate.confine`` can accept
+        a ``cwd`` under the thread's scratch dir; absent a thread_id it stays None."""
         configurable = config.get("configurable") or {}
         tid = configurable.get("thread_id")
         ws = configurable.get("workspace")
@@ -417,7 +499,7 @@ def make_shell_tool(cfg: ShellConfig):
             logger.warning(
                 "run_shell blocked: {} | command={!r}", decision.reason, command
             )
-            return f"[blocked: {decision.reason}]"
+            return None, {}, None, f"[blocked: {decision.reason}]"
 
         env = _scrub_env(cfg.env_passthrough)
         # F27: deterministic UTF-8 in the child so output encoding does not vary by
@@ -426,9 +508,26 @@ def make_shell_tool(cfg: ShellConfig):
         env.setdefault("PYTHONIOENCODING", "utf-8")
         if os.name != "nt":
             env.setdefault("LC_ALL", "C.UTF-8")
-
         if scratch_dir is not None:
             env["ZIRO_SCRATCH"] = str(scratch_dir)
+        return decision, env, scratch_dir, None
+
+    @tool
+    async def run_shell(
+        command: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+        cwd: str | None = None,
+    ) -> str:
+        """Run a shell command on the host (or in the configured sandbox) and return
+        its output. Blocks until the command finishes. Gated by the permission
+        system — most calls require human approval. Use for local inspection, builds,
+        tests, and scripted tasks. ``cwd`` is optional and resolves against the
+        project root. For a long-running command you want to keep working alongside,
+        use ``run_shell_bg`` instead."""
+        decision, env, scratch_dir, err = _prep(config, command, cwd)
+        if err is not None:
+            return err
+        assert decision is not None
 
         # F27 Phase 4: persistent-session path (bash host mode only). One bash per
         # thread_id keeps cd/venv/env across calls. Any other mode → oneshot below.
@@ -496,4 +595,74 @@ def make_shell_tool(cfg: ShellConfig):
             parts.append(f"stderr:\n{err_s}")
         return "\n".join(parts)
 
-    return [run_shell]
+    @tool
+    async def run_shell_bg(
+        command: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+        cwd: str | None = None,
+    ) -> str:
+        """Start a shell command in the BACKGROUND and return a handle immediately —
+        the command keeps running while you continue. Use for long-running commands
+        (dev servers, watchers, builds, test suites) you want to poll instead of
+        block on. Read accumulated output with ``read_shell_bg(handle)`` and stop it
+        with ``kill_shell_bg(handle)``. Same permission gate as ``run_shell``;
+        ``cwd`` resolves against the project root. Not subject to ``run_shell``'s
+        timeout — a background command runs until it exits or you kill it."""
+        decision, env, _scratch, err = _prep(config, command, cwd)
+        if err is not None:
+            return err
+        assert decision is not None
+        try:
+            proc = await _spawn(
+                command, decision, env, scratch=str(_scratch) if _scratch else ""
+            )
+        except Exception as exc:
+            logger.warning("run_shell_bg spawn error: {}", exc)
+            return f"[error: {exc}]"
+        # ponytail: per-stream buffer ceiling = 10× the sync cap; a runaway producer
+        # keeps the first N bytes and drops the rest (noted on read), never OOMs.
+        bg = BackgroundShell(proc, command, cap=cfg.max_output_bytes * 10)
+        tid = (config.get("configurable") or {}).get("thread_id") or "_default"
+        handle = _register_bg(tid, bg)
+        return (
+            f"Started background command as {handle!r} (still running).\n"
+            f"Poll it with read_shell_bg({handle!r}); stop it with kill_shell_bg({handle!r})."
+        )
+
+    @tool
+    async def read_shell_bg(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Read output produced by a background command SINCE THE LAST read (or since
+        it started, on the first read). Returns its running/finished status and, once
+        finished, its exit code. Call repeatedly to follow a long-running command."""
+        tid = (config.get("configurable") or {}).get("thread_id") or "_default"
+        bg = _BG.get(tid, {}).get(handle)
+        if bg is None:
+            return f"[no such background command: {handle!r}]"
+        out_s, err_s, running, code = await bg.read_new(cfg.max_output_bytes)
+        status = "running" if running else f"finished (exit_code={code})"
+        parts = [f"status: {status}"]
+        if out_s.strip():
+            parts.append(f"stdout:\n{out_s}")
+        if err_s.strip():
+            parts.append(f"stderr:\n{err_s}")
+        if not out_s.strip() and not err_s.strip():
+            parts.append("(no new output)")
+        return "\n".join(parts)
+
+    @tool
+    async def kill_shell_bg(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Kill a background command (and its child processes) and drop its handle."""
+        tid = (config.get("configurable") or {}).get("thread_id") or "_default"
+        bg = _BG.get(tid, {}).pop(handle, None)
+        if bg is None:
+            return f"[no such background command: {handle!r}]"
+        bg.close()
+        return f"Killed background command {handle!r}."
+
+    return [run_shell, run_shell_bg, read_shell_bg, kill_shell_bg]

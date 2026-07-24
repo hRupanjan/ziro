@@ -647,7 +647,8 @@ unchanged. See `docs/superpowers/specs/2026-07-05-live-turn-streaming-design.md`
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript on demand (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch an http/https page, return cleaned text (HTML stripped, truncated); SSRF-guarded. Gated by `webfetch_policy.yaml` `enabled` |
 | `web_search(query, max_results?)` | Deferred (`websearch`) | Search the web, return ranked results (title/url/snippet). Backend `duckduckgo` (keyless, `ddgs` lib) or `searxng` (self-hosted). Replaced the Tavily MCP. Gated by `websearch_policy.yaml` `enabled` |
-| `run_shell(command, cwd?)` | Deferred (`shell`) | Run a shell command on the host (or a sandbox container) and return its output. Gated by F06 (`shell:*` default-deny) + HITL; `ShellGate` denylist/cwd backstop; timeout + process-tree kill; output capped twice; env scrubbed. Gated by `shell_policy.yaml` `enabled` |
+| `run_shell(command, cwd?)` | Deferred (`shell`) | Run a shell command on the host (or a sandbox container) and return its output. Blocks until it finishes. Gated by F06 (`shell:*` default-deny) + HITL; `ShellGate` denylist/cwd backstop; timeout + process-tree kill; output capped twice; env scrubbed. Gated by `shell_policy.yaml` `enabled` |
+| `run_shell_bg(command, cwd?)` / `read_shell_bg(handle)` / `kill_shell_bg(handle)` | Deferred (`shell`) | Background execution: `run_shell_bg` spawns detached and returns a `bg_N` handle immediately; `read_shell_bg` folds back output *since the last read* plus running/finished status + exit code; `kill_shell_bg` kills the tree. Same `shell` namespace ⇒ same F06 gate + HITL. NOT subject to `timeout_s` (runs until exit or kill). Killed on thread teardown via `close_bash_session` |
 | `read_file(path, offset?, limit?)` | Core (`fs`) | Read a project text file as numbered lines; byte/line capped, binary-safe, path-confined |
 | `grep(pattern, path, glob?, output_mode?, case_insensitive?)` | Core (`fs`) | Regex search over file contents (content/files/count); skips ignored dirs + binaries |
 | `glob_files(pattern, path?)` | Core (`fs`) | Find files by glob, mtime-sorted, repo-relative, path-confined |
@@ -865,6 +866,20 @@ deferred-discovery + F06 gate + pre/post_tool hook path.
   long-lived `bash -l` per thread_id (`PersistentBashSession`, sentinel-based
   read protocol) so `cd`/env vars/venv activation persist across calls
   (bash/host mode only). See `docs/planning/27-bash-parity-shell-and-write-file.md`.
+- **Background execution** — `run_shell_bg`/`read_shell_bg`/`kill_shell_bg`
+  (registered alongside `run_shell` by `make_shell_tool`, same `shell` namespace ⇒
+  same F06 gate + HITL) give Claude-Code `run_in_background` + `BashOutput` parity:
+  `run_shell_bg` spawns a detached process (reusing the `_spawn` executor) and
+  returns a `bg_N` handle at once; a `BackgroundShell` drains stdout/stderr into
+  buffers via dedicated tasks (mandatory — an undrained ~64KB OS pipe buffer would
+  block the child) with a `wait()` task for reliable exit detection; `read_shell_bg`
+  returns output *since the last read* + running/finished status + exit code;
+  `kill_shell_bg` kills the tree. Registry `_BG[thread_id][handle]` (process-lifetime,
+  like `_SESSIONS`); torn down at every thread switch/`/new`/shutdown by the SAME
+  `close_bash_session`/`close_all_bash_sessions` that reap persistent sessions. Not
+  subject to `timeout_s`. Per-stream buffer capped 10× `max_output_bytes` (oldest
+  kept). Shared gate+env+scratch resolution factored into `make_shell_tool._prep`,
+  used by the blocking and background paths alike.
 - **Safety always-on** — `timeout_s` + process-tree kill (`taskkill /T` Windows /
   `killpg` POSIX); output capped twice (`_cap_shell_output` at source +
   `_cap_tool_text` at ingestion); env scrubbed to `env_passthrough` only (secrets
@@ -1457,7 +1472,7 @@ All Python source lives under the `app/` package (see `docs/folder-architecture.
 | `app/tui/mcp_panel.py` | F17: `McpPanel` modal + `OAuthPromptModal` (device-code) — live MCP control over `McpManager` |
 | `app/tui/widgets.py` | F12/F16: transcript, footer, todo/active-tools side pane, `ContextMeter` (context-usage gauge), `HeaderBar` |
 | `app/tools/shell_models.py` | F10: `ShellConfig` (off by default; `DEFAULT_DENY` + `effective_deny`; sandbox validator; F27: `interpreter`/`bash_path`/`session`), `GateDecision`, `ExecMode` |
-| `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors); F27: `_resolve_bash()` (Git Bash/WSL probing), `PersistentBashSession` (long-lived per-thread `bash -l`) |
+| `app/tools/shell.py` | F10: `ShellGate` (pure verdict), `_cap_shell_output`/`_scrub_env`/`_kill_tree`, async `make_shell_tool` (host + sandbox executors, `_prep` shared gate+env+scratch); F27: `_resolve_bash()` (Git Bash/WSL probing), `PersistentBashSession` (long-lived per-thread `bash -l`); background: `BackgroundShell` + `run_shell_bg`/`read_shell_bg`/`kill_shell_bg`, `_BG` registry reaped by `close_bash_session`/`close_all_bash_sessions` |
 | `app/tools/shell_audit.py` | F10: `log_intent`/`log_outcome` audit hooks → `data/audit/shell-audit.jsonl` (dev) + `tool_audit` table (prod) |
 | `docker/pdf-sandbox/Dockerfile` | F10 sandbox image (`python:3.12-slim` + pypdf + reportlab) for `researcher_docker`; built via the `pdf-sandbox` compose service |
 | `app/cli/` | Thin entry points: `chat_once`, `manage_agents`, `run_scenarios`, `show_graph`, `startup`, `guard_check`; `runner.py` (F12 `TurnRunner` shared turn core + `print_once`) |

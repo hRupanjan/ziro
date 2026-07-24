@@ -42,7 +42,7 @@ def test_sandbox_launcher_gets_real_scratch_path(tmp_path, monkeypatch):
         ),
         sandbox_image="ziro-pdf:latest",
     )
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
     thread_id = "sandbox-scratch-thread"
     expected = resolve_scratch_dir(thread_id, tmp_path)
 
@@ -95,7 +95,7 @@ def test_sandbox_launcher_scratch_empty_without_thread_id(monkeypatch):
         ),
         sandbox_image="ziro-pdf:latest",
     )
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
 
     result = asyncio.run(
         run_shell.ainvoke(

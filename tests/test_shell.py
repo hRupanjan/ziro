@@ -281,7 +281,7 @@ def test_shell_registered_when_enabled():
 # Tool body — real (host) execution (Phase 2)
 # --------------------------------------------------------------------------- #
 def _run_shell_tool(cfg: ShellConfig, command: str, cwd: str | None = None) -> str:
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
     # InjectedToolArg config is supplied via ainvoke's full tool-call envelope;
     # the tool_call form yields a ToolMessage, so return its string content.
     msg = asyncio.run(
@@ -496,7 +496,7 @@ async def _drive_persistent(
     process is bound to the loop it was spawned in — exactly the turn's single loop
     in production). Optionally close the session after index ``close_between`` to
     exercise teardown. Cleans up inside the loop to avoid GC-after-loop noise."""
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
     outs: list[str] = []
     for i, command in enumerate(commands):
         # thread_id rides the AMBIENT RunnableConfig (2nd ainvoke arg) — a config-typed
@@ -575,7 +575,7 @@ def test_persistent_session_survives_stop_midcommand(tmp_path):
     cfg = ShellConfig(
         enabled=True, interpreter="bash", session="persistent", workdir=str(tmp_path)
     )
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
     tid = "persist-stop-1"
 
     async def _go() -> str:
@@ -610,3 +610,80 @@ def test_persistent_session_survives_stop_midcommand(tmp_path):
 
 def test_close_all_bash_sessions_is_safe_when_empty():
     close_all_bash_sessions()  # no sessions → no error
+
+
+# --------------------------------------------------------------------------- #
+# Background shell — run_shell_bg / read_shell_bg / kill_shell_bg
+# --------------------------------------------------------------------------- #
+def _bg_tools(cfg: ShellConfig):
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+    return tools["run_shell_bg"], tools["read_shell_bg"], tools["kill_shell_bg"]
+
+
+async def _invoke(tool, args, tid):
+    msg = await tool.ainvoke(
+        {"type": "tool_call", "name": tool.name, "id": "x", "args": args},
+        config={"configurable": {"thread_id": tid}},
+    )
+    return msg.content if hasattr(msg, "content") else str(msg)
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_background_shell_runs_and_reports_output_and_exit(tmp_path):
+    """run_shell_bg returns a handle immediately; read_shell_bg follows the output
+    live and reports the exit code once the command finishes."""
+    cfg = ShellConfig(enabled=True, interpreter="bash", workdir=str(tmp_path))
+    run_bg, read_bg, kill_bg = _bg_tools(cfg)
+    tid = "bg-test-1"
+
+    async def _go():
+        started = await _invoke(
+            run_bg, {"command": "echo LINE1; sleep 1; echo LINE2"}, tid
+        )
+        handle = started.split("'")[1]  # 'bg_1'
+        # First read right after spawn: the sleep keeps it alive, so status is
+        # 'running' (buffer may not yet hold LINE1 — the drain task fills it live).
+        first = await _invoke(read_bg, {"handle": handle}, tid)
+        # Reads are INCREMENTAL, so accumulate across polls until finished.
+        acc, latest = first, first
+        for _ in range(60):
+            latest = await _invoke(read_bg, {"handle": handle}, tid)
+            acc += "\n" + latest
+            if "finished" in latest:
+                break
+            await asyncio.sleep(0.1)
+        close_bash_session(tid)  # inside the loop → no GC-after-close warning
+        return handle, first, acc
+
+    handle, first, acc = asyncio.run(_go())
+    assert handle == "bg_1"
+    assert "running" in first  # still running on the first read (sleep in flight)
+    # Both lines surfaced across the incremental reads, and it finished cleanly.
+    assert "LINE1" in acc and "LINE2" in acc
+    assert "finished (exit_code=0)" in acc
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_background_shell_kill_stops_it(tmp_path):
+    cfg = ShellConfig(enabled=True, interpreter="bash", workdir=str(tmp_path))
+    run_bg, read_bg, kill_bg = _bg_tools(cfg)
+    tid = "bg-test-2"
+
+    async def _go():
+        started = await _invoke(run_bg, {"command": "sleep 30"}, tid)
+        handle = started.split("'")[1]
+        killed = await _invoke(kill_bg, {"handle": handle}, tid)
+        # handle is gone after kill
+        gone = await _invoke(read_bg, {"handle": handle}, tid)
+        return killed, gone
+
+    killed, gone = asyncio.run(_go())
+    assert "Killed" in killed
+    assert "no such background command" in gone
+
+
+def test_read_unknown_bg_handle_is_graceful():
+    cfg = ShellConfig(enabled=True, interpreter="bash")
+    _, read_bg, _ = _bg_tools(cfg)
+    out = asyncio.run(_invoke(read_bg, {"handle": "bg_999"}, "bg-test-3"))
+    assert "no such background command" in out
