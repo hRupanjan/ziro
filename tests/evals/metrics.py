@@ -13,7 +13,7 @@ from deepeval.metrics import (
 )
 from deepeval.test_case import LLMTestCaseParams
 
-from judge import make_judge
+from claude_session_model import make_claude_judge as make_judge
 
 _judge = make_judge()
 
