@@ -553,3 +553,83 @@ OPENROUTER_REASONING_EFFORT=medium
 ```
 
 **Configure agent persona:** edit `app/agents/<id>/agent_config.yaml` (`system_prompt`, `soul_prompt`, `fallback_messages`).
+
+## Evaluations (DeepEval)
+
+The suites in `tests/evals/` drive the **real** agent (LLM calls + tool use) and
+score it with LLM-judge metrics. They are opt-in and never run in the normal
+pytest suite. Two suites: `test_ziro_agent.py` (38 single-turn goldens,
+trace-level TaskCompletion / StepEfficiency / Correctness) and
+`test_ziro_chat.py` (8 multi-turn goldens, TurnRelevancy /
+ConversationCompleteness).
+
+### Setup (once)
+
+```bash
+uv sync --group evals          # deepeval + chromadb are NOT in the default groups
+```
+
+Build the docs RAG index the agent-under-test reads, or it flails (empty
+`search_rag` → dozens of greps → StepEfficiency/TaskCompletion tank):
+
+```bash
+python -m ziro.rag.indexer docs        # ingests **/*.md → data/faiss_docs
+```
+
+### Run
+
+Always via `deepeval test run` (never raw `pytest` — collection is gated on
+`ZIRO_EVALS=1`). **Serial only.**
+
+```bash
+# PowerShell: use $env:NAME = "..."; POSIX shown below.
+export ZIRO_EVALS=1
+export ZIRO_EVAL_MODEL="minimax/minimax-m3"   # agent-under-test model = the baseline
+
+# Full single-turn suite
+uv run deepeval test run tests/evals/test_ziro_agent.py --ignore-errors --skip-on-missing-params
+
+# Multi-turn suite
+uv run deepeval test run tests/evals/test_ziro_chat.py --ignore-errors --skip-on-missing-params
+
+# Cheap slice (first N goldens) for fast iteration
+ZIRO_EVAL_LIMIT=12 uv run deepeval test run tests/evals/test_ziro_agent.py --ignore-errors --skip-on-missing-params
+```
+
+Scores land in `.deepeval/.latest_test_run.json` (parse
+`['testRunData']['testCases']`, dedupe `metricsData` by name).
+
+### Judge backends
+
+The judge is selected in `tests/evals/metrics.py`:
+
+- **Claude Code sessions** (default) — `from claude_session_model import
+  make_claude_judge as make_judge`. Each metric scores via a headless
+  `claude -p` session: **$0 API** (rides your Claude Code auth), but eats Claude
+  quota and needs the `claude` CLI installed + logged in. `ClaudeSessionEvalModel`
+  runs from a neutral cwd with `--strict-mcp-config --disallowedTools "*"`
+  (~20s/call). Knobs: `ZIRO_EVAL_CLAUDE_MODEL` (default `sonnet`),
+  `ZIRO_EVAL_CLAUDE_TIMEOUT`, `ZIRO_EVAL_CLAUDE_BIN`.
+- **OpenRouter** — swap the import to `from judge import make_judge`. Fast HTTP,
+  bills OpenRouter. Knobs: `ZIRO_EVAL_JUDGE_MODEL` (default
+  `deepseek/deepseek-v4-flash`), `ZIRO_EVAL_JUDGE_REASONING`.
+
+### Env knobs
+
+| Var | Purpose |
+|---|---|
+| `ZIRO_EVALS=1` | **Required** — un-skips suite collection |
+| `ZIRO_EVAL_MODEL` | Agent-under-test model. `minimax/minimax-m3` = baseline; `@preset/...` for cheap; unset = agent's own pinned model |
+| `ZIRO_EVAL_LIMIT` | Score only the first N goldens |
+| `ZIRO_EVAL_TURN_TIMEOUT` | Per-turn seconds (default **300**). Flailing goldens can exceed it → raise to e.g. `600` or they fail as timeouts |
+| `ZIRO_EVAL_SPAN_TEXT_CAP` / `ZIRO_EVAL_SPAN_LIST_CAP` | Clamp trace span text/list size so a long turn's trace stays under the judge's request limit |
+
+### Gotchas
+
+- **Never raw `pytest`** — use `deepeval test run`; collection is gated on `ZIRO_EVALS=1`.
+- **Serial only.** No `-n` / `--num-processes` — parallel clobbers results (duplicate metrics, partial recording).
+- **Results persist only at suite end.** Killing a run mid-suite saves nothing; a crash during the final summary loses them too.
+- **Build `data/faiss_docs` first** (`.md` ingestion) or the agent flails and every trace metric tanks.
+- **Per-turn timeout is 300s.** A legitimately slow (flailing) golden that exceeds it fails as a timeout — raise `ZIRO_EVAL_TURN_TIMEOUT`.
+- **Claude judge** needs the `claude` CLI authenticated; it's slow (subprocess per metric) and consumes Claude quota.
+- **Windows UTF-8** — `conftest.py` reconfigures stdout to UTF-8 so deepeval's summary (which prints `⚠`) doesn't die with `UnicodeEncodeError` on a cp1252 console.
