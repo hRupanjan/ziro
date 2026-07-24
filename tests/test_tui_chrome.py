@@ -242,3 +242,18 @@ def test_terminal_title_defaults_to_ziro(monkeypatch):
     # Bind the method to our mock object
     ZiroTUI._set_terminal_title(app)
     assert app.title == "ziro"
+
+
+async def test_terminal_title_osc_written_to_driver(monkeypatch):
+    """Textual never writes the OS terminal title itself, so we emit OSC 0 through
+    the driver. Assert the escape actually reaches it."""
+    from tests.test_tui import _FakeRunner
+    from app.tui.app import ZiroTUI
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        written: list[str] = []
+        monkeypatch.setattr(app._driver, "write", written.append)
+        app._set_terminal_title()
+        assert any(w.startswith("\x1b]0;ziro") and w.endswith("\x07") for w in written), written
