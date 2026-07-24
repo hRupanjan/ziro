@@ -13,6 +13,17 @@ Dataset lives in tests/evals/.dataset.json (single-turn) and
 """
 
 import os
+import sys
+
+# deepeval's end-of-run summary table prints non-ASCII (⚠, …); on Windows the
+# redirected stdout defaults to cp1252 and the whole run dies with
+# UnicodeEncodeError *after* scoring — taking the results-json write with it.
+# Force UTF-8 so the summary renders and results persist.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
 
 if not os.getenv("ZIRO_EVALS"):
     collect_ignore_glob = ["test_*"]
