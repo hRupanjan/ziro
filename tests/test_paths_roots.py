@@ -8,6 +8,11 @@ import-time snapshots and are asserted only for their dev-checkout value.
 Dev-checkout invariant: this repo has a `pyproject.toml` at PACKAGE_ROOT, so
 with no env overrides every root collapses to the repo root — F19a is a
 zero-behavior-change refactor in a dev checkout.
+
+One wrinkle: the repo also ships a checked-in `.ziro/` (it dogfoods ziro on
+itself), which `find_project_root()` discovers. A discovered project wins over
+the dev-checkout fallback, so per-project data resolves to `<repo>/.ziro/data`
+while the per-user sinks still collapse to `<repo>/data`.
 """
 from __future__ import annotations
 
@@ -37,7 +42,9 @@ def test_dev_checkout_collapses_all_roots(monkeypatch) -> None:
     monkeypatch.delenv("ZIRO_HOME", raising=False)
     monkeypatch.delenv("ZIRO_WORKSPACE", raising=False)
     assert paths.resolve_workspace_root() == paths.PACKAGE_ROOT
-    assert paths.resolve_workspace_data_dir() == paths.PACKAGE_ROOT / "data"
+    # The checked-in `.ziro/` makes the repo a discovered project, so per-project
+    # data lives under it; the per-user sinks still collapse to the repo root.
+    assert paths.resolve_workspace_data_dir() == paths.PACKAGE_ROOT / ".ziro" / "data"
     assert paths.resolve_user_data_dir() == paths.PACKAGE_ROOT / "data"
     assert paths.resolve_models_dir() == paths.PACKAGE_ROOT / "data" / "models"
 
@@ -50,7 +57,7 @@ def test_ziro_home_redirects_user_data(monkeypatch, tmp_path: Path) -> None:
     assert paths.resolve_models_dir() == home.resolve() / "models"
     # Per-project data is NOT redirected by ZIRO_HOME.
     monkeypatch.delenv("ZIRO_WORKSPACE", raising=False)
-    assert paths.resolve_workspace_data_dir() == paths.PACKAGE_ROOT / "data"
+    assert paths.resolve_workspace_data_dir() == paths.PACKAGE_ROOT / ".ziro" / "data"
 
 
 def test_ziro_workspace_redirects_project_data(monkeypatch, tmp_path: Path) -> None:

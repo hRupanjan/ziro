@@ -37,6 +37,9 @@ data/mcp_oauth/
 data/model_catalog.json
 data/models/
 data/*
+# Per-project runtime data — the repo dogfoods ziro on itself, so the checked-in
+# .ziro/ makes it a discovered project and its data sink lands here.
+.ziro/data/
 *.log
 snapshot_report.html
 data/threads.json
