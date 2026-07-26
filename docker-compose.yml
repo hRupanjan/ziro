@@ -30,7 +30,7 @@ services:
       SEARXNG_BASE_URL: "http://localhost:8080/"
     restart: unless-stopped
 
-  # F10 sandbox image for the `researcher_docker` agent's run_shell. Build-only —
+  # F10 sandbox image for run_shell in `mode: sandbox`. Build-only —
   # the `build` profile keeps it out of `docker compose up`. Build it with:
   #   docker compose build pdf-sandbox      (tags ziro-pdf:latest)
   pdf-sandbox:

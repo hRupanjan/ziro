@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 
-SHIPPED = ["default", "researcher", "researcher_docker"]
+SHIPPED = ["default", "researcher", "analyst"]
 
 
 @pytest.mark.parametrize("agent_id", SHIPPED)

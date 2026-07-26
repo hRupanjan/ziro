@@ -117,7 +117,7 @@ def test_switch_worker_refreshes_sidebar():
     import types
 
     tui = object.__new__(app_mod.ZiroTUI)
-    tui.runner = types.SimpleNamespace(thread_id="u1_life_coach_abcd1234")
+    tui.runner = types.SimpleNamespace(thread_id="u1_researcher_abcd1234")
     tui._deferred_actions = []
     tui._busy = True
 
@@ -133,7 +133,7 @@ def test_switch_worker_refreshes_sidebar():
     async def _switched() -> None:
         pass
 
-    asyncio.run(tui._switch_worker(_switched(), "agent → life_coach", clear=True))
+    asyncio.run(tui._switch_worker(_switched(), "agent → researcher", clear=True))
     assert refreshed == [True]
 
 

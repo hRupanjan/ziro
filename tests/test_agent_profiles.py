@@ -17,7 +17,7 @@ def _fakes() -> list[AgentProfile]:
     return [
         AgentProfile(agent_id="default", name="Generalist", description="", config_dir=None),
         AgentProfile(
-            agent_id="researcher_docker", name="Researcher (Docker sandbox)",
+            agent_id="researcher", name="Researcher (host shell)",
             description="", config_dir=None,
         ),
     ]
@@ -36,7 +36,7 @@ def test_resolves_by_meta_name(monkeypatch):
 def test_resolves_by_name_case_insensitively(monkeypatch):
     monkeypatch.setattr(ap, "all_agent_profiles", _fakes)
     assert get_agent_profile("generalist").agent_id == "default"
-    assert get_agent_profile("researcher (docker sandbox)").agent_id == "researcher_docker"
+    assert get_agent_profile("researcher (host shell)").agent_id == "researcher"
 
 
 def test_exact_id_wins_over_name_collision(monkeypatch):
@@ -57,7 +57,7 @@ def test_unknown_lists_names_and_ids(monkeypatch):
 def test_list_agent_profiles_filtered_by_flavour():
     from ziro.core.agent_profiles import list_agent_profiles
     ids = {p.agent_id for p in list_agent_profiles(flavour="research")}
-    assert ids == {"researcher", "researcher_docker", "analyst", "writer"}
+    assert ids == {"researcher", "analyst", "writer"}
     ids_chat = {p.agent_id for p in list_agent_profiles(flavour="chat")}
-    assert ids_chat == {"default", "life_coach"}
+    assert ids_chat == {"default"}
     assert len(list_agent_profiles(flavour=None)) >= 3  # unfiltered

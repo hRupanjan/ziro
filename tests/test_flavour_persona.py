@@ -87,11 +87,11 @@ def test_compose_soul_flavour_leads_with_role_note():
     from ziro.graph.nodes import compose_soul
 
     fl = _flavour()
-    result = compose_soul("You are a helpful life coach.", fl, True)
+    result = compose_soul("You are a helpful assistant.", fl, True)
 
     assert result.startswith("You are a rigorous research assistant.")
     assert (
-        "Your role in this research workspace: You are a helpful life coach."
+        "Your role in this research workspace: You are a helpful assistant."
         in result
     )
 
@@ -99,9 +99,9 @@ def test_compose_soul_flavour_leads_with_role_note():
 def test_compose_soul_no_flavour_returns_agent_soul_unchanged():
     from ziro.graph.nodes import compose_soul
 
-    result = compose_soul("You are a helpful life coach.", None, True)
+    result = compose_soul("You are a helpful assistant.", None, True)
 
-    assert result == "You are a helpful life coach."
+    assert result == "You are a helpful assistant."
 
 
 def test_compose_soul_no_flavour_ctx_returns_agent_soul_unchanged():
@@ -110,9 +110,9 @@ def test_compose_soul_no_flavour_ctx_returns_agent_soul_unchanged():
     from ziro.graph.nodes import compose_soul
 
     fl = _flavour()
-    result = compose_soul("You are a helpful life coach.", fl, False)
+    result = compose_soul("You are a helpful assistant.", fl, False)
 
-    assert result == "You are a helpful life coach."
+    assert result == "You are a helpful assistant."
 
 
 def test_compose_soul_empty_agent_soul_omits_role_line():
@@ -130,9 +130,9 @@ def test_compose_soul_flavour_without_persona_returns_agent_soul_unchanged():
     from ziro.graph.nodes import compose_soul
 
     fl = _flavour(persona="")
-    result = compose_soul("You are a helpful life coach.", fl, True)
+    result = compose_soul("You are a helpful assistant.", fl, True)
 
-    assert result == "You are a helpful life coach."
+    assert result == "You are a helpful assistant."
 
 
 def test_make_agent_node_prompt_uses_flavour_persona_on_top_level_turn(
@@ -158,7 +158,7 @@ def test_make_agent_node_prompt_uses_flavour_persona_on_top_level_turn(
     node, fake_llm = _make_node(
         nodes_mod,
         tmp_path,
-        agent_config={"soul_prompt": "You are a helpful life coach."},
+        agent_config={"soul_prompt": "You are a helpful assistant."},
     )
 
     from ziro.core.flavour_runtime import set_active_flavour
@@ -172,6 +172,6 @@ def test_make_agent_node_prompt_uses_flavour_persona_on_top_level_turn(
     system_msg = next(m for m in call_args if isinstance(m, SystemMessage))
     assert "You are a rigorous research assistant." in system_msg.content
     assert (
-        "Your role in this research workspace: You are a helpful life coach."
+        "Your role in this research workspace: You are a helpful assistant."
         in system_msg.content
     )

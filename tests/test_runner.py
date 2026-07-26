@@ -462,7 +462,7 @@ async def test_switch_agent_keeps_flavour_scoped_memory_key(monkeypatch):
     r._config = r._build_config()
     assert r._config["configurable"]["flavour"] == "research"
 
-    new_profile = _FakeProfile(agent_id="researcher_docker")
+    new_profile = _FakeProfile(agent_id="analyst")
     import ziro.core.agent_profiles as ap
 
     monkeypatch.setattr(ap, "get_agent_profile", lambda aid: new_profile)
@@ -472,9 +472,9 @@ async def test_switch_agent_keeps_flavour_scoped_memory_key(monkeypatch):
 
     monkeypatch.setattr(r, "_rebuild", fake_rebuild)
 
-    await r.switch_agent("researcher_docker")
+    await r.switch_agent("analyst")
 
-    assert r._config["configurable"]["agent_id"] == "researcher_docker"
+    assert r._config["configurable"]["agent_id"] == "analyst"
     assert r._config["configurable"]["flavour"] == "research"  # unchanged
 
 
@@ -537,13 +537,13 @@ def test_turn_runner_out_of_flavour_agent_falls_back_to_flavour_default():
 
 def test_turn_runner_in_flavour_agent_is_kept():
     """The guard is a no-op when the requested agent IS a flavour member —
-    research lists [researcher, researcher_docker], so --agent researcher_docker
-    stays researcher_docker."""
+    research lists [researcher, analyst, writer], so --agent analyst
+    stays analyst."""
     from ziro.runtime.runner import TurnRunner
 
-    r = TurnRunner("u", agent="researcher_docker", thread_id="t", interactive=False,
+    r = TurnRunner("u", agent="analyst", thread_id="t", interactive=False,
                    flavour="research")
-    assert r.profile.agent_id == "researcher_docker"
+    assert r.profile.agent_id == "analyst"
 
 
 async def test_switch_agent_enforces_flavour_membership(monkeypatch):
@@ -568,8 +568,8 @@ async def test_switch_agent_keeps_in_flavour_agent(monkeypatch):
         pass
 
     monkeypatch.setattr(r, "_rebuild", fake_rebuild)
-    await r.switch_agent("researcher_docker")  # in-flavour → unchanged
-    assert r.profile.agent_id == "researcher_docker"
+    await r.switch_agent("analyst")  # in-flavour → unchanged
+    assert r.profile.agent_id == "analyst"
 
 
 # ---------------------------------------------------------------------------

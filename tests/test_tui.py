@@ -1076,8 +1076,8 @@ async def test_agent_suggestions_show_names_insert_ids():
         assert "Generalist" in sug.last_text
         assert "Researcher" in sug.last_text
         # typing the id narrows correctly
-        sug.update_for("/agent life_coach")
-        assert sug.matches == ["/agent life_coach"]
+        sug.update_for("/agent researcher")
+        assert sug.matches == ["/agent researcher"]
         # and typing the NAME resolves to the right id
         sug.update_for("/agent generalist")
         assert sug.matches == ["/agent default"]
@@ -2447,14 +2447,13 @@ async def test_agent_type_ahead_suggestions_filter_to_active_flavour():
         await pilot.pause()
         # The method feeding the "agent" arg provider is flavour-scoped + dynamic.
         ids = {aid for _name, aid in app._agent_arg_choices()}
-        assert ids == {"researcher", "researcher_docker", "analyst", "writer"}
+        assert ids == {"researcher", "analyst", "writer"}
         # And it is actually wired into the live suggestion widget: driving the
-        # real "/agent " type-ahead yields only those two, never `default`.
+        # real "/agent " type-ahead yields only those three, never `default`.
         sugg = app.query_one(CommandSuggestions)
         matches = sugg.update_for("/agent ")
         assert set(matches) == {
             "/agent researcher",
-            "/agent researcher_docker",
             "/agent analyst",
             "/agent writer",
         }

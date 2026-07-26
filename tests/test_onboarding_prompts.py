@@ -346,6 +346,6 @@ def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):
     went_back = prompts._agent_console(state)
     assert went_back is False
     out = capsys.readouterr().out
-    assert "(researcher)" in out and "(researcher_docker)" in out
+    assert "(researcher)" in out and "(analyst)" in out
     assert "(default)" not in out  # out-of-flavour agent never listed
-    assert state.agent_id in {"researcher", "researcher_docker", "analyst", "writer"}
+    assert state.agent_id in {"researcher", "analyst", "writer"}

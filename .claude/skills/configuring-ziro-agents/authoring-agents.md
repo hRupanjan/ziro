@@ -265,7 +265,7 @@ ziro/flavours/research/
 name: research
 description: Rigorous, source-grounded research workspace.
 default_agent: researcher            # the agent that runs when none is picked
-agents: [researcher, researcher_docker]   # which agents this flavour exposes
+agents: [researcher, analyst]        # which agents this flavour exposes
 shared_policies:                     # optional: policy overlay for ALL members
   guardrails_policy.yaml:
     enable_input_guard: false

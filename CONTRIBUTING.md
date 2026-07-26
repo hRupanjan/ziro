@@ -202,9 +202,8 @@ skipped by the trust gate.
 That layering is why you can override or add agents for an installed ziro without
 touching the package: drop files under `~/.ziro/agents/<id>/`.
 
-**Shipped agents**: `default` (the autonomous Generalist), `life_coach`,
-`researcher` (host shell plus web, lighter guardrails), `researcher_docker` (same
-persona, `run_shell` in Docker-sandbox mode). Flavour teams add `product_manager`
+**Shipped agents**: `default` (the autonomous Generalist) and `researcher`
+(host shell plus web, lighter guardrails). Flavour teams add `product_manager`
 and `architect` (read-only) plus `coder` for engineering, and `analyst` plus
 `writer` for research. `ziro/agents/registry.yaml` records only the default; if
 it is disabled, the first enabled agent is used.

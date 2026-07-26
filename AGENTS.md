@@ -126,8 +126,7 @@ persona + running compaction summary into the system prompt each call.
   `ZIRO_LLM_PROVIDER`/`openrouter`).
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
-  writes/shell), `life_coach`, `researcher` (host shell + web, autonomous), `researcher_docker`
-  (Docker-sandbox `run_shell`, doc/example only). Flavour teams: **engineering** `product_manager`/
+  writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/
   `architect` (read-only: `permissions.yaml` denies `fs_write:*`+`shell:*`) + `coder` (full autonomous
   build); **research** `analyst` (autonomous host shell) + `writer` (shell denied, writes allowed).
 - **Gotcha — `agents/solver/` and `agents/tester/` are NOT agents.** They are `enabled: false` config-only
@@ -365,8 +364,8 @@ per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a 
 - **Always-on safety**: `timeout_s` + process-tree kill (`taskkill /T` / `killpg`); output capped twice;
   env scrubbed to `env_passthrough` only. **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
   wired in `hooks.yaml` matcher `*run_shell`) → `data/audit/shell-audit.jsonl` + `tool_audit` table.
-  Shipped opt-ins: `researcher` (host) / `researcher_docker` (sandbox, image `ziro-pdf:latest`,
-  `docker compose build pdf-sandbox`).
+  Shipped opt-in: `researcher` (host). Sandbox mode ships the image `ziro-pdf:latest`
+  (`docker compose build pdf-sandbox`) for any agent that sets `mode: sandbox`.
 - Windows note: `create_subprocess_shell` can't pin a non-cmd shell — bash mode sidesteps via
   `create_subprocess_exec`. Sandbox mounts fixed POSIX `/work`.
 

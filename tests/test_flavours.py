@@ -215,4 +215,4 @@ def test_bundled_flavours_are_chat_research_safe():
     names = {f.name for f in all_flavours()}
     assert {"chat", "engineering", "research", "safe"} <= names
     research = next(f for f in all_flavours() if f.name == "research")
-    assert set(research.agents) == {"researcher", "researcher_docker", "analyst", "writer"}
+    assert set(research.agents) == {"researcher", "analyst", "writer"}
