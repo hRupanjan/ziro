@@ -38,7 +38,7 @@ def _snapshots_linux_only(request):
     tests/test_*_snapshots.py --snapshot-update`` on Linux), so any ``snap_compare``
     test would spuriously fail on a Windows/macOS dev machine. Skip them off Linux;
     CI (Linux) still runs them. Regenerate baselines on Linux (or WSL) after a UI
-    change. See docs — CLAUDE.md "UI snapshots (Linux-only)"."""
+    change. See docs — AGENTS.md "UI snapshots (Linux-only)"."""
     if "snap_compare" in request.fixturenames and sys.platform != "linux":
         pytest.skip("Textual SVG snapshots run on Linux (CI) only; baselines are Linux-generated")
 

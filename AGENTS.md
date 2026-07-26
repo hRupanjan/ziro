@@ -1,0 +1,513 @@
+# AGENTS.md
+
+Project instructions for any coding agent working in this repo (Claude Code,
+Codex, Cursor, Copilot, ziro itself). This is a **map + gotchas**, not a
+design-doc mirror — deep rationale lives in `docs/` (`docs/planning/`,
+`docs/superpowers/{specs,plans}/`). Feature IDs like F09/F27 index those docs.
+`CLAUDE.md` is a pointer at this file; human contributor docs are in
+`CONTRIBUTING.md`.
+
+**Path convention in this file**: `ziro/<x>` means the on-disk file
+`packages/ziro-core/src/ziro/<x>` (the engine). `app/<x>` means repo-root `app/<x>`
+(the frontends: `main.py`, `cli/`, `commands/`, `tui/`, `onboarding/`). Import paths
+differ from file paths — see the `app.* → ziro.*` alias below.
+
+## Gotchas (hard-won, don't relearn)
+
+First, because this file is size-capped at ingestion and these are the expensive ones to rediscover.
+
+- **`app/<subsystem>/` paths are import-only.** The alias makes `import app.graph` work; the *directory*
+  is `packages/ziro-core/src/ziro/graph/`. Grep/Read there. Genuinely under `app/`: `main.py`, `cli/`,
+  `commands/`, `tui/`, `onboarding/`.
+- **Never write stdout/stderr from the graph bg thread** — froze the TUI (an `/agent` switch).
+- **UI snapshots are Linux-only** (see TUI section). `.vscode/launch.json` regen needs empty `ZIRO_HOME`.
+- **`RunnableConfig` injects ONLY when annotated exactly `RunnableConfig`** — `| None` silently disables
+  it; tests pass config as the 2nd `invoke` arg.
+- **Provider and model resolve as ONE pair**, never independently (a split caused a 404).
+- **A subagent evaluates its OWN F06 policy** — a HITL-gated parent must not allow a shell/write child.
+- **`agents/solver/` and `agents/tester/` are config-only folders**, not selectable agents.
+- **`app/onboarding/` must stay config-free** — importing `ziro.core.config` freezes env at import.
+- **No em-dashes in user-facing text.**
+- **MCP**: per-call invocation timeout in `mcp_client.py` (slow remote once froze turns);
+  `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
+- **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
+
+## Commands
+
+```bash
+uv sync                                    # install deps (incl. local guardrail backends)
+uv sync --group voice-local                # + faster-whisper STT + Piper TTS (optional F11 local voice)
+ziro                                       # first run: in-TUI setup wizard → user/thread/agent pickers → chat
+ziro setup                                 # re-run the setup wizard (prefilled)
+ziro upgrade                               # pip-upgrade installed ziro from its release index (ZIRO_PYPI_HOST)
+python -m app.main --user <U>                          # start chat (Textual TUI on a TTY; rich REPL otherwise)
+python -m app.main --user <U> --agent <A>              # start with a specific agent
+python -m app.main --user <U> --flavour <F>            # scope to a flavour (chat|research|safe|engineering)
+python -m app.main --user <U> --thread <T>             # resume session
+python -m app.main --user <U> --no-tui                 # force plain rich REPL (F12)
+python -m app.main --user <U> --voice                  # push-to-talk voice I/O (F11; needs voice_policy.yaml)
+python -m app.main --user <U> -p "<MSG>" [--json]      # F12 headless: one turn → reply (bare -p reads stdin)
+python -m app.cli.chat_once --user <U> --message <MSG> [--agent <A>] [--json]   # single-shot
+python -m app.cli.chat_once --user <U> --agent <A> --message <MSG> --submit     # F13: enqueue bg job
+python -m app.cli.chat_once --user <U> --status <JOB_ID|all>                     # F13: poll / list jobs
+python -m app.cli.manage_agents list|add|remove|enable|disable|set-default|set-model ...
+python -m app.cli.manage_agents add-subagent <A> --tools a,b --namespaces rag --skills x  # → .subagents/<id>.agent.md
+python -m app.cli.manage_agents remove-subagent <A>
+python -m app.cli.guard_check              # smoke-check the guardrail backends
+ziro plugin list|install|update|remove|enable|disable|info ...   # Track J plugins (consent-gated; --yes|--safe)
+ziro plugin marketplace add|list|remove|search ...              # F35 marketplace registry
+python -m app.cli.run_scenarios            # replay scenario files in tmp/
+python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
+python -m skills.loader                    # index all SKILL.md files (skills/ stays at repo root)
+python -m ziro.tools.indexer               # re-index tool descriptions
+python -m app.cli.startup                  # F24: pre-cache embeddings + spaCy + Llama Guard (launches go HF-offline)
+python -m app.cli.show_graph               # visualize graph (ASCII; --format mermaid|png)
+python -m app.tui.demo                     # scripted TUI demo (torch-free); textual serve for live browser demo
+mypy .                                     # type check
+pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
+docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
+```
+
+## Repo layout — two workspaces, never cross-import
+
+Python (`pyproject.toml`+`uv.lock`, `[tool.uv.workspace] members=["packages/*"]`) and
+JS/TS (`pnpm-workspace.yaml`+`turbo.json`) are managed independently.
+
+```
+apps/docs/                     # @ziro/docs — Mintlify docs (docs.ziro-agent.com); docs.json OWNS the sidebar
+apps/web/                      # @ziro/web — Next.js landing (ziro-agent.com)
+packages/ziro-core/src/ziro/   # the Python engine (import pkg `ziro`; uv workspace member, own pyproject/wheel)
+app/                           # the Python frontends (main.py, tui/, commands/, onboarding/, cli/)
+skills/                        # SKILL.md files, read by path, not imported
+```
+
+- **`app.*` → `ziro.*` alias**: a meta-path finder in `app/__init__.py` redirects every moved
+  `app.<mod>` **import** to the identical `ziro.<mod>` object (one identity, no double-exec) — old
+  `app.*` imports keep working, so never "fix" them by hand. New code imports `ziro.*`.
+  **But the alias is import-only**: `app/graph/`, `app/core/`, `app/tools/`, `app/llm/` etc. do NOT
+  exist on disk — Read/Grep/Glob them under `packages/ziro-core/src/ziro/`. A few real shims survive
+  where a module moved but the CLI path stayed (`app/cli/runner.py` → `ziro.runtime.runner`).
+  `python -m app.<moved>` no longer runs `__main__` (use `python -m ziro.rag.indexer` / `ziro.tools.indexer`).
+- **Install scripts** live ONLY in `apps/web/public/install.{sh,ps1}`, served as `text/plain`
+  (`apps/web/next.config.ts`) so `curl … | bash` works. Not in docs (Mintlify blocks `.sh`) or `scripts/`.
+- **JS scripts**: `pnpm dev|build|check` fan out through turbo; `pnpm docs` runs docs alone.
+- **Phase 3 code-first API**: `ziro.create_agent(...)` (`ziro/agent.py`) builds an agent from pluggable
+  objects (`LLMAdapter`/`GuardrailBackend`/`BaseTool`/`BaseStore`/…) via the frozen `AgentSpec` tree
+  (`ziro/spec.py`); `SpecProfile` adapts a spec to the `AgentProfile` duck-type;
+  `ziro.profiles.load(<id-or-path>)` parses YAML → `AgentSpec`. SDK agents are hermetic: no project
+  config layers, no flavours, plugins/project-memory default OFF.
+
+## Runtime modes (by `DATABASE_URL` env)
+
+- **Dev** (unset): `SqliteStore` (`./data/memories.db`) + `AsyncSqliteSaver` (`./data/checkpoints.db`), FAISS.
+- **Prod** (set): `PostgresStore` + `AsyncPostgresSaver`, PGVector.
+
+## Agent loop (`ziro/graph/graph.py`)
+
+```
+input → [input_guard] → [compaction] → agent node → LLM w/ tools → DynamicToolNode → back to agent
+                                            ├─ empty reply → reprompt (MAX_EMPTY_REPROMPTS)
+                                            ├─ empty persists → reply_fallback
+                                            └─ done → [output_guard] → final
+```
+
+Guards toggle via `guardrails_policy.yaml`, compaction via `compaction_policy.yaml` — conditional nodes.
+A guardrail block routes to END with a refusal, no LLM call. The agent node injects long-term memories +
+persona + running compaction summary into the system prompt each call.
+
+## Multi-agent + flavours
+
+- **Per-agent folders** `ziro/agents/<id>/`: self-contained `agent_config.yaml`, `tool_policy.yaml`,
+  `mcp_servers.yaml`, `guardrails_policy.yaml`, `compaction_policy.yaml`, `permissions.yaml`,
+  `modes_policy.yaml`, `meta.yaml` (`name`/`description`/`enabled`/`model`/`provider`), plus optional
+  policy files below. Missing file → built-in defaults. Resolution most-specific-first:
+  `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → bundled. Per-agent **on/off** (`enabled`),
+  **model** (`meta.yaml model`, else `OPENROUTER_MODEL`), **provider** (`meta.yaml provider`, else
+  `ZIRO_LLM_PROVIDER`/`openrouter`).
+- **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
+- **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
+  writes/shell), `life_coach`, `researcher` (host shell + web, autonomous), `researcher_docker`
+  (Docker-sandbox `run_shell`, doc/example only). Flavour teams: **engineering** `product_manager`/
+  `architect` (read-only: `permissions.yaml` denies `fs_write:*`+`shell:*`) + `coder` (full autonomous
+  build); **research** `analyst` (autonomous host shell) + `writer` (shell denied, writes allowed).
+- **Gotcha — `agents/solver/` and `agents/tester/` are NOT agents.** They are `enabled: false` config-only
+  folders that exist so the same-named *subagents* resolve a `permissions.yaml` through the layer walk
+  (subagent profiles have `config_dir=None`, but per-file resolution still checks `agents/<id>/<file>`).
+- **`AgentProfile`** (`ziro/core/agent_profiles.py`) resolves per-agent config with root fallback;
+  `select_profile()` picks which agent runs + enforces `enabled`; `list_agent_profiles(flavour=)` /
+  `all_/get_agent_profile` enumerate. Subagents: `all_/list_/get_subagent_profile` from `.subagents/`.
+- **Memory isolation** keyed `("memory", user_id, flavour or agent_id)` — a flavour shares one store
+  across its agents (`ziro/graph/nodes.py`, `save_memory` tool). No flavour → falls back to `agent_id`.
+- **Flavours** = top-level container chosen ONCE at launch (before user/agent/thread), scoping visible
+  agents + threads + one shared memory + a policy overlay. Bundled: `chat`/`engineering`/`research`/`safe`.
+  Folder `ziro/flavours/<name>/` = `flavour.yaml` + optional `persona.md`. `persona.md` becomes the
+  **dominant voice** for member agents (`compose_soul` in nodes.py, top-level turns only). Modules
+  `ziro/core/{flavours,flavour_runtime,flavour_apply}.py`. **Not switchable mid-chat** — no `/flavour`
+  command (in `RETIRED_COMMANDS`); relaunch to change. `--flavour` on `main.py`/`chat_once.py`;
+  `Step.FLAVOUR` between USER and THREAD. Threads carry a `flavour` field; every picker filters by it.
+  Design: `docs/superpowers/specs/2026-07-05-flavour-{core,persona}-design.md`.
+
+## Execution modes (`ziro/modes/`, `modes_policy.yaml`)
+
+Per-agent, config-driven overlay **on top of** the F06 permission layer — modes only re-shape
+`deny`/`ask`/`allow` globs, no graph-topology or `AgentState` change. `ModeSpec` presets:
+`passthrough`/`readonly`/`confirm`/`auto`, each with a `note` injected into the system prompt and a
+`badge_color` the TUI renders. Shipped in `agents/default/modes_policy.yaml`: `normal` (passthrough),
+`plan` (readonly + `plan_gate`, `exec_mode: ask`), `auto` (no confirmation), `ask` (confirm per call).
+`plan_gate: true` registers `exit_plan_mode(plan=…)` — calling that tool is the ONLY approved exit from
+plan mode; a plan written as prose strands the turn. `mutating_globs` (default `fs_write:*`, `shell:*`)
+defines what `readonly`/`confirm` clamp. Enforcement lives in `ziro/permissions/mode.py`.
+
+## Progressive tool loading
+
+Three tiers: **core** (bound every turn, `tool_policy.yaml core_tools`), **meta** (always bound:
+`search_tools`/`load_tools`/`list_tools`/`unload_tools`), **deferred** (registered but not bound until
+`load_tools([...])`). Discovery: `search_tools("kw")` → `load_tools([...])` → call. Activated tools
+persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_tools`.
+
+## Tools available to the LLM
+
+| Tool | Tier / ns | Purpose |
+|---|---|---|
+| `search_rag(q)` | Core | Semantic search over indexed docs |
+| `search_skills(q)` / `load_skill_ref(skill,file)` | Core | Search SKILL.md; load a skill's ref file on demand |
+| `save_memory(content, scope?, name?, desc?)` | Core | Persist a fact; `scope="user"` (store) or `"project"` (file) |
+| `load_project_memory(name)` | Core | Load a project-memory fact body by name |
+| `write_todos` / `update_todo` | Core (`tasks`) | F08 todo list; returns `Command`; renders in TUI side pane |
+| `request_handoff(reason)` | Core (`handoff`) | F07: pause turn for a human, inject their reply |
+| `ask_user_question(qs)` | Core (`clarify`) | Pause to ask 1-4 structured questions |
+| `exit_plan_mode(plan)` | Core, when `plan_gate` | The only approved exit from plan mode |
+| `search_tools`/`load_tools`/`list_tools`/`unload_tools` | Meta | Progressive-loading discovery surface |
+| `spawn_subagent(id,task)` / `dispatch_subagents(tasks)` | Deferred (`subagent`) | Delegate isolated subtask; fan-out gated by `enable_parallel` |
+| `spawn_subagent_bg`/`read_subagent_bg`/`kill_subagent_bg` | Deferred (`subagent`) | Background delegation; TUI-only async, headless→blocking |
+| `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript (capped) |
+| `web_fetch(url)` | Deferred (`webfetch`) | Fetch http/https, cleaned text, SSRF-guarded |
+| `web_search(q, max?)` | Deferred (`websearch`) | Ranked results; backend `duckduckgo` (keyless) or `searxng` |
+| `run_shell(cmd, cwd?)` | Deferred (`shell`) | Host/sandbox shell; blocks (see Shell section for the gate chain) |
+| `run_shell_bg`/`read_shell_bg`/`kill_shell_bg` | Deferred (`shell`) | Background exec; `bg_N` handle; NOT subject to `timeout_s` |
+| `read_file`/`grep`/`glob_files` | Core (`fs`) | Read numbered lines / regex search / glob; path-confined, binary-safe |
+| `write_file`/`edit_file` | Deferred (`fs_write`) | F27 mutating writes, byte-capped. Separate ns so F06 `ask`s on writes |
+
+Each subsystem has a matching `<ns>_policy.yaml`. `/tasks` lists a thread's running bg tasks
+(shells + subagents); read-only, safe mid-turn.
+
+## Subagents (F09) — context isolation by delegation
+
+Parent spawns a child via `spawn_subagent`: a fresh `build_graph` on a namespaced thread
+(`{parent}::sub::{id}::{n}`) with its own persona, empty history, **restricted** toolset, folding back
+one compact `ToolMessage`. Reuses `AgentProfile`+`build_graph` (`ziro/subagents/orchestrator.py`,
+process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
+
+- **Single-file defs** `ziro/agents/.subagents/<id>.agent.md` (frontmatter + Markdown body = system_prompt;
+  parsed by `ziro/core/agent_md.py`). Frontmatter: `name`/`description`/`enabled`/`model`/`soul`, tool
+  surface (`tools:` qualified + `ns:*`, `namespaces:` bare), scoped `skills:` allowlist. Dot-prefixed dir
+  → **spawn-only, never in the picker**. Shipped: `scout`, `solver`, `reflector`, `reviewer` (read-only),
+  `tester` (shell+fs_write), `doc_writer` (fs_write), `fact_checker` (read+web), `summarizer` (read-only).
+- **Permission inheritance** = **intersection** of child's tool policy and parent's current rights (never
+  widens). Enforced by `ToolRegistry.view(allowed)` + an `allow=` predicate in the meta-tools.
+- **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
+  (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `enable_background`/
+  `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
+- **Background**: poll (`spawn_subagent_bg`→`sub_N`, `read/kill_subagent_bg`) plus push (`on_subagent_done`
+  sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice; `auto_reinvoke` on ⇒ event-driven
+  turn fires unprompted). Headless→blocking. Reaped on thread teardown (`close_subagent_bg`).
+  Rich REPL is poll-only.
+- **Model/provider**: child runs on the session's ACTIVE provider (`configurable["provider"]`); candidates
+  resolved by `orchestrator.resolve_subagent_run_config` (subagent `.agent.md` pin → parent
+  `model_defaults` → `${EXECUTION_MODEL}` tier), walked with **failover** on error. **Model tiers**
+  `planning`/`execution`/`fast_execution` (`ziro/llm/model_tiers.py` + `ziro/state/env_store.py`,
+  `<PROVIDER>_<TIER>_MODEL`, collapse to `<PROVIDER>_MODEL`); `${TIER_MODEL}` usable in any `model:` field.
+- **State**: `AgentState.subagent_runs` (append+dedupe ledger; full transcripts in store under
+  `("subagent_runs", parent_thread)`). Wiring: `register_subagent_tools(...)` (ns `subagent`). Docs:
+  `docs/superpowers/{specs,plans}/2026-07-24-background-subagents*.md`.
+
+## Autonomous-agent security posture (lethal-trifecta containment)
+
+`researcher`/`coder`/`analyst` run shell+write with `default_action: allow`, no per-call HITL. Autonomy
+bought back with deterministic, HITL-free containment:
+
+- **Segment ingress**: shell/write agents do NOT hold web tools (`web_search`/`web_fetch` disabled for
+  `coder`+`analyst` via flavour `policies:` overlay + removed from `core_tools`). Read-only teammates hold
+  web and pass vetted material via shared flavour memory.
+- **Deterministic backstops**: `FsConfig.deny_paths` (library default, every agent) refuses `fs_write` to
+  the control plane — secrets (`.env`,`*.key`,`*.pem`,ssh), `*_policy.yaml`, `permissions.yaml`,
+  `hooks.yaml`, `.git`, `.github`, `.ziro`. `coder`/`analyst` `shell_policy.yaml` add a `deny` regex (on
+  top of `ShellGate.DEFAULT_DENY`) for residual exfil shapes (`nc`,`scp`,`sftp`,`git push`,`/dev/tcp`,
+  `~/.ssh`,`~/.aws/credentials`,`/etc/shadow`). Plus always-on `egress_guard`/`shell_loop_guard`/
+  `verification_loop_guard` hooks, `confine:true`, env scrub.
+- **HITL-boundary invariant**: a subagent evaluates its OWN F06 policy, so a child can drop a parent's
+  `ask` gate. A HITL-gated agent must NOT list a shell/write-capable child in `allowed_children`.
+  `default` pins `[scout, fact_checker, reflector, reviewer, summarizer]` (read-only). `[]` = bypass, never use.
+- Coverage: `tests/test_autonomous_agent_hardening.py`.
+
+## LLM adapter & provider registry (`ziro/llm/`)
+
+Graph is provider-agnostic. Top level = cross-provider infra only; each provider self-contained under
+`ziro/llm/providers/<name>/` (a new provider = new folder + one registry line). Live+registered:
+`openrouter` (default), `anthropic`, `openai`. Unknown provider fails fast, no silent fallback.
+
+- `adapter.py` `LLMAdapter` ABC over a LangChain `Runnable` (`invoke`/`ainvoke`/`stream`/`astream`,
+  immutable `bind_tools()`, `context_window()`/`max_output_tokens()`/`supports()`).
+  `models.py` normalized contracts (`Connection`, `GenParams`, `ProviderSpec`). `registry.py` is the one
+  central place (`get_provider()`, `build_adapter(provider,*,model,...)`). `capabilities.py` is the
+  provider-neutral facade over each provider's live model catalog, TTL+disk cached.
+- **Torch-free reads**: `adapter_loader` is a lazy thunk — reading a spec or a capability never imports
+  the heavy SDK; only `build_adapter` loads it.
+- **Custom providers** (`ziro/llm/custom.py`): user labels in `~/.ziro/custom_providers.json`
+  (`{style: openai|anthropic, base_url, headers, models}`), each minted as a first-class `ProviderSpec`
+  reusing the native adapter named by `style`. Tolerant — bad entry/collision skipped, never fatal.
+- **`ziro/core/config.py`** stays a thin wrapper: `get_llm()`/`get_agent_llm()`/`get_summary_llm()`/
+  `get_reflection_llm()` resolve env precedence + `profile.provider`, then delegate to `build_adapter`.
+  Global default `ZIRO_LLM_PROVIDER` (unknown→openrouter). Cross-provider knobs `ZIRO_*`
+  (`ZIRO_REASONING_EFFORT`/`ZIRO_MAX_RETRIES`/`ZIRO_RETRY_BASE_DELAY`, `OPENROUTER_*` back-compat).
+- **Provider↔model coupling**: resolve as ONE pair, never independent (a split caused a 404). Explicit
+  model wins + carries its provider (`capabilities.provider_of_model`); else provider-first
+  (`config.compatible_model`). TUI `/model`/`/settings` provider switch persists to `threads.json`
+  (`threads_index.set_thread_llm`), restored on resume; rich REPL not yet provider-aware. Docs:
+  `docs/superpowers/specs/2026-07-0{2,3,7,8}-*.md`.
+
+## Context compaction (`ziro/compaction/`, `compaction_policy.yaml`)
+
+`compaction` node runs once/turn at a clean boundary (between input_guard and agent). If the whole request
+(system+summary+tool schemas+messages) exceeds `trigger_pct` of the usable input budget, it picks an
+orphan-safe split, folds the dropped span into a **running summary** (rides in the system prompt via
+`AgentState.running_summary`, survives trim + `--thread` resume), emits `RemoveMessage`. `keep_recent_min`
+always kept verbatim. Budget math is model-aware via the OpenRouter catalog
+(`ziro/llm/providers/openrouter/catalog.py`, disk-cached `data/model_catalog.json` TTL 24h; miss →
+`default_context_window`). Strategies: `hybrid` (summarize) / `trim` (drop). Tool-output cap
+(`max_tool_message_tokens`/`_pct`, `_cap_tool_text`) applies even with compaction off. Design:
+`docs/chat-compression.md`.
+
+## Fast startup (F24/F26) — "defer, don't degrade"
+
+UI paints in ~1.6s; the engine builds torch-free on a bg thread (~5s); torch (~5.7s) loads on the warm
+thread / first guarded turn. No consumer ever returns a degraded result — it *waits* for the real model.
+
+- **HF offline** `ziro/_hf_bootstrap.py` (first, before any `huggingface_hub` import) sets `HF_HUB_OFFLINE`
+  only when the embeddings model is cached (or `ZIRO_EMBEDDINGS_OFFLINE=1`). Fresh machine downloads once.
+- **`EmbeddingsProvider`** (`ziro/core/embeddings.py`) — process singleton (`cold`/`warming`/`ready`/
+  `failed`), warmed on a daemon thread. `get_embeddings()` **blocks-until-ready**, never a stub.
+  Keyword/substring fallbacks fire ONLY on permanent `FAILED`, never during warmup.
+- **Torch-free shell**: `import app.main` / `app.tui.app` stay torch-free (subprocess-guarded).
+  `app/main.py:_defer_transformers()` blocks the `transformers` import while the bg thread builds the graph
+  (langchain_core skips its eager GPT-2 tokenizer; app counts tokens with tiktoken).
+  `ziro/guardrails/backends.py` imports `transformers.pipeline` lazily. Input typed before ready is
+  **queued** and drains in order. Docs: `docs/planning/2{4,6}-*.md`.
+
+## Onboarding + session pickers (F28)
+
+`ziro` walks: setup wizard → user/thread/agent pickers → chat, as full-screen Textual screens on the
+instant shell. `ziro setup` re-opens the wizard.
+
+- **`app/onboarding/`** — torch-free AND **config-free** (never import `ziro.core.config`; it freezes env
+  at import). `flow.py` holds `FlowState`/`compute_steps()`/`finalize()`, the pure decision fn both
+  renderers drive. Backing state lives in `ziro/state/`; screens in `app/tui/screens/` (`wizard.py`,
+  `pickers.py` — reused by the launch flow AND in-chat `/user`/`/thread`/`/agent`).
+- **State files**: `~/.ziro/.env`, `~/.ziro/users.json`, `<DATA_DIR>/threads.json` (thread meta;
+  checkpoints own content).
+- **Launch order** `compute_steps()`: `wizard` (missing key / forced) → `user` → `flavour` (≥2) → `thread`
+  (if any) → `agent` (new thread + ≥2 enabled). Skip-when-trivial throughout. Headless
+  (`-p`/`--json`/`chat_once`) never runs wizard/pickers — resolves `--user`/`last_user()`, fails fast.
+- **In-chat**: `/settings`, `/user [id]`, `/thread [n|id|new]` (aliases `threads`/`resume`; absorbs old
+  `/clear`), `/new` (Ctrl+N) — all new-thread paths funnel through `action_new_thread()`→
+  `_start_new_thread()`. AI thread titles via `ziro/core/thread_titles.py` (bg LLM; fallback = truncated
+  first msg). Thread deletion (index + checkpoints, never memory): `checkpointer.py::delete_thread`. Popups
+  open instantly even mid-turn (`SAFE_WHILE_BUSY_COMMANDS`); mutations defer via `_deferred_actions` to the
+  turn boundary. Design: `docs/superpowers/specs/2026-07-04-first-run-onboarding-design.md`.
+
+## TUI (F12/F16/F26) — reactive state + live streaming
+
+- **`UIStore`** (`app/tui/store.py`) — single non-visual reactive state holder, the source of truth.
+  **`app/tui/messages.py`** = the ONLY vocabulary that mutates it (`SessionSwitched`/`BusyChanged`/
+  `StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged`/`PluginsChanged`); widgets bind read-only
+  via `_bind_store`.
+- **Live streaming** `app/tui/turn_stream.py` (`TurnStream`, pure): runner `token`/`state` events →
+  reasoning/answer deltas + `tool_start`/`tool_end`. `app.py::_on_event` streams into `LiveTurn`; finished
+  spans commit into `TranscriptLog`. `_finalize_turn` reconciles with `res.reply`. TUI-only.
+- **`ContextMeter`** (F16, `widgets.py`) reveals at ≥50% of usable input budget, shades toward the
+  compaction trigger line. Hidden when usage unknown. The mode badge reads `ModeSpec.badge_color`.
+- **Themes** `app/tui/theme.py` (8-slot `Palette`): ziro (default, brand palette byte-identical to
+  `apps/web/app/globals.css`) + `nord`/`gruvbox` in `app/tui/themes/`. Three-root discovery (bundled /
+  `./themes/` / `~/.ziro/themes/`); persisted via `ziro/core/ui_prefs.py`.
+- **UI snapshots are Linux-only** — SVG render is platform-specific; committed baselines are Linux
+  artifacts, `_snapshots_linux_only` autouse fixture skips off-Linux. Regenerate on Linux/WSL:
+  `pytest tests/test_*_snapshots.py --snapshot-update`. (Related: regen `.vscode/launch.json` with empty
+  `ZIRO_HOME` to match CI's clean-home order.)
+- **UI peek**: `app/tui/demo.py` (`ScriptedRunner` torch-free fake + `build_demo_app()`);
+  `python -m app.tui.demo` / `textual serve "..."` / `--real`. Docs: `docs/tui-peek.md`.
+
+## Shell execution (F10/F27, ns `shell`, `shell_policy.yaml`, default OFF)
+
+`load denylist → F06 (ask+HITL) → ShellGate → Executor`. F06 ships `dangerous_default_deny=["shell:*"]` —
+registering under `shell` makes it deny-by-default unless an agent `allow`s `shell:run_shell`. Recommended
+= `allow`+`ask`. `chat_once` auto-denies an `ask` (fail-closed). Missing file → `ShellConfig(enabled=False)`
+→ not registered. `ShellGate` (`ziro/tools/shell.py`) is a pure verdict — non-removable `DEFAULT_DENY` +
+per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a boundary.**
+
+- **Executors**: `host` (`create_subprocess_shell`) / `sandbox` (`create_subprocess_exec` with
+  `sandbox_launcher` template `{workdir}/{cwd}/{image}/{scratch}`).
+- **Bash parity (F27)**: `interpreter: "bash"|"host"` (default `bash`). Bash mode bypasses the shell
+  launcher — `create_subprocess_exec(*_resolve_bash(cfg), command)`, command as one argv element so bash
+  tokenizes identically on every OS. `_resolve_bash()`: `bash_path` → PATH bash → Git Bash → `wsl bash` →
+  RuntimeError. Optional `session: "persistent"` = long-lived `bash -l`/thread (`PersistentBashSession`)
+  so `cd`/env/venv persist.
+- **Background** `run_shell_bg`/`read_shell_bg`/`kill_shell_bg`: detached process, `BackgroundShell` drains
+  stdout/stderr via mandatory tasks (an undrained ~64KB pipe would block the child), `read` returns output
+  since last read + status + exit code. `_BG[thread_id][handle]`, reaped by `close_bash_session`. Not
+  subject to `timeout_s`.
+- **Durable bg shells** (`persist_background`, default OFF): output redirected to files
+  `<scratch>/bg/<handle>.{out,err}` (survives our death; a PIPE child would take SIGPIPE), JSON meta in
+  `ziro/tools/bg_shell_store.py` (a FILE registry — a bg PID is host-local, not shareable via BaseStore).
+  `recover_bg_shells(thread_id)` at `TurnRunner.session()` start adopts live records; a **PID-reuse guard**
+  (`ziro/tools/procinfo.py`, psutil) only kills if start-time still matches. Persist-marked shells are left
+  running on teardown, `bg_shell_ttl_hours` GCs them, and the rich REPL is not wired for recovery.
+  Docs: `docs/superpowers/{specs,plans}/2026-07-24-durable-background-shells*.md`.
+- **Always-on safety**: `timeout_s` + process-tree kill (`taskkill /T` / `killpg`); output capped twice;
+  env scrubbed to `env_passthrough` only. **Audit** `ziro/tools/shell_audit.py` (`log_intent`/`log_outcome`,
+  wired in `hooks.yaml` matcher `*run_shell`) → `data/audit/shell-audit.jsonl` + `tool_audit` table.
+  Shipped opt-ins: `researcher` (host) / `researcher_docker` (sandbox, image `ziro-pdf:latest`,
+  `docker compose build pdf-sandbox`).
+- Windows note: `create_subprocess_shell` can't pin a non-cmd shell — bash mode sidesteps via
+  `create_subprocess_exec`. Sandbox mounts fixed POSIX `/work`.
+
+## Filesystem tools (ns `fs` / `fs_write`, `fs_policy.yaml`)
+
+`read_file`/`grep`/`glob_files` — cross-platform pure stdlib, path-resolved against `PROJECT_ROOT`, refused
+on escape (`FsConfig.confine`). Core tools for all shipped agents. `write_file`/`edit_file` (F27, separate
+`fs_write` ns so F06 can `ask` on writes while reads stay `allow`), byte-capped `max_write_bytes` (512KB),
+gated by `allow_write`. Modules `ziro/fs/{models,tools}.py`.
+
+## Hooks (F01, `ziro/hooks/`, `hooks.yaml`)
+
+Declarative lifecycle interception. Events: `session_start`, `pre/post_turn`, `pre/post_tool`,
+`pre/post_model`, `session_end`, `pre_compact`, `subagent_stop`, `notification`. `HookSpec`
+(`name`/`event`/`matcher` glob over tool qualified names / dotted-path-or-shell / `timeout_s`/`on_error`).
+Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
+`callables.py`, `guards.py` (`shell_loop_guard` + `verification_loop_guard` = same-failure-signature
+thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
+
+## Tool permissions (F06, `ziro/permissions/`, `permissions.yaml`)
+
+Gates every tool call, wired as a `pre_tool` hook. `permissions.yaml`: `enabled`, `default_action`
+(allow|deny|ask), `deny`/`ask`/`allow` globs over qualified names, `dangerous_default_deny=["shell:*"]`,
+`remember_default_scope`. `deny`→error ToolMessage; `ask`→HITL interrupt (TUI `ApprovalModal` / REPL /
+`chat_once` auto-deny). Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
+`redact_args`), `hook.py`, `store.py` (durable grants), `mode.py` (execution-mode overlay), `validate.py`.
+
+## HITL interrupts (F06/F07/clarify) — one shared module
+
+`ziro/graph/interrupts.py`: `InterruptKind`, `raise_interrupt()`, `InterruptRequest`/`InterruptResponse`,
+`render_interactive()`. Used by `request_permission` (F06), `request_handoff` (F07, `ziro/handoff/`),
+`request_ask_user_question` (`ziro/clarify/`). TUI dispatches `ApprovalModal` vs `QuestionModal` by kind.
+Riding fix: `make_dynamic_tool_node` re-raises `GraphBubbleUp` before its bare `except` so in-tool
+`interrupt()` actually pauses.
+
+## Capability plane (F21, `ziro/capabilities/`)
+
+One uniform add/remove/status surface over the optional features (voice, guardrails, shell, webfetch,
+fs_write). `CapabilityManager` only flips policy YAML (which the existing loaders already read) and
+re-registers tools through existing seams — **no graph-topology or `AgentState` change**. Modules:
+`registry.py` (`build_capability_registry`), `manager.py`, `context.py`, `builtins.py`, `audit.py`.
+
+## Other subsystems (brief)
+
+- **Web fetch/search** (`ziro/webfetch/`, `ziro/websearch/`) — deferred tools, `enabled` master flag ⇒ off
+  = never registered = invisible to discovery. Web-fetch SSRF guard re-checks final URL after redirects.
+  Web-search: no auto-fallback (searxng down → readable error).
+- **Multimodal (F02)** `ziro/io/attachments.py` — `/img <path>` or `--attach`; `build_human_message(...)`
+  checks `supports_multimodal`, vision→base64 blocks, text-only→notice. `attachment_policy.yaml`.
+- **Self-improving memory (F03)** `memory_policy.yaml` governs fact extraction/reflection into the store;
+  `ziro/memory/{store,node,reflection}.py`.
+- **AGENTS.md ingestion (F31)** `ziro/agents_md.py` walks `fallback: ["AGENTS.md", "CLAUDE.md"]` and takes
+  the **first file that exists** (it does not follow pointers), size-caps, injects as a system-prompt block,
+  top-level turns only. `agents_md_policy.yaml`. That ordering is why THIS file holds the map and
+  `CLAUDE.md` is the stub: ziro running on its own repo ingests this one.
+- **Project memory** (`ziro/memory/project_memory.py`, `/memory`) — keyed by a stable **workspace key**
+  (`ziro/core/paths.py::workspace_key` = `<basename>-<sha256[:8]>`); every fn takes `workspace=`
+  explicitly, never cwd. `memory_layers()`: a worktree yields its own layer + the inherited main-repo
+  layer (parses the `.git` file, no shell-out). One fact/Markdown file at
+  `~/.ziro/projects/<key>/memory/<slug>.md`; `read_facts()` layer-merged (child shadows), `write_fact()`
+  always layer 0, index derived each turn (never stored), bodies load on demand. `memory_policy.yaml`
+  `project_memory_enabled` defaults true for YAML agents; SDK forces off unless `AgentSpec.memory` opts in.
+- **Scratchpad** (`ziro/fs/scratch.py`, `/scratch`) — `tmp://` URIs map onto `resolve_scratch_dir` and
+  refuse escapes; `read_file`/`write_file`/`edit_file` accept them, `glob_files` refuses. `run_shell` gets
+  `ZIRO_SCRATCH`; `ShellGate.confine` accepts cwd under workspace OR scratch. `fs_policy.yaml`
+  (`scratch_enabled`, `ttl_days`, `clear_on_resume`, `max_scratch_bytes`); `gc_sweep` daemon at launch.
+- **MCP (F17/F18)** `ziro/tools/mcp_manager.py` (`McpManager` — persistent per-server session, immutable
+  `ServerStatus`, re-ingests tools into the shared `ToolRegistry`, failure non-fatal). Transports stdio/
+  SSE/streamable_http/websocket + OAuth (`oauth.py`, device-code when headless). `mcp_client.py` has a
+  per-call invocation timeout (a slow remote once froze turns). TUI `McpPanel` (Ctrl+O / `/mcp`),
+  REPL `/mcp [server]`.
+- **Track E (F11–F15)** — Command system `app/commands/` (`registry`/`session ChatSession`/`builtins`;
+  `/stop` aborts the in-flight turn, both stop paths call `reset_langfuse` to clear leaked spans). Chat
+  queue `ziro/queue/` (`InflightBuffer` per-session FIFO + `WorkerPool` F13 bg jobs, `queue_policy.yaml`).
+  Voice `ziro/voice/` (all audio imports function-local; `voice_policy.yaml` default off; `voice-local`
+  group). Turn core `ziro/runtime/runner.py` (`TurnRunner`; `TurnResult.to_json()` = the `chat_once` JSON
+  contract; `app/cli/runner.py` is a back-compat shim onto it). `/think <high|medium|low|off>` (F15)
+  rebinds reasoning effort.
+
+## Plugins — Track J (F32–F36, F39–F42; `ziro/plugins/`)
+
+Full Claude-Code-plugin system: discover → surface (skills/agents/commands/MCP/hooks) → trust-gate →
+install (git/local/marketplace) → manage. Driven from `/plugins` (alias `/plugin`) + `ziro plugin` CLI
+(`app/cli/plugin.py`). Dangerous third-party code (shell hooks, stdio-MCP subprocesses) is **inert until
+explicitly trusted** — the security spine.
+
+- **Model + CC import** `models.py` + `adapters/import_claude_code.py` (parses `.claude-plugin/plugin.json`
+  + skills/agents/commands/`hooks/hooks.json`/`.mcp.json`, extracts `Grant`s). `registry.py`
+  `PluginRegistry`. Marketplace registry `<USER_ROOT>/marketplaces.json` (`marketplace.py`).
+- **Surfacing** enabled components fold into the running agent, namespaced `<plugin-seg>:<name>`,
+  native-shadows-plugin: skills (root chain), agents (spawn-only subagents), commands (prompt-macros
+  `app/commands/prompt_macros.py`, `$ARGUMENTS`/`$1..9`/`@file`; `!bash` filtered), MCP
+  (`merge_plugin_mcp_servers`; http/sse safe, stdio inert unless trusted), hooks (CC→ziro event map, gated
+  at fold time in `graph.py::_fold_plugin_hooks`).
+- **Trust** `ziro/core/trust.py` — keyed `plugin_id + content-hash` (file edit → hash drift → auto-revoke).
+  Gate `plugin_dangerous_allowed(...)` **force-inert under `ZIRO_STRICT_SECURITY` or headless**
+  (fail-closed). `consent.py` manifest.
+- **Installer** `installer.py` `stage()`→`commit(decision)` (`install`/`safe_only`/`cancel`); ledger
+  `<USER_ROOT>/plugins/installed.json`. Never raises. `/plugins install <src> [ref]` is staged→confirm
+  (`/plugins confirm [safe]`/`cancel`), then live hot-load (skills reindex + `McpManager.sync_servers()` +
+  macro re-register, no restart). TUI `PluginPanel`.
+- **Thread-scoped activation**: installation/trust are global, ACTIVATION is per-thread
+  (`threads.json plugins:{id:bool}` override). `discovery.effective_active_ids(tid,*,gate=)` precedence
+  thread override → global default (`plugins_state.json`) → installed-on; enforced hybrid at point of use
+  per surface. In-session `/plugins enable|disable` + TUI panel write only the thread override.
+- **Plugin policy (`plugin_config.yaml`)**: config is a GATE, state stays state. `PluginConfig`
+  (`ziro/spec.py`: `enabled`/`allow`/`deny` globs/`preapproved_marketplaces`; the last is discovery-only —
+  it auto-registers fetch origins, never skips consent/trust). **Per-agent opt-in**: an agent with NO
+  `plugin_config.yaml` from any layer surfaces ZERO plugins, and a malformed file **fails closed**. Only
+  `agents/default/` ships permissive (pinned by `test_bundled_generalist_policy_is_permissive`).
+  Enforcement = `apply_plugin_gate` in `effective_active_ids`; `_resolve_plugin_gate(profile)` lives in
+  `discovery.py` (re-exported from `runner.py`) to break a circular import, and all THREE drivers
+  (`TurnRunner`, `ChatSession`, `WorkerPool`) resolve it independently → `configurable["plugin_gate"]`.
+- **SDK hermetic**: `create_agent` surfaces zero plugins by default; opt in
+  `plugins=True|["cc/x"]|PluginConfig`. Docs: `docs/superpowers/specs/2026-07-1{0,4}-*.md`.
+
+## Key modules — entry points and non-obvious homes
+
+Sections above name the modules for their own subsystem; this table is only the "where do I start"
+list plus the files whose location surprises people.
+
+| Module | Role |
+|--------|------|
+| `app/main.py` | Interactive entry; resolves profile, builds registry+graph, runs chat loop |
+| `ziro/runtime/runner.py` | `TurnRunner` — the ONE turn core behind TUI, `-p`, and `chat_once` |
+| `ziro/graph/graph.py` | Builds the LangGraph state machine; nodes + conditional routing |
+| `ziro/graph/nodes.py` | `make_agent_node`/`make_dynamic_tool_node`/`make_memory_tools`; `_cap_tool_text`; `compose_soul` |
+| `ziro/graph/state.py` | `AgentState` TypedDict; `ReplaceActiveTools` LRU; `extract_text()` |
+| `ziro/core/config.py` | `.env`; LLM factories (thin wrappers → `build_adapter`); embeddings; Langfuse; config loaders |
+| `ziro/core/agent_profiles.py` | `AgentProfile` + selection; subagent + flavour resolution |
+| `ziro/core/paths.py` | `PROJECT_ROOT`+dirs; `workspace_key`/`resolve_project_dir`/`memory_layers`/`resolve_scratch_dir` |
+| `ziro/tools/registry.py` | `ToolRegistry` — source of truth; `expand()` (ns→qualified); `view(allowed)` facade |
+| `ziro/spec.py` / `ziro/agent.py` | Frozen `AgentSpec` tree / the `create_agent` code-first entry |
+| `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
+| `app/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init` |
+| `app/tui/` | Textual front-end (`app`/`store`/`messages`/`turn_stream`/`widgets`/`theme`/`demo`, `screens/`) |
+| `app/onboarding/` | F28 flow, torch-free + config-free |
+| `skills/` | SKILL.md files at repo root, read by path, never imported |
+
+## Planning docs
+
+`docs/planning/` (feature plans; F10 shell + F27 bash-parity/write_file **shipped**), `ROADMAP.md`
+(sequencing), `docs/audit-log.md` (shell audit sink + sandbox launcher templates), `docs/superpowers/`
+(reactive-TUI, LLM-adapter, subagents, flavours, plugins design + plans).
