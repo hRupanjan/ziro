@@ -136,6 +136,36 @@ def test_write_todos_keeps_provided_id_and_status():
     assert item["status"] == "in_progress"
 
 
+def test_write_todos_unwraps_dollar_text_wrapped_items():
+    """Streamed tool-call args can arrive as {"$text": '<the item JSON>'} instead
+    of a parsed object. Those used to store blank todos — the sidebar showed
+    "[x]" rows with no text."""
+    write_todos, _ = _get_tools()
+    cmd = _invoke(write_todos, {"todos": [
+        {"$text": '\t{"content": "Research restaurants", "status": "done"}'},
+        {"$text": '{"content": "Write the doc", "status": "in_progress"}'},
+    ]})
+    items = cmd.update["todos"].todos
+    assert [t["content"] for t in items] == ["Research restaurants", "Write the doc"]
+    assert [t["status"] for t in items] == ["done", "in_progress"]
+
+
+def test_write_todos_refuses_a_plan_with_no_usable_content():
+    write_todos, _ = _get_tools()
+    cmd = _invoke(write_todos, {"todos": [{"status": "done"}, {"$text": "not json"}]})
+    assert "todos" not in cmd.update            # nothing blank was stored
+    msg = cmd.update["messages"][0]
+    assert msg.status == "error"
+    assert "content" in msg.content
+
+
+def test_write_todos_skips_blank_items_but_keeps_the_good_ones():
+    write_todos, _ = _get_tools()
+    cmd = _invoke(write_todos, {"todos": [{"content": "a"}, {"status": "done"}]})
+    assert [t["content"] for t in cmd.update["todos"].todos] == ["a"]
+    assert "Skipped 1" in cmd.update["messages"][0].content
+
+
 def test_write_todos_acks_tool_call_id():
     write_todos, _ = _get_tools()
     cmd = _invoke(write_todos, {"todos": [{"content": "a"}]}, call_id="abc")
