@@ -613,11 +613,11 @@ def test_close_all_bash_sessions_is_safe_when_empty():
 
 
 # --------------------------------------------------------------------------- #
-# Background shell — run_shell_bg / read_shell_bg / kill_shell_bg
+# Background shell — run_shell(background=True) / read_shell / kill_shell
 # --------------------------------------------------------------------------- #
 def _bg_tools(cfg: ShellConfig):
     tools = {t.name: t for t in make_shell_tool(cfg)}
-    return tools["run_shell_bg"], tools["read_shell_bg"], tools["kill_shell_bg"]
+    return tools["run_shell"], tools["read_shell"], tools["kill_shell"]
 
 
 async def _invoke(tool, args, tid):
@@ -630,15 +630,17 @@ async def _invoke(tool, args, tid):
 
 @pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
 def test_background_shell_runs_and_reports_output_and_exit(tmp_path):
-    """run_shell_bg returns a handle immediately; read_shell_bg follows the output
-    live and reports the exit code once the command finishes."""
+    """run_shell(background=True) returns a handle immediately; read_shell follows
+    the output live and reports the exit code once the command finishes."""
     cfg = ShellConfig(enabled=True, interpreter="bash", workdir=str(tmp_path))
     run_bg, read_bg, kill_bg = _bg_tools(cfg)
     tid = "bg-test-1"
 
     async def _go():
         started = await _invoke(
-            run_bg, {"command": "echo LINE1; sleep 1; echo LINE2"}, tid
+            run_bg,
+            {"command": "echo LINE1; sleep 1; echo LINE2", "background": True},
+            tid,
         )
         handle = started.split("'")[1]  # 'bg_1'
         # First read right after spawn: the sleep keeps it alive, so status is
@@ -670,7 +672,9 @@ def test_background_shell_kill_stops_it(tmp_path):
     tid = "bg-test-2"
 
     async def _go():
-        started = await _invoke(run_bg, {"command": "sleep 30"}, tid)
+        started = await _invoke(
+            run_bg, {"command": "sleep 30", "background": True}, tid
+        )
         handle = started.split("'")[1]
         killed = await _invoke(kill_bg, {"handle": handle}, tid)
         # handle is gone after kill
@@ -702,7 +706,9 @@ def test_background_shell_persists_output_to_file(tmp_path):
     tid = "bg-persist-1"
 
     async def _go():
-        started = await _invoke(run_bg, {"command": "echo HELLO"}, tid)
+        started = await _invoke(
+            run_bg, {"command": "echo HELLO", "background": True}, tid
+        )
         handle = started.split("'")[1]
         for _ in range(60):
             out = await _invoke(read_bg, {"handle": handle}, tid)
@@ -729,7 +735,9 @@ def test_background_shell_no_file_when_persist_off(tmp_path):
         pytest.skip("bash not on PATH")
 
     async def _go():
-        started = await _invoke(run_bg, {"command": "echo HI"}, tid)
+        started = await _invoke(
+            run_bg, {"command": "echo HI", "background": True}, tid
+        )
         handle = started.split("'")[1]
         for _ in range(40):
             if "finished" in await _invoke(read_bg, {"handle": handle}, tid):
@@ -867,3 +875,220 @@ def test_background_shell_file_mode_wait_and_read_all(tmp_path):
     assert code == 5 and prop == 5
     assert "X" in out
     assert "Y" in err
+
+
+# --------------------------------------------------------------------------- #
+# Collapsed shell tool surface (spec 2026-07-27)
+# --------------------------------------------------------------------------- #
+def test_shell_tool_surface_is_three_tools():
+    from ziro.tools.shell import make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    names = {t.name for t in make_shell_tool(ShellConfig(enabled=True))}
+    assert names == {"run_shell", "read_shell", "kill_shell"}
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_inline_run_returns_output_and_deregisters(tmp_path):
+    from ziro.tools.shell import _BG, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(enabled=True, interpreter="bash", workdir=str(tmp_path))
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        out = await _invoke(tools["run_shell"], {"command": "echo HELLO"}, "inline-1")
+        leftover = dict(_BG.get("inline-1", {}))
+        return out, leftover
+
+    out, leftover = asyncio.run(_go())
+    assert "exit_code=0" in out
+    assert "HELLO" in out
+    assert leftover == {}, "an inline run must not linger in the registry"
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_auto_escalates_to_handle_and_leaves_process_alive(tmp_path):
+    from ziro.tools.shell import _BG, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path),
+        background="auto", timeout_s=0.3,
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        out = await _invoke(
+            tools["run_shell"], {"command": "sleep 2; echo LATE"}, "esc-1"
+        )
+        handle = out.split("'")[1]
+        bg = _BG["esc-1"][handle]
+        alive, detached = bg.running, bg.detached
+        killed = await _invoke(tools["kill_shell"], {"handle": handle}, "esc-1")
+        return out, alive, detached, killed
+
+    out, alive, detached, killed = asyncio.run(_go())
+    assert "still running" in out
+    assert alive is True and detached is True
+    assert "Killed" in killed
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_never_kills_on_timeout(tmp_path):
+    from ziro.tools.shell import _BG, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path),
+        background="never", timeout_s=0.3,
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        out = await _invoke(tools["run_shell"], {"command": "sleep 5"}, "never-1")
+        return out, dict(_BG.get("never-1", {}))
+
+    out, leftover = asyncio.run(_go())
+    assert "was killed" in out
+    assert leftover == {}
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_never_ignores_the_background_param(tmp_path):
+    from ziro.tools.shell import make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path), background="never"
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        return await _invoke(
+            tools["run_shell"], {"command": "echo X", "background": True}, "never-2"
+        )
+
+    out = asyncio.run(_go())
+    assert "exit_code=0" in out, "background param must carry no authority under never"
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_detached_spawn_refused_when_cap_full(tmp_path):
+    from ziro.tools.shell import close_bash_session, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path), max_background=1
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        first = await _invoke(
+            tools["run_shell"], {"command": "sleep 5", "background": True}, "cap-1"
+        )
+        second = await _invoke(
+            tools["run_shell"], {"command": "sleep 5", "background": True}, "cap-1"
+        )
+        close_bash_session("cap-1")
+        return first, second
+
+    first, second = asyncio.run(_go())
+    assert "Started background command" in first
+    assert "background cap reached" in second
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_inline_run_does_not_consume_the_background_budget(tmp_path):
+    """The whole point of counting detached runs only: a short inline command
+    must succeed while the background budget is full."""
+    from ziro.tools.shell import close_bash_session, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path), max_background=1
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        await _invoke(
+            tools["run_shell"], {"command": "sleep 5", "background": True}, "budget-1"
+        )
+        inline = await _invoke(tools["run_shell"], {"command": "echo OK"}, "budget-1")
+        close_bash_session("budget-1")
+        return inline
+
+    inline = asyncio.run(_go())
+    assert "OK" in inline and "exit_code=0" in inline
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_escalation_killed_when_cap_full(tmp_path):
+    from ziro.tools.shell import close_bash_session, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path),
+        max_background=1, timeout_s=0.3,
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        await _invoke(
+            tools["run_shell"], {"command": "sleep 5", "background": True}, "capesc-1"
+        )
+        escalated = await _invoke(
+            tools["run_shell"], {"command": "sleep 5"}, "capesc-1"
+        )
+        close_bash_session("capesc-1")
+        return escalated
+
+    escalated = asyncio.run(_go())
+    assert "background is full" in escalated
+    assert "was killed" in escalated
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_kills_on_timeout_and_never_escalates(tmp_path):
+    """A persistent bash is shared per thread, so there is no individual process
+    to hand off. It cannot register-at-birth and must never escalate."""
+    from ziro.tools.shell import _BG, close_bash_session, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", mode="host", session="persistent",
+        workdir=str(tmp_path), background="auto", timeout_s=0.3,
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        out = await _invoke(tools["run_shell"], {"command": "sleep 5"}, "persist-1")
+        close_bash_session("persist-1")
+        return out, dict(_BG.get("persist-1", {}))
+
+    out, registry = asyncio.run(_go())
+    assert "was killed" in out
+    assert "still running" not in out
+    assert registry == {}, "the persistent path must never register a run"
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_persistent_session_bypassed_for_a_detached_run(tmp_path):
+    """background=True falls through to the oneshot path, which CAN detach."""
+    from ziro.tools.shell import close_bash_session, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", mode="host", session="persistent",
+        workdir=str(tmp_path), background="auto",
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        out = await _invoke(
+            tools["run_shell"], {"command": "sleep 5", "background": True}, "persist-2"
+        )
+        close_bash_session("persist-2")
+        return out
+
+    assert "Started background command" in asyncio.run(_go())

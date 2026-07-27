@@ -79,8 +79,8 @@ class ShellConfig(BaseModel):
     max_background: int = 4
 
     # Durable background shells (opt-in). Off ⇒ today's in-memory registry +
-    # kill-on-exit, byte-identical. On ⇒ run_shell_bg output is file-backed and its
-    # handle is mirrored to the store, so a shell survives a ziro restart and is
+    # kill-on-exit, byte-identical. On ⇒ a detached run's output is file-backed and
+    # its handle is mirrored to the store, so a shell survives a ziro restart and is
     # reattached (queried/killed) on the next session — with a psutil PID-reuse
     # guard. See docs/superpowers/specs/2026-07-24-durable-background-shells-design.md.
     persist_background: bool = False

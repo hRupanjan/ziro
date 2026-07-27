@@ -22,7 +22,7 @@ from ziro.tools.shell_models import ShellConfig
 
 
 def _read_bg(cfg):
-    return {t.name: t for t in make_shell_tool(cfg)}["read_shell_bg"]
+    return {t.name: t for t in make_shell_tool(cfg)}["read_shell"]
 
 
 async def _invoke(tool, args, tid):

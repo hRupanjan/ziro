@@ -38,11 +38,11 @@ def test_read_records_missing_dir(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# Persistence wiring through run_shell_bg
+# Persistence wiring through run_shell(background=True)
 # --------------------------------------------------------------------------- #
 def _bg_tools(cfg):
     tools = {t.name: t for t in make_shell_tool(cfg)}
-    return tools["run_shell_bg"], tools["read_shell_bg"]
+    return tools["run_shell"], tools["read_shell"]
 
 
 async def _invoke(tool, args, tid):
@@ -63,7 +63,9 @@ def test_spawn_persists_record_then_updates_on_exit():
     bg_dir = resolve_scratch_dir(tid, None) / "bg"
 
     async def _go():
-        started = await _invoke(run_bg, {"command": "echo HI"}, tid)
+        started = await _invoke(
+            run_bg, {"command": "echo HI", "background": True}, tid
+        )
         handle = started.split("'")[1]
         # A record exists immediately, carrying pid + create_time (reuse guard).
         recs = bg_shell_store.read_records(bg_dir)
@@ -100,7 +102,9 @@ def test_no_record_when_persist_off():
     tid = "bg-store-off"
 
     async def _go():
-        started = await _invoke(run_bg, {"command": "echo HI"}, tid)
+        started = await _invoke(
+            run_bg, {"command": "echo HI", "background": True}, tid
+        )
         handle = started.split("'")[1]
         for _ in range(40):
             if "finished" in await _invoke(read_bg, {"handle": handle}, tid):
