@@ -8,14 +8,30 @@ import pytest
 import yaml
 
 AGENTS = Path("packages/ziro-core/src/ziro/agents")
-SHELL_AGENTS = ["default", "coder", "analyst", "researcher"]
-SUBAGENT_AGENTS = [
-    "default", "coder", "analyst", "researcher",
-    "architect", "product_manager", "writer",
-]
+# Discovered from disk (not hardcoded) so a future agent directory is picked up
+# automatically instead of silently sitting outside the test's coverage.
+# Path.glob("*/...") already skips dot-prefixed dirs like .subagents/.
+SHELL_AGENTS = sorted(p.parent.name for p in AGENTS.glob("*/shell_policy.yaml"))
+SUBAGENT_AGENTS = sorted(p.parent.name for p in AGENTS.glob("*/subagent_policy.yaml"))
 DEAD_TOOLS = {
     "shell:run_shell_bg", "shell:read_shell_bg", "shell:kill_shell_bg",
 }
+
+# Floor: today's known agents must still be found. If one vanishes from disk,
+# this fails loudly instead of the parametrized tests quietly shrinking.
+KNOWN_SHELL_AGENTS = {"default", "coder", "analyst", "researcher"}
+KNOWN_SUBAGENT_AGENTS = {
+    "default", "coder", "analyst", "researcher",
+    "architect", "product_manager", "writer",
+}
+
+
+def test_shell_agents_discovery_covers_known_agents():
+    assert KNOWN_SHELL_AGENTS <= set(SHELL_AGENTS)
+
+
+def test_subagent_agents_discovery_covers_known_agents():
+    assert KNOWN_SUBAGENT_AGENTS <= set(SUBAGENT_AGENTS)
 
 
 @pytest.mark.parametrize("agent", SHELL_AGENTS)
