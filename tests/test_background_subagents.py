@@ -13,9 +13,9 @@ from ziro.subagents.models import SpawnPolicy, SubagentRunResult
 # --------------------------------------------------------------------------- #
 # Task 1 — policy fields
 # --------------------------------------------------------------------------- #
-def test_spawn_policy_background_defaults_off():
+def test_spawn_policy_background_defaults():
     p = SpawnPolicy()
-    assert p.enable_background is False
+    assert p.background == "auto"
     assert p.max_background == 4
 
 
@@ -39,7 +39,7 @@ def test_background_run_completes_and_is_readable(monkeypatch):
         h = orch.start_background_subagent(
             "scout", "find X",
             state={}, config={"configurable": {"thread_id": "t1"}},
-            spawn_ctx=None, policy=SpawnPolicy(enable_background=True),
+            spawn_ctx=None, policy=SpawnPolicy(background="always"),
         )
         st, res = orch.read_background_subagent("t1", h)
         assert st == "running" and res is None
@@ -65,7 +65,7 @@ def test_close_subagent_bg_cancels_a_live_run(monkeypatch):
     async def go():
         h = orch.start_background_subagent(
             "scout", "t", state={}, config={"configurable": {"thread_id": "t2"}},
-            spawn_ctx=None, policy=SpawnPolicy(enable_background=True),
+            spawn_ctx=None, policy=SpawnPolicy(background="always"),
         )
         orch.close_subagent_bg("t2")
         # handle gone after reap
@@ -90,8 +90,8 @@ _BG_NAMES = {"spawn_subagent_bg", "read_subagent_bg", "kill_subagent_bg"}
 
 
 def test_bg_tools_registered_only_when_enabled():
-    on = {t.name for t in make_subagent_tools(None, SpawnPolicy(enable_background=True))}
-    off = {t.name for t in make_subagent_tools(None, SpawnPolicy(enable_background=False))}
+    on = {t.name for t in make_subagent_tools(None, SpawnPolicy(background="always"))}
+    off = {t.name for t in make_subagent_tools(None, SpawnPolicy(background="never"))}
     assert _BG_NAMES <= on
     assert not (_BG_NAMES & off)
     assert "spawn_subagent" in off  # the original three always present
@@ -122,7 +122,7 @@ def _patch_run(monkeypatch, fake):
 
 def test_spawn_bg_detached_returns_handle(monkeypatch):
     _patch_run(monkeypatch, _fake_run("scouted"))
-    pol = SpawnPolicy(enable_background=True)
+    pol = SpawnPolicy(background="always")
     spawn_bg, read_bg, kill_bg = _bg_tools(pol)
 
     async def go():
@@ -180,7 +180,7 @@ def test_on_done_sink_fires_on_completion(monkeypatch):
     async def go():
         orch.start_background_subagent(
             "scout", "t", state={}, config={"configurable": {"thread_id": "td1"}},
-            spawn_ctx=None, policy=SpawnPolicy(enable_background=True),
+            spawn_ctx=None, policy=SpawnPolicy(background="always"),
             on_done=lambda rid, aid, st: seen.append((aid, st)),
         )
         for _ in range(40):
@@ -205,7 +205,7 @@ def test_spawn_context_carries_on_subagent_done():
 # --------------------------------------------------------------------------- #
 def test_spawn_bg_headless_runs_inline(monkeypatch):
     _patch_run(monkeypatch, _fake_run("inline-result"))
-    spawn_bg, _, _ = _bg_tools(SpawnPolicy(enable_background=True))
+    spawn_bg, _, _ = _bg_tools(SpawnPolicy(background="always"))
 
     out = asyncio.run(
         _call(spawn_bg, {"agent_id": "scout", "task": "go"}, "th1", interactive=False, state={})

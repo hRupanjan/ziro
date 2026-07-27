@@ -11,8 +11,11 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, field_validator
+from loguru import logger
+from pydantic import BaseModel, field_validator, model_validator
 from typing_extensions import TypedDict
+
+from ziro.core.background import BackgroundMode
 
 Status = Literal["completed", "error", "depth_blocked", "denied", "cap", "recursion"]
 
@@ -42,11 +45,16 @@ class SpawnPolicy(BaseModel):
     max_spawns_per_thread: int = 8       # hard cap on total spawns in one parent thread
     enable_parallel: bool = False        # gate dispatch_subagents (fan-out)
     max_parallel: int = 3                # concurrency cap when parallel enabled
-    # Background execution (TUI-only; headless falls back to blocking — the event
-    # loop dies at turn end there, so a detached task would have nothing to poll).
-    # Off ⇒ spawn_subagent_bg/read_subagent_bg/kill_subagent_bg are not registered.
-    enable_background: bool = False      # gate the bg spawn tools
-    max_background: int = 4              # cap on concurrent detached children/thread
+    # Foreground/background routing. "auto" honors the model's `background` param;
+    # "always" and "never" override it. See ziro/core/background.py. Headless is
+    # always equivalent to "never": no event loop survives turn end, so a detached
+    # child would have nothing to poll.
+    background: BackgroundMode = "auto"
+    # Wall-clock budget for a child awaited inline. On expiry the run is left
+    # alive and its handle is returned instead (interactive), or killed (headless
+    # or background: never).
+    timeout_s: float = 300.0
+    max_background: int = 4              # cap on concurrent DETACHED children/thread
     # Phase 2 completion push (TUI). notify_on_completion off ⇒ poll-only (no
     # notice). On ⇒ a finished bg subagent writes a transcript notice. auto_reinvoke
     # off (default) ⇒ notice only, the model acts on the user's next turn; on ⇒ an
@@ -67,6 +75,22 @@ class SpawnPolicy(BaseModel):
     @classmethod
     def _nonempty(cls, v: list[str]) -> list[str]:
         return [x for x in v if x and x.strip()]
+
+    @model_validator(mode="after")
+    def _clamp_parallel(self) -> SpawnPolicy:
+        """``dispatch_subagents`` detaches its whole batch and relies on the
+        parallel semaphore to keep the RUNNING count under ``max_background``.
+        That only holds while ``max_parallel <= max_background``, so clamp
+        rather than let a config quietly exceed the cap."""
+        if self.max_parallel > self.max_background:
+            logger.warning(
+                "subagent_policy: max_parallel={} exceeds max_background={}; "
+                "clamping max_parallel down",
+                self.max_parallel,
+                self.max_background,
+            )
+            self.max_parallel = self.max_background
+        return self
 
 
 class SubagentRunRef(TypedDict, total=False):

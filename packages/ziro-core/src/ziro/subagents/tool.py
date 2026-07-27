@@ -217,7 +217,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
 
     tools = [spawn_subagent, dispatch_subagents, get_subagent_transcript]
     # Background spawn tools are opt-in (TUI-only; headless falls back to blocking).
-    if policy.enable_background:
+    if policy.background != "never":
         spawn_subagent_bg.description = (
             f"{spawn_subagent_bg.description}\nChildren available: {child_menu}"
         )

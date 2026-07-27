@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, model_validator
 
+from ziro.core.background import BackgroundMode
+
 ExecMode = Literal["host", "sandbox"]
 Interpreter = Literal["bash", "host"]
 SessionMode = Literal["oneshot", "persistent"]
@@ -63,8 +65,18 @@ class ShellConfig(BaseModel):
     deny: list[str] = []
 
     # Execution limits.
-    timeout_s: float = 30.0
+    # 120s matches Claude Code's Bash default. It was 30s when a timeout DESTROYED
+    # the work; now that a timeout escalates to a handle, a short budget only buys
+    # extra poll round-trips.
+    timeout_s: float = 120.0
     max_output_bytes: int = 16_000  # ~4k tokens; capped again at ingestion
+
+    # Foreground/background routing. "auto" honors the model's `background` param;
+    # "always" and "never" override it. See ziro/core/background.py.
+    background: BackgroundMode = "auto"
+    # Cap on concurrently DETACHED shells per thread. A run being awaited inline
+    # does not count, so inline work never consumes the background budget.
+    max_background: int = 4
 
     # Durable background shells (opt-in). Off ⇒ today's in-memory registry +
     # kill-on-exit, byte-identical. On ⇒ run_shell_bg output is file-backed and its
