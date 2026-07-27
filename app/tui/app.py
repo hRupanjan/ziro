@@ -1590,6 +1590,12 @@ class ZiroTUI(App):
         if name == "voice":
             self._toggle_voice(arg)
             return True
+        if name == "tasks":
+            from app.tui.screens.info_modals import TasksModal
+
+            self._hide_suggestions()
+            self.push_screen(TasksModal(self.runner.thread_id))
+            return True
         if name == "mcp":
             self.action_open_mcp()
             return True

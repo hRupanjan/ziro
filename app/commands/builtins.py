@@ -856,7 +856,9 @@ def _tasks_command_text(thread_id: str) -> str:
 def _tasks(session: ChatSession, arg: str, console: Console) -> CommandResult:
     """/tasks: list the current thread's running background tasks (bg shells +
     bg subagents). Read-only; no graph/model call."""
-    console.print(_tasks_command_text(session.thread_id))
+    # markup=False: the ``[running]``/``[finished]`` state brackets are literal
+    # text, not Rich markup — without this they render as empty.
+    console.print(_tasks_command_text(session.thread_id), markup=False)
     return CommandResult()
 
 

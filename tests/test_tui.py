@@ -2515,6 +2515,34 @@ async def test_capability_modal_opens_even_with_a_bare_status_only_manager():
         assert isinstance(app.screen, CapabilityListModal)
 
 
+async def test_tasks_opens_a_modal_instead_of_writing_to_the_transcript(monkeypatch):
+    monkeypatch.setattr(
+        "ziro.tools.shell.list_background_shells",
+        lambda tid: [{"handle": "bg_1", "running": True, "pid": 42, "command": "sleep 5"}],
+    )
+    monkeypatch.setattr(
+        "ziro.subagents.orchestrator.list_background_subagents",
+        lambda tid: [{"handle": "sub_1", "status": "running", "run_id": "r-9"}],
+    )
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.info_modals import TasksModal
+        from textual.widgets import Static
+
+        assert await app._handle_command("/tasks") is True
+        await pilot.pause()
+        assert isinstance(app.screen, TasksModal)
+        body = str(app.screen.query_one("#tasks-body", Static).render())
+        assert "bg_1" in body and "running" in body
+        assert "sub_1" in body and "r-9" in body
+        assert "bg_1" not in _transcript_text(app)
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, TasksModal)
+
+
 async def test_model_picker_filters_and_lists_catalog_ids(monkeypatch):
     monkeypatch.setattr(
         "ziro.llm.providers.openrouter.catalog.list_model_ids",
