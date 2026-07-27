@@ -74,6 +74,9 @@ hard_tool_round_budget: 60     # force an answer after N rounds — runaway-loop
 Tools NOT in `core_tools` are **deferred** — the agent discovers them at runtime
 via `search_tools` → `load_tools`. Put a tool in `core_tools` to guarantee it is
 always available (and inheritable by subagents).
+The shipped `default` agent also cores `websearch:web_search` (search-by-default,
+no discovery round-trip) and `fs_write:write_file` / `fs_write:edit_file` — the
+writes stay HITL via `ask: fs_write:*` in `permissions.yaml`.
 
 ---
 
@@ -134,16 +137,18 @@ the backend errors; `false` = block on error.
 
 ```yaml
 servers:
-  filesystem:
+  github:
     transport: stdio                 # stdio | sse | streamable_http | websocket
     command: npx
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "${PROJECT_ROOT}"]
-    allowlist: []                    # optional: only surface these tool names ("<server>:<tool>"); empty = all
+    args: ["-y", "@modelcontextprotocol/server-github"]
+    allowlist: []                    # optional: only surface these raw tool names; empty = all
     enabled: true
-  tavily:
+  github-pat:                        # static-header auth (Bearer PAT)
     transport: streamable_http
-    url: "https://mcp.tavily.com/mcp/?tavilyApiKey=${TAVILY_API_KEY}"
-    enabled: true
+    url: "https://api.githubcopilot.com/mcp/"
+    headers: { Authorization: "Bearer ${GITHUB_TOKEN}" }
+    timeout_s: 90                    # per-call timeout (default 60; 0 disables the bound)
+    enabled: false
   linear:                            # OAuth-protected example
     transport: streamable_http
     url: "https://mcp.linear.app/mcp"
@@ -152,7 +157,10 @@ servers:
 ```
 `${VAR}` interpolates from `~/.ziro/.env`. Server failures are non-fatal. MCP
 tools are deferred (discovered, not auto-bound). Manage live with `/mcp` /
-Ctrl+O in the TUI.
+Ctrl+O in the TUI. `timeout_s` matters for remote servers — they reconnect on
+every call, so a slow/unreachable one would otherwise freeze the turn.
+**Filesystem and web search are native now** (`fs:*` / `fs_write:*` +
+`websearch:web_search`); the old filesystem and Tavily MCP entries are gone.
 
 ---
 
@@ -173,6 +181,10 @@ session: oneshot               # oneshot | persistent (keeps cd/env across calls
 use_shell: true                # interpreter: host only — run via the OS shell
 shell_executable: null         # interpreter: host only — pin the interpreter binary
 env_passthrough: [PATH, HOME, USERPROFILE, TEMP, TMP]   # only these reach the child
+# background shells (run_shell_bg / read_shell_bg / kill_shell_bg):
+persist_background: false      # true → bg output is file-backed, so a shell survives a
+                               # ziro restart and is reattached next session (PID-reuse guarded)
+bg_shell_ttl_hours: 24         # GC bound for a tracked still-running orphan record
 # sandbox mode only:
 sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"
 sandbox_image: "ziro-pdf:latest"   # filled into {image}; also {cwd}/{scratch} tokens
@@ -224,6 +236,28 @@ user_agent: "ziro-webfetch/1.0 (+https://example.invalid/bot)"
 
 ---
 
+## websearch_policy.yaml — native web search  (default ON)
+
+```yaml
+enabled: true                  # off = web_search tool is never registered
+provider: duckduckgo           # duckduckgo (keyless, needs the `ddgs` lib) | searxng
+max_results: 5
+timeout_seconds: 15.0
+max_snippet_chars: 500         # cap each result's snippet in the fold-back text
+# --- duckduckgo knobs ---
+region: wt-wt                  # region code, e.g. "us-en"; "wt-wt" = none
+safesearch: moderate           # on | moderate | off
+# --- searxng knobs (provider: searxng only) ---
+searxng_url: ""                # e.g. "https://searx.example.org" — REQUIRED for searxng
+searxng_categories: general    # comma-separated SearXNG categories
+```
+Replaces the old Tavily MCP server (no API key). Search returns snippets; pair it
+with `web_fetch` to read a page. `websearch:web_search` is in the shipped
+`default` agent's `core_tools`, so it is bound every turn (and inherited by
+children) rather than discovered.
+
+---
+
 ## compaction_policy.yaml — long-conversation compression  (default ON)
 
 ```yaml
@@ -262,6 +296,11 @@ max_depth: 1                   # 1 = child cannot spawn a grandchild; 0 = parent
 max_spawns_per_thread: 8       # hard cap on total spawns in one parent thread
 enable_parallel: false         # gate dispatch_subagents (fan-out)
 max_parallel: 3                # concurrency cap when parallel enabled
+enable_background: false       # gate spawn_subagent_bg / read_subagent_bg / kill_subagent_bg
+max_background: 4              # cap on concurrent detached children per thread
+notify_on_completion: true     # finished bg child writes a transcript notice (false = poll-only)
+auto_reinvoke: false           # true → completion fires an event-driven turn immediately
+                               # (the agent speaks unprompted and spends tokens: opt-in)
 inherit_permissions: true      # intersect child rights with parent's (F06); never widen
 child_recursion_count_default: 25   # child graph recursion_limit
 transcript_max_chars: 20000    # cap returned by get_subagent_transcript
@@ -278,6 +317,13 @@ Children live in `packages/ziro-core/src/ziro/agents/.subagents/<id>.agent.md`.
 A child's tool rights are the **intersection** of its declared surface and the
 parent's current rights — never wider. Scaffold one:
 `manage_agents add-subagent <id> --tools rag:search_rag --namespaces rag --skills deep-research`.
+**Background execution is TUI-only** — headless falls back to blocking (the event
+loop dies at turn end, so a detached child would have nothing to poll). Running
+bg children and bg shells are listed by `/tasks` (a modal in the TUI).
+**Security:** a spawned child evaluates its **own** permission policy, so an
+HITL-gated parent must not allowlist a shell-/write-capable child (that would run
+a command with no approval modal). The shipped `default` agent's
+`allowed_children` is a read-only set for exactly this reason.
 
 ---
 
