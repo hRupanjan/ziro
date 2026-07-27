@@ -10,6 +10,12 @@ max_spawns_per_thread: 6
 enable_parallel: true
 max_parallel: 3
 
+# Background children (TUI only; headless falls back to blocking).
+enable_background: true
+max_background: 4
+notify_on_completion: true
+auto_reinvoke: false
+
 inherit_permissions: true
 child_recursion_count_default: 25
 transcript_max_chars: 20000

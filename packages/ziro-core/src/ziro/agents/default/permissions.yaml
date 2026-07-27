@@ -17,11 +17,17 @@ ask:
   - "*:*write*"                   # approve writes regardless of namespace
   - "fs_write:*"                  # F27: HITL every write_file / edit_file (covers edit_file too)
   - "shell:run_shell"             # HITL every command (precedence ask > allow)
+  - "shell:run_shell_bg"          # same HITL for the backgrounded form
 
 allow:
   - "rag:*"                       # local read-only tools always allowed
   - "memory:*"
   - "tasks:*"
   - "shell:run_shell"             # lifts the shell:* dangerous-default-deny (gated by ask above)
+  # Background shells: the spawn is ask-gated above; polling and killing a shell
+  # the user already approved need no second approval.
+  - "shell:run_shell_bg"
+  - "shell:read_shell_bg"
+  - "shell:kill_shell_bg"
 
 remember_default_scope: thread    # on approval, remember for the rest of this thread by default
