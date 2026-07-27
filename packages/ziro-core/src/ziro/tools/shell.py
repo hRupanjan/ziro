@@ -319,6 +319,10 @@ class BackgroundShell:
                 asyncio.ensure_future(self._drain(proc.stdout, self._out, "out")),
                 asyncio.ensure_future(self._drain(proc.stderr, self._err, "err")),
             ]
+        # Set True only when the run actually becomes detached: at a detached
+        # spawn, or at escalation. A run awaited inline stays False so it never
+        # consumes the max_background budget.
+        self.detached = False
 
     def _persist_exit(self, task) -> None:
         """Fired when the wait task completes. A natural process exit → rewrite the
@@ -351,6 +355,42 @@ class BackgroundShell:
     @property
     def running(self) -> bool:
         return not self._waiter.done()
+
+    @property
+    def exit_code(self) -> int | None:
+        return self._proc.returncode
+
+    async def wait(self) -> int | None:
+        """Block until the process exits AND its drain tasks have finished.
+
+        Waiting on process exit alone is not enough: the drains may still hold
+        unread bytes, and the inline caller reads the buffer immediately after
+        this returns. ``shield`` keeps the shared waiter and drains alive when
+        the CALLER is cancelled (the escalation path wraps this in wait_for).
+        """
+        await asyncio.shield(self._waiter)
+        if self._drains:
+            await asyncio.shield(
+                asyncio.gather(*self._drains, return_exceptions=True)
+            )
+        return self._proc.returncode
+
+    async def read_all(self, max_bytes: int) -> tuple[str, str]:
+        """Full stdout/stderr since spawn, ignoring the incremental read offsets
+        that ``read_new`` maintains. Used by the inline path, which returns
+        everything in one block."""
+        if self._file_mode:
+            out_txt, _ = _tail_file(self.out_file, 0)
+            err_txt, _ = _tail_file(self.err_file, 0)
+        else:
+            async with self._lock:
+                out_raw = bytes(self._out)
+                err_raw = bytes(self._err)
+            out_txt = out_raw.decode("utf-8", "replace").replace("\r\n", "\n")
+            err_txt = err_raw.decode("utf-8", "replace").replace("\r\n", "\n")
+        out_s, _ = _cap_shell_output(out_txt, max_bytes)
+        err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        return out_s, err_s
 
     async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
         """Return (new_stdout, new_stderr, running, exit_code) since the last read."""
@@ -403,6 +443,10 @@ class ReattachedBackgroundShell:
     is a ``psutil`` check that also verifies the process is the SAME one (start-time
     match — the PID-reuse guard). ``read_shell_bg``/``kill_shell_bg`` treat it
     exactly like a live ``BackgroundShell`` (same ``read_new``/``close`` surface)."""
+
+    # A recovered shell was detached by definition: it outlived the process that
+    # spawned it. It is never awaited inline, so it needs no wait()/read_all().
+    detached = True
 
     persist = True
 

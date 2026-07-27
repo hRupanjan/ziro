@@ -739,3 +739,75 @@ def test_background_shell_no_file_when_persist_off(tmp_path):
 
     asyncio.run(_go())
     assert not (resolve_scratch_dir(tid, None) / "bg").exists()
+
+
+# --------------------------------------------------------------------------- #
+# BackgroundShell inline surface (spec 2026-07-27)
+# --------------------------------------------------------------------------- #
+async def _raw_bg(script: str):
+    """Build a BackgroundShell straight from a subprocess, with no tool layer.
+    Keeps these unit tests independent of the tool collapse in the next task."""
+    import sys
+
+    from ziro.tools.shell import BackgroundShell
+
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", script,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    return BackgroundShell(proc, "script", cap=16_000)
+
+
+def test_background_shell_wait_returns_exit_code_and_full_output():
+    """wait() resolves only after the drains finish, so read_all() sees every
+    byte the command wrote. This is what the inline path depends on."""
+
+    async def _go():
+        bg = await _raw_bg(
+            "import sys; print('A'); print('B', file=sys.stderr); sys.exit(3)"
+        )
+        assert bg.detached is False, "a fresh shell is not detached until told"
+        code = await bg.wait()
+        out, err = await bg.read_all(16_000)
+        return code, out, err, bg.exit_code
+
+    code, out, err, prop = asyncio.run(_go())
+    assert code == 3 and prop == 3
+    assert "A" in out
+    assert "B" in err
+
+
+def test_background_shell_wait_survives_caller_timeout():
+    """A wait_for() timeout around wait() must NOT kill the run. This is the
+    escalation path: the caller stops waiting, the process keeps going."""
+
+    async def _go():
+        bg = await _raw_bg("import time; time.sleep(2); print('DONE')")
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(bg.wait(), 0.2)
+        still_running = bg.running
+        code = await bg.wait()
+        out, _ = await bg.read_all(16_000)
+        return still_running, code, out
+
+    still_running, code, out = asyncio.run(_go())
+    assert still_running is True
+    assert code == 0
+    assert "DONE" in out
+
+
+def test_background_shell_read_all_ignores_incremental_offsets():
+    """read_new() advances the offsets; read_all() must still return everything,
+    because the inline path returns one complete block."""
+
+    async def _go():
+        bg = await _raw_bg("print('ONCE')")
+        await bg.wait()
+        first, _, _, _ = await bg.read_new(16_000)
+        again, _ = await bg.read_all(16_000)
+        return first, again
+
+    first, again = asyncio.run(_go())
+    assert "ONCE" in first
+    assert "ONCE" in again, "read_all must not be consumed by a prior read_new"
