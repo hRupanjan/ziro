@@ -857,6 +857,16 @@ def make_shell_tool(cfg: ShellConfig):
         _BG.setdefault(thread_id, {})[handle] = bg
         return bg, handle, None
 
+    def _purge_persist_files(bg: "BackgroundShell") -> None:
+        """Unlink a persist-marked run's ``.out``/``.err`` files, best-effort.
+        No-op when the run was never persist-marked (both files are None)."""
+        for f in (bg.out_file, bg.err_file):
+            if f is not None:
+                try:
+                    Path(f).unlink(missing_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
+
     def _handle_notice(handle: str, prefix: str) -> str:
         return (
             f"{prefix}\nPoll it with read_shell({handle!r}); "
@@ -888,7 +898,14 @@ def make_shell_tool(cfg: ShellConfig):
         if err is not None:
             return err
         assert decision is not None
-        thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
+        configurable = config.get("configurable") or {}
+        thread_id = configurable.get("thread_id") or "_default"
+        # Headless has no event loop after turn end, so an escalated run would
+        # have nothing to poll it: a headless foreground run over timeout_s is
+        # killed, not escalated, same as before this tool collapsed. This does
+        # NOT gate an explicit background=True detach, which is fine headless
+        # too (see AGENTS.md Background execution section).
+        interactive = bool(configurable.get("interactive"))
         detach = resolve_background(cfg.background, background)
 
         # F27 Phase 4: persistent-session path (bash host mode only). One bash per
@@ -918,7 +935,7 @@ def make_shell_tool(cfg: ShellConfig):
             except asyncio.TimeoutError:
                 sess.close()
                 _SESSIONS.pop(thread_id, None)
-                return f"[timeout: command exceeded {cfg.timeout_s}s and was killed]"
+                return f"[timeout: command exceeded {cfg.timeout_s:g}s and was killed]"
             except Exception as exc:  # session died mid-command, drop it and report
                 logger.warning("run_shell persistent session error: {}", exc)
                 sess.close()
@@ -953,24 +970,30 @@ def make_shell_tool(cfg: ShellConfig):
         def _drop_and_kill() -> None:
             _BG.get(thread_id, {}).pop(handle, None)
             bg.close()
+            # close() cancels the waiter, so _persist_exit deletes the meta
+            # record, but the .out/.err files are only unlinked on the success
+            # path below. Purge them here too so a `never` timeout, a cap-full
+            # escalation, or a cancelled inline wait does not leave orphan
+            # files with no record, invisible to the record-driven TTL GC.
+            _purge_persist_files(bg)
 
         try:
             await asyncio.wait_for(bg.wait(), cfg.timeout_s)
         except asyncio.TimeoutError:
-            if cfg.background == "never":
+            if not interactive or cfg.background == "never":
                 _drop_and_kill()
-                return f"[timeout: command exceeded {cfg.timeout_s}s and was killed]"
+                return f"[timeout: command exceeded {cfg.timeout_s:g}s and was killed]"
             if _count_detached(thread_id) >= cfg.max_background:
                 _drop_and_kill()
                 return (
-                    f"[timeout: exceeded {cfg.timeout_s}s; background is full "
+                    f"[timeout: exceeded {cfg.timeout_s:g}s; background is full "
                     f"({cfg.max_background}/{cfg.max_background}), so the command was "
                     f"killed. Kill one with kill_shell(<handle>) and retry.]"
                 )
             bg.detached = True
             return _handle_notice(
                 handle,
-                f"[timeout: exceeded {cfg.timeout_s}s; still running as {handle!r}.]",
+                f"[timeout: exceeded {cfg.timeout_s:g}s; still running as {handle!r}.]",
             )
         except asyncio.CancelledError:
             # The turn itself was cancelled while awaiting inline. bg.wait()
@@ -991,12 +1014,7 @@ def make_shell_tool(cfg: ShellConfig):
 
             assert bg._bg_dir is not None  # persist implies _bg_dir was set
             bg_shell_store.delete_record(bg._bg_dir, handle)
-            for f in (bg.out_file, bg.err_file):
-                if f is not None:
-                    try:
-                        Path(f).unlink(missing_ok=True)
-                    except Exception:  # noqa: BLE001
-                        pass
+            _purge_persist_files(bg)
         parts = [f"exit_code={bg.exit_code}"]
         if out_s.strip():
             parts.append(f"stdout:\n{out_s}")
@@ -1015,7 +1033,7 @@ def make_shell_tool(cfg: ShellConfig):
         tid = (config.get("configurable") or {}).get("thread_id") or "_default"
         bg = _BG.get(tid, {}).get(handle)
         if bg is None:
-            return f"[no such background command: {handle!r}]"
+            return f"[no such shell: {handle!r}]"
         out_s, err_s, running, code = await bg.read_new(cfg.max_output_bytes)
         status = "running" if running else f"finished (exit_code={code})"
         parts = [f"status: {status}"]
@@ -1036,7 +1054,7 @@ def make_shell_tool(cfg: ShellConfig):
         tid = (config.get("configurable") or {}).get("thread_id") or "_default"
         bg = _BG.get(tid, {}).pop(handle, None)
         if bg is None:
-            return f"[no such background command: {handle!r}]"
+            return f"[no such shell: {handle!r}]"
         bg.close()
         return f"Killed background command {handle!r}."
 

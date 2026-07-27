@@ -65,7 +65,7 @@ def _seed(bg_dir, handle, pid, create_time, cmdline, *, out_text=""):
 
 
 def test_recover_adopts_live_and_reattaches_output():
-    """A record whose PID is still alive (same process) is adopted; read_shell_bg
+    """A record whose PID is still alive (same process) is adopted; read_shell
     then tails its output file — the 'query a shell from a dead session' behavior."""
     tid = "bg-recover-live"
     bg_dir = resolve_scratch_dir(tid, None) / "bg"

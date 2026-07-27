@@ -45,10 +45,13 @@ def _bg_tools(cfg):
     return tools["run_shell"], tools["read_shell"]
 
 
-async def _invoke(tool, args, tid):
+async def _invoke(tool, args, tid, interactive=True):
+    """``interactive`` defaults True, matching ``TurnRunner``'s own default, so
+    these tests exercise the normal (TUI) session and escalation still returns
+    a handle rather than killing on timeout."""
     msg = await tool.ainvoke(
         {"type": "tool_call", "name": tool.name, "id": "x", "args": args},
-        config={"configurable": {"thread_id": tid}},
+        config={"configurable": {"thread_id": tid, "interactive": interactive}},
     )
     return msg.content if hasattr(msg, "content") else str(msg)
 

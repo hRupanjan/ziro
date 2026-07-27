@@ -620,10 +620,13 @@ def _bg_tools(cfg: ShellConfig):
     return tools["run_shell"], tools["read_shell"], tools["kill_shell"]
 
 
-async def _invoke(tool, args, tid):
+async def _invoke(tool, args, tid, interactive=True):
+    """``interactive`` defaults True, matching ``TurnRunner``'s own default
+    (``getattr(self, "interactive", True)``) so these tests exercise the
+    normal (TUI) session unless a test explicitly asks for headless."""
     msg = await tool.ainvoke(
         {"type": "tool_call", "name": tool.name, "id": "x", "args": args},
-        config={"configurable": {"thread_id": tid}},
+        config={"configurable": {"thread_id": tid, "interactive": interactive}},
     )
     return msg.content if hasattr(msg, "content") else str(msg)
 
@@ -683,14 +686,14 @@ def test_background_shell_kill_stops_it(tmp_path):
 
     killed, gone = asyncio.run(_go())
     assert "Killed" in killed
-    assert "no such background command" in gone
+    assert "no such shell" in gone
 
 
 def test_read_unknown_bg_handle_is_graceful():
     cfg = ShellConfig(enabled=True, interpreter="bash")
     _, read_bg, _ = _bg_tools(cfg)
     out = asyncio.run(_invoke(read_bg, {"handle": "bg_999"}, "bg-test-3"))
-    assert "no such background command" in out
+    assert "no such shell" in out
 
 
 @pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
@@ -770,7 +773,7 @@ async def _raw_bg(script: str):
 
 async def _raw_bg_file(script: str, tmp_path):
     """Build a FILE-mode BackgroundShell with output persisted to disk.
-    Mimics the _spawn path in run_shell_bg."""
+    Mimics the _spawn path in run_shell(background=True)."""
     import sys
     from pathlib import Path
 
@@ -955,6 +958,62 @@ def test_never_kills_on_timeout(tmp_path):
 
 
 @pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_headless_foreground_timeout_kills_not_escalates(tmp_path):
+    """Review finding: run_shell had no headless gate (unlike the subagent
+    twin's `interactive and resolve_background(...)`), so a headless command
+    over timeout_s under `background: auto` would silently escalate and keep
+    running instead of being killed, as it was before this tool collapsed.
+    Headless has no event loop after turn end to poll a handle with, so this
+    must kill and leave no registry entry, exactly like `background: never`."""
+    from ziro.tools.shell import _BG, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path),
+        background="auto", timeout_s=0.3,
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        out = await _invoke(
+            tools["run_shell"], {"command": "sleep 5"}, "headless-esc-1",
+            interactive=False,
+        )
+        return out, dict(_BG.get("headless-esc-1", {}))
+
+    out, leftover = asyncio.run(_go())
+    assert "was killed" in out
+    assert leftover == {}, "a killed headless timeout must leave no registry entry"
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_never_timeout_purges_persisted_files(tmp_path):
+    """Review finding: _drop_and_kill dropped the registry entry and closed
+    the process, which cancels the persist waiter so the META RECORD gets
+    deleted, but the .out/.err files were only unlinked on the success path.
+    Under persist_background, a foreground run killed by a `never` timeout
+    must leave no orphan files either, invisible to the record-driven TTL GC."""
+    from ziro.core.paths import resolve_scratch_dir
+    from ziro.tools.shell import make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path),
+        background="never", timeout_s=0.3, persist_background=True,
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+    tid = "never-persist-1"
+
+    async def _go():
+        return await _invoke(tools["run_shell"], {"command": "sleep 5"}, tid)
+
+    out = asyncio.run(_go())
+    assert "was killed" in out
+    bg_dir = resolve_scratch_dir(tid, None) / "bg"
+    assert list(bg_dir.glob("*")) == [], "a killed `never` timeout must leave no orphan files"
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
 def test_cancelled_inline_run_kills_process_and_reclaims_registry(tmp_path):
     """REQUIRED fix: a turn cancelled mid-await while run_shell awaits inline must
     not strand the _BG entry with detached=False forever (the structural twin of
@@ -984,6 +1043,48 @@ def test_cancelled_inline_run_kills_process_and_reclaims_registry(tmp_path):
     leftover, running = asyncio.run(_go())
     assert leftover == {}, "a cancelled inline run must not strand a registry entry"
     assert running is False, "the process must actually be killed, not just forgotten"
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_kill_shell_stops_a_blocking_run(tmp_path):
+    """The shell twin of test_kill_subagent_stops_a_blocking_child: a run
+    registered inline (background=False, still being awaited by its own
+    run_shell call) is reachable and killable via read_shell/kill_shell,
+    exactly the case that was impossible before every run registered at birth.
+
+    Pinning the behavior that actually exists rather than changing it: killing
+    an inline run cancels the process the awaiting run_shell call is shielded
+    on. ``bg.wait()``'s ``asyncio.shield`` only protects the waiter from the
+    CALLER being cancelled; it does not protect the waiter task itself from
+    being cancelled directly by ``close()``. So the awaiting run_shell call
+    surfaces that as CancelledError, same as a caller-initiated cancel."""
+    from ziro.tools.shell import _BG, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path), timeout_s=30
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+    tid = "kill-inline-1"
+
+    async def _go():
+        task = asyncio.ensure_future(
+            _invoke(tools["run_shell"], {"command": "sleep 30"}, tid)
+        )
+        await asyncio.sleep(0.3)  # let it spawn, register, and start the inline wait
+        bucket = _BG.get(tid, {})
+        assert bucket, "an inline run must be registered before it can be killed"
+        handle = next(iter(bucket))
+        read_before = await _invoke(tools["read_shell"], {"handle": handle}, tid)
+        killed = await _invoke(tools["kill_shell"], {"handle": handle}, tid)
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return read_before, killed, dict(_BG.get(tid, {}))
+
+    read_before, killed, leftover = asyncio.run(_go())
+    assert "status: running" in read_before
+    assert "Killed" in killed
+    assert leftover == {}, "kill_shell must drop the handle it just killed"
 
 
 @pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
