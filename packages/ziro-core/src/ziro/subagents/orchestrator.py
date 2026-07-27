@@ -472,13 +472,40 @@ class BackgroundSubagent:
     F09 rights intersection + policy before this ever spawned.
     """
 
-    def __init__(self, coro, run_id: str, on_done=None):
+    def __init__(
+        self,
+        coro,
+        run_id: str,
+        on_done=None,
+        detached: bool = True,
+        initial_status: str = "running",
+    ):
         self.run_id = run_id
-        self.status = "running"  # running | completed | failed | cancelled
+        self.status = initial_status  # queued | running | completed | failed | cancelled
         self.result: SubagentRunResult | None = None
+        # True only when the run actually detached. A child awaited inline stays
+        # False so it never consumes the max_background budget.
+        self.detached = detached
         self._on_done = on_done
         self._task = asyncio.ensure_future(coro)
         self._task.add_done_callback(self._finish)
+
+    def mark_running(self) -> None:
+        """Flip queued to running once the parallel semaphore admits this child."""
+        if self.status == "queued":
+            self.status = "running"
+
+    async def wait(self) -> None:
+        """Block until this run finishes. ``shield`` keeps the run alive when the
+        CALLER is cancelled, which is the escalation path (the caller wraps this
+        in ``wait_for``). A crash is swallowed here because ``_finish`` has
+        already recorded status and result."""
+        try:
+            await asyncio.shield(self._task)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - status/result already recorded
+            pass
 
     def _finish(self, task) -> None:
         try:
@@ -506,6 +533,18 @@ class BackgroundSubagent:
 _SUB_BG: dict[str, dict[str, BackgroundSubagent]] = {}
 _SUB_SEQ: dict[str, int] = {}
 
+# Per-thread fan-out semaphore for detached dispatch. Sized from max_parallel on
+# first use; cleared with the thread's runs in close_subagent_bg.
+_SUB_SEM: dict[str, asyncio.Semaphore] = {}
+
+
+def _thread_sem(thread_id: str, size: int) -> asyncio.Semaphore:
+    sem = _SUB_SEM.get(thread_id)
+    if sem is None:
+        sem = asyncio.Semaphore(max(1, size))
+        _SUB_SEM[thread_id] = sem
+    return sem
+
 
 def start_background_subagent(
     agent_id: str,
@@ -516,23 +555,51 @@ def start_background_subagent(
     spawn_ctx: SpawnContext,
     policy: SpawnPolicy,
     on_done=None,
+    detached: bool = True,
+    gate_parallel: bool = False,
 ) -> str:
-    """Spawn ``run_subagent`` on a detached task; return a ``sub_N`` handle at once.
+    """Register a ``run_subagent`` run and return its ``sub_N`` handle at once.
 
-    ``state`` is snapshotted (shallow copy) so the detached run never reads live
-    parent state later. The handle is unique per thread_id."""
+    Every child goes through here, detached or not. A caller that wants to block
+    awaits ``get_background_subagent(thread_id, handle).wait()``. Registering
+    first is what makes read, kill, and timeout escalation work for a blocking
+    child, which was impossible when blocking spawns bypassed the registry.
+
+    ``state`` is snapshotted (shallow copy) so the run never reads live parent
+    state later. ``gate_parallel`` routes the run through the thread's
+    ``max_parallel`` semaphore and starts it in the ``queued`` status.
+    """
     thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
     n = _SUB_SEQ.get(thread_id, 0) + 1
     _SUB_SEQ[thread_id] = n
     handle = f"sub_{n}"
     snapshot = dict(state)
-    coro = run_subagent(
-        agent_id, task, state=snapshot, config=config,
-        spawn_ctx=spawn_ctx, policy=policy,
+    holder: list[BackgroundSubagent] = []
+
+    async def _body() -> SubagentRunResult:
+        # run_subagent is looked up on the module at call time so tests that
+        # monkeypatch it keep working.
+        if gate_parallel:
+            async with _thread_sem(thread_id, policy.max_parallel):
+                holder[0].mark_running()
+                return await run_subagent(
+                    agent_id, task, state=snapshot, config=config,
+                    spawn_ctx=spawn_ctx, policy=policy,
+                )
+        return await run_subagent(
+            agent_id, task, state=snapshot, config=config,
+            spawn_ctx=spawn_ctx, policy=policy,
+        )
+
+    bg = BackgroundSubagent(
+        _body(),
+        run_id=f"{thread_id}::bg::{agent_id}::{n}",
+        on_done=on_done,
+        detached=detached,
+        initial_status="queued" if gate_parallel else "running",
     )
-    _SUB_BG.setdefault(thread_id, {})[handle] = BackgroundSubagent(
-        coro, run_id=f"{thread_id}::bg::{agent_id}::{n}", on_done=on_done
-    )
+    holder.append(bg)
+    _SUB_BG.setdefault(thread_id, {})[handle] = bg
     return handle
 
 
@@ -556,10 +623,29 @@ def read_background_subagent(
     return bg.status, bg.result
 
 
+def get_background_subagent(
+    thread_id: str, handle: str
+) -> "BackgroundSubagent | None":
+    """The live run object for a handle, or None. Used by the inline path to
+    await a run it just registered."""
+    return _SUB_BG.get(thread_id, {}).get(handle)
+
+
+def drop_background_subagent(thread_id: str, handle: str) -> None:
+    """Forget a finished run WITHOUT cancelling it. The inline path calls this
+    after it has already returned the result, so the registry holds live runs
+    only. ``kill_background_subagent`` is the cancelling variant."""
+    _SUB_BG.get(thread_id, {}).pop(handle, None)
+
+
 def count_background_subagents(thread_id: str) -> int:
-    """Live (non-terminal) detached runs for a thread — the ``max_background`` cap."""
+    """Running DETACHED runs for a thread, the ``max_background`` cap. Queued
+    children (waiting on the fan-out semaphore) and children being awaited
+    inline are both excluded."""
     return sum(
-        1 for bg in _SUB_BG.get(thread_id, {}).values() if bg.status == "running"
+        1
+        for bg in _SUB_BG.get(thread_id, {}).values()
+        if bg.status == "running" and bg.detached
     )
 
 
@@ -578,6 +664,7 @@ def close_subagent_bg(thread_id: str) -> None:
     for bg in _SUB_BG.pop(thread_id, {}).values():
         bg.cancel()
     _SUB_SEQ.pop(thread_id, None)
+    _SUB_SEM.pop(thread_id, None)
 
 
 def close_all_subagent_bg() -> None:
@@ -587,3 +674,4 @@ def close_all_subagent_bg() -> None:
             bg.cancel()
     _SUB_BG.clear()
     _SUB_SEQ.clear()
+    _SUB_SEM.clear()

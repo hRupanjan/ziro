@@ -6,6 +6,8 @@ from __future__ import annotations
 import asyncio
 import re
 
+import pytest
+
 import ziro.subagents.orchestrator as orch
 from ziro.subagents.models import SpawnPolicy, SubagentRunResult
 
@@ -215,3 +217,106 @@ def test_spawn_bg_headless_runs_inline(monkeypatch):
     assert "sub_" not in out
     # Nothing was detached for this thread.
     assert orch._SUB_BG.get("th1") in (None, {})
+
+
+# --------------------------------------------------------------------------- #
+# Inline-awaited children (spec 2026-07-27)
+# --------------------------------------------------------------------------- #
+def test_wait_returns_after_completion(monkeypatch):
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("inline-done"))
+
+    async def go():
+        h = orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "w1"}},
+            spawn_ctx=None, policy=SpawnPolicy(), detached=False,
+        )
+        bg = orch.get_background_subagent("w1", h)
+        await bg.wait()
+        status, result = bg.status, bg.result
+        orch.drop_background_subagent("w1", h)
+        return status, result, orch.get_background_subagent("w1", h)
+
+    status, result, gone = asyncio.run(go())
+    assert status == "completed" and result.summary == "inline-done"
+    assert gone is None
+
+
+def test_wait_survives_caller_timeout(monkeypatch):
+    async def slow(agent_id, task, *, state, config, spawn_ctx, policy):
+        await asyncio.sleep(0.5)
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="late"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", slow)
+
+    async def go():
+        h = orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "w2"}},
+            spawn_ctx=None, policy=SpawnPolicy(), detached=False,
+        )
+        bg = orch.get_background_subagent("w2", h)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(bg.wait(), 0.05)
+        alive = bg.status == "running"
+        await bg.wait()
+        orch.close_subagent_bg("w2")
+        return alive, bg.status, bg.result
+
+    alive, status, result = asyncio.run(go())
+    assert alive is True
+    assert status == "completed" and result.summary == "late"
+
+
+def test_inline_child_does_not_count_against_max_background(monkeypatch):
+    async def slow(agent_id, task, *, state, config, spawn_ctx, policy):
+        await asyncio.sleep(0.5)
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="x"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", slow)
+
+    async def go():
+        orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "w3"}},
+            spawn_ctx=None, policy=SpawnPolicy(), detached=False,
+        )
+        inline_count = orch.count_background_subagents("w3")
+        orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "w3"}},
+            spawn_ctx=None, policy=SpawnPolicy(), detached=True,
+        )
+        both = orch.count_background_subagents("w3")
+        orch.close_subagent_bg("w3")
+        return inline_count, both
+
+    inline_count, both = asyncio.run(go())
+    assert inline_count == 0, "an inline child must not consume the bg budget"
+    assert both == 1
+
+
+def test_gate_parallel_holds_queued_children_out_of_the_running_count(monkeypatch):
+    async def slow(agent_id, task, *, state, config, spawn_ctx, policy):
+        await asyncio.sleep(0.4)
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="x"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", slow)
+
+    async def go():
+        policy = SpawnPolicy(max_parallel=2, max_background=4)
+        for _ in range(5):
+            orch.start_background_subagent(
+                "scout", "t", state={},
+                config={"configurable": {"thread_id": "w4"}},
+                spawn_ctx=None, policy=policy, detached=True, gate_parallel=True,
+            )
+        await asyncio.sleep(0.05)  # let the first batch acquire the semaphore
+        running = orch.count_background_subagents("w4")
+        orch.close_subagent_bg("w4")
+        return running
+
+    running = asyncio.run(go())
+    assert running == 2, "queued children must not count as running"
