@@ -102,7 +102,7 @@ def test_read_unknown_subagent_bg_handle():
 
 
 # --------------------------------------------------------------------------- #
-# Task 3 (superseded by Task 5's collapse — see the bottom of this file for the
+# Task 3 (superseded by Task 5's collapse: see the bottom of this file for the
 # five-tool surface tests. The old six-tool split with the `_bg` suffix and its
 # `enable_background` gate are gone; `make_subagent_tools` is imported below.)
 # --------------------------------------------------------------------------- #
@@ -166,7 +166,7 @@ def test_spawn_context_carries_on_subagent_done():
 
 
 # --------------------------------------------------------------------------- #
-# Headless (interactive=False) always blocks — superseded by
+# Headless (interactive=False) always blocks: superseded by
 # test_headless_never_detaches at the bottom of this file, which exercises the
 # collapsed spawn_subagent tool directly instead of the deleted spawn_subagent_bg.
 # --------------------------------------------------------------------------- #
