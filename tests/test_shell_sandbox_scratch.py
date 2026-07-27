@@ -20,8 +20,26 @@ def test_sandbox_launcher_gets_real_scratch_path(tmp_path, monkeypatch):
     as a literal "{scratch}" token, and not empty)."""
     captured: dict = {}
 
+    class _FakeStream:
+        """Minimal stand-in for a subprocess PIPE stream: one read returns the
+        fixed body, the next returns b"" (EOF), as ``BackgroundShell._drain``
+        expects."""
+
+        def __init__(self, body: bytes = b""):
+            self._body = body
+
+        async def read(self, _n: int) -> bytes:
+            body, self._body = self._body, b""
+            return body
+
     class _FakeProc:
+        pid = 4242
         returncode = 0
+        stdout = _FakeStream()
+        stderr = _FakeStream()
+
+        async def wait(self):
+            return self.returncode
 
         async def communicate(self):
             return b"", b""
@@ -42,7 +60,7 @@ def test_sandbox_launcher_gets_real_scratch_path(tmp_path, monkeypatch):
         ),
         sandbox_image="ziro-pdf:latest",
     )
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
     thread_id = "sandbox-scratch-thread"
     expected = resolve_scratch_dir(thread_id, tmp_path)
 
@@ -73,8 +91,26 @@ def test_sandbox_launcher_scratch_empty_without_thread_id(monkeypatch):
     thread_id is available (headless one-off call) — it degrades to ""."""
     captured: dict = {}
 
+    class _FakeStream:
+        """Minimal stand-in for a subprocess PIPE stream: one read returns the
+        fixed body, the next returns b"" (EOF), as ``BackgroundShell._drain``
+        expects."""
+
+        def __init__(self, body: bytes = b""):
+            self._body = body
+
+        async def read(self, _n: int) -> bytes:
+            body, self._body = self._body, b""
+            return body
+
     class _FakeProc:
+        pid = 4242
         returncode = 0
+        stdout = _FakeStream()
+        stderr = _FakeStream()
+
+        async def wait(self):
+            return self.returncode
 
         async def communicate(self):
             return b"", b""
@@ -95,7 +131,7 @@ def test_sandbox_launcher_scratch_empty_without_thread_id(monkeypatch):
         ),
         sandbox_image="ziro-pdf:latest",
     )
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
 
     result = asyncio.run(
         run_shell.ainvoke(

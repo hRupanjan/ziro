@@ -33,7 +33,7 @@ ziro/                      # repo root
 │
 ├── skills/                     # skill CONTENT (read by path, not imported)
 │   ├── deep-research/
-│   └── four-blocks-reflection/
+│   └── doc-coauthoring/
 │
 ├── data/                       # runtime state — gitignored (sqlite dbs, FAISS)
 ├── models/                     # downloaded weights — gitignored

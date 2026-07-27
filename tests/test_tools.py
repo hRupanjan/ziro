@@ -58,6 +58,53 @@ def test_args_summary_from_dict_args_schema_mcp_shape():
     assert summary != "(no args)"
 
 
+def test_args_summary_reads_pydantic_v1_input_schema():
+    """get_input_schema() may hand back a pydantic v1 model, which exposes
+    .schema() rather than .model_json_schema(). Reading it is the whole point of
+    the v1 branch; this pins it so the duck-typing cannot regress to v2-only."""
+    from ziro.tools.registry import _build_args_summary
+
+    class _V1Model:
+        """No model_json_schema attribute at all, exactly like pydantic v1."""
+
+        @staticmethod
+        def schema():
+            return {
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            }
+
+    class _V1Tool:
+        name = "legacy_search"
+        description = "Search, via a v1 schema."
+
+        def get_input_schema(self):
+            return _V1Model
+
+    assert _build_args_summary(_V1Tool()) == "query: string"  # type: ignore[arg-type]
+
+
+def test_args_summary_falls_back_when_get_input_schema_raises():
+    """A surprising input-schema shape must cost us that one step, not the whole
+    summary: the args_schema fallback still has to run. Regression guard for the
+    raising type check that silently emptied every summary."""
+    from ziro.tools.registry import _build_args_summary
+
+    class _ExplodingTool:
+        name = "exploding"
+        description = "Its input schema blows up."
+        args_schema = {
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        }
+
+        def get_input_schema(self):
+            raise RuntimeError("input schema unavailable")
+
+    assert _build_args_summary(_ExplodingTool()) == "path: string"  # type: ignore[arg-type]
+
+
 # ---------------------------------------------------------------------------
 # ToolRegistry — register / resolve
 # ---------------------------------------------------------------------------

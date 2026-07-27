@@ -26,9 +26,17 @@ deny:
   - '\.aws/credentials'   # cloud credentials
   - '/etc/shadow'         # password hashes
 
-# Analysis runs (large files, model fits) outlast one-off commands.
+# Analysis runs (large files, model fits) outlast one-off commands. 120s also
+# matches Claude Code's Bash default; a command that outlives this is not
+# killed under background: auto, it keeps running and you get its handle back.
 timeout_s: 120
 max_output_bytes: 16000
+
+# auto | always | never. auto honors the model's `background` param; always and
+# never override it, so the param carries no authority once one is set.
+background: auto
+max_background: 4       # concurrent DETACHED shells; inline runs do not count
+
 use_shell: true
 shell_executable: null
 

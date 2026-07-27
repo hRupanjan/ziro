@@ -619,7 +619,7 @@ def test_agent_no_arg_list_filters_to_active_flavour():
     s = make_session(flavour="research")  # __post_init__ activates the flavour
     con = FakeConsole()
     s.commands.get("agent").handler(s, "", con)
-    assert "(researcher)" in con.text and "(researcher_docker)" in con.text
+    assert "(researcher)" in con.text and "(analyst)" in con.text
     assert "(default)" not in con.text  # out-of-flavour agent never listed
 
 
@@ -828,9 +828,9 @@ def test_agent_switch_keeps_flavour_scoped_memory_key():
     # Simulate a live agent switch within the SAME flavour — the heavy async
     # rebuild plumbing (llm/registry/graph) is exercised elsewhere; this
     # isolates the config-shape invariant the memory keying depends on.
-    s.profile = FakeProfile(agent_id="researcher_docker")
+    s.profile = FakeProfile(agent_id="analyst")
     after = s._make_config()
-    assert after["configurable"]["agent_id"] == "researcher_docker"
+    assert after["configurable"]["agent_id"] == "analyst"
     assert after["configurable"]["flavour"] == "research"  # unchanged by the switch
 
 
@@ -902,7 +902,7 @@ def test_both_entry_points_use_register_builtins():
         "voice", "think", "mcp", "skills", "stop",
         "capability", "user", "settings", "reload-skills",
         "plugins", "reload-plugins", "new", "memory", "scratch", "sidebar",
-        "mode",
+        "mode", "tasks",
     }
 
 

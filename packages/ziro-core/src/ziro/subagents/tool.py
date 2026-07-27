@@ -1,14 +1,18 @@
 """The spawn tools — built like ``make_meta_tools`` (F09).
 
 ``make_subagent_tools(spawn_ctx, policy)`` returns ``[spawn_subagent,
-dispatch_subagents, get_subagent_transcript]``. Each is async and returns a
+dispatch_subagents, get_subagent_transcript, read_subagent, kill_subagent]``, all
+registered unconditionally. ``spawn_subagent`` and ``dispatch_subagents`` return a
 ``Command`` so the result ``ToolMessage`` and the ``subagent_runs`` ledger update
 apply atomically — exactly the pattern ``load_tools`` / ``write_todos`` use, so the
-existing tool-node Command merge handles them with no special casing.
+existing tool-node Command merge handles them with no special casing. Every child,
+foreground or background, is registered in the orchestrator's handle registry at
+birth, so it is always pollable and killable regardless of how it was spawned.
 """
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated
 
 from langchain_core.messages import ToolMessage
@@ -17,12 +21,19 @@ from langchain_core.tools import InjectedToolArg, InjectedToolCallId, tool
 from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 
+from ziro.core.background import resolve_background
 from ziro.subagents.models import SpawnPolicy, SubagentRunResult
 from ziro.subagents.orchestrator import (
     SpawnContext,
+    count_background_subagents,
+    count_thread_spawns,
+    drop_background_subagent,
+    get_background_subagent,
+    kill_background_subagent,
     load_transcript,
-    run_subagent,
+    read_background_subagent,
     run_subagents,
+    start_background_subagent,
 )
 
 
@@ -83,17 +94,108 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         tool_call_id: Annotated[str, InjectedToolCallId],
         state: Annotated[dict, InjectedState],
         config: Annotated[RunnableConfig, InjectedToolArg],
+        background: bool = False,
     ) -> Command:
-        """Delegate a self-contained subtask to a specialized child agent that runs in
-        ISOLATED context and returns one concise result. The child CANNOT see this
-        conversation; pass everything it needs in `task`. Use for research, review, or
-        focused work you want kept out of this context."""
+        """Delegate a self-contained subtask to a specialized child agent that runs
+        in ISOLATED context and returns one concise result. The child CANNOT see
+        this conversation; pass everything it needs in `task`. Use for research,
+        review, or focused work you want kept out of this context.
+
+        Set ``background=True`` for a long subtask you do not want to block this
+        turn on: it returns a handle at once, and you read it with
+        ``read_subagent(handle)`` or stop it with ``kill_subagent(handle)``. A
+        child run in the foreground that outlives the configured timeout is not
+        cancelled; it keeps running and you get its handle back instead.
+
+        Note: this agent's subagent policy may force foreground or background
+        regardless of what you pass here, and a headless run always blocks.
+        """
         gate = _plugin_gate(agent_id, config)
         if gate is not None:
             return Command(update={"messages": [ToolMessage(gate, tool_call_id=tool_call_id)]})
-        result = await run_subagent(
-            agent_id, task, state=state, config=config, spawn_ctx=spawn_ctx, policy=policy
+        configurable = config.get("configurable") or {}
+        thread_id = configurable.get("thread_id") or "_default"
+        # Headless has no event loop after turn end, so a detached child would
+        # have nothing to poll. Headless is therefore always `never`.
+        interactive = bool(configurable.get("interactive"))
+        detach = interactive and resolve_background(policy.background, background)
+
+        if detach and count_background_subagents(thread_id) >= policy.max_background:
+            return Command(update={"messages": [ToolMessage(
+                f"[background cap reached: {policy.max_background} concurrent "
+                f"subagents; wait for one to finish or kill_subagent one]",
+                tool_call_id=tool_call_id,
+            )]})
+        if detach and count_thread_spawns(thread_id) >= policy.max_spawns_per_thread:
+            return Command(update={"messages": [ToolMessage(
+                f"[spawn budget reached: max_spawns_per_thread="
+                f"{policy.max_spawns_per_thread} already spawned in this thread; "
+                f"start a new thread or wait for existing runs to finish]",
+                tool_call_id=tool_call_id,
+            )]})
+
+        handle = start_background_subagent(
+            agent_id, task, state=state, config=config,
+            spawn_ctx=spawn_ctx, policy=policy,
+            on_done=getattr(spawn_ctx, "on_subagent_done", None),
+            detached=detach,
         )
+        if detach:
+            return Command(update={"messages": [ToolMessage(
+                f"Started subagent '{agent_id}' in the background as {handle!r} "
+                f"(still running). Poll with read_subagent({handle!r}); "
+                f"stop with kill_subagent({handle!r}).",
+                tool_call_id=tool_call_id,
+            )]})
+
+        bg = get_background_subagent(thread_id, handle)
+        assert bg is not None  # just registered
+        try:
+            await asyncio.wait_for(bg.wait(), policy.timeout_s)
+        except asyncio.TimeoutError:
+            # Headless cannot poll a handle, and `never` opted out of detaching,
+            # so both cancel instead of escalating.
+            if not interactive or policy.background == "never":
+                kill_background_subagent(thread_id, handle)
+                return Command(update={"messages": [ToolMessage(
+                    f"[subagent '{agent_id}' exceeded {policy.timeout_s:g}s and was "
+                    f"cancelled]",
+                    tool_call_id=tool_call_id,
+                )]})
+            if count_background_subagents(thread_id) >= policy.max_background:
+                kill_background_subagent(thread_id, handle)
+                return Command(update={"messages": [ToolMessage(
+                    f"[subagent '{agent_id}' exceeded {policy.timeout_s:g}s; background "
+                    f"is full ({policy.max_background}/{policy.max_background}), so it "
+                    f"was cancelled. Kill one with kill_subagent(<handle>) and retry.]",
+                    tool_call_id=tool_call_id,
+                )]})
+            bg.detached = True
+            return Command(update={"messages": [ToolMessage(
+                f"[subagent {agent_id} exceeded {policy.timeout_s:g}s; still running "
+                f"as {handle!r}. Poll with read_subagent({handle!r}); stop with "
+                f"kill_subagent({handle!r}).]",
+                tool_call_id=tool_call_id,
+            )]})
+        except asyncio.CancelledError:
+            # The turn itself was cancelled while we awaited inline. bg.wait()
+            # shields the child's task, so it keeps running; without this the
+            # registry entry would strand forever with detached=False, never
+            # tripping the cap and never leaving _SUB_BG. Reclaim it: kill a
+            # still-running child, drop one that finished in the meantime.
+            if bg.status == "running":
+                kill_background_subagent(thread_id, handle)
+            else:
+                drop_background_subagent(thread_id, handle)
+            raise
+
+        result = bg.result
+        drop_background_subagent(thread_id, handle)
+        if result is None:
+            return Command(update={"messages": [ToolMessage(
+                f"[subagent '{agent_id}' {bg.status} with no result]",
+                tool_call_id=tool_call_id,
+            )]})
         return Command(update={
             "messages": [ToolMessage(_render(result), tool_call_id=tool_call_id)],
             "subagent_runs": [result.to_ref()],  # _append_runs dedupes by run_id
@@ -107,8 +209,10 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> Command:
         """Parallel fan-out: run several children concurrently. tasks=[{agent_id, task}].
-        Gated by enable_parallel; capped by max_parallel. Returns one result block per
-        child. Prefer spawn_subagent for a single child."""
+        Gated by enable_parallel; max_parallel bounds how many run at once. Returns a
+        handle per child, which you poll with read_subagent(handle). A headless run
+        blocks and returns one result block per child instead. Prefer spawn_subagent
+        for a single child."""
         if not policy.enable_parallel:
             return Command(update={"messages": [ToolMessage(
                 "Parallel dispatch is disabled (subagent_policy.enable_parallel=false). "
@@ -122,13 +226,73 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 f"These subagents are inactive plugins in this thread: {names}. "
                 "Enable them with /plugins enable <id> or drop them.",
                 tool_call_id=tool_call_id)]})
-        results = await run_subagents(
-            tasks, state=state, config=config, spawn_ctx=spawn_ctx, policy=policy
+
+        configurable = config.get("configurable") or {}
+        interactive = bool(configurable.get("interactive"))
+        if not interactive:
+            # Headless: no loop survives turn end, so gather inline as before.
+            results = await run_subagents(
+                tasks, state=state, config=config, spawn_ctx=spawn_ctx, policy=policy
+            )
+            return Command(update={
+                "messages": [ToolMessage(_render_many(results), tool_call_id=tool_call_id)],
+                "subagent_runs": [r.to_ref() for r in results],
+            })
+
+        # Interactive: every child detaches. max_parallel still bounds how many
+        # RUN at once (the thread semaphore); the rest sit queued, which is why
+        # queued runs are excluded from the max_background count.
+        thread_id = configurable.get("thread_id") or "_default"
+        running = count_background_subagents(thread_id)
+        if running + len(tasks) > policy.max_background:
+            return Command(update={"messages": [ToolMessage(
+                f"[background cap reached: {policy.max_background} concurrent "
+                f"subagents; {running} already running and this batch of "
+                f"{len(tasks)} would exceed it. Wait for one to finish, "
+                f"kill_subagent one, or split the batch.]",
+                tool_call_id=tool_call_id,
+            )]})
+        # Detached children never write back into state["subagent_runs"], so
+        # run_subagent's own len(state["subagent_runs"]) check never trips for
+        # a fan-out. _SUB_SEQ counts every child ever registered for this
+        # thread, so use that instead to bound total spawns.
+        used = count_thread_spawns(thread_id)
+        if used + len(tasks) > policy.max_spawns_per_thread:
+            return Command(update={"messages": [ToolMessage(
+                f"[spawn budget reached: max_spawns_per_thread="
+                f"{policy.max_spawns_per_thread}; {used} already spawned in this "
+                f"thread and this batch of {len(tasks)} would exceed it. Start a "
+                f"new thread or wait for existing runs to finish.]",
+                tool_call_id=tool_call_id,
+            )]})
+
+        # Each child gets the same per-index __pending_j padding run_subagents
+        # uses, so run_subagent's max_spawns_per_thread check (which reads
+        # len(state["subagent_runs"])) still sees the whole batch, not just
+        # the unmodified parent state every child would otherwise share.
+        handles = []
+        for i, t in enumerate(tasks):
+            local_state = dict(state)
+            local_state["subagent_runs"] = list(state.get("subagent_runs", []) or []) + [
+                {"run_id": f"__pending_{j}", "agent_id": "?", "status": "pending", "summary": ""}
+                for j in range(i)
+            ]
+            handles.append(start_background_subagent(
+                str(t["agent_id"]), str(t["task"]), state=local_state, config=config,
+                spawn_ctx=spawn_ctx, policy=policy,
+                on_done=getattr(spawn_ctx, "on_subagent_done", None),
+                detached=True, gate_parallel=True,
+            ))
+        listing = "\n".join(
+            f"  {h}: {t['agent_id']}" for h, t in zip(handles, tasks)
         )
-        return Command(update={
-            "messages": [ToolMessage(_render_many(results), tool_call_id=tool_call_id)],
-            "subagent_runs": [r.to_ref() for r in results],
-        })
+        return Command(update={"messages": [ToolMessage(
+            f"Dispatched {len(handles)} subagents in the background "
+            f"({policy.max_parallel} run at a time):\n{listing}\n"
+            f"Poll each with read_subagent(<handle>); stop one with "
+            f"kill_subagent(<handle>).",
+            tool_call_id=tool_call_id,
+        )]})
 
     @tool
     async def get_subagent_transcript(
@@ -139,9 +303,41 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         compact result is insufficient — keeps the default path lean."""
         return load_transcript(spawn_ctx.store, config, run_id, policy.transcript_max_chars)
 
+    @tool
+    async def read_subagent(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Read a running child's status; once finished, its concise result. Use
+        get_subagent_transcript(run_id) for the full transcript if needed."""
+        thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
+        status, result = read_background_subagent(thread_id, handle)
+        if status == "unknown":
+            return f"[no such subagent: {handle!r}]"
+        if result is not None:  # completed / failed / terminal
+            return _render(result)
+        return f"[subagent {handle} {status}]"
+
+    @tool
+    async def kill_subagent(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Cancel a running child and drop its handle. Works whether it was
+        started in the background or is being awaited by this turn."""
+        thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
+        if kill_background_subagent(thread_id, handle):
+            return f"Killed subagent {handle!r}."
+        return f"[no such subagent: {handle!r}]"
+
     # Append the enumerated child menu to the spawn tool's description so the parent
     # LLM sees which children are dispatchable (docstrings must be literals, so we
     # extend the resolved tool description here rather than at definition time).
     spawn_subagent.description = f"{spawn_subagent.description}\nChildren available: {child_menu}"
 
-    return [spawn_subagent, dispatch_subagents, get_subagent_transcript]
+    # Every tool registers unconditionally. Gating read/kill on a background flag
+    # is what made a blocking child unstoppable.
+    return [
+        spawn_subagent, dispatch_subagents, get_subagent_transcript,
+        read_subagent, kill_subagent,
+    ]

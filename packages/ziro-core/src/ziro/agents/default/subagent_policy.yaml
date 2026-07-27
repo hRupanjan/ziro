@@ -17,6 +17,17 @@ max_spawns_per_thread: 8    # total spawns allowed within one parent thread
 enable_parallel: true      # gate dispatch_subagents fan-out
 max_parallel: 3             # concurrency cap when parallel is on
 
+# Background children. Same allowed_children rails, so the read-only allowlist
+# above still applies.
+# auto | always | never. auto honors the model's `background` param; always and
+# never override it. Headless is always equivalent to never: no event loop
+# survives turn end, so a detached child would have nothing to poll.
+background: auto
+timeout_s: 300               # inline wait budget; on expiry the handle comes back
+max_background: 4            # concurrent DETACHED children; inline runs do not count
+notify_on_completion: true   # finished child writes a transcript notice
+auto_reinvoke: false         # notice only; the model acts on the user's next turn
+
 inherit_permissions: true   # child rights = intersection(child policy, parent rights)
 child_recursion_count_default: 25
 transcript_max_chars: 20000

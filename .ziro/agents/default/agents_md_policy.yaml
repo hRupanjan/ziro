@@ -1,0 +1,11 @@
+# Project override for THIS repo only (layer 0: <project>/.ziro/agents/default/).
+#
+# The library default is max_tokens: 2000, i.e. an 8000-char cap. Our AGENTS.md is
+# ~40KB, so the default silently truncates ~80% of the map at ingestion. Raise the
+# cap so ziro running on its own repo reads the whole thing.
+#
+# Not a "dangerous" project file (see trust.DANGEROUS_PROJECT_FILES), so it loads
+# without a trust prompt.
+enabled: true
+max_tokens: 12000 # 48000 chars, ~20% headroom over the current AGENTS.md
+fallback: ["AGENTS.md", "CLAUDE.md"]

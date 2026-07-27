@@ -240,8 +240,13 @@ python -m app.cli.manage_agents remove-subagent my-scout
 ```
 
 **Let a parent use it:** add the child id to the parent's
-`subagent_policy.yaml` → `allowed_children`. Shipped children: `scout`, `solver`,
-`reflector`.
+`subagent_policy.yaml` → `allowed_children`. Shipped children: `scout`,
+`fact_checker`, `reflector`, `reviewer`, `summarizer` (read-only) and `solver`,
+`tester`, `doc_writer` (they hold `shell:run_shell` / `fs_write:*`).
+**Only allowlist a write/shell-capable child on a parent that already holds those
+rights** — a child evaluates its own permission policy, so an HITL-gated parent
+delegating to one bypasses the approval modal. That is why the shipped `default`
+agent's `allowed_children` is the read-only set.
 
 ---
 
@@ -250,7 +255,7 @@ python -m app.cli.manage_agents remove-subagent my-scout
 A **flavour** is chosen once at launch (before user/agent/thread). It scopes
 which agents are visible, shares one long-term memory across its agents, and can
 overlay a common policy baseline and a **dominant persona** onto its members.
-Bundled: `chat`, `research`, `safe`.
+Bundled: `chat`, `research`, `engineering`, `safe`.
 
 A flavour is a **folder** `ziro/flavours/<name>/` (mirrors an agent folder):
 
@@ -265,7 +270,7 @@ ziro/flavours/research/
 name: research
 description: Rigorous, source-grounded research workspace.
 default_agent: researcher            # the agent that runs when none is picked
-agents: [researcher, researcher_docker]   # which agents this flavour exposes
+agents: [researcher, analyst]        # which agents this flavour exposes
 shared_policies:                     # optional: policy overlay for ALL members
   guardrails_policy.yaml:
     enable_input_guard: false

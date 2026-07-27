@@ -287,7 +287,23 @@ class TurnRunner:
         # F34.3: a staged plugin install awaiting /plugins confirm|cancel.
         self.pending_plugin_install: object | None = None
         self._last_flavour: "ApplyFlavourResult | None" = None
+        # Phase 2: a front-end (the TUI) sets this to be notified when a background
+        # subagent finishes. None ⇒ poll-only (headless / REPL). Late-settable: the
+        # stable _emit_subagent_done method is what SpawnContext captures at build.
+        self._subagent_done_sink: "Callable[[str, str, str], None] | None" = None
         self._config = self._build_config()
+
+    def _emit_subagent_done(self, run_id: str, agent_id: str, status: str) -> None:
+        """Fired by a detached bg subagent's done-callback (see orchestrator).
+        Forwards to the front-end sink if one is set; a no-op otherwise. Never
+        raises — a completion push must never crash the callback."""
+        sink = self._subagent_done_sink
+        if sink is None:
+            return
+        try:
+            sink(run_id, agent_id, status)
+        except Exception:  # noqa: BLE001 — a UI post failure must not kill the cb
+            pass
 
     def _build_config(self) -> RunnableConfig:
         cfg: RunnableConfig = {
@@ -309,6 +325,12 @@ class TurnRunner:
                 # shares one memory), superseding the retired N2 agent-pinned
                 # memory-key mechanism. None (no flavour) falls back to agent_id.
                 "flavour": self.flavour,
+                # Background subagents only truly detach on a persistent event loop
+                # (the TUI); a headless one-shot's loop dies at turn end, so the bg
+                # spawn tool reads this to fall back to blocking there. getattr keeps
+                # config-only stubs (object.__new__ in tests) working, like the
+                # `mode` gate below.
+                "interactive": getattr(self, "interactive", True),
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
                 # plugin-config: the policy ceiling every surfacing seam filters
@@ -585,6 +607,10 @@ class TurnRunner:
             registry=self._registry,
             parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
             runner=hook_runner,
+            # Phase 2 completion push. A STABLE bound method is captured here (this
+            # build runs on the bg thread, before attach_runner can set the actual
+            # sink), so a TUI setting self._subagent_done_sink later still fires.
+            on_subagent_done=self._emit_subagent_done,
         )
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(
@@ -635,6 +661,7 @@ class TurnRunner:
             self._checkpointer = checkpointer
             self._start_scratch_gc()  # Task 15: launch-time GC sweep, off the paint path
             await self._rebuild()
+            self._recover_bg_shells()  # durable bg shells: adopt any still running from a prior process
             try:
                 yield self
             finally:
@@ -643,9 +670,11 @@ class TurnRunner:
                 # their asyncio subprocess transports get GC'd after loop close and
                 # Windows' proactor __del__ spews "I/O operation on closed pipe".
                 try:
+                    from ziro.subagents.orchestrator import close_all_subagent_bg
                     from ziro.tools.shell import close_all_bash_sessions
 
                     close_all_bash_sessions()
+                    close_all_subagent_bg()
                 except Exception:  # noqa: BLE001 — never raise during teardown
                     pass
                 await self._cancel_mcp_task()  # F25: stop a bg connect first
@@ -805,6 +834,29 @@ class TurnRunner:
         reset_langfuse_handler()  # flush completed spans; the fresh handler is built below
         self._config = self._build_config()
 
+    def _recover_bg_shells(self) -> None:
+        """Durable bg shells: on session start, adopt any background shells still
+        running (or freshly finished) from a PRIOR ziro process for this thread, so
+        ``read_shell``/``kill_shell`` work after a restart. Gated on
+        ``persist_background``; non-fatal."""
+        try:
+            scfg = self.profile.load_shell_config()
+            if not scfg.persist_background:
+                return
+            from ziro.core.paths import resolve_workspace_root
+            from ziro.tools.shell import recover_bg_shells
+
+            n = recover_bg_shells(
+                self.thread_id, resolve_workspace_root(),
+                ttl_hours=scfg.bg_shell_ttl_hours,
+            )
+            if n:
+                from loguru import logger
+
+                logger.info("recovered {} background shell(s) for thread {}", n, self.thread_id)
+        except Exception:  # noqa: BLE001 — recovery must never break session start
+            pass
+
     def _close_bash_session(self) -> None:
         """F27: tear down any persistent bash session bound to the CURRENT thread
         before we leave it. Mirrors ``ChatSession._close_bash_session`` — without
@@ -812,9 +864,11 @@ class TurnRunner:
         the life of the process, and resuming a thread reuses its stale session
         while the REPL hands back a fresh one. No-op unless shell ran in
         ``session: persistent`` mode."""
+        from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
         close_bash_session(self.thread_id)
+        close_subagent_bg(self.thread_id)  # cancel detached bg subagents too
 
     def new_thread(self) -> None:
         """/clear: start a fresh thread on the same agent/model."""
@@ -830,12 +884,15 @@ class TurnRunner:
         thread, mint a fresh one — the session can't keep pointing at a purged
         thread."""
         from ziro.memory.checkpointer import delete_thread as _del
+        from ziro.subagents.orchestrator import close_subagent_bg
         from ziro.tools.shell import close_bash_session
 
         ok = await _del(thread_id, checkpointer=self._checkpointer)
         # The thread is gone for good, so nothing will ever reclaim its bash
-        # session. new_thread() below only covers the CURRENT-thread case.
+        # session or detached subagents. new_thread() below only covers the
+        # CURRENT-thread case.
         close_bash_session(thread_id)
+        close_subagent_bg(thread_id)
         if thread_id == self.thread_id:
             self.new_thread()
         return ok

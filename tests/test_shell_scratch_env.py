@@ -22,7 +22,7 @@ def test_run_shell_sets_ziro_scratch_env(tmp_path):
     ZIRO_SCRATCH in its environment, pointing at the resolved+created scratch
     dir for the given thread_id/workspace pair."""
     cfg = ShellConfig(enabled=True)
-    (run_shell,) = make_shell_tool(cfg)
+    run_shell = make_shell_tool(cfg)[0]
     thread_id = "scratch-test-thread"
     expected = resolve_scratch_dir(thread_id, tmp_path)
     assert not expected.exists()  # not created until the tool runs

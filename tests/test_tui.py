@@ -1076,8 +1076,8 @@ async def test_agent_suggestions_show_names_insert_ids():
         assert "Generalist" in sug.last_text
         assert "Researcher" in sug.last_text
         # typing the id narrows correctly
-        sug.update_for("/agent life_coach")
-        assert sug.matches == ["/agent life_coach"]
+        sug.update_for("/agent researcher")
+        assert sug.matches == ["/agent researcher"]
         # and typing the NAME resolves to the right id
         sug.update_for("/agent generalist")
         assert sug.matches == ["/agent default"]
@@ -2447,14 +2447,13 @@ async def test_agent_type_ahead_suggestions_filter_to_active_flavour():
         await pilot.pause()
         # The method feeding the "agent" arg provider is flavour-scoped + dynamic.
         ids = {aid for _name, aid in app._agent_arg_choices()}
-        assert ids == {"researcher", "researcher_docker", "analyst", "writer"}
+        assert ids == {"researcher", "analyst", "writer"}
         # And it is actually wired into the live suggestion widget: driving the
-        # real "/agent " type-ahead yields only those two, never `default`.
+        # real "/agent " type-ahead yields only those three, never `default`.
         sugg = app.query_one(CommandSuggestions)
         matches = sugg.update_for("/agent ")
         assert set(matches) == {
             "/agent researcher",
-            "/agent researcher_docker",
             "/agent analyst",
             "/agent writer",
         }
@@ -2514,6 +2513,34 @@ async def test_capability_modal_opens_even_with_a_bare_status_only_manager():
         assert await app._handle_command("/capability") is True
         await pilot.pause()
         assert isinstance(app.screen, CapabilityListModal)
+
+
+async def test_tasks_opens_a_modal_instead_of_writing_to_the_transcript(monkeypatch):
+    monkeypatch.setattr(
+        "ziro.tools.shell.list_background_shells",
+        lambda tid: [{"handle": "bg_1", "running": True, "pid": 42, "command": "sleep 5"}],
+    )
+    monkeypatch.setattr(
+        "ziro.subagents.orchestrator.list_background_subagents",
+        lambda tid: [{"handle": "sub_1", "status": "running", "run_id": "r-9"}],
+    )
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.screens.info_modals import TasksModal
+        from textual.widgets import Static
+
+        assert await app._handle_command("/tasks") is True
+        await pilot.pause()
+        assert isinstance(app.screen, TasksModal)
+        body = str(app.screen.query_one("#tasks-body", Static).render())
+        assert "bg_1" in body and "running" in body
+        assert "sub_1" in body and "r-9" in body
+        assert "bg_1" not in _transcript_text(app)
+
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, TasksModal)
 
 
 async def test_model_picker_filters_and_lists_catalog_ids(monkeypatch):

@@ -113,6 +113,7 @@ async def test_spawn_subagent_declines_gated_plugin_and_skips_run(monkeypatch):
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
 
+    from ziro.subagents import orchestrator as orch
     from ziro.subagents import tool as subtool
     from ziro.subagents.models import SpawnPolicy
 
@@ -122,7 +123,10 @@ async def test_spawn_subagent_declines_gated_plugin_and_skips_run(monkeypatch):
         called["run"] = True
         raise AssertionError("run_subagent must NOT be called for a gated subagent")
 
-    monkeypatch.setattr(subtool, "run_subagent", _sentinel_run)
+    # spawn_subagent now routes every child through start_background_subagent,
+    # which resolves run_subagent from the orchestrator module at call time
+    # (not from tool.py's own namespace, which no longer imports it).
+    monkeypatch.setattr(orch, "run_subagent", _sentinel_run)
     # Gate the target: it is a plugin-owned subagent whose owner is NOT active.
     monkeypatch.setattr(disc, "plugin_subagent_owners", lambda: {"caveman:cs": "cc/caveman"})
     monkeypatch.setattr(disc, "active_ids_from_configurable", lambda _c: set())

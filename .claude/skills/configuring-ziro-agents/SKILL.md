@@ -90,12 +90,15 @@ works regardless of which CLI is present.)
 | Choose always-available tools | `tool_policy.yaml` | `core_tools`, `max_active`, `denylist`, tool-round budgets |
 | Allow / block / ask-before a tool | `permissions.yaml` | `allow`, `deny`, `ask`, `default_action` |
 | Turn on web fetching | `webfetch_policy.yaml` | `enabled` |
+| Web search (native, no API key) | `websearch_policy.yaml` | `enabled`, `provider` (duckduckgo/searxng), `max_results` |
 | Turn on shell commands | `shell_policy.yaml` **+** `permissions.yaml` | `enabled`, `mode`; allow+ask `shell:run_shell` |
 | Let it write/edit files | `fs_policy.yaml` **+** `permissions.yaml` | `allow_write`; ask on `fs_write:*` |
 | Connect an external MCP server | `mcp_servers.yaml` | `servers:` (transport, command/url, `enabled`) |
 | Input/output safety filters | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
 | Long-conversation compression | `compaction_policy.yaml` | `enabled`, `trigger_pct`, `keep_recent_min` |
 | Let it spawn subagents | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
+| Run subagents in the background | `subagent_policy.yaml` | `background`, `timeout_s`, `max_background`, `notify_on_completion`, `auto_reinvoke` |
+| Keep background shells across restarts | `shell_policy.yaml` | `persist_background`, `bg_shell_ttl_hours` |
 | Operating modes w/ per-mode permissions | `modes_policy.yaml` | `default`, `mutating_globs`, `modes:` (preset + per-mode `deny`/`ask`/`allow`, `plan_gate`) |
 | Attach images | `attachment_policy.yaml` | `enabled`, `max_image_bytes` |
 | Voice (speech in/out) | `voice_policy.yaml` | `enabled`, `tts_backend`, `tts_model` |
@@ -183,6 +186,43 @@ Copy the shipped `researcher` agent's two files as a known-good template.
 > `load_tools`) before first use, so give it a task that needs a command. The
 > per-call approval only appears in an **interactive** session; `chat_once`
 > auto-denies every `ask`, so it can't test this.
+
+### Run work in the background (subagents / shells)
+There is one tool per surface, not a foreground/background pair. Routing is
+config-first, in `subagent_policy.yaml`:
+```yaml
+background: auto        # auto | always | never
+timeout_s: 300          # inline wait budget before the handle comes back
+max_background: 4       # concurrent DETACHED children; inline runs do not count
+```
+`auto` honors the `background` argument the model passes to
+`spawn_subagent(agent_id, task, background=True)`; `always`/`never` override
+it, so the argument carries no weight once one of those is set. The same
+`spawn_subagent` call registers its run at birth, then either awaits it up to
+`timeout_s` or returns a handle right away. Read/stop any run, foreground or
+background, with `read_subagent` / `kill_subagent`.
+
+Background shells work the same way, with `shell_policy.yaml`:
+```yaml
+background: auto        # auto | always | never
+timeout_s: 120          # inline wait budget before the handle comes back
+max_background: 4       # concurrent DETACHED shells; inline runs do not count
+```
+The agent calls `run_shell(command, background=True)`; read/stop with
+`read_shell` / `kill_shell`. Add `persist_background: true` so a shell
+survives a restart and is reattached.
+
+Headless has no event loop past turn end, so a foreground run that hits
+`timeout_s` is always killed there, never escalated, on both surfaces. An
+explicit `background=True` still differs by surface: subagents always block
+headless regardless of the param (nothing would be left to poll), while a
+shell still detaches headless on an explicit `background=True`, since the loop
+lives for the rest of that turn and `read_shell` can poll it within it.
+`/tasks` opens a modal listing what is running (read-only; no kill from there
+yet).
+> Only allowlist a child in `allowed_children` that you would grant the parent's
+> rights to: **a child evaluates its own permission policy**, so an HITL-gated
+> parent delegating to a shell-/write-capable child bypasses the approval modal.
 
 ### Add an MCP server
 Add under `servers:` in `mcp_servers.yaml`, restart:

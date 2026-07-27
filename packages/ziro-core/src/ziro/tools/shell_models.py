@@ -13,6 +13,8 @@ from typing import Literal
 
 from pydantic import BaseModel, model_validator
 
+from ziro.core.background import BackgroundMode
+
 ExecMode = Literal["host", "sandbox"]
 Interpreter = Literal["bash", "host"]
 SessionMode = Literal["oneshot", "persistent"]
@@ -63,8 +65,26 @@ class ShellConfig(BaseModel):
     deny: list[str] = []
 
     # Execution limits.
-    timeout_s: float = 30.0
+    # 120s matches Claude Code's Bash default. It was 30s when a timeout DESTROYED
+    # the work; now that a timeout escalates to a handle, a short budget only buys
+    # extra poll round-trips.
+    timeout_s: float = 120.0
     max_output_bytes: int = 16_000  # ~4k tokens; capped again at ingestion
+
+    # Foreground/background routing. "auto" honors the model's `background` param;
+    # "always" and "never" override it. See ziro/core/background.py.
+    background: BackgroundMode = "auto"
+    # Cap on concurrently DETACHED shells per thread. A run being awaited inline
+    # does not count, so inline work never consumes the background budget.
+    max_background: int = 4
+
+    # Durable background shells (opt-in). Off ⇒ today's in-memory registry +
+    # kill-on-exit, byte-identical. On ⇒ a detached run's output is file-backed and
+    # its handle is mirrored to the store, so a shell survives a ziro restart and is
+    # reattached (queried/killed) on the next session — with a psutil PID-reuse
+    # guard. See docs/superpowers/specs/2026-07-24-durable-background-shells-design.md.
+    persist_background: bool = False
+    bg_shell_ttl_hours: int = 24  # GC bound for a tracked still-running orphan
 
     # F27 Bash parity. "bash" → run the command through bash on EVERY OS via
     # `create_subprocess_exec(<bash>, "-lc", command)` (Git Bash / WSL located on

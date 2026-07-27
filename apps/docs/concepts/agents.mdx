@@ -58,7 +58,6 @@ provider: null     # null → the global default provider (openrouter)
     | Agent | Role |
     |---|---|
     | `default` | The autonomous **Generalist**. `web_search` and `fs_write` are core tools. The one shipped agent with plugins enabled. |
-    | `life_coach` | The Four-Blocks coaching persona. |
   </Tab>
   <Tab title="engineering flavour">
     | Agent | Role |
@@ -71,7 +70,6 @@ provider: null     # null → the global default provider (openrouter)
     | Agent | Role |
     |---|---|
     | `researcher` | Factual research aide, lighter guardrails, shell and web on, host mode. The flavour default. |
-    | `researcher_docker` | Same persona with `run_shell` in Docker-sandbox mode. A documentation and example agent, not for routine use. |
     | `analyst` | Quantitative, autonomous host shell. Web tools disabled. |
     | `writer` | Synthesis. Shell denied, writes allowed. |
   </Tab>
@@ -128,8 +126,8 @@ agent is hidden from the picker and rejected if requested with `--agent`.
 
 ```bash
 python -m app.cli.manage_agents list
-python -m app.cli.manage_agents enable life_coach
-python -m app.cli.manage_agents disable researcher_docker
+python -m app.cli.manage_agents enable researcher
+python -m app.cli.manage_agents disable analyst
 ```
 
 `packages/ziro-core/src/ziro/agents/registry.yaml` holds only `default`, the agent used when none is

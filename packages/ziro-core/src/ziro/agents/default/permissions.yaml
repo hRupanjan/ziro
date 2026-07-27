@@ -23,5 +23,10 @@ allow:
   - "memory:*"
   - "tasks:*"
   - "shell:run_shell"             # lifts the shell:* dangerous-default-deny (gated by ask above)
+  # Reading or stopping a run the human already approved needs no second modal.
+  # One gate now covers foreground and background: run_shell(background=True)
+  # replaced the old background-only tool, so there is nothing separate to allow.
+  - "shell:read_shell"
+  - "shell:kill_shell"
 
 remember_default_scope: thread    # on approval, remember for the rest of this thread by default

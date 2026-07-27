@@ -27,6 +27,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from loguru import logger
 
+from ziro.core.background import resolve_background
 from ziro.core.paths import WORKSPACE_ROOT, resolve_scratch_dir
 from ziro.tools.shell_models import GateDecision, ShellConfig
 
@@ -95,6 +96,21 @@ def _cap_shell_output(text: str, max_bytes: int) -> tuple[str, bool]:
 def _scrub_env(passthrough: list[str]) -> dict:
     """Only ``passthrough`` env vars reach the child — secrets are not inherited."""
     return {k: os.environ[k] for k in passthrough if k in os.environ}
+
+
+def _tail_file(path: "Path | None", offset: int) -> tuple[str, int]:
+    """Read ``path`` from ``offset`` to EOF; return (decoded_text, new_offset).
+    Used by both a live file-mode BackgroundShell and a reattached one to read the
+    output a redirected child writes. Missing/unreadable file → ("", offset)."""
+    if path is None or not Path(path).exists():
+        return "", offset
+    try:
+        with open(path, "rb") as f:
+            f.seek(offset)
+            data = f.read()
+    except Exception:  # noqa: BLE001
+        return "", offset
+    return data.decode("utf-8", "replace").replace("\r\n", "\n"), offset + len(data)
 
 
 def _kill_tree(proc) -> None:
@@ -240,19 +256,366 @@ class PersistentBashSession:
 _SESSIONS: dict[str, PersistentBashSession] = {}
 
 
+class BackgroundShell:
+    """A detached command whose output is drained live into a buffer (Claude-Code
+    ``run_in_background`` + ``BashOutput`` parity).
+
+    ``run_shell(background=True)`` returns a handle immediately while the process
+    keeps running; ``read_shell`` returns whatever has accumulated *since the last
+    read* plus the running/done status and exit code, and ``kill_shell`` stops a
+    runaway. A dedicated drain task per stream is mandatory: if nobody reads the
+    pipe, the ~64KB OS pipe buffer fills and the child blocks forever. A ``wait()``
+    task tracks exit reliably (``proc.returncode`` alone can lag behind stream EOF).
+
+    Not a security boundary: the same F06 gate + ``ShellGate`` vetted the command
+    before it ever spawned. Killed on thread teardown via ``close_bash_session``.
+    """
+
+    def __init__(
+        self,
+        proc: asyncio.subprocess.Process,
+        command: str,
+        cap: int,
+        out_file: "Path | None" = None,
+        err_file: "Path | None" = None,
+        meta: "dict | None" = None,
+        bg_dir: "Path | None" = None,
+    ):
+        self._proc = proc
+        self.command = command
+        self.pid = proc.pid
+        self.out_file = out_file
+        self.err_file = err_file
+        self._meta = meta
+        self._bg_dir = bg_dir
+        self.persist = meta is not None
+        # Two modes:
+        #  - FILE mode (persist_background): the child was spawned with its
+        #    stdout/stderr redirected straight to out_file/err_file (see _spawn), so
+        #    it writes to disk directly and SURVIVES our death — a PIPE child would
+        #    take SIGPIPE on its next write once our read end closed. We only TAIL
+        #    the files here; there is no drain task and no pipe.
+        #  - PIPE mode (non-persist): the classic in-memory drain+buffer for live
+        #    BashOutput-style streaming, killed on teardown.
+        self._file_mode = self.persist and out_file is not None
+        self._out_read = 0
+        self._err_read = 0
+        self._lock = asyncio.Lock()
+        self._waiter = asyncio.ensure_future(proc.wait())
+        if self.persist:
+            from ziro.tools import bg_shell_store
+
+            assert bg_dir is not None and meta is not None  # persist ⇒ both set
+            bg_shell_store.write_record(bg_dir, {**meta, "status": "running"})
+            self._waiter.add_done_callback(self._persist_exit)
+        if self._file_mode:
+            self._drains: list = []
+        else:
+            self._cap = cap  # ponytail: per-stream buffer ceiling; oldest kept, rest dropped
+            self._out = bytearray()
+            self._err = bytearray()
+            self._out_dropped = False
+            self._err_dropped = False
+            self._drains = [
+                asyncio.ensure_future(self._drain(proc.stdout, self._out, "out")),
+                asyncio.ensure_future(self._drain(proc.stderr, self._err, "err")),
+            ]
+        # Set True only when the run actually becomes detached: at a detached
+        # spawn, or at escalation. A run awaited inline stays False so it never
+        # consumes the max_background budget.
+        self.detached = False
+
+    def _persist_exit(self, task) -> None:
+        """Fired when the wait task completes. A natural process exit → rewrite the
+        record 'finished' + exit code. A cancellation (``close``/``kill_shell``
+        dropped the shell) → delete the record, it is gone."""
+        from ziro.tools import bg_shell_store
+
+        assert self._meta is not None and self._bg_dir is not None
+        if task.cancelled():
+            bg_shell_store.delete_record(self._bg_dir, self._meta["handle"])
+            return
+        bg_shell_store.write_record(
+            self._bg_dir,
+            {**self._meta, "status": "finished", "exit_code": self._proc.returncode},
+        )
+
+    async def _drain(self, stream, buf: bytearray, which: str) -> None:
+        if stream is None:
+            return
+        while True:
+            chunk = await stream.read(4096)
+            if not chunk:
+                return
+            async with self._lock:
+                if len(buf) < self._cap:
+                    buf.extend(chunk[: self._cap - len(buf)])
+                    if len(buf) >= self._cap:
+                        setattr(self, f"_{which}_dropped", True)
+
+    @property
+    def running(self) -> bool:
+        return not self._waiter.done()
+
+    @property
+    def exit_code(self) -> int | None:
+        return self._proc.returncode
+
+    async def wait(self) -> int | None:
+        """Block until the process exits AND its drain tasks have finished.
+
+        Waiting on process exit alone is not enough: the drains may still hold
+        unread bytes, and the inline caller reads the buffer immediately after
+        this returns. ``shield`` keeps the shared waiter and drains alive when
+        the CALLER is cancelled (the escalation path wraps this in wait_for).
+        """
+        await asyncio.shield(self._waiter)
+        if self._drains:
+            await asyncio.shield(
+                asyncio.gather(*self._drains, return_exceptions=True)
+            )
+        return self._proc.returncode
+
+    async def read_all(self, max_bytes: int) -> tuple[str, str]:
+        """Full stdout/stderr since spawn, ignoring the incremental read offsets
+        that ``read_new`` maintains. Used by the inline path, which returns
+        everything in one block."""
+        if self._file_mode:
+            out_txt, _ = _tail_file(self.out_file, 0)
+            err_txt, _ = _tail_file(self.err_file, 0)
+        else:
+            async with self._lock:
+                out_raw = bytes(self._out)
+                err_raw = bytes(self._err)
+            out_txt = out_raw.decode("utf-8", "replace").replace("\r\n", "\n")
+            err_txt = err_raw.decode("utf-8", "replace").replace("\r\n", "\n")
+        out_s, _ = _cap_shell_output(out_txt, max_bytes)
+        err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        return out_s, err_s
+
+    async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
+        """Return (new_stdout, new_stderr, running, exit_code) since the last read."""
+        if self._file_mode:
+            out_txt, self._out_read = _tail_file(self.out_file, self._out_read)
+            err_txt, self._err_read = _tail_file(self.err_file, self._err_read)
+        else:
+            async with self._lock:
+                out = bytes(self._out[self._out_read :])
+                err = bytes(self._err[self._err_read :])
+                self._out_read = len(self._out)
+                self._err_read = len(self._err)
+            out_txt = out.decode("utf-8", "replace").replace("\r\n", "\n")
+            err_txt = err.decode("utf-8", "replace").replace("\r\n", "\n")
+        out_s, _ = _cap_shell_output(out_txt, max_bytes)
+        err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        code = None if self.running else self._proc.returncode
+        return out_s, err_s, self.running, code
+
+    def close(self) -> None:
+        """Kill the process + cancel tasks. The done-callback then deletes the meta
+        record (a killed shell is gone). Used by kill_shell and non-persist
+        teardown; a persist shell that should SURVIVE teardown is dropped from the
+        registry without close() (see close_bash_session)."""
+        if self._proc.returncode is None:
+            _kill_tree(self._proc)
+        for t in (*self._drains, self._waiter):
+            t.cancel()
+
+
+# Module-level registry: {thread_id: {handle: BackgroundShell|ReattachedBackgroundShell}}.
+# Both share the read_new/close/persist surface read_shell/kill_shell use.
+_BG: dict[str, dict[str, "BackgroundShell | ReattachedBackgroundShell"]] = {}
+_BG_SEQ: dict[str, int] = {}
+
+
+def _next_bg_handle(thread_id: str) -> str:
+    """Reserve the next ``bg_N`` handle for a thread (so file names can be built
+    before the shell is constructed)."""
+    n = _BG_SEQ.get(thread_id, 0) + 1
+    _BG_SEQ[thread_id] = n
+    return f"bg_{n}"
+
+
+def _count_detached(thread_id: str) -> int:
+    """Running DETACHED shells for a thread, the ``max_background`` cap.
+
+    A run currently being awaited inline is registered but not detached, so it
+    is excluded. Otherwise inline work would consume the background budget.
+    """
+    return sum(
+        1
+        for bg in _BG.get(thread_id, {}).values()
+        if bg.running and getattr(bg, "detached", False)
+    )
+
+
+class ReattachedBackgroundShell:
+    """A background shell recovered from a meta record after a ziro restart.
+
+    It never spawned the process, so it has no ``Process`` and no pipe: output is
+    read by **tailing the persisted files** from a per-stream offset, and liveness
+    is a ``psutil`` check that also verifies the process is the SAME one (start-time
+    match, the PID-reuse guard). ``read_shell``/``kill_shell`` treat it exactly
+    like a live ``BackgroundShell`` (same ``read_new``/``close`` surface)."""
+
+    # A recovered shell was detached by definition: it outlived the process that
+    # spawned it. It is never awaited inline, so it needs no wait()/read_all().
+    detached = True
+
+    persist = True
+
+    def __init__(self, record: dict, bg_dir: "Path"):
+        self.command = record.get("command", "")
+        self.pid = record.get("pid")
+        self._identity = {
+            "create_time": record.get("create_time"),
+            "cmdline": record.get("cmdline"),
+        }
+        self._out_file = Path(record["out_file"]) if record.get("out_file") else None
+        self._err_file = Path(record["err_file"]) if record.get("err_file") else None
+        self._out_read = 0
+        self._err_read = 0
+        self._bg_dir = bg_dir
+        self._handle = record["handle"]
+        self._exit_code = record.get("exit_code")
+        self._already_finished = record.get("status") == "finished"
+
+    @property
+    def running(self) -> bool:
+        from ziro.tools.procinfo import is_alive
+
+        if self._already_finished:
+            return False
+        return self.pid is not None and is_alive(self.pid, self._identity)
+
+    async def read_new(self, max_bytes: int) -> tuple[str, str, bool, int | None]:
+        out_txt, self._out_read = _tail_file(self._out_file, self._out_read)
+        err_txt, self._err_read = _tail_file(self._err_file, self._err_read)
+        out_s, _ = _cap_shell_output(out_txt, max_bytes)
+        err_s, _ = _cap_shell_output(err_txt, max_bytes)
+        running = self.running
+        code = None if running else self._exit_code
+        return out_s, err_s, running, code
+
+    def close(self) -> None:
+        """Kill the process ONLY if it is still the same one (identity match) — never
+        a reused PID — then drop the record."""
+        from ziro.tools.procinfo import is_alive, kill_tree
+
+        if self.pid is not None and is_alive(self.pid, self._identity):
+            kill_tree(self.pid)
+        from ziro.tools import bg_shell_store
+
+        bg_shell_store.delete_record(self._bg_dir, self._handle)
+
+
+def recover_bg_shells(
+    thread_id: str, workspace: "Path | None" = None, ttl_hours: float | None = None
+) -> int:
+    """Rebuild ``_BG[thread_id]`` from the persisted meta records after a restart.
+
+    A record still alive (and the SAME process — start-time match) is adopted as a
+    ``ReattachedBackgroundShell``; an already-finished one is adopted read-only (so
+    its result is still fetchable once); a dead or PID-reused one is finalized and
+    its record deleted. When ``ttl_hours`` is given, a record older than the TTL that
+    is NOT a live process is GC'd (a stale finished result, or a dead orphan). A
+    live-but-expired process is left adoptable (never killed here). Returns the count
+    adopted. Idempotent + non-fatal."""
+    import time as _time
+
+    from ziro.core.paths import resolve_scratch_dir
+    from ziro.tools import bg_shell_store
+    from ziro.tools.procinfo import is_alive
+
+    bg_dir = resolve_scratch_dir(thread_id, workspace) / "bg"
+    recs = bg_shell_store.read_records(bg_dir)
+    adopted = 0
+    now = _time.time()
+    max_n = _BG_SEQ.get(thread_id, 0)
+    for rec in recs:
+        handle = rec.get("handle")
+        if not handle:
+            continue
+        # Keep the sequence ahead of recovered handles so new spawns never collide.
+        if handle.startswith("bg_"):
+            try:
+                max_n = max(max_n, int(handle[3:]))
+            except ValueError:
+                pass
+        pid = rec.get("pid")
+        ident = {"create_time": rec.get("create_time"), "cmdline": rec.get("cmdline")}
+        finished = rec.get("status") == "finished"
+        alive = (not finished) and pid is not None and is_alive(pid, ident)
+        expired = (
+            ttl_hours is not None
+            and (now - float(rec.get("started_at") or now)) > ttl_hours * 3600
+        )
+        if alive:
+            # A live process is adopted even past TTL (killing/forgetting live work is
+            # worse than a slightly stale record).
+            _BG.setdefault(thread_id, {})[handle] = ReattachedBackgroundShell(rec, bg_dir)
+            adopted += 1
+        elif finished and not expired:
+            # Fresh finished result: keep it fetchable once.
+            _BG.setdefault(thread_id, {})[handle] = ReattachedBackgroundShell(rec, bg_dir)
+            adopted += 1
+        else:
+            # Dead, PID-reused, or expired → finalize + drop (also GC its files).
+            bg_shell_store.delete_record(bg_dir, handle)
+            for f in (rec.get("out_file"), rec.get("err_file")):
+                try:
+                    if f:
+                        Path(f).unlink(missing_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
+    _BG_SEQ[thread_id] = max_n
+    return adopted
+
+
+def list_background_shells(thread_id: str) -> list[dict]:
+    """Snapshot of a thread's background shells for the ``/tasks`` view:
+    ``[{handle, command, running, pid}]``. Includes shells reattached after a
+    restart (durable bg)."""
+    out: list[dict] = []
+    for handle, bg in _BG.get(thread_id, {}).items():
+        out.append({
+            "handle": handle,
+            "command": getattr(bg, "command", ""),
+            "running": bool(getattr(bg, "running", False)),
+            "pid": getattr(bg, "pid", None),
+        })
+    return out
+
+
 def close_bash_session(thread_id: str) -> None:
-    """Kill + drop the persistent bash session for ``thread_id`` (thread switch /
-    ``/clear`` / ``/reset``). No-op if none exists."""
+    """Kill + drop the persistent bash session AND non-durable background shells for
+    ``thread_id`` (thread switch / ``/clear`` / ``/reset``). A shell is LEFT RUNNING
+    (dropped from the registry without killing) only when it is BOTH persist-marked
+    AND actually detached (its meta record on disk lets the next process reattach;
+    killing it would defeat durability). A persist-marked run that never detached is
+    still an in-flight foreground command and must still be killed here, same as any
+    other. No-op if none exists."""
     sess = _SESSIONS.pop(thread_id, None)
     if sess is not None:
         sess.close()
+    for bg in _BG.pop(thread_id, {}).values():
+        if not (getattr(bg, "persist", False) and getattr(bg, "detached", False)):
+            bg.close()  # not a surviving durable run: kill on teardown as before
+    _BG_SEQ.pop(thread_id, None)
 
 
 def close_all_bash_sessions() -> None:
-    """Kill every persistent bash session (process shutdown)."""
+    """Kill every persistent bash session + NON-PERSIST background shell (process
+    shutdown). Persist-marked bg shells are left running so a restart can reattach."""
     for sess in list(_SESSIONS.values()):
         sess.close()
     _SESSIONS.clear()
+    for bucket in _BG.values():
+        for bg in bucket.values():
+            if not getattr(bg, "persist", False):
+                bg.close()
+    _BG.clear()
+    _BG_SEQ.clear()
 
 
 class ShellGate:
@@ -342,13 +705,18 @@ def make_shell_tool(cfg: ShellConfig):
     gate = ShellGate(cfg)
 
     async def _spawn(
-        command: str, decision: GateDecision, env: dict, scratch: str = ""
+        command: str, decision: GateDecision, env: dict, scratch: str = "",
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     ):
+        # Durable bg: a detached run_shell call passes open FILE objects as stdout/
+        # stderr so the child writes to disk directly (inherited fds). It then
+        # survives our death (a PIPE child would get SIGPIPE on its next write
+        # once our read end closes).
         kwargs: dict = dict(
             cwd=decision.resolved_cwd,
             env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
+            stdout=stdout,
+            stderr=stderr,
         )
         if os.name != "nt":
             kwargs["start_new_session"] = True  # own process group → killpg
@@ -386,24 +754,15 @@ def make_shell_tool(cfg: ShellConfig):
             )
         return await asyncio.create_subprocess_exec(*decision.argv, **kwargs)
 
-    @tool
-    async def run_shell(
-        command: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-        cwd: str | None = None,
-    ) -> str:
-        """Run a shell command on the host (or in the configured sandbox) and return
-        its output. Gated by the permission system — most calls require human
-        approval. Use for local inspection, builds, tests, and scripted tasks.
-        ``cwd`` is optional and resolves against the project root."""
-        # Scratch: resolve the thread's scratch dir BEFORE the gate check, so
-        # ``ShellGate.confine`` can accept a ``cwd`` under it (in addition to the
-        # workspace root) and so shell-driven doc builds (pdflatex, pandoc, …) can
-        # write intermediates outside the repo. Only computable when a thread_id
-        # is present (e.g. a headless one-off call has none) — ``scratch_dir``
-        # stays ``None`` in that case, and downstream consumers (the gate, the
-        # sandbox launcher interpolation) degrade to "no scratch" rather than
-        # erroring.
+    def _prep(
+        config: RunnableConfig, command: str, cwd: str | None
+    ) -> tuple[GateDecision | None, dict, Path | None, str | None]:
+        """Shared gate + env + scratch resolution for every shell entry point.
+
+        Returns ``(decision, env, scratch_dir, error)``: on a gate block, ``error``
+        is the ``[blocked: …]`` string and the rest are None; otherwise ``error`` is
+        None. Scratch is resolved BEFORE the gate so ``ShellGate.confine`` can accept
+        a ``cwd`` under the thread's scratch dir; absent a thread_id it stays None."""
         configurable = config.get("configurable") or {}
         tid = configurable.get("thread_id")
         ws = configurable.get("workspace")
@@ -417,7 +776,7 @@ def make_shell_tool(cfg: ShellConfig):
             logger.warning(
                 "run_shell blocked: {} | command={!r}", decision.reason, command
             )
-            return f"[blocked: {decision.reason}]"
+            return None, {}, None, f"[blocked: {decision.reason}]"
 
         env = _scrub_env(cfg.env_passthrough)
         # F27: deterministic UTF-8 in the child so output encoding does not vary by
@@ -426,18 +785,139 @@ def make_shell_tool(cfg: ShellConfig):
         env.setdefault("PYTHONIOENCODING", "utf-8")
         if os.name != "nt":
             env.setdefault("LC_ALL", "C.UTF-8")
-
         if scratch_dir is not None:
             env["ZIRO_SCRATCH"] = str(scratch_dir)
+        return decision, env, scratch_dir, None
+
+    async def _register(
+        command: str, decision: GateDecision, env: dict, scratch: "Path | None",
+        thread_id: str,
+    ) -> tuple["BackgroundShell | None", str, str | None]:
+        """Spawn and register a run. Every run goes through here, detached or not,
+        which is what makes read/kill/escalation work for all of them.
+
+        Returns ``(shell, handle, error)``; on spawn failure ``error`` is the
+        ``[error: ...]`` string and ``shell`` is None.
+        """
+        handle = _next_bg_handle(thread_id)
+        persist = cfg.persist_background and scratch is not None
+        out_file = err_file = bg_dir = None
+        out_fh = err_fh = None
+        if persist:
+            assert scratch is not None  # persist implies scratch is not None
+            bg_dir = Path(scratch) / "bg"
+            bg_dir.mkdir(parents=True, exist_ok=True)
+            out_file = bg_dir / f"{handle}.out"
+            err_file = bg_dir / f"{handle}.err"
+            out_fh = open(out_file, "ab")
+            err_fh = open(err_file, "ab")
+        try:
+            proc = await _spawn(
+                command, decision, env, scratch=str(scratch) if scratch else "",
+                stdout=out_fh or asyncio.subprocess.PIPE,
+                stderr=err_fh or asyncio.subprocess.PIPE,
+            )
+        except Exception as exc:  # spawn failure (bad executable, OS error, ...)
+            logger.warning("run_shell spawn error: {}", exc)
+            return None, handle, f"[error: {exc}]"
+        finally:
+            # The child inherited its own fds; drop our copies so we do not pin them.
+            for fh in (out_fh, err_fh):
+                if fh is not None:
+                    try:
+                        fh.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        meta = None
+        if persist:
+            import time
+
+            from ziro.tools.procinfo import proc_identity
+
+            ident = proc_identity(proc.pid) or {}
+            meta = {
+                "handle": handle,
+                "pid": proc.pid,
+                "create_time": ident.get("create_time"),
+                "cmdline": ident.get("cmdline"),
+                "command": command,
+                "cwd": decision.resolved_cwd,
+                "out_file": str(out_file),
+                "err_file": str(err_file),
+                "started_at": time.time(),
+                "status": "running",
+                "exit_code": None,
+            }
+        # ponytail: per-stream buffer ceiling = 10x the sync cap; a runaway producer
+        # keeps the first N bytes and drops the rest (noted on read), never OOMs.
+        bg = BackgroundShell(
+            proc, command, cap=cfg.max_output_bytes * 10,
+            out_file=out_file, err_file=err_file, meta=meta, bg_dir=bg_dir,
+        )
+        _BG.setdefault(thread_id, {})[handle] = bg
+        return bg, handle, None
+
+    def _purge_persist_files(bg: "BackgroundShell") -> None:
+        """Unlink a persist-marked run's ``.out``/``.err`` files, best-effort.
+        No-op when the run was never persist-marked (both files are None)."""
+        for f in (bg.out_file, bg.err_file):
+            if f is not None:
+                try:
+                    Path(f).unlink(missing_ok=True)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _handle_notice(handle: str, prefix: str) -> str:
+        return (
+            f"{prefix}\nPoll it with read_shell({handle!r}); "
+            f"stop it with kill_shell({handle!r})."
+        )
+
+    @tool
+    async def run_shell(
+        command: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+        background: bool = False,
+        cwd: str | None = None,
+    ) -> str:
+        """Run a shell command on the host (or in the configured sandbox). Gated by
+        the permission system, so most calls require human approval. Use for local
+        inspection, builds, tests, and scripted tasks. ``cwd`` is optional and
+        resolves against the project root.
+
+        Set ``background=True`` for a long-running command (dev server, watcher)
+        you want to poll rather than block on: it returns a handle at once, and you
+        read it with ``read_shell(handle)`` or stop it with ``kill_shell(handle)``.
+        A command run in the foreground that outlives the configured timeout is not
+        killed; it keeps running and you get its handle back instead.
+
+        Note: this agent's shell policy may force foreground or background
+        regardless of what you pass here.
+        """
+        decision, env, scratch_dir, err = _prep(config, command, cwd)
+        if err is not None:
+            return err
+        assert decision is not None
+        configurable = config.get("configurable") or {}
+        thread_id = configurable.get("thread_id") or "_default"
+        # Headless has no event loop after turn end, so an escalated run would
+        # have nothing to poll it: a headless foreground run over timeout_s is
+        # killed, not escalated, same as before this tool collapsed. This does
+        # NOT gate an explicit background=True detach, which is fine headless
+        # too (see AGENTS.md Background execution section).
+        interactive = bool(configurable.get("interactive"))
+        detach = resolve_background(cfg.background, background)
 
         # F27 Phase 4: persistent-session path (bash host mode only). One bash per
-        # thread_id keeps cd/venv/env across calls. Any other mode → oneshot below.
+        # thread_id keeps cd/venv/env across calls. A shared session has no
+        # individual process to hand off, so it cannot register-at-birth and never
+        # escalates; a detaching run falls through to the oneshot path below.
         if (
-            cfg.session == "persistent"
+            not detach
+            and cfg.session == "persistent"
             and cfg.interpreter == "bash"
             and cfg.mode == "host"
         ):
-            thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
             sess = _SESSIONS.get(thread_id)
             if sess is None:
                 try:
@@ -448,15 +928,15 @@ def make_shell_tool(cfg: ShellConfig):
                     logger.warning("run_shell persistent spawn error: {}", exc)
                     return f"[error: {exc}]"
                 _SESSIONS[thread_id] = sess
-            # Only pass an explicit per-call cwd (None → stay where the session is, so
-            # a prior `cd` persists — the whole point of the persistent session).
+            # Only pass an explicit per-call cwd (None means stay where the session
+            # is, so a prior `cd` persists, which is the point of the session).
             try:
                 out_raw, code = await sess.run(command, cwd)
             except asyncio.TimeoutError:
                 sess.close()
                 _SESSIONS.pop(thread_id, None)
-                return f"[timeout: command exceeded {cfg.timeout_s}s and was killed]"
-            except Exception as exc:  # session died mid-command → drop it, report
+                return f"[timeout: command exceeded {cfg.timeout_s:g}s and was killed]"
+            except Exception as exc:  # session died mid-command, drop it and report
                 logger.warning("run_shell persistent session error: {}", exc)
                 sess.close()
                 _SESSIONS.pop(thread_id, None)
@@ -468,32 +948,114 @@ def make_shell_tool(cfg: ShellConfig):
                 parts.append(f"output:\n{out_s}")  # stdout+stderr merged in this mode
             return "\n".join(parts)
 
-        try:
-            proc = await _spawn(
-                command, decision, env, scratch=str(scratch_dir) if scratch_dir else ""
+        if detach and _count_detached(thread_id) >= cfg.max_background:
+            return (
+                f"[background cap reached: {cfg.max_background} concurrent background "
+                f"shells; wait for one to finish or kill_shell one]"
             )
-            try:
-                out, err = await asyncio.wait_for(
-                    proc.communicate(), timeout=cfg.timeout_s
-                )
-            except asyncio.TimeoutError:
-                _kill_tree(proc)
-                return f"[timeout: command exceeded {cfg.timeout_s}s and was killed]"
-        except Exception as exc:  # spawn failure (bad executable, OS error, …)
-            logger.warning("run_shell spawn error: {}", exc)
-            return f"[error: {exc}]"
 
-        # F27: normalize Windows CRLF so the model never sees \r noise in file
-        # contents or command output.
-        out_txt = out.decode("utf-8", "replace").replace("\r\n", "\n")
-        err_txt = err.decode("utf-8", "replace").replace("\r\n", "\n")
-        out_s, _ = _cap_shell_output(out_txt, cfg.max_output_bytes)
-        err_s, _ = _cap_shell_output(err_txt, cfg.max_output_bytes)
-        parts = [f"exit_code={proc.returncode}"]
+        bg, handle, spawn_err = await _register(
+            command, decision, env, scratch_dir, thread_id
+        )
+        if spawn_err is not None:
+            return spawn_err
+        assert bg is not None
+
+        if detach:
+            bg.detached = True
+            return _handle_notice(
+                handle, f"Started background command as {handle!r} (still running)."
+            )
+
+        def _drop_and_kill() -> None:
+            _BG.get(thread_id, {}).pop(handle, None)
+            bg.close()
+            # close() cancels the waiter, so _persist_exit deletes the meta
+            # record, but the .out/.err files are only unlinked on the success
+            # path below. Purge them here too so a `never` timeout, a cap-full
+            # escalation, or a cancelled inline wait does not leave orphan
+            # files with no record, invisible to the record-driven TTL GC.
+            _purge_persist_files(bg)
+
+        try:
+            await asyncio.wait_for(bg.wait(), cfg.timeout_s)
+        except asyncio.TimeoutError:
+            if not interactive or cfg.background == "never":
+                _drop_and_kill()
+                return f"[timeout: command exceeded {cfg.timeout_s:g}s and was killed]"
+            if _count_detached(thread_id) >= cfg.max_background:
+                _drop_and_kill()
+                return (
+                    f"[timeout: exceeded {cfg.timeout_s:g}s; background is full "
+                    f"({cfg.max_background}/{cfg.max_background}), so the command was "
+                    f"killed. Kill one with kill_shell(<handle>) and retry.]"
+                )
+            bg.detached = True
+            return _handle_notice(
+                handle,
+                f"[timeout: exceeded {cfg.timeout_s:g}s; still running as {handle!r}.]",
+            )
+        except asyncio.CancelledError:
+            # The turn itself was cancelled while awaiting inline. bg.wait()
+            # shields the process wait, so it keeps running; without this the
+            # _BG entry would strand forever with detached=False, never
+            # tripping the cap and never leaving the registry. Unlike a
+            # subagent task, a shell run holds a real process, so reclaiming
+            # always means killing it, not just dropping the handle.
+            _drop_and_kill()
+            raise
+
+        out_s, err_s = await bg.read_all(cfg.max_output_bytes)
+        _BG.get(thread_id, {}).pop(handle, None)
+        if bg.persist:
+            # This run never detached, so durability never applied to it: only a
+            # run that actually detached is meant to leave a reattachable trace.
+            from ziro.tools import bg_shell_store
+
+            assert bg._bg_dir is not None  # persist implies _bg_dir was set
+            bg_shell_store.delete_record(bg._bg_dir, handle)
+            _purge_persist_files(bg)
+        parts = [f"exit_code={bg.exit_code}"]
         if out_s.strip():
             parts.append(f"stdout:\n{out_s}")
         if err_s.strip():
             parts.append(f"stderr:\n{err_s}")
         return "\n".join(parts)
 
-    return [run_shell]
+    @tool
+    async def read_shell(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Read output produced by a running command SINCE THE LAST read (or since
+        it started, on the first read). Returns its running/finished status and,
+        once finished, its exit code. Call repeatedly to follow a long command."""
+        tid = (config.get("configurable") or {}).get("thread_id") or "_default"
+        bg = _BG.get(tid, {}).get(handle)
+        if bg is None:
+            return f"[no such shell: {handle!r}]"
+        out_s, err_s, running, code = await bg.read_new(cfg.max_output_bytes)
+        status = "running" if running else f"finished (exit_code={code})"
+        parts = [f"status: {status}"]
+        if out_s.strip():
+            parts.append(f"stdout:\n{out_s}")
+        if err_s.strip():
+            parts.append(f"stderr:\n{err_s}")
+        if not out_s.strip() and not err_s.strip():
+            parts.append("(no new output)")
+        return "\n".join(parts)
+
+    @tool
+    async def kill_shell(
+        handle: str,
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Kill a running command (and its child processes) and drop its handle."""
+        tid = (config.get("configurable") or {}).get("thread_id") or "_default"
+        bg = _BG.get(tid, {}).pop(handle, None)
+        if bg is None:
+            return f"[no such shell: {handle!r}]"
+        bg.close()
+        return f"Killed background command {handle!r}."
+
+    return [run_shell, read_shell, kill_shell]

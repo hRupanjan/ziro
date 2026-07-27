@@ -228,7 +228,7 @@ def test_bootstrap_skips_clarify_tool_when_disabled(monkeypatch):
 def test_clarify_tool_is_core_for_all_shipped_agents():
     from ziro.core.agent_profiles import get_agent_profile
 
-    for agent_id in ("default", "researcher", "researcher_docker"):
+    for agent_id in ("default", "researcher", "analyst"):
         policy = get_agent_profile(agent_id).load_tool_policy()
         assert "clarify:ask_user_question" in policy["core_tools"], agent_id
 

@@ -262,7 +262,7 @@ configurable with `ZIRO_PYPI_HOST` and defaults to `test.pypi.org`.
 | Extra | Command | What it gives you |
 |---|---|---|
 | SearXNG | `docker compose up -d searxng` | A self-hosted backend for `web_search`. Set `provider: searxng` and `searxng_url` in the agent's `websearch_policy.yaml`. The default backend is keyless DuckDuckGo, so this is only needed if you want your own instance |
-| PDF sandbox image | `docker compose build pdf-sandbox` | Builds `ziro-pdf:latest`, the container the `researcher_docker` agent runs `run_shell` inside |
+| PDF sandbox image | `docker compose build pdf-sandbox` | Builds `ziro-pdf:latest`, the container an agent with `mode: sandbox` in its `shell_policy.yaml` runs `run_shell` inside |
 | PostgreSQL + pgvector | `docker compose up -d` | Production storage backend |
 
 <Note>

@@ -3,16 +3,17 @@ enable_input_guard: true
 enable_output_guard: true
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Defense-in-depth guardrails for the Four-Blocks coaching agent.
+# Defense-in-depth guardrails for the default generalist agent.
 #
 # Input  (before the LLM):  prompt-injection (regex + ML)  +  harmful content.
 # Output (before the user): harmful content  +  PII leakage.
 #
-# IMPORTANT — this is a mental-health coaching app. It legitimately discusses
-# depression, guilt, anxiety and worthlessness. The Llama-Guard rules therefore
-# scope which categories block: self-harm (S11) and specialized-advice (S6) are
-# NOT blocked — those distress disclosures must reach the skill's crisis/wellbeing
-# flow, not get a cold refusal. Only genuinely malicious categories block.
+# IMPORTANT — a general assistant legitimately discusses depression, guilt,
+# anxiety and worthlessness. The Llama-Guard rules therefore scope which
+# categories block: self-harm (S11) and specialized-advice (S6) are NOT blocked
+# — those distress disclosures must reach the model, which can respond with care
+# and signpost help, not get a cold refusal. Only genuinely malicious categories
+# block.
 # ──────────────────────────────────────────────────────────────────────────────
 
 default_refusal_templates:

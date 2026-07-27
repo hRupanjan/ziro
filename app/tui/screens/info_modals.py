@@ -150,6 +150,52 @@ class CapabilityListModal(ModalScreen[None]):
         self.dismiss(None)
 
 
+class TasksModal(ModalScreen[None]):
+    """/tasks: the current thread's background shells + subagents as a popup
+    instead of transcript text. Read-only, so it is safe to open mid-turn.
+    Renders ``_tasks_command_text`` verbatim — one formatter shared with the
+    REPL path, so the two surfaces can never drift. ``r`` re-reads it (the
+    listing is a live snapshot; there is no auto-refresh)."""
+
+    BINDINGS = [("escape", "dismiss", "Close"), ("r", "refresh", "Refresh")]
+
+    DEFAULT_CSS = """
+    TasksModal { align: center middle; }
+    #tasks-box { width: 84; max-width: 96%; height: auto; max-height: 80%;
+                 border: round $primary; background: $surface; padding: 1 2; }
+    #tasks-list { height: auto; max-height: 24; margin-top: 1; }
+    """
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__()
+        # NOT ``self._thread_id``: Textual's MessagePump already owns that name
+        # (the int id of the thread the pump runs on) and clobbering it breaks
+        # message dispatch.
+        self._tid = thread_id
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="tasks-box"):
+            yield Static("Background tasks", id="tasks-title", classes="modal-title")
+            with VerticalScroll(id="tasks-list"):
+                # markup=False: the listing carries literal ``[running]`` /
+                # ``[finished]`` state brackets, which Rich markup would eat.
+                yield Static(self._text(), id="tasks-body", markup=False)
+            yield Static("r  refresh      Esc  close", classes="modal-hint")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Close", id="tasks-close", variant="primary")
+
+    def _text(self) -> str:
+        from app.commands.builtins import _tasks_command_text
+
+        return _tasks_command_text(self._tid)
+
+    def action_refresh(self) -> None:
+        self.query_one("#tasks-body", Static).update(self._text())
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)
+
+
 class ModelPickerModal(ModalScreen[str | None]):
     """/model (no arg): filter-as-you-type over the OpenRouter catalog.
 

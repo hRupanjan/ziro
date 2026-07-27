@@ -8,6 +8,6 @@
 version: "1"
 enabled: true
 default_action: allow
-allow: ["shell:run_shell", "fs_write:*"]
+allow: ["shell:run_shell", "shell:read_shell", "shell:kill_shell", "fs_write:*"]
 ask: []
 deny: []

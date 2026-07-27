@@ -582,12 +582,12 @@ async def test_agent_picker_filters_to_active_flavour(iso):
         await pilot.pause()
         ol = app.screen.query_one("#agent-list", OptionList)
         ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
-    assert ids == {"researcher", "researcher_docker", "analyst", "writer"}
+    assert ids == {"researcher", "analyst", "writer"}
 
 
 async def test_agent_picker_chat_flavour_lists_its_members(iso):
-    """The chat flavour ships [default, life_coach]; the picker lists exactly
-    those — never an out-of-flavour agent (researcher/researcher_docker)."""
+    """The chat flavour ships [default]; the picker lists exactly that one —
+    never an out-of-flavour agent (researcher/analyst)."""
     from textual.widgets import OptionList
 
     from ziro.core.agent_profiles import get_flavour
@@ -600,7 +600,7 @@ async def test_agent_picker_chat_flavour_lists_its_members(iso):
         await pilot.pause()
         ol = app.screen.query_one("#agent-list", OptionList)
         ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
-    assert ids == {"default", "life_coach"}
+    assert ids == {"default"}
 
 
 async def test_flavour_picker_ctrl_b_dismisses_back(iso):

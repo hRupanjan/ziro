@@ -32,7 +32,7 @@
       ]
     },
     {
-      "name": "Ziro: Run Life Coach (default)",
+      "name": "Ziro: Run Generalist (default)",
       "type": "debugpy",
       "request": "launch",
       "module": "app.main",
@@ -112,6 +112,10 @@
       "description": "Agent to run",
       "options": [
         {
+          "label": "Generalist",
+          "value": "default"
+        },
+        {
           "label": "Analyst",
           "value": "analyst"
         },
@@ -124,24 +128,12 @@
           "value": "coder"
         },
         {
-          "label": "Generalist",
-          "value": "default"
-        },
-        {
-          "label": "Life Coach",
-          "value": "life_coach"
-        },
-        {
           "label": "Product Manager",
           "value": "product_manager"
         },
         {
           "label": "Researcher",
           "value": "researcher"
-        },
-        {
-          "label": "Researcher (Docker sandbox)",
-          "value": "researcher_docker"
         },
         {
           "label": "Writer",

@@ -50,6 +50,7 @@ from app.tui.messages import (
     SessionSwitched,
     StartupTicked,
     StateChanged,
+    SubagentDone,
     ThemeChanged,
     UsageChanged,
 )
@@ -196,6 +197,9 @@ class ZiroTUI(App):
         # background thread; the built runner arrives via attach_runner(). Input typed
         # before then is queued and replayed, in order, once the engine is ready.
         self._pending_input: list[str] = []
+        # Phase 2 (background subagents): completion events that arrived mid-turn,
+        # drained at the turn boundary (sibling of _pending_input).
+        self._pending_subagent_events: list = []
         self._build_ready: bool = runner is not None
         # Fires the one-time MCP settle summary on the mcp_done False→True edge.
         # Init True so the boot-phase tick (which posts mcp_done: True) isn't an edge.
@@ -270,6 +274,13 @@ class ZiroTUI(App):
         group so it never blocks the attach itself. An empty/new thread's replay
         is a no-op (nothing is written)."""
         self.runner = runner
+        # Phase 2: receive background-subagent completions. The detached run's
+        # done-callback runs on THIS event loop, so a direct post_message is
+        # correct (and thread-safe); no call_from_thread needed.
+        def _subagent_done(rid: str, aid: str, st: str) -> None:
+            self.post_message(SubagentDone(run_id=rid, agent_id=aid, status=st))
+
+        runner._subagent_done_sink = _subagent_done
         if self.commands is None:
             self._register_commands()
         assert self.commands is not None  # _register_commands set it
@@ -579,6 +590,44 @@ class ZiroTUI(App):
 
     def on_plugins_changed(self, msg: PluginsChanged) -> None:
         self.store.active_plugins = msg.active_plugins
+
+    def on_subagent_done(self, msg: SubagentDone) -> None:
+        """A background subagent finished (Phase 2). Delivered immediately when
+        idle; queued to the turn boundary when a turn is running so it never
+        barges into the exclusive turn worker (mirrors _pending_input)."""
+        if self._busy:
+            self._pending_subagent_events.append(msg)
+            return
+        self._handle_subagent_done(msg)
+
+    def _handle_subagent_done(self, msg: "SubagentDone") -> None:
+        """Surface a finished background subagent, gated by subagent_policy:
+        notify_on_completion off ⇒ silent (poll-only); on ⇒ write a transcript
+        notice; auto_reinvoke ⇒ also inject an event-driven turn so the model
+        acts on it now (Claude-Code parity) instead of on the user's next turn."""
+        if self.runner is None:
+            return
+        try:
+            policy = self.runner.profile.load_subagent_policy()
+        except Exception:  # noqa: BLE001 — never let a policy read crash the UI
+            return
+        if not getattr(policy, "notify_on_completion", True):
+            return  # poll-only: the model already holds the handle in its history
+        notice = (
+            f"Background subagent '{msg.agent_id}' finished ({msg.status}) — "
+            f"run_id {msg.run_id}. Read its result with read_subagent or "
+            f"get_subagent_transcript."
+        )
+        try:
+            self.query_one(TranscriptLog).write(f"[dim]⤷ {notice}[/dim]")
+        except Exception:  # noqa: BLE001 — transcript not mounted
+            pass
+        # ponytail: notice-only parks nothing into model context — the spawn
+        # handle already lives in the thread history, so the model can poll on
+        # its own next turn. auto_reinvoke is the "make it act NOW" upgrade.
+        if getattr(policy, "auto_reinvoke", False):
+            human, _ = self.runner.make_human(notice, attach=None)
+            self._start_turn(human)
 
     def _tick_startup(self) -> None:
         if self.runner is None:
@@ -1264,6 +1313,16 @@ class ZiroTUI(App):
         if pending:
             self.run_worker(self._drain_seq(pending), exclusive=True)
 
+    def _drain_subagent_events(self) -> None:
+        """Phase 2: deliver background-subagent completions queued during a turn,
+        at the turn boundary. Skipped while busy (a re-invoke from one would start
+        a turn) — re-queued and retried at the next boundary."""
+        if self._busy:
+            return
+        events, self._pending_subagent_events = self._pending_subagent_events, []
+        for msg in events:
+            self._handle_subagent_done(msg)
+
     async def _drain_seq(self, pending: list[str]) -> None:
         for text in pending:
             await self._dispatch_line(text, await_turn=True)
@@ -1531,6 +1590,12 @@ class ZiroTUI(App):
             return True
         if name == "voice":
             self._toggle_voice(arg)
+            return True
+        if name == "tasks":
+            from app.tui.screens.info_modals import TasksModal
+
+            self._hide_suggestions()
+            self.push_screen(TasksModal(self.runner.thread_id))
             return True
         if name == "mcp":
             self.action_open_mcp()
@@ -2300,6 +2365,11 @@ class ZiroTUI(App):
             # Replay anything typed while the turn ran, in order, once it's done.
             if self._build_ready and self._pending_input:
                 self.call_after_refresh(self._drain_pending)
+            # Phase 2: deliver background-subagent completions that arrived during
+            # the turn, now that it's over (after input replay — a re-invoke turn
+            # should not jump an actually-typed line).
+            if self._pending_subagent_events:
+                self.call_after_refresh(self._drain_subagent_events)
             # F28 N1: the AI thread title lands fire-and-forget ~1-2s after the
             # first turn (ziro.core.thread_titles, via run_turn) — refresh the
             # footer once more so the generated name appears without waiting for

@@ -17,6 +17,6 @@
 version: "1"
 enabled: true
 default_action: allow
-allow: ["shell:run_shell"] # lifts the shell:* dangerous-default-deny
+allow: ["shell:run_shell", "shell:read_shell", "shell:kill_shell"] # lifts the shell:* dangerous-default-deny
 ask: [] # add "shell:run_shell" here for ask-every-time HITL
 deny: []

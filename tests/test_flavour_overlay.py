@@ -34,21 +34,21 @@ def test_shell_overlay_applies_without_writing_files(tmp_path, monkeypatch):
     assert Path(shell_path).read_bytes() == before_bytes
 
 
-def test_research_flavour_keeps_docker_sandbox():
-    """The `research` flavour's shared shell override is `mode: host`, applied to
-    BOTH member agents. researcher_docker's whole point is `mode: sandbox`
-    (--network none Docker isolation), so research.yaml MUST carry a per-agent
-    `policies` override restoring it. Per-agent wins over shared, so:
-      - researcher       → host    (shared override)
-      - researcher_docker → sandbox (per-agent override beats the shared host)
+def test_research_flavour_per_agent_beats_shared():
+    """The `research` flavour turns webfetch on for every member agent via
+    `shared_policies`, then switches it back off for the analyst via a per-agent
+    `policies` entry (the analyst runs autonomous shell + fs_write, so untrusted
+    web content must stay out of it). Per-agent wins over shared, so:
+      - researcher → webfetch on  (shared override)
+      - analyst    → webfetch off (per-agent override beats the shared on)
     """
     from ziro.core import flavour_runtime as fr
     from ziro.core.agent_profiles import get_agent_profile, get_flavour
 
     fr.set_active_flavour(get_flavour("research"))
     try:
-        assert get_agent_profile("researcher").load_shell_config().mode == "host"
-        assert get_agent_profile("researcher_docker").load_shell_config().mode == "sandbox"
+        assert get_agent_profile("researcher").load_webfetch_config().enabled is True
+        assert get_agent_profile("analyst").load_webfetch_config().enabled is False
     finally:
         fr.set_active_flavour(None)
 
