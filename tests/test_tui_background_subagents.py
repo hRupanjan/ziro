@@ -28,7 +28,7 @@ def _spy_writes(monkeypatch, app) -> list:
 
 
 async def test_busy_queues_then_drains():
-    r = _runner_with(SpawnPolicy(enable_background=True))
+    r = _runner_with(SpawnPolicy(background="always"))
     app = ZiroTUI(r)
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -43,7 +43,7 @@ async def test_busy_queues_then_drains():
 
 
 async def test_idle_notifies_without_reinvoke(monkeypatch):
-    r = _runner_with(SpawnPolicy(enable_background=True, auto_reinvoke=False))
+    r = _runner_with(SpawnPolicy(background="always", auto_reinvoke=False))
     app = ZiroTUI(r)
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -56,7 +56,7 @@ async def test_idle_notifies_without_reinvoke(monkeypatch):
 
 
 async def test_auto_reinvoke_injects_turn():
-    r = _runner_with(SpawnPolicy(enable_background=True, auto_reinvoke=True))
+    r = _runner_with(SpawnPolicy(background="always", auto_reinvoke=True))
     app = ZiroTUI(r)
     async with app.run_test() as pilot:
         await pilot.pause()
@@ -68,7 +68,7 @@ async def test_auto_reinvoke_injects_turn():
 
 
 async def test_notify_off_is_silent(monkeypatch):
-    r = _runner_with(SpawnPolicy(enable_background=True, notify_on_completion=False))
+    r = _runner_with(SpawnPolicy(background="always", notify_on_completion=False))
     app = ZiroTUI(r)
     async with app.run_test() as pilot:
         await pilot.pause()
