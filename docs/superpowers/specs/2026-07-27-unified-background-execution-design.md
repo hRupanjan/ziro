@@ -42,10 +42,11 @@ This one change is what makes the rest fall out:
 - Timeout escalation becomes a `return`, not a handoff. The run was already
   detached from birth, so the tool simply stops waiting and hands back the
   handle it already holds. Nothing is adopted, so nothing can be lost.
-- The synthetic `__pending_j` state entries that `run_subagents` fabricates to
-  keep parallel spawns under `max_spawns_per_thread` survive, but only on the
-  headless path. Interactive fan-out no longer calls `run_subagents` at all, so
-  the hack stops being reachable in the common case.
+- The synthetic `__pending_j` padding that keeps parallel spawns under
+  `max_spawns_per_thread` survives on both paths: `dispatch_subagents` applies
+  it inline on the interactive path, `run_subagents` still fabricates it on the
+  headless path, because the per-child cap check reads parent state rather
+  than the registry.
 
 Claude Code splits timeout behavior between auto-backgrounding for simple
 commands and hard SIGTERM for complex pipelines. That carve-out exists because
@@ -265,7 +266,7 @@ registered tool and has no effect.
 | files | change |
 | --- | --- |
 | `tools/shell_models.py`, `subagents/models.py` | add `background`, `timeout_s`; delete `enable_background` |
-| `tools/shell.py`, `subagents/tool.py`, `subagents/orchestrator.py` | tool collapse, register-at-birth; `__pending_j` survives on the headless `run_subagents` gather path |
+| `tools/shell.py`, `subagents/tool.py`, `subagents/orchestrator.py` | tool collapse, register-at-birth; `__pending_j` padding survives on both the interactive (`dispatch_subagents`) and headless (`run_subagents`) paths |
 | 4 x `shell_policy.yaml` | add `background: auto`, `timeout_s: 120` |
 | 7 x `subagent_policy.yaml` | `enable_background: true` becomes `background: auto`; add `timeout_s: 300` |
 | 4 x `permissions.yaml` | drop `_bg` entries, collapse to 3 shell strings |
