@@ -577,7 +577,10 @@ async def test_spawn_subagent_tool_returns_toolmessage(monkeypatch):
         return SubagentRunResult(run_id="P::sub::researcher::1", agent_id=agent_id,
                                  status="completed", summary="Paris.")
 
-    monkeypatch.setattr(subtool, "run_subagent", _fake_run)
+    # spawn_subagent now routes every child through start_background_subagent,
+    # which resolves run_subagent from the orchestrator module at call time
+    # (not from tool.py's own namespace, which no longer imports it).
+    monkeypatch.setattr(orchestrator, "run_subagent", _fake_run)
 
     tools = subtool.make_subagent_tools(_spawn_ctx(), _policy())
     spawn = next(t for t in tools if t.name == "spawn_subagent")

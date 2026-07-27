@@ -43,8 +43,9 @@ This one change is what makes the rest fall out:
   detached from birth, so the tool simply stops waiting and hands back the
   handle it already holds. Nothing is adopted, so nothing can be lost.
 - The synthetic `__pending_j` state entries that `run_subagents` fabricates to
-  keep parallel spawns under `max_spawns_per_thread` are no longer needed. Real
-  registry entries do that counting.
+  keep parallel spawns under `max_spawns_per_thread` survive, but only on the
+  headless path. Interactive fan-out no longer calls `run_subagents` at all, so
+  the hack stops being reachable in the common case.
 
 Claude Code splits timeout behavior between auto-backgrounding for simple
 commands and hard SIGTERM for complex pipelines. That carve-out exists because
@@ -174,6 +175,8 @@ continues to bound how many execute concurrently; queued children are registered
 but not yet running.
 
 Headless: falls back to today's `run_subagents` gather, returning N results.
+That path keeps its `__pending_j` synthetic-state entries, because its per-child
+`max_spawns_per_thread` check reads parent state rather than the registry.
 
 ## Cap accounting
 

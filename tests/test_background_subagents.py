@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 
 import pytest
 from loguru import logger as _loguru_logger
@@ -103,66 +102,11 @@ def test_read_unknown_subagent_bg_handle():
 
 
 # --------------------------------------------------------------------------- #
-# Task 3 — bg tools registered only when enable_background
+# Task 3 (superseded by Task 5's collapse — see the bottom of this file for the
+# five-tool surface tests. The old six-tool split with the `_bg` suffix and its
+# `enable_background` gate are gone; `make_subagent_tools` is imported below.)
 # --------------------------------------------------------------------------- #
 from ziro.subagents.tool import make_subagent_tools  # noqa: E402
-
-_BG_NAMES = {"spawn_subagent_bg", "read_subagent_bg", "kill_subagent_bg"}
-
-
-def test_bg_tools_registered_only_when_enabled():
-    on = {t.name for t in make_subagent_tools(None, SpawnPolicy(background="always"))}
-    off = {t.name for t in make_subagent_tools(None, SpawnPolicy(background="never"))}
-    assert _BG_NAMES <= on
-    assert not (_BG_NAMES & off)
-    assert "spawn_subagent" in off  # the original three always present
-
-
-async def _call(tool, args, tid, interactive=True, state=None):
-    # Call the raw coroutine directly: InjectedState/InjectedToolArg are filled by
-    # the graph ToolNode in production, not by a bare ainvoke, so a unit test passes
-    # state + config explicitly.
-    cfg = {"configurable": {"thread_id": tid, "interactive": interactive}}
-    kw = dict(args)
-    if state is not None:
-        kw["state"] = state
-    return await tool.coroutine(config=cfg, **kw)
-
-
-def _bg_tools(policy):
-    tools = {t.name: t for t in make_subagent_tools(None, policy)}
-    return tools["spawn_subagent_bg"], tools["read_subagent_bg"], tools["kill_subagent_bg"]
-
-
-def _patch_run(monkeypatch, fake):
-    # start_background_subagent resolves run_subagent from the orchestrator module;
-    # the headless fallback calls the name imported into tool.py. Patch both.
-    monkeypatch.setattr(orch, "run_subagent", fake)
-    monkeypatch.setattr("ziro.subagents.tool.run_subagent", fake)
-
-
-def test_spawn_bg_detached_returns_handle(monkeypatch):
-    _patch_run(monkeypatch, _fake_run("scouted"))
-    pol = SpawnPolicy(background="always")
-    spawn_bg, read_bg, kill_bg = _bg_tools(pol)
-
-    async def go():
-        started = await _call(spawn_bg, {"agent_id": "scout", "task": "go"}, "tb1", state={})
-        handle = re.search(r"sub_\d+", started).group()
-        # detached: registry has a live entry immediately
-        assert orch.read_background_subagent("tb1", "sub_1")[0] in ("running", "completed")
-        for _ in range(40):
-            out = await _call(read_bg, {"handle": handle}, "tb1")
-            if "scouted" in out:  # summary appears once the render lands (done)
-                break
-            await asyncio.sleep(0.02)
-        orch.close_subagent_bg("tb1")
-        return handle, out
-
-    handle, out = asyncio.run(go())
-    assert handle == "sub_1"
-    # completed render is "[subagent scout → run_id]\n<summary>" (arrow = success).
-    assert "scouted" in out and "→" in out
 
 
 # --------------------------------------------------------------------------- #
@@ -222,23 +166,11 @@ def test_spawn_context_carries_on_subagent_done():
 
 
 # --------------------------------------------------------------------------- #
-# Task 5 — headless (interactive=False) falls back to blocking, nothing detached
+# Headless (interactive=False) always blocks — superseded by
+# test_headless_never_detaches at the bottom of this file, which exercises the
+# collapsed spawn_subagent tool directly instead of the deleted spawn_subagent_bg.
 # --------------------------------------------------------------------------- #
-def test_spawn_bg_headless_runs_inline(monkeypatch):
-    _patch_run(monkeypatch, _fake_run("inline-result"))
-    spawn_bg, _, _ = _bg_tools(SpawnPolicy(background="always"))
 
-    out = asyncio.run(
-        _call(spawn_bg, {"agent_id": "scout", "task": "go"}, "th1", interactive=False, state={})
-    )
-    # Blocking fallback → the rendered completed result, not a handle.
-    assert "inline-result" in out
-    assert "sub_" not in out
-    # Nothing was detached for this thread.
-    assert orch._SUB_BG.get("th1") in (None, {})
-
-
-# --------------------------------------------------------------------------- #
 # Inline-awaited children (spec 2026-07-27)
 # --------------------------------------------------------------------------- #
 def test_wait_returns_after_completion(monkeypatch):
@@ -356,3 +288,201 @@ def test_thread_sem_ignores_a_later_conflicting_size(caplog):
         assert "w5" in caplog.text and "2" in caplog.text and "5" in caplog.text
     finally:
         orch._SUB_SEM.pop("w5", None)
+
+
+# --------------------------------------------------------------------------- #
+# Collapsed subagent tool surface (spec 2026-07-27)
+# --------------------------------------------------------------------------- #
+def _sub_tools(policy):
+    from ziro.subagents.tool import make_subagent_tools
+
+    return {t.name: t for t in make_subagent_tools(None, policy)}
+
+
+def _text(msg):
+    """Pull the ToolMessage text out of a Command update or a plain string."""
+    if isinstance(msg, str):
+        return msg
+    updates = getattr(msg, "update", None) or {}
+    messages = updates.get("messages") or []
+    return messages[0].content if messages else str(msg)
+
+
+async def _call(tool, args, tid, interactive=True):
+    return await tool.ainvoke(
+        {"type": "tool_call", "name": tool.name, "id": "x", "args": args},
+        config={"configurable": {"thread_id": tid, "interactive": interactive}},
+    )
+
+
+def test_subagent_tool_surface_is_five_tools():
+    names = set(_sub_tools(SpawnPolicy(allowed_children=["scout"])))
+    assert names == {
+        "spawn_subagent", "dispatch_subagents", "get_subagent_transcript",
+        "read_subagent", "kill_subagent",
+    }
+
+
+def test_inline_spawn_returns_result_and_deregisters(monkeypatch):
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("inline-result"))
+    tools = _sub_tools(SpawnPolicy(allowed_children=["scout"]))
+
+    async def go():
+        out = await _call(
+            tools["spawn_subagent"],
+            {"agent_id": "scout", "task": "t", "state": {}},
+            "s1",
+        )
+        return _text(out), orch.list_background_subagents("s1")
+
+    text, leftover = asyncio.run(go())
+    assert "inline-result" in text
+    assert leftover == []
+
+
+def test_always_detaches_regardless_of_param(monkeypatch):
+    monkeypatch.setattr(orch, "run_subagent", _fake_run())
+    tools = _sub_tools(
+        SpawnPolicy(allowed_children=["scout"], background="always")
+    )
+
+    async def go():
+        out = await _call(
+            tools["spawn_subagent"],
+            {"agent_id": "scout", "task": "t", "state": {}, "background": False},
+            "s2",
+        )
+        orch.close_subagent_bg("s2")
+        return _text(out)
+
+    assert "in the background as" in asyncio.run(go())
+
+
+def test_headless_never_detaches(monkeypatch):
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("headless-result"))
+    tools = _sub_tools(
+        SpawnPolicy(allowed_children=["scout"], background="always")
+    )
+
+    async def go():
+        out = await _call(
+            tools["spawn_subagent"],
+            {"agent_id": "scout", "task": "t", "state": {}, "background": True},
+            "s3", interactive=False,
+        )
+        return _text(out)
+
+    assert "headless-result" in asyncio.run(go())
+
+
+def test_inline_spawn_escalates_on_timeout(monkeypatch):
+    async def slow(agent_id, task, *, state, config, spawn_ctx, policy):
+        await asyncio.sleep(2)
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="late"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", slow)
+    tools = _sub_tools(
+        SpawnPolicy(allowed_children=["scout"], background="auto", timeout_s=0.2)
+    )
+
+    async def go():
+        out = await _call(
+            tools["spawn_subagent"],
+            {"agent_id": "scout", "task": "t", "state": {}},
+            "s4",
+        )
+        text = _text(out)
+        handle = text.split("'")[1]
+        killed = await _call(tools["kill_subagent"], {"handle": handle}, "s4")
+        return text, _text(killed)
+
+    text, killed = asyncio.run(go())
+    assert "still running" in text
+    assert "Killed" in killed
+
+
+def test_kill_subagent_stops_a_blocking_child(monkeypatch):
+    """The motivating case: a child spawned with background=False is stoppable.
+    Impossible before this change, because a blocking spawn had no handle."""
+    async def slow(agent_id, task, *, state, config, spawn_ctx, policy):
+        await asyncio.sleep(30)
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="x"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", slow)
+    tools = _sub_tools(
+        SpawnPolicy(allowed_children=["scout"], background="auto", timeout_s=0.2)
+    )
+
+    async def go():
+        out = await _call(
+            tools["spawn_subagent"],
+            {"agent_id": "scout", "task": "t", "state": {}, "background": False},
+            "s5",
+        )
+        handle = _text(out).split("'")[1]
+        assert orch.get_background_subagent("s5", handle) is not None
+        killed = await _call(tools["kill_subagent"], {"handle": handle}, "s5")
+        return _text(killed), orch.get_background_subagent("s5", handle)
+
+    killed, gone = asyncio.run(go())
+    assert "Killed" in killed
+    assert gone is None
+
+
+def test_dispatch_detaches_interactively_and_blocks_headless(monkeypatch):
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("fan"))
+    policy = SpawnPolicy(
+        allowed_children=["scout"], enable_parallel=True,
+        max_parallel=2, max_background=4,
+    )
+    tools = _sub_tools(policy)
+    tasks = [{"agent_id": "scout", "task": f"t{i}"} for i in range(3)]
+
+    async def go():
+        detached = await _call(
+            tools["dispatch_subagents"], {"tasks": tasks, "state": {}}, "d1"
+        )
+        blocking = await _call(
+            tools["dispatch_subagents"], {"tasks": tasks, "state": {}}, "d2",
+            interactive=False,
+        )
+        orch.close_subagent_bg("d1")
+        return _text(detached), _text(blocking)
+
+    detached, blocking = asyncio.run(go())
+    assert "sub_1" in detached and "sub_3" in detached
+    assert detached.count("sub_") >= 3
+    assert "fan" in blocking
+
+
+def test_inline_spawn_cancellation_does_not_strand_registry_entry(monkeypatch):
+    """REQUIRED beyond the brief: if the caller's turn is cancelled while
+    spawn_subagent is awaiting bg.wait() inline, the registry entry must be
+    reclaimed rather than stranded forever with detached=False."""
+    async def slow(agent_id, task, *, state, config, spawn_ctx, policy):
+        await asyncio.sleep(30)
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="x"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", slow)
+    tools = _sub_tools(SpawnPolicy(allowed_children=["scout"]))
+
+    async def go():
+        task = asyncio.ensure_future(_call(
+            tools["spawn_subagent"],
+            {"agent_id": "scout", "task": "t", "state": {}},
+            "s6",
+        ))
+        await asyncio.sleep(0.05)  # let it register + start the inline await
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return orch.list_background_subagents("s6")
+
+    leftover = asyncio.run(go())
+    assert leftover == [], "a cancelled inline await must not strand a registry entry"
