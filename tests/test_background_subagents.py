@@ -459,6 +459,67 @@ def test_dispatch_detaches_interactively_and_blocks_headless(monkeypatch):
     assert "fan" in blocking
 
 
+def test_dispatch_pads_each_child_state_for_the_spawn_cap(monkeypatch):
+    """Review finding 1: every child in an interactive fan-out used to see the
+    same unmodified parent state, so run_subagent's max_spawns_per_thread check
+    (len(state['subagent_runs'])) never tripped for a batch. Each child must now
+    see the same per-index __pending_j padding run_subagents already uses."""
+    seen_lengths: list[int] = []
+
+    async def fake_run(agent_id, task, *, state, config, spawn_ctx, policy):
+        seen_lengths.append(len(state.get("subagent_runs", []) or []))
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="x"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", fake_run)
+    policy = SpawnPolicy(
+        allowed_children=["scout"], enable_parallel=True,
+        max_parallel=3, max_background=4,
+    )
+    tools = _sub_tools(policy)
+    tasks = [{"agent_id": "scout", "task": f"t{i}"} for i in range(3)]
+
+    async def go():
+        await _call(tools["dispatch_subagents"], {"tasks": tasks, "state": {}}, "pad1")
+        await asyncio.sleep(0.05)  # let the fire-and-forget bodies run
+        orch.close_subagent_bg("pad1")
+
+    asyncio.run(go())
+    assert sorted(seen_lengths) == [0, 1, 2], "children must see increasing padded lengths"
+
+
+def test_dispatch_refuses_whole_batch_over_max_background(monkeypatch):
+    """Review finding 2: dispatch_subagents used to register a whole batch with
+    no max_background check, so a fan-out landing on top of existing detached
+    spawns could exceed the cap. It must now refuse the WHOLE batch instead."""
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("x"))
+    policy = SpawnPolicy(
+        allowed_children=["scout"], enable_parallel=True,
+        max_parallel=2, max_background=2,
+    )
+    tools = _sub_tools(policy)
+
+    async def go():
+        # Fill the cap with 2 already-running detached children.
+        for _ in range(2):
+            orch.start_background_subagent(
+                "scout", "t", state={}, config={"configurable": {"thread_id": "cap-d"}},
+                spawn_ctx=None, policy=policy, detached=True,
+            )
+        tasks = [{"agent_id": "scout", "task": "t"}]
+        out = await _call(
+            tools["dispatch_subagents"], {"tasks": tasks, "state": {}}, "cap-d"
+        )
+        before = orch.list_background_subagents("cap-d")
+        orch.close_subagent_bg("cap-d")
+        return _text(out), before
+
+    text, before = asyncio.run(go())
+    assert "background cap reached" in text
+    assert len(before) == 2, "a refused batch must not register anything"
+
+
 def test_inline_spawn_cancellation_does_not_strand_registry_entry(monkeypatch):
     """REQUIRED beyond the brief: if the caller's turn is cancelled while
     spawn_subagent is awaiting bg.wait() inline, the registry entry must be

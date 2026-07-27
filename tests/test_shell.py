@@ -955,6 +955,38 @@ def test_never_kills_on_timeout(tmp_path):
 
 
 @pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_cancelled_inline_run_kills_process_and_reclaims_registry(tmp_path):
+    """REQUIRED fix: a turn cancelled mid-await while run_shell awaits inline must
+    not strand the _BG entry with detached=False forever (the structural twin of
+    the subagent leak: see test_background_subagents.py)."""
+    from ziro.tools.shell import _BG, make_shell_tool
+    from ziro.tools.shell_models import ShellConfig
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", workdir=str(tmp_path), timeout_s=30
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+
+    async def _go():
+        task = asyncio.ensure_future(
+            _invoke(tools["run_shell"], {"command": "sleep 30"}, "cancel-1")
+        )
+        await asyncio.sleep(0.3)  # let it spawn, register, and start the inline wait
+        bucket = _BG.get("cancel-1", {})
+        assert bucket, "run must be registered before cancellation"
+        bg = next(iter(bucket.values()))
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.2)  # let the kill + waiter cancellation land
+        return dict(_BG.get("cancel-1", {})), bg.running
+
+    leftover, running = asyncio.run(_go())
+    assert leftover == {}, "a cancelled inline run must not strand a registry entry"
+    assert running is False, "the process must actually be killed, not just forgotten"
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
 def test_never_ignores_the_background_param(tmp_path):
     from ziro.tools.shell import make_shell_tool
     from ziro.tools.shell_models import ShellConfig

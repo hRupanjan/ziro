@@ -234,15 +234,34 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         # Interactive: every child detaches. max_parallel still bounds how many
         # RUN at once (the thread semaphore); the rest sit queued, which is why
         # queued runs are excluded from the max_background count.
-        handles = [
-            start_background_subagent(
-                str(t["agent_id"]), str(t["task"]), state=state, config=config,
+        thread_id = configurable.get("thread_id") or "_default"
+        running = count_background_subagents(thread_id)
+        if running + len(tasks) > policy.max_background:
+            return Command(update={"messages": [ToolMessage(
+                f"[background cap reached: {policy.max_background} concurrent "
+                f"subagents; {running} already running and this batch of "
+                f"{len(tasks)} would exceed it. Wait for one to finish, "
+                f"kill_subagent one, or split the batch.]",
+                tool_call_id=tool_call_id,
+            )]})
+
+        # Each child gets the same per-index __pending_j padding run_subagents
+        # uses, so run_subagent's max_spawns_per_thread check (which reads
+        # len(state["subagent_runs"])) still sees the whole batch, not just
+        # the unmodified parent state every child would otherwise share.
+        handles = []
+        for i, t in enumerate(tasks):
+            local_state = dict(state)
+            local_state["subagent_runs"] = list(state.get("subagent_runs", []) or []) + [
+                {"run_id": f"__pending_{j}", "agent_id": "?", "status": "pending", "summary": ""}
+                for j in range(i)
+            ]
+            handles.append(start_background_subagent(
+                str(t["agent_id"]), str(t["task"]), state=local_state, config=config,
                 spawn_ctx=spawn_ctx, policy=policy,
                 on_done=getattr(spawn_ctx, "on_subagent_done", None),
                 detached=True, gate_parallel=True,
-            )
-            for t in tasks
-        ]
+            ))
         listing = "\n".join(
             f"  {h}: {t['agent_id']}" for h, t in zip(handles, tasks)
         )

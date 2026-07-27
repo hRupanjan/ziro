@@ -972,6 +972,15 @@ def make_shell_tool(cfg: ShellConfig):
                 handle,
                 f"[timeout: exceeded {cfg.timeout_s}s; still running as {handle!r}.]",
             )
+        except asyncio.CancelledError:
+            # The turn itself was cancelled while awaiting inline. bg.wait()
+            # shields the process wait, so it keeps running; without this the
+            # _BG entry would strand forever with detached=False, never
+            # tripping the cap and never leaving the registry. Unlike a
+            # subagent task, a shell run holds a real process, so reclaiming
+            # always means killing it, not just dropping the handle.
+            _drop_and_kill()
+            raise
 
         out_s, err_s = await bg.read_all(cfg.max_output_bytes)
         _BG.get(thread_id, {}).pop(handle, None)

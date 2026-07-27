@@ -184,10 +184,10 @@ That path keeps its `__pending_j` synthetic-state entries, because its per-child
 awaited inline does not count.
 
 The cap is therefore checked **at the moment a run becomes detached**, not at
-spawn. There are exactly two such moments: a detached spawn, and an escalation
-at timeout. Checking at spawn instead would be wrong, because a fifth inline
-`ls` would be refused while four detached shells run, letting inline work
-consume the background budget.
+spawn. There are three such moments: a detached spawn, an escalation at
+timeout, and a `dispatch_subagents` batch. Checking at spawn instead would be
+wrong, because a fifth inline `ls` would be refused while four detached shells
+run, letting inline work consume the background budget.
 
 When an **explicit detached spawn** finds the cap full, nothing is spawned and
 the call returns today's refusal, extended to shell:
@@ -197,12 +197,14 @@ the call returns today's refusal, extended to shell:
  finish or kill_shell one]
 ```
 
-`dispatch_subagents` is not cap-checked as a batch. Its children are registered
-but only `max_parallel` of them run at once, and queued children do not count,
-so a batch can never push the running count past `max_parallel`. The design
-requires `max_parallel <= max_background` for this to hold; profile load
-validates it and clamps `max_parallel` down with a warning if a config violates
-it.
+`dispatch_subagents` IS cap-checked, as a whole batch, before any child in it
+registers: if the already-running detached count plus the batch size would
+exceed `max_background`, the whole call is refused rather than registering a
+partial batch. This is on top of, not instead of, `max_parallel` bounding how
+many of an *accepted* batch run concurrently (queued children do not count
+toward `max_background`); the design still requires `max_parallel <=
+max_background`, and profile load validates it and clamps `max_parallel` down
+with a warning if a config violates it.
 
 When escalation finds the cap full, the run is killed rather than escalated, and
 the message says so:
@@ -263,7 +265,7 @@ registered tool and has no effect.
 | files | change |
 | --- | --- |
 | `tools/shell_models.py`, `subagents/models.py` | add `background`, `timeout_s`; delete `enable_background` |
-| `tools/shell.py`, `subagents/tool.py`, `subagents/orchestrator.py` | tool collapse, register-at-birth, drop `__pending_j` |
+| `tools/shell.py`, `subagents/tool.py`, `subagents/orchestrator.py` | tool collapse, register-at-birth; `__pending_j` survives on the headless `run_subagents` gather path |
 | 4 x `shell_policy.yaml` | add `background: auto`, `timeout_s: 120` |
 | 7 x `subagent_policy.yaml` | `enable_background: true` becomes `background: auto`; add `timeout_s: 300` |
 | 4 x `permissions.yaml` | drop `_bg` entries, collapse to 3 shell strings |
