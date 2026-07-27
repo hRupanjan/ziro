@@ -4,12 +4,31 @@ docs/superpowers/plans/2026-07-24-background-subagents.md."""
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 
 import pytest
+from loguru import logger as _loguru_logger
 
 import ziro.subagents.orchestrator as orch
 from ziro.subagents.models import SpawnPolicy, SubagentRunResult
+
+
+@pytest.fixture
+def caplog(caplog):
+    """Bridge loguru -> pytest's caplog (mirrors tests/test_mcp_client.py). The
+    orchestrator logs via loguru, which does not propagate to stdlib logging on
+    its own, so without this sink caplog.text stays empty."""
+
+    class _PropagateHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logging.getLogger(record.name).handle(record)
+
+    sink_id = _loguru_logger.add(_PropagateHandler(), level=0, format="{message}")
+    try:
+        yield caplog
+    finally:
+        _loguru_logger.remove(sink_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -320,3 +339,20 @@ def test_gate_parallel_holds_queued_children_out_of_the_running_count(monkeypatc
 
     running = asyncio.run(go())
     assert running == 2, "queued children must not count as running"
+
+
+def test_thread_sem_ignores_a_later_conflicting_size(caplog):
+    """A thread that switches agents mid-conversation can bring a different
+    subagent_policy.max_parallel. The semaphore must never be rebuilt (a live
+    fan-out may hold permits on it): the second size is only logged, never
+    honored."""
+    orch._SUB_SEM.pop("w5", None)
+    try:
+        with caplog.at_level(logging.WARNING, logger="ziro.subagents.orchestrator"):
+            first = orch._thread_sem("w5", 2)
+            second = orch._thread_sem("w5", 5)
+        assert second is first
+        assert first._value == 2  # original capacity, not the requested 5
+        assert "w5" in caplog.text and "2" in caplog.text and "5" in caplog.text
+    finally:
+        orch._SUB_SEM.pop("w5", None)

@@ -533,16 +533,29 @@ class BackgroundSubagent:
 _SUB_BG: dict[str, dict[str, BackgroundSubagent]] = {}
 _SUB_SEQ: dict[str, int] = {}
 
-# Per-thread fan-out semaphore for detached dispatch. Sized from max_parallel on
-# first use; cleared with the thread's runs in close_subagent_bg.
-_SUB_SEM: dict[str, asyncio.Semaphore] = {}
+# Per-thread fan-out semaphore for detached dispatch, plus the size it was built
+# with. Sized from max_parallel on first use; cleared with the thread's runs in
+# close_subagent_bg. A thread can switch agents mid-conversation (a different
+# subagent_policy, a different max_parallel), so a later call may ask for a
+# different size than the one already in force: the semaphore is never rebuilt
+# (a live fan-out may hold permits on it), the mismatch is only logged.
+_SUB_SEM: dict[str, tuple[asyncio.Semaphore, int]] = {}
 
 
 def _thread_sem(thread_id: str, size: int) -> asyncio.Semaphore:
-    sem = _SUB_SEM.get(thread_id)
-    if sem is None:
+    entry = _SUB_SEM.get(thread_id)
+    if entry is None:
         sem = asyncio.Semaphore(max(1, size))
-        _SUB_SEM[thread_id] = sem
+        _SUB_SEM[thread_id] = (sem, size)
+        return sem
+    sem, in_force = entry
+    if size != in_force:
+        logger.warning(
+            "subagent fan-out semaphore for thread {} was built with max_parallel={}; "
+            "requested max_parallel={} is ignored (never rebuilt while children may "
+            "hold permits)",
+            thread_id, in_force, size,
+        )
     return sem
 
 
