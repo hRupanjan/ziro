@@ -165,6 +165,59 @@ def test_spawn_context_carries_on_subagent_done():
     assert ctx.on_subagent_done is None  # default = poll-only
 
 
+def test_on_done_does_not_fire_for_a_foreground_spawn(monkeypatch):
+    """Review finding: on_done fired unconditionally in _finish, so a
+    foreground (never-detached) child triggered the TUI's 'background
+    subagent finished' notice for a result already in the transcript, and
+    both of the notice's suggested follow-ups failed (the handle was
+    dropped, and the notice's run_id is not the transcript store key)."""
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("fg-result"))
+    seen: list[tuple] = []
+
+    async def go():
+        h = orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "td2"}},
+            spawn_ctx=None, policy=SpawnPolicy(), detached=False,
+            on_done=lambda rid, aid, st: seen.append((aid, st)),
+        )
+        bg = orch.get_background_subagent("td2", h)
+        await bg.wait()
+        orch.drop_background_subagent("td2", h)
+
+    asyncio.run(go())
+    assert seen == [], "on_done must not fire for a run that never detached"
+
+
+def test_on_done_fires_for_a_run_escalated_from_foreground(monkeypatch):
+    """An inline wait that times out and escalates (bg.detached flips True
+    mid-flight) must still notify: _finish reads the flag at completion
+    time, which is after the escalation already happened."""
+    async def slow(agent_id, task, *, state, config, spawn_ctx, policy):
+        await asyncio.sleep(0.1)
+        return SubagentRunResult(
+            run_id="r", agent_id=agent_id, status="completed", summary="late"
+        )
+
+    monkeypatch.setattr(orch, "run_subagent", slow)
+    seen: list[tuple] = []
+
+    async def go():
+        h = orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "td3"}},
+            spawn_ctx=None, policy=SpawnPolicy(), detached=False,
+            on_done=lambda rid, aid, st: seen.append((aid, st)),
+        )
+        bg = orch.get_background_subagent("td3", h)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(bg.wait(), 0.02)
+        bg.detached = True  # simulate the tool's timeout escalation
+        await bg.wait()
+        orch.close_subagent_bg("td3")
+
+    asyncio.run(go())
+    assert seen and seen[0][1] == "completed"
+
+
 # --------------------------------------------------------------------------- #
 # Headless (interactive=False) always blocks: superseded by
 # test_headless_never_detaches at the bottom of this file, which exercises the
@@ -373,6 +426,7 @@ def test_headless_never_detaches(monkeypatch):
         return _text(out)
 
     assert "headless-result" in asyncio.run(go())
+    assert orch.list_background_subagents("s3") == []
 
 
 def test_inline_spawn_escalates_on_timeout(monkeypatch):
@@ -547,3 +601,63 @@ def test_inline_spawn_cancellation_does_not_strand_registry_entry(monkeypatch):
 
     leftover = asyncio.run(go())
     assert leftover == [], "a cancelled inline await must not strand a registry entry"
+
+
+def test_repeated_interactive_dispatch_batches_hit_max_spawns_per_thread(monkeypatch):
+    """Review finding: dispatch_subagents' interactive path never wrote back
+    into state["subagent_runs"], so run_subagent's own max_spawns_per_thread
+    check (len(state["subagent_runs"])) always saw zero used, letting a model
+    dispatch batches indefinitely. count_thread_spawns (backed by _SUB_SEQ,
+    which every registered child bumps regardless of detach) must now bound
+    total spawns across repeated batches."""
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("x"))
+    policy = SpawnPolicy(
+        allowed_children=["scout"], enable_parallel=True,
+        max_parallel=3, max_background=100, max_spawns_per_thread=6,
+    )
+    tools = _sub_tools(policy)
+    tasks = [{"agent_id": "scout", "task": f"t{i}"} for i in range(3)]
+
+    async def go():
+        texts = []
+        for _ in range(3):  # 3 batches of 3 = 9, budget is 6: must refuse by batch 3
+            out = await _call(
+                tools["dispatch_subagents"], {"tasks": tasks, "state": {}}, "budget-d"
+            )
+            texts.append(_text(out))
+        orch.close_subagent_bg("budget-d")
+        return texts
+
+    texts = asyncio.run(go())
+    assert "sub_" in texts[0] and "sub_" in texts[1], "first two batches fit the budget"
+    assert "spawn budget reached" in texts[2]
+    assert "max_spawns_per_thread" in texts[2]
+
+
+def test_spawn_subagent_detach_refused_over_max_spawns_per_thread(monkeypatch):
+    """Same fix, the single-spawn path: an explicit detached spawn_subagent
+    call must also be bounded by max_spawns_per_thread once other detached
+    spawns have already used the budget up."""
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("x"))
+    policy = SpawnPolicy(
+        allowed_children=["scout"], background="always",
+        max_background=100, max_spawns_per_thread=1,
+    )
+    tools = _sub_tools(policy)
+
+    async def go():
+        first = await _call(
+            tools["spawn_subagent"], {"agent_id": "scout", "task": "t", "state": {}},
+            "budget-s",
+        )
+        second = await _call(
+            tools["spawn_subagent"], {"agent_id": "scout", "task": "t", "state": {}},
+            "budget-s",
+        )
+        orch.close_subagent_bg("budget-s")
+        return _text(first), _text(second)
+
+    first, second = asyncio.run(go())
+    assert "in the background as" in first
+    assert "spawn budget reached" in second
+    assert "max_spawns_per_thread" in second

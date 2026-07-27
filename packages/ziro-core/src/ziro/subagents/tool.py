@@ -26,6 +26,7 @@ from ziro.subagents.models import SpawnPolicy, SubagentRunResult
 from ziro.subagents.orchestrator import (
     SpawnContext,
     count_background_subagents,
+    count_thread_spawns,
     drop_background_subagent,
     get_background_subagent,
     kill_background_subagent,
@@ -125,6 +126,13 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 f"subagents; wait for one to finish or kill_subagent one]",
                 tool_call_id=tool_call_id,
             )]})
+        if detach and count_thread_spawns(thread_id) >= policy.max_spawns_per_thread:
+            return Command(update={"messages": [ToolMessage(
+                f"[spawn budget reached: max_spawns_per_thread="
+                f"{policy.max_spawns_per_thread} already spawned in this thread; "
+                f"start a new thread or wait for existing runs to finish]",
+                tool_call_id=tool_call_id,
+            )]})
 
         handle = start_background_subagent(
             agent_id, task, state=state, config=config,
@@ -150,21 +158,21 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             if not interactive or policy.background == "never":
                 kill_background_subagent(thread_id, handle)
                 return Command(update={"messages": [ToolMessage(
-                    f"[subagent '{agent_id}' exceeded {policy.timeout_s}s and was "
+                    f"[subagent '{agent_id}' exceeded {policy.timeout_s:g}s and was "
                     f"cancelled]",
                     tool_call_id=tool_call_id,
                 )]})
             if count_background_subagents(thread_id) >= policy.max_background:
                 kill_background_subagent(thread_id, handle)
                 return Command(update={"messages": [ToolMessage(
-                    f"[subagent '{agent_id}' exceeded {policy.timeout_s}s; background "
+                    f"[subagent '{agent_id}' exceeded {policy.timeout_s:g}s; background "
                     f"is full ({policy.max_background}/{policy.max_background}), so it "
                     f"was cancelled. Kill one with kill_subagent(<handle>) and retry.]",
                     tool_call_id=tool_call_id,
                 )]})
             bg.detached = True
             return Command(update={"messages": [ToolMessage(
-                f"[subagent {agent_id} exceeded {policy.timeout_s}s; still running "
+                f"[subagent {agent_id} exceeded {policy.timeout_s:g}s; still running "
                 f"as {handle!r}. Poll with read_subagent({handle!r}); stop with "
                 f"kill_subagent({handle!r}).]",
                 tool_call_id=tool_call_id,
@@ -242,6 +250,19 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                 f"subagents; {running} already running and this batch of "
                 f"{len(tasks)} would exceed it. Wait for one to finish, "
                 f"kill_subagent one, or split the batch.]",
+                tool_call_id=tool_call_id,
+            )]})
+        # Detached children never write back into state["subagent_runs"], so
+        # run_subagent's own len(state["subagent_runs"]) check never trips for
+        # a fan-out. _SUB_SEQ counts every child ever registered for this
+        # thread, so use that instead to bound total spawns.
+        used = count_thread_spawns(thread_id)
+        if used + len(tasks) > policy.max_spawns_per_thread:
+            return Command(update={"messages": [ToolMessage(
+                f"[spawn budget reached: max_spawns_per_thread="
+                f"{policy.max_spawns_per_thread}; {used} already spawned in this "
+                f"thread and this batch of {len(tasks)} would exceed it. Start a "
+                f"new thread or wait for existing runs to finish.]",
                 tool_call_id=tool_call_id,
             )]})
 

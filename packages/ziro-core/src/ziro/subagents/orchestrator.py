@@ -456,12 +456,15 @@ async def run_subagents(
 
 
 # --------------------------------------------------------------------------- #
-# Background subagents — detached run + poll (mirrors ``_BG`` in tools/shell.py).
-# TUI-only: a detached task survives across turns only while the event loop
-# lives, which is true in the TUI and false headless (``asyncio.run`` closes the
-# loop at turn end). The bg spawn tool guards on the persistent-loop marker and
-# falls back to blocking headless (see tool.py). Reaped at thread teardown by
-# ``close_subagent_bg`` beside ``close_bash_session`` (see runner.py/session.py).
+# The registry every spawned child lands in at birth, detached or not (mirrors
+# ``_BG`` in tools/shell.py). A detached entry survives across turns only while
+# the event loop lives, which is true interactively and false headless
+# (``asyncio.run`` closes the loop at turn end), so ``spawn_subagent`` forces
+# ``detached=False`` headless (see tool.py). An inline (non-detached) entry is
+# also registered here for the duration of the wait, which is what makes
+# read/kill/timeout-escalation work on a foreground run too. Reaped at thread
+# teardown by ``close_subagent_bg`` beside ``close_bash_session`` (see
+# runner.py/session.py).
 # --------------------------------------------------------------------------- #
 class BackgroundSubagent:
     """Holds one detached ``run_subagent`` task + its live status/result.
@@ -517,7 +520,12 @@ class BackgroundSubagent:
         except Exception as exc:  # noqa: BLE001 — a child crash must not raise here
             self.status = "failed"
             logger.warning("background subagent {} failed: {}", self.run_id, exc)
-        if self._on_done is not None:
+        # Read at completion time, not at registration time: an inline run that
+        # escalated to detached mid-wait has detached=True by the time it gets
+        # here, so it still notifies. A run that stayed inline the whole way
+        # never fires: its result already returned in the tool's own response,
+        # and the handle it would name was already dropped.
+        if self.detached and self._on_done is not None:
             try:
                 aid = self.result.agent_id if self.result else "?"
                 self._on_done(self.run_id, aid, self.status)
@@ -649,6 +657,16 @@ def drop_background_subagent(thread_id: str, handle: str) -> None:
     after it has already returned the result, so the registry holds live runs
     only. ``kill_background_subagent`` is the cancelling variant."""
     _SUB_BG.get(thread_id, {}).pop(handle, None)
+
+
+def count_thread_spawns(thread_id: str) -> int:
+    """Monotonic total of every child ever registered for this thread, detached
+    or not (``_SUB_SEQ``). Used to bound ``max_spawns_per_thread`` on the
+    detached paths: a detached child never writes its result back into
+    ``state["subagent_runs"]``, so the parent-state length ``run_subagent``
+    itself checks never grows across a batch of detached spawns. Cleared at
+    thread teardown alongside ``_SUB_BG``."""
+    return _SUB_SEQ.get(thread_id, 0)
 
 
 def count_background_subagents(thread_id: str) -> int:
