@@ -203,8 +203,13 @@ Routing is config-first. `shell_policy.background` and
 `subagent_policy.background` take `auto | always | never`: `auto` honors the
 model's `background` param, `always` and `never` override it. A foreground run
 that outlives `timeout_s` is not killed under `auto`; it keeps running and its
-handle comes back instead. Headless is always equivalent to `never`, because no
-event loop survives turn end.
+handle comes back instead. Headless has no event loop past turn end to poll a
+handle with, so a headless foreground run that hits that same timeout is
+always killed, on both surfaces, never escalated. The two surfaces differ on
+an EXPLICIT `background=True`, though: subagents always block headless (no
+detach survives turn end regardless of the param), while a shell still
+detaches on an explicit `background=True` even headless, because the loop
+lives for the rest of the turn and `read_shell` can still poll it there.
 
 ## Subagents (F09) — context isolation by delegation
 

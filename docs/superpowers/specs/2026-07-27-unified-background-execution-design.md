@@ -26,9 +26,10 @@ right twin is docstring prose. Three concrete consequences:
 3. **A blocking run cannot be stopped by anyone.** `kill_subagent_bg` is only
    registered when `enable_background: true`, and `cancel()` exists only on
    `BackgroundRun`. A child spawned through the blocking path has no handle, no
-   registry entry, and no cancel path. Not for the parent, not for the human in
-   `/tasks`, not for a timeout. Nothing bounds it but
-   `child_recursion_count_default: 25`, which counts turns, not time.
+   registry entry, and no cancel path: not for the model, not for a timeout.
+   Nothing bounds it but `child_recursion_count_default: 25`, which counts
+   turns, not time. (`/tasks` is read-only today and stays that way; it is not
+   part of this problem or its fix.)
 
 ## Core invariant
 
@@ -37,8 +38,10 @@ same registry.**
 
 This one change is what makes the rest fall out:
 
-- Read and kill work on any run regardless of how it was launched, so a
-  blocking child is stoppable from `/tasks` and by a wall-clock cap.
+- Read and kill work on any run regardless of how it was launched: the model
+  can stop a blocking child with `kill_shell`/`kill_subagent`, and the
+  wall-clock cap bounds one even if nobody calls either. `/tasks` stays a
+  read-only view; a kill affordance there is not part of what this ships.
 - Timeout escalation becomes a `return`, not a handoff. The run was already
   detached from birth, so the tool simply stops waiting and hands back the
   handle it already holds. Nothing is adopted, so nothing can be lost.
@@ -231,9 +234,11 @@ This affects nobody today: `session` defaults to `"oneshot"` and no shipped
 ## Error handling
 
 Unchanged surfaces: `[blocked: ...]` from the permission gate, `[error: ...]` on
-spawn failure, `[no such background shell: <handle>]` and
-`[no such background subagent: <handle>]` on a stale handle, and the inline
-success block byte-identical to today's.
+spawn failure, and the inline success block byte-identical to today's.
+
+Changed surface: a stale handle now reads `[no such shell: <handle>]` and
+`[no such subagent: <handle>]`, dropping "background" from both, since a
+handle can now belong to an inline run too.
 
 New surfaces: the cap-full escalation message above, and the escalation notice
 naming the handle and the elapsed budget.

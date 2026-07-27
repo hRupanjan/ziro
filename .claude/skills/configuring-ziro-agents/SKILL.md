@@ -212,9 +212,14 @@ The agent calls `run_shell(command, background=True)`; read/stop with
 `read_shell` / `kill_shell`. Add `persist_background: true` so a shell
 survives a restart and is reattached.
 
-Both fall back to blocking when headless: no event loop survives turn end, so
-a detached run would have nothing left to poll it. `/tasks` opens a modal
-listing what is running.
+Headless has no event loop past turn end, so a foreground run that hits
+`timeout_s` is always killed there, never escalated, on both surfaces. An
+explicit `background=True` still differs by surface: subagents always block
+headless regardless of the param (nothing would be left to poll), while a
+shell still detaches headless on an explicit `background=True`, since the loop
+lives for the rest of that turn and `read_shell` can poll it within it.
+`/tasks` opens a modal listing what is running (read-only; no kill from there
+yet).
 > Only allowlist a child in `allowed_children` that you would grant the parent's
 > rights to: **a child evaluates its own permission policy**, so an HITL-gated
 > parent delegating to a shell-/write-capable child bypasses the approval modal.
