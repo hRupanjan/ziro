@@ -746,7 +746,8 @@ def test_background_shell_no_file_when_persist_off(tmp_path):
 # --------------------------------------------------------------------------- #
 async def _raw_bg(script: str):
     """Build a BackgroundShell straight from a subprocess, with no tool layer.
-    Keeps these unit tests independent of the tool collapse in the next task."""
+    Keeps these unit tests independent of the tool collapse in the next task.
+    PIPE mode: stdout/stderr buffered in-memory."""
     import sys
 
     from ziro.tools.shell import BackgroundShell
@@ -757,6 +758,41 @@ async def _raw_bg(script: str):
         stderr=asyncio.subprocess.PIPE,
     )
     return BackgroundShell(proc, "script", cap=16_000)
+
+
+async def _raw_bg_file(script: str, tmp_path):
+    """Build a FILE-mode BackgroundShell with output persisted to disk.
+    Mimics the _spawn path in run_shell_bg."""
+    import sys
+    from pathlib import Path
+
+    from ziro.tools.shell import BackgroundShell
+
+    bg_dir = tmp_path / "bg"
+    bg_dir.mkdir(parents=True, exist_ok=True)
+    out_file = bg_dir / "test.out"
+    err_file = bg_dir / "test.err"
+
+    # Open files and redirect child's stdout/stderr straight to them
+    out_fh = open(out_file, "ab")
+    err_fh = open(err_file, "ab")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", script,
+            stdout=out_fh,
+            stderr=err_fh,
+        )
+    finally:
+        # Child has inherited its own fds; drop our copies
+        out_fh.close()
+        err_fh.close()
+
+    # Create FILE-mode shell with meta so persist=True and _file_mode=True
+    meta = {"handle": "test", "pid": proc.pid}
+    return BackgroundShell(
+        proc, "script", cap=16_000,
+        out_file=out_file, err_file=err_file, meta=meta, bg_dir=bg_dir,
+    )
 
 
 def test_background_shell_wait_returns_exit_code_and_full_output():
@@ -811,3 +847,23 @@ def test_background_shell_read_all_ignores_incremental_offsets():
     first, again = asyncio.run(_go())
     assert "ONCE" in first
     assert "ONCE" in again, "read_all must not be consumed by a prior read_new"
+
+
+def test_background_shell_file_mode_wait_and_read_all(tmp_path):
+    """FILE-mode BackgroundShell must also support wait() and read_all().
+    Output persisted to disk; both methods read from files, not pipes."""
+
+    async def _go():
+        bg = await _raw_bg_file(
+            "import sys; print('X'); print('Y', file=sys.stderr); sys.exit(5)",
+            tmp_path,
+        )
+        assert bg.detached is False
+        code = await bg.wait()
+        out, err = await bg.read_all(16_000)
+        return code, out, err, bg.exit_code
+
+    code, out, err, prop = asyncio.run(_go())
+    assert code == 5 and prop == 5
+    assert "X" in out
+    assert "Y" in err
