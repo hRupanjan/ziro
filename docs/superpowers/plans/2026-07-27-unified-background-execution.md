@@ -25,14 +25,14 @@
 ## File Structure
 
 **Created:**
-- `packages/ziro-core/src/ziro/core/background.py` — the `BackgroundMode` type and the single `resolve_background` routing function, shared by both surfaces. One responsibility, no imports from either surface, so neither depends on the other.
+- `packages/ziro-core/src/ziro/core/background.py`: the `BackgroundMode` type and the single `resolve_background` routing function, shared by both surfaces. One responsibility, no imports from either surface, so neither depends on the other.
 
 **Modified:**
-- `packages/ziro-core/src/ziro/tools/shell_models.py` — `ShellConfig` gains `background`, `max_background`; `timeout_s` default changes.
-- `packages/ziro-core/src/ziro/tools/shell.py` — `BackgroundShell` gains `wait`/`read_all`/`exit_code`/`detached`; `run_shell` absorbs `run_shell_bg`; read/kill renamed.
-- `packages/ziro-core/src/ziro/subagents/models.py` — `SpawnPolicy` gains `background`, `timeout_s`; loses `enable_background`; gains the `max_parallel` clamp validator.
-- `packages/ziro-core/src/ziro/subagents/orchestrator.py` — `BackgroundSubagent` gains `wait`/`detached`/`mark_running`; `start_background_subagent` gains `detached`/`gate_parallel`; new `_thread_sem`, `get_background_subagent`, `drop_background_subagent`.
-- `packages/ziro-core/src/ziro/subagents/tool.py` — `spawn_subagent` absorbs `spawn_subagent_bg`; `dispatch_subagents` always detaches when interactive; read/kill renamed.
+- `packages/ziro-core/src/ziro/tools/shell_models.py`: `ShellConfig` gains `background`, `max_background`; `timeout_s` default changes.
+- `packages/ziro-core/src/ziro/tools/shell.py`: `BackgroundShell` gains `wait`/`read_all`/`exit_code`/`detached`; `run_shell` absorbs `run_shell_bg`; read/kill renamed.
+- `packages/ziro-core/src/ziro/subagents/models.py`: `SpawnPolicy` gains `background`, `timeout_s`; loses `enable_background`; gains the `max_parallel` clamp validator.
+- `packages/ziro-core/src/ziro/subagents/orchestrator.py`: `BackgroundSubagent` gains `wait`/`detached`/`mark_running`; `start_background_subagent` gains `detached`/`gate_parallel`; new `_thread_sem`, `get_background_subagent`, `drop_background_subagent`.
+- `packages/ziro-core/src/ziro/subagents/tool.py`: `spawn_subagent` absorbs `spawn_subagent_bg`; `dispatch_subagents` always detaches when interactive; read/kill renamed.
 - 4 x `shell_policy.yaml`, 7 x `subagent_policy.yaml`, 4 x `permissions.yaml`.
 - `tests/test_shell.py`, `tests/test_bg_shell_store.py`, `tests/test_bg_shell_recovery.py`, `tests/test_background_subagents.py`.
 - `AGENTS.md`, `.claude/skills/configuring-ziro-agents/SKILL.md`, `.claude/skills/configuring-ziro-agents/config-files-reference.md`.
@@ -272,8 +272,8 @@ git commit -m "feat(background): shared tri-state routing helper and config fiel
 - Produces, on `BackgroundShell`:
   - `detached: bool` instance attribute, initialised `False`
   - `exit_code` property returning `int | None`
-  - `async wait(self) -> int | None` — resolves once the process exits **and** the drain tasks have finished; cancelling the caller does not cancel the run
-  - `async read_all(self, max_bytes: int) -> tuple[str, str]` — full stdout/stderr since spawn, ignoring incremental read offsets
+  - `async wait(self) -> int | None`: resolves once the process exits **and** the drain tasks have finished; cancelling the caller does not cancel the run
+  - `async read_all(self, max_bytes: int) -> tuple[str, str]`: full stdout/stderr since spawn, ignoring incremental read offsets
 - Produces, on `ReattachedBackgroundShell`: `detached: bool = True` class attribute
 
 - [ ] **Step 1: Write the failing test**
