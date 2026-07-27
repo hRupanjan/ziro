@@ -173,7 +173,7 @@ workdir: null                  # default cwd for commands; null → project root
 confine: false                 # true → cwd must stay under project/scratch
 allow: []                      # empty = allow-all subject to permissions + denylist
 deny: []                       # extra denylist on top of the shipped hardened defaults
-timeout_s: 30.0
+timeout_s: 120                 # matches Claude Code's Bash default (see background note below)
 max_output_bytes: 16000        # ~4k tokens; capped again at ingestion
 interpreter: bash              # bash (cross-platform, default) | host (cmd.exe/sh)
 bash_path: null                # explicit bash binary (interpreter: bash); null → auto-probe
@@ -181,7 +181,9 @@ session: oneshot               # oneshot | persistent (keeps cd/env across calls
 use_shell: true                # interpreter: host only — run via the OS shell
 shell_executable: null         # interpreter: host only — pin the interpreter binary
 env_passthrough: [PATH, HOME, USERPROFILE, TEMP, TMP]   # only these reach the child
-# background shells (run_shell_bg / read_shell_bg / kill_shell_bg):
+# one run_shell(command, background=False) tool, not a foreground/background pair:
+background: auto        # auto | always | never
+max_background: 4       # concurrent DETACHED shells; inline runs do not count
 persist_background: false      # true → bg output is file-backed, so a shell survives a
                                # ziro restart and is reattached next session (PID-reuse guarded)
 bg_shell_ttl_hours: 24         # GC bound for a tracked still-running orphan record
@@ -189,6 +191,12 @@ bg_shell_ttl_hours: 24         # GC bound for a tracked still-running orphan rec
 sandbox_launcher: "docker run --rm --network none -v {workdir}:/work -w /work {image}"
 sandbox_image: "ziro-pdf:latest"   # filled into {image}; also {cwd}/{scratch} tokens
 ```
+`background: auto` honors the model's `background` argument to `run_shell`;
+`always`/`never` override it. A foreground run that outlives `timeout_s` is
+not killed under `auto`; it keeps running and its handle comes back instead.
+Read/stop any run, foreground or background, with `read_shell` / `kill_shell`.
+`session: persistent` always kills on timeout and never registers a run: there
+is no bash session left to hand back a handle to.
 **Enabling `enabled: true` is not enough** — you must also allow `shell:run_shell`
 in `permissions.yaml` (recommended: `allow` + `ask`). Copy the `researcher`
 agent's `shell_policy.yaml` + `permissions.yaml` as a known-good pair. Sandbox
@@ -296,8 +304,9 @@ max_depth: 1                   # 1 = child cannot spawn a grandchild; 0 = parent
 max_spawns_per_thread: 8       # hard cap on total spawns in one parent thread
 enable_parallel: false         # gate dispatch_subagents (fan-out)
 max_parallel: 3                # concurrency cap when parallel enabled
-enable_background: false       # gate spawn_subagent_bg / read_subagent_bg / kill_subagent_bg
-max_background: 4              # cap on concurrent detached children per thread
+background: auto        # auto | always | never
+timeout_s: 300          # inline wait budget before the handle comes back
+max_background: 4       # concurrent DETACHED children; inline runs do not count
 notify_on_completion: true     # finished bg child writes a transcript notice (false = poll-only)
 auto_reinvoke: false           # true → completion fires an event-driven turn immediately
                                # (the agent speaks unprompted and spends tokens: opt-in)
@@ -309,6 +318,14 @@ model_defaults: {}             # per-child, per-provider model fallback:
 #     scout:   { openrouter: { model: "google/gemini-2.5-flash", reasoning_effort: low } }
 #     default: { anthropic:  { model: "claude-haiku-4-5" } }   # applies to any child
 ```
+There is one `spawn_subagent(agent_id, task, background=False)` tool, not a
+foreground/background pair: it registers its run at birth, then either awaits
+it up to `timeout_s` or returns a handle right away. `background: auto` honors
+the model's `background` argument; `always`/`never` override it, so the
+argument carries no weight once one of those is set. Read/stop any run,
+foreground or background, with `read_subagent` / `kill_subagent`. A config
+with `max_parallel` set higher than `max_background` loads clamped down to it.
+
 `model_defaults` resolves a child's model when its `*.agent.md` pins none:
 `model_defaults[child][provider]` → `model_defaults["default"][provider]` → a
 `${EXECUTION_MODEL}` tier fallback. `run_subagent` fails over across the resulting

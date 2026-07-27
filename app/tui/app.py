@@ -615,7 +615,7 @@ class ZiroTUI(App):
             return  # poll-only: the model already holds the handle in its history
         notice = (
             f"Background subagent '{msg.agent_id}' finished ({msg.status}) — "
-            f"run_id {msg.run_id}. Read its result with read_subagent_bg or "
+            f"run_id {msg.run_id}. Read its result with read_subagent or "
             f"get_subagent_transcript."
         )
         try:

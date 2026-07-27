@@ -830,7 +830,8 @@ def _scratch(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 def _tasks_command_text(thread_id: str) -> str:
     """Pure text helper for ``/tasks``: the current thread's background shells
-    (``run_shell_bg``) + background subagents (``spawn_subagent_bg``), so anyone
+    (``run_shell(background=True)``) + background subagents
+    (``spawn_subagent(background=True)``), so anyone
     can see what is running. No console/session dependency (unit-testable)."""
     from ziro.subagents.orchestrator import list_background_subagents
     from ziro.tools.shell import list_background_shells

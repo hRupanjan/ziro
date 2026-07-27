@@ -97,7 +97,7 @@ works regardless of which CLI is present.)
 | Input/output safety filters | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
 | Long-conversation compression | `compaction_policy.yaml` | `enabled`, `trigger_pct`, `keep_recent_min` |
 | Let it spawn subagents | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
-| Run subagents in the background | `subagent_policy.yaml` | `enable_background`, `max_background`, `notify_on_completion`, `auto_reinvoke` |
+| Run subagents in the background | `subagent_policy.yaml` | `background`, `timeout_s`, `max_background`, `notify_on_completion`, `auto_reinvoke` |
 | Keep background shells across restarts | `shell_policy.yaml` | `persist_background`, `bg_shell_ttl_hours` |
 | Operating modes w/ per-mode permissions | `modes_policy.yaml` | `default`, `mutating_globs`, `modes:` (preset + per-mode `deny`/`ask`/`allow`, `plan_gate`) |
 | Attach images | `attachment_policy.yaml` | `enabled`, `max_image_bytes` |
@@ -187,13 +187,34 @@ Copy the shipped `researcher` agent's two files as a known-good template.
 > per-call approval only appears in an **interactive** session; `chat_once`
 > auto-denies every `ask`, so it can't test this.
 
-### Run work in the background (bg subagents / bg shells)
-`subagent_policy.yaml` → `enable_background: true` registers
-`spawn_subagent_bg` / `read_subagent_bg` / `kill_subagent_bg`. Background shells
-(`run_shell_bg` …) come with `shell_policy.yaml` → `enabled: true`; add
-`persist_background: true` so a shell survives a restart and is reattached.
-Both are **TUI-only** (headless falls back to blocking — the event loop dies at
-turn end). `/tasks` opens a modal listing what is running.
+### Run work in the background (subagents / shells)
+There is one tool per surface, not a foreground/background pair. Routing is
+config-first, in `subagent_policy.yaml`:
+```yaml
+background: auto        # auto | always | never
+timeout_s: 300          # inline wait budget before the handle comes back
+max_background: 4       # concurrent DETACHED children; inline runs do not count
+```
+`auto` honors the `background` argument the model passes to
+`spawn_subagent(agent_id, task, background=True)`; `always`/`never` override
+it, so the argument carries no weight once one of those is set. The same
+`spawn_subagent` call registers its run at birth, then either awaits it up to
+`timeout_s` or returns a handle right away. Read/stop any run, foreground or
+background, with `read_subagent` / `kill_subagent`.
+
+Background shells work the same way, with `shell_policy.yaml`:
+```yaml
+background: auto        # auto | always | never
+timeout_s: 120          # inline wait budget before the handle comes back
+max_background: 4       # concurrent DETACHED shells; inline runs do not count
+```
+The agent calls `run_shell(command, background=True)`; read/stop with
+`read_shell` / `kill_shell`. Add `persist_background: true` so a shell
+survives a restart and is reattached.
+
+Both fall back to blocking when headless: no event loop survives turn end, so
+a detached run would have nothing left to poll it. `/tasks` opens a modal
+listing what is running.
 > Only allowlist a child in `allowed_children` that you would grant the parent's
 > rights to: **a child evaluates its own permission policy**, so an HITL-gated
 > parent delegating to a shell-/write-capable child bypasses the approval modal.

@@ -177,18 +177,34 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `ask_user_question(qs)` | Core (`clarify`) | Pause to ask 1-4 structured questions |
 | `exit_plan_mode(plan)` | Core, when `plan_gate` | The only approved exit from plan mode |
 | `search_tools`/`load_tools`/`list_tools`/`unload_tools` | Meta | Progressive-loading discovery surface |
-| `spawn_subagent(id,task)` / `dispatch_subagents(tasks)` | Deferred (`subagent`) | Delegate isolated subtask; fan-out gated by `enable_parallel` |
-| `spawn_subagent_bg`/`read_subagent_bg`/`kill_subagent_bg` | Deferred (`subagent`) | Background delegation; TUI-only async, headless→blocking |
+| `spawn_subagent(id,task,background?)` / `dispatch_subagents(tasks)` | Deferred (`subagent`) | Delegate isolated subtask; fan-out gated by `enable_parallel` |
+| `read_subagent(handle)`/`kill_subagent(handle)` | Deferred (`subagent`) | Read/stop any child run regardless of how it started (see Background execution) |
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch http/https, cleaned text, SSRF-guarded |
 | `web_search(q, max?)` | Deferred (`websearch`) | Ranked results; backend `duckduckgo` (keyless) or `searxng` |
-| `run_shell(cmd, cwd?)` | Deferred (`shell`) | Host/sandbox shell; blocks (see Shell section for the gate chain) |
-| `run_shell_bg`/`read_shell_bg`/`kill_shell_bg` | Deferred (`shell`) | Background exec; `bg_N` handle; NOT subject to `timeout_s` |
+| `run_shell(cmd, background?, cwd?)` | Deferred (`shell`) | Host/sandbox shell (see Shell section for the gate chain) |
+| `read_shell(handle)`/`kill_shell(handle)` | Deferred (`shell`) | Read/stop any shell run regardless of how it started (see Background execution) |
 | `read_file`/`grep`/`glob_files` | Core (`fs`) | Read numbered lines / regex search / glob; path-confined, binary-safe |
 | `write_file`/`edit_file` | Deferred (`fs_write`) | F27 mutating writes, byte-capped. Separate ns so F06 `ask`s on writes |
 
 Each subsystem has a matching `<ns>_policy.yaml`. `/tasks` lists a thread's running bg tasks
 (shells + subagents); read-only, safe mid-turn.
+
+## Background execution
+
+Background execution is one tool per surface, not a foreground/background pair.
+`run_shell(command, background=False)` and
+`spawn_subagent(agent_id, task, background=False)` both register their run at
+birth, then either return a handle or await it up to `timeout_s`. Read and stop
+any run with `read_shell` / `kill_shell` and `read_subagent` / `kill_subagent`,
+whether or not it was started in the background.
+
+Routing is config-first. `shell_policy.background` and
+`subagent_policy.background` take `auto | always | never`: `auto` honors the
+model's `background` param, `always` and `never` override it. A foreground run
+that outlives `timeout_s` is not killed under `auto`; it keeps running and its
+handle comes back instead. Headless is always equivalent to `never`, because no
+event loop survives turn end.
 
 ## Subagents (F09) — context isolation by delegation
 
@@ -205,12 +221,12 @@ process-lifetime graph cache keyed `(agent_id, permission_fingerprint)`).
 - **Permission inheritance** = **intersection** of child's tool policy and parent's current rights (never
   widens). Enforced by `ToolRegistry.view(allowed)` + an `allow=` predicate in the meta-tools.
 - **Per-parent policy** `subagent_policy.yaml`: `enabled`, `allowed_children`/`denylist`, `max_depth`
-  (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `enable_background`/
+  (default 1), `max_spawns_per_thread`, `enable_parallel`/`max_parallel`, `background`/`timeout_s`/
   `max_background`, `notify_on_completion`/`auto_reinvoke`, `model_defaults[agent][provider]`.
-- **Background**: poll (`spawn_subagent_bg`→`sub_N`, `read/kill_subagent_bg`) plus push (`on_subagent_done`
-  sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice; `auto_reinvoke` on ⇒ event-driven
-  turn fires unprompted). Headless→blocking. Reaped on thread teardown (`close_subagent_bg`).
-  Rich REPL is poll-only.
+- **Background**: poll (`spawn_subagent(background=True)`→handle, `read_subagent`/`kill_subagent`) plus
+  push (`on_subagent_done` sink → `TurnRunner._emit_subagent_done` → TUI `SubagentDone` notice;
+  `auto_reinvoke` on ⇒ event-driven turn fires unprompted). Headless→blocking (see Background execution).
+  Reaped on thread teardown (`close_subagent_bg`). Rich REPL is poll-only.
 - **Model/provider**: child runs on the session's ACTIVE provider (`configurable["provider"]`); candidates
   resolved by `orchestrator.resolve_subagent_run_config` (subagent `.agent.md` pin → parent
   `model_defaults` → `${EXECUTION_MODEL}` tier), walked with **failover** on error. **Model tiers**
@@ -350,10 +366,10 @@ per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a 
   tokenizes identically on every OS. `_resolve_bash()`: `bash_path` → PATH bash → Git Bash → `wsl bash` →
   RuntimeError. Optional `session: "persistent"` = long-lived `bash -l`/thread (`PersistentBashSession`)
   so `cd`/env/venv persist.
-- **Background** `run_shell_bg`/`read_shell_bg`/`kill_shell_bg`: detached process, `BackgroundShell` drains
-  stdout/stderr via mandatory tasks (an undrained ~64KB pipe would block the child), `read` returns output
-  since last read + status + exit code. `_BG[thread_id][handle]`, reaped by `close_bash_session`. Not
-  subject to `timeout_s`.
+- **Background** `run_shell(background=True)` / `read_shell` / `kill_shell`: detached process,
+  `BackgroundShell` drains stdout/stderr via mandatory tasks (an undrained ~64KB pipe would block the
+  child), `read` returns output since last read + status + exit code. `_BG[thread_id][handle]`, reaped by
+  `close_bash_session`. A detached run is not subject to `timeout_s` (see Background execution).
 - **Durable bg shells** (`persist_background`, default OFF): output redirected to files
   `<scratch>/bg/<handle>.{out,err}` (survives our death; a PIPE child would take SIGPIPE), JSON meta in
   `ziro/tools/bg_shell_store.py` (a FILE registry — a bg PID is host-local, not shareable via BaseStore).

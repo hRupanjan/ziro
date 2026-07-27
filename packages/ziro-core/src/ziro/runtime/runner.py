@@ -837,7 +837,7 @@ class TurnRunner:
     def _recover_bg_shells(self) -> None:
         """Durable bg shells: on session start, adopt any background shells still
         running (or freshly finished) from a PRIOR ziro process for this thread, so
-        ``read_shell_bg``/``kill_shell_bg`` work after a restart. Gated on
+        ``read_shell``/``kill_shell`` work after a restart. Gated on
         ``persist_background``; non-fatal."""
         try:
             scfg = self.profile.load_shell_config()
