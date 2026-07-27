@@ -21,7 +21,14 @@ class ToolDescriptor(BaseModel):
 
 def _build_args_summary(tool: BaseTool) -> str:
     try:
-        schema = tool.get_input_schema().model_json_schema()
+        # get_input_schema() is typed as a v2 OR v1 model class (langchain still
+        # supports both); v1 has .schema() instead of .model_json_schema(). Ours
+        # are v2, but a v1 model here used to raise into the except below and
+        # silently drop the whole args summary.
+        model = tool.get_input_schema()
+        schema = (
+            model.model_json_schema() if issubclass(model, BaseModel) else model.schema()
+        )
         props = schema.get("properties", {})
         # MCP tools (langchain_mcp_adapters) set args_schema to the raw JSON-schema
         # *dict* (tool.inputSchema), not a pydantic model — use it directly. Older
