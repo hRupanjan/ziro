@@ -21,15 +21,27 @@ class ToolDescriptor(BaseModel):
 
 def _build_args_summary(tool: BaseTool) -> str:
     try:
+        schema: dict = {}
+        props: dict = {}
         # get_input_schema() is typed as a v2 OR v1 model class (langchain still
-        # supports both); v1 has .schema() instead of .model_json_schema(). Ours
-        # are v2, but a v1 model here used to raise into the except below and
-        # silently drop the whole args summary.
-        model = tool.get_input_schema()
-        schema = (
-            model.model_json_schema() if issubclass(model, BaseModel) else model.schema()
-        )
-        props = schema.get("properties", {})
+        # supports both); v1 has .schema() instead of .model_json_schema().
+        #
+        # Duck-type rather than issubclass: this is handed a class in normal
+        # langchain use but an instance in some adapters, and issubclass RAISES
+        # TypeError on a non-class. Raising here would abort the args_schema and
+        # tool_call_schema fallbacks below, which exist precisely to recover the
+        # summary when the input schema is empty or oddly shaped. Isolating this
+        # step in its own try keeps a surprising shape from costing us the whole
+        # summary, which is the exact bug this block has now caused twice.
+        try:
+            model = tool.get_input_schema()
+            if hasattr(model, "model_json_schema"):      # pydantic v2
+                schema = model.model_json_schema()
+            elif callable(getattr(model, "schema", None)):  # pydantic v1
+                schema = model.schema()
+            props = schema.get("properties", {})
+        except Exception:
+            schema, props = {}, {}
         # MCP tools (langchain_mcp_adapters) set args_schema to the raw JSON-schema
         # *dict* (tool.inputSchema), not a pydantic model — use it directly. Older
         # pydantic-model schemas expose .schema(); fall back to that.
