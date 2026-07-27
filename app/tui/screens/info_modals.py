@@ -168,7 +168,10 @@ class TasksModal(ModalScreen[None]):
 
     def __init__(self, thread_id: str) -> None:
         super().__init__()
-        self._thread_id = thread_id
+        # NOT ``self._thread_id``: Textual's MessagePump already owns that name
+        # (the int id of the thread the pump runs on) and clobbering it breaks
+        # message dispatch.
+        self._tid = thread_id
 
     def compose(self) -> ComposeResult:
         with Vertical(id="tasks-box"):
@@ -184,7 +187,7 @@ class TasksModal(ModalScreen[None]):
     def _text(self) -> str:
         from app.commands.builtins import _tasks_command_text
 
-        return _tasks_command_text(self._thread_id)
+        return _tasks_command_text(self._tid)
 
     def action_refresh(self) -> None:
         self.query_one("#tasks-body", Static).update(self._text())

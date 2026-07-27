@@ -277,9 +277,10 @@ class ZiroTUI(App):
         # Phase 2: receive background-subagent completions. The detached run's
         # done-callback runs on THIS event loop, so a direct post_message is
         # correct (and thread-safe); no call_from_thread needed.
-        runner._subagent_done_sink = lambda rid, aid, st: self.post_message(
-            SubagentDone(run_id=rid, agent_id=aid, status=st)
-        )
+        def _subagent_done(rid: str, aid: str, st: str) -> None:
+            self.post_message(SubagentDone(run_id=rid, agent_id=aid, status=st))
+
+        runner._subagent_done_sink = _subagent_done
         if self.commands is None:
             self._register_commands()
         assert self.commands is not None  # _register_commands set it
