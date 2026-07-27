@@ -3,10 +3,16 @@
   Ziro installer for Windows.
 
 .DESCRIPTION
-  Installs ziro into its own virtual environment and puts a `ziro` shim on your
-  user PATH. Needs nothing but Python 3.11.9+; no pipx, no uv, no admin rights.
+  Installs ziro into a versioned environment and puts a `ziro` shim on your user
+  PATH. Needs nothing but Python 3.11.9+; no pipx, no uv, no admin rights.
 
     iwr -useb https://ziro-agent.com/install.ps1 | iex
+
+  Each release lives in its own environment under ~/.ziro/versions/<version>,
+  and a one-line `current` file selects the live one. The shim reads that file
+  on every launch, so `ziro upgrade` never writes to anything that is running:
+  it builds the new version beside the old one and replaces the pointer. See
+  ziro/core/install_layout.py.
 
   Served as a static asset by the web app (apps/web), which is why it lives in
   its public/ directory. It is the ONLY copy in the repo: edit it here and it
@@ -48,34 +54,80 @@ $BinDir     = if ($env:ZIRO_BIN_DIR)     { $env:ZIRO_BIN_DIR }     else { Join-P
 $IndexUrl   = if ($env:ZIRO_INDEX_URL)   { $env:ZIRO_INDEX_URL }   else { 'https://test.pypi.org/simple/' }
 $ExtraIndex = if ($env:ZIRO_EXTRA_INDEX) { $env:ZIRO_EXTRA_INDEX } else { 'https://pypi.org/simple/' }
 
-$VenvDir = Join-Path $ZiroHome 'venv'
-$MinPy   = [version]'3.11.9'
+$VersionsDir = Join-Path $ZiroHome 'versions'
+$StagingDir  = Join-Path $VersionsDir '.staging'
+$ToolsDir    = Join-Path $ZiroHome 'tools'
+$CurrentFile = Join-Path $ZiroHome 'current'
+$PrevFile    = Join-Path $ZiroHome 'previous'
+# The pre-versioning layout: one environment, shims hardcoded to it.
+$LegacyVenv  = Join-Path $ZiroHome 'venv'
+$MinPy       = [version]'3.11.9'
 # Entry points from pyproject [project.scripts]. `ziro` is the one users type.
-$Shims   = @('ziro', 'ziro-once', 'manage-agents')
+$Shims       = @('ziro', 'ziro-once', 'manage-agents')
 
 function Write-Step { param([string] $Message) Write-Host "==> " -ForegroundColor Green -NoNewline; Write-Host $Message }
 function Write-Warn { param([string] $Message) Write-Host "warning: " -ForegroundColor Yellow -NoNewline; Write-Host $Message }
 function Stop-With  { param([string] $Message) Write-Host "error: " -ForegroundColor Red -NoNewline; Write-Host $Message; exit 1 }
+
+function Read-Pointer {
+    param([string] $Path)
+    if (Test-Path $Path) { return (Get-Content $Path -Raw).Trim() }
+    return $null
+}
+
+# The shim resolves the live version at run time, so an upgrade only rewrites
+# `current` and never this file. That matters: cmd.exe reads a .cmd by byte
+# offset while it runs, and replacing one mid-run resumes it inside the new text.
+function Get-ShimBody {
+    param([string] $Name)
+    $lines = @(
+        '@echo off',
+        'setlocal',
+        "set `"ZIRO_ROOT=$ZiroHome`"",
+        'if defined ZIRO_HOME set "ZIRO_ROOT=%ZIRO_HOME%"',
+        'if not exist "%ZIRO_ROOT%\current" goto :broken',
+        'set /p ZIRO_VER=<"%ZIRO_ROOT%\current"',
+        "set `"ZIRO_EXE=%ZIRO_ROOT%\versions\%ZIRO_VER%\Scripts\$Name.exe`"",
+        'if not exist "%ZIRO_EXE%" goto :broken',
+        '"%ZIRO_EXE%" %*',
+        'endlocal & exit /b %errorlevel%',
+        ':broken',
+        'echo ziro is not installed correctly: no usable version under "%ZIRO_ROOT%\versions".>&2',
+        'echo Reinstall with: iwr -useb https://ziro-agent.com/install.ps1 ^| iex>&2',
+        'endlocal & exit /b 1'
+    )
+    return ($lines -join "`r`n") + "`r`n"
+}
 
 function Remove-Ziro {
     Write-Step "Removing shims from $BinDir"
     foreach ($name in $Shims) {
         $cmd = Join-Path $BinDir "$name.cmd"
         if (Test-Path $cmd) {
-            # Only remove a shim that points into our venv. Never touch an
+            # Only remove a shim that points into our install. Never touch an
             # unrelated file that happens to share the name.
-            if ((Get-Content $cmd -Raw) -like "*$VenvDir*") {
+            $body = Get-Content $cmd -Raw
+            if (($body -like "*$ZiroHome*") -or ($body -like '*ZIRO_ROOT*')) {
                 Remove-Item $cmd -Force
                 Write-Host "    removed $cmd"
             } else {
-                Write-Warn "left $cmd alone: it does not point at $VenvDir"
+                Write-Warn "left $cmd alone: it does not point at $ZiroHome"
             }
         }
     }
 
-    if (Test-Path $VenvDir) {
-        Write-Step "Removing $VenvDir"
-        Remove-Item $VenvDir -Recurse -Force
+    foreach ($dir in @($VersionsDir, $ToolsDir, $LegacyVenv)) {
+        if (Test-Path $dir) {
+            Write-Step "Removing $dir"
+            try {
+                Remove-Item $dir -Recurse -Force
+            } catch {
+                Write-Warn "could not remove $dir. Close any running ziro and delete it yourself."
+            }
+        }
+    }
+    foreach ($f in @($CurrentFile, $PrevFile)) {
+        if (Test-Path $f) { Remove-Item $f -Force }
     }
 
     Write-Host ""
@@ -138,54 +190,90 @@ no Python $MinPy+ found.
 $pyVersion = & $python -c 'import platform; print(platform.python_version())'
 Write-Host "    $python ($pyVersion)"
 
-Write-Step "Creating the environment in $VenvDir"
-New-Item -ItemType Directory -Force -Path $ZiroHome | Out-Null
-if (Test-Path $VenvDir) {
-    Write-Host "    reusing the existing environment" -ForegroundColor DarkGray
-} else {
-    & $python -m venv $VenvDir
-    if ($LASTEXITCODE -ne 0) { Stop-With "could not create a virtual environment in $VenvDir" }
-}
+# Build in a staging directory and rename it into place once the version is
+# known. Nothing under versions/ is ever a partial install, and asking for the
+# latest release does not require resolving its number up front.
+Write-Step "Building the environment"
+New-Item -ItemType Directory -Force -Path $VersionsDir | Out-Null
+if (Test-Path $StagingDir) { Remove-Item $StagingDir -Recurse -Force }
+& $python -m venv $StagingDir
+if ($LASTEXITCODE -ne 0) { Stop-With "could not create a virtual environment in $StagingDir" }
 
-$VenvPy = Join-Path $VenvDir 'Scripts\python.exe'
-if (-not (Test-Path $VenvPy)) { Stop-With "the environment looks broken: no interpreter at $VenvPy" }
+$StagingPy = Join-Path $StagingDir 'Scripts\python.exe'
+if (-not (Test-Path $StagingPy)) { Stop-With "the environment looks broken: no interpreter at $StagingPy" }
 
 Write-Step "Installing ziro"
 $spec = if ($Version) { "ziro==$Version" } else { 'ziro' }
 
-& $VenvPy -m pip install --upgrade --quiet --disable-pip-version-check pip
+& $StagingPy -m pip install --upgrade --quiet --disable-pip-version-check pip
 if ($LASTEXITCODE -ne 0) { Write-Warn "could not upgrade pip in the environment; continuing" }
 
 # TestPyPI does not mirror third-party dependencies, so those resolve from prod
 # PyPI. This matches what `ziro upgrade` does (app/cli/upgrade.py).
-& $VenvPy -m pip install --upgrade --disable-pip-version-check `
+& $StagingPy -m pip install --disable-pip-version-check `
     --index-url $IndexUrl --extra-index-url $ExtraIndex $spec
-if ($LASTEXITCODE -ne 0) { Stop-With "pip could not install $spec" }
-
-Write-Step "Linking into $BinDir"
-New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
-foreach ($name in $Shims) {
-    $target = Join-Path $VenvDir "Scripts\$name.exe"
-    if (Test-Path $target) {
-        # A .cmd shim keeps the venv's python, pip, and friends off the user's
-        # PATH; only the entry points we choose are exposed.
-        @"
-@echo off
-"$target" %*
-"@ | Set-Content -Path (Join-Path $BinDir "$name.cmd") -Encoding ASCII
-        Write-Host "    $(Join-Path $BinDir "$name.cmd")"
-    }
+if ($LASTEXITCODE -ne 0) {
+    Remove-Item $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    Stop-With "pip could not install $spec"
 }
 
-Write-Step "Verifying"
 # Quote style matters here: Windows PowerShell 5.1 strips double quotes out of a
 # native command's arguments, so python received version(ziro) and died with a
 # NameError. Keep the Python string in SINGLE quotes inside a double-quoted
 # PowerShell string, which survives both 5.1 and pwsh 7+.
-$installed = & $VenvPy -c "from importlib.metadata import version; print(version('ziro'))"
-if ($LASTEXITCODE -ne 0 -or -not $installed) { Stop-With "ziro was not importable after install" }
-if (-not (Test-Path (Join-Path $BinDir 'ziro.cmd'))) { Stop-With "the ziro shim is missing from $BinDir" }
+$installed = & $StagingPy -c "from importlib.metadata import version; print(version('ziro'))"
+if ($LASTEXITCODE -ne 0 -or -not $installed) {
+    Remove-Item $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    Stop-With "ziro was not importable after install"
+}
 $installed = $installed.Trim()
+
+$TargetDir = Join-Path $VersionsDir $installed
+if (Test-Path $TargetDir) { Remove-Item $TargetDir -Recurse -Force -ErrorAction SilentlyContinue }
+if (Test-Path $TargetDir) {
+    Remove-Item $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    Stop-With "ziro $installed is in use and cannot be replaced. Close any running ziro and retry."
+}
+Move-Item $StagingDir $TargetDir
+if (-not (Test-Path (Join-Path $TargetDir 'Scripts\ziro.exe'))) {
+    Stop-With "the install left no ziro entry point in $TargetDir"
+}
+
+Write-Step "Pointing ziro at $installed"
+$live = Read-Pointer $CurrentFile
+if ($live -and $live -ne $installed) { Set-Content -Path $PrevFile -Value $live -Encoding ASCII -NoNewline }
+Set-Content -Path $CurrentFile -Value $installed -Encoding ASCII -NoNewline
+
+# Keep the live version and one rollback target. Anything still running holds
+# its files open, so a failure here is left for the next install.
+$keep = @($installed, (Read-Pointer $PrevFile)) | Where-Object { $_ }
+Get-ChildItem $VersionsDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($keep -notcontains $_.Name) {
+        Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        if (-not (Test-Path $_.FullName)) { Write-Host "    removed the old environment for $($_.Name)" }
+    }
+}
+
+Write-Step "Linking into $BinDir"
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+foreach ($name in $Shims) {
+    if (Test-Path (Join-Path $TargetDir "Scripts\$name.exe")) {
+        # A .cmd shim keeps the venv's python, pip, and friends off the user's
+        # PATH; only the entry points we choose are exposed.
+        Set-Content -Path (Join-Path $BinDir "$name.cmd") -Value (Get-ShimBody $name) -Encoding ASCII -NoNewline
+        Write-Host "    $(Join-Path $BinDir "$name.cmd")"
+    }
+}
+
+# The old single environment is dead once the shims resolve through the pointer.
+if (Test-Path $LegacyVenv) {
+    Write-Step "Removing the old $LegacyVenv"
+    Remove-Item $LegacyVenv -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path $LegacyVenv) { Write-Warn "could not remove $LegacyVenv (a ziro may be running). It is no longer used." }
+}
+
+Write-Step "Verifying"
+if (-not (Test-Path (Join-Path $BinDir 'ziro.cmd'))) { Stop-With "the ziro shim is missing from $BinDir" }
 Write-Host "    ziro $installed"
 
 Write-Host ""

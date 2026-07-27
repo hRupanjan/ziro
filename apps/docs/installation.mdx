@@ -19,7 +19,7 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
 <Tabs>
   <Tab title="Install script">
     The recommended way in. The script creates an isolated environment under
-    `~/.ziro/venv`, installs Ziro into it, and puts a `ziro` command on your PATH.
+    `~/.ziro/versions/<version>`, installs Ziro into it, and puts a `ziro` command on your PATH.
     It needs nothing but Python 3.11.9 or newer: no pipx, no uv, no admin rights.
 
     <CodeGroup>
@@ -79,9 +79,14 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
     Set `ZIRO_PYTHON` to force a specific interpreter.
   </Step>
   <Step title="Creates an isolated environment">
-    A plain `venv` at `~/.ziro/venv`. Nothing is installed into your system or
-    user site-packages, and an existing environment is reused and upgraded in
-    place.
+    A plain `venv` at `~/.ziro/versions/<version>`, built in a staging directory
+    and renamed into place once the version is known. Nothing is installed into
+    your system or user site-packages, and an existing install is never written
+    to: the new version is built beside it.
+  </Step>
+  <Step title="Points the launcher at it">
+    A one-line `~/.ziro/current` file names the live version. The shims read it
+    on every launch, so switching versions is a single atomic file replace.
   </Step>
   <Step title="Installs from the release index">
     Ziro from TestPyPI, dependencies from prod PyPI.
@@ -101,9 +106,8 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
 </Steps>
 
 <Tip>
-Re-running the script upgrades an existing install in place. `ziro upgrade` does
-the same thing from inside the app, and works here because pip lives in the
-environment the script creates.
+Re-running the script installs the newest release beside the one you have and
+switches to it. `ziro upgrade` does the same thing from inside the app.
 </Tip>
 
 `uv sync` installs the runtime plus the local guardrail backends, Presidio for PII
@@ -205,6 +209,9 @@ package behaves the same as a source checkout.
 
 | Path | Contents |
 |---|---|
+| `~/.ziro/versions/<version>/` | One environment per installed release |
+| `~/.ziro/current` and `previous` | The live version, and the rollback target |
+| `~/.ziro/tools/` | The uv used to build environments (created on first upgrade) |
 | `~/.ziro/.env` | API key, default model, Langfuse keys, `DATABASE_URL` |
 | `~/.ziro/users.json` | The users registry, most-recently-used order, and the last user and flavour |
 | `<DATA_DIR>/threads.json` | Per-workspace thread metadata: user, agent, flavour, title, timestamps |
@@ -251,11 +258,32 @@ theme, or add a custom provider. The same sections are reachable in-session with
 ## Upgrade
 
 ```bash
-ziro upgrade
+ziro upgrade                  # install the latest release and switch to it
+ziro upgrade --version 0.2.9  # install a specific one
+ziro upgrade --list           # what is installed, and which one is live
+ziro upgrade --rollback       # go back to the previous version
 ```
 
-Upgrades the installed `ziro` distribution from its release index. The index host is
-configurable with `ZIRO_PYPI_HOST` and defaults to `test.pypi.org`.
+The new version is built in its own environment under `~/.ziro/versions/` and the
+`current` pointer is replaced only after it verifies. Nothing that is running is
+ever written to, which is what makes this safe on Windows: the old approach asked
+pip to replace the `ziro.exe` it was running from, and Windows locks a running
+image against writes. A failed download or a broken release leaves your working
+install exactly as it was.
+
+The two most recent versions are kept, so `--rollback` needs no download. The
+index host is configurable with `ZIRO_PYPI_HOST` and defaults to `test.pypi.org`.
+
+<Note>
+Upgrades use [uv](https://docs.astral.sh/uv/) when it is available, and fetch it
+into `~/.ziro/tools` when it is not. An environment is roughly 1.2 GB across 55k
+files; uv hard-links them out of its cache, so a second version costs only the
+packages that actually changed. Without uv it falls back to pip, which copies
+every file and takes minutes rather than seconds.
+</Note>
+
+Installs made by pipx, `uv tool`, or a source checkout are left to whatever made
+them: `ziro upgrade` runs the plain in-place pip upgrade there.
 
 ## Optional extras
 

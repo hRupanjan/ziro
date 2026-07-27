@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Ziro installer for macOS and Linux.
 #
-# Installs ziro into its own virtual environment and puts a `ziro` shim on PATH.
+# Installs ziro into a versioned environment and puts a `ziro` shim on PATH.
 # Needs nothing but Python 3.11.9+; no pipx, no uv, no admin rights.
 #
 #   curl -fsSL https://ziro-agent.com/install.sh | bash
+#
+# Each release lives in its own environment under ~/.ziro/versions/<version>,
+# and a one-line `current` file selects the live one. The shim reads that file
+# on every launch, so `ziro upgrade` never writes to anything that is running:
+# it builds the new version beside the old one and replaces the pointer. See
+# ziro/core/install_layout.py.
 #
 # Served as a static asset by the web app (apps/web), which is why it lives in
 # its public/ directory. It is the ONLY copy in the repo: edit it here and it
@@ -30,7 +36,13 @@ ZIRO_INDEX_URL="${ZIRO_INDEX_URL:-https://test.pypi.org/simple/}"
 ZIRO_EXTRA_INDEX="${ZIRO_EXTRA_INDEX:-https://pypi.org/simple/}"
 ZIRO_VERSION="${ZIRO_VERSION:-}"
 
-VENV_DIR="$ZIRO_HOME/venv"
+VERSIONS_DIR="$ZIRO_HOME/versions"
+STAGING_DIR="$VERSIONS_DIR/.staging"
+TOOLS_DIR="$ZIRO_HOME/tools"
+CURRENT_FILE="$ZIRO_HOME/current"
+PREV_FILE="$ZIRO_HOME/previous"
+# The pre-versioning layout: one environment, shims hardcoded to it.
+LEGACY_VENV="$ZIRO_HOME/venv"
 MIN_PY="3.11.9"
 # Entry points from pyproject [project.scripts]. `ziro` is the one users type.
 SHIMS="ziro ziro-once manage-agents"
@@ -66,10 +78,11 @@ USAGE
 # (Git Bash, MSYS) gets Scripts/ with .exe suffixes. Resolve it rather than
 # assume, so the same script works under WSL, Git Bash, macOS, and Linux.
 venv_bin_dir() {
-  if [ -d "$VENV_DIR/bin" ]; then
-    printf '%s' "$VENV_DIR/bin"
-  elif [ -d "$VENV_DIR/Scripts" ]; then
-    printf '%s' "$VENV_DIR/Scripts"
+  local env="$1"
+  if [ -d "$env/bin" ]; then
+    printf '%s' "$env/bin"
+  elif [ -d "$env/Scripts" ]; then
+    printf '%s' "$env/Scripts"
   else
     return 1
   fi
@@ -84,24 +97,46 @@ venv_exe() {
   fi
 }
 
+# The shim resolves the live version at run time, so an upgrade only rewrites
+# `current` and never this file. That matters: sh reads a script by byte offset
+# while it runs, and replacing one in place resumes it inside the new text.
+shim_body() {
+  local name="$1"
+  cat <<SHIM
+#!/bin/sh
+ZIRO_ROOT="\${ZIRO_HOME:-$ZIRO_HOME}"
+ZIRO_VER="\$(cat "\$ZIRO_ROOT/current" 2>/dev/null)"
+ZIRO_EXE="\$ZIRO_ROOT/versions/\$ZIRO_VER/bin/$name"
+if [ -z "\$ZIRO_VER" ] || [ ! -x "\$ZIRO_EXE" ]; then
+  echo "ziro is not installed correctly: no usable version under \$ZIRO_ROOT/versions" >&2
+  echo "Reinstall with: curl -fsSL https://ziro-agent.com/install.sh | bash" >&2
+  exit 1
+fi
+exec "\$ZIRO_EXE" "\$@"
+SHIM
+}
+
 uninstall() {
   step "Removing shims from $ZIRO_BIN_DIR"
   for name in $SHIMS; do
     target="$ZIRO_BIN_DIR/$name"
-    # Only remove a shim that points into our venv. Never touch an unrelated
+    # Only remove a shim that points into our install. Never touch an unrelated
     # binary that happens to share the name.
-    if [ -f "$target" ] && grep -qF "$VENV_DIR" "$target" 2>/dev/null; then
+    if [ -f "$target" ] && grep -qF "$ZIRO_HOME" "$target" 2>/dev/null; then
       rm -f "$target"
       say "  removed $target"
     elif [ -e "$target" ]; then
-      warn "left $target alone: it does not point at $VENV_DIR"
+      warn "left $target alone: it does not point at $ZIRO_HOME"
     fi
   done
 
-  if [ -d "$VENV_DIR" ]; then
-    step "Removing $VENV_DIR"
-    rm -rf "$VENV_DIR"
-  fi
+  for dir in "$VERSIONS_DIR" "$TOOLS_DIR" "$LEGACY_VENV"; do
+    if [ -d "$dir" ]; then
+      step "Removing $dir"
+      rm -rf "$dir"
+    fi
+  done
+  rm -f "$CURRENT_FILE" "$PREV_FILE"
 
   say ""
   say "${GREEN}Uninstalled.${RESET}"
@@ -160,53 +195,87 @@ main() {
   fi
   say "    $py ($("$py" -c 'import platform; print(platform.python_version())'))"
 
-  step "Creating the environment in $VENV_DIR"
-  mkdir -p "$ZIRO_HOME"
-  if [ -d "$VENV_DIR" ]; then
-    say "    ${DIM}reusing the existing environment${RESET}"
-  else
-    "$py" -m venv "$VENV_DIR" || die "could not create a virtual environment.
+  # Build in a staging directory and rename it into place once the version is
+  # known. Nothing under versions/ is ever a partial install, and asking for the
+  # latest release does not require resolving its number up front.
+  step "Building the environment"
+  mkdir -p "$VERSIONS_DIR"
+  rm -rf "$STAGING_DIR"
+  "$py" -m venv "$STAGING_DIR" || die "could not create a virtual environment.
   On Debian and Ubuntu this usually means the venv module is missing:
     sudo apt install python3-venv"
-  fi
 
-  local vbin vpy
-  vbin="$(venv_bin_dir)" || die "the environment looks broken: no bin/ or Scripts/ in $VENV_DIR"
-  vpy="$(venv_exe "$vbin" python)" || die "the environment looks broken: no interpreter in $vbin"
+  local sbin spy
+  sbin="$(venv_bin_dir "$STAGING_DIR")" || die "the environment looks broken: no bin/ in $STAGING_DIR"
+  spy="$(venv_exe "$sbin" python)" || die "the environment looks broken: no interpreter in $sbin"
 
   step "Installing ziro"
   local spec="ziro"
   [ -n "$ZIRO_VERSION" ] && spec="ziro==$ZIRO_VERSION"
 
-  "$vpy" -m pip install --upgrade --quiet --disable-pip-version-check pip \
+  "$spy" -m pip install --upgrade --quiet --disable-pip-version-check pip \
     || warn "could not upgrade pip in the environment; continuing"
 
   # TestPyPI does not mirror third-party dependencies, so those resolve from
   # prod PyPI. This matches what `ziro upgrade` does (app/cli/upgrade.py).
-  "$vpy" -m pip install --upgrade --disable-pip-version-check \
-    --index-url "$ZIRO_INDEX_URL" \
-    --extra-index-url "$ZIRO_EXTRA_INDEX" \
-    "$spec" || die "pip could not install $spec"
+  if ! "$spy" -m pip install --disable-pip-version-check \
+      --index-url "$ZIRO_INDEX_URL" \
+      --extra-index-url "$ZIRO_EXTRA_INDEX" \
+      "$spec"; then
+    rm -rf "$STAGING_DIR"
+    die "pip could not install $spec"
+  fi
+
+  local installed
+  if ! installed="$("$spy" -c 'from importlib.metadata import version; print(version("ziro"))')"; then
+    rm -rf "$STAGING_DIR"
+    die "ziro was not importable after install"
+  fi
+
+  local target="$VERSIONS_DIR/$installed"
+  rm -rf "$target"
+  mv "$STAGING_DIR" "$target"
+  local tbin
+  tbin="$(venv_bin_dir "$target")" || die "the install left no bin/ in $target"
+  venv_exe "$tbin" ziro >/dev/null || die "the install left no ziro entry point in $target"
+
+  step "Pointing ziro at $installed"
+  local live
+  live="$(cat "$CURRENT_FILE" 2>/dev/null || true)"
+  if [ -n "$live" ] && [ "$live" != "$installed" ]; then
+    printf '%s' "$live" > "$PREV_FILE"
+  fi
+  printf '%s' "$installed" > "$CURRENT_FILE"
+
+  # Keep the live version and one rollback target; everything older goes.
+  local prev name
+  prev="$(cat "$PREV_FILE" 2>/dev/null || true)"
+  for env in "$VERSIONS_DIR"/*; do
+    [ -d "$env" ] || continue
+    name="$(basename "$env")"
+    if [ "$name" != "$installed" ] && [ "$name" != "$prev" ]; then
+      rm -rf "$env" && say "    removed the old environment for $name"
+    fi
+  done
 
   step "Linking into $ZIRO_BIN_DIR"
   mkdir -p "$ZIRO_BIN_DIR"
   for name in $SHIMS; do
-    local exe
-    exe="$(venv_exe "$vbin" "$name")" || continue
+    venv_exe "$tbin" "$name" >/dev/null || continue
     # A wrapper rather than a symlink: it is layout-agnostic (no .exe suffix
     # problem under Git Bash) and keeps the venv's python and pip off PATH.
-    cat > "$ZIRO_BIN_DIR/$name" <<WRAPPER
-#!/bin/sh
-exec "$exe" "\$@"
-WRAPPER
+    shim_body "$name" > "$ZIRO_BIN_DIR/$name"
     chmod +x "$ZIRO_BIN_DIR/$name"
     say "    $ZIRO_BIN_DIR/$name"
   done
 
+  # The old single environment is dead once the shims resolve through the pointer.
+  if [ -d "$LEGACY_VENV" ]; then
+    step "Removing the old $LEGACY_VENV"
+    rm -rf "$LEGACY_VENV" || warn "could not remove $LEGACY_VENV. It is no longer used."
+  fi
+
   step "Verifying"
-  local installed
-  installed="$("$vpy" -c 'from importlib.metadata import version; print(version("ziro"))')" \
-    || die "ziro was not importable after install"
   [ -x "$ZIRO_BIN_DIR/ziro" ] || die "the ziro shim is missing from $ZIRO_BIN_DIR"
   say "    ziro $installed"
 
