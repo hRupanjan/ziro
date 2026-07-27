@@ -455,7 +455,7 @@ class ReattachedBackgroundShell:
     It never spawned the process, so it has no ``Process`` and no pipe: output is
     read by **tailing the persisted files** from a per-stream offset, and liveness
     is a ``psutil`` check that also verifies the process is the SAME one (start-time
-    match — the PID-reuse guard). ``read_shell``/``kill_shell`` treat it exactly
+    match, the PID-reuse guard). ``read_shell``/``kill_shell`` treat it exactly
     like a live ``BackgroundShell`` (same ``read_new``/``close`` surface)."""
 
     # A recovered shell was detached by definition: it outlived the process that
@@ -588,17 +588,19 @@ def list_background_shells(thread_id: str) -> list[dict]:
 
 
 def close_bash_session(thread_id: str) -> None:
-    """Kill + drop the persistent bash session AND non-persist background shells for
-    ``thread_id`` (thread switch / ``/clear`` / ``/reset``). A **persist-marked** bg
-    shell is LEFT RUNNING (dropped from the registry without killing) — its meta
-    record on disk lets the next process reattach; killing it would defeat
-    durability. No-op if none exists."""
+    """Kill + drop the persistent bash session AND non-durable background shells for
+    ``thread_id`` (thread switch / ``/clear`` / ``/reset``). A shell is LEFT RUNNING
+    (dropped from the registry without killing) only when it is BOTH persist-marked
+    AND actually detached (its meta record on disk lets the next process reattach;
+    killing it would defeat durability). A persist-marked run that never detached is
+    still an in-flight foreground command and must still be killed here, same as any
+    other. No-op if none exists."""
     sess = _SESSIONS.pop(thread_id, None)
     if sess is not None:
         sess.close()
     for bg in _BG.pop(thread_id, {}).values():
-        if not getattr(bg, "persist", False):
-            bg.close()  # non-persist: kill on teardown as before
+        if not (getattr(bg, "persist", False) and getattr(bg, "detached", False)):
+            bg.close()  # not a surviving durable run: kill on teardown as before
     _BG_SEQ.pop(thread_id, None)
 
 
@@ -708,8 +710,8 @@ def make_shell_tool(cfg: ShellConfig):
     ):
         # Durable bg: a detached run_shell call passes open FILE objects as stdout/
         # stderr so the child writes to disk directly (inherited fds). It then
-        # survives our death — a PIPE child would get SIGPIPE on its next write
-        # once our read end closes.
+        # survives our death (a PIPE child would get SIGPIPE on its next write
+        # once our read end closes).
         kwargs: dict = dict(
             cwd=decision.resolved_cwd,
             env=env,
@@ -973,6 +975,19 @@ def make_shell_tool(cfg: ShellConfig):
 
         out_s, err_s = await bg.read_all(cfg.max_output_bytes)
         _BG.get(thread_id, {}).pop(handle, None)
+        if bg.persist:
+            # This run never detached, so durability never applied to it: only a
+            # run that actually detached is meant to leave a reattachable trace.
+            from ziro.tools import bg_shell_store
+
+            assert bg._bg_dir is not None  # persist implies _bg_dir was set
+            bg_shell_store.delete_record(bg._bg_dir, handle)
+            for f in (bg.out_file, bg.err_file):
+                if f is not None:
+                    try:
+                        Path(f).unlink(missing_ok=True)
+                    except Exception:  # noqa: BLE001
+                        pass
         parts = [f"exit_code={bg.exit_code}"]
         if out_s.strip():
             parts.append(f"stdout:\n{out_s}")

@@ -37,13 +37,14 @@ def _spawn_sleeper():
     return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
 
 
-def types_ns(*, persist, pid, closed):
+def types_ns(*, persist, pid, closed, detached=False):
     """A minimal fake BackgroundShell for the teardown test: records close() calls."""
     class _Fake:
         def __init__(self):
             self.persist = persist
             self.pid = pid
             self.closed = closed
+            self.detached = detached
 
         def close(self):
             self.closed.append("close")
@@ -153,24 +154,43 @@ def test_turnrunner_recover_hook_gated_on_persist():
 
 def test_persist_shell_survives_teardown_non_persist_killed():
     """close_bash_session leaves a persist-marked shell running (so a restart can
-    reattach) but still kills a non-persist one."""
+    reattach) only when it actually detached; a non-persist one is still killed."""
     from ziro.tools.shell import _BG
 
     tid = "bg-teardown"
     persist_child = _spawn_sleeper()
     plain_child = _spawn_sleeper()
     try:
-        # Fake registry entries: one persist (survives), one not (killed).
-        persisted = types_ns(persist=True, pid=persist_child.pid, closed=[])
+        # Fake registry entries: one persist+detached (survives), one not (killed).
+        persisted = types_ns(
+            persist=True, pid=persist_child.pid, closed=[], detached=True
+        )
         plain = types_ns(persist=False, pid=plain_child.pid, closed=[])
         _BG[tid] = {"bg_1": persisted, "bg_2": plain}
         close_bash_session(tid)
-        assert persisted.closed == []        # persist shell NOT closed/killed
+        assert persisted.closed == []        # persist+detached shell NOT closed/killed
         assert plain.closed == ["close"]     # non-persist WAS closed
         assert is_alive(persist_child.pid) is True   # still running
     finally:
         kill_tree(persist_child.pid); persist_child.wait(timeout=5)
         kill_tree(plain_child.pid); plain_child.wait(timeout=5)
+
+
+def test_persist_shell_not_detached_is_still_killed_on_teardown():
+    """The bug this guards against: register-at-birth persists a meta record for
+    every run, detached or not. close_bash_session must not let a merely
+    persist-marked, still-foreground (never detached) run survive teardown."""
+    from ziro.tools.shell import _BG
+
+    tid = "bg-teardown-foreground"
+    child = _spawn_sleeper()
+    try:
+        foreground = types_ns(persist=True, pid=child.pid, closed=[], detached=False)
+        _BG[tid] = {"bg_1": foreground}
+        close_bash_session(tid)
+        assert foreground.closed == ["close"]  # persist but never detached: killed
+    finally:
+        kill_tree(child.pid); child.wait(timeout=5)
 
 
 def test_ttl_gc_drops_expired_finished_record():

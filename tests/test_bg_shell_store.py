@@ -114,3 +114,62 @@ def test_no_record_when_persist_off():
 
     asyncio.run(_go())
     assert bg_shell_store.read_records(resolve_scratch_dir(tid, None) / "bg") == []
+
+
+# --------------------------------------------------------------------------- #
+# Register-at-birth persists a meta record for EVERY run, not just a detached
+# one; durability must still apply only to a run that actually detached
+# (spec 2026-07-27, review finding 1).
+# --------------------------------------------------------------------------- #
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_foreground_completion_purges_persist_record_and_files():
+    """A run that completes inline (never detaches) must leave no durable trace:
+    its meta record and its .out/.err files are purged once run_shell returns."""
+    from ziro.core.paths import resolve_scratch_dir
+
+    cfg = ShellConfig(enabled=True, interpreter="bash", persist_background=True)
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+    run_shell = tools["run_shell"]
+    tid = "bg-store-foreground"
+    bg_dir = resolve_scratch_dir(tid, None) / "bg"
+
+    async def _go():
+        return await _invoke(run_shell, {"command": "echo HI"}, tid)
+
+    try:
+        out = asyncio.run(_go())
+    finally:
+        close_bash_session(tid)
+    assert "exit_code=0" in out
+    assert bg_shell_store.read_records(bg_dir) == []
+    assert list(bg_dir.glob("*.out")) == []
+    assert list(bg_dir.glob("*.err")) == []
+
+
+@pytest.mark.skipif(not _HAS_BASH, reason="bash not on PATH")
+def test_escalation_keeps_persist_record():
+    """A run that times out and escalates to a handle DID become a background
+    run, so unlike the foreground-completion case above its record must survive."""
+    from ziro.core.paths import resolve_scratch_dir
+
+    cfg = ShellConfig(
+        enabled=True, interpreter="bash", persist_background=True, timeout_s=0.3
+    )
+    tools = {t.name: t for t in make_shell_tool(cfg)}
+    run_shell, kill_shell = tools["run_shell"], tools["kill_shell"]
+    tid = "bg-store-escalate"
+    bg_dir = resolve_scratch_dir(tid, None) / "bg"
+
+    async def _go():
+        out = await _invoke(run_shell, {"command": "sleep 5"}, tid)
+        handle = out.split("'")[1]
+        recs = bg_shell_store.read_records(bg_dir)
+        await _invoke(kill_shell, {"handle": handle}, tid)  # avoid an orphan sleep
+        return out, recs
+
+    try:
+        out, recs = asyncio.run(_go())
+    finally:
+        close_bash_session(tid)
+    assert "still running" in out
+    assert len(recs) == 1
