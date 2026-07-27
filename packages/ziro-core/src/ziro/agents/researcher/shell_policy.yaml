@@ -16,8 +16,16 @@ allow: []
 # Per-agent denylist EXTENSIONS (added to the shipped hardened defaults).
 deny: []
 
-timeout_s: 30
+# 120s matches Claude Code's Bash default. A command that outlives this is not
+# killed under background: auto; it keeps running and you get its handle back.
+timeout_s: 120
 max_output_bytes: 16000
+
+# auto | always | never. auto honors the model's `background` param; always and
+# never override it, so the param carries no authority once one is set.
+background: auto
+max_background: 4       # concurrent DETACHED shells; inline runs do not count
+
 use_shell: true
 # null → OS default shell (cmd.exe on Windows, /bin/sh on POSIX). Pin a known
 # interpreter (e.g. bash) when you want the denylist to target one metachar dialect.
