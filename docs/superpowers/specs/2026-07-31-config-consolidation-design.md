@@ -49,8 +49,8 @@ time by the single helper `AgentProfile._resolve(filename)`
 |---|---|
 | Migration | **Dual-read transition.** `settings.yaml` section wins; fall back to the legacy `<file>.yaml` when a section is absent. Convert bundled agents now; ship `ziro migrate-config`; keep legacy readers one release, then drop. Existing `~/.ziro/agents/<id>/*.yaml` keep working untouched. |
 | Top-level home | **Layer-root `settings.yaml`.** One file schema at two scopes: `<layer>/settings.yaml` carries `resources:` (+ optional `defaults:`); `<layer>/agents/<id>/settings.yaml` carries the per-agent sections. Same name, resolved by scope. |
-| Which knobs lift | **Fan-out + job pool.** `max_parallel`, `max_background` and the `QueueConfig` pool knobs move to `resources:` and are **deleted** from `SpawnPolicy`/`QueueConfig` so no per-agent copy survives to conflict. |
-| Layer merge | **Hierarchical per-key: project over user over bundled**, deep-merged per section. Sensitive globals shielded (see Security). |
+| Which knobs lift | **Fan-out + job pool** (`max_parallel`/`max_background` + `QueueConfig` pool), **plus** scratch GC, durable bg-shell GC, LLM retry, and the fs/shell security floor. All deleted from their per-agent models so no per-agent copy survives to conflict. See "Beyond fan-out + job pool". |
+| Layer merge | **Hierarchical per-key: project over user over bundled**, deep-merged per section. Sensitive globals shielded (see Security). Two shapes: resource ceilings (lower-only) + security floor (extend-only). |
 
 ## Section schema (per-agent settings.yaml)
 
@@ -102,8 +102,23 @@ resources:
     inflight_max_depth: 16
     job_recursion_limit: 50
     result_ttl_days: 7
-defaults:                   # optional, future: default agent/provider/model
-  # default_agent: default
+  scratch:                  # was fs_policy scratch GC (host disk, workspace-scoped)
+    ttl_days: 7
+    clear_on_resume: false
+    max_scratch_bytes: 268435456
+  background_shells:        # was shell_policy durable-bg GC (host lifecycle)
+    ttl_hours: 24
+    persist_default: false  # default for persist_background
+security:                   # instance-wide FLOOR: agents extend, never shrink
+  fs_deny_paths: [ ... ]    # shipped control-plane/secret denials, non-removable
+  shell_deny: [ ... ]       # added to ShellGate DEFAULT_DENY (already extend-only)
+defaults:                   # optional
+  # default_agent: default          # candidate: fold registry.yaml
+  # provider: openrouter            # was ZIRO_LLM_PROVIDER
+  # reasoning_effort: medium        # was ZIRO_REASONING_EFFORT
+  llm:
+    max_retries: 2                  # was meta.retry / ZIRO_MAX_RETRIES
+    retry_base_delay: 1.0           # was ZIRO_RETRY_BASE_DELAY
 ```
 
 New model `ResourcesConfig` (`ziro/core/resources.py`), loaded by
@@ -111,6 +126,52 @@ New model `ResourcesConfig` (`ziro/core/resources.py`), loaded by
 max_background) moves here as a `ResourcesConfig` validator, since both knobs now
 live in one place: the clamp stops being a cross-file band-aid and becomes a
 real single-source invariant.
+
+### Two shapes of top-level knob: ceilings and floors
+
+`resources:` are **ceilings** (caps a project may lower but not raise, clamped to
+the user layer, see Security). `security:` is the symmetric **floor** (minimums
+an agent may extend but never shrink). The floor pattern is already proven for
+shell: `ShellConfig.effective_deny` returns `[*DEFAULT_DENY, *self.deny]`
+(`tools/shell_models.py:140`), so shipped shell denials are non-removable today.
+`fs.deny_paths` (`fs/models.py:29`) is the gap: it is a plain list default an
+agent's `fs` section can **replace and shrink**. Lifting the shipped deny_paths
+to `security.fs_deny_paths` and merging as `[*floor, *agent_extra]` closes that
+hole, mirroring `effective_deny`. This is the exact dual of the resource ceiling:
+project/agent may tighten, never loosen.
+
+### Beyond fan-out + job pool: the other lifted knobs
+
+Same rationale as the locked lift (host-resource or sensitive-global, not
+persona), agreed 2026-07-31:
+
+- **Scratchpad GC** (`fs_policy`: `ttl_days`, `clear_on_resume`,
+  `max_scratch_bytes`, `fs/models.py:67-69`) -> `resources.scratch`. The scratch
+  dir is workspace-scoped; per-agent GC is meaningless. `scratch_enabled` stays
+  per-agent (a persona may forgo scratch); only the GC/quota knobs lift.
+- **Durable bg-shell GC** (`shell_policy`: `bg_shell_ttl_hours`,
+  `persist_background`, `shell_models.py:86-87`) -> `resources.background_shells`.
+  A background PID is host-local; its TTL and persist default are lifecycle, not
+  persona. Whether an agent MAY background at all stays per-agent (`shell`
+  section `background: auto|always|never`).
+- **LLM retry/backoff** (`RetryConfig.base_delay`/`max_delay`/max_retries,
+  `core/retry.py:28`; today `meta.retry` + `ZIRO_MAX_RETRIES`/
+  `ZIRO_RETRY_BASE_DELAY` env) -> `defaults.llm`. Transport infra; a per-agent
+  override is noise. Env vars stay as the outermost override for back-compat.
+- **Default provider / model / reasoning_effort** -> `defaults:`, subsuming the
+  `ZIRO_*` env forms cleanly (env still wins as the outermost layer).
+
+### Parked (future, not this plan)
+
+- **MCP server catalog.** Server *definitions* + tokens are a workspace
+  resource; per-agent `mcp` should only enable/gate which are active. Today each
+  agent carries its own `mcp` block, risking duplicate stdio subprocess spawns
+  for one server. Real refactor (shared catalog + per-agent reference) and
+  trust-sensitive; defer.
+- **Always-on safety hooks** (`egress_guard`, `shell_loop_guard`,
+  `verification_loop_guard`) as an instance security floor. Fits the floor model
+  but hooks are trust-dangerous and the fold is complex; defer to couple with the
+  hooks/trust work.
 
 ## Resolution mechanics
 
@@ -200,15 +261,27 @@ loader touched yet, so suite stays green.
 we own it). Legacy readers stay for user dirs. Equivalence test: a settings.yaml
 agent resolves byte-identically to the old split agent for all 22 sections.
 
-**Phase 2 - lift resources.** Delete `max_parallel`/`max_background` from
-`SpawnPolicy` and `workers`/`max_depth`/`inflight_max_depth`/`job_recursion_limit`/
-`result_ttl_days` from `QueueConfig`. Repoint consumers to `ResourcesConfig`:
-`orchestrator.py` `_thread_sem`/`run_subagents`/`count_background_subagents`
-(`:553,:439,:672`), `subagents/tool.py` caps (`:123,:247`), the queue
-`WorkerPool`. Move `_clamp_parallel` onto `ResourcesConfig`. Add the ceiling
-clamp + trust gate for the project `resources:` block. This structurally
-dissolves the `_thread_sem` "which policy wins" ambiguity: there is now exactly
-one source.
+**Phase 2 - lift resources + floor.** Delete `max_parallel`/`max_background`
+from `SpawnPolicy` and `workers`/`max_depth`/`inflight_max_depth`/
+`job_recursion_limit`/`result_ttl_days` from `QueueConfig`. Repoint consumers to
+`ResourcesConfig`: `orchestrator.py` `_thread_sem`/`run_subagents`/
+`count_background_subagents` (`:553,:439,:672`), `subagents/tool.py` caps
+(`:123,:247`), the queue `WorkerPool`. Move `_clamp_parallel` onto
+`ResourcesConfig`. Add the ceiling clamp + trust gate for the project
+`resources:` block. This structurally dissolves the `_thread_sem` "which policy
+wins" ambiguity: there is now exactly one source.
+
+Same phase, the additional lifts (agreed 2026-07-31): move scratch GC
+(`fs/models.py:67-69`) and durable bg-shell GC (`shell_models.py:86-87`) into
+`resources.scratch` / `resources.background_shells`, repointing
+`fs/scratch.py` `gc_sweep` + the bg-shell store GC and `shell.py:803`
+`persist` resolution; keep `scratch_enabled` and per-agent `background` mode
+where they are. Move retry knobs to `defaults.llm`, env still outermost.
+Introduce the `security:` floor: lift the shipped `FsConfig.deny_paths` list to
+`security.fs_deny_paths` and make `FsConfig` merge `[*floor, *agent_extra]`
+(mirroring `ShellConfig.effective_deny`, which already floors shell); optionally
+seed `security.shell_deny` folded into `effective_deny`. Floor is trust-gated
+(dangerous section) and cannot be shrunk by any layer.
 
 **Phase 3 - write-side + `ziro migrate-config`.** Shared `write_section`; rewire
 the four writers. `ziro migrate-config [--path <dir>] [--dry-run]` folds a
