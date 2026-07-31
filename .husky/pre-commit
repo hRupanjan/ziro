@@ -1,0 +1,7 @@
+branch="$(git rev-parse --abbrev-ref HEAD)"
+
+if [ "$branch" = "master" ] || [ "$branch" = "main" ]; then
+  echo "✖ Direct commits to '$branch' are blocked. Create a feature branch:"
+  echo "    git switch -c my-feature"
+  exit 1
+fi

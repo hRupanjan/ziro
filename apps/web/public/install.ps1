@@ -235,6 +235,18 @@ if (Test-Path $TargetDir) {
     Stop-With "ziro $installed is in use and cannot be replaced. Close any running ziro and retry."
 }
 Move-Item $StagingDir $TargetDir
+
+# A venv is not relocatable: pip baked the staging interpreter path into every
+# console-script .exe, and the rename above orphaned it (the launcher would die
+# with "Unable to create process using ...\.staging\Scripts\python.exe").
+# Reinstalling ziro from inside the moved environment regenerates those launchers
+# with the final path. --no-deps leaves the ~1.2 GB of dependencies we already
+# installed untouched, so this refetches only the small ziro wheel.
+$TargetPy = Join-Path $TargetDir 'Scripts\python.exe'
+& $TargetPy -m pip install --force-reinstall --no-deps --quiet --disable-pip-version-check `
+    --index-url $IndexUrl --extra-index-url $ExtraIndex "ziro==$installed"
+if ($LASTEXITCODE -ne 0) { Stop-With "could not finalize the install in $TargetDir" }
+
 if (-not (Test-Path (Join-Path $TargetDir 'Scripts\ziro.exe'))) {
     Stop-With "the install left no ziro entry point in $TargetDir"
 }
