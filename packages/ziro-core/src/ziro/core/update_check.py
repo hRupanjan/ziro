@@ -92,6 +92,12 @@ def _fetch_latest() -> str | None:
         return None
 
 
+def fetch_latest_version() -> str | None:
+    """The newest release on the index, fetched fresh. ``ziro upgrade`` uses this
+    rather than :func:`check_for_update` so it never acts on a day-old cache."""
+    return _fetch_latest()
+
+
 def check_for_update() -> UpdateInfo | None:
     """Blocking. Returns :class:`UpdateInfo` when PyPI has a newer release than the
     installed dist, else ``None``. Safe on any thread; never raises."""

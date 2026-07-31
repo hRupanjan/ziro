@@ -38,6 +38,18 @@ def _resolve_bin() -> str:
     return os.getenv("ZIRO_EVAL_CLAUDE_BIN") or shutil.which("claude") or "claude"
 
 
+# The agent-under-test's provider creds leak into this process (ziro_app calls
+# load_env_layers()). If claude -p inherits them it authenticates as that key
+# instead of your Claude Code login — and a keyed account with no balance fails
+# every call with "Credit balance is too low" (HTTP 400 -> exit 1). Strip them
+# so the judge always uses the local subscription/OAuth session.
+_STRIP_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
+
+
+def _clean_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _STRIP_ENV}
+
+
 def _schema_suffix(schema: Optional[type[BaseModel]]) -> str:
     """Instruction appended when a metric wants structured output."""
     if schema is None:
@@ -104,6 +116,7 @@ class ClaudeSessionEvalModel(DeepEvalBaseLLM):
             timeout=self._timeout,
             encoding="utf-8",
             cwd=self._cwd,
+            env=_clean_env(),
         )
         if proc.returncode != 0:
             raise RuntimeError(
@@ -118,6 +131,7 @@ class ClaudeSessionEvalModel(DeepEvalBaseLLM):
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             cwd=self._cwd,
+            env=_clean_env(),
         )
         payload = (prompt + _schema_suffix(schema)).encode("utf-8")
         out, err = await asyncio.wait_for(

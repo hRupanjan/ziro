@@ -26,7 +26,7 @@ python -m app.main
 | --- | --- |
 | `ziro` | Start a chat session. First run walks the setup wizard, then the user, flavour, thread, and agent pickers. |
 | `ziro setup` | Re-open the setup wizard even when a key is already configured, to re-key, switch model, or switch theme. Fields are prefilled. |
-| `ziro upgrade` | Pip-upgrade the installed `ziro` distribution from its release index (`ZIRO_PYPI_HOST`, default `test.pypi.org`). |
+| `ziro upgrade` | Install the newest release from the index (`ZIRO_PYPI_HOST`, default `test.pypi.org`) into its own environment and switch to it. `--version <v>` pins one, `--list` shows what is installed, `--rollback` returns to the previous version. |
 | `ziro plugin …` | Install and manage plugins and marketplaces. See [plugin CLI](/reference/plugin-cli). |
 | `ziro agents …` | Alias for `python -m app.cli.manage_agents`. See [manage agents](/reference/manage-agents). |
 | `ziro init` | Scaffold a project, optionally seeded from a flavour with `--flavour`. |

@@ -28,6 +28,11 @@ First, because this file is size-capped at ingestion and these are the expensive
 - **`agents/solver/` and `agents/tester/` are config-only folders**, not selectable agents.
 - **`app/onboarding/` must stay config-free** — importing `ziro.core.config` freezes env at import.
 - **No em-dashes in user-facing text.**
+- **Never upgrade an install in place.** Windows locks a running image, so pip's uninstall step could
+  not replace the `ziro.exe` it ran from (`WinError 32`, leaving a `~iro` dist-info). Each release now
+  gets `~/.ziro/versions/<v>` and the `current` pointer is flipped after it verifies
+  (`ziro/core/install_layout.py`, `app/cli/upgrade.py`). Shims resolve the pointer at run time, so they
+  are never rewritten: `cmd.exe` and `sh` read a script by byte offset while executing it.
 - **MCP**: per-call invocation timeout in `mcp_client.py` (slow remote once froze turns);
   `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
 - **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
@@ -39,7 +44,7 @@ uv sync                                    # install deps (incl. local guardrail
 uv sync --group voice-local                # + faster-whisper STT + Piper TTS (optional F11 local voice)
 ziro                                       # first run: in-TUI setup wizard → user/thread/agent pickers → chat
 ziro setup                                 # re-run the setup wizard (prefilled)
-ziro upgrade                               # pip-upgrade installed ziro from its release index (ZIRO_PYPI_HOST)
+ziro upgrade [--version v|--list|--rollback]  # build the release in ~/.ziro/versions/<v>, then flip the `current` pointer
 python -m app.main --user <U>                          # start chat (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <U> --agent <A>              # start with a specific agent
 python -m app.main --user <U> --flavour <F>            # scope to a flavour (chat|research|safe|engineering)

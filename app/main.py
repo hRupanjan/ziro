@@ -804,10 +804,11 @@ def main() -> None:
         sys.argv = ["ziro plugin", *argv[1:]]
         return plugin_main()
     if argv and argv[0] == "upgrade":
-        # `ziro upgrade` — pip-upgrade the installed dist from its release index.
+        # `ziro upgrade [--version v|--rollback|--list]` — install the next release
+        # beside the running one and flip the pointer to it.
         from app.cli.upgrade import main as upgrade_main
 
-        return upgrade_main()
+        return upgrade_main(argv[1:])
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).
