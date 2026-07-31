@@ -235,8 +235,19 @@ main() {
   local target="$VERSIONS_DIR/$installed"
   rm -rf "$target"
   mv "$STAGING_DIR" "$target"
-  local tbin
+  local tbin tpy
   tbin="$(venv_bin_dir "$target")" || die "the install left no bin/ in $target"
+  tpy="$(venv_exe "$tbin" python)" || die "the environment looks broken: no interpreter in $tbin"
+
+  # A venv is not relocatable: pip baked the staging interpreter path into every
+  # console script's shebang, and the mv above orphaned it. Reinstalling ziro from
+  # inside the moved environment regenerates them with the final path. --no-deps
+  # leaves the dependencies we already installed in place, so only the small ziro
+  # wheel is refetched.
+  "$tpy" -m pip install --force-reinstall --no-deps --quiet --disable-pip-version-check \
+      --index-url "$ZIRO_INDEX_URL" --extra-index-url "$ZIRO_EXTRA_INDEX" "ziro==$installed" \
+      || die "could not finalize the install in $target"
+
   venv_exe "$tbin" ziro >/dev/null || die "the install left no ziro entry point in $target"
 
   step "Pointing ziro at $installed"
