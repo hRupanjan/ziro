@@ -811,6 +811,12 @@ def main() -> None:
         from app.cli.upgrade import main as upgrade_main
 
         return upgrade_main(argv[1:])
+    if argv and argv[0] == "migrate-config":
+        # Fold an agent's legacy split *.yaml files into one settings.yaml.
+        from app.cli.migrate_config import main as migrate_main
+
+        sys.argv = ["ziro migrate-config", *argv[1:]]
+        return migrate_main()
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).
