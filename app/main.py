@@ -209,7 +209,9 @@ async def chat(
             # in order, and never jumps an open approval (the consumer only drains
             # again after the whole turn — incl. the F02 interrupt sub-loop — returns).
             qcfg = session.profile.load_queue_config()
-            buffer = InflightBuffer(max_depth=qcfg.inflight_max_depth)
+            from ziro.core.resources import job_setting
+
+            buffer = InflightBuffer(max_depth=job_setting(qcfg, "inflight_max_depth"))
             stop = asyncio.Event()
             _KEY = "interactive"  # one input stream per session, regardless of thread
 

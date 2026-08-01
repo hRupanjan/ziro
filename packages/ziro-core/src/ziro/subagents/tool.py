@@ -115,14 +115,17 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             return Command(update={"messages": [ToolMessage(gate, tool_call_id=tool_call_id)]})
         configurable = config.get("configurable") or {}
         thread_id = configurable.get("thread_id") or "_default"
+        from ziro.core.resources import subagent_caps
+
+        max_parallel, max_background = subagent_caps(policy)
         # Headless has no event loop after turn end, so a detached child would
         # have nothing to poll. Headless is therefore always `never`.
         interactive = bool(configurable.get("interactive"))
         detach = interactive and resolve_background(policy.background, background)
 
-        if detach and count_background_subagents(thread_id) >= policy.max_background:
+        if detach and count_background_subagents(thread_id) >= max_background:
             return Command(update={"messages": [ToolMessage(
-                f"[background cap reached: {policy.max_background} concurrent "
+                f"[background cap reached: {max_background} concurrent "
                 f"subagents; wait for one to finish or kill_subagent one]",
                 tool_call_id=tool_call_id,
             )]})
@@ -162,11 +165,11 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
                     f"cancelled]",
                     tool_call_id=tool_call_id,
                 )]})
-            if count_background_subagents(thread_id) >= policy.max_background:
+            if count_background_subagents(thread_id) >= max_background:
                 kill_background_subagent(thread_id, handle)
                 return Command(update={"messages": [ToolMessage(
                     f"[subagent '{agent_id}' exceeded {policy.timeout_s:g}s; background "
-                    f"is full ({policy.max_background}/{policy.max_background}), so it "
+                    f"is full ({max_background}/{max_background}), so it "
                     f"was cancelled. Kill one with kill_subagent(<handle>) and retry.]",
                     tool_call_id=tool_call_id,
                 )]})
@@ -243,10 +246,13 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         # RUN at once (the thread semaphore); the rest sit queued, which is why
         # queued runs are excluded from the max_background count.
         thread_id = configurable.get("thread_id") or "_default"
+        from ziro.core.resources import subagent_caps
+
+        max_parallel, max_background = subagent_caps(policy)
         running = count_background_subagents(thread_id)
-        if running + len(tasks) > policy.max_background:
+        if running + len(tasks) > max_background:
             return Command(update={"messages": [ToolMessage(
-                f"[background cap reached: {policy.max_background} concurrent "
+                f"[background cap reached: {max_background} concurrent "
                 f"subagents; {running} already running and this batch of "
                 f"{len(tasks)} would exceed it. Wait for one to finish, "
                 f"kill_subagent one, or split the batch.]",
@@ -288,7 +294,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         )
         return Command(update={"messages": [ToolMessage(
             f"Dispatched {len(handles)} subagents in the background "
-            f"({policy.max_parallel} run at a time):\n{listing}\n"
+            f"({max_parallel} run at a time):\n{listing}\n"
             f"Poll each with read_subagent(<handle>); stop one with "
             f"kill_subagent(<handle>).",
             tool_call_id=tool_call_id,

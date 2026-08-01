@@ -83,10 +83,11 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
-def load_resources_config() -> ResourcesConfig:
-    """Merge the ``resources:`` section of each layer's ``<layer>/settings.yaml``,
-    most-specific-last (project overrides user overrides bundled). Missing files
-    or section fall through to model defaults."""
+def _merged_resources_dict() -> dict:
+    """The ``resources:`` section merged across every layer's
+    ``<layer>/settings.yaml``, most-specific-last (project overrides user
+    overrides bundled). Only explicitly-set keys appear — the raw source of truth
+    behind both :func:`load_resources_config` and :func:`resource_override`."""
     merged: dict = {}
     for layer in reversed(resolve_config_layers()):  # bundled → user → project
         path = layer / "settings.yaml"
@@ -96,4 +97,50 @@ def load_resources_config() -> ResourcesConfig:
         section = data.get("resources")
         if isinstance(section, dict):
             merged = _deep_merge(merged, section)
-    return ResourcesConfig(**merged)
+    return merged
+
+
+def load_resources_config() -> ResourcesConfig:
+    """The merged ``resources:`` config; missing files/section fall through to
+    model defaults."""
+    return ResourcesConfig(**_merged_resources_dict())
+
+
+def resource_override(*path: str):
+    """The explicitly-set ``resources.<path>`` value, or ``None`` if no layer set
+    it. Lets a consumer prefer the top-level instance value when present and fall
+    back to the legacy per-agent field otherwise (the transition contract until
+    the per-agent knobs are removed)."""
+    node: object = _merged_resources_dict()
+    for key in path:
+        if not isinstance(node, dict) or key not in node:
+            return None
+        node = node[key]
+    return node
+
+
+def subagent_caps(policy) -> tuple[int, int]:
+    """Effective ``(max_parallel, max_background)`` for subagent fan-out.
+    ``resources.subagents.*`` wins when set; else the per-agent ``SpawnPolicy``
+    field (legacy fallback). Clamps parallel to background so a wide fan-out can
+    never exceed the background budget."""
+    mp = resource_override("subagents", "max_parallel")
+    mb = resource_override("subagents", "max_background")
+    max_parallel = policy.max_parallel if mp is None else int(mp)
+    max_background = policy.max_background if mb is None else int(mb)
+    if max_parallel > max_background:
+        logger.warning(
+            "resources.subagents: max_parallel=%s exceeds max_background=%s; "
+            "clamping max_parallel down",
+            max_parallel,
+            max_background,
+        )
+        max_parallel = max_background
+    return max_parallel, max_background
+
+
+def job_setting(cfg, name: str):
+    """Effective queue/job knob: ``resources.jobs.<name>`` when set, else the
+    legacy per-agent ``QueueConfig`` field."""
+    override = resource_override("jobs", name)
+    return getattr(cfg, name) if override is None else override
