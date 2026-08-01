@@ -214,6 +214,16 @@ class AgentProfile:
             merged = _deep_merge(merged or {}, section)
         return merged
 
+    def _cfg(self, section: str, legacy_filename: str, loader, **kw):
+        """Dual-read (config consolidation): a ``settings.yaml`` section wins;
+        otherwise fall back to the legacy per-file ``_resolve`` path so existing
+        split-file agents keep working. ``kw`` (e.g. flavour ``overrides``) is
+        forwarded to the loader on both paths."""
+        sec = self._section(section)
+        if sec is not None:
+            return loader(data=sec, **kw)
+        return loader(self._resolve(legacy_filename), **kw)
+
     def load_agent_config(self) -> dict:
         """Persona dict. A single-file ``*.agent.md`` (subagent format) takes
         precedence: its Markdown body becomes ``system_prompt`` and its frontmatter
@@ -232,7 +242,7 @@ class AgentProfile:
             return cfg
         from ziro.core.config import load_agent_config
 
-        return load_agent_config(self._resolve("agent_config.yaml"))
+        return self._cfg("persona", "agent_config.yaml", load_agent_config)
 
     def load_tool_policy(self) -> dict:
         """Tool policy. A subagent ``*.agent.md`` declares its allowed surface in
@@ -255,73 +265,81 @@ class AgentProfile:
             }
         from ziro.core.config import load_tool_policy
 
-        return load_tool_policy(self._resolve("tool_policy.yaml"))
+        return self._cfg("tools", "tool_policy.yaml", load_tool_policy)
 
     def load_mcp_config(self) -> dict:
         from ziro.core.config import load_mcp_config
 
-        return load_mcp_config(self._resolve("mcp_servers.yaml"))
+        return self._cfg("mcp", "mcp_servers.yaml", load_mcp_config)
 
     def load_policies(self) -> "PolicyConfig":
         from ziro.core.flavour_runtime import flavour_overrides
         from ziro.guardrails.policy_loader import load_policies
 
-        return load_policies(
-            self._resolve("guardrails_policy.yaml"),
+        return self._cfg(
+            "guardrails",
+            "guardrails_policy.yaml",
+            load_policies,
             overrides=flavour_overrides(self.agent_id, "guardrails_policy.yaml"),
         )
 
     def load_compaction_config(self) -> "CompactionConfig":
         from ziro.core.config import load_compaction_config
 
-        return load_compaction_config(self._resolve("compaction_policy.yaml"))
+        return self._cfg("compaction", "compaction_policy.yaml", load_compaction_config)
 
     def load_attachment_config(self) -> "AttachmentConfig":
         from ziro.core.config import load_attachment_config
 
-        return load_attachment_config(self._resolve("attachment_policy.yaml"))
+        return self._cfg("attachments", "attachment_policy.yaml", load_attachment_config)
 
     def load_hooks_config(self) -> "HooksConfig":
         from ziro.core.config import load_hooks_config
 
-        return load_hooks_config(self._resolve("hooks.yaml"))
+        return self._cfg("hooks", "hooks.yaml", load_hooks_config)
 
     def load_permissions(self) -> "PermissionPolicy":
         from ziro.core.config import load_permissions_policy
 
-        return load_permissions_policy(self._resolve("permissions.yaml"))
+        return self._cfg("permissions", "permissions.yaml", load_permissions_policy)
 
     def load_modes_config(self) -> "ModesConfig":
         from ziro.core.config import load_modes_config
 
-        return load_modes_config(self._resolve("modes_policy.yaml"))
+        return self._cfg("modes", "modes_policy.yaml", load_modes_config)
 
     def load_handoff_config(self) -> "HandoffConfig":
         from ziro.core.config import load_handoff_config
 
-        return load_handoff_config(self._resolve("handoff_policy.yaml"))
+        return self._cfg("handoff", "handoff_policy.yaml", load_handoff_config)
 
     def load_memory_config(self) -> "MemoryConfig":
         from ziro.core.config import load_memory_config
 
-        return load_memory_config(self._resolve("memory_policy.yaml"))
+        return self._cfg("memory", "memory_policy.yaml", load_memory_config)
 
     def load_retry_config(self) -> "RetryConfig":
         from ziro.core.config import load_retry_config
 
+        # retry lives under the ``meta`` section (its ``retry:`` sub-block).
+        meta = self._section("meta")
+        if meta is not None:
+            return load_retry_config(data=meta)
         return load_retry_config(self._resolve("meta.yaml"))
 
     def load_subagent_policy(self) -> "SpawnPolicy":
         from ziro.core.config import load_subagent_policy
 
-        return load_subagent_policy(self._resolve("subagent_policy.yaml"))
+        return self._cfg("subagents", "subagent_policy.yaml", load_subagent_policy)
 
     def load_webfetch_config(self) -> "WebFetchConfig":
         from ziro.core.config import load_webfetch_config
         from ziro.core.flavour_runtime import flavour_overrides
 
-        return load_webfetch_config(
-            self._resolve("webfetch_policy.yaml"),
+        return self._cfg(
+            "webfetch",
+            "webfetch_policy.yaml",
+            load_webfetch_config,
             overrides=flavour_overrides(self.agent_id, "webfetch_policy.yaml"),
         )
 
@@ -329,25 +347,27 @@ class AgentProfile:
         from ziro.core.config import load_websearch_config
         from ziro.core.flavour_runtime import flavour_overrides
 
-        return load_websearch_config(
-            self._resolve("websearch_policy.yaml"),
+        return self._cfg(
+            "websearch",
+            "websearch_policy.yaml",
+            load_websearch_config,
             overrides=flavour_overrides(self.agent_id, "websearch_policy.yaml"),
         )
 
     def load_clarify_config(self) -> "ClarifyConfig":
         from ziro.core.config import load_clarify_config
 
-        return load_clarify_config(self._resolve("clarify_policy.yaml"))
+        return self._cfg("clarify", "clarify_policy.yaml", load_clarify_config)
 
     def load_agents_md_config(self) -> "AgentsMdConfig":
         from ziro.core.config import load_agents_md_config
 
-        return load_agents_md_config(self._resolve("agents_md_policy.yaml"))
+        return self._cfg("agents_md", "agents_md_policy.yaml", load_agents_md_config)
 
     def load_fs_config(self) -> "FsConfig":
         from ziro.core.config import load_fs_config
 
-        return load_fs_config(self._resolve("fs_policy.yaml"))
+        return self._cfg("fs", "fs_policy.yaml", load_fs_config)
 
     def load_plugin_config(self) -> "PluginConfig":
         """Plugin policy for a YAML agent. **Defaults to OFF**: when no config layer
@@ -373,6 +393,11 @@ class AgentProfile:
         from ziro.core.config import load_plugin_config
         from ziro.spec import PluginConfig
 
+        # A ``plugins`` section (dangerous ⇒ already trust-gated by ``_section``)
+        # wins; else the legacy file with the cwd-fallback guard below.
+        sec = self._section("plugins")
+        if sec is not None:
+            return load_plugin_config(data=sec)
         p = self._resolve("plugin_config.yaml")
         if not p.is_absolute():  # no config layer supplied one → never read cwd
             return PluginConfig(enabled=False)  # no file ⇒ no plugins (opt-in)
@@ -382,8 +407,10 @@ class AgentProfile:
         from ziro.core.config import load_shell_config
         from ziro.core.flavour_runtime import flavour_overrides
 
-        return load_shell_config(
-            self._resolve("shell_policy.yaml"),
+        return self._cfg(
+            "shell",
+            "shell_policy.yaml",
+            load_shell_config,
             overrides=flavour_overrides(self.agent_id, "shell_policy.yaml"),
         )
 
@@ -391,15 +418,17 @@ class AgentProfile:
         from ziro.core.config import load_voice_config
         from ziro.core.flavour_runtime import flavour_overrides
 
-        return load_voice_config(
-            self._resolve("voice_policy.yaml"),
+        return self._cfg(
+            "voice",
+            "voice_policy.yaml",
+            load_voice_config,
             overrides=flavour_overrides(self.agent_id, "voice_policy.yaml"),
         )
 
     def load_queue_config(self) -> "QueueConfig":
         from ziro.core.config import load_queue_config
 
-        return load_queue_config(self._resolve("queue_policy.yaml"))
+        return self._cfg("queue", "queue_policy.yaml", load_queue_config)
 
 
 def _read_manifest() -> dict:
@@ -439,8 +468,20 @@ def _load_profile_dir(agent_dir: Path) -> AgentProfile:
     if meta_path.exists():
         with meta_path.open() as f:
             meta = yaml.safe_load(f) or {}
+    _merge_settings_meta(meta, agent_dir)  # settings.yaml [meta] wins over meta.yaml
     agent_id = agent_dir.name
     return _profile_from_meta(agent_id, meta, config_dir=agent_dir)
+
+
+def _merge_settings_meta(meta: dict, agent_dir: Path) -> None:
+    """Fold a ``settings.yaml`` ``meta:`` section into ``meta`` in place; it wins
+    over a same-dir ``meta.yaml`` (settings.yaml is the consolidated source)."""
+    sp = agent_dir / "settings.yaml"
+    if not sp.exists():
+        return
+    doc = yaml.safe_load(sp.read_text(encoding="utf-8")) or {}
+    if isinstance(doc.get("meta"), dict):
+        meta.update(doc["meta"])
 
 
 def _profile_from_meta(agent_id: str, meta: dict, config_dir: Path) -> AgentProfile:
@@ -479,6 +520,7 @@ def _build_layered_profile(agent_id: str) -> AgentProfile:
         if mp.exists():
             with mp.open() as f:
                 meta.update(yaml.safe_load(f) or {})
+        _merge_settings_meta(meta, d)  # settings.yaml [meta] wins within the layer
     return _profile_from_meta(agent_id, meta, config_dir=dirs[0])
 
 

@@ -130,15 +130,32 @@ LANGFUSE_SECRET_KEY = os.getenv("LANGFUSE_SECRET_KEY", "")
 LANGFUSE_HOST = os.getenv("LANGFUSE_HOST", "https://cloud.langfuse.com")
 
 
-def load_agent_config(path: str | Path | None = None) -> dict:
-    path = Path(path) if path is not None else Path("agent_config.yaml")
-    if not path.exists():
-        return {}
-    with path.open() as f:
+def _load_yaml_or_data(
+    path: str | Path | None, default_name: str, data: dict | None
+) -> dict | None:
+    """Shared read seam for the dual-read config loaders (config consolidation).
+
+    Returns the raw config dict, or ``None`` when no file exists (the caller then
+    substitutes its model default, preserving "missing file = default"). A
+    provided ``data`` (a pre-merged ``settings.yaml`` section) wins over any file
+    and is deep-copied so a loader that mutates it in place (e.g. MCP token
+    interpolation) never touches the caller's dict."""
+    if data is not None:
+        import copy
+
+        return copy.deepcopy(data)
+    p = Path(path) if path is not None else Path(default_name)
+    if not p.exists():
+        return None
+    with p.open() as f:
         return yaml.safe_load(f) or {}
 
 
-def load_mcp_config(path: str | Path | None = None) -> dict:
+def load_agent_config(path: str | Path | None = None, *, data: dict | None = None) -> dict:
+    return _load_yaml_or_data(path, "agent_config.yaml", data) or {}
+
+
+def load_mcp_config(path: str | Path | None = None, *, data: dict | None = None) -> dict:
     """Load mcp_servers.yaml; returns {'servers': {}} if missing.
 
     Interpolates two classes of token into every string field of a server entry
@@ -153,11 +170,9 @@ def load_mcp_config(path: str | Path | None = None) -> dict:
     """
     import re
 
-    path = Path(path) if path is not None else Path("mcp_servers.yaml")
-    if not path.exists():
+    data = _load_yaml_or_data(path, "mcp_servers.yaml", data)
+    if data is None:
         return {"servers": {}}
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
     data.setdefault("servers", {})
 
     from ziro.core.paths import PROJECT_ROOT, AGENTS_DIR, SKILLS_DIR, DATA_DIR
@@ -200,19 +215,8 @@ def load_mcp_config(path: str | Path | None = None) -> dict:
     return data
 
 
-def load_tool_policy(path: str | Path | None = None) -> dict:
-    path = Path(path) if path is not None else Path("tool_policy.yaml")
-    if not path.exists():
-        return {
-            "core_tools": [],
-            "search_k": 5,
-            "max_active": 20,
-            "denylist": [],
-            "soft_tool_round_budget": None,
-            "hard_tool_round_budget": None,
-        }
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
+def load_tool_policy(path: str | Path | None = None, *, data: dict | None = None) -> dict:
+    data = _load_yaml_or_data(path, "tool_policy.yaml", data) or {}
     data.setdefault("core_tools", [])
     data.setdefault("search_k", 5)
     data.setdefault("max_active", 20)
@@ -222,7 +226,7 @@ def load_tool_policy(path: str | Path | None = None) -> dict:
     return data
 
 
-def load_compaction_config(path: str | Path | None = None):
+def load_compaction_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``compaction_policy.yaml`` → ``CompactionConfig``.
 
     Mirrors ``load_policies()`` / ``load_tool_policy()``: a missing file yields
@@ -231,15 +235,11 @@ def load_compaction_config(path: str | Path | None = None):
     """
     from ziro.compaction.models import CompactionConfig
 
-    path = Path(path) if path is not None else Path("compaction_policy.yaml")
-    if not path.exists():
-        return CompactionConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return CompactionConfig(**data)
+    data = _load_yaml_or_data(path, "compaction_policy.yaml", data)
+    return CompactionConfig() if data is None else CompactionConfig(**data)
 
 
-def load_attachment_config(path: str | Path | None = None):
+def load_attachment_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``attachment_policy.yaml`` → ``AttachmentConfig``.
 
     Mirrors ``load_tool_policy`` / ``load_compaction_config``: a missing file yields
@@ -247,15 +247,11 @@ def load_attachment_config(path: str | Path | None = None):
     """
     from ziro.io.attachments import AttachmentConfig
 
-    path = Path(path) if path is not None else Path("attachment_policy.yaml")
-    if not path.exists():
-        return AttachmentConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return AttachmentConfig(**data)
+    data = _load_yaml_or_data(path, "attachment_policy.yaml", data)
+    return AttachmentConfig() if data is None else AttachmentConfig(**data)
 
 
-def load_handoff_config(path: str | Path | None = None):
+def load_handoff_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``handoff_policy.yaml`` → ``HandoffConfig`` (F07 Human Handoff).
 
     Mirrors ``load_compaction_config()`` / ``load_attachment_config()``: a missing
@@ -264,15 +260,13 @@ def load_handoff_config(path: str | Path | None = None):
     """
     from ziro.handoff.models import HandoffConfig
 
-    path = Path(path) if path is not None else Path("handoff_policy.yaml")
-    if not path.exists():
-        return HandoffConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return HandoffConfig(**data)
+    data = _load_yaml_or_data(path, "handoff_policy.yaml", data)
+    return HandoffConfig() if data is None else HandoffConfig(**data)
 
 
-def load_webfetch_config(path: str | Path | None = None, overrides: dict | None = None):
+def load_webfetch_config(
+    path: str | Path | None = None, overrides: dict | None = None, *, data: dict | None = None
+):
     """Load ``webfetch_policy.yaml`` → ``WebFetchConfig`` (F-webfetch).
 
     Mirrors ``load_handoff_config()``: a missing file yields library defaults
@@ -286,17 +280,15 @@ def load_webfetch_config(path: str | Path | None = None, overrides: dict | None 
     """
     from ziro.webfetch.models import WebFetchConfig
 
-    path = Path(path) if path is not None else Path("webfetch_policy.yaml")
-    data: dict = {}
-    if path.exists():
-        with path.open() as f:
-            data = yaml.safe_load(f) or {}
+    merged = _load_yaml_or_data(path, "webfetch_policy.yaml", data) or {}
     if overrides:
-        data = {**data, **overrides}
-    return WebFetchConfig(**data)
+        merged = {**merged, **overrides}
+    return WebFetchConfig(**merged)
 
 
-def load_websearch_config(path: str | Path | None = None, overrides: dict | None = None):
+def load_websearch_config(
+    path: str | Path | None = None, overrides: dict | None = None, *, data: dict | None = None
+):
     """Load ``websearch_policy.yaml`` → ``WebSearchConfig`` (native web_search).
 
     Mirrors ``load_webfetch_config()``: a missing file yields library defaults
@@ -306,17 +298,15 @@ def load_websearch_config(path: str | Path | None = None, overrides: dict | None
     """
     from ziro.websearch.models import WebSearchConfig
 
-    path = Path(path) if path is not None else Path("websearch_policy.yaml")
-    data: dict = {}
-    if path.exists():
-        with path.open() as f:
-            data = yaml.safe_load(f) or {}
+    merged = _load_yaml_or_data(path, "websearch_policy.yaml", data) or {}
     if overrides:
-        data = {**data, **overrides}
-    return WebSearchConfig(**data)
+        merged = {**merged, **overrides}
+    return WebSearchConfig(**merged)
 
 
-def load_agents_md_config(path: str | Path | None = None, overrides: dict | None = None):
+def load_agents_md_config(
+    path: str | Path | None = None, overrides: dict | None = None, *, data: dict | None = None
+):
     """Load ``agents_md_policy.yaml`` → ``AgentsMdConfig`` (F31).
 
     Mirrors ``load_webfetch_config()``: a missing file yields library defaults
@@ -325,17 +315,13 @@ def load_agents_md_config(path: str | Path | None = None, overrides: dict | None
     """
     from ziro.agents_md import AgentsMdConfig
 
-    path = Path(path) if path is not None else Path("agents_md_policy.yaml")
-    data: dict = {}
-    if path.exists():
-        with path.open() as f:
-            data = yaml.safe_load(f) or {}
+    merged = _load_yaml_or_data(path, "agents_md_policy.yaml", data) or {}
     if overrides:
-        data = {**data, **overrides}
-    return AgentsMdConfig(**data)
+        merged = {**merged, **overrides}
+    return AgentsMdConfig(**merged)
 
 
-def load_clarify_config(path: str | Path | None = None):
+def load_clarify_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``clarify_policy.yaml`` → ``ClarifyConfig`` (ask_user_question tool).
 
     Mirrors ``load_webfetch_config()``: a missing file yields library defaults
@@ -344,15 +330,11 @@ def load_clarify_config(path: str | Path | None = None):
     """
     from ziro.clarify.models import ClarifyConfig
 
-    path = Path(path) if path is not None else Path("clarify_policy.yaml")
-    if not path.exists():
-        return ClarifyConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return ClarifyConfig(**data)
+    data = _load_yaml_or_data(path, "clarify_policy.yaml", data)
+    return ClarifyConfig() if data is None else ClarifyConfig(**data)
 
 
-def load_fs_config(path: str | Path | None = None):
+def load_fs_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``fs_policy.yaml`` → ``FsConfig`` (read_file / grep / glob_files).
 
     Mirrors ``load_webfetch_config()``: a missing file yields library defaults
@@ -361,15 +343,13 @@ def load_fs_config(path: str | Path | None = None):
     """
     from ziro.fs.models import FsConfig
 
-    path = Path(path) if path is not None else Path("fs_policy.yaml")
-    if not path.exists():
-        return FsConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return FsConfig(**data)
+    data = _load_yaml_or_data(path, "fs_policy.yaml", data)
+    return FsConfig() if data is None else FsConfig(**data)
 
 
-def load_plugin_config(path: str | Path | None = None, overrides: dict | None = None) -> "PluginConfig":
+def load_plugin_config(
+    path: str | Path | None = None, overrides: dict | None = None, *, data: dict | None = None
+) -> "PluginConfig":
     """Load ``plugin_config.yaml`` → ``PluginConfig`` (plugin policy).
 
     A missing file yields ``PluginConfig()`` — every field unset, so the caller's
@@ -408,15 +388,20 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
         return tuple(value)
 
     path = Path(path) if path is not None else Path("plugin_config.yaml")
-    data: dict = {}
+    parsed: dict = {}
     try:
-        if path.exists():
+        if data is not None:
+            import copy
+
+            parsed = copy.deepcopy(data)
+        elif path.exists():
             with path.open(encoding="utf-8") as f:
-                data = yaml.safe_load(f) or {}
-            if not isinstance(data, dict):
-                raise TypeError(f"expected a mapping, got {type(data).__name__}")
+                parsed = yaml.safe_load(f) or {}
+        if not isinstance(parsed, dict):
+            raise TypeError(f"expected a mapping, got {type(parsed).__name__}")
         if overrides:
-            data = {**data, **overrides}
+            parsed = {**parsed, **overrides}
+        data = parsed
         unknown = set(data) - {"enabled", "allow", "deny", "preapproved_marketplaces"}
         if unknown:
             raise ValueError(f"unknown key(s): {', '.join(sorted(unknown))}")
@@ -441,7 +426,9 @@ def load_plugin_config(path: str | Path | None = None, overrides: dict | None = 
         return PluginConfig(enabled=False)
 
 
-def load_shell_config(path: str | Path | None = None, overrides: dict | None = None):
+def load_shell_config(
+    path: str | Path | None = None, overrides: dict | None = None, *, data: dict | None = None
+):
     """Load ``shell_policy.yaml`` → ``ShellConfig`` (F10 Shell Execution).
 
     Mirrors ``load_webfetch_config()`` / ``load_handoff_config()``: a missing file
@@ -453,17 +440,15 @@ def load_shell_config(path: str | Path | None = None, overrides: dict | None = N
     """
     from ziro.tools.shell_models import ShellConfig
 
-    path = Path(path) if path is not None else Path("shell_policy.yaml")
-    data: dict = {}
-    if path.exists():
-        with path.open() as f:
-            data = yaml.safe_load(f) or {}
+    merged = _load_yaml_or_data(path, "shell_policy.yaml", data) or {}
     if overrides:
-        data = {**data, **overrides}
-    return ShellConfig(**data)
+        merged = {**merged, **overrides}
+    return ShellConfig(**merged)
 
 
-def load_voice_config(path: str | Path | None = None, overrides: dict | None = None):
+def load_voice_config(
+    path: str | Path | None = None, overrides: dict | None = None, *, data: dict | None = None
+):
     """Load ``voice_policy.yaml`` → ``VoiceConfig`` (F11 Voice I/O).
 
     Mirrors ``load_shell_config()`` / ``load_webfetch_config()``: a missing file
@@ -475,17 +460,13 @@ def load_voice_config(path: str | Path | None = None, overrides: dict | None = N
     """
     from ziro.voice.models import VoiceConfig
 
-    path = Path(path) if path is not None else Path("voice_policy.yaml")
-    data: dict = {}
-    if path.exists():
-        with path.open() as f:
-            data = yaml.safe_load(f) or {}
+    merged = _load_yaml_or_data(path, "voice_policy.yaml", data) or {}
     if overrides:
-        data = {**data, **overrides}
-    return VoiceConfig(**data)
+        merged = {**merged, **overrides}
+    return VoiceConfig(**merged)
 
 
-def load_queue_config(path: str | Path | None = None):
+def load_queue_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``queue_policy.yaml`` → ``QueueConfig`` (F13 Chat Queue).
 
     Mirrors ``load_shell_config()``: a missing file yields ``QueueConfig()`` — the
@@ -496,15 +477,11 @@ def load_queue_config(path: str | Path | None = None):
     """
     from ziro.queue.models import QueueConfig
 
-    path = Path(path) if path is not None else Path("queue_policy.yaml")
-    if not path.exists():
-        return QueueConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return QueueConfig(**data)
+    data = _load_yaml_or_data(path, "queue_policy.yaml", data)
+    return QueueConfig() if data is None else QueueConfig(**data)
 
 
-def load_hooks_config(path: str | Path | None = None):
+def load_hooks_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``hooks.yaml`` → ``HooksConfig``.
 
     Mirrors ``load_compaction_config()`` / ``load_tool_policy()``: a missing file
@@ -512,15 +489,11 @@ def load_hooks_config(path: str | Path | None = None):
     """
     from ziro.hooks.models import HooksConfig
 
-    path = Path(path) if path is not None else Path("hooks.yaml")
-    if not path.exists():
-        return HooksConfig()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return HooksConfig(**data)
+    data = _load_yaml_or_data(path, "hooks.yaml", data)
+    return HooksConfig() if data is None else HooksConfig(**data)
 
 
-def load_permissions_policy(path: str | Path | None = None):
+def load_permissions_policy(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``permissions.yaml`` → ``PermissionPolicy``.
 
     Mirrors ``load_compaction_config()`` / ``load_hooks_config()``: a missing file
@@ -529,15 +502,11 @@ def load_permissions_policy(path: str | Path | None = None):
     """
     from ziro.permissions.models import PermissionPolicy
 
-    path = Path(path) if path is not None else Path("permissions.yaml")
-    if not path.exists():
-        return PermissionPolicy()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return PermissionPolicy(**data)
+    data = _load_yaml_or_data(path, "permissions.yaml", data)
+    return PermissionPolicy() if data is None else PermissionPolicy(**data)
 
 
-def load_memory_config(path: str | Path | None = None):
+def load_memory_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``memory_policy.yaml`` → ``MemoryConfig``.
 
     Mirrors ``load_compaction_config()``: a missing file yields library defaults
@@ -545,14 +514,11 @@ def load_memory_config(path: str | Path | None = None):
     """
     from ziro.memory.models import MemoryConfig
 
-    path = Path(path) if path is not None else Path("memory_policy.yaml")
-    if not path.exists():
-        return MemoryConfig()
-    with path.open() as f:
-        return MemoryConfig(**(yaml.safe_load(f) or {}))
+    data = _load_yaml_or_data(path, "memory_policy.yaml", data)
+    return MemoryConfig() if data is None else MemoryConfig(**data)
 
 
-def load_subagent_policy(path: str | Path | None = None):
+def load_subagent_policy(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``subagent_policy.yaml`` → ``SpawnPolicy`` (F09 Subagents).
 
     Mirrors ``load_compaction_config()`` / ``load_permissions_policy()``: a missing
@@ -561,15 +527,11 @@ def load_subagent_policy(path: str | Path | None = None):
     """
     from ziro.subagents.models import SpawnPolicy
 
-    path = Path(path) if path is not None else Path("subagent_policy.yaml")
-    if not path.exists():
-        return SpawnPolicy()
-    with path.open() as f:
-        data = yaml.safe_load(f) or {}
-    return SpawnPolicy(**data)
+    data = _load_yaml_or_data(path, "subagent_policy.yaml", data)
+    return SpawnPolicy() if data is None else SpawnPolicy(**data)
 
 
-def load_modes_config(path: str | Path | None = None):
+def load_modes_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load ``modes_policy.yaml`` → ``ModesConfig`` (per-agent execution modes).
 
     Mirrors ``load_permissions_policy()``: opt-in, not backward-compatible-on —
@@ -577,18 +539,25 @@ def load_modes_config(path: str | Path | None = None):
     no badge), and a malformed file fails safe the same way (+ a stderr warning),
     never applying a broken overlay.
     """
+    import sys
+
     from ziro.modes.models import ModesConfig
 
-    path = Path(path) if path is not None else Path("modes_policy.yaml")
-    if not path.is_file():
-        return ModesConfig(enabled=False)
+    source = "settings.yaml[modes]"
+    if data is None:
+        p = Path(path) if path is not None else Path("modes_policy.yaml")
+        if not p.is_file():
+            return ModesConfig(enabled=False)
+        source = p.name
+        try:
+            data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+        except Exception as e:  # noqa: BLE001 — a broken overlay must fail safe
+            print(f"[ziro] ignoring malformed {source}: {e}", file=sys.stderr)
+            return ModesConfig(enabled=False)
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         return ModesConfig(**data)
     except Exception as e:  # noqa: BLE001 — a broken overlay must fail safe, not apply
-        import sys
-
-        print(f"[ziro] ignoring malformed {path.name}: {e}", file=sys.stderr)
+        print(f"[ziro] ignoring malformed {source}: {e}", file=sys.stderr)
         return ModesConfig(enabled=False)
 
 
@@ -620,22 +589,28 @@ def get_reflection_llm(
     )
 
 
-def load_retry_config(path: str | Path | None = None):
+def load_retry_config(path: str | Path | None = None, *, data: dict | None = None):
     """Load a ``retry:`` block from a meta-style file → ``RetryConfig``.
 
     Precedence per field: explicit ``meta.yaml`` ``retry.*`` > ``OPENROUTER_*`` env
     > library default. A missing file/section yields env-or-default values. Mirrors
     ``load_compaction_config()`` so retry follows the established per-agent loader
     pattern (resolved against the agent's ``meta.yaml`` by ``AgentProfile``).
+
+    ``data`` is the merged ``meta`` section from a ``settings.yaml`` — its
+    ``retry:`` sub-block is used, mirroring the file's ``retry:`` key.
     """
     from ziro.core.retry import RetryConfig
 
-    path = Path(path) if path is not None else None
-    data: dict = {}
-    if path is not None and path.exists():
-        with path.open() as f:
-            doc = yaml.safe_load(f) or {}
-        data = doc.get("retry", {}) or {}
+    if data is not None:
+        data = dict((data.get("retry") or {}))
+    else:
+        path = Path(path) if path is not None else None
+        data = {}
+        if path is not None and path.exists():
+            with path.open() as f:
+                doc = yaml.safe_load(f) or {}
+            data = doc.get("retry", {}) or {}
 
     # Env fallback fills any field the YAML omits (operator-global override).
     # ZIRO_* (generic) wins; OPENROUTER_* kept as a back-compat fallback.
