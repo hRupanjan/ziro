@@ -21,9 +21,12 @@ that thread, confined against path escapes, size-capped, and garbage-collected o
 a TTL.
 
 <Note>
-This page is in progress. It will cover `memory_policy.yaml` in full, the
-worktree layer chain that lets a linked git worktree inherit its main repo's
-project memory, and the `/memory` and `/scratch` commands.
+This page is in progress. It will cover the `memory` section of `settings.yaml`
+(was `memory_policy.yaml`) in full, the worktree layer chain that lets a linked
+git worktree inherit its main repo's project memory, and the `/memory` and
+`/scratch` commands. Scratchpad GC and quota (`ttl_days`, `clear_on_resume`,
+`max_scratch_bytes`) are now a host resource in `resources.scratch` of a
+layer-root `settings.yaml`; see [Configuration](/guides/configuration).
 </Note>
 
 <Columns cols={3}>

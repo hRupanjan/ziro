@@ -5,12 +5,33 @@ icon: "plug"
 keywords: ["mcp", "stdio", "sse", "streamable_http", "oauth", "control panel"]
 ---
 
-This page will cover connecting external MCP servers. Servers are declared in an
-agent's `mcp_servers.yaml` and loaded at startup; their tools are registered
-under the server name as a namespace and enter the same progressive discovery
-surface as native tools, so the model finds them with `search_tools` and
-activates them with `load_tools`. A server that fails to connect is non-fatal:
-the rest of the session continues.
+This page will cover connecting external MCP servers. Server **definitions** are
+a workspace resource, so they live once in the shared `mcp.servers` catalog of a
+layer-root `settings.yaml` (`~/.ziro/settings.yaml` or
+`<project>/.ziro/settings.yaml`), merged across layers with tokens interpolated.
+An agent's own `mcp` section (was `mcp_servers.yaml`) is a **selector** over that
+catalog: `enable` / `deny` globs over catalog ids, plus an optional inline
+`servers` map for private servers. No `enable` means the agent connects nothing.
+Loaded servers register their tools under the server name as a namespace and
+enter the same progressive discovery surface as native tools, so the model finds
+them with `search_tools` and activates them with `load_tools`. A server that
+fails to connect is non-fatal: the rest of the session continues.
+
+```yaml
+# <layer>/settings.yaml (the shared catalog)
+mcp:
+  servers:
+    github: { transport: stdio, command: ..., env: { GITHUB_PAT: ${GITHUB_PAT} } }
+    searxng: { transport: streamable_http, url: ... }
+```
+
+```yaml
+# agents/<id>/settings.yaml (the per-agent selector)
+mcp:
+  enable: [github, "team-*"]   # globs over catalog ids; no enable → nothing
+  deny: []
+  servers: {}                  # optional inline private servers (win an id clash)
+```
 
 It will cover the four transports (`stdio`, `sse`, `streamable_http`, and
 `websocket`), OAuth acquisition and refresh including the device-code flow used
@@ -22,10 +43,12 @@ disconnect, and reconnect to the manager, with a tool peek and an OAuth prompt
 modal. In the REPL, `/mcp [server]` prints the same information as a table.
 
 <Note>
-  This page is in progress. Until it lands, the shipped `mcp_servers.yaml` files
-  in each agent folder are the best worked examples.
+  This page is in progress. Until it lands, the shipped `mcp.servers` catalog and
+  the per-agent `mcp` selectors are the best worked examples. Legacy split
+  `mcp_servers.yaml` files still resolve at each layer as an alternative to the
+  `mcp` section. An untrusted project's catalog is ignored wholesale.
 </Note>
 
 See [Tools](/concepts/tools) for how MCP tools join the deferred discovery tier,
 [Plugins](/guides/plugins) for MCP servers surfaced by an installed plugin, and
-[Configuration](/guides/configuration) for how `mcp_servers.yaml` resolves.
+[Configuration](/guides/configuration) for how the `mcp` section resolves.

@@ -30,6 +30,7 @@ python -m app.main
 | `ziro plugin …` | Install and manage plugins and marketplaces. See [plugin CLI](/reference/plugin-cli). |
 | `ziro agents …` | Alias for `python -m app.cli.manage_agents`. See [manage agents](/reference/manage-agents). |
 | `ziro init` | Scaffold a project, optionally seeded from a flavour with `--flavour`. |
+| `ziro migrate-config` | Fold an agent's legacy split `*_policy.yaml` files into a single `settings.yaml`. `--path <dir>` targets one agent dir, `--dry-run` reports what would fold without writing, `--delete` removes the `*.migrated` backups. Resolution is unchanged before and after. See [Configuration](/guides/configuration). |
 
 <Note>
 `ziro setup` and `ziro flavour` strip their subcommand and keep parsing the normal
@@ -67,8 +68,8 @@ Force the plain rich REPL instead of the Textual TUI.
 </ParamField>
 
 <ParamField path="--voice" type="boolean" default="false">
-Enable push-to-talk voice I/O. Requires the agent's `voice_policy.yaml` to have
-`enabled: true`. Implies the rich REPL.
+Enable push-to-talk voice I/O. Requires the agent's `voice` section (was
+`voice_policy.yaml`) to have `enabled: true`. Implies the rich REPL.
 </ParamField>
 
 <ParamField path="-p, --print" type="string">

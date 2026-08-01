@@ -16,7 +16,7 @@ The system has three independent layers, and confusing them is the main source o
 | --- | --- | --- |
 | **Install** | Is it on this machine at all? | `installed.json` ledger |
 | **Trust** | May its dangerous parts run? | `trusted.json`, content-hashed |
-| **Activation** | Is it on for this agent, in this thread? | `plugin_config.yaml` gate, then state |
+| **Activation** | Is it on for this agent, in this thread? | The `plugins` section gate, then state |
 
 ## What a plugin can surface
 
@@ -165,7 +165,7 @@ of the marketplace repo, a `github` or `git` listing at a URL. Installing then
 uses the normal staged-consent flow.
 
 <Note>
-  `preapproved_marketplaces` in `plugin_config.yaml` is **discovery only**. It
+  `preapproved_marketplaces` in the `plugins` section is **discovery only**. It
   auto-registers a fetch origin so `ziro plugin install <market>:<plugin>`
   resolves without a manual `marketplace add`. It never skips the consent
   manifest and never grants trust.
@@ -221,65 +221,68 @@ list:
 The TUI sidebar has an **Active plugins** section reflecting the thread-effective
 set.
 
-## The `plugin_config.yaml` policy gate
+## The `plugins` policy gate
 
-Everything above describes what is *currently on*. `plugin_config.yaml` describes
-what is *permitted at all*. It is a ceiling, not a switch: a thread override can
-narrow within it, but can never widen past it.
+Everything above describes what is *currently on*. The `plugins` section of
+`settings.yaml` (was `plugin_config.yaml`) describes what is *permitted at all*.
+It is a ceiling, not a switch: a thread override can narrow within it, but can
+never widen past it.
 
 <Warning>
-  **An agent that no config layer supplies a `plugin_config.yaml` for surfaces
-  ZERO plugins.** Plugins are per-agent opt-in. A newly scaffolded agent does not
+  **An agent that no config layer supplies a `plugins` section for surfaces ZERO
+  plugins.** Plugins are per-agent opt-in. A newly scaffolded agent does not
   silently inherit whatever happens to be installed on the machine.
 </Warning>
 
-This applies to the **absence** of the file, not to an unset `enabled:` key
-inside one. A file that only narrows with `allow` / `deny` still means the author
-wanted plugins, and stays permissive within its allowlist.
+This applies to the **absence** of the section, not to an unset `enabled:` key
+inside one. A section that only narrows with `allow` / `deny` still means the
+author wanted plugins, and stays permissive within its allowlist.
 
 ```yaml
-# Master switch. `true` (or omitting the key) permits plugins, subject to the
-# rules below. `false` surfaces NO plugins for this agent at all.
-enabled: true
+# agents/<id>/settings.yaml (the plugins section)
+plugins:
+  # Master switch. `true` (or omitting the key) permits plugins, subject to the
+  # rules below. `false` surfaces NO plugins for this agent at all.
+  enabled: true
 
-# Optional allowlist: plugin ids or globs, matched with permission semantics.
-# EMPTY MEANS "no allowlist, everything passes", not "nothing passes".
-allow: []
-# allow:
-#   - claude-plugins-official/*
+  # Optional allowlist: plugin ids or globs, matched with permission semantics.
+  # EMPTY MEANS "no allowlist, everything passes", not "nothing passes".
+  allow: []
+  # allow:
+  #   - claude-plugins-official/*
 
-# Deny WINS over allow. Denying a not-yet-installed plugin is legitimate.
-deny: []
+  # Deny WINS over allow. Denying a not-yet-installed plugin is legitimate.
+  deny: []
 
-# Fetch origins pre-approved for `ziro plugin install <market>:<plugin>`.
-# Discovery only: does not grant trust, does not skip consent.
-preapproved_marketplaces: []
+  # Fetch origins pre-approved for `ziro plugin install <market>:<plugin>`.
+  # Discovery only: does not grant trust, does not skip consent.
+  preapproved_marketplaces: []
 ```
 
-The file resolves through the standard chain, most-specific first:
+The `plugins` section resolves through the standard chain, most-specific first.
+At each layer Ziro reads the `settings.yaml` section **or**, as a fallback, a
+legacy split `plugin_config.yaml`:
 
 ```text
-<project>/.ziro/agents/<id>/plugin_config.yaml
-<project>/.ziro/plugin_config.yaml
-~/.ziro/agents/<id>/plugin_config.yaml
-~/.ziro/plugin_config.yaml
+<project>/.ziro/agents/<id>/settings.yaml   (plugins section, or plugin_config.yaml)
+~/.ziro/agents/<id>/settings.yaml           (plugins section, or plugin_config.yaml)
 the bundled default
 ```
 
-Of the shipped agents, only `default` (the Generalist) ships this file, and it
+Of the shipped agents, only `default` (the Generalist) ships this section, and it
 ships permissive: discovering and using whatever a task needs is its whole job.
-The other shipped agents ship no file and are therefore plugin-free until you
-add one.
+The other shipped agents ship no `plugins` section and are therefore plugin-free
+until you add one.
 
 <Danger>
-  A malformed `plugin_config.yaml` **fails closed**: no plugins, plus a loud
-  warning. The file existing means someone meant to constrain something, so a
+  A malformed `plugins` section **fails closed**: no plugins, plus a loud
+  warning. The section existing means someone meant to constrain something, so a
   parse error must not be read as "no constraints".
 </Danger>
 
 ### Project layers are trust-gated too
 
-`plugin_config.yaml` is a dangerous project file. A project-layer copy is ignored
+The `plugins` section is dangerous config. A project-layer copy is ignored
 wholesale until you trust the folder, and folder trust is content-hashed the same
 way plugin trust is. A cloned untrusted repo cannot set plugin policy on you.
 

@@ -22,8 +22,8 @@ User input → [input_guard] → [compaction] → agent node → LLM with tools 
 ```
 
 `input_guard`, `output_guard`, and `compaction` are **conditional** nodes. The
-guards toggle via `guardrails_policy.yaml`, compaction via
-`compaction_policy.yaml`. When they are disabled they are not in the graph at all.
+guards toggle via the `guardrails` section, compaction via the `compaction`
+section of `settings.yaml`. When they are disabled they are not in the graph at all.
 
 ### The nodes
 
@@ -48,7 +48,7 @@ guards toggle via `guardrails_policy.yaml`, compaction via
   <Accordion title="agent">
     The LLM call. Before each call the node injects into the system prompt:
 
-    - the configured persona from `agent_config.yaml` (composed with the active
+    - the configured persona from the `persona` section (composed with the active
       flavour's persona; see [Flavours](/concepts/flavours))
     - the workspace `AGENTS.md` block (top-level turns only)
     - the derived project-memory index

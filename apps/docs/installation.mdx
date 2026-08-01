@@ -125,8 +125,8 @@ service.
     uv sync --group voice-local
     ```
 
-    Voice is off by default and must also be enabled in the agent's
-    `voice_policy.yaml`. Launch with `python -m app.main --user <USER_ID> --voice`, or
+    Voice is off by default and must also be enabled in the agent's `voice`
+    section of `settings.yaml`. Launch with `python -m app.main --user <USER_ID> --voice`, or
     toggle it in-session with `/voice`. See [Voice](/guides/voice).
   </Tab>
   <Tab title="Dev extras">
@@ -227,21 +227,25 @@ chars>`, so two same-named repositories in different directories never collide.
 
 ### Config layering
 
-Agent configuration resolves **most-specific-first** across three roots:
+Each agent is configured by one `settings.yaml` (with an optional section per
+concern), resolving **most-specific-first** across three roots and deep-merging
+per section:
 
 ```text
 <project>/.ziro/agents/<id>/  →  ~/.ziro/agents/<id>/  →  the bundled package
 ```
 
-That means you configure an installed Ziro by dropping files under
-`~/.ziro/agents/<id>/` without ever editing the package. A file missing at every
-layer degrades to built-in defaults. See [Configuration](/guides/configuration).
+That means you configure an installed Ziro by dropping a `settings.yaml` under
+`~/.ziro/agents/<id>/` without ever editing the package. A section missing at
+every layer degrades to built-in defaults. Legacy split `*_policy.yaml` files
+still resolve as an alternative to the matching section. See
+[Configuration](/guides/configuration).
 
 <Warning>
-Files that can execute or widen access (`permissions.yaml`, `mcp_servers.yaml`,
-`hooks.yaml`, `plugin_config.yaml`) are skipped when they come from an **untrusted**
-project `.ziro` directory. Folder trust is content-hashed, so editing one of these
-files revokes trust until you confirm it again.
+Sections that can execute or widen access (`permissions`, `mcp`, `hooks`,
+`plugins`, and any matching split file) are skipped when they come from an
+**untrusted** project `.ziro` directory. Folder trust is content-hashed, so
+editing one of these revokes trust until you confirm it again.
 </Warning>
 
 ## Re-run the wizard
@@ -289,8 +293,8 @@ them: `ziro upgrade` runs the plain in-place pip upgrade there.
 
 | Extra | Command | What it gives you |
 |---|---|---|
-| SearXNG | `docker compose up -d searxng` | A self-hosted backend for `web_search`. Set `provider: searxng` and `searxng_url` in the agent's `websearch_policy.yaml`. The default backend is keyless DuckDuckGo, so this is only needed if you want your own instance |
-| PDF sandbox image | `docker compose build pdf-sandbox` | Builds `ziro-pdf:latest`, the container an agent with `mode: sandbox` in its `shell_policy.yaml` runs `run_shell` inside |
+| SearXNG | `docker compose up -d searxng` | A self-hosted backend for `web_search`. Set `provider: searxng` and `searxng_url` in the agent's `websearch` section. The default backend is keyless DuckDuckGo, so this is only needed if you want your own instance |
+| PDF sandbox image | `docker compose build pdf-sandbox` | Builds `ziro-pdf:latest`, the container an agent with `mode: sandbox` in its `shell` section runs `run_shell` inside |
 | PostgreSQL + pgvector | `docker compose up -d` | Production storage backend |
 
 <Note>

@@ -20,17 +20,34 @@ python -m app.cli.chat_once --user <USER_ID> --status <JOB_ID>
 python -m app.cli.chat_once --user <USER_ID> --status all
 ```
 
-The page will cover `queue_policy.yaml` (which gates only the cross-thread
-worker queue, not the inflight buffer), including `workers` pool size,
-`max_depth` backpressure, per-job recursion limits, recovery of orphaned jobs
-after a crash, and result TTL. The worker queue is off by default; `researcher`
-ships with it enabled as the reference opt-in.
+The page will cover the per-agent `queue` section of `settings.yaml` (was
+`queue_policy.yaml`), which gates only the cross-thread worker queue, not the
+inflight buffer, plus recovery of orphaned jobs after a crash. The worker queue
+is off by default; `researcher` ships with it enabled as the reference opt-in.
+
+The job **pool** itself (`workers` count, `max_depth` and `inflight_max_depth`
+backpressure, `job_recursion_limit`, and `result_ttl_days`) is a host resource,
+so it now lives in `resources.jobs` of a layer-root `settings.yaml`
+(`~/.ziro/settings.yaml` or `<project>/.ziro/settings.yaml`), not on any one
+agent. Where a knob is unset there it falls back to the agent's `queue` section,
+so existing configs keep working.
+
+```yaml
+# <layer>/settings.yaml
+resources:
+  jobs:
+    workers: 2
+    max_depth: 32
+    inflight_max_depth: 16
+```
 
 <Note>
-  This page is in progress. The shipped `researcher/queue_policy.yaml` is fully
-  commented and is the best reference until it lands.
+  This page is in progress. The shipped `researcher` `queue` section is fully
+  commented and is the best reference until it lands. Legacy split
+  `queue_policy.yaml` files still resolve.
 </Note>
 
 See [Headless usage](/interfaces/headless) for the full one-shot CLI,
 [chat_once reference](/reference/chat-once) for the JSON contract, and
-[Configuration](/guides/configuration) for how `queue_policy.yaml` resolves.
+[Configuration](/guides/configuration) for how the `queue` section and
+`resources.jobs` resolve.

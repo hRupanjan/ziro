@@ -16,7 +16,7 @@ without `--yes` or `--safe` will not silently grant shell or subprocess rights.
 It also covers the marketplace registry: `ziro plugin marketplace add <name>
 <source> [ref]`, `list`, `remove <name>`, and `search <query>`. A marketplace
 resolves `market:plugin` shorthand into a concrete source and ref, and
-`preapproved_marketplaces` in an agent's `plugin_config.yaml` only auto-registers
+`preapproved_marketplaces` in an agent's `plugins` section only auto-registers
 fetch origins. It never skips the consent manifest and never grants trust.
 
 <Note>

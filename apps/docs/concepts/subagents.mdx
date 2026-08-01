@@ -20,10 +20,13 @@ current rights: inherit, never widen. Eight children ship: `scout`
 `summarizer` (read-only).
 
 <Note>
-This page is in progress. It will cover `subagent_policy.yaml` in full (allowed
-children, depth and spawn caps, parallel fan-out, and model failover), plus skill
-scoping and the human-in-the-loop boundary rule that a gated parent must not
-allow a shell- or write-capable child.
+This page is in progress. It will cover the `subagents` section of `settings.yaml`
+(was `subagent_policy.yaml`) in full (allowed children, depth and spawn caps, and
+model failover), plus skill scoping and the human-in-the-loop boundary rule that a
+gated parent must not allow a shell- or write-capable child. The fan-out caps
+themselves (`max_parallel`, `max_background`) are a host resource and now live in
+`resources.subagents` of a layer-root `settings.yaml`, falling back to the
+`subagents` section where unset. See [Configuration](/guides/configuration).
 </Note>
 
 <Columns cols={3}>

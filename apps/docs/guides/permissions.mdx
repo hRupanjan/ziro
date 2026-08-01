@@ -6,7 +6,8 @@ keywords: ["permissions", "approval", "human in the loop", "deny", "ask"]
 ---
 
 Every tool call passes through a per-agent permission gate before it runs. This
-page will cover `permissions.yaml` in full: the `default_action` verdict, the
+page will cover the `permissions` section of `settings.yaml` (was
+`permissions.yaml`) in full: the `default_action` verdict, the
 `deny` / `ask` / `allow` glob lists matched against qualified tool names, and the
 `dangerous_default_deny` list that ships as `["shell:*"]` so shell execution is
 default-deny the moment a shell tool registers. It will also cover the
@@ -16,11 +17,18 @@ fail closed), plus `remember_default_scope`, which decides whether an approval i
 remembered once, for the thread, or durably per user and agent.
 
 <Note>
-  This page is in progress. The shipped `permissions.yaml` for each agent is
-  fully commented and is the best reference until it lands.
+  The `permissions` section can widen authority, so it is **trust-gated**: a copy
+  in an untrusted project layer is ignored wholesale (it falls through to the user
+  and bundled layers) until you trust the folder.
 </Note>
 
-See [Configuration](/guides/configuration) for how `permissions.yaml` resolves
-across config layers, [Tools](/concepts/tools) for how tools are named and
+<Note>
+  This page is in progress. The shipped `permissions` section for each agent is
+  fully commented and is the best reference until it lands. Legacy split
+  `permissions.yaml` files still resolve at each layer as an alternative.
+</Note>
+
+See [Configuration](/guides/configuration) for how the `permissions` section
+resolves across config layers, [Tools](/concepts/tools) for how tools are named and
 namespaced, and [Shell and files](/guides/shell-and-files) for the allow-plus-ask
 recipe the shipped agents use for `run_shell`.
