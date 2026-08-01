@@ -42,6 +42,9 @@ time by the single helper `AgentProfile._resolve(filename)`
 - Not folding `registry.yaml`, `users.json`, `threads.json`, `custom_providers.json`,
   `marketplaces.json` into settings.yaml (they are registries/state, out of scope;
   `registry.yaml`'s `default:` is a candidate for a later `defaults:` block).
+- MCP server *definitions* ARE in scope: they lift to a shared catalog (see
+  "Shared MCP server catalog"). MCP OAuth token cache (`~/.ziro/mcp_oauth`) stays
+  per-user state, unchanged.
 
 ## Decisions (locked)
 
@@ -62,7 +65,7 @@ today's file body, so the existing model constructor consumes it unchanged.
 meta:            {name, description, enabled, model, provider, reasoning_effort, retry: {...}}
 persona:         {system_prompt, soul_prompt, ...}     # was agent_config.yaml
 tools:           {core_tools, search_k, max_active, denylist, ...}  # tool_policy.yaml
-mcp:             {servers: {...}}                       # mcp_servers.yaml
+mcp:             {enable: [github, "team-*"], deny: [...], servers: {...}}  # SELECTOR over the shared catalog (+ optional inline private servers); was full mcp_servers.yaml
 guardrails:      {...}                                  # guardrails_policy.yaml
 compaction:      {...}
 attachments:     {...}
@@ -109,6 +112,10 @@ resources:
   background_shells:        # was shell_policy durable-bg GC (host lifecycle)
     ttl_hours: 24
     persist_default: false  # default for persist_background
+mcp:                        # SHARED server catalog (definitions + tokens, one place)
+  servers:
+    github:   {transport: stdio, command: ..., env: {GITHUB_PAT: ${GITHUB_PAT}}}
+    searxng:  {transport: streamable_http, url: ...}
 security:                   # instance-wide FLOOR: agents extend, never shrink
   fs_deny_paths: [ ... ]    # shipped control-plane/secret denials, non-removable
   shell_deny: [ ... ]       # added to ShellGate DEFAULT_DENY (already extend-only)
@@ -161,13 +168,43 @@ persona), agreed 2026-07-31:
 - **Default provider / model / reasoning_effort** -> `defaults:`, subsuming the
   `ZIRO_*` env forms cleanly (env still wins as the outermost layer).
 
+### Shared MCP server catalog
+
+Server *definitions* + tokens are a workspace/instance resource, not persona.
+Today every agent carries its own full `mcp_servers.yaml` (`load_mcp_config`,
+`config.py:141`), so the same server is redefined per agent, its `${VAR}` tokens
+duplicated, and there is no workspace/project home to add a server all agents
+share. Plugin MCP servers, by contrast, already merge in globally
+(`merge_plugin_mcp_servers`, `plugins/discovery.py:350`, folded at
+`runner.py:512`, native-wins-clash, stdio trust-gated). Native definitions are
+the odd tier out. Fix: lift them to a shared catalog.
+
+- **Catalog** = the `mcp.servers` map in the **layer-root** `settings.yaml`,
+  merged across layers project > user > bundled (a `${VAR}` token defined once).
+  `mcp` is already a `DANGEROUS_SECTION`, so a project-layer catalog entry that
+  spawns a subprocess (stdio/process-spawn) stays inert until the project is
+  trusted, matching today's plugin-stdio gate. Bundled + plugin-contributed
+  servers feed the same catalog.
+- **Per-agent `mcp` section becomes a selector**, not definitions: `enable`/
+  `deny` globs over catalog ids, plus optional inline private `servers` for the
+  rare agent-owned server (back-compat with today's inline form). Effective set
+  for an agent = `(catalog matched by enable, minus deny) + inline + enabled
+  plugin servers`. Catalog/native still wins a plugin id clash (unchanged rule).
+  Default mirrors today: an agent with no `enable` connects nothing (no surprise
+  fan-out of every catalog server); `enable: ["*"]` opts into all.
+- **Resolution seam is small.** `merge_plugin_mcp_servers` already assembles the
+  final `{servers:{}}` handed to `McpManager`. Add a `resolve_agent_mcp(profile,
+  catalog)` that expands the selector against the catalog before the plugin
+  merge; the manager and `sync_servers` are untouched.
+- **Stretch (same phase if cheap, else follow-up): session-scoped connection
+  reuse.** `McpManager` keeps one persistent session per server but is built per
+  runner with a per-agent config; an agent switch mid-thread rebuilds it. A
+  catalog keyed by server id lets one subprocess/session be reused across an
+  agent switch instead of respawned. The definition-sharing win lands first;
+  connection-pool reuse is the deeper, optional follow-up.
+
 ### Parked (future, not this plan)
 
-- **MCP server catalog.** Server *definitions* + tokens are a workspace
-  resource; per-agent `mcp` should only enable/gate which are active. Today each
-  agent carries its own `mcp` block, risking duplicate stdio subprocess spawns
-  for one server. Real refactor (shared catalog + per-agent reference) and
-  trust-sensitive; defer.
 - **Always-on safety hooks** (`egress_guard`, `shell_loop_guard`,
   `verification_loop_guard`) as an instance security floor. Fits the floor model
   but hooks are trust-dangerous and the fold is complex; defer to couple with the
@@ -288,7 +325,16 @@ the four writers. `ziro migrate-config [--path <dir>] [--dry-run]` folds a
 folder's split files into `settings.yaml`, idempotent, backs up originals.
 Update `AGENTS.md` (Multi-agent + flavours section) and CONTRIBUTING.
 
-**Phase 4 - drop legacy (next release).** Remove the `_section_or_file` file
+**Phase 4 - shared MCP catalog.** Add `mcp.servers` to the layer-root
+`ResourcesConfig`/settings loader (or a sibling `load_mcp_catalog()`), merged
+project > user > bundled with the `mcp` trust gate. Demote the per-agent `mcp`
+section to a selector; add `resolve_agent_mcp(profile, catalog)` that expands
+`enable`/`deny` against the catalog + inline before the existing
+`merge_plugin_mcp_servers` call (`runner.py:512,820`). Manager/`sync_servers`
+untouched. Convert bundled agents' inline servers into the bundled catalog +
+`enable` lists. Stretch: session-scoped connection reuse keyed by server id.
+
+**Phase 5 - drop legacy (next release).** Remove the `_section_or_file` file
 fallback and the per-file `_resolve` reads once the transition window closes.
 Auto-run `migrate-config` on any user dir still holding split files, once.
 
