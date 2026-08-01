@@ -294,13 +294,17 @@ def test_glob_hides_sensitive(monkeypatch, tmp_path):
     assert ".env" not in out
 
 
-def test_deny_paths_configurable_off(monkeypatch, tmp_path):
-    """Empty deny_paths → sensitive files readable again (opt-out for trusted dev)."""
+def test_deny_paths_floor_non_removable(monkeypatch, tmp_path):
+    """The shipped secret floor holds even when an agent sets deny_paths: [] —
+    the config-consolidation security floor (extend-only). A non-secret file that
+    the agent did not deny is still readable."""
     (tmp_path / ".env").write_text("K=v\n")
+    (tmp_path / "notes.txt").write_text("ok\n")
+    monkeypatch.setattr("ziro.core.resources.resolve_config_layers", lambda: [tmp_path])
     tools = {t.name: t for t in fs_tools.make_fs_tools(FsConfig(deny_paths=[]))}
     monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
-    out = tools["read_file"].invoke({"path": ".env"})
-    assert "K=v" in out
+    assert "refused" in tools["read_file"].invoke({"path": ".env"}).lower()  # floor holds
+    assert "ok" in tools["read_file"].invoke({"path": "notes.txt"})  # non-secret readable
 
 
 # --- .gitignore honoring (list yes, read no) ---

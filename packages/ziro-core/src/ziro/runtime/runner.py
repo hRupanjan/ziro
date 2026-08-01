@@ -50,6 +50,7 @@ from ziro.io.attachments import build_human_message, parse_attachments
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
 from ziro.core.paths import resolve_workspace_root
+from ziro.core.resources import scratch_setting
 from ziro.core.thread_titles import maybe_title_thread
 from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
@@ -228,7 +229,8 @@ class TurnRunner:
         self.fs_cfg = self.profile.load_fs_config()
         if resuming_thread:
             _maybe_clear_scratch_on_resume(
-                self.thread_id, resolve_workspace_root(), clear=self.fs_cfg.clear_on_resume
+                self.thread_id, resolve_workspace_root(),
+                clear=scratch_setting(self.fs_cfg, "clear_on_resume"),
             )
         # F: provider↔model coupling. Precedence for a thread's pair: an explicit
         # --model/--provider flag, else a resumed thread's stored choice, else the
@@ -634,7 +636,7 @@ class TurnRunner:
             from ziro.fs.scratch import gc_sweep
 
             try:
-                gc_sweep(self.fs_cfg.ttl_days)
+                gc_sweep(scratch_setting(self.fs_cfg, "ttl_days"))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -841,14 +843,16 @@ class TurnRunner:
         ``persist_background``; non-fatal."""
         try:
             scfg = self.profile.load_shell_config()
-            if not scfg.persist_background:
+            from ziro.core.resources import bg_shell_persist, bg_shell_ttl_hours
+
+            if not bg_shell_persist(scfg):
                 return
             from ziro.core.paths import resolve_workspace_root
             from ziro.tools.shell import recover_bg_shells
 
             n = recover_bg_shells(
                 self.thread_id, resolve_workspace_root(),
-                ttl_hours=scfg.bg_shell_ttl_hours,
+                ttl_hours=bg_shell_ttl_hours(scfg),
             )
             if n:
                 from loguru import logger

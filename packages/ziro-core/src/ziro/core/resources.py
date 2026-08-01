@@ -144,3 +144,63 @@ def job_setting(cfg, name: str):
     legacy per-agent ``QueueConfig`` field."""
     override = resource_override("jobs", name)
     return getattr(cfg, name) if override is None else override
+
+
+def scratch_setting(cfg, name: str):
+    """Effective scratch-GC knob (``ttl_days`` / ``clear_on_resume`` /
+    ``max_scratch_bytes``): ``resources.scratch.<name>`` when set, else the legacy
+    per-agent ``FsConfig`` field. ``scratch_enabled`` stays per-agent (a persona
+    may forgo scratch) and is not routed here."""
+    override = resource_override("scratch", name)
+    return getattr(cfg, name) if override is None else override
+
+
+def bg_shell_ttl_hours(cfg) -> int:
+    """Effective durable-bg-shell GC TTL: ``resources.background_shells.ttl_hours``
+    when set, else the legacy per-agent ``ShellConfig.bg_shell_ttl_hours``."""
+    override = resource_override("background_shells", "ttl_hours")
+    return int(cfg.bg_shell_ttl_hours if override is None else override)
+
+
+def bg_shell_persist(cfg) -> bool:
+    """Effective durable-bg-shell persist default:
+    ``resources.background_shells.persist_default`` when set, else the legacy
+    per-agent ``ShellConfig.persist_background``."""
+    override = resource_override("background_shells", "persist_default")
+    return bool(cfg.persist_background if override is None else override)
+
+
+def _security_dict() -> dict:
+    """The ``security:`` section merged across every layer's ``settings.yaml``.
+    The floor only ever GROWS (denials union, never subtract), so an untrusted
+    project adding entries is safe — no trust gate is needed here."""
+    merged: dict = {}
+    for layer in reversed(resolve_config_layers()):  # bundled → user → project
+        path = layer / "settings.yaml"
+        if not path.exists():
+            continue
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        section = data.get("security")
+        if isinstance(section, dict):
+            merged = _deep_merge(merged, section)
+    return merged
+
+
+def fs_deny_floor() -> list[str]:
+    """The instance-wide fs deny-path FLOOR: the shipped sensitive-path defaults
+    (a code constant, so non-removable) plus any ``security.fs_deny_paths`` from
+    the layers. A layer may EXTEND the floor, never shrink it."""
+    from ziro.fs.models import SENSITIVE_DENY_DEFAULTS
+
+    floor = list(SENSITIVE_DENY_DEFAULTS)
+    extra = _security_dict().get("fs_deny_paths")
+    if isinstance(extra, list):
+        floor += [str(x) for x in extra]
+    return list(dict.fromkeys(floor))
+
+
+def effective_fs_deny_paths(cfg) -> list[str]:
+    """The deny-path set an fs tool must enforce: the non-removable floor unioned
+    with the agent's own ``deny_paths`` (extend-only). An agent can ADD denials or
+    replace the per-agent list, but can never shrink below the security floor."""
+    return list(dict.fromkeys([*fs_deny_floor(), *cfg.deny_paths]))

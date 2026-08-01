@@ -58,3 +58,47 @@ def test_job_setting_fallback_and_override(tmp_path, monkeypatch):
     cfg = QueueConfig(workers=2, max_depth=32)
     assert R.job_setting(cfg, "workers") == 6  # resources wins
     assert R.job_setting(cfg, "max_depth") == 32  # falls back to per-agent
+
+
+def test_scratch_and_bg_shell_settings(tmp_path, monkeypatch):
+    from ziro.fs.models import FsConfig
+    from ziro.tools.shell_models import ShellConfig
+
+    layer = _settings(
+        tmp_path,
+        {"scratch": {"ttl_days": 30}, "background_shells": {"ttl_hours": 72}},
+    )
+    monkeypatch.setattr("ziro.core.resources.resolve_config_layers", lambda: [layer])
+    assert R.scratch_setting(FsConfig(), "ttl_days") == 30  # resources wins
+    assert R.scratch_setting(FsConfig(), "clear_on_resume") is False  # fallback
+    assert R.bg_shell_ttl_hours(ShellConfig()) == 72  # resources wins
+
+
+# --- fs security floor (extend-only) ----------------------------------------
+
+
+def test_fs_floor_survives_agent_shrinking_deny_paths(tmp_path, monkeypatch):
+    """An agent that sets deny_paths: [] cannot drop below the shipped floor."""
+    from ziro.fs.models import FsConfig
+
+    monkeypatch.setattr("ziro.core.resources.resolve_config_layers", lambda: [tmp_path])
+    eff = R.effective_fs_deny_paths(FsConfig(deny_paths=[]))
+    assert ".env" in eff and ".ziro" in eff and "permissions.yaml" in eff
+
+
+def test_fs_floor_unions_agent_extensions(tmp_path, monkeypatch):
+    from ziro.fs.models import FsConfig
+
+    monkeypatch.setattr("ziro.core.resources.resolve_config_layers", lambda: [tmp_path])
+    eff = R.effective_fs_deny_paths(FsConfig(deny_paths=["secret_dir"]))
+    assert "secret_dir" in eff and ".env" in eff  # extension + floor
+
+
+def test_fs_floor_extended_by_security_section(tmp_path, monkeypatch):
+    layer = tmp_path / "user"
+    layer.mkdir()
+    (layer / "settings.yaml").write_text(
+        yaml.safe_dump({"security": {"fs_deny_paths": ["*.secret"]}}), encoding="utf-8"
+    )
+    monkeypatch.setattr("ziro.core.resources.resolve_config_layers", lambda: [layer])
+    assert "*.secret" in R.fs_deny_floor() and ".env" in R.fs_deny_floor()
