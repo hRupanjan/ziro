@@ -510,9 +510,10 @@ class TurnRunner:
             effective_active_ids,
             merge_plugin_mcp_servers,
         )
+        from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         mcp_cfg = merge_plugin_mcp_servers(
-            self.profile.load_mcp_config(), headless=not self.interactive,
+            resolve_agent_mcp(self.profile), headless=not self.interactive,
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
@@ -815,11 +816,12 @@ class TurnRunner:
             effective_active_ids,
             merge_plugin_mcp_servers,
         )
+        from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         headless = not getattr(self, "interactive", True)
         active = effective_active_ids(self.thread_id, gate=getattr(self, "plugin_gate", None))
         merged = merge_plugin_mcp_servers(
-            prof.load_mcp_config(), headless=headless, active_ids=active)
+            resolve_agent_mcp(prof), headless=headless, active_ids=active)
         try:
             await mgr.sync_servers(merged)
         except Exception:  # noqa: BLE001 — MCP reconcile is best-effort
