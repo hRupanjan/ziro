@@ -2,7 +2,7 @@
 
 import json
 import random
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.messages import SystemMessage
 from langchain_core.runnables import RunnableConfig
@@ -16,6 +16,9 @@ from ziro.memory.store import load_memories
 from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
+
+if TYPE_CHECKING:
+    from ziro.core.agent_profiles import AgentProfile
 
 _SOFT_BUDGET_NUDGE = (
     "\n\n## Tool-call budget\n"
@@ -215,7 +218,7 @@ def make_agent_node(
     core_tools: list,
     meta_tools: list,
     store: BaseStore,
-    profile=None,
+    profile: "AgentProfile | None" = None,
     runner=None,
     modes_config=None,
     soft_budget: int | None = None,

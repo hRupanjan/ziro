@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.store.base import BaseStore
@@ -36,9 +38,19 @@ from ziro.guardrails import (
 from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
+if TYPE_CHECKING:
+    from ziro.core.agent_profiles import AgentProfile
+
 
 def _build_compaction_node(
-    profile, registry, core_tools, meta_tools, store, model=None, provider=None, runner=None
+    profile: AgentProfile,
+    registry,
+    core_tools,
+    meta_tools,
+    store,
+    model: str | None = None,
+    provider: str | None = None,
+    runner=None,
 ):
     """Construct the compaction node, or return None when disabled.
 
@@ -315,9 +327,9 @@ def build_graph(
     store: BaseStore,
     checkpointer,
     registry: ToolRegistry | None = None,
-    profile=None,
-    model=None,
-    provider=None,
+    profile: AgentProfile | None = None,
+    model: str | None = None,
+    provider: str | None = None,
     register_interrupt_runner: bool = True,
     headless: bool = False,
 ):
