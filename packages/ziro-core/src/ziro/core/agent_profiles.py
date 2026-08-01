@@ -62,6 +62,34 @@ from ziro.core.paths import (
 
 MANIFEST = AGENTS_DIR / "registry.yaml"
 
+# settings.yaml section name → the legacy split filename it replaces. Drives the
+# per-layer dual-read in ``AgentProfile._section``: at a layer with no settings
+# section, its split file (if any) is the contribution.
+_LEGACY_FILE: dict[str, str] = {
+    "meta": "meta.yaml",
+    "persona": "agent_config.yaml",
+    "tools": "tool_policy.yaml",
+    "mcp": "mcp_servers.yaml",
+    "guardrails": "guardrails_policy.yaml",
+    "compaction": "compaction_policy.yaml",
+    "attachments": "attachment_policy.yaml",
+    "hooks": "hooks.yaml",
+    "permissions": "permissions.yaml",
+    "modes": "modes_policy.yaml",
+    "handoff": "handoff_policy.yaml",
+    "memory": "memory_policy.yaml",
+    "subagents": "subagent_policy.yaml",
+    "webfetch": "webfetch_policy.yaml",
+    "websearch": "websearch_policy.yaml",
+    "clarify": "clarify_policy.yaml",
+    "agents_md": "agents_md_policy.yaml",
+    "fs": "fs_policy.yaml",
+    "plugins": "plugin_config.yaml",
+    "shell": "shell_policy.yaml",
+    "voice": "voice_policy.yaml",
+    "queue": "queue_policy.yaml",
+}
+
 
 def _agents_root(layer: Path) -> Path:
     """The agents directory for a config layer. The bundled layer keeps agents
@@ -161,68 +189,88 @@ class AgentProfile:
                 return root
         return Path(filename)
 
-    def _load_settings(self) -> list[tuple[Path, dict]]:
-        """Parse the per-agent ``settings.yaml`` from every config layer,
-        most-specific first: ``[(<agent_dir>, data), ...]``. Read only from
-        ``agents/<id>/settings.yaml`` (never a layer root — that path holds the
-        *app*-level settings, a different scope). Cached per instance."""
-        cache = self.__dict__.get("_settings_cache")
-        if cache is not None:
-            return cache
-        dirs: list[Path] = []
+    def _section_sources(self) -> list[tuple[Path, bool]]:
+        """Ordered ``(dir, allow_settings)`` most-specific first: the explicit
+        ``config_dir`` and each layer's ``agents/<id>`` (both may hold a
+        ``settings.yaml``), interleaved with each layer ROOT (legacy split files
+        only — a layer root's ``settings.yaml`` is the *app*-level config, a
+        different scope, so it is never read as agent config)."""
+        out: list[tuple[Path, bool]] = []
         seen: set[Path] = set()
 
-        def _add(d: Path) -> None:
+        def _add(d: Path, allow_settings: bool) -> None:
             r = d.resolve()
             if r not in seen:
                 seen.add(r)
-                dirs.append(d)
+                out.append((d, allow_settings))
 
         if self.config_dir is not None:
-            _add(self.config_dir)
+            _add(self.config_dir, True)
         for layer in resolve_config_layers():
-            _add(_agents_root(layer) / self.agent_id)
-        out: list[tuple[Path, dict]] = []
-        for d in dirs:
-            path = d / "settings.yaml"
-            if not path.exists():
-                continue
-            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-            if isinstance(data, dict):
-                out.append((d, data))
-        self.__dict__["_settings_cache"] = out
+            _add(_agents_root(layer) / self.agent_id, True)
+            _add(layer, False)
         return out
 
+    def _settings_at(self, agent_dir: Path) -> dict:
+        """Cached parse of ``<agent_dir>/settings.yaml`` (or ``{}``)."""
+        cache = self.__dict__.setdefault("_settings_at_cache", {})
+        key = str(agent_dir)
+        if key in cache:
+            return cache[key]
+        path = agent_dir / "settings.yaml"
+        data: dict = {}
+        if path.exists():
+            loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        cache[key] = data
+        return data
+
     def _section(self, name: str) -> dict | None:
-        """Deep-merge one ``settings.yaml`` section across layers,
-        most-specific-last (project overrides user overrides bundled). A
-        *dangerous* section (permissions / mcp / hooks / plugins) is dropped from
-        an untrusted project layer, mirroring ``_resolve``'s file trust gate.
-        Returns ``None`` when no layer defines the section, so the caller
-        default-constructs its model exactly as a missing file does today."""
+        """The effective config for one section, deep-merged across layers
+        most-specific-last (project overrides user overrides bundled). At EACH
+        layer the contribution is that layer's ``settings.yaml`` section if
+        present, else its legacy split file (``shell_policy.yaml`` etc) — so a
+        settings.yaml agent and a split-file agent interoperate, and a
+        project-layer split file (written by e.g. the capability manager) still
+        overrides a bundled ``settings.yaml`` section. A *dangerous* section
+        (permissions / mcp / hooks / plugins) is dropped from an untrusted project
+        layer. Returns ``None`` when no layer defines it, so the caller
+        default-constructs exactly as a missing file does today."""
         from ziro.core.resources import _deep_merge
         from ziro.core.trust import DANGEROUS_SECTIONS
 
+        legacy = _LEGACY_FILE.get(name)
         untrusted = _untrusted_project_ziro() if name in DANGEROUS_SECTIONS else None
         merged: dict | None = None
-        for agent_dir, data in reversed(self._load_settings()):  # bundled → project
+        for agent_dir, allow_settings in reversed(self._section_sources()):  # bundled → project
             if untrusted is not None and _is_within(agent_dir, untrusted):
                 continue
-            section = data.get(name)
-            if not isinstance(section, dict):
-                continue
-            merged = _deep_merge(merged or {}, section)
+            contribution: dict | None = None
+            if allow_settings:
+                section = self._settings_at(agent_dir).get(name)
+                if isinstance(section, dict):
+                    contribution = section
+            if contribution is None and legacy is not None:
+                fp = agent_dir / legacy
+                if fp.exists():
+                    loaded = yaml.safe_load(fp.read_text(encoding="utf-8")) or {}
+                    if isinstance(loaded, dict):
+                        contribution = loaded
+            if contribution is not None:
+                merged = _deep_merge(merged or {}, contribution)
         return merged
 
     def _cfg(self, section: str, legacy_filename: str, loader, **kw):
-        """Dual-read (config consolidation): a ``settings.yaml`` section wins;
-        otherwise fall back to the legacy per-file ``_resolve`` path so existing
-        split-file agents keep working. ``kw`` (e.g. flavour ``overrides``) is
-        forwarded to the loader on both paths."""
+        """Dual-read: the per-layer merged section (settings.yaml or legacy split
+        file, see ``_section``) is passed to the loader as ``data=``; ``None``
+        (no layer defines it) builds the model default. ``kw`` (e.g. flavour
+        ``overrides``) is forwarded either way. ``legacy_filename`` is retained
+        for call-site readability; the mapping lives in ``_LEGACY_FILE``."""
         sec = self._section(section)
         if sec is not None:
             return loader(data=sec, **kw)
-        return loader(self._resolve(legacy_filename), **kw)
+        return loader(**kw)
 
     def load_agent_config(self) -> dict:
         """Persona dict. A single-file ``*.agent.md`` (subagent format) takes
