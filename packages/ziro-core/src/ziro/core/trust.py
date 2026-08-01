@@ -34,6 +34,14 @@ DANGEROUS_PROJECT_FILES: frozenset[str] = frozenset(
     {"permissions.yaml", "mcp_servers.yaml", "hooks.yaml", "plugin_config.yaml"}
 )
 
+# The consolidated ``settings.yaml`` analog of ``DANGEROUS_PROJECT_FILES`` — the
+# section names (file stem minus ``_policy``/``_servers``) whose contents can widen
+# authority or launch a subprocess. Skipped from an untrusted project layer when
+# merging per-agent sections (see ``AgentProfile._section``).
+DANGEROUS_SECTIONS: frozenset[str] = frozenset(
+    {"permissions", "mcp", "hooks", "plugins"}
+)
+
 _TRUST_VERSION = 1
 
 

@@ -161,6 +161,59 @@ class AgentProfile:
                 return root
         return Path(filename)
 
+    def _load_settings(self) -> list[tuple[Path, dict]]:
+        """Parse the per-agent ``settings.yaml`` from every config layer,
+        most-specific first: ``[(<agent_dir>, data), ...]``. Read only from
+        ``agents/<id>/settings.yaml`` (never a layer root — that path holds the
+        *app*-level settings, a different scope). Cached per instance."""
+        cache = self.__dict__.get("_settings_cache")
+        if cache is not None:
+            return cache
+        dirs: list[Path] = []
+        seen: set[Path] = set()
+
+        def _add(d: Path) -> None:
+            r = d.resolve()
+            if r not in seen:
+                seen.add(r)
+                dirs.append(d)
+
+        if self.config_dir is not None:
+            _add(self.config_dir)
+        for layer in resolve_config_layers():
+            _add(_agents_root(layer) / self.agent_id)
+        out: list[tuple[Path, dict]] = []
+        for d in dirs:
+            path = d / "settings.yaml"
+            if not path.exists():
+                continue
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            if isinstance(data, dict):
+                out.append((d, data))
+        self.__dict__["_settings_cache"] = out
+        return out
+
+    def _section(self, name: str) -> dict | None:
+        """Deep-merge one ``settings.yaml`` section across layers,
+        most-specific-last (project overrides user overrides bundled). A
+        *dangerous* section (permissions / mcp / hooks / plugins) is dropped from
+        an untrusted project layer, mirroring ``_resolve``'s file trust gate.
+        Returns ``None`` when no layer defines the section, so the caller
+        default-constructs its model exactly as a missing file does today."""
+        from ziro.core.resources import _deep_merge
+        from ziro.core.trust import DANGEROUS_SECTIONS
+
+        untrusted = _untrusted_project_ziro() if name in DANGEROUS_SECTIONS else None
+        merged: dict | None = None
+        for agent_dir, data in reversed(self._load_settings()):  # bundled → project
+            if untrusted is not None and _is_within(agent_dir, untrusted):
+                continue
+            section = data.get(name)
+            if not isinstance(section, dict):
+                continue
+            merged = _deep_merge(merged or {}, section)
+        return merged
+
     def load_agent_config(self) -> dict:
         """Persona dict. A single-file ``*.agent.md`` (subagent format) takes
         precedence: its Markdown body becomes ``system_prompt`` and its frontmatter
