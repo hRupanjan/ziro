@@ -40,6 +40,40 @@ class _FakeProfile:
         return load_fs_config(self.config_dir / "fs_policy.yaml")
 
 
+def test_read_policy_value_reads_settings_section_and_reflects_flip(tmp_path, monkeypatch):
+    """A real AgentProfile (settings.yaml) reports the shipped value via _section,
+    and a writable-layer flip is reflected — the config-consolidation read path
+    that FakeProfile-based tests do not exercise."""
+    import yaml
+
+    from ziro.core.agent_profiles import AgentProfile
+
+    bundled = tmp_path / "bundled"
+    project = tmp_path / "proj"
+    (bundled / "agents" / "t").mkdir(parents=True)
+    (project / "agents" / "t").mkdir(parents=True)
+    # bundled ships shell enabled via settings.yaml (the converted-agent shape)
+    (bundled / "agents" / "t" / "settings.yaml").write_text(
+        yaml.safe_dump({"shell": {"enabled": True}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "ziro.core.agent_profiles.resolve_config_layers", lambda: [project, bundled]
+    )
+    monkeypatch.setattr("ziro.core.agent_profiles._untrusted_project_ziro", lambda: None)
+    profile = AgentProfile(agent_id="t", name="t", description="", config_dir=project / "agents" / "t")
+    ctx = CapabilityContext(
+        profile=profile, registry=ToolRegistry(), store=None,
+        models_dir=tmp_path / "models", layer_root=project,
+    )
+    patch = PolicyPatch("shell_policy.yaml", "enabled")
+    assert mgr.read_policy_value(ctx, patch) is True  # shipped settings.yaml value
+
+    mgr.CapabilityManager(build_capability_registry(), ctx)._apply_policy(patch, on=False)
+    # No cache-clear: the flip writes a split file, which _section reads fresh
+    # (only settings.yaml parses are memoized), so a flip is observed immediately.
+    assert mgr.read_policy_value(ctx, patch) is False  # writable-layer flip wins
+
+
 @pytest.fixture
 def ctx(tmp_path: Path) -> CapabilityContext:
     layer = tmp_path / ".ziro"
