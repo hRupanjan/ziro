@@ -17,14 +17,17 @@ import yaml
 from ziro.core.paths import BUNDLED_AGENTS_DIR, CONFIG_DIRNAME
 
 
-def _write_meta(path: Path, agent_id: str) -> None:
-    meta = {
+def _meta_dict(agent_id: str) -> dict:
+    return {
         "name": agent_id.replace("-", " ").replace("_", " ").title(),
         "description": f"Project starter agent ({agent_id}).",
         "enabled": True,
         "model": None,
     }
-    path.write_text(yaml.safe_dump(meta, sort_keys=False), encoding="utf-8")
+
+
+def _write_meta(path: Path, agent_id: str) -> None:
+    path.write_text(yaml.safe_dump(_meta_dict(agent_id), sort_keys=False), encoding="utf-8")
 
 
 def _write_registry(path: Path, agent_id: str) -> None:
@@ -68,27 +71,45 @@ def init_project(
     (root / "data").mkdir(parents=True, exist_ok=True)
 
     # Seed the starter agent from the bundled agent (the flavour's default_agent, or
-    # the plain default) — persona + split policy files.
+    # the plain default) — bundled agents ship one consolidated settings.yaml.
     src = BUNDLED_AGENTS_DIR / agent_id
     if not src.is_dir():
         src = BUNDLED_AGENTS_DIR / "default"
     if src.is_dir():
         for f in src.glob("*.yaml"):
-            if f.name == "meta.yaml":
-                continue  # meta is (re)written below with the id/name
             shutil.copy(f, agent_dir / f.name)
-    _write_meta(agent_dir / "meta.yaml", agent_id)
+    # Stamp THIS agent's identity into the seed, winning over the copied bundled
+    # meta: a settings.yaml `meta` section if the seed is consolidated, else a
+    # standalone meta.yaml.
+    if (agent_dir / "settings.yaml").exists():
+        from ziro.core.settings_io import write_section
+
+        write_section(agent_dir, "meta", _meta_dict(agent_id))
+    else:
+        _write_meta(agent_dir / "meta.yaml", agent_id)
     _write_registry(root / "agents" / "registry.yaml", agent_id)
     (root / ".gitignore").write_text("data/\n", encoding="utf-8")
 
     # F22: write the flavour's policy overrides into the scaffolded project layer.
+    # When the seeded agent has a consolidated settings.yaml, the override MUST land
+    # in its matching section — a split policy file in the same dir would be shadowed
+    # by the settings.yaml section (per-layer dual-read, section wins within a layer).
     if manifest is not None:
+        from ziro.core.settings_io import SECTION_MAP, read_settings, write_section
+
         for target_key, patch in manifest.policies.items():
             a_id, _, policy_file = target_key.partition("/")
             if not policy_file:
                 a_id, policy_file = manifest.default_agent, a_id
-            if isinstance(patch, dict):
-                _merge_policy_yaml(root / "agents" / a_id / policy_file, patch)
+            if not isinstance(patch, dict):
+                continue
+            adir = root / "agents" / a_id
+            section = SECTION_MAP.get(policy_file)
+            if section is not None and (adir / "settings.yaml").exists():
+                merged = {**(read_settings(adir).get(section) or {}), **patch}
+                write_section(adir, section, merged)
+            else:
+                _merge_policy_yaml(adir / policy_file, patch)
 
     # Trust the directory you just created so its policies load right away.
     try:

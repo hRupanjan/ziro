@@ -15,8 +15,8 @@ def test_shell_overlay_applies_without_writing_files(tmp_path, monkeypatch):
     from ziro.core.flavours import FlavourManifest
     from ziro.core.agent_profiles import get_agent_profile
 
-    prof = get_agent_profile("researcher")  # ships a shell_policy.yaml
-    shell_path = prof._resolve("shell_policy.yaml")
+    prof = get_agent_profile("researcher")  # ships shell config in settings.yaml
+    shell_path = prof._resolve("settings.yaml")
     before_bytes = Path(shell_path).read_bytes()
     before = prof.load_shell_config()
     m = FlavourManifest(name="f", description="", default_agent="researcher",

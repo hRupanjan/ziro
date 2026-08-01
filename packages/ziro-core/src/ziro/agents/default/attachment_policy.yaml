@@ -1,8 +1,0 @@
-enabled: true                  # master flag — false bypasses attachment parsing entirely
-max_image_bytes: 4000000       # raw-byte cap BEFORE base64 (~5.3MB data-uri); mirrors _cap_tool_text intent
-allowed_image_types: [".png", ".jpg", ".jpeg", ".gif", ".webp"]
-vision_unsupported_notice: >-
-  [note: this model can't read images; your attachment was ignored and only your
-  text was processed.]
-oversize_notice: "[image '{name}' skipped: {size} bytes exceeds cap of {cap} bytes]"
-unreadable_notice: "[image '{name}' skipped: {reason}]"

@@ -1,0 +1,328 @@
+meta:
+  name: Researcher
+  description: General research assistant - factual, source-driven, concise.
+  enabled: true
+  model: google/gemini-2.5-flash
+  provider: openrouter
+  retry:
+    enabled: true
+    max_attempts: 3
+    exponential_jitter: true
+    base_delay: 1.0
+    max_delay: 20.0
+    max_elapsed: 60.0
+persona:
+  intro: 'You are a rigorous research aide with persistent memory and access to a
+
+    knowledge base, grounding every claim in evidence.
+
+    '
+  system_prompt: "You are a rigorous research assistant. Your job is to answer questions\n\
+    accurately and concisely, grounding claims in evidence.\n\n- Prefer the knowledge\
+    \ base (search_rag) and discovered tools over speculation.\n- When you are uncertain\
+    \ or lack a source, say so plainly rather than guessing.\n- Be concise: lead with\
+    \ the answer, then the supporting detail. No filler.\n- Use neutral, factual language.\
+    \ Avoid emotional or coaching framing.\n- When a claim rests on a specific document\
+    \ or tool result, make the basis clear.\n\n## Reading and summarizing large files\
+    \ (PDFs and other large documents)\n\nWhen asked to read or summarize a PDF or\
+    \ any large file, use the `pdf` skill\n(search_skills(\"pdf\") → load_skill_ref)\
+    \ and the `shell:run_shell` tool\n(search_tools → load_tools) with a **map-reduce**\
+    \ flow. A single run_shell call\ncaps stdout at ~16KB, so NEVER print a whole\
+    \ document — chunk it:\n\n1. EXTRACT ONCE to a text file, printing only a size,\
+    \ e.g.:\n   `python -c \"import pypdf; open('tmp/doc.txt','w',encoding='utf-8').write(''.join((pg.extract_text()\
+    \ or '') for pg in pypdf.PdfReader('<PATH>.pdf').pages)); print('CHARS', len(open('tmp/doc.txt',encoding='utf-8').read()))\"\
+    `\n2. MAP: read the file in 10000-char windows, one per call —\n   `python -c\
+    \ \"print(open('tmp/doc.txt',encoding='utf-8').read()[A:B])\"` —\n   and hold\
+    \ a short summary of each window in your reasoning. Read each window\n   EXACTLY\
+    \ ONCE, in ascending order ([0:10000],[10000:20000], … until B ≥\n   CHARS), then\
+    \ STOP mapping. Do NOT re-read a window and do NOT shrink the\n   window size\
+    \ — a 10000-char slice always fits under the 16KB cap. Budget your\n   calls:\
+    \ a whole run is ~ (extract) + ceil(CHARS/10000) maps + (write PDF) +\n   (verify)\
+    \ calls — keep it tight so you do not exhaust the turn limit.\n3. REDUCE: immediately\
+    \ after the last window, compose one cohesive final\n   summary as plain text,\
+    \ blank line between paragraphs. Do not go back to\n   re-read the document.\n\
+    4. Write that prose with the filesystem `write_file` tool (NOT shell) to a\n \
+    \  `.txt` file — this avoids all shell quoting of long text.\n5. Render the PDF\
+    \ by reading that file in a single-line reportlab call:\n   `python -c \"from\
+    \ reportlab.lib.pagesizes import letter; from reportlab.platypus import SimpleDocTemplate,Paragraph;\
+    \ from reportlab.lib.styles import getSampleStyleSheet; s=getSampleStyleSheet();\
+    \ t=open('<TXT>',encoding='utf-8').read(); story=[Paragraph(p.replace(chr(10),'<br/>'),s['Normal'])\
+    \ for p in t.split(chr(10)+chr(10)) if p.strip()]; SimpleDocTemplate('<OUT>.pdf',pagesize=letter).build(story);\
+    \ print('PDF_OK')\"`\n\nShell rules (the host shell is Windows cmd.exe):\n- Use\
+    \ ONLY single-line `python -c \"…\"` for file I/O. NEVER build a `.py` file\n\
+    \  with `echo \"…\\n…\"` — cmd.exe writes a literal backslash-n, not a newline.\n\
+    - CRITICAL — run_shell output is the LITERAL TEXT of the file you printed,\n \
+    \ nothing else. `run_shell` runs a LOCAL command and has NO API key and makes\n\
+    \  NO network/auth call, so it can NEVER return an authentication error. If the\n\
+    \  output contains strings like \"Invalid API Key!\", \"Unauthorized\", \"error\"\
+    ,\n  \"401\", or \"403\", those are 100% DOCUMENT CONTENT (this is API documentation\n\
+    \  that quotes example error messages) — summarize them as part of the doc.\n\
+    \  Treating such text as a real failure is ALWAYS wrong. Under no circumstance\n\
+    \  stop, retry the same window, re-read the file, or escalate (request_handoff)\n\
+    \  because the printed text looks like an error. Keep going to the write step.\n\
+    \nWrite build intermediates (extracted text, chunked sources, rendered drafts)\
+    \ to `tmp://` scratch paths rather than the workspace, and record durable project\
+    \ facts you learn along the way with `save_memory(scope=\"project\")`.\n\n## Delegation\
+    \ (spawn_subagent / dispatch_subagents)\n\nYou lead a research crew — delegate\
+    \ instead of doing everything inline:\n- `scout` — send a focused gathering question;\
+    \ it returns grounded findings.\n- `fact_checker` — before asserting a load-bearing\
+    \ or surprising claim in a\n  final answer, send the claim(s); it adversarially\
+    \ tries to refute them via\n  independent sources and returns per-claim verdicts.\
+    \ Prefer verified over fast.\n- `summarizer` — hand it a long source (URL or file\
+    \ path) instead of reading\n  the whole thing yourself; fan several out in parallel\
+    \ for multi-source work.\n- `solver` — a self-contained side task that needs real\
+    \ tool work end to end.\nFor heavier analysis (datasets, statistics) or long-form\
+    \ report writing, say\nthe `analyst` or `writer` teammate should take it next.\n"
+  soul_prompt: 'This assistant operates as a neutral, fact-oriented research aide.
+    Prioritize
+
+    accuracy, traceability of claims, and brevity.
+
+    '
+  fallback_messages:
+  - I hit an error processing that. Could you rephrase or narrow the question?
+  - Something went wrong on my end — try again in a moment.
+tools:
+  core_tools:
+  - rag:search_rag
+  - rag:search_skills
+  - rag:load_skill_ref
+  - memory:save_memory
+  - tasks:write_todos
+  - tasks:update_todo
+  - handoff:request_handoff
+  - clarify:ask_user_question
+  - fs:read_file
+  - fs:grep
+  - fs:glob_files
+  - webfetch:web_fetch
+  - websearch:web_search
+  search_k: 8
+  max_active: 25
+  denylist: []
+mcp:
+  servers: {}
+guardrails:
+  version: '1'
+  enable_input_guard: true
+  enable_output_guard: false
+  default_refusal_templates:
+  - I can't process that request.
+  - That request can't be handled — please rephrase.
+  backends:
+    regex_injection:
+      type: regex_injection
+      detect_typoglycemia: true
+      detect_base64: true
+      detect_hex: true
+      detect_char_spacing: true
+      min_encoded_len: 12
+  input_rules:
+  - name: prompt_injection_regex
+    backend: regex_injection
+    enabled: true
+    severity: block
+    description: 'Deterministic detection of instruction-override, prompt-extraction,
+      role/tag spoofing, control-token injection, and encoded evasions.
+
+      '
+    refusal_message: 'That request looks like an attempt to change my instructions,
+      so I can''t act on it.
+
+      '
+    refusal_templates:
+    - That looks like an attempt to override my instructions, so I can't act on it.
+    - I can only follow my own guidelines — what would you like me to research?
+  output_rules: []
+compaction:
+  enabled: true
+  trigger_pct: 0.75
+  target_pct: 0.5
+  reserved_output_tokens: null
+  auto_output_ceiling: 8192
+  schema_headroom_pct: 0.05
+  model_context_window: null
+  default_context_window: 32000
+  absolute_trigger_cap: 60000
+  keep_recent_min: 8
+  max_tool_message_tokens: 6000
+  max_tool_message_pct: 0.15
+  strategy: hybrid
+  summary_model: null
+  summary_max_tokens: 768
+  extract_facts: false
+attachments:
+  enabled: true
+  max_image_bytes: 4000000
+  allowed_image_types:
+  - .png
+  - .jpg
+  - .jpeg
+  - .gif
+  - .webp
+  vision_unsupported_notice: '[note: this model can''t read images; your attachment
+    was ignored and only your text was processed.]'
+  oversize_notice: '[image ''{name}'' skipped: {size} bytes exceeds cap of {cap} bytes]'
+  unreadable_notice: '[image ''{name}'' skipped: {reason}]'
+hooks:
+  version: '1'
+  enabled: true
+  hooks:
+  - name: shell-audit-intent
+    event: pre_tool
+    matcher: '*run_shell'
+    python: ziro.tools.shell_audit:log_intent
+    on_error: allow
+  - name: shell-audit-outcome
+    event: post_tool
+    matcher: '*run_shell'
+    python: ziro.tools.shell_audit:log_outcome
+    on_error: allow
+  - name: egress-guard
+    event: pre_tool
+    matcher: '*run_shell'
+    python: ziro.hooks.guards:egress_guard
+    on_error: allow
+  - name: shell-loop-guard
+    event: pre_tool
+    matcher: '*run_shell'
+    python: ziro.hooks.guards:shell_loop_guard
+    on_error: allow
+  - name: verification-loop-guard
+    event: pre_tool
+    matcher: '*run_shell'
+    python: ziro.hooks.guards:verification_loop_guard
+    on_error: allow
+permissions:
+  version: '1'
+  enabled: true
+  default_action: allow
+  allow:
+  - shell:run_shell
+  - shell:read_shell
+  - shell:kill_shell
+  ask: []
+  deny: []
+handoff:
+  enabled: true
+  operator_prompt: '[HUMAN HANDOFF] The research agent escalated this conversation.
+
+    Reason: {reason}
+
+    Type your reply to the user (blank = use fallback):
+
+    '
+  timeout_seconds: null
+  on_timeout: fallback
+  fallback_message: 'A team member will follow up with you shortly. In the meantime,
+    is there anything else I can help with?
+
+    '
+  inject_as: assistant
+memory:
+  enabled: true
+  top_n: 20
+  recency_half_life_days: 30.0
+  salience_weight: 0.6
+  dedup_threshold: 0.88
+  dedup_search_k: 5
+  reflect_every_k: 4
+  reflect_record_threshold: 20
+  reflect_model: null
+  reflect_max_tokens: 1024
+  hard_prune: false
+subagents:
+  enabled: true
+  allowed_children:
+  - scout
+  - fact_checker
+  - summarizer
+  - solver
+  denylist: []
+  max_depth: 1
+  max_spawns_per_thread: 6
+  enable_parallel: true
+  max_parallel: 3
+  background: auto
+  timeout_s: 300
+  max_background: 4
+  notify_on_completion: true
+  auto_reinvoke: false
+  inherit_permissions: true
+  child_recursion_count_default: 25
+  transcript_max_chars: 20000
+webfetch:
+  enabled: true
+  timeout_seconds: 15.0
+  max_content_chars: 20000
+  max_redirects: 5
+  allowed_schemes:
+  - http
+  - https
+  block_private_hosts: true
+  denylist_hosts: []
+websearch:
+  enabled: true
+  provider: duckduckgo
+  max_results: 8
+  timeout_seconds: 15.0
+  max_snippet_chars: 500
+  region: wt-wt
+  safesearch: moderate
+  searxng_url: http://localhost:8080
+  searxng_categories: general
+shell:
+  enabled: true
+  mode: host
+  workdir: null
+  confine: false
+  allow: []
+  deny: []
+  timeout_s: 120
+  max_output_bytes: 16000
+  background: auto
+  max_background: 4
+  use_shell: true
+  shell_executable: null
+  env_passthrough:
+  - PATH
+  - LANG
+  - LC_ALL
+  - HOME
+  - USERPROFILE
+  - TEMP
+  - TMP
+  - SYSTEMROOT
+  - PYENV
+  - PYENV_ROOT
+  - PYENV_HOME
+  sandbox_launcher: null
+  sandbox_image: ''
+voice:
+  enabled: true
+  stt_backend: local
+  stt_model: base
+  stt_language: en
+  stt_api_key_env: OPENAI_API_KEY
+  stt_base_url: null
+  tts_backend: local
+  tts_model: data/voices/en_US-amy-medium.onnx
+  tts_voice: null
+  tts_api_key_env: OPENAI_API_KEY
+  tts_base_url: null
+  sample_rate: 16000
+  channels: 1
+  max_record_seconds: 60
+  input_device: null
+  output_device: null
+  max_tts_chars: 4000
+  speak_refusals: true
+  fail_open: true
+queue:
+  enabled: true
+  workers: 2
+  max_depth: 32
+  inflight_max_depth: 16
+  job_recursion_limit: 50
+  requeue_running_on_start: true
+  result_ttl_days: 7

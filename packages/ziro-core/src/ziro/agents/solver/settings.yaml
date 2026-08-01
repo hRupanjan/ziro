@@ -1,0 +1,12 @@
+meta:
+  name: Solver (subagent config)
+  description: Config layer for the solver subagent, not directly selectable.
+  enabled: false
+permissions:
+  version: '1'
+  enabled: true
+  default_action: allow
+  allow:
+  - shell:run_shell
+  ask: []
+  deny: []

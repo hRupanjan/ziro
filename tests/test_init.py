@@ -11,7 +11,7 @@ from app.cli.init import init_project
 def test_init_scaffolds_tree(tmp_path: Path) -> None:
     root = init_project(tmp_path, agent_id="assistant")
     assert root == tmp_path / ".ziro"
-    assert (root / "agents" / "assistant" / "meta.yaml").is_file()
+    assert (root / "agents" / "assistant" / "settings.yaml").is_file()  # consolidated seed
     assert (root / "agents" / "registry.yaml").is_file()
     assert (root / ".subagents").is_dir()
     assert (root / "skills").is_dir()
@@ -20,10 +20,15 @@ def test_init_scaffolds_tree(tmp_path: Path) -> None:
 
 
 def test_init_seeds_from_bundled_default(tmp_path: Path) -> None:
+    import yaml
+
     root = init_project(tmp_path, agent_id="assistant")
-    # The bundled default ships split policy YAMLs — at least agent_config should copy.
+    # The bundled default ships one consolidated settings.yaml; the seed copies it
+    # and stamps THIS agent's identity into the meta section.
     agent_dir = root / "agents" / "assistant"
-    assert (agent_dir / "agent_config.yaml").is_file()
+    settings = yaml.safe_load((agent_dir / "settings.yaml").read_text())
+    assert "persona" in settings  # persona carried from bundled default
+    assert settings["meta"]["name"] == "Assistant"  # stamped, not "Generalist"
     reg = (root / "agents" / "registry.yaml").read_text()
     assert "assistant" in reg
 

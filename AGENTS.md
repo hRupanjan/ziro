@@ -129,10 +129,14 @@ persona + running compaction summary into the system prompt each call.
   `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → bundled. Per-agent **on/off** (`enabled`),
   **model** (`meta.yaml model`, else `OPENROUTER_MODEL`), **provider** (`meta.yaml provider`, else
   `ZIRO_LLM_PROVIDER`/`openrouter`).
-- **Consolidated config (in transition)**: an agent may put all its policy in one
-  `agents/<id>/settings.yaml` (sections keyed by the file stem minus `_policy`:
-  `shell`, `permissions`, `tools`, `meta`, ...). `AgentProfile._cfg` dual-reads
-  section-wins-else-legacy-file, so split `*_policy.yaml` still work. Host-resource
+- **Consolidated config**: the **bundled agents now ship as one
+  `agents/<id>/settings.yaml`** (sections keyed by the file stem minus `_policy`:
+  `shell`, `permissions`, `tools`, `meta`, ...). `AgentProfile._section` dual-reads
+  **per layer**: at each layer it takes that layer's `settings.yaml` section if
+  present, else its legacy split file, deep-merged project > user > bundled. So
+  split `*_policy.yaml` still work AND a project split file overrides a bundled
+  settings section. Note the merge is deep (a partial override inherits unset
+  keys from lower layers), not wholesale replace. Host-resource
   knobs lift to a **layer-root** `settings.yaml`: `resources:` (subagent fan-out,
   job pool, scratch/bg-shell GC - instance wins, per-agent fallback, see
   `core/resources.py`) and a `security:` floor (`fs_deny_paths`, extend-only). MCP

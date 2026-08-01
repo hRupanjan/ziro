@@ -179,16 +179,13 @@ def test_init_flavour_seeds_and_overrides(monkeypatch, tmp_path) -> None:
 
     target = tmp_path / "target"
     root = init_project(target, flavour="myflavour")
-    # seeded from the flavour's default_agent (researcher)
-    assert (root / "agents" / "researcher" / "meta.yaml").is_file()
-    reg = yaml.safe_load((root / "agents" / "researcher" / "registry.yaml").read_text()) \
-        if (root / "agents" / "researcher" / "registry.yaml").exists() \
-        else yaml.safe_load((root / "agents" / "registry.yaml").read_text())
+    # seeded from the flavour's default_agent (researcher) as one settings.yaml
+    settings = yaml.safe_load((root / "agents" / "researcher" / "settings.yaml").read_text())
+    reg = yaml.safe_load((root / "agents" / "registry.yaml").read_text())
     assert reg["default"] == "researcher"
-    # the flavour's per-agent shell override merged in (timeout_s differs from the
-    # bundled researcher agent's own shipped default of 30, so this proves the
-    # merge happened rather than just the base file being copied unmodified)
-    shell = yaml.safe_load((root / "agents" / "researcher" / "shell_policy.yaml").read_text())
+    # the flavour's per-agent shell override merged into the settings.yaml `shell`
+    # section (a split shell_policy.yaml would be shadowed by the copied section).
+    shell = settings["shell"]
     assert shell["enabled"] is True
     assert shell["mode"] == "host"
     assert shell["timeout_s"] == 999

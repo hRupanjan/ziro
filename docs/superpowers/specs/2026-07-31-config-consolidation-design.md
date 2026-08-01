@@ -20,6 +20,14 @@ commit, suite green + mypy clean throughout):
   `ziro migrate-config`.
 - **Phase 4** - shared MCP catalog (`tools/mcp_catalog.py`,
   `resolve_agent_mcp`), per-agent `mcp` demoted to a selector.
+- **Bundled conversion** - `_section` upgraded to **per-layer** dual-read (each
+  layer contributes its settings.yaml section OR its split file, deep-merged
+  project > user > bundled); all 9 bundled agents folded to a single
+  `settings.yaml` (they now lead by example). Consequence: a partial split-file
+  override now deep-merges instead of replacing wholesale - security-safer (a
+  project cannot drop a guardrail by omission) and fixes a latent
+  `capability add` reset. `read_policy_value` reads via `_section` so a capability
+  reports the effective value. `ShellConfig.max_background` still per-agent.
 
 **Deferred (intentional, non-urgent under dual-read):**
 

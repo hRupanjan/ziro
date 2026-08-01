@@ -8,11 +8,20 @@ import pytest
 import yaml
 
 AGENTS = Path("packages/ziro-core/src/ziro/agents")
+
+
+def _settings(agent: str) -> dict:
+    """The bundled agent's consolidated settings.yaml (config consolidation)."""
+    return yaml.safe_load((AGENTS / agent / "settings.yaml").read_text()) or {}
+
+
 # Discovered from disk (not hardcoded) so a future agent directory is picked up
-# automatically instead of silently sitting outside the test's coverage.
+# automatically instead of silently sitting outside the test's coverage. Bundled
+# agents now ship one settings.yaml; a shell/subagents SECTION marks membership.
 # Path.glob("*/...") already skips dot-prefixed dirs like .subagents/.
-SHELL_AGENTS = sorted(p.parent.name for p in AGENTS.glob("*/shell_policy.yaml"))
-SUBAGENT_AGENTS = sorted(p.parent.name for p in AGENTS.glob("*/subagent_policy.yaml"))
+_AGENT_DIRS = sorted(p.parent.name for p in AGENTS.glob("*/settings.yaml"))
+SHELL_AGENTS = [a for a in _AGENT_DIRS if isinstance(_settings(a).get("shell"), dict)]
+SUBAGENT_AGENTS = [a for a in _AGENT_DIRS if isinstance(_settings(a).get("subagents"), dict)]
 DEAD_TOOLS = {
     "shell:run_shell_bg", "shell:read_shell_bg", "shell:kill_shell_bg",
 }
@@ -36,14 +45,14 @@ def test_subagent_agents_discovery_covers_known_agents():
 
 @pytest.mark.parametrize("agent", SHELL_AGENTS)
 def test_shell_policy_has_background_keys(agent):
-    cfg = yaml.safe_load((AGENTS / agent / "shell_policy.yaml").read_text())
+    cfg = _settings(agent)["shell"]
     assert cfg["background"] in {"auto", "always", "never"}
     assert cfg["timeout_s"] == 120
 
 
 @pytest.mark.parametrize("agent", SUBAGENT_AGENTS)
 def test_subagent_policy_has_background_keys(agent):
-    cfg = yaml.safe_load((AGENTS / agent / "subagent_policy.yaml").read_text())
+    cfg = _settings(agent)["subagents"]
     assert cfg["background"] in {"auto", "always", "never"}
     assert cfg["timeout_s"] == 300
     assert "enable_background" not in cfg
@@ -52,7 +61,7 @@ def test_subagent_policy_has_background_keys(agent):
 
 @pytest.mark.parametrize("agent", SHELL_AGENTS)
 def test_permissions_have_no_dead_bg_entries(agent):
-    cfg = yaml.safe_load((AGENTS / agent / "permissions.yaml").read_text())
+    cfg = _settings(agent).get("permissions") or {}
     listed = set()
     for key in ("allow", "ask", "deny", "dangerous_default_deny"):
         listed.update(cfg.get(key) or [])
@@ -60,7 +69,7 @@ def test_permissions_have_no_dead_bg_entries(agent):
 
 
 def test_default_agent_still_hitl_gates_shell():
-    cfg = yaml.safe_load((AGENTS / "default" / "permissions.yaml").read_text())
+    cfg = _settings("default")["permissions"]
     assert "shell:run_shell" in (cfg.get("ask") or [])
     allow = set(cfg.get("allow") or [])
     assert {"shell:run_shell", "shell:read_shell", "shell:kill_shell"} <= allow
