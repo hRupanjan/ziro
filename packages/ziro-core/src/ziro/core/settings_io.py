@@ -44,6 +44,26 @@ SECTION_MAP: dict[str, str] = {
 _SETTINGS = "settings.yaml"
 
 
+class _BlockDumper(yaml.SafeDumper):
+    """Dump multi-line strings as readable block literals (``|``) instead of the
+    default double-quoted ``\\n``-escaped one-liners."""
+
+
+def _represent_str(dumper: yaml.SafeDumper, data: str):
+    style = "|" if "\n" in data else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
+
+
+_BlockDumper.add_representer(str, _represent_str)
+
+
+def _dump(doc: dict) -> str:
+    return yaml.dump(
+        doc, Dumper=_BlockDumper, sort_keys=False, allow_unicode=True,
+        default_flow_style=False, width=100,
+    )
+
+
 def read_settings(agent_dir: str | Path) -> dict:
     """Parse ``<agent_dir>/settings.yaml`` (or ``{}`` when absent/empty)."""
     path = Path(agent_dir) / _SETTINGS
@@ -61,7 +81,7 @@ def write_section(agent_dir: str | Path, section: str, data: dict) -> None:
     d = Path(agent_dir)
     d.mkdir(parents=True, exist_ok=True)
     (d / _SETTINGS).write_text(
-        yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8"
+        _dump(doc), encoding="utf-8"
     )
 
 
@@ -87,7 +107,7 @@ def fold_agent_dir(
     doc = read_settings(d)
     doc.update(folded)  # folded split files win over any existing section
     (d / _SETTINGS).write_text(
-        yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8"
+        _dump(doc), encoding="utf-8"
     )
     for filename, section in SECTION_MAP.items():
         if section not in folded:
