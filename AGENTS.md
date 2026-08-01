@@ -129,6 +129,16 @@ persona + running compaction summary into the system prompt each call.
   `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → bundled. Per-agent **on/off** (`enabled`),
   **model** (`meta.yaml model`, else `OPENROUTER_MODEL`), **provider** (`meta.yaml provider`, else
   `ZIRO_LLM_PROVIDER`/`openrouter`).
+- **Consolidated config (in transition)**: an agent may put all its policy in one
+  `agents/<id>/settings.yaml` (sections keyed by the file stem minus `_policy`:
+  `shell`, `permissions`, `tools`, `meta`, ...). `AgentProfile._cfg` dual-reads
+  section-wins-else-legacy-file, so split `*_policy.yaml` still work. Host-resource
+  knobs lift to a **layer-root** `settings.yaml`: `resources:` (subagent fan-out,
+  job pool, scratch/bg-shell GC - instance wins, per-agent fallback, see
+  `core/resources.py`) and a `security:` floor (`fs_deny_paths`, extend-only). MCP
+  server defs live in a shared layer-root `mcp.servers` catalog; per-agent `mcp` is
+  a selector (`enable`/`deny` + inline). `ziro migrate-config` folds split files.
+  Design: `docs/superpowers/specs/2026-07-31-config-consolidation-design.md`.
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/

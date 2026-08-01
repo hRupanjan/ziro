@@ -3,6 +3,38 @@
 Design + phased plan. Locked with the user 2026-07-31. Supersedes the
 per-file config layout for agents and introduces an app/instance resource tier.
 
+## Status (2026-08-01)
+
+Phases 0-4 **shipped** on `feature/consolidated-settings` (TDD, each phase a
+commit, suite green + mypy clean throughout):
+
+- **Phase 0** - `AgentProfile._load_settings`/`._section`, `trust.DANGEROUS_SECTIONS`,
+  `core/resources.py` (`ResourcesConfig` + `load_resources_config`).
+- **Phase 1** - every loader takes `data=`; `AgentProfile._cfg` dual-read (section
+  wins, legacy file fallback); `meta:` from settings drives profile fields.
+- **Phase 2a** - subagent fan-out + job pool read `resources.*` (instance wins,
+  per-agent fallback) via `subagent_caps`/`job_setting`.
+- **Phase 2b** - fs security floor (`SENSITIVE_DENY_DEFAULTS` +
+  `effective_fs_deny_paths`, non-removable); scratch + bg-shell GC lift.
+- **Phase 3** - `core/settings_io.py` (`write_section`, `fold_agent_dir`) +
+  `ziro migrate-config`.
+- **Phase 4** - shared MCP catalog (`tools/mcp_catalog.py`,
+  `resolve_agent_mcp`), per-agent `mcp` demoted to a selector.
+
+**Deferred (intentional, non-urgent under dual-read):**
+
+- **Live-writer rewire** onto `write_section` (capabilities manager, flavour_apply,
+  init, manage_agents). Their split-file writes still work via dual-read and
+  `migrate-config` folds them; this is cleanup, not correctness.
+- **retry -> defaults.llm** relocation (lowest value; env + per-agent `meta.retry`
+  already work).
+- **Phase 5 (drop legacy readers)** stays next-release, so the dual-read safety
+  net remains through the transition window.
+- **Connection-pool reuse across mid-thread agent switch** (the MCP stretch) - the
+  definition-sharing win shipped; session reuse is a later optimization.
+- **`ShellConfig.max_background`** (concurrent bg-shell cap) left per-agent; a
+  candidate for `resources.background_shells` later.
+
 ## Problem
 
 Today an agent is configured by up to **22 independent YAML files** under
