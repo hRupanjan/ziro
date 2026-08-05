@@ -759,13 +759,23 @@ class TurnRunner:
         self._rebuild_graph()
 
     async def switch_provider(self, provider: str, model: str | None = None) -> None:
-        """/settings provider row: switch the active provider and land on a valid
-        model for it (``model`` if given, else the provider's compatible default).
-        A provider/model change doesn't touch the tool surface or MCP, so this
-        takes the light graph-only rebind (like /model)."""
+        """/settings provider row: switch the active provider GLOBALLY and land on
+        a valid model for it (``model`` if given, else the provider's compatible
+        default). Unlike /model (which pins the current thread), a provider change
+        writes the user env (ZIRO_LLM_PROVIDER + that provider's default model), so
+        EVERY thread that hasn't pinned its own provider follows it and the choice
+        survives a restart. No per-thread pin, so switching away and back keeps the
+        global provider. Graph-only rebind (no tool/MCP change), like /model."""
+        from ziro.state.env_store import persist_env, provider_env
+
         self.provider_override = provider
         self.model_override = model
-        self._persist_thread_llm()
+        provider, resolved_model = self._resolve_provider_model()
+        self.active_provider, self.active_model = provider, resolved_model
+        persist_env({
+            "ZIRO_LLM_PROVIDER": provider,
+            provider_env(provider)["model"]: resolved_model,
+        })
         self._rebuild_graph()
 
     async def switch_effort(self, effort: str) -> None:
