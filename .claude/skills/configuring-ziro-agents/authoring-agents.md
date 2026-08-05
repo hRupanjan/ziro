@@ -7,71 +7,98 @@ Per-file field schemas live in `config-files-reference.md`; this file is about
 
 ---
 
-## 1. The config-layer model (where files come from)
+## 1. The config-layer model (where config comes from)
 
-An agent's files are resolved **most-specific-first** across three roots, first
-existing file wins:
+An agent is one `settings.yaml` with an optional section per concern
+(`persona:`, `permissions:`, `shell:`, …). Config resolves
+**most-specific-first** across three roots:
 
 ```
-1. <project>/.ziro/agents/<id>/<file>   and  <project>/.ziro/<file>
-2. ~/.ziro/agents/<id>/<file>           and  ~/.ziro/<file>
-3. <bundled package>/ziro/agents/<id>/<file>   (always present, last)
+1. <project>/.ziro/agents/<id>/settings.yaml   and  <project>/.ziro/settings.yaml
+2. ~/.ziro/agents/<id>/settings.yaml           and  ~/.ziro/settings.yaml
+3. <bundled package>/ziro/agents/<id>/settings.yaml   (always present, last)
 ```
+
+Two rules that matter:
+- **Per section, deep-merged across layers.** Every layer that defines a section
+  contributes; the layers **deep-merge** most-specific-last. A project
+  `settings.yaml` that sets only `shell.timeout_s` inherits the rest of the
+  bundled `shell` section — you cannot silently drop a guardrail by omitting a
+  key. (This is a semantic change from the old whole-file replace.)
+- **Section or split file, per layer (dual-read).** At each layer the
+  contribution is that layer's `settings.yaml` section **or**, if absent, its
+  legacy split file (`shell_policy.yaml`, `permissions.yaml`, …). So a project
+  split `shell_policy.yaml` still overrides a bundled `shell` section. The
+  section key is the split-file name minus its `_policy`/`_servers`/`_config`
+  suffix. Run `ziro migrate-config` to fold split files into one `settings.yaml`.
 
 Consequences you can rely on:
 - **Add/override an agent without touching the package.** On an installed Ziro,
-  `mkdir -p ~/.ziro/agents/my-agent` and put `meta.yaml` (+ any other files)
-  there. Only the files you supply override; everything else falls back down the
-  chain to bundled defaults.
-- **A single file overrides just that concern.** To give the bundled `researcher`
-  a different model on your machine, create *only*
-  `~/.ziro/agents/researcher/meta.yaml` — every other researcher file still comes
-  from the package.
+  `mkdir -p ~/.ziro/agents/my-agent` and put a `settings.yaml` (with at least a
+  `meta:` section) there. Only the sections you supply override; everything else
+  falls back down the chain to bundled defaults.
+- **A single section overrides just that concern.** To give the bundled
+  `researcher` a different model on your machine, create *only* a
+  `~/.ziro/agents/researcher/settings.yaml` with a `meta:` section — every other
+  researcher section still deep-merges from the package.
 - **Project overrides** (checked-in team config) go under `<project>/.ziro/`.
 
+### App-level tier (top-level `resources` / `security` / MCP catalog)
+Host-resource ceilings, the fs security floor, and the shared MCP server catalog
+are **not per-agent** (a thread can switch agents mid-conversation). They live in
+a **layer-root** `settings.yaml` — see SKILL.md "App-level tier" and
+`config-files-reference.md`. `resources` are ceilings (a project may lower, never
+raise); `security.fs_deny_paths` is an extend-only floor.
+
 ### Trust gate (security — important)
-A *dangerous* file is **never read from an untrusted project `.ziro/` layer**:
-`permissions.yaml`, `mcp_servers.yaml`, `hooks.yaml`, `plugin_config.yaml`. So a
-random cloned project can't silently widen tool permissions, launch stdio-MCP
-subprocesses, or run shell hooks. It falls through to your `~/.ziro` / the
-bundled layer instead. Folder trust is content-hashed — editing a trusted file
-re-revokes trust until reconfirmed. Under `ZIRO_STRICT_SECURITY` or a headless
-run, dangerous surfaces fail closed. Non-dangerous files (persona, tools, fs,
-webfetch, …) load from a project layer regardless.
+A *dangerous* **section** is **never read from an untrusted project `.ziro/`
+layer**: `permissions`, `mcp`, `hooks`, `plugins` (and the app-level `resources`
+block). So a random cloned project can't silently widen tool permissions, launch
+stdio-MCP subprocesses, run shell hooks, or raise host-resource caps. It falls
+through to your `~/.ziro` / the bundled layer instead. Folder trust is
+content-hashed — editing a trusted file re-revokes trust until reconfirmed. Under
+`ZIRO_STRICT_SECURITY` or a headless run, dangerous surfaces fail closed.
+Non-dangerous sections (persona, tools, fs, webfetch, …) load from a project
+layer regardless.
 
 ---
 
 ## 2. Anatomy of an agent
 
-`packages/ziro-core/src/ziro/agents/<id>/` (or the layer of your setup) holds:
+`packages/ziro-core/src/ziro/agents/<id>/settings.yaml` (or the layer of your
+setup) holds one optional **section** per concern. The **Legacy file** column is
+the dual-read split file equivalent (section key = file name minus suffix):
 
-| File | Purpose |
-|---|---|
-| `meta.yaml` | Identity, `model`, `provider`, `enabled`, `retry` |
-| `agent_config.yaml` | Persona (`intro`/`system_prompt`/`soul_prompt`/`fallback_messages`) |
-| `tool_policy.yaml` | `core_tools`, discovery limits, tool-round budgets |
-| `permissions.yaml` | allow/deny/ask over tool globs |
-| `guardrails_policy.yaml` | input/output safety backends + rules |
-| `mcp_servers.yaml` | external MCP servers |
-| `compaction_policy.yaml` | long-conversation compression |
-| `subagent_policy.yaml` | spawn limits + allowed children |
-| `modes_policy.yaml` | operating modes (plan/auto/ask) |
-| `webfetch_policy.yaml` / `shell_policy.yaml` / `fs_policy.yaml` | capability tools |
-| `handoff_policy.yaml` / `clarify_policy.yaml` | HITL tools |
-| `attachment_policy.yaml` / `voice_policy.yaml` / `queue_policy.yaml` | I/O features |
-| `memory_policy.yaml` | fact extraction + project memory |
-| `plugin_config.yaml` | which plugins the agent may surface |
-| `hooks.yaml` | lifecycle interception |
+| Section | Legacy file | Purpose |
+|---|---|---|
+| `meta` | `meta.yaml` | Identity, `model`, `provider`, `enabled`, `retry` |
+| `persona` | `agent_config.yaml` | Persona (`intro`/`system_prompt`/`soul_prompt`/`fallback_messages`) |
+| `tools` | `tool_policy.yaml` | `core_tools`, discovery limits, tool-round budgets |
+| `permissions` | `permissions.yaml` | allow/deny/ask over tool globs |
+| `guardrails` | `guardrails_policy.yaml` | input/output safety backends + rules |
+| `mcp` | `mcp_servers.yaml` | selector over the shared MCP catalog + inline servers |
+| `compaction` | `compaction_policy.yaml` | long-conversation compression |
+| `subagents` | `subagent_policy.yaml` | spawn limits + allowed children |
+| `modes` | `modes_policy.yaml` | operating modes (plan/auto/ask) |
+| `webfetch` / `shell` / `fs` | `webfetch_policy.yaml` / `shell_policy.yaml` / `fs_policy.yaml` | capability tools |
+| `handoff` / `clarify` | `handoff_policy.yaml` / `clarify_policy.yaml` | HITL tools |
+| `attachments` / `voice` / `queue` | `attachment_policy.yaml` / `voice_policy.yaml` / `queue_policy.yaml` | I/O features |
+| `memory` | `memory_policy.yaml` | fact extraction + project memory |
+| `plugins` | `plugin_config.yaml` | which plugins the agent may surface |
+| `hooks` | `hooks.yaml` | lifecycle interception |
 
-Only `meta.yaml` is really needed to *have* an agent — everything else defaults.
-`registry.yaml` (in the `agents/` root) records the default agent id.
+Only a `meta:` section is really needed to *have* an agent — every other section
+defaults. `registry.yaml` (in the `agents/` root) records the default agent id.
+Host-resource ceilings and the MCP catalog are **not** here — they are app-level
+(§1, layer-root `settings.yaml`).
 
 ---
 
-## 3. Writing a persona (`agent_config.yaml`)
+## 3. Writing a persona (the `persona` section)
 
-Four fields, each with a **distinct** job. Getting the division right is the
-whole craft:
+Four fields, each with a **distinct** job, under the `persona:` section of
+`settings.yaml` (or a `agent_config.yaml` split file). Getting the division right
+is the whole craft:
 
 ```yaml
 # The one-line identity that OPENS the system prompt. Overrides the generic
@@ -146,23 +173,27 @@ Then edit `agent_config.yaml` (persona) and any policy files you want to differ
 from the seed. Delete a policy file to fall back to library defaults.
 
 ### Option B — by hand (installed Ziro, or a custom layer)
-Minimum viable agent is two files:
+Minimum viable agent is one file with two sections:
 ```
-~/.ziro/agents/my-agent/meta.yaml
-~/.ziro/agents/my-agent/agent_config.yaml
+~/.ziro/agents/my-agent/settings.yaml
 ```
-`meta.yaml`:
 ```yaml
-name: My Agent
-description: What this agent is for.
-enabled: true
-model: claude-sonnet-4-5      # match the provider's naming
-provider: anthropic           # omit → global default provider
+meta:
+  name: My Agent
+  description: What this agent is for.
+  enabled: true
+  model: claude-sonnet-4-5      # match the provider's naming
+  provider: anthropic           # omit → global default provider
+persona:
+  system_prompt: |
+    <the persona — see section 3>
+  soul_prompt: |
+    <compact durable identity>
 ```
-`agent_config.yaml`: the persona (section 3). Add only the policy files you need
-to change from defaults — e.g. a `tool_policy.yaml` to pick `core_tools`, a
-`permissions.yaml` to lock down, a `mcp_servers.yaml` to connect servers. Every
-omitted file uses built-in defaults.
+Add only the sections you need to change from defaults — e.g. `tools:` to pick
+`core_tools`, `permissions:` to lock down, `mcp:` to select servers. Every
+omitted section uses built-in defaults. (Split files like `agent_config.yaml`
+still work per-layer via dual-read if you prefer them.)
 
 To make it selectable as the *default*, set it in the `agents/registry.yaml` of
 your layer (or `manage_agents set-default`).

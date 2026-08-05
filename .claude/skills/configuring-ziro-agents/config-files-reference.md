@@ -1,17 +1,31 @@
 # Ziro config files — full reference
 
-Per-agent files resolve **most-specific-first** across three roots (first hit
-wins): `<project>/.ziro/agents/<id>/` → `~/.ziro/agents/<id>/` → the bundled
-package (`packages/ziro-core/src/ziro/agents/<id>/` in a source checkout). Edit
-the layer that matches your setup — see `authoring-agents.md` §1. Every file is
-optional: absent at every layer ⇒ built-in defaults for that concern. Indent with
-two spaces, never tabs.
+An agent is one **`settings.yaml`** with an optional **section** per concern.
+Config resolves **most-specific-first** across three roots and **deep-merges each
+section** most-specific-last: `<project>/.ziro/agents/<id>/` →
+`~/.ziro/agents/<id>/` → the bundled package
+(`packages/ziro-core/src/ziro/agents/<id>/` in a source checkout). Edit the layer
+that matches your setup — see `authoring-agents.md` §1. Every section is optional:
+absent at every layer ⇒ built-in defaults for that concern. Indent two spaces,
+never tabs.
+
+Each heading below names a **split file** (e.g. `shell_policy.yaml`). That file
+is still read per-layer via **dual-read**, but the same content now lives as a
+`settings.yaml` **section** whose key is the file name minus its
+`_policy`/`_servers`/`_config` suffix (`shell_policy.yaml` → `shell:`,
+`mcp_servers.yaml` → `mcp:`, `agent_config.yaml` → `persona:`,
+`plugin_config.yaml` → `plugins:`, `meta.yaml` → `meta:`). So this whole file
+doubles as the per-**section** reference — read a heading's body, nest it under
+its section key. Run `ziro migrate-config` to fold split files into `settings.yaml`.
+
+Host-resource ceilings, the fs security floor, and the shared MCP server catalog
+are **app-level**, not per-agent — see **"App-level tier"** at the bottom.
 
 For authoring *workflows* (personas, subagents, flavours, code-first), see
-`authoring-agents.md`. This file is the per-file field reference.
+`authoring-agents.md`. This file is the per-section/per-file field reference.
 
 Legend: **(default OFF)** = the feature does nothing until you add/enable the
-file. **(default ON)** = shipped enabled unless you set `enabled: false`.
+section. **(default ON)** = shipped enabled unless you set `enabled: false`.
 
 ---
 
@@ -133,32 +147,32 @@ the backend errors; `false` = block on error.
 
 ---
 
-## mcp_servers.yaml — external MCP tool servers  (default: none)
+## mcp — MCP servers: shared catalog + per-agent selector  (default: none)
+
+Server **definitions** are a workspace resource, so they live **once** in the
+`mcp.servers` catalog of a **layer-root** `settings.yaml` (bundled, plugin, and
+project catalogs merge into one; `${VAR}` interpolated). See "App-level tier"
+below for the catalog schema. The per-agent `mcp` section is a **selector** over
+that catalog:
 
 ```yaml
-servers:
-  github:
-    transport: stdio                 # stdio | sse | streamable_http | websocket
-    command: npx
-    args: ["-y", "@modelcontextprotocol/server-github"]
-    allowlist: []                    # optional: only surface these raw tool names; empty = all
-    enabled: true
-  github-pat:                        # static-header auth (Bearer PAT)
-    transport: streamable_http
-    url: "https://api.githubcopilot.com/mcp/"
-    headers: { Authorization: "Bearer ${GITHUB_TOKEN}" }
-    timeout_s: 90                    # per-call timeout (default 60; 0 disables the bound)
-    enabled: false
-  linear:                            # OAuth-protected example
-    transport: streamable_http
-    url: "https://mcp.linear.app/mcp"
-    auth: { type: oauth, client_id: "${LINEAR_CLIENT_ID}", flow: auto }
-    enabled: true
+# agents/<id>/settings.yaml
+mcp:
+  enable: [github, "team-*"]   # globs over catalog ids; no enable → NOTHING surfaces
+  deny: []                     # globs subtracted after enable
+  servers: {}                  # optional inline PRIVATE servers for just this agent
+                               #   (same schema as a catalog entry; wins an id clash)
 ```
-`${VAR}` interpolates from `~/.ziro/.env`. Server failures are non-fatal. MCP
-tools are deferred (discovered, not auto-bound). Manage live with `/mcp` /
-Ctrl+O in the TUI. `timeout_s` matters for remote servers — they reconnect on
-every call, so a slow/unreachable one would otherwise freeze the turn.
+
+Dual-read compatibility: a plain `mcp_servers.yaml` split file that lists
+`servers:` directly still works — for that agent it is **both** catalog and
+selection (every listed server surfaces), the pre-consolidation behavior.
+
+`${VAR}` interpolates from `~/.ziro/.env`. An untrusted project's catalog is
+ignored wholesale. Server failures are non-fatal. MCP tools are deferred
+(discovered, not auto-bound). Manage live with `/mcp` / Ctrl+O in the TUI.
+Per-server `timeout_s` matters for remote servers — they reconnect on every
+call, so a slow/unreachable one would otherwise freeze the turn.
 **Filesystem and web search are native now** (`fs:*` / `fs_write:*` +
 `websearch:web_search`); the old filesystem and Tavily MCP entries are gone.
 
@@ -508,6 +522,10 @@ job_recursion_limit: 50        # recursion_limit passed to a job's run
 requeue_running_on_start: true # recover orphaned RUNNING jobs after a crash
 result_ttl_days: 7             # reap DONE/ERROR job rows older than this
 ```
+The pool-sizing knobs (`workers`, `max_depth`, `inflight_max_depth`,
+`job_recursion_limit`, `result_ttl_days`) are superseded by the app-level
+`resources.jobs` block when it sets them (a thread switches agents, so the pool is
+instance-wide); this per-agent section is the fallback. `enabled` stays per-agent.
 
 ---
 
@@ -544,6 +562,70 @@ fallback: true                 # if no AGENTS.md, fall back to CLAUDE.md
 ```
 Injected top-level turns only, after persona, before memories. Counts against the
 compaction budget as fixed system content.
+
+---
+
+## App-level tier — layer-root `settings.yaml` (`resources` / `security` / MCP catalog)
+
+Not per-agent. These bound the **whole application** (a thread can switch agents
+mid-conversation) and live in a **layer-root** `settings.yaml`
+(`<project>/.ziro/settings.yaml`, `~/.ziro/settings.yaml`, or bundled):
+
+```yaml
+resources:                   # CEILINGS: a project layer may LOWER, never raise; the whole
+                             #   block is ignored from an UNTRUSTED project. Unset knob → falls
+                             #   back to the matching per-agent section (subagents/queue/fs).
+  subagents:
+    max_parallel: 3          # dispatch_subagents fan-out semaphore
+    max_background: 4        # concurrent detached children
+  jobs:                      # background worker queue (was queue_policy.yaml, per-agent)
+    workers: 2
+    max_depth: 32
+    inflight_max_depth: 16
+    job_recursion_limit: 50
+    result_ttl_days: 7
+  scratch:                   # tmp:// per-thread scratchpad GC / quota (was fs_policy.yaml)
+    ttl_days: 7
+    clear_on_resume: false
+    max_scratch_bytes: 268435456   # 256 MB / thread
+  background_shells:         # durable background-shell GC (was shell_policy.yaml)
+    ttl_hours: 24
+    persist_default: false
+security:
+  fs_deny_paths: ["build_secrets/*"]   # FLOOR: ADDED to the shipped non-removable secret
+                                       #   denials; a project/agent can tighten, never open a hole
+mcp:
+  servers:                   # the SHARED catalog — server definitions live here ONCE
+    github:
+      transport: stdio       # stdio | sse | streamable_http | websocket
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-github"]
+      env: { GITHUB_TOKEN: ${GITHUB_TOKEN} }
+      allowlist: []          # optional: only surface these raw tool names; empty = all
+      enabled: true
+    github-pat:              # static-header auth (Bearer PAT)
+      transport: streamable_http
+      url: "https://api.githubcopilot.com/mcp/"
+      headers: { Authorization: "Bearer ${GITHUB_TOKEN}" }
+      timeout_s: 90          # per-call timeout (default 60; 0 disables the bound)
+      enabled: false
+    linear:                  # OAuth-protected example
+      transport: streamable_http
+      url: "https://mcp.linear.app/mcp"
+      auth: { type: oauth, client_id: "${LINEAR_CLIENT_ID}", flow: auto }
+      enabled: true
+```
+
+- **`resources`** are host-resource ceilings. A project may lower a knob but never
+  raise it above the user layer, and an untrusted project's block is dropped
+  entirely. Where a knob is unset the consumer falls back to the legacy per-agent
+  field (`subagents`/`queue`/`fs` section), so old configs keep working.
+- **`security.fs_deny_paths`** is the symmetric floor: it only ever ADDS to the
+  shipped secret denials, so a project (or an agent's own `fs` section) can tighten
+  what the fs tools refuse but never subtract from the non-removable baseline.
+- **`mcp.servers`** is the shared catalog each agent's `mcp` selector draws from
+  (see the `mcp` section above). Bundled + plugin + project catalogs merge;
+  `${VAR}` interpolates from `.env`; an untrusted project catalog is ignored.
 
 ---
 
