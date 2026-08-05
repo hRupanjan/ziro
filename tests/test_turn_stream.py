@@ -152,6 +152,29 @@ def test_state_answer_suppressed_when_already_streamed():
     assert s.on_state({"messages": [ai]}) == []
 
 
+def test_baseline_suppresses_prior_turn_tool_events():
+    # values snapshots carry the whole persisted thread. Messages present at turn
+    # start (prior turns) are seeded as seen, so only THIS turn's new tool events
+    # emit — no cross-turn replay of earlier tool cards.
+    prior_ai = _Msg(type="ai", id="a1",
+                    tool_calls=[{"id": "c1", "name": "read_file", "args": {"path": "a.py"}}])
+    prior_tool = _Msg(type="tool", id="t1", tool_call_id="c1", name="read_file",
+                      status="success", content="ok")
+    s = TurnStream(baseline=[prior_ai, prior_tool])
+    new_ai = _Msg(type="ai", id="a2",
+                  tool_calls=[{"id": "c2", "name": "grep", "args": {"pattern": "x"}}])
+    ev = s.on_state({"messages": [prior_ai, prior_tool, new_ai]})
+    assert ev == [StreamEvent(kind="tool_start", id="c2", name="grep", args="x")]
+
+
+def test_baseline_suppresses_prior_answer_but_keeps_new():
+    prior_ai = _Msg(type="ai", id="a1", content="old answer")
+    s = TurnStream(baseline=[prior_ai])
+    new_ai = _Msg(type="ai", id="a2", content="new answer")
+    ev = s.on_state({"messages": [prior_ai, new_ai]})
+    assert ev == [StreamEvent(kind="answer", text="new answer")]
+
+
 def test_args_secret_is_redacted():
     ai = _Msg(type="ai", id="m1",
               tool_calls=[{"id": "c1", "name": "call", "args": {"api_key": "sk-secret"}}])

@@ -2299,7 +2299,12 @@ class ZiroTUI(App):
         # manages them too.
         self._busy = True
         self._turn_active = True
-        self._stream = TurnStream()
+        # Seed the stream with the thread's messages so far, so the values snapshots
+        # (which carry the whole persisted thread) surface only THIS turn's new
+        # tool/answer events — never replay prior turns. get_state_messages is
+        # fail-safe ([] on miss), so a fresh thread just starts with an empty baseline.
+        prior = await self.runner.get_state_messages() if self.runner is not None else []
+        self._stream = TurnStream(baseline=prior)
         self._reasoning_t0 = None
         self._answer_committed = False
         self.query_one(WorkingIndicator).start("Agent working…  ·  Ctrl+S to stop")

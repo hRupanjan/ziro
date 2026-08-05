@@ -37,8 +37,11 @@ class StreamEvent:
 
 
 class TurnStream:
-    def __init__(self) -> None:
-        self._seen: set[str] = set()  # message keys already turned into tool events
+    def __init__(self, baseline: "list[Any] | None" = None) -> None:
+        # Seed messages already present at turn start (prior turns' persisted
+        # history) as seen: values snapshots carry the whole thread, so without this
+        # every earlier turn's tool cards and answer would replay on the next turn.
+        self._seen: set[str] = {_key(m) for m in (baseline or [])}
         self._answer_streamed = False  # any answer delta seen this turn (state fallback guard)
         self._in_think = False  # inside an inline <think>...</think> block (streaming)
         self._think_carry = ""  # buffered tail that may be a partial <think>/</think> tag
