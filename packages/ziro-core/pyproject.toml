@@ -30,7 +30,7 @@ dependencies = [
     "langchain-postgres~=0.0.17",
     "faiss-cpu~=1.14.2",
     "langchain-text-splitters~=1.1.2",
-    "pypdf~=6.13.3",
+    "pypdf>=6.13.3,<6.16.0",
     "aiosqlite~=0.22.1",
     "langgraph-checkpoint-sqlite~=3.1.0",
     "psycopg[binary]~=3.3.4",
@@ -55,7 +55,7 @@ guardrails-local = [
 ]
 voice-local = [
     "faster-whisper~=1.2.1",
-    "piper-tts~=1.4.2",
+    "piper-tts>=1.4.2,<1.7.0",
     "sounddevice~=0.5.5",
 ]
 all = ["ziro-core[guardrails-local,voice-local]"]

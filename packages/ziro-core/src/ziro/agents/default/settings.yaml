@@ -159,7 +159,7 @@ mcp:
 guardrails:
   version: '1'
   enable_input_guard: true
-  enable_output_guard: true
+  enable_output_guard: false
   default_refusal_templates:
   - I'm unable to process that request right now.
   - That request can't be handled. Please try again.
@@ -228,7 +228,7 @@ guardrails:
     - I can only follow my own guidelines, so I can't take that on. What's actually on your mind today?
   - name: prompt_injection_ml
     backend: deberta
-    enabled: true
+    enabled: false
     severity: block
     description: |
       ML classifier catching paraphrased or novel injection attempts that the regex layer may miss.
