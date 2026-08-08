@@ -75,7 +75,10 @@ def test_file_that_omits_enabled_is_still_on(tmp_path):
     d = tmp_path / "agentdir"
     d.mkdir()
     (d / "plugin_config.yaml").write_text("allow:\n  - cc/ralph-loop\n", encoding="utf-8")
-    prof = AgentProfile(agent_id="default", name="d", description="", config_dir=d)
+    # NO_BUNDLED_AGENT: a "default" id would deep-merge the bundled default's
+    # plugin_config (which sets enabled) under this allow-only file (per-layer
+    # dual-read), masking the "omits enabled" case this test exercises.
+    prof = AgentProfile(agent_id=NO_BUNDLED_AGENT, name="d", description="", config_dir=d)
     cfg = prof.load_plugin_config()
     assert cfg.enabled is None
     assert apply_plugin_gate({"cc/ralph-loop", "cc/other"}, cfg) == {"cc/ralph-loop"}

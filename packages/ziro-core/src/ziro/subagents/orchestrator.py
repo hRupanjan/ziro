@@ -436,7 +436,10 @@ async def run_subagents(
     toward the per-thread cap via the shared ``state["subagent_runs"]`` length plus
     its index, so the batch cannot blow past ``max_spawns_per_thread``.
     """
-    sem = asyncio.Semaphore(max(1, policy.max_parallel))
+    from ziro.core.resources import subagent_caps
+
+    max_parallel, _ = subagent_caps(policy)
+    sem = asyncio.Semaphore(max(1, max_parallel))
     base_used = len(state.get("subagent_runs", []) or [])
 
     async def _one(i: int, t: dict) -> SubagentRunResult:
@@ -601,7 +604,10 @@ def start_background_subagent(
         # run_subagent is looked up on the module at call time so tests that
         # monkeypatch it keep working.
         if gate_parallel:
-            async with _thread_sem(thread_id, policy.max_parallel):
+            from ziro.core.resources import subagent_caps
+
+            max_parallel, _ = subagent_caps(policy)
+            async with _thread_sem(thread_id, max_parallel):
                 holder[0].mark_running()
                 return await run_subagent(
                     agent_id, task, state=snapshot, config=config,

@@ -72,6 +72,109 @@ def test_seen_messages_not_re_emitted():
     assert len(first) == 1 and second == []
 
 
+def test_streamed_inline_think_routes_to_reasoning():
+    # minimax-m3 streams content as one chunk: <think>...</think> then answer.
+    # The <think> block must go to reasoning; only the answer reaches the (markdown)
+    # answer widget — otherwise CommonMark folds the whole thing into one HTML block
+    # and rich.markdown renders it blank.
+    s = TurnStream()
+    ev = s.on_token((_Chunk(content="<think> weigh it </think>\nHey!"), _AGENT))
+    assert ev == [
+        StreamEvent(kind="reasoning", text=" weigh it "),
+        StreamEvent(kind="answer", text="\nHey!"),
+    ]
+
+
+def test_streamed_think_tag_split_across_deltas():
+    # The opening/closing tags can straddle chunk boundaries; the parser must buffer
+    # the partial tag and never leak "<thi" into the answer.
+    s = TurnStream()
+    out: list[StreamEvent] = []
+    for piece in ["<thi", "nk>reason", "ing</thin", "k>answer"]:
+        out += s.on_token((_Chunk(content=piece), _AGENT))
+    reasoning = "".join(e.text for e in out if e.kind == "reasoning")
+    answer = "".join(e.text for e in out if e.kind == "answer")
+    assert reasoning == "reasoning"
+    assert answer == "answer"
+
+
+def test_streamed_plain_answer_with_literal_lt_not_swallowed():
+    # A literal '<' that is NOT a think tag must pass through as answer.
+    s = TurnStream()
+    out: list[StreamEvent] = []
+    for piece in ["a <", " b"]:
+        out += s.on_token((_Chunk(content=piece), _AGENT))
+    assert "".join(e.text for e in out if e.kind == "answer") == "a < b"
+
+
+def test_final_answer_from_state_when_not_streamed():
+    # Non-streaming OpenAI-compatible endpoints (e.g. OpenCode Go / minimax-m3)
+    # emit no token deltas; the completed answer arrives only in the values
+    # snapshot. Without a state fallback the agent turn renders blank.
+    ai = _Msg(type="ai", id="m1", content="Hey! What can I help you with today?")
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert ev == [StreamEvent(kind="answer", text="Hey! What can I help you with today?")]
+
+
+def test_state_fallback_emits_only_terminal_answer_not_history():
+    # values snapshots carry the full persisted thread. The non-stream fallback must
+    # surface ONLY the final assistant message, never replay earlier turns' answers
+    # (a fresh TurnStream per turn has an empty _seen, so history must be excluded
+    # structurally, not by dedup).
+    msgs = [
+        _Msg(type="human", id="h1", content="hi"),
+        _Msg(type="ai", id="a1", content="first answer"),
+        _Msg(type="human", id="h2", content="again"),
+        _Msg(type="ai", id="a2", content="second answer"),
+    ]
+    ev = TurnStream().on_state({"messages": msgs})
+    assert ev == [StreamEvent(kind="answer", text="second answer")]
+
+
+def test_inline_think_block_splits_to_reasoning():
+    # minimax-m3 embeds chain-of-thought inline as <think>...</think> in content,
+    # not in a separate reasoning_content field.
+    ai = _Msg(type="ai", id="m1",
+              content="<think> weigh it </think> Hey! What can I help you with today?")
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert ev == [
+        StreamEvent(kind="reasoning", text="weigh it"),
+        StreamEvent(kind="answer", text="Hey! What can I help you with today?"),
+    ]
+
+
+def test_state_answer_suppressed_when_already_streamed():
+    # Streaming provider already painted the answer via on_token → the values
+    # snapshot must NOT re-emit it (no double text).
+    s = TurnStream()
+    s.on_token((_Chunk(content="Hello "), _AGENT))
+    ai = _Msg(type="ai", id="m1", content="Hello ")
+    assert s.on_state({"messages": [ai]}) == []
+
+
+def test_baseline_suppresses_prior_turn_tool_events():
+    # values snapshots carry the whole persisted thread. Messages present at turn
+    # start (prior turns) are seeded as seen, so only THIS turn's new tool events
+    # emit — no cross-turn replay of earlier tool cards.
+    prior_ai = _Msg(type="ai", id="a1",
+                    tool_calls=[{"id": "c1", "name": "read_file", "args": {"path": "a.py"}}])
+    prior_tool = _Msg(type="tool", id="t1", tool_call_id="c1", name="read_file",
+                      status="success", content="ok")
+    s = TurnStream(baseline=[prior_ai, prior_tool])
+    new_ai = _Msg(type="ai", id="a2",
+                  tool_calls=[{"id": "c2", "name": "grep", "args": {"pattern": "x"}}])
+    ev = s.on_state({"messages": [prior_ai, prior_tool, new_ai]})
+    assert ev == [StreamEvent(kind="tool_start", id="c2", name="grep", args="x")]
+
+
+def test_baseline_suppresses_prior_answer_but_keeps_new():
+    prior_ai = _Msg(type="ai", id="a1", content="old answer")
+    s = TurnStream(baseline=[prior_ai])
+    new_ai = _Msg(type="ai", id="a2", content="new answer")
+    ev = s.on_state({"messages": [prior_ai, new_ai]})
+    assert ev == [StreamEvent(kind="answer", text="new answer")]
+
+
 def test_args_secret_is_redacted():
     ai = _Msg(type="ai", id="m1",
               tool_calls=[{"id": "c1", "name": "call", "args": {"api_key": "sk-secret"}}])

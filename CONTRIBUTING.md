@@ -132,10 +132,12 @@ the system prompt before each call.
 
 ### Subsystem map
 
-Each of these is one folder with its own policy YAML. Internals and invariants
-are in [AGENTS.md](AGENTS.md); this is the index.
+Each of these is one folder. The "Config" column names its section in an agent's
+`settings.yaml` (the file-name stem minus `_policy`/`_servers`/`_config`); the old
+split file of the same name still resolves via the per-layer dual-read. Internals
+and invariants are in [AGENTS.md](AGENTS.md); this is the index.
 
-| Area | Code | Policy file |
+| Area | Code | Config (settings.yaml section / legacy file) |
 |---|---|---|
 | Graph and state machine | `ziro/graph/` | `guardrails_policy.yaml` |
 | Agent profiles and flavours | `ziro/core/agent_profiles.py`, `ziro/flavours/` | `meta.yaml`, `flavour.yaml` |

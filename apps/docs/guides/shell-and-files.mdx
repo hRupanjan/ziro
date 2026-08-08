@@ -6,25 +6,51 @@ keywords: ["run_shell", "sandbox", "bash", "read_file", "write_file", "deny_path
 ---
 
 This page will cover the two local-execution surfaces. For `run_shell`: the
-`shell_policy.yaml` master flag (off by default, so the tool is never registered
-until you opt in), host mode versus Docker sandbox mode and its launcher
-template, the cross-platform bash interpreter that tokenizes pipes and heredocs
-identically on Windows and POSIX, optional persistent per-thread bash sessions
-that keep `cd` and environment changes across calls, the non-removable denylist
-and optional `confine` cwd containment, the timeout with process-tree kill,
-environment scrubbing via `env_passthrough`, and the audit log written to
-`data/audit/shell-audit.jsonl`. For the filesystem tools: the read-only `fs`
-namespace (`read_file`, `grep`, `glob_files`) and the separately namespaced
-`fs_write` (`write_file`, `edit_file`), path confinement to the project root, the
-`tmp://` scratchpad, gitignore honouring, and the `deny_paths` list that hard-
-refuses secrets, policy files, and git internals for both reads and writes.
+`shell` section of `settings.yaml` (was `shell_policy.yaml`) master flag (off by
+default, so the tool is never registered until you opt in), host mode versus
+Docker sandbox mode and its launcher template, the cross-platform bash
+interpreter that tokenizes pipes and heredocs identically on Windows and POSIX,
+optional persistent per-thread bash sessions that keep `cd` and environment
+changes across calls, the non-removable denylist and optional `confine` cwd
+containment, the timeout with process-tree kill, environment scrubbing via
+`env_passthrough`, and the audit log written to `data/audit/shell-audit.jsonl`.
+For the filesystem tools: the read-only `fs` namespace (`read_file`, `grep`,
+`glob_files`) and the separately namespaced `fs_write` (`write_file`,
+`edit_file`), path confinement to the project root, the `tmp://` scratchpad,
+gitignore honouring, and the `fs` section's `deny_paths` list that hard-refuses
+secrets, policy files, and git internals for both reads and writes.
+
+The shipped `fs` `deny_paths` are a **non-removable security floor**: an agent's
+own `deny_paths`, and the layer-root `security.fs_deny_paths` list, only ever
+**add** to the shipped secret denials, so a project can tighten what is refused
+but never open a hole in it.
+
+Two garbage-collection knobs that used to live on the agent are now host
+resources in a layer-root `settings.yaml`, because they bound the machine rather
+than a persona: scratchpad GC and quota (`resources.scratch`, with `ttl_days`,
+`clear_on_resume`, `max_scratch_bytes`) and durable background-shell GC
+(`resources.background_shells`, with `ttl_hours`, `persist_default`). Where a
+knob is unset there it falls back to the agent's `fs` / `shell` section.
+
+```yaml
+# <layer>/settings.yaml
+resources:
+  scratch:
+    ttl_days: 7
+    max_scratch_bytes: 268435456
+  background_shells:
+    ttl_hours: 24
+security:
+  fs_deny_paths: []   # ADDED to the shipped secret denials, never subtractable
+```
 
 <Note>
-  This page is in progress. The shipped `shell_policy.yaml` and `fs_policy.yaml`
-  files are fully commented and are the best reference until it lands.
+  This page is in progress. The shipped `shell` and `fs` sections are fully
+  commented and are the best reference until it lands. Legacy split
+  `shell_policy.yaml` and `fs_policy.yaml` files still resolve at each layer.
 </Note>
 
 See [Tool permissions](/guides/permissions) for the approval gate in front of
-`run_shell`, [Configuration](/guides/configuration) for a real `fs_policy.yaml`
+`run_shell`, [Configuration](/guides/configuration) for a real `fs` section
 including `deny_paths`, and [Tools](/concepts/tools) for how deferred tools are
 discovered and activated.

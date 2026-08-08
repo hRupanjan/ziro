@@ -264,8 +264,23 @@ def _policy_path(ctx: CapabilityContext, patch: PolicyPatch) -> Path:
 
 
 def read_policy_value(ctx: CapabilityContext, patch: PolicyPatch) -> Any:
-    """Read the current flag through the SAME path the flip writes; fall back to the
-    layer chain (via the profile resolver) when the project layer has no copy yet."""
+    """Read the current flag as the runtime sees it. For an agent-scoped patch this
+    is the per-layer merged section (``_section``) — which reflects BOTH the shipped
+    ``settings.yaml`` value AND a flip the manager writes (a writable-layer split
+    file is merged over the bundled section by the dual-read), so a capability
+    reports enabled exactly when the flip would be a no-op. Falls back to the
+    direct file read for project-default scope or a profile without ``_section``
+    (e.g. a test double)."""
+    if patch.scope == "agent":
+        section = _section_for(patch.policy_file)
+        get_section = getattr(ctx.profile, "_section", None)
+        if section is not None and callable(get_section):
+            try:
+                merged = get_section(section)
+                if merged is not None:
+                    return _get_dotted(merged, patch.key)
+            except Exception:  # noqa: BLE001 — fall through to the file read
+                pass
     path = _policy_path(ctx, patch)
     if not path.exists():
         try:
@@ -275,6 +290,12 @@ def read_policy_value(ctx: CapabilityContext, patch: PolicyPatch) -> Any:
     if not path.exists():
         return None
     return _get_dotted(_read_yaml(path), patch.key)
+
+
+def _section_for(policy_file: str) -> str | None:
+    from ziro.core.settings_io import SECTION_MAP
+
+    return SECTION_MAP.get(policy_file)
 
 
 def _is_pipx() -> bool:

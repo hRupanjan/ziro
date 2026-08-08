@@ -71,8 +71,9 @@ tool surface. See [Tools](/concepts/tools).
 
 ### MCP servers
 
-External MCP servers declared in an agent's `mcp_servers.yaml` load at startup over
-`stdio`, `sse`, `streamable_http`, or `websocket`, with OAuth support. Their tools
+External MCP servers, defined once in the shared `mcp.servers` catalog and selected
+per agent by the `mcp` section, load at startup over `stdio`, `sse`,
+`streamable_http`, or `websocket`, with OAuth support. Their tools
 register under the server name as a namespace and enter the same deferred-discovery
 surface as local tools. A live manager holds a persistent session per server so tool
 calls reuse it, and server failures are non-fatal. See [MCP](/guides/mcp).
@@ -88,7 +89,7 @@ until it is needed. Skills reach the agent from three sources, each tagged in th
 ### Guardrails
 
 Input and output guards run as conditional graph nodes, toggled per agent by
-`guardrails_policy.yaml`. Backends include deterministic regex prompt-injection
+the `guardrails` section. Backends include deterministic regex prompt-injection
 patterns, a HuggingFace classifier, Presidio PII detection, Llama Guard content
 safety, and any OpenAI-compatible endpoint for LLM-based evaluation. Rules are YAML,
 so adding one needs no code. If a guard blocks, the graph routes straight to a

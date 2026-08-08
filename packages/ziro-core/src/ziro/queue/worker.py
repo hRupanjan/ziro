@@ -24,6 +24,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.store.base import BaseStore
 from loguru import logger
 
+from ziro.core.resources import job_setting
 from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
 
 
@@ -112,7 +113,9 @@ class WorkerPool:
         self._reg = registry
         self._store = store
         self._cp = checkpointer
-        self._queue: asyncio.Queue[QueuedJob] = asyncio.Queue(maxsize=cfg.max_depth)
+        self._queue: asyncio.Queue[QueuedJob] = asyncio.Queue(
+            maxsize=job_setting(cfg, "max_depth")
+        )
         self._workers: list[asyncio.Task] = []
         # flavour-core: serializes the per-job flavour-sensitive BUILD window (see
         # _run_one). The active flavour is a process-global; with workers > 1, two
@@ -170,7 +173,7 @@ class WorkerPool:
                 # flavour (Phase C), matching the TurnRunner/ChatSession config.
                 "flavour": job.flavour,
             },
-            "recursion_limit": self._cfg.job_recursion_limit,
+            "recursion_limit": job_setting(self._cfg, "job_recursion_limit"),
         }
         return agent_id, cfg
 
@@ -301,7 +304,7 @@ class WorkerPool:
                     job, JobStatus.REJECTED, error="queue full on recovery"
                 )
         self._workers = [
-            asyncio.create_task(self._worker()) for _ in range(self._cfg.workers)
+            asyncio.create_task(self._worker()) for _ in range(job_setting(self._cfg, "workers"))
         ]
 
     async def drain(self) -> None:

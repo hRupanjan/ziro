@@ -14,11 +14,12 @@ command.
 
 Backends are pluggable on both sides. Locally, `faster-whisper` handles STT and
 Piper handles TTS; install them with `uv sync --group voice-local`. Cloud
-backends cover OpenAI, Deepgram, and ElevenLabs, and policy files name the
+backends cover OpenAI, Deepgram, and ElevenLabs, and the config names the
 **environment variable** holding an API key, never the key itself.
 
-The page will cover `voice_policy.yaml` in full. It is off by default, and the
-presence of the file does not enable it, so you must set `enabled: true` and
+The page will cover the `voice` section of `settings.yaml` (was
+`voice_policy.yaml`) in full. It is off by default, and the presence of the
+section does not enable it, so you must set `enabled: true` and
 install your chosen backends. Settings include per-direction backend and model
 selection, capture settings with a hard cap on one utterance as a
 runaway-microphone guard, a cap on synthesized text length, and `fail_open`,
@@ -26,10 +27,11 @@ which degrades to text with a notice rather than crashing when a backend fails.
 Voice is interactive only; the headless one-shot path stays text-only.
 
 <Note>
-  This page is in progress. The shipped `voice_policy.yaml` is fully commented
-  and is the best reference until it lands.
+  This page is in progress. The shipped `voice` section is fully commented and is
+  the best reference until it lands. Legacy split `voice_policy.yaml` files still
+  resolve.
 </Note>
 
 See [Terminal UI](/interfaces/tui) for the push-to-talk binding,
 [Commands](/interfaces/commands) for `/voice`, and
-[Configuration](/guides/configuration) for how `voice_policy.yaml` resolves.
+[Configuration](/guides/configuration) for how the `voice` section resolves.

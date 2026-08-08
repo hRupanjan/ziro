@@ -85,8 +85,11 @@ def _denied_component(target: Path, cfg: FsConfig) -> str | None:
     the filename) matches, or None. Security backstop: refuses secrets, the
     agent's own policy config, and git internals for BOTH read and write, even
     inside the workspace root."""
+    from ziro.core.resources import effective_fs_deny_paths
+
+    deny = effective_fs_deny_paths(cfg)  # security floor ∪ per-agent (extend-only)
     for part in target.parts:
-        for pat in cfg.deny_paths:
+        for pat in deny:
             if fnmatch.fnmatchcase(part, pat):
                 return pat
     return None
@@ -213,6 +216,9 @@ def make_fs_tools(cfg: FsConfig) -> list:
         gi = _gitignore()
 
         def _iter_files() -> Iterator[Path]:
+            from ziro.core.resources import effective_fs_deny_paths
+
+            _deny = effective_fs_deny_paths(cfg)  # floor ∪ per-agent
             if base.is_file():
                 # a single denied/gitignored file target still gets skipped
                 if _denied_component(base, cfg) is None and not (gi and gi.ignored(base)):
@@ -222,7 +228,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
                 dirnames[:] = [
                     d
                     for d in dirnames
-                    if d not in cfg.ignore_dirs and d not in cfg.deny_paths
+                    if d not in cfg.ignore_dirs and d not in _deny
                 ]
                 for fn in filenames:
                     if glob and not fnmatch.fnmatch(fn, glob):
@@ -359,12 +365,14 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         from ziro.fs.scratch import is_scratch_uri
 
         if is_scratch_uri(path) and tid:
+            from ziro.core.resources import scratch_setting
             from ziro.fs.scratch import scratch_size_bytes
 
-            if scratch_size_bytes(tid, ws) + len(data) > cfg.max_scratch_bytes:
+            max_scratch = scratch_setting(cfg, "max_scratch_bytes")
+            if scratch_size_bytes(tid, ws) + len(data) > max_scratch:
                 return (
                     f"[refused: scratch write would exceed max_scratch_bytes="
-                    f"{cfg.max_scratch_bytes}]"
+                    f"{max_scratch}]"
                 )
         try:
             target.parent.mkdir(parents=True, exist_ok=True)

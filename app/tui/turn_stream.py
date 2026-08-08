@@ -13,6 +13,7 @@ plain dicts and duck-typed fake messages.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -36,8 +37,14 @@ class StreamEvent:
 
 
 class TurnStream:
-    def __init__(self) -> None:
-        self._seen: set[str] = set()  # message keys already turned into tool events
+    def __init__(self, baseline: "list[Any] | None" = None) -> None:
+        # Seed messages already present at turn start (prior turns' persisted
+        # history) as seen: values snapshots carry the whole thread, so without this
+        # every earlier turn's tool cards and answer would replay on the next turn.
+        self._seen: set[str] = {_key(m) for m in (baseline or [])}
+        self._answer_streamed = False  # any answer delta seen this turn (state fallback guard)
+        self._in_think = False  # inside an inline <think>...</think> block (streaming)
+        self._think_carry = ""  # buffered tail that may be a partial <think>/</think> tag
 
     def on_token(self, chunk: Any) -> list[StreamEvent]:
         msg, meta = _unwrap(chunk)
@@ -51,7 +58,38 @@ class TurnStream:
             out.append(StreamEvent(kind="reasoning", text=reasoning))
         answer = _answer_delta(msg)
         if answer:
-            out.append(StreamEvent(kind="answer", text=answer))
+            # Route a possible inline <think>...</think> (minimax-m3 puts CoT in the
+            # content string, not a reasoning_content field) to the reasoning pane.
+            # Left in the answer, the tags fold the whole reply into one CommonMark
+            # HTML block that rich.markdown renders blank. Stateful across deltas.
+            for kind, text in self._route_think(answer):
+                if kind == "answer":
+                    self._answer_streamed = True
+                out.append(StreamEvent(kind=kind, text=text))
+        return out
+
+    def _route_think(self, text: str) -> list[tuple[str, str]]:
+        """Split streamed content into ordered ("answer"|"reasoning", chunk) parts,
+        stripping inline <think>...</think> tags. Buffers a partial tag straddling a
+        chunk boundary in ``self._think_carry`` so "<thi"|"nk>" never leaks."""
+        buf = self._think_carry + text
+        self._think_carry = ""
+        out: list[tuple[str, str]] = []
+        while buf:
+            tag, kind = ("</think>", "reasoning") if self._in_think else ("<think>", "answer")
+            idx = buf.find(tag)
+            if idx != -1:
+                if idx > 0:
+                    out.append((kind, buf[:idx]))
+                buf = buf[idx + len(tag):]
+                self._in_think = not self._in_think
+                continue
+            keep = _tail_tag_prefix(buf, tag)  # hold a partial tag for the next delta
+            emit = buf[: len(buf) - keep] if keep else buf
+            if emit:
+                out.append((kind, emit))
+            self._think_carry = buf[len(buf) - keep:] if keep else ""
+            break
         return out
 
     def on_state(self, values: Any) -> list[StreamEvent]:
@@ -85,6 +123,28 @@ class TurnStream:
                     status=str(getattr(m, "status", "") or "ok"),
                     preview=_preview(getattr(m, "content", "")),
                 ))
+        # Non-streaming endpoints (e.g. OpenCode Go) emit no token deltas, so the
+        # final answer never reaches on_token — it lands only in the values snapshot.
+        # Surface ONLY the terminal message: the snapshot carries the whole persisted
+        # thread, so iterating would replay every earlier turn's answer (a fresh
+        # per-turn TurnStream can't dedup across turns). Split a leading inline
+        # <think>...</think> block (minimax-m3 style) to the reasoning pane.
+        if not self._answer_streamed and messages:
+            last = messages[-1]
+            key = _key(last)
+            if (
+                getattr(last, "type", None) == "ai"
+                and not getattr(last, "tool_calls", None)
+                and key not in self._seen
+            ):
+                text = _answer_delta(last)
+                if text.strip():
+                    self._seen.add(key)
+                    reasoning, answer = _split_think(text)
+                    if reasoning:
+                        out.append(StreamEvent(kind="reasoning", text=reasoning))
+                    if answer.strip():
+                        out.append(StreamEvent(kind="answer", text=answer))
         return out
 
 
@@ -112,6 +172,32 @@ def _answer_delta(msg: Any) -> str:
                 parts.append(block["text"])
         return "".join(parts)
     return ""
+
+
+# A leading <think>...</think> block: some OpenAI-compatible endpoints (minimax-m3
+# via OpenCode) inline chain-of-thought in content rather than a reasoning_content
+# field. Only matched on whole content in the state fallback (never mid-stream,
+# where the tags could split across deltas).
+_THINK_RE = re.compile(r"^\s*<think>(.*?)</think>\s*", re.DOTALL | re.IGNORECASE)
+
+
+def _tail_tag_prefix(buf: str, tag: str) -> int:
+    """Length of the longest suffix of ``buf`` that is a proper, non-empty prefix of
+    ``tag`` (e.g. buf ending in "<thi" for tag "<think>") — how much to hold back so a
+    tag split across chunk boundaries is not emitted as text. 0 if no such overlap."""
+    for k in range(min(len(buf), len(tag) - 1), 0, -1):
+        if buf[-k:] == tag[:k]:
+            return k
+    return 0
+
+
+def _split_think(text: str) -> tuple[str, str]:
+    """(reasoning, answer): strip a leading <think>...</think> block off ``text``.
+    No such block → ("", text)."""
+    m = _THINK_RE.match(text)
+    if not m:
+        return "", text
+    return m.group(1).strip(), text[m.end():]
 
 
 def _reasoning_delta(msg: Any) -> str:

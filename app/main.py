@@ -209,7 +209,9 @@ async def chat(
             # in order, and never jumps an open approval (the consumer only drains
             # again after the whole turn — incl. the F02 interrupt sub-loop — returns).
             qcfg = session.profile.load_queue_config()
-            buffer = InflightBuffer(max_depth=qcfg.inflight_max_depth)
+            from ziro.core.resources import job_setting
+
+            buffer = InflightBuffer(max_depth=job_setting(qcfg, "inflight_max_depth"))
             stop = asyncio.Event()
             _KEY = "interactive"  # one input stream per session, regardless of thread
 
@@ -809,6 +811,12 @@ def main() -> None:
         from app.cli.upgrade import main as upgrade_main
 
         return upgrade_main(argv[1:])
+    if argv and argv[0] == "migrate-config":
+        # Fold an agent's legacy split *.yaml files into one settings.yaml.
+        from app.cli.migrate_config import main as migrate_main
+
+        sys.argv = ["ziro migrate-config", *argv[1:]]
+        return migrate_main()
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

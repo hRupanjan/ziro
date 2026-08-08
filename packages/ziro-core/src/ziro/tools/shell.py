@@ -800,7 +800,9 @@ def make_shell_tool(cfg: ShellConfig):
         ``[error: ...]`` string and ``shell`` is None.
         """
         handle = _next_bg_handle(thread_id)
-        persist = cfg.persist_background and scratch is not None
+        from ziro.core.resources import bg_shell_persist
+
+        persist = bg_shell_persist(cfg) and scratch is not None
         out_file = err_file = bg_dir = None
         out_fh = err_fh = None
         if persist:

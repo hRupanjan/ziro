@@ -50,6 +50,7 @@ from ziro.io.attachments import build_human_message, parse_attachments
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
 from ziro.core.paths import resolve_workspace_root
+from ziro.core.resources import scratch_setting
 from ziro.core.thread_titles import maybe_title_thread
 from ziro.memory.checkpointer import get_checkpointer
 from ziro.memory.store import get_store
@@ -228,7 +229,8 @@ class TurnRunner:
         self.fs_cfg = self.profile.load_fs_config()
         if resuming_thread:
             _maybe_clear_scratch_on_resume(
-                self.thread_id, resolve_workspace_root(), clear=self.fs_cfg.clear_on_resume
+                self.thread_id, resolve_workspace_root(),
+                clear=scratch_setting(self.fs_cfg, "clear_on_resume"),
             )
         # F: provider↔model coupling. Precedence for a thread's pair: an explicit
         # --model/--provider flag, else a resumed thread's stored choice, else the
@@ -508,9 +510,10 @@ class TurnRunner:
             effective_active_ids,
             merge_plugin_mcp_servers,
         )
+        from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         mcp_cfg = merge_plugin_mcp_servers(
-            self.profile.load_mcp_config(), headless=not self.interactive,
+            resolve_agent_mcp(self.profile), headless=not self.interactive,
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
@@ -634,7 +637,7 @@ class TurnRunner:
             from ziro.fs.scratch import gc_sweep
 
             try:
-                gc_sweep(self.fs_cfg.ttl_days)
+                gc_sweep(scratch_setting(self.fs_cfg, "ttl_days"))
             except Exception:  # noqa: BLE001
                 pass
 
@@ -756,13 +759,23 @@ class TurnRunner:
         self._rebuild_graph()
 
     async def switch_provider(self, provider: str, model: str | None = None) -> None:
-        """/settings provider row: switch the active provider and land on a valid
-        model for it (``model`` if given, else the provider's compatible default).
-        A provider/model change doesn't touch the tool surface or MCP, so this
-        takes the light graph-only rebind (like /model)."""
+        """/settings provider row: switch the active provider GLOBALLY and land on
+        a valid model for it (``model`` if given, else the provider's compatible
+        default). Unlike /model (which pins the current thread), a provider change
+        writes the user env (ZIRO_LLM_PROVIDER + that provider's default model), so
+        EVERY thread that hasn't pinned its own provider follows it and the choice
+        survives a restart. No per-thread pin, so switching away and back keeps the
+        global provider. Graph-only rebind (no tool/MCP change), like /model."""
+        from ziro.state.env_store import persist_env, provider_env
+
         self.provider_override = provider
         self.model_override = model
-        self._persist_thread_llm()
+        provider, resolved_model = self._resolve_provider_model()
+        self.active_provider, self.active_model = provider, resolved_model
+        persist_env({
+            "ZIRO_LLM_PROVIDER": provider,
+            provider_env(provider)["model"]: resolved_model,
+        })
         self._rebuild_graph()
 
     async def switch_effort(self, effort: str) -> None:
@@ -813,11 +826,12 @@ class TurnRunner:
             effective_active_ids,
             merge_plugin_mcp_servers,
         )
+        from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         headless = not getattr(self, "interactive", True)
         active = effective_active_ids(self.thread_id, gate=getattr(self, "plugin_gate", None))
         merged = merge_plugin_mcp_servers(
-            prof.load_mcp_config(), headless=headless, active_ids=active)
+            resolve_agent_mcp(prof), headless=headless, active_ids=active)
         try:
             await mgr.sync_servers(merged)
         except Exception:  # noqa: BLE001 — MCP reconcile is best-effort
@@ -841,14 +855,16 @@ class TurnRunner:
         ``persist_background``; non-fatal."""
         try:
             scfg = self.profile.load_shell_config()
-            if not scfg.persist_background:
+            from ziro.core.resources import bg_shell_persist, bg_shell_ttl_hours
+
+            if not bg_shell_persist(scfg):
                 return
             from ziro.core.paths import resolve_workspace_root
             from ziro.tools.shell import recover_bg_shells
 
             n = recover_bg_shells(
                 self.thread_id, resolve_workspace_root(),
-                ttl_hours=scfg.bg_shell_ttl_hours,
+                ttl_hours=bg_shell_ttl_hours(scfg),
             )
             if n:
                 from loguru import logger

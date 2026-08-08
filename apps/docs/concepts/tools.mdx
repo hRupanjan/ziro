@@ -13,7 +13,7 @@ activate what it needs, when it needs it.
 
 | Tier | Bound to the LLM | Where it is defined |
 |---|---|---|
-| **Core** | Every turn, always | `tool_policy.yaml` → `core_tools` |
+| **Core** | Every turn, always | The `tools` section → `core_tools` |
 | **Meta** | Every turn, always | Built in: the discovery surface |
 | **Deferred** | Only after `load_tools([...])` | Registered in the `ToolRegistry` |
 
@@ -65,12 +65,13 @@ subagent:spawn_subagent
 tasks:write_todos
 ```
 
-Qualified names are what you write in the config files that talk about tools:
+Qualified names are what you write in the `settings.yaml` sections that talk
+about tools:
 
-- `tool_policy.yaml` → `core_tools`
-- `permissions.yaml` → `allow` / `ask` / `deny` / `dangerous_default_deny` globs
+- the `tools` section → `core_tools`
+- the `permissions` section → `allow` / `ask` / `deny` / `dangerous_default_deny` globs
 - a subagent's `*.agent.md` → `tools:` and `namespaces:`
-- `hooks.yaml` → the `matcher` glob for `pre_tool` and `post_tool`
+- the `hooks` section → the `matcher` glob for `pre_tool` and `post_tool`
 
 Namespace tokens expand to concrete tools. `rag`, `rag:*`, and the bare namespace
 name all resolve to every tool registered in that namespace, preserving order and
@@ -88,8 +89,8 @@ namespace, and enter the same deferred-discovery surface. See
 
 ## A disabled tool is not registered at all
 
-This is the important consequence of the design. When a feature's policy file
-says `enabled: false`, the tool is **never registered** in the registry. It is
+This is the important consequence of the design. When a feature's section says
+`enabled: false`, the tool is **never registered** in the registry. It is
 therefore:
 
 - invisible to `search_tools` and `list_tools`
@@ -98,15 +99,15 @@ therefore:
 
 There is no separate runtime gate: the absence *is* the disable switch.
 
-| Policy file | Controls |
+| Section | Controls |
 |---|---|
-| `shell_policy.yaml` | `run_shell` (default **off**) |
-| `webfetch_policy.yaml` | `web_fetch` |
-| `websearch_policy.yaml` | `web_search` |
-| `fs_policy.yaml` | `enabled` for reads; `allow_write` for the `fs_write` namespace |
-| `handoff_policy.yaml` | `request_handoff` |
-| `clarify_policy.yaml` | `ask_user_question` (default on) |
-| `subagent_policy.yaml` | the `subagent` namespace |
+| `shell` | `run_shell` (default **off**) |
+| `webfetch` | `web_fetch` |
+| `websearch` | `web_search` |
+| `fs` | `enabled` for reads; `allow_write` for the `fs_write` namespace |
+| `handoff` | `request_handoff` |
+| `clarify` | `ask_user_question` (default on) |
+| `subagents` | the `subagent` namespace |
 
 <Warning>
 Registration is a *visibility* control, not a permission boundary. A registered
@@ -148,23 +149,24 @@ tool still passes through the F06 permission gate on every call, which can
 Reads and writes are split so a permission policy can `allow` `fs:*` while
 setting `ask` on `fs_write:*`. The read-only trio stays frictionless; every
 mutation goes through the gate. `fs_write` also refuses the control plane by
-default: secrets (`.env`, `*.key`, `*.pem`, ssh keys), `*_policy.yaml`,
-`permissions.yaml`, `hooks.yaml`, `.git`, `.github`, and `.ziro`.
+default: secrets (`.env`, `*.key`, `*.pem`, ssh keys), `settings.yaml`, the
+legacy `*_policy.yaml` files, `.git`, `.github`, and `.ziro`.
 
 ## Configuring the tiers
 
 ```yaml
-# packages/ziro-core/src/ziro/agents/<id>/tool_policy.yaml
-core_tools:
-  - search_rag
-  - search_skills
-  - save_memory
-  - fs:read_file
-  - fs:grep
-  - fs:glob_files
-  - tasks:write_todos
-  - tasks:update_todo
-max_active: 12
+# packages/ziro-core/src/ziro/agents/<id>/settings.yaml (the tools section)
+tools:
+  core_tools:
+    - search_rag
+    - search_skills
+    - save_memory
+    - fs:read_file
+    - fs:grep
+    - fs:glob_files
+    - tasks:write_todos
+    - tasks:update_todo
+  max_active: 12
 ```
 
 Namespace tokens work here too: `fs` or `fs:*` pulls in the whole namespace.

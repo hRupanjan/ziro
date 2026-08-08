@@ -22,18 +22,60 @@ whether Ziro is a source checkout, a `pip install ziro`, or this very repo.
 
 ## The one thing to understand first: config layers
 
-A Ziro agent is a **folder of small YAML files, one file per concern.** There is
-no monolith. A missing file simply means "use built-in defaults," so the safest
-change is the smallest: edit only the file that owns the thing you're changing.
+A Ziro agent is a **folder with one `settings.yaml`, one optional section per
+concern** (`persona:`, `permissions:`, `shell:`, `mcp:`, …). A missing section
+means "use built-in defaults," so the safest change is the smallest: edit only
+the section that owns the thing you're changing.
 
-Those files are looked up **most-specific-first across three roots**, first hit wins:
+> **Dual-read (backward compat).** The old layout — one split file per concern
+> (`agent_config.yaml`, `permissions.yaml`, `shell_policy.yaml`, …) — still works.
+> At each layer Ziro reads a concern from that layer's `settings.yaml` section
+> **or** its matching split file. Each section key is the split file name minus
+> its `_policy` / `_servers` / `_config` suffix: `shell_policy.yaml` → `shell:`,
+> `mcp_servers.yaml` → `mcp:`, `agent_config.yaml` → `persona:`,
+> `plugin_config.yaml` → `plugins:`. The bundled agents now ship as one
+> `settings.yaml`; run `ziro migrate-config` to fold your own split files.
+
+Config is looked up **most-specific-first across three roots**:
 
 ```
-1. <project>/.ziro/agents/<id>/<file>      ← this repo/workspace (project override)
-2. ~/.ziro/agents/<id>/<file>              ← per-user (your machine)
-3. <bundled package>/ziro/agents/<id>/<file>   ← shipped defaults
+1. <project>/.ziro/agents/<id>/      ← this repo/workspace (project override)
+2. ~/.ziro/agents/<id>/              ← per-user (your machine)
+3. <bundled package>/ziro/agents/<id>/   ← shipped defaults
 ```
-(each root also has a bare `<root>/<file>` fallback shared by all agents).
+(each root also has a bare `<root>/settings.yaml` for the app-level tier below.)
+
+**Per section, deep-merged across layers.** Unlike the old whole-file replace,
+each section now **deep-merges** most-specific-last: a project `settings.yaml`
+that sets only `shell.timeout_s` inherits the rest of the bundled `shell`
+section. You cannot silently drop a guardrail by omitting a key.
+
+### App-level tier (top-level `resources` / `security` / MCP catalog)
+
+Some knobs bound the **whole application**, not one persona — how many subagents
+fan out, the background job pool, scratch/background-shell GC, and the shared MCP
+server catalog. Because a thread can switch agents mid-conversation, these live in
+a **layer-root** `settings.yaml` (`~/.ziro/settings.yaml`,
+`<project>/.ziro/settings.yaml`, or bundled), NOT on any agent:
+
+```yaml
+# <layer>/settings.yaml
+resources:                 # CEILINGS: a project may lower, never raise; ignored from an untrusted project
+  subagents: { max_parallel: 3, max_background: 4 }
+  jobs:      { workers: 2, max_depth: 32, inflight_max_depth: 16, result_ttl_days: 7 }
+  scratch:   { ttl_days: 7, clear_on_resume: false, max_scratch_bytes: 268435456 }
+  background_shells: { ttl_hours: 24, persist_default: false }
+security:                  # FLOOR: ADDED to the shipped secret denials, never subtractable
+  fs_deny_paths: ["build_secrets/*"]
+mcp:                       # shared MCP catalog — server DEFINITIONS live here once
+  servers:
+    github: { transport: stdio, command: npx, args: ["-y","@modelcontextprotocol/server-github"], env: { GITHUB_TOKEN: ${GITHUB_TOKEN} } }
+```
+
+Where a `resources` knob is unset, it falls back to the matching per-agent
+section (`subagents`, `queue`, `fs`), so existing configs keep working. The
+per-agent `mcp:` section is then a **selector** over the catalog
+(`enable`/`deny` globs + optional inline `servers:`).
 
 **→ Where you write depends on the deployment:**
 
@@ -46,9 +88,10 @@ Those files are looked up **most-specific-first across three roots**, first hit 
 You never have to edit the installed package. To add or override an agent on an
 installed Ziro, create `~/.ziro/agents/<my-agent>/` and drop files in it — they
 shadow the bundled ones by the layer rule above. **Security note:** a *dangerous*
-file (`permissions.yaml`, `mcp_servers.yaml`, `hooks.yaml`, `plugin_config.yaml`)
-is ignored from an **untrusted** project `.ziro/` layer, so an untrusted project
-can't widen permissions or spawn shell/stdio-MCP. See `authoring-agents.md`.
+section (`permissions`, `mcp`, `hooks`, `plugins`) is ignored from an
+**untrusted** project `.ziro/` layer, so an untrusted project can't widen
+permissions or spawn shell/stdio-MCP. The app-level `resources` block is likewise
+ignored from an untrusted project. See `authoring-agents.md`.
 
 ### Commands differ by setup
 The `python -m app.cli.*` / `python -m app.main` forms below work only in a
@@ -67,10 +110,11 @@ works regardless of which CLI is present.)
 
 ## Golden rules
 
-1. **One concern, one file.** New model → only `meta.yaml`. Allow a tool → only
-   `permissions.yaml`. Don't touch unrelated files.
-2. **Missing file = defaults.** Delete/`enabled: false` to turn a feature off;
-   add/enable its file to turn it on.
+1. **One concern, one section.** New model → only the `meta:` section. Allow a
+   tool → only `permissions:`. Don't touch unrelated sections. (Split files still
+   work: editing `permissions.yaml` is equivalent to the `permissions:` section.)
+2. **Missing section = defaults.** Delete/`enabled: false` to turn a feature off;
+   add/enable its section to turn it on.
 3. **Prefer the CLI/wizard when one exists** — they write valid files:
    `manage_agents` (create/model/enable/default/subagent) and `ziro setup`
    (keys, model, provider, custom provider, theme).
@@ -81,32 +125,44 @@ works regardless of which CLI is present.)
    (permissions/guardrails/plugin) fails **closed** (locks down) by design.
 6. **Back up before a big edit:** `cp meta.yaml meta.yaml.bak`.
 
-## Which file do I edit? (lookup)
+## Which section do I edit? (lookup)
 
-| I want to… | File | Key knobs |
+In `agents/<id>/settings.yaml`. The **Legacy file** column is the equivalent
+split file (still dual-read) — the section key is that name minus its suffix.
+
+| I want to… | Section | Legacy file | Key knobs |
+|---|---|---|---|
+| Change personality / instructions | `persona` | `agent_config.yaml` | `intro`, `system_prompt`, `soul_prompt`, `fallback_messages` |
+| Change model / provider / on-off | `meta` | `meta.yaml` | `model`, `provider`, `enabled`, `retry` |
+| Choose always-available tools | `tools` | `tool_policy.yaml` | `core_tools`, `max_active`, `denylist`, tool-round budgets |
+| Allow / block / ask-before a tool | `permissions` | `permissions.yaml` | `allow`, `deny`, `ask`, `default_action` |
+| Turn on web fetching | `webfetch` | `webfetch_policy.yaml` | `enabled` |
+| Web search (native, no API key) | `websearch` | `websearch_policy.yaml` | `enabled`, `provider` (duckduckgo/searxng), `max_results` |
+| Turn on shell commands | `shell` **+** `permissions` | `shell_policy.yaml` | `enabled`, `mode`; allow+ask `shell:run_shell` |
+| Let it write/edit files | `fs` **+** `permissions` | `fs_policy.yaml` | `allow_write`; ask on `fs_write:*` |
+| Select MCP servers for this agent | `mcp` | `mcp_servers.yaml` | `enable`/`deny` globs over the catalog + inline `servers:` |
+| Input/output safety filters | `guardrails` | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
+| Long-conversation compression | `compaction` | `compaction_policy.yaml` | `enabled`, `trigger_pct`, `keep_recent_min` |
+| Let it spawn subagents | `subagents` | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
+| Run subagents in the background | `subagents` | `subagent_policy.yaml` | `background`, `timeout_s`, `notify_on_completion`, `auto_reinvoke` |
+| Operating modes w/ per-mode permissions | `modes` | `modes_policy.yaml` | `default`, `mutating_globs`, `modes:` (preset + per-mode `deny`/`ask`/`allow`, `plan_gate`) |
+| Attach images | `attachments` | `attachment_policy.yaml` | `enabled`, `max_image_bytes` |
+| Voice (speech in/out) | `voice` | `voice_policy.yaml` | `enabled`, `tts_backend`, `tts_model` |
+| Handoff / clarifying-question tools | `handoff` / `clarify` | `handoff_policy.yaml` / `clarify_policy.yaml` | `enabled` |
+| How facts are remembered | `memory` | `memory_policy.yaml` | extraction / reflection; project-memory |
+| Which plugins this agent may use | `plugins` | `plugin_config.yaml` | `enabled`, `allow`, `deny` |
+| Lifecycle hooks (audit, guards) | `hooks` | `hooks.yaml` | `hooks:` (event, matcher, callable) |
+
+**App-level tier** — in a **layer-root** `settings.yaml`, not per-agent:
+
+| I want to… | Section | Key knobs |
 |---|---|---|
-| Change personality / instructions | `agent_config.yaml` | `intro`, `system_prompt`, `soul_prompt`, `fallback_messages` |
-| Change model / provider / on-off | `meta.yaml` | `model`, `provider`, `enabled`, `retry` |
-| Choose always-available tools | `tool_policy.yaml` | `core_tools`, `max_active`, `denylist`, tool-round budgets |
-| Allow / block / ask-before a tool | `permissions.yaml` | `allow`, `deny`, `ask`, `default_action` |
-| Turn on web fetching | `webfetch_policy.yaml` | `enabled` |
-| Web search (native, no API key) | `websearch_policy.yaml` | `enabled`, `provider` (duckduckgo/searxng), `max_results` |
-| Turn on shell commands | `shell_policy.yaml` **+** `permissions.yaml` | `enabled`, `mode`; allow+ask `shell:run_shell` |
-| Let it write/edit files | `fs_policy.yaml` **+** `permissions.yaml` | `allow_write`; ask on `fs_write:*` |
-| Connect an external MCP server | `mcp_servers.yaml` | `servers:` (transport, command/url, `enabled`) |
-| Input/output safety filters | `guardrails_policy.yaml` | `backends`, `input_rules`, `output_rules` |
-| Long-conversation compression | `compaction_policy.yaml` | `enabled`, `trigger_pct`, `keep_recent_min` |
-| Let it spawn subagents | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
-| Run subagents in the background | `subagent_policy.yaml` | `background`, `timeout_s`, `max_background`, `notify_on_completion`, `auto_reinvoke` |
-| Keep background shells across restarts | `shell_policy.yaml` | `persist_background`, `bg_shell_ttl_hours` |
-| Operating modes w/ per-mode permissions | `modes_policy.yaml` | `default`, `mutating_globs`, `modes:` (preset + per-mode `deny`/`ask`/`allow`, `plan_gate`) |
-| Attach images | `attachment_policy.yaml` | `enabled`, `max_image_bytes` |
-| Voice (speech in/out) | `voice_policy.yaml` | `enabled`, `tts_backend`, `tts_model` |
-| Background job queue | `queue_policy.yaml` | worker `enabled` |
-| Handoff / clarifying-question tools | `handoff_policy.yaml` / `clarify_policy.yaml` | `enabled` |
-| How facts are remembered | `memory_policy.yaml` | extraction / reflection; project-memory |
-| Which plugins this agent may use | `plugin_config.yaml` | `enabled`, `allow`, `deny` |
-| Lifecycle hooks (audit, guards) | `hooks.yaml` | `hooks:` (event, matcher, callable) |
+| Subagent fan-out ceilings | `resources.subagents` | `max_parallel`, `max_background` |
+| Background job pool | `resources.jobs` | `workers`, `max_depth`, `inflight_max_depth`, `result_ttl_days` |
+| Scratchpad GC / quota | `resources.scratch` | `ttl_days`, `clear_on_resume`, `max_scratch_bytes` |
+| Keep background shells across restarts | `resources.background_shells` | `ttl_hours`, `persist_default` |
+| Extra fs denials (floor, never subtractable) | `security.fs_deny_paths` | list of globs |
+| Define an MCP server once, share it | `mcp.servers` | catalog: `transport`, `command`/`url`, `env` |
 
 Full schema for each → `config-files-reference.md`.
 
@@ -121,18 +177,21 @@ On an installed Ziro without that CLI, create the folder by hand — see
 "Build a full agent from scratch" in `authoring-agents.md`.
 
 ### Write / change the persona
-Edit `agent_config.yaml`. Four fields, each with a distinct job — see the
-**"Writing a persona"** section of `authoring-agents.md` for what each does, how
-they compose, and a full annotated template. Minimal:
+Edit the `persona:` section (or a `agent_config.yaml` split file). Four fields,
+each with a distinct job — see the **"Writing a persona"** section of
+`authoring-agents.md` for what each does, how they compose, and a full annotated
+template. Minimal:
 ```yaml
-intro: |
-  You are <one-line identity that opens the system prompt>.
-system_prompt: |
-  <how the agent thinks, plans, uses tools, and behaves — the bulk of the persona>
-soul_prompt: |
-  <a short durable description of who this agent is; survives compaction>
-fallback_messages:
-  - "I hit a snag — let me restate where things stand."
+# agents/<id>/settings.yaml
+persona:
+  intro: |
+    You are <one-line identity that opens the system prompt>.
+  system_prompt: |
+    <how the agent thinks, plans, uses tools, and behaves — the bulk of the persona>
+  soul_prompt: |
+    <a short durable description of who this agent is; survives compaction>
+  fallback_messages:
+    - "I hit a snag — let me restate where things stand."
 ```
 
 ### Change model / provider
@@ -224,17 +283,40 @@ yet).
 > rights to: **a child evaluates its own permission policy**, so an HITL-gated
 > parent delegating to a shell-/write-capable child bypasses the approval modal.
 
-### Add an MCP server
-Add under `servers:` in `mcp_servers.yaml`, restart:
+### Add an MCP server (define once in the catalog, select per agent)
+Server **definitions** are a shared, workspace-level resource — put them in the
+`mcp.servers` catalog of a **layer-root** `settings.yaml` (bundled + plugin +
+project catalogs merge into one), then each agent **selects** from it:
 ```yaml
-servers:
-  filesystem:
-    transport: stdio        # stdio | sse | streamable_http | websocket
-    command: npx
-    args: ["-y", "@modelcontextprotocol/server-filesystem", "${PROJECT_ROOT}"]
-    enabled: true
+# <layer>/settings.yaml   (the catalog — define once)
+mcp:
+  servers:
+    filesystem:
+      transport: stdio      # stdio | sse | streamable_http | websocket
+      command: npx
+      args: ["-y", "@modelcontextprotocol/server-filesystem", "${PROJECT_ROOT}"]
+      enabled: true
 ```
-`${VAR}` interpolates from `~/.ziro/.env`. Live control: `/mcp` / Ctrl+O.
+```yaml
+# agents/<id>/settings.yaml   (the per-agent selector)
+mcp:
+  enable: [filesystem, "team-*"]   # globs over catalog ids; no enable → nothing surfaces
+  deny: []
+  servers: {}                      # optional inline private servers (win an id clash)
+```
+`${VAR}` interpolates from `~/.ziro/.env`. An untrusted project's catalog is
+ignored wholesale. Live control: `/mcp` / Ctrl+O. (A plain
+`mcp_servers.yaml` split file with `servers:` still works as before via
+dual-read — it is both catalog and selection for that agent.)
+
+### Fold split files into settings.yaml (`migrate-config`)
+```bash
+ziro migrate-config --dry-run     # report what would fold, write nothing
+ziro migrate-config               # fold each agent's split files into settings.yaml
+ziro migrate-config --path <dir>  # a single agent dir
+```
+Folding is safe: an agent resolves identically before and after. Originals are
+kept as `*.migrated` backups (`--delete` removes them).
 
 ### Add a subagent, a flavour, or configure Ziro from code
 These are larger — full instructions in `authoring-agents.md`:

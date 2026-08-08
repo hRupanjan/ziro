@@ -1,86 +1,145 @@
 ---
 title: "Configuration"
-description: "How Ziro resolves per-agent policy files, what happens when one is missing, and where session state lives on disk."
+description: "How Ziro resolves agent config, the top-level resource tier, layered merge, and where session state lives on disk."
 icon: "settings"
-keywords: ["configuration", "policy files", "agent folder", "resolution order", "flavour overlay"]
+keywords: ["configuration", "settings.yaml", "resources", "agent folder", "resolution order", "flavour overlay"]
 ---
 
-Ziro has no single config file. Configuration is **per agent**: each agent owns a
-folder of small YAML files, one file per concern. At startup Ziro resolves each
-file independently, walking a fixed chain from most specific to least, and falls
-back to built-in defaults when nothing supplies it.
+An agent's configuration lives in a single **`settings.yaml`** per agent, with one
+optional section per concern. Host-level knobs that bound the whole application
+(not a single persona) live one level up, in a **layer-root `settings.yaml`**.
+Ziro reads both across a fixed chain of layers, most specific to least, and falls
+back to built-in defaults when nothing supplies a value.
+
+<Note>
+  The older layout of one split file per concern (`shell_policy.yaml`,
+  `permissions.yaml`, ...) still works: Ziro dual-reads a section from
+  `settings.yaml` **or** the matching split file at each layer. The bundled agents
+  now ship as consolidated `settings.yaml`; run `ziro migrate-config` to fold your
+  own split files into one file.
+</Note>
 
 ## The per-agent folder
 
-An agent is a directory whose name is the agent id. Everything the agent needs
-lives inside it, so an agent is self-contained and copyable.
+An agent is a directory whose name is the agent id. Its `settings.yaml` holds the
+sections it sets; a missing section falls back to the built-in default.
 
 ```text
 agents/
   default/
-    meta.yaml               # name, description, enabled, model, provider
-    agent_config.yaml       # persona / system prompt
-    tool_policy.yaml        # core tools, search_k, max_active, denylist
-    permissions.yaml        # allow / deny / ask globs
-    guardrails_policy.yaml  # input + output guards
-    compaction_policy.yaml  # context compaction
-    mcp_servers.yaml        # external MCP servers
-    fs_policy.yaml          # read_file / grep / glob_files / writes
-    shell_policy.yaml       # run_shell
-    websearch_policy.yaml   # web_search
-    webfetch_policy.yaml    # web_fetch
-    plugin_config.yaml      # which plugins this agent may surface
-    ...
+    settings.yaml           # all sections: meta, persona, tools, permissions, shell, ...
   registry.yaml             # holds only `default`: the agent used when none is named
 ```
 
-`registry.yaml` is deliberately tiny: it names the default agent and nothing
-else. Whether an agent is selectable at all is its own `meta.yaml` `enabled`
-flag, not a central list.
+```yaml
+# agents/default/settings.yaml  (sections are all optional)
+meta:                       # name, description, enabled, model, provider, retry
+  name: Generalist
+  model: minimax/minimax-m3
+persona:                    # was agent_config.yaml
+  system_prompt: |
+    You are a capable, autonomous generalist agent...
+tools:                      # was tool_policy.yaml
+  core_tools: [web_search, fs_write]
+permissions:                # was permissions.yaml
+  default_action: allow
+shell:                      # was shell_policy.yaml (default OFF unless present)
+  enabled: true
+```
+
+Each section key is the old file name minus its `_policy` / `_servers` / `_config`
+suffix: `shell_policy.yaml` → `shell`, `mcp_servers.yaml` → `mcp`,
+`agent_config.yaml` → `persona`, `plugin_config.yaml` → `plugins`.
+
+`registry.yaml` is deliberately tiny: it names the default agent and nothing else.
+Whether an agent is selectable is its own `meta.enabled` flag, not a central list.
 
 ## The resolution chain
 
-Every file resolves **independently**, most-specific-first:
+Config resolves across three layers, most specific first:
 
 <Steps>
   <Step title="Project layer">
-    `<project>/.ziro/agents/<id>/<file>`: this repo, this agent.
+    `<project>/.ziro/agents/<id>/`: this repo, this agent.
   </Step>
   <Step title="User layer">
-    `~/.ziro/agents/<id>/<file>`: this machine, this agent. This is how you
-    configure a pip-installed Ziro without editing the package.
+    `~/.ziro/agents/<id>/`: this machine, this agent. How you configure a
+    pip-installed Ziro without editing the package.
   </Step>
   <Step title="Bundled package">
-    The file shipped inside the `ziro` package.
+    The `settings.yaml` shipped inside the `ziro` package.
   </Step>
   <Step title="Built-in defaults">
-    No file anywhere: the loader constructs the config object from its
-    dataclass defaults.
+    No layer defines a section: the loader constructs the config object from its
+    model defaults.
   </Step>
 </Steps>
 
 Two consequences worth internalising:
 
-- **Per file, not per folder.** Overriding `permissions.yaml` in your project
-  layer does not shadow the bundled `tool_policy.yaml`. Each file is looked up
-  on its own, so you override exactly the concerns you care about.
-- **Whole-file, not key-merge.** When a layer supplies a file, that file wins
-  wholesale for that concern. Layers do not deep-merge key by key.
+- **Per section, deep-merged across layers.** For each section, every layer that
+  defines it contributes, and the layers **deep-merge** most-specific-last: a
+  project `settings.yaml` that sets only `shell.timeout_s` inherits the rest of
+  the bundled `shell` section. This is safer than a wholesale replace: you cannot
+  silently drop a guardrail by omitting it.
+- **Section or split file, per layer.** At each layer the contribution is that
+  layer's `settings.yaml` section if present, else its legacy split file. So a
+  project split `shell_policy.yaml` still overrides a bundled `shell` section.
 
 <Note>
-  A missing file is normal and safe: it degrades to built-in defaults, it does
-  not error. The one deliberate exception is `plugin_config.yaml`: an agent that
-  no layer supplies it for surfaces **zero** plugins. See [Plugins](/guides/plugins).
+  A missing section is normal and safe: it degrades to built-in defaults. The one
+  deliberate exception is the `plugins` section: an agent no layer supplies it for
+  surfaces **zero** plugins (absence is opt-out). See [Plugins](/guides/plugins).
 </Note>
+
+### Trust gate
+
+The `permissions`, `mcp`, `hooks`, and `plugins` sections can widen authority or
+launch a subprocess, so they are ignored from an **untrusted** project layer (they
+fall through to the user / bundled layers). The first interactive run in a new
+project prompts to trust it. See [Permissions](/guides/permissions).
+
+## The top-level resource tier
+
+Some knobs bound host resources, not a persona: how many subagents fan out, the
+background job pool, scratch and background-shell garbage collection. Because a
+thread can switch agents mid-conversation, these do not belong on any one agent.
+They live in a **layer-root** `settings.yaml` (`~/.ziro/settings.yaml`,
+`<project>/.ziro/settings.yaml`, or bundled):
+
+```yaml
+# <layer>/settings.yaml
+resources:
+  subagents:
+    max_parallel: 3        # fan-out semaphore
+    max_background: 4       # concurrent detached children
+  jobs:                     # background worker queue
+    workers: 2
+    max_depth: 32
+    inflight_max_depth: 16
+  scratch:
+    ttl_days: 7
+    max_scratch_bytes: 268435456
+  background_shells:
+    ttl_hours: 24
+security:                   # instance-wide floor: agents extend, never shrink
+  fs_deny_paths: []         # ADDED to the shipped secret denials, never subtractable
+```
+
+`resources` values are **ceilings**: a project layer may lower them but never
+raise them above the user layer, and the whole block is ignored from an untrusted
+project. `security.fs_deny_paths` is the symmetric **floor**: it only ever adds to
+the non-removable shipped secret list, so a project (or an agent's own `fs`
+section) can tighten what is denied but never open a hole in it.
+
+Where the top-level tier is unset, each knob falls back to the per-agent value
+(`subagents`, `queue`, `fs` sections), so existing configs keep working.
 
 ## The flavour overlay
 
 A [flavour](/concepts/flavours) is a top-level container selected once at launch.
 Beyond scoping which agents and threads you see, it can overlay a policy baseline
-onto its member agents.
-
-The overlay is merged **in memory, onto the parsed YAML, before the config object
-is built**. A flavour never writes a policy file to disk. It merges two sources:
+onto its member agents, merged **in memory, before the config object is built**:
 
 | Source | Scope |
 | --- | --- |
@@ -92,140 +151,35 @@ So the full order for any one config value is:
 ```text
 flavour per-agent overlay
   → flavour shared overlay
-    → resolved YAML file (project → user → bundled)
-      → built-in dataclass default
+    → resolved section (project → user → bundled, deep-merged)
+      → built-in default
 ```
 
 With no active flavour the overlay is empty and behaviour is byte-identical to
-having no flavours at all.
+having no flavours at all. `ziro init --flavour <name>` writes a flavour's
+overrides into the scaffolded project agent's `settings.yaml` sections.
 
-The `engineering` flavour uses this to disable `web_search` and `web_fetch` for
-its `coder` agent while leaving them on for the read-only `product_manager` and
-`architect`. That is the segregation rule described in [Web tools](/guides/web).
+## Registration gates
 
-## Policy file reference
+Several sections gate registration entirely: when `shell`, `websearch`, or
+`webfetch` has `enabled: false` (or is absent, for the default-off features), the
+tool is never registered. It is invisible to `search_tools` and to the subagent
+permission view. The absence *is* the disable switch.
 
-| File | Purpose |
-| --- | --- |
-| `meta.yaml` | Agent name, description, `enabled` flag, pinned `model` and `provider`, transport retry |
-| `agent_config.yaml` | The persona / system prompt injected before every LLM call |
-| `tool_policy.yaml` | `core_tools` (always bound), `search_k`, `max_active`, `denylist`, per-turn tool-round budgets |
-| `permissions.yaml` | Tool gating: `default_action`, `deny` / `ask` / `allow` globs, `dangerous_default_deny` |
-| `guardrails_policy.yaml` | Toggles and configures the input and output guard nodes |
-| `compaction_policy.yaml` | Automatic context compaction: strategy, trigger, tool-output caps |
-| `mcp_servers.yaml` | External MCP servers and their transports |
-| `fs_policy.yaml` | `read_file` / `grep` / `glob_files`, plus `allow_write` for `write_file` / `edit_file`; `deny_paths`, confinement, caps |
-| `shell_policy.yaml` | `run_shell`: enabled, host vs sandbox mode, interpreter, denylist, timeout, env passthrough |
-| `websearch_policy.yaml` | `web_search`: provider (`duckduckgo` or `searxng`), result caps |
-| `webfetch_policy.yaml` | `web_fetch`: enabled, SSRF guard, allowed schemes, content caps |
-| `subagent_policy.yaml` | Which children may be spawned, depth and spawn caps, parallelism, model defaults |
-| `memory_policy.yaml` | Long-term memory extraction and reflection; project-memory settings |
-| `hooks.yaml` | Lifecycle hooks: event, matcher glob, dotted path or shell command |
-| `handoff_policy.yaml` | `request_handoff`: operator prompt, timeout behaviour, injection mode |
-| `clarify_policy.yaml` | `ask_user_question`: enabled, max questions and options |
-| `attachment_policy.yaml` | Image attachments: size limits, allowed types, notices |
-| `queue_policy.yaml` | Background worker queue: workers, depth caps, result TTL |
-| `voice_policy.yaml` | Push-to-talk STT/TTS backends and capture settings |
-| `plugin_config.yaml` | The policy ceiling for which plugins the agent may surface |
-| `agents_md_policy.yaml` | `AGENTS.md` ingestion: enabled, token cap, fallback filename |
+## Migrating split files
 
-Several of these gate registration entirely: when `shell_policy.yaml`,
-`websearch_policy.yaml`, or `webfetch_policy.yaml` has `enabled: false`, the tool
-is never registered at all. It is invisible to `search_tools` and to the subagent
-permission view. The absence *is* the disable switch, so there is no separate
-runtime check to bypass.
-
-## Real examples
-
-### `meta.yaml`
-
-Identity, on/off state, and the provider/model pin.
-
-```yaml
-name: Generalist
-description: Autonomous goal-driven generalist that discovers and uses whatever skills, tools, and subagents a task needs.
-enabled: true
-# Omit (or set to null) to use the provider's env default model instead.
-model: minimax/minimax-m3
-# Omit to use ZIRO_LLM_PROVIDER.
-provider: openrouter
-
-# Transport retry for transient provider failures (timeout / 429 / 5xx).
-# Omit the block to use env / library defaults.
-retry:
-  enabled: true
-  max_attempts: 3
-  exponential_jitter: true
-  base_delay: 1.0
-  max_delay: 20.0
-  max_elapsed: 60.0
+```bash
+ziro migrate-config --dry-run     # report what would fold, write nothing
+ziro migrate-config               # fold each agent's split files into settings.yaml
+ziro migrate-config --path <dir>  # a single agent dir
 ```
 
-### `permissions.yaml`
-
-Precedence runs `dangerous_default_deny` → `deny` → `ask` → `allow` →
-`default_action`. Note the shipped recipe for shell: it is allow-listed to lift
-the dangerous default-deny, then `ask`-gated so every call still prompts.
-
-```yaml
-version: "1"
-enabled: true
-default_action: allow
-
-dangerous_default_deny:
-  - "shell:*"
-
-deny:
-  - "*:browser_run_code_unsafe"
-  - "*:*delete*"
-
-ask:
-  - "fs_write:*"          # HITL every write_file / edit_file
-  - "shell:run_shell"     # HITL every command (ask beats allow)
-
-allow:
-  - "rag:*"
-  - "memory:*"
-  - "tasks:*"
-  - "shell:run_shell"     # lifts the shell:* dangerous-default-deny
-
-remember_default_scope: thread
-```
-
-### `fs_policy.yaml`
-
-`deny_paths` is a hard refusal, not a prompt. Any path component matching one of
-these globs is refused for read and write, skipped by `grep`, and hidden from
-`glob_files`. It keeps a prompt-injected agent away from secrets and away from
-its own guardrail config.
-
-```yaml
-enabled: true
-confine: true            # refuse `..` escapes outside the project root
-respect_gitignore: true  # gitignored files may be listed but never read
-
-deny_paths:
-  - ".env"
-  - ".env.*"
-  - "*.pem"
-  - "*.key"
-  - "id_rsa"
-  - "*_policy.yaml"
-  - "permissions.yaml"
-  - ".git"
-  - ".ziro"
-
-max_read_bytes: 256000
-max_read_lines: 2000
-max_grep_matches: 200
-max_glob_results: 200
-
-ignore_dirs: [".git", "node_modules", "__pycache__", ".venv", "dist", "build"]
-```
+Folding is safe: an agent resolves identically before and after. Originals are
+kept as `*.migrated` backups (use `--delete` to remove them).
 
 ## The three state files
 
-Policy files describe intent and are yours to edit and commit. **State** files
+Config files describe intent and are yours to edit and commit. **State** files
 record what happened and are written by Ziro. Do not hand-edit them.
 
 <ResponseField name="~/.ziro/.env" type="layered env file">
@@ -280,7 +234,7 @@ In chat, `/settings` edits the API key, model, Langfuse, and database entries in
 
 <Columns cols={3}>
   <Card title="Agent file reference" icon="folder" href="/reference/agent-files">
-    Every field of every policy file.
+    Every section of `settings.yaml`.
   </Card>
   <Card title="Environment variables" icon="key" href="/reference/environment">
     Every variable Ziro reads and where it is written.

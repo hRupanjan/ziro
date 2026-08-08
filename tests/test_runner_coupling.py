@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from ziro.runtime.runner import TurnRunner
 
 
@@ -51,18 +53,23 @@ def test_explicit_model_carries_its_provider(monkeypatch):
     assert r._resolve_provider_model() == ("anthropic", "claude-opus-4-8")
 
 
-def test_switch_provider_pairs_default_model_and_persists(monkeypatch):
+def test_switch_provider_pairs_default_model_and_persists_globally(monkeypatch):
     monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
     monkeypatch.setattr("ziro.core.config.get_default_model", lambda p=None: "claude-sonnet-5")
-    saved = {}
+    saved: dict[str, str] = {}
+    monkeypatch.setattr("ziro.state.env_store.persist_env",
+                        lambda updates, **kw: saved.update(updates))
+    # A provider switch must NOT pin the current thread — it goes global.
     monkeypatch.setattr("ziro.state.threads_index.set_thread_llm",
-                        lambda tid, prov, mdl: saved.update(tid=tid, prov=prov, mdl=mdl))
+                        lambda *a, **k: pytest.fail("provider switch pinned the thread"))
     r = _runner(monkeypatch)
     r._rebuild_graph = lambda: None  # avoid a real graph build
     import asyncio
     asyncio.run(r.switch_provider("anthropic"))
     assert (r.active_provider, r.active_model) == ("anthropic", "claude-sonnet-5")
-    assert (saved["prov"], saved["mdl"]) == ("anthropic", "claude-sonnet-5")
+    # Persisted to the user env (global), keyed for the new provider.
+    assert saved["ZIRO_LLM_PROVIDER"] == "anthropic"
+    assert saved["ANTHROPIC_MODEL"] == "claude-sonnet-5"
 
 
 def test_switch_thread_restores_stored_pair(monkeypatch):
