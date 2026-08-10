@@ -118,6 +118,11 @@ exclude_lines = [
     "if __name__ == .__main__.:",
 ]
 
+[tool.pytest.ini_options]
+markers = [
+    "e2e: real end-to-end run driving the TUI over a PTY (shell-use) with langfuse assertions; slow, opt-in, self-skips without the shell-use CLI or LANGFUSE_* creds",
+]
+
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
