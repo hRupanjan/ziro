@@ -344,7 +344,9 @@ permissions:
   ask:
   - playwright:*
   - telegram:*
-  - '*:*write*'
+  # fs_write:* gates file writes; MCP tools already default to ask (mcp_default_ask).
+  # A blanket '*:*write*' additionally caught internal state tools like
+  # tasks:write_todos, so planning wrongly prompted for approval — dropped.
   - fs_write:*
   - shell:run_shell
   allow:

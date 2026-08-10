@@ -786,6 +786,12 @@ def main() -> None:
     import json
     import sys
 
+    # Harden stdio to UTF-8 up front so EVERY path prints safely — including the
+    # headless -p branch below, which never reaches the TUI/REPL setup that used
+    # to be the only caller. On Windows the default cp1252 stdout raised
+    # UnicodeEncodeError on any non-latin glyph (e.g. a reply containing "✓").
+    _make_console_encoding_safe()
+
     # Subcommand router (F19b): `ziro init` / `ziro agents ...`. Anything else is
     # the chat session (the common case), parsed by the argparse below.
     argv = sys.argv[1:]

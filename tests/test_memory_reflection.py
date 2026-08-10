@@ -406,3 +406,32 @@ def test_node_due_by_record_threshold():
     node({"reflect_turn_count": 0}, _config())
     # 3 active records > threshold 2 → due despite reflect_every_k=100.
     assert called["n"] == 1
+
+
+# --------------------------------------------------------------------------- #
+# Concurrent upsert dedups (regression: parallel save_memory calls in one turn)
+# --------------------------------------------------------------------------- #
+def test_concurrent_upsert_of_identical_content_dedups():
+    """Several save_memory calls can run in parallel within a single turn. Without
+    serialization each one's dedup search runs before any sibling's put commits,
+    so identical facts all append side-by-side. The upsert lock must collapse them
+    to a single record."""
+    import threading
+
+    store = FakeStore(semantic=False)  # substring dedup path
+    cfg = MemoryConfig()
+    n = 8
+    barrier = threading.Barrier(n)
+
+    def worker():
+        barrier.wait()  # release all threads into upsert together
+        MemoryStore(store, cfg, "u1", "default").upsert("verify race marker")
+
+    threads = [threading.Thread(target=worker) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    ns = ("memory", "u1", "default")
+    assert len(store._data.get(ns, {})) == 1

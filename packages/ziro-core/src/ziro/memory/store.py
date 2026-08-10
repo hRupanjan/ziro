@@ -12,6 +12,7 @@ over ``MemoryStore`` so existing callers keep working.
 
 from __future__ import annotations
 
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -118,6 +119,11 @@ def get_store():
             yield store
 
 
+# Guards the dedup search-then-write in ``MemoryStore.upsert`` against concurrent
+# writers in the same process (parallel save_memory tool calls within one turn).
+_UPSERT_LOCK = threading.Lock()
+
+
 class MemoryStore:
     """Dedup-on-write + ranked read over the ``("memory", user_id, agent_id)`` namespace."""
 
@@ -132,18 +138,25 @@ class MemoryStore:
         content = content.strip()
         if not content:
             return ""
-        dup = self._find_near_duplicate(content)
-        now = datetime.now(timezone.utc).isoformat()
-        if dup is not None:
-            # Merge: reinforce rather than append a second copy.
-            dup.hits += 1
-            dup.salience = min(1.0, dup.salience + 0.05)
-            dup.updated_at = now
-            self._store.put(self._ns, dup.id, dup.to_value())
-            return dup.id
-        rec = MemoryRecord(id=str(uuid.uuid4()), content=content, source=source)
-        self._store.put(self._ns, rec.id, rec.to_value())
-        return rec.id
+        # Serialize the search-then-write: a turn can fire several save_memory
+        # calls in parallel (tool fan-out), and without this each one's dedup
+        # search runs before any sibling's put commits, so identical facts all
+        # miss the duplicate check and append side-by-side copies.
+        # ponytail: process-global lock; per-namespace locks if memory-write
+        # throughput ever matters. Cross-process writers still race (out of scope).
+        with _UPSERT_LOCK:
+            dup = self._find_near_duplicate(content)
+            now = datetime.now(timezone.utc).isoformat()
+            if dup is not None:
+                # Merge: reinforce rather than append a second copy.
+                dup.hits += 1
+                dup.salience = min(1.0, dup.salience + 0.05)
+                dup.updated_at = now
+                self._store.put(self._ns, dup.id, dup.to_value())
+                return dup.id
+            rec = MemoryRecord(id=str(uuid.uuid4()), content=content, source=source)
+            self._store.put(self._ns, rec.id, rec.to_value())
+            return rec.id
 
     def _find_near_duplicate(self, content: str) -> MemoryRecord | None:
         if self._semantic:

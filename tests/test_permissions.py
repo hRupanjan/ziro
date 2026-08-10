@@ -197,6 +197,35 @@ def test_profile_load_permissions_reads_agent_file(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# write-glob must not gate internal planning (regression)
+# ---------------------------------------------------------------------------
+
+def test_file_write_ask_does_not_gate_internal_tasks():
+    """A file-write ask rule must not also catch the internal ``tasks:write_todos``
+    state tool — planning is not an external write and must never prompt."""
+    pol = PermissionPolicy(
+        default_action="allow", ask=["fs_write:*"], allow=["tasks:*"],
+        dangerous_default_deny=[],
+    )
+    assert evaluate(pol, "tasks:write_todos", "local", set(), set()).action == "allow"
+    assert evaluate(pol, "fs_write:write_file", "local", set(), set()).action == "ask"
+
+
+def test_bundled_default_agent_does_not_gate_planning():
+    """The shipped default agent used a blanket ``*:*write*`` ask glob that wrongly
+    prompted on ``tasks:write_todos``. Guard the narrowed policy: planning stays
+    silent while file writes (fs_write) and third-party MCP writes still ask."""
+    from ziro.core.agent_profiles import AGENTS_DIR, _load_profile_dir
+
+    pol = _load_profile_dir(AGENTS_DIR / "default").load_permissions()
+    assert "*:*write*" not in pol.ask
+    assert evaluate(pol, "tasks:write_todos", "local", set(), set()).action == "allow"
+    assert evaluate(pol, "fs_write:write_file", "local", set(), set()).action == "ask"
+    # MCP writes remain gated by mcp_default_ask, not the removed glob.
+    assert evaluate(pol, "sharepoint:update_file", "mcp", set(), set()).action == "ask"
+
+
+# ---------------------------------------------------------------------------
 # AgentState field + reducer
 # ---------------------------------------------------------------------------
 
