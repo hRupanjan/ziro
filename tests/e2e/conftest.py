@@ -10,6 +10,8 @@ import os
 
 import pytest
 
+from harness import ZiroTUI  # type: ignore[import-not-found]  # sibling module, on sys.path via pytest
+
 
 def pytest_collection_modifyitems(config, items):
     # CI sets CI=true (GitHub Actions and most others). Skip the whole dir there.
@@ -18,3 +20,15 @@ def pytest_collection_modifyitems(config, items):
         item.add_marker(pytest.mark.e2e)
         if ci_skip is not None:
             item.add_marker(ci_skip)
+
+
+@pytest.fixture()
+def ziro():
+    """A fresh live ziro TUI on its own langfuse thread, torn down after the test.
+    Only runs for un-skipped tests, so the shell-use/langfuse guards gate it."""
+    tui = ZiroTUI()
+    tui.start()
+    try:
+        yield tui
+    finally:
+        tui.stop()
