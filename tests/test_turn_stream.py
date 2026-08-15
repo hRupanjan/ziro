@@ -143,6 +143,42 @@ def test_inline_think_block_splits_to_reasoning():
     ]
 
 
+def test_streamed_orphan_close_tag_dropped_not_leaked():
+    # minimax-m3 streams its CoT via the reasoning field, but a stray close-tag can
+    # bleed into content with no opener: content == "</mm:think>5920". The close tag
+    # must be dropped; only "5920" reaches the answer. (This is the live e2e leak.)
+    s = TurnStream()
+    ev = s.on_token((_Chunk(content="</mm:think>5920"), _AGENT))
+    assert ev == [StreamEvent(kind="answer", text="5920")]
+
+
+def test_streamed_namespaced_think_block_routes_to_reasoning():
+    # A full namespaced block <mm:think>...</mm:think> splits like the bare <think>.
+    s = TurnStream()
+    ev = s.on_token((_Chunk(content="<mm:think> weigh it </mm:think>\nHey!"), _AGENT))
+    assert ev == [
+        StreamEvent(kind="reasoning", text=" weigh it "),
+        StreamEvent(kind="answer", text="\nHey!"),
+    ]
+
+
+def test_streamed_namespaced_tag_split_across_deltas():
+    # The namespaced tag can straddle chunk boundaries; "<mm:th" must not leak.
+    s = TurnStream()
+    out: list[StreamEvent] = []
+    for piece in ["<mm:th", "ink>reason", "ing</mm:", "think>answer"]:
+        out += s.on_token((_Chunk(content=piece), _AGENT))
+    assert "".join(e.text for e in out if e.kind == "reasoning") == "reasoning"
+    assert "".join(e.text for e in out if e.kind == "answer") == "answer"
+
+
+def test_state_orphan_close_tag_dropped():
+    # Non-streaming fallback: a stray leading </mm:think> orphan is stripped, answer kept.
+    ai = _Msg(type="ai", id="m1", content="</mm:think>5920")
+    ev = TurnStream().on_state({"messages": [ai]})
+    assert ev == [StreamEvent(kind="answer", text="5920")]
+
+
 def test_state_answer_suppressed_when_already_streamed():
     # Streaming provider already painted the answer via on_token → the values
     # snapshot must NOT re-emit it (no double text).
