@@ -1,6 +1,10 @@
 # Multistep-Flow E2E Tests Plan
 
-> ## ✅ STATUS: PROPOSED — extends the shipped e2e harness from smoke turns to full agent flows
+> ## ✅ STATUS: IMPLEMENTED — extends the shipped e2e harness from smoke turns to full agent flows
+>
+> Harness/conftest extended and the three flow files landed (feature, research, HITL).
+> Collection + `mypy` green; live green run requires a configured machine (shell-use +
+> langfuse creds + provider key), as designed — local-only, self-skipping.
 >
 > The existing e2e suite ([`tests/e2e/`](../../tests/e2e/)) drives a real ziro TUI
 > over a PTY (shell-use) and asserts on langfuse traces — but every test

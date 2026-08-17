@@ -31,6 +31,8 @@ import subprocess
 import time
 import uuid
 import warnings
+from collections.abc import Iterable
+from pathlib import Path
 
 import pytest
 
@@ -75,41 +77,123 @@ requires_langfuse = pytest.mark.skipif(
     not all(reader_creds()[:2]), reason="langfuse creds unresolvable (.env / LANGFUSE_E2E_*)")
 
 
-def su(*args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-    """Run one shell-use verb against session SES under CHILD_ENV. env=CHILD_ENV is
-    what makes the ziro child use its own .env (see module docstring). encoding is
-    pinned to UTF-8 with replace: the `text` screen dump carries box-drawing/ANSI bytes
-    that the Windows default (cp1252) can't decode, which crashes the reader thread."""
+def su(*args: str, check: bool = True,
+       cwd: str | None = None,
+       env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run one shell-use verb against session SES. Defaults to CHILD_ENV, which makes the
+    ziro child use its own .env (see module docstring). An isolated flow passes cwd (a tmp
+    workspace) and env (isolated_env) so the child confines writes/shell there. encoding is
+    pinned to UTF-8 with replace: the `text` screen dump carries box-drawing/ANSI bytes that
+    the Windows default (cp1252) can't decode, which crashes the reader thread."""
     cp = subprocess.run(
         ["shell-use", "--session", SES, *args],
-        capture_output=True, encoding="utf-8", errors="replace", timeout=180, env=CHILD_ENV)
+        capture_output=True, encoding="utf-8", errors="replace", timeout=180,
+        env=env if env is not None else CHILD_ENV, cwd=cwd)
     if check and cp.returncode != 0:
         raise AssertionError(f"shell-use {args} -> {cp.returncode}\n{cp.stdout}\n{cp.stderr}")
     return cp
 
 
-class ZiroTUI:
-    """One live ziro TUI session over a PTY, pinned to a unique langfuse thread."""
+def isolated_env(home: Path, workspace: Path, *, langfuse: bool = True) -> dict[str, str]:
+    """The INVERSE of CHILD_ENV. CHILD_ENV strips .env-owned keys so a repo-cwd child falls
+    through to the repo .env. A tmp-cwd child has no .env up its tree, so those keys must be
+    put back explicitly (read from the repo .env at test time), plus ZIRO_HOME/ZIRO_WORKSPACE
+    to relocate the user root and confine fs/shell/RAG to the throwaway workspace."""
+    env = dict(CHILD_ENV)
+    dot = _dotenv()
+    for k in ("OPENROUTER_API_KEY", "ZIRO_LLM_PROVIDER", "OPENROUTER_MODEL",
+              "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
+        if dot.get(k):
+            env[k] = dot[k]
+    if langfuse:
+        for k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
+            if dot.get(k):
+                env[k] = dot[k]
+    env["ZIRO_HOME"] = str(home)
+    env["ZIRO_WORKSPACE"] = str(workspace)
+    return env
 
-    def __init__(self, thread: str | None = None) -> None:
+
+class ZiroTUI:
+    """One live ziro TUI session over a PTY, pinned to a unique langfuse thread.
+
+    Default construction (no user/agent/flavour/cwd/env) reproduces the original
+    repo-cwd smoke launch byte-for-byte -- the existing `ziro` fixture stays unchanged.
+    An isolated flow passes user="e2e", an agent+flavour pair, a tmp cwd, and an
+    isolated_env so writes/shell land in a throwaway workspace with zero HITL."""
+
+    def __init__(self, thread: str | None = None, *, user: str | None = None,
+                 agent: str | None = None, flavour: str | None = None,
+                 cwd: Path | None = None,
+                 env: dict[str, str] | None = None) -> None:
         self.thread = thread or f"e2e-{uuid.uuid4().hex[:8]}"
+        self.user = user
+        self.agent = agent
+        self.flavour = flavour
+        self.cwd = cwd
+        self.env = env
 
     def start(self) -> None:
         # A shell-use daemon caches the env it started with, so drop any stale one to
-        # force a fresh daemon under CHILD_ENV (else the child could get old creds).
+        # force a fresh daemon (else the child could get old creds / cwd).
         su("close", check=False)
         su("daemon", "stop", "--session", SES, check=False)
-        # shell-use's run inherits the caller's cwd, so ziro's find_dotenv(usecwd=True)
-        # resolves .env at the project root.
-        su("run", "ziro", "--thread", self.thread)
+        # shell-use's run inherits cwd (passed explicitly for isolated flows), so ziro's
+        # find_dotenv(usecwd=True) resolves .env at the project root for the smoke path.
+        args = ["run", "ziro", "--thread", self.thread]
+        if self.user:
+            args += ["--user", self.user]
+        if self.flavour:
+            args += ["--flavour", self.flavour]
+        if self.agent:
+            args += ["--agent", self.agent]
+        su(*args, cwd=str(self.cwd) if self.cwd else None, env=self.env)
         su("wait", "text", "Enter to send", "--timeout", "30000")   # TUI drawn
 
-    def turn(self, prompt: str, answer: str) -> None:
+    def submit(self, prompt: str) -> None:
+        """Fire a prompt without blocking on an answer -- artifact turns key completion on
+        disk (poll_file), not the screen, so they submit then poll."""
+        su("submit", prompt)
+
+    def turn(self, prompt: str, answer: str, timeout_ms: str = TURN_MS) -> None:
         """Submit one prompt, block until `answer` shows on screen. `answer` MUST NOT
-        be a substring of `prompt` (PROMPT-ECHO TRAP). It serializes turns."""
+        be a substring of `prompt` (PROMPT-ECHO TRAP). It serializes turns. Shell-heavy
+        turns need a larger timeout_ms (~240000)."""
         assert answer not in prompt, f"echo trap: {answer!r} is in the prompt"
         su("submit", prompt)
-        su("wait", "text", answer, "--timeout", TURN_MS)
+        su("wait", "text", answer, "--timeout", timeout_ms)
+
+    def wait_text(self, text: str, timeout_ms: str = TURN_MS, *, negate: bool = False) -> None:
+        """Block until `text` appears (or disappears, negate=True) on screen."""
+        args = ["wait", "text", text, "--timeout", timeout_ms]
+        if negate:
+            args.append("--not")
+        su(*args)
+
+    def press(self, *keys: str) -> None:
+        """Send one or more key presses (e.g. 'Enter', 'Escape') to the TUI."""
+        for k in keys:
+            su("press", k)
+
+    def wait_turn_done(self, timeout_ms: str = TURN_MS) -> None:
+        """Block until the busy spinner clears -- its 'Ctrl+S to stop' suffix is present in
+        every busy phase and drops at turn end, so its absence is a turn-complete signal."""
+        self.wait_text("Ctrl+S to stop", timeout_ms, negate=True)
+
+    def approve_modal(self, timeout_ms: str = TURN_MS) -> None:
+        """Wait for the ApprovalModal, then approve (bare Enter -- `allow` is focused on mount)."""
+        self.wait_text("tool_permission: action required", timeout_ms)
+        self.press("Enter")
+
+    def deny_modal(self, timeout_ms: str = TURN_MS) -> None:
+        """Wait for the ApprovalModal, then deny (Escape)."""
+        self.wait_text("tool_permission: action required", timeout_ms)
+        self.press("Escape")
+
+    def assert_tool_ran(self, name: str) -> None:
+        """The transcript shows a `⏺ <name>(` tool-start line (the ⏺ glyph never appears
+        in the user echo, so this is echo-proof)."""
+        assert f"⏺ {name}(" in self.screen(), f"no tool-start line for {name!r} on screen"
 
     def screen(self) -> str:
         """Current visible terminal text (the just-rendered transcript tail)."""
@@ -186,6 +270,32 @@ def assert_movement(obs: list, session_id: str, turns: int) -> None:
     bad = [x for x in blobs if "error" in x or "exception" in x]
     assert not bad, f"error spans in agent movement: {bad[:5]}"
     assert len(obs) < 400, f"span explosion ({len(obs)}) -> likely tool loop"
+
+
+def poll_file(path: Path, contains: Iterable[str] = (), *,
+              timeout_s: float = 120.0, absent: bool = False) -> None:
+    """Disk-poll completion signal for artifact turns. The file appearing with the expected
+    content IS the turn-completion proof, and (unlike a screen wait) it cannot false-pass on
+    the prompt echo -- the assertion never touches the screen.
+
+    absent=True inverts it: assert the file does NOT appear within the (short) window, the
+    HITL deny path where a denied write must leave nothing on disk."""
+    wanted = list(contains)
+    deadline = time.time() + timeout_s
+    if absent:
+        while time.time() < deadline:
+            assert not path.exists(), f"{path} should not exist (denied write) but does"
+            time.sleep(1)
+        return
+    while time.time() < deadline:
+        if path.exists():
+            text = path.read_text("utf-8", "replace")
+            if all(tok in text for tok in wanted):
+                return
+        time.sleep(1)
+    got = path.read_text("utf-8", "replace") if path.exists() else "<file absent>"
+    raise AssertionError(
+        f"{path} did not appear with {wanted} within {timeout_s}s. current: {got[:300]!r}")
 
 
 def used_a_tool(obs: list) -> bool:

@@ -69,6 +69,7 @@ python -m app.cli.startup                  # F24: pre-cache embeddings + spaCy +
 python -m app.cli.show_graph               # visualize graph (ASCII; --format mermaid|png)
 python -m app.tui.demo                     # scripted TUI demo (torch-free); textual serve for live browser demo
 mypy .                                     # type check
+uv run pytest tests/e2e -m e2e             # local-only PTY e2e (shell-use + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
 ```
