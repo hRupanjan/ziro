@@ -64,4 +64,4 @@ def test_feature_creation_flow(ziro_iso, ws):
     # Layer 3: langfuse movement over the two turns (warn-only on generation shortfall).
     tui.settle()
     obs = fetch_observations(tui.thread, want_generations=2)
-    assert_movement(obs, tui.thread, turns=2)
+    assert_movement(obs, tui.thread, turns=2, expect_nodes={"agent"})

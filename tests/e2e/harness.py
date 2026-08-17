@@ -101,16 +101,31 @@ def isolated_env(home: Path, workspace: Path, *, langfuse: bool = True) -> dict[
     to relocate the user root and confine fs/shell/RAG to the throwaway workspace."""
     env = dict(CHILD_ENV)
     dot = _dotenv()
-    for k in ("OPENROUTER_API_KEY", "ZIRO_LLM_PROVIDER", "OPENROUTER_MODEL",
+    for k in ("OPENROUTER_API_KEY", "ZIRO_LLM_PROVIDER",
               "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         if dot.get(k):
             env[k] = dot[k]
+    # Model pin. The repo .env's OPENROUTER_MODEL is google/gemini-2.5-flash-lite-preview-
+    # 09-2025, which 404s on this account. Agents with a hardcoded model (default -> minimax)
+    # run, but tier tokens (coder ${EXECUTION_MODEL}, writer ${PLANNING_MODEL}) and any
+    # OPENROUTER_MODEL user resolve to the dead model. Pin the whole model surface -- the
+    # provider default plus every tier (env_store.MODEL_TIERS) -- to a known-working model
+    # (the one the default agent ships), overridable via ZIRO_E2E_MODEL.
+    model = os.getenv("ZIRO_E2E_MODEL", "minimax/minimax-m3")
+    env["OPENROUTER_MODEL"] = model
+    for tier in ("PLANNING", "EXECUTION", "FAST_EXECUTION"):
+        env[f"OPENROUTER_{tier}_MODEL"] = model
     if langfuse:
         for k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST"):
             if dot.get(k):
                 env[k] = dot[k]
     env["ZIRO_HOME"] = str(home)
     env["ZIRO_WORKSPACE"] = str(workspace)
+    # ziro writes <ws>/.ziro/data on launch, which makes the throwaway workspace look like a
+    # project and trips the folder-trust gate ("Trust this directory? [y/N]") BEFORE the
+    # composer -- a headless PTY would hang on it. ZIRO_TRUST_ALL=1 is trust.py's sanctioned
+    # test escape hatch; the workspace is a tmp dir we created, so trusting it is safe.
+    env["ZIRO_TRUST_ALL"] = "1"
     return env
 
 
@@ -238,14 +253,18 @@ def fetch_observations(session_id: str, want_generations: int, tries: int = 30) 
     return obs
 
 
-def assert_movement(obs: list, session_id: str, turns: int) -> None:
+def assert_movement(obs: list, session_id: str, turns: int,
+                    expect_nodes: set[str] = EXPECT_NODES) -> None:
     """Agent-movement checks over a session's observations.
 
     HARD: >= 1 GENERATION with the expected nodes and no error spans -- the turns drove
     and their movement is traceable. We aim for the full `turns` count but only WARN on
     a shortfall: ziro's live-TUI multi-turn tracing intermittently drops a turn's
     generation span (per-turn reset_langfuse race), so requiring exactly `turns` is
-    flaky through no fault of the drive. ZIRO_E2E_STRICT=1 turns the shortfall fatal."""
+    flaky through no fault of the drive. ZIRO_E2E_STRICT=1 turns the shortfall fatal.
+
+    `expect_nodes` defaults to the default-agent set; flavour agents that skip a node
+    (the research/writer flavour runs no `input_guard`) pass a narrower set."""
     public_key = reader_creds()[0]
     gens = [o for o in obs if o.type == "GENERATION"]
     names = {(o.name or "").lower() for o in obs}
@@ -263,7 +282,7 @@ def assert_movement(obs: list, session_id: str, turns: int) -> None:
             raise AssertionError(msg)
         warnings.warn(msg, stacklevel=2)
 
-    missing = EXPECT_NODES - names
+    missing = expect_nodes - names
     assert not missing, f"agent skipped expected nodes: {missing} (saw {sorted(names)})"
 
     blobs = [f"{o.name} {o.status_message or ''}".lower() for o in obs]

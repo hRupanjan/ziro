@@ -59,7 +59,8 @@ def test_local_sources_to_brief(ziro_iso, ws):
     tui.assert_clean()
 
     tui.settle()
-    assert_movement(fetch_observations(tui.thread, 1), tui.thread, turns=1)
+    assert_movement(fetch_observations(tui.thread, 1), tui.thread, turns=1,
+                    expect_nodes={"agent"})  # research flavour runs no input_guard
 
 
 @pytest.mark.skipif(not os.getenv("ZIRO_E2E_LIVE"),
@@ -90,4 +91,5 @@ def test_web_research_to_doc(ziro_iso, ws):
     tui.assert_clean()
 
     tui.settle()
-    assert_movement(fetch_observations(tui.thread, 1), tui.thread, turns=1)
+    assert_movement(fetch_observations(tui.thread, 1), tui.thread, turns=1,
+                    expect_nodes={"agent"})  # research flavour runs no input_guard
