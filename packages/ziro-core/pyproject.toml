@@ -55,7 +55,7 @@ guardrails-local = [
 ]
 voice-local = [
     "faster-whisper~=1.2.1",
-    "piper-tts>=1.4.2,<1.7.0",
+    "piper-tts>=1.4.2,<1.8.0",
     "sounddevice~=0.5.5",
 ]
 all = ["ziro-core[guardrails-local,voice-local]"]
