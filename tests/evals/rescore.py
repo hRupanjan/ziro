@@ -17,10 +17,15 @@ import json
 import re
 from pathlib import Path
 
+import os
+
 from deepeval.metrics import GEval
 from deepeval.test_case import LLMTestCase, LLMTestCaseParams
 
-from .claude_session_model import make_claude_judge
+if os.getenv("ZIRO_EVAL_JUDGE", "claude").lower() == "openrouter":
+    from .judge import make_judge as make_claude_judge
+else:
+    from .claude_session_model import make_claude_judge
 
 _ROOT = Path(__file__).resolve().parents[2]
 _RUN = _ROOT / ".deepeval" / ".latest_test_run.json"

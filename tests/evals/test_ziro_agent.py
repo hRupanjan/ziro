@@ -10,9 +10,10 @@ from pathlib import Path
 import pytest
 from deepeval import assert_test
 from deepeval.dataset import EvaluationDataset, Golden
+from deepeval.test_case import LLMTestCase, ToolCall
 
 import ziro_app
-from metrics import SINGLE_TURN_TRACE_METRICS
+from metrics import SINGLE_TURN_TRACE_METRICS, make_tool_metric
 
 _DATASET = Path(__file__).with_name(".dataset.json")
 
@@ -26,5 +27,19 @@ _GOLDENS = dataset.goldens[:_LIMIT] if _LIMIT else dataset.goldens
 
 @pytest.mark.parametrize("golden", _GOLDENS)
 def test_ziro_agent(golden: Golden):
-    ziro_app.run_traced(golden.input)
+    reply = ziro_app.run_traced(golden.input)
+    # Free, deterministic tool check — only for goldens that declare
+    # expected_tools; runs before the LLM-judge metrics so a wrong tool set
+    # fails cheap. No judge call: ToolCorrectnessMetric compares name sets.
+    if golden.expected_tools:
+        called = [ToolCall(name=n) for n in ziro_app.tools_called_from_trace()]
+        assert_test(
+            test_case=LLMTestCase(
+                input=golden.input,
+                actual_output=reply,
+                tools_called=called,
+                expected_tools=list(golden.expected_tools),
+            ),
+            metrics=[make_tool_metric()],
+        )
     assert_test(golden=golden, metrics=SINGLE_TURN_TRACE_METRICS)

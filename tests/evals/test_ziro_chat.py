@@ -16,7 +16,9 @@ import ziro_app
 from judge import make_judge
 from metrics import MULTI_TURN_METRICS
 
-MAX_TURNS = 6
+import os
+
+MAX_TURNS = int(os.getenv("ZIRO_EVAL_MAX_TURNS", "6"))  # lower = cheaper
 _DATASET = Path(__file__).with_name(".dataset_multiturn.json")
 
 simulator = ConversationSimulator(

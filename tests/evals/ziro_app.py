@@ -111,6 +111,28 @@ def _shrink_latest_trace() -> None:
             walk(root)
 
 
+def tools_called_from_trace() -> list[str]:
+    """Names of every tool span in the recorded traces, in call order.
+
+    Free, deterministic signal for ToolCorrectnessMetric — no judge call.
+    Call right after run_traced(), before the next turn clears the manager."""
+    from deepeval.tracing import trace_manager
+    from deepeval.tracing.tracing import ToolSpan
+
+    names: list[str] = []
+
+    def walk(span: object) -> None:
+        if isinstance(span, ToolSpan):
+            names.append(span.name)
+        for child in getattr(span, "children", None) or []:
+            walk(child)
+
+    for trace in trace_manager.traces:
+        for root in trace.root_spans or []:
+            walk(root)
+    return names
+
+
 def run_traced(message: str) -> str:
     """One fresh-thread agent turn, traced end-to-end for DeepEval."""
     res = asyncio.run(_bounded(_run_turn(message, [CallbackHandler()])))

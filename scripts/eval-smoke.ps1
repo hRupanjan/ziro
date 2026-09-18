@@ -1,0 +1,68 @@
+<#
+.SYNOPSIS
+  Cheap-first DeepEval runner. Three tiers, cost climbs with tier.
+
+  tier0  $0     offline re-score of the LAST run's Correctness (no agent, no judge API).
+  tier1  pennies  6-golden slice, cheap agent model, OpenRouter flash judge, hard step cap.
+  tier2  ~$2    full 38 single-turn + multi-turn (3 sim turns), OpenRouter flash judge.
+
+  Judge defaults to OpenRouter flash here (ZIRO_EVAL_JUDGE=openrouter) so cost is
+  visible and bounded. Pass -ClaudeJudge to ride Claude Code auth ($0 API, burns
+  Claude quota) instead.
+
+.EXAMPLE
+  ./scripts/eval-smoke.ps1 tier1
+  ./scripts/eval-smoke.ps1 tier0
+  ./scripts/eval-smoke.ps1 tier2 -ClaudeJudge
+#>
+[CmdletBinding()]
+param(
+  [ValidateSet('tier0', 'tier1', 'tier2')]
+  [string]$Tier = 'tier1',
+  # Agent-under-test model. Default = user's cheap OpenRouter preset.
+  [string]$Model = '@preset/ziro-test',
+  # Use the Claude Code session judge ($0 API) instead of OpenRouter flash.
+  [switch]$ClaudeJudge
+)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+Set-Location $repo
+
+# --- tier0: offline re-score, zero spend -------------------------------------
+if ($Tier -eq 'tier0') {
+  Write-Host "[tier0] offline re-score of last run (no agent, no judge API)" -ForegroundColor Cyan
+  if ($ClaudeJudge) { $env:ZIRO_EVAL_JUDGE = 'claude' } else { $env:ZIRO_EVAL_JUDGE = 'openrouter' }
+  uv run --group evals python -m tests.evals.rescore
+  exit $LASTEXITCODE
+}
+
+# --- shared env for live tiers -----------------------------------------------
+$env:ZIRO_EVALS = '1'
+$env:ZIRO_EVAL_MODEL = $Model
+if ($ClaudeJudge) { $env:ZIRO_EVAL_JUDGE = 'claude' } else { $env:ZIRO_EVAL_JUDGE = 'openrouter' }
+# Cap flailing turns: recursion_limit returns a partial instead of burning
+# dozens of tool steps (the $30/day failure mode). Runner honors this env.
+if (-not $env:ZIRO_RECURSION_LIMIT) { $env:ZIRO_RECURSION_LIMIT = '18' }
+
+$agent = 'tests/evals/test_ziro_agent.py'
+$chat = 'tests/evals/test_ziro_chat.py'
+$common = '--ignore-errors', '--skip-on-missing-params'
+
+if ($Tier -eq 'tier1') {
+  Write-Host "[tier1] 6-golden slice, model=$Model, judge=$env:ZIRO_EVAL_JUDGE, step cap=$env:ZIRO_RECURSION_LIMIT" -ForegroundColor Cyan
+  $env:ZIRO_EVAL_LIMIT = '6'
+  $env:ZIRO_EVAL_TURN_TIMEOUT = '120'      # kill wedged turns early
+  $env:ZIRO_EVAL_SPAN_TEXT_CAP = '800'     # smaller judge prompts
+  $env:ZIRO_EVAL_SPAN_LIST_CAP = '6'
+  $env:ZIRO_EVAL_JUDGE_REASONING = 'off'   # no reasoning tokens on the judge
+  # -c reuses cached metric scores for unchanged cases across reruns.
+  uv run --group evals deepeval test run $agent -c @common
+  exit $LASTEXITCODE
+}
+
+# tier2: full sweep, still on the cheap judge
+Write-Host "[tier2] full 38 single-turn + multi-turn (3 sim turns), judge=$env:ZIRO_EVAL_JUDGE" -ForegroundColor Cyan
+$env:ZIRO_EVAL_MAX_TURNS = '3'             # multi-turn sim cost is turns * goldens
+uv run --group evals deepeval test run $agent @common
+uv run --group evals deepeval test run $chat @common
