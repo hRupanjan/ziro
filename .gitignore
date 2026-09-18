@@ -26,6 +26,7 @@ tmp/
 .env.local
 .env*.local
 .mcp.json
+settings.local.json
 
 # Dev data (SQLite checkpoints and FAISS indexes)
 data/*.db
