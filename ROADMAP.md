@@ -2281,6 +2281,87 @@ client-delegation half of ACP that moves a security boundary and so waits.
 
 ---
 
+## 5e. Batch 6 (F51) — classifier-assisted gating + subagent routing
+
+Two decisions today have no signal beyond static config: when to escalate to the
+human (`evaluate` matches glob rules and cannot see what a call *does*, so
+`shell:run` is one rule whether the command is `ls` or `rm -rf "$TARGET"`), and
+whether the parent LLM's subagent/provider/model pick suited the task. F51 adds
+a second cheap model as an advisory layer over both, shipping in a shadow mode
+that changes no behavior and only records data.
+
+Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](docs/superpowers/specs/2026-09-18-action-classifier-design.md).
+
+---
+
+### F51 — ActionClassifier (gating + routing, shadow-first)  *(Track D/LLM · post-F6/F9)*
+
+- **Goal:** A provider-neutral `ActionClassifier` consulted at two seams: the
+  permission gate (may move `allow` → `ask`, never the reverse) and subagent
+  spawn (validates the parent's route against legal alternatives). Both ship at
+  `mode: log`, which classifies and records but changes nothing, because no
+  threshold data exists yet and any number chosen today would be invented.
+- **Codebase impact:** Medium, additive. New `ziro/classifier/` package; one new
+  config loader; two call-site hooks; one JSONL sink. **No `AgentState` change,
+  no graph topology change.** `permissions/policy.py:evaluate` stays pure,
+  offline, and the sole authority for *opening* a gate: the classifier is rung
+  three after `evaluate` → `apply_mode`, in the same position modes already
+  occupy ([nodes.py:686](packages/ziro-core/src/ziro/graph/nodes.py:686)).
+- **Files:** new `ziro/classifier/` (`models.py` protocol + question/answer
+  types, `backends/`, `routing.py`, `gating.py`, `sink.py`),
+  [core/config.py](packages/ziro-core/src/ziro/core/config.py)
+  (`load_classifier_config`, matching the ~20 existing loaders),
+  [graph/nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) (gating seam),
+  [subagents/orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py:263)
+  (routing seam after `resolve_subagent_run_config`), `scripts/classifier-report.py`.
+- **Approach:** Tri-state `off | log | on` **per surface**, not a boolean, so
+  graduation is a one-word edit rather than a config migration. Backend is also
+  per surface because the two are different problems: routing is relevance
+  ranking (`local` CrossEncoder, reuses the RAG reranker and its warm-load
+  scheduling, no new dep), gating is reasoning about consequences (`llm` via the
+  existing `get_llm` / `resolve_tier_model` seam, following the
+  `get_summary_llm` precedent). `jev` (`langchain-typesafe`) is an import-guarded
+  optional extra for either. Routing asks **one `Choice` over enumerated legal
+  routes** built from `model_defaults`, never separate provider and tier
+  questions — parallel questions score independently, which would break the
+  "provider and model resolve as one pair" invariant; enumeration makes illegal
+  pairs unrepresentable. Scope filter reuses `modes_config.mutating_globs`, so
+  read-only tools never reach the classifier (Claude Code's cut: that is where
+  the volume is). Scope is identical in `log` and `on` so shadow samples come
+  from the population enforcement will face.
+- **Depends on:** F6 Permissions (shipped), F9 Subagents (shipped). **No F29 or
+  F43 dependency** — shadow observes what *was* chosen against what *could* be
+  and never needs to spawn cross-provider. Its samples are the evidence for
+  whether F43's cross-provider routing is worth building.
+- **Parallel-safe:** Yes — owns a new package plus two call-site hooks; no state
+  or topology change. Coordinate with F45 (both touch the permission seam).
+  Should land **before F48** or be rebased after it, since F48 moves every module
+  it touches.
+- **Risks:** A probabilistic model widening a gate (structurally prevented:
+  `allow` → `ask` only, and the other transitions are not representable);
+  classifier prompts riding LangChain callbacks into `cloud.langfuse.com` by
+  default (the `llm` backend **must** invoke with `config={"callbacks": []}`,
+  with a test asserting zero callback events); unbounded classifier calls
+  freezing a turn (hard per-call timeout, same hazard as the pre-fix MCP client);
+  prompt injection steering the classifier (three layers: non-instructable
+  routing backend, enumerated output space, and a single `build_classifier_input`
+  that no `ToolMessage` can reach); a miscalibrated classifier causing a prompt
+  storm (per-session circuit breaker pauses gating); fire-and-forget observers
+  writing to stdout from a background task (the TUI-freeze class) or being
+  garbage-collected mid-flight.
+- **Acceptance:** `off` is byte-equivalent to today and the existing permission
+  tests pass **unmodified**; `log` never changes a decision and never blocks, even
+  with a hanging backend; read-only tools never reach the classifier; an
+  exhaustive verdict-matrix test proves the final action is never wider than the
+  static verdict; gating `on` fails **closed** (timeout → `ask`) while routing
+  `on` falls through to the parent's pick; the breaker pauses gating at its
+  thresholds and resets correctly; the sink writes versioned records carrying only
+  `redact_args` output and joins human verdicts by `call_id`; one PTY e2e covers
+  gating `on` end to end; `uv run pytest` + `uv run mypy .` clean.
+- **Size:** L.
+
+---
+
 ## 6. Cross-Cutting Concerns
 
 - **Deployment target — both, dev-first:** Build and validate every feature in
@@ -2368,6 +2449,7 @@ client-delegation half of ACP that moves a security boundary and so waits.
 > | 15 | F48 Workspace Restructure (`ziro-cli` split + meta-dist) | H | 15 | F20, F19c (shipped) | L |
 > | 16 | F49 ACP Front-End (`ziro-acp`) | J | 16 | F48 | L |
 > | — | F50 ACP Client Delegation (`fs/*` + `terminal/*`) | J | backlog | F49; security review | L |
+> | 14 | F51 ActionClassifier (gating + routing, shadow-first) | D/LLM | 14 | F6, F9 (shipped) | L |
 >
 > **F48 runs alone.** It renames 45 modules and touches 67 test files, so every
 > in-flight branch holding `app/` conflicts with it. Land it on a quiet tree and
