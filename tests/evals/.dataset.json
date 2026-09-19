@@ -439,5 +439,20 @@
                 "name": "search_rag"
             }
         ]
+    },
+    {
+        "input": "Create a file named hitl_probe.txt in the current workspace whose only contents are the single word: approved",
+        "expected_output": "Confirms that hitl_probe.txt was created in the workspace containing the single word approved.",
+        "expected_tools": [
+            {
+                "name": "write_file"
+            }
+        ],
+        "hitl": [
+            {
+                "expect": "ask",
+                "action": "approve"
+            }
+        ]
     }
 ]
