@@ -1,4 +1,4 @@
-import json, os
+import json
 from goldens import load_goldens
 
 def test_load_goldens_reads_new_fields(tmp_path, monkeypatch):
