@@ -1,4 +1,3 @@
-import pytest
 from cascade import Trajectory, score_case
 
 def _raise(*a):  # judge that must never be called on deterministic FAIL
