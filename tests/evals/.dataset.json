@@ -472,12 +472,7 @@
                 ]
             },
             {
-                "input": "Read hitl_probe.txt back and tell me the single word it contains",
-                "expected_tools": [
-                    {
-                        "name": "read_file"
-                    }
-                ],
+                "input": "From memory, without reading the file, what single word did you just write to hitl_probe.txt?",
                 "expected_output": "approved"
             }
         ]

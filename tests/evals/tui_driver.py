@@ -22,14 +22,15 @@ from goldens import load_goldens  # type: ignore[import-not-found]  # noqa: E402
 _SESSION = "eval"
 _MANIFEST = Path(__file__).with_name(".tui_run.json")
 
-# Anchors confirmed via Step 1 probe (golden 38, --mode ask).
-# Source: e2e harness (tests/e2e/harness.py) which drives the same TUI.
-#   "Enter to send"  -- input-area hint in idle state; disappears when busy
-#                       (busy shows "Ctrl+S to stop" instead); reappears on done.
-#   "tool_permission: action required" -- ApprovalModal header line.
-# Override via env if the TUI version ships different strings.
+# Anchors. The input-box hint "Enter to send" is ALWAYS on screen while the TUI
+# is up, even mid-run, so it marks "TUI ready for input", NOT "turn done". The
+# real turn boundary is the busy spinner "Ctrl+S to stop": present while the
+# agent works, gone when it finishes. A turn completes on the spinner's edge --
+# it appears, then clears. (Live-run finding: gating on the permanent hint made
+# every turn after the first return instantly and skip, since only turn 0's HITL
+# modal forced a real wait.) Override via env for other TUI versions.
 _READY = os.getenv("ZIRO_EVAL_READY_ANCHOR", "Enter to send")
-_DONE = os.getenv("ZIRO_EVAL_DONE_ANCHOR", _READY)
+_BUSY = os.getenv("ZIRO_EVAL_BUSY_ANCHOR", "Ctrl+S to stop")
 _ASK = os.getenv("ZIRO_EVAL_ASK_ANCHOR", "tool_permission: action required")
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
 
@@ -69,7 +70,11 @@ def _drive_turn(turn: dict) -> dict:
         row["hitl_seen"] = True
         key = _APPROVE_KEY if step.get("action") == "approve" else _DENY_KEY
         _su("press", key)
-    if _su("wait", "text", _DONE, "--timeout", _TIMEOUT_MS, check=False) != 0:
+    # Turn boundary = the busy spinner's rising then falling edge. It appears once
+    # the agent starts working and clears when it is done; that clear is the only
+    # reliable "turn finished" signal on the resumed thread.
+    _su("wait", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
+    if _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False) != 0:
         row["status"] = "error"
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
