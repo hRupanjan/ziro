@@ -76,7 +76,7 @@ docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optiona
 
 ## Evals
 
-`./scripts/eval-smoke.ps1 tui` drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively. Goldens may carry a `turns[]` list; the TUI tier drives each turn on one resumed thread and scores per turn, so a HITL approval in turn 1 can gate an effect that turn 2 depends on.
+`./scripts/eval-smoke.ps1 tui` drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively. Multi-turn goldens live in `.dataset_multiturn.json` and carry a `harness_turns[]` list (not `turns[]`, which is a real `ConversationalGolden` field the `-p` simulator seeds from). Set `ZIRO_EVAL_DATASET` to point the TUI tier at that dataset; the loader renames `harness_turns` to `turns`, drops the prose-only scenarios (no `input`, no turns) that only the `-p` path can drive, and the tier drives each turn on one resumed thread scoring per turn, so a HITL approval in turn 1 can gate an effect that turn 2 depends on.
 
 ## Repo layout — two workspaces, never cross-import
 

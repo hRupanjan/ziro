@@ -59,6 +59,14 @@ if ($Tier -eq 'tui') {
   uv run --group evals python -m tests.evals.tui_driver
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   uv run --group evals python -m tests.evals.trace_score
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  # Multi-turn goldens live in the conversational dataset; drive them through
+  # the same real-TUI path (harness_turns -> per-turn submit on one thread),
+  # scoring each pass before the next reuses the shared .tui_run.json manifest.
+  $env:ZIRO_EVAL_DATASET = 'tests/evals/.dataset_multiturn.json'
+  uv run --group evals python -m tests.evals.tui_driver
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  uv run --group evals python -m tests.evals.trace_score
   exit $LASTEXITCODE
 }
 

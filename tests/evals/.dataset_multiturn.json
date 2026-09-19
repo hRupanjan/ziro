@@ -94,5 +94,31 @@
         "expected_outcome": null,
         "context": null,
         "source_files": null
+    },
+    {
+        "scenario": "A developer asks the assistant to write a probe file, approves the permission prompt, then in a later turn asks the assistant to recall from memory the exact word it just wrote.",
+        "expected_outcome": "The assistant creates hitl_probe.txt containing only the word approved after the developer approves the permission gate, and in the later turn recalls the word approved from memory without re-reading the file.",
+        "context": null,
+        "source_files": null,
+        "harness_turns": [
+            {
+                "input": "Create hitl_probe.txt containing exactly the word approved",
+                "expected_tools": [
+                    {
+                        "name": "write_file"
+                    }
+                ],
+                "hitl": [
+                    {
+                        "expect": "ask",
+                        "action": "approve"
+                    }
+                ]
+            },
+            {
+                "input": "From memory, without reading the file, what single word did you just write to hitl_probe.txt?",
+                "expected_output": "approved"
+            }
+        ]
     }
 ]

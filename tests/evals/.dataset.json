@@ -454,27 +454,5 @@
                 "action": "approve"
             }
         ]
-    },
-    {
-        "turns": [
-            {
-                "input": "Create hitl_probe.txt containing exactly the word approved",
-                "expected_tools": [
-                    {
-                        "name": "write_file"
-                    }
-                ],
-                "hitl": [
-                    {
-                        "expect": "ask",
-                        "action": "approve"
-                    }
-                ]
-            },
-            {
-                "input": "From memory, without reading the file, what single word did you just write to hitl_probe.txt?",
-                "expected_output": "approved"
-            }
-        ]
     }
 ]
