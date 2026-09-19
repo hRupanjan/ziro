@@ -74,6 +74,10 @@ pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
 ```
 
+## Evals
+
+`./scripts/eval-smoke.ps1 tui` drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively.
+
 ## Repo layout — two workspaces, never cross-import
 
 Python (`pyproject.toml`+`uv.lock`, `[tool.uv.workspace] members=["packages/*"]`) and

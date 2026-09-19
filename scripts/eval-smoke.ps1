@@ -17,7 +17,7 @@
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('tier0', 'tier1', 'tier2')]
+  [ValidateSet('tier0', 'tier1', 'tier2', 'tui')]
   [string]$Tier = 'tier1',
   # Agent-under-test model. Default = user's cheap OpenRouter preset.
   [string]$Model = '@preset/ziro-test',
@@ -48,6 +48,19 @@ if (-not $env:ZIRO_RECURSION_LIMIT) { $env:ZIRO_RECURSION_LIMIT = '18' }
 $agent = 'tests/evals/test_ziro_agent.py'
 $chat = 'tests/evals/test_ziro_chat.py'
 $common = '--ignore-errors', '--skip-on-missing-params'
+
+# --- tui: real TUI path over shell-use, then offline cascade scoring --------
+if ($Tier -eq 'tui') {
+  Write-Host "[tui] drive real TUI (shell-use) then score offline" -ForegroundColor Cyan
+  $env:ZIRO_EVALS = '1'
+  $env:ZIRO_EVAL_MODEL = $Model
+  if (-not $env:ZIRO_RECURSION_LIMIT) { $env:ZIRO_RECURSION_LIMIT = '18' }
+  if ($ClaudeJudge) { $env:ZIRO_EVAL_JUDGE = 'claude' } else { $env:ZIRO_EVAL_JUDGE = 'openrouter' }
+  uv run --group evals python -m tests.evals.tui_driver
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  uv run --group evals python -m tests.evals.trace_score
+  exit $LASTEXITCODE
+}
 
 if ($Tier -eq 'tier1') {
   Write-Host "[tier1] 6-golden slice, model=$Model, judge=$env:ZIRO_EVAL_JUDGE, step cap=$env:ZIRO_RECURSION_LIMIT" -ForegroundColor Cyan
