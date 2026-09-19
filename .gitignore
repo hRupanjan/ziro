@@ -66,3 +66,7 @@ next-env.d.ts
 
 # DeepEval local result caches (tests/evals suite)
 .deepeval/
+
+# TUI eval harness run artifacts (Layer 1 driver output + HITL write probe)
+tests/evals/.tui_run.json
+/hitl_probe.txt
