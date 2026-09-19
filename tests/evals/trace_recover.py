@@ -30,6 +30,33 @@ def normalize_messages(messages: list) -> Trajectory:
     return Trajectory(tool_names=tool_names, final_reply=final_reply)
 
 
+def split_turns(messages: list) -> list[list]:
+    """Split a thread's messages into per-turn slices on HumanMessage boundaries.
+
+    Each user message opens a turn; its slice runs to the next user message.
+    Messages before the first HumanMessage (system preamble) join the first turn."""
+    turns: list[list] = []
+    seen_human = False
+    for m in messages:
+        if getattr(m, "type", None) == "human":
+            if seen_human:
+                # Subsequent human messages open new turns
+                turns.append([m])
+            else:
+                # First human message joins with any preamble
+                if not turns:
+                    turns.append([m])
+                else:
+                    turns[-1].append(m)
+                seen_human = True
+        else:
+            if not turns:
+                turns.append([m])
+            else:
+                turns[-1].append(m)
+    return turns
+
+
 async def recover_trajectory(thread_id: str) -> Trajectory | None:
     async with get_checkpointer() as cp:
         snap = await cp.aget({"configurable": {"thread_id": thread_id}})
@@ -42,3 +69,17 @@ async def recover_trajectory(thread_id: str) -> Trajectory | None:
             f"keys were {sorted(values)}"
         )
     return normalize_messages(values["messages"])
+
+
+async def recover_turns(thread_id: str) -> list[Trajectory] | None:
+    async with get_checkpointer() as cp:
+        snap = await cp.aget({"configurable": {"thread_id": thread_id}})
+    if not snap:
+        return None
+    values = snap.get("channel_values", {})
+    if "messages" not in values:
+        raise KeyError(
+            f"no 'messages' channel in checkpoint for {thread_id}; "
+            f"keys were {sorted(values)}"
+        )
+    return [normalize_messages(s) for s in split_turns(values["messages"])]

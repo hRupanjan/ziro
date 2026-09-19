@@ -82,3 +82,38 @@ async def test_recover_missing_thread_returns_none(tmp_path, monkeypatch):
     from trace_recover import recover_trajectory
 
     assert await recover_trajectory("does-not-exist") is None
+
+
+def test_split_turns_two_turns():
+    from trace_recover import split_turns
+    msgs = [
+        HumanMessage(content="write it"),
+        AIMessage(content="", tool_calls=[{"name": "write_file", "args": {}, "id": "1"}]),
+        ToolMessage(content="ok", tool_call_id="1", name="write_file"),
+        AIMessage(content="wrote it"),
+        HumanMessage(content="read it back"),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {}, "id": "2"}]),
+        ToolMessage(content="approved", tool_call_id="2", name="read_file"),
+        AIMessage(content="it says approved"),
+    ]
+    turns = [normalize_messages(s) for s in split_turns(msgs)]
+    assert len(turns) == 2
+    assert turns[0].tool_names == ["write_file"] and turns[0].final_reply == "wrote it"
+    assert turns[1].tool_names == ["read_file"] and turns[1].final_reply == "it says approved"
+
+
+def test_split_turns_trailing_incomplete_turn():
+    from trace_recover import split_turns
+    # final HumanMessage with no reply yet -> its own turn, empty reply
+    msgs = [HumanMessage(content="q1"), AIMessage(content="a1"), HumanMessage(content="q2")]
+    turns = [normalize_messages(s) for s in split_turns(msgs)]
+    assert len(turns) == 2
+    assert turns[0].final_reply == "a1"
+    assert turns[1].final_reply == ""
+
+
+def test_split_turns_leading_noise_joins_first():
+    from trace_recover import split_turns
+    msgs = [AIMessage(content="sys preamble"), HumanMessage(content="q"), AIMessage(content="a")]
+    turns = split_turns(msgs)
+    assert len(turns) == 1 and len(turns[0]) == 3
