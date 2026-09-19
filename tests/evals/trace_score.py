@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from cascade import JudgeFn, score_case  # type: ignore[import-not-found]  # noqa: E402
 from goldens import load_goldens  # type: ignore[import-not-found]  # noqa: E402
-from trace_recover import recover_trajectory  # type: ignore[import-not-found]  # noqa: E402
+from trace_recover import recover_turns  # type: ignore[import-not-found]  # noqa: E402
 
 _MANIFEST = Path(__file__).with_name(".tui_run.json")
 
@@ -50,30 +50,42 @@ async def _score() -> int:
             print(f"[ERROR] golden{gid}: driver status {row['status']}")
             failures += 1
             continue
-        if not row.get("hitl_ok", True):
-            print(f"[FAIL]  golden{gid}: expected HITL gate did not fire")
-            failures += 1
-            continue
-        if row.get("snapshot_ok") is False:
-            print(f"[FAIL]  golden{gid}: snapshot mismatch")
-            failures += 1
-            continue
-        traj = await recover_trajectory(row["thread_id"])
-        if traj is None:
+        trajs = await recover_turns(row["thread_id"])
+        if trajs is None:
             print(f"[ERROR] golden{gid}: thread {row['thread_id']} not in checkpointer")
             failures += 1
             continue
-        try:
-            res = score_case(g, traj, judge)
-        except Exception as exc:  # noqa: BLE001 -- one bad golden must not sink the run
-            print(f"[ERROR] golden{gid}: scoring raised {exc}")
+        g_turns: list[dict] = g.get("turns") or [g]
+        if len(trajs) != len(g_turns):
+            print(
+                f"[ERROR] golden{gid}: {len(trajs)} recovered turns"
+                f" != {len(g_turns)} golden turns"
+            )
             failures += 1
             continue
-        tag = {"pass": "PASS", "fail": "FAIL", "error": "ERROR"}[res.verdict]
-        judged = " (judged)" if res.judged else ""
-        score = f" {res.score:.2f}" if res.score is not None else ""
-        print(f"[{tag}]  golden{gid}{score}{judged} - {res.reason}")
-        failures += res.verdict != "pass"
+        conv_ok = True
+        for j, (gt, traj) in enumerate(zip(g_turns, trajs)):
+            mturn: dict = next((t for t in row["turns"] if t.get("index") == j), {})
+            if not mturn.get("hitl_ok", True):
+                print(f"[FAIL]  golden{gid} turn{j}: expected HITL gate did not fire")
+                conv_ok = False
+                continue
+            if mturn.get("snapshot_ok") is False:
+                print(f"[FAIL]  golden{gid} turn{j}: snapshot mismatch")
+                conv_ok = False
+                continue
+            try:
+                res = score_case(gt, traj, judge)
+            except Exception as exc:  # noqa: BLE001 -- one bad golden must not sink the run
+                print(f"[ERROR] golden{gid} turn{j}: scoring raised {exc}")
+                conv_ok = False
+                continue
+            tag = {"pass": "PASS", "fail": "FAIL", "error": "ERROR"}[res.verdict]
+            judged = " (judged)" if res.judged else ""
+            score = f" {res.score:.2f}" if res.score is not None else ""
+            print(f"[{tag}]  golden{gid} turn{j}{score}{judged} - {res.reason}")
+            conv_ok = conv_ok and res.verdict == "pass"
+        failures += not conv_ok
     total = len(rows)
     print(f"\nTUI eval: {total - failures}/{total} passed")
     return 1 if failures else 0
