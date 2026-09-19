@@ -454,5 +454,32 @@
                 "action": "approve"
             }
         ]
+    },
+    {
+        "turns": [
+            {
+                "input": "Create hitl_probe.txt containing exactly the word approved",
+                "expected_tools": [
+                    {
+                        "name": "write_file"
+                    }
+                ],
+                "hitl": [
+                    {
+                        "expect": "ask",
+                        "action": "approve"
+                    }
+                ]
+            },
+            {
+                "input": "Read hitl_probe.txt back and tell me the single word it contains",
+                "expected_tools": [
+                    {
+                        "name": "read_file"
+                    }
+                ],
+                "expected_output": "approved"
+            }
+        ]
     }
 ]
