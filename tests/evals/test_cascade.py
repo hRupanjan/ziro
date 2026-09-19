@@ -43,3 +43,20 @@ def test_residual_goes_to_judge():
     r = score_case(g, t, judge)
     assert r.judged is True and r.verdict == "pass" and r.score == 0.9
     assert calls == [("x", "the answer, roughly", "the answer")]
+
+
+def test_dict_shaped_expected_tools_match():
+    # real dataset shape: expected_tools as list of dicts with "name" key
+    g = {"input": "x", "expected_tools": [{"name": "write_file"}]}
+    t = Trajectory(tool_names=["write_file"], final_reply="done")
+    r = score_case(g, t, _raise)
+    # must not raise and must NOT be a tool-mismatch fail
+    assert r.verdict != "fail" or "tool" not in r.reason.lower()
+
+
+def test_dict_shaped_expected_tools_mismatch():
+    g = {"input": "x", "expected_tools": [{"name": "write_file"}], "expected_output": "y"}
+    t = Trajectory(tool_names=["read_file"], final_reply="done")
+    r = score_case(g, t, _raise)
+    assert r.verdict == "fail"
+    assert "tool" in r.reason.lower()

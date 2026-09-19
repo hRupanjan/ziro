@@ -54,12 +54,21 @@ async def _score() -> int:
             print(f"[FAIL]  golden{gid}: expected HITL gate did not fire")
             failures += 1
             continue
+        if row.get("snapshot_ok") is False:
+            print(f"[FAIL]  golden{gid}: snapshot mismatch")
+            failures += 1
+            continue
         traj = await recover_trajectory(row["thread_id"])
         if traj is None:
             print(f"[ERROR] golden{gid}: thread {row['thread_id']} not in checkpointer")
             failures += 1
             continue
-        res = score_case(g, traj, judge)
+        try:
+            res = score_case(g, traj, judge)
+        except Exception as exc:  # noqa: BLE001 -- one bad golden must not sink the run
+            print(f"[ERROR] golden{gid}: scoring raised {exc}")
+            failures += 1
+            continue
         tag = {"pass": "PASS", "fail": "FAIL", "error": "ERROR"}[res.verdict]
         judged = " (judged)" if res.judged else ""
         score = f" {res.score:.2f}" if res.score is not None else ""

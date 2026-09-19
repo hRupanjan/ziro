@@ -34,13 +34,15 @@ def score_case(
     golden: dict, traj: Trajectory, judge: JudgeFn, *, step_cap: int = 18
 ) -> CaseResult:
     expected_tools = golden.get("expected_tools")
-    if expected_tools and set(traj.tool_names) != set(expected_tools):
-        return CaseResult(
-            "fail", None,
-            f"tool set {sorted(set(traj.tool_names))} != expected "
-            f"{sorted(set(expected_tools))}",
-            False,
-        )
+    if expected_tools:
+        expected_names = {t["name"] if isinstance(t, dict) else t for t in expected_tools}
+        if set(traj.tool_names) != expected_names:
+            return CaseResult(
+                "fail", None,
+                f"tool set {sorted(set(traj.tool_names))} != expected "
+                f"{sorted(expected_names)}",
+                False,
+            )
 
     forbidden = set(golden.get("forbidden_tools") or [])
     hit = forbidden.intersection(traj.tool_names)
