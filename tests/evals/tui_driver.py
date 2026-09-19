@@ -52,7 +52,7 @@ def _su(*args: str, check: bool = True) -> int:
 
 def _turns_of(g: dict) -> list[dict]:
     turns = g.get("turns")
-    if turns:
+    if turns is not None:
         return turns
     return [{"input": g["input"], "hitl": g.get("hitl"), "snapshot": g.get("snapshot")}]
 
@@ -107,6 +107,9 @@ def _drive_one(i: int, g: dict) -> dict:
     except Exception as exc:  # noqa: BLE001 -- a wedged case is a named error, not a crash
         row["status"] = "error"
         row["reason"] = str(exc)
+        done = len(row["turns"])
+        for k in range(done, len(turns)):
+            row["turns"].append({"index": k, "status": "skipped"})
     finally:
         _su("close", check=False)
     return row
