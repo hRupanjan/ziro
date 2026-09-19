@@ -6,7 +6,7 @@ that list back from the durable checkpointer by thread id."""
 
 from __future__ import annotations
 
-from cascade import Trajectory
+from cascade import Trajectory  # type: ignore[import-not-found]
 from ziro.memory.checkpointer import get_checkpointer
 
 
