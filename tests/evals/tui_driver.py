@@ -50,16 +50,37 @@ def _su(*args: str, check: bool = True) -> int:
     ).returncode
 
 
+def _turns_of(g: dict) -> list[dict]:
+    turns = g.get("turns")
+    if turns:
+        return turns
+    return [{"input": g["input"], "hitl": g.get("hitl"), "snapshot": g.get("snapshot")}]
+
+
+def _drive_turn(turn: dict) -> dict:
+    row: dict = {"hitl_seen": False, "hitl_ok": True, "snapshot_ok": None, "status": "ok"}
+    _su("wait", "text", _READY, "--timeout", _TIMEOUT_MS)
+    _su("submit", turn["input"])
+    for step in turn.get("hitl") or []:
+        if _su("wait", "text", _ASK, "--timeout", _TIMEOUT_MS, check=False) != 0:
+            row["hitl_seen"] = False
+            row["hitl_ok"] = False
+            break
+        row["hitl_seen"] = True
+        key = _APPROVE_KEY if step.get("action") == "approve" else _DENY_KEY
+        _su("press", key)
+    if _su("wait", "text", _DONE, "--timeout", _TIMEOUT_MS, check=False) != 0:
+        row["status"] = "error"
+    snap = turn.get("snapshot")
+    if snap and sys.platform.startswith("linux"):
+        row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
+    return row
+
+
 def _drive_one(i: int, g: dict) -> dict:
     tid = uuid.uuid4().hex
-    row: dict = {
-        "golden_id": i,
-        "thread_id": tid,
-        "hitl_seen": False,
-        "hitl_ok": True,
-        "snapshot_ok": None,
-        "status": "ok",
-    }
+    row: dict = {"golden_id": i, "thread_id": tid, "status": "ok", "turns": []}
+    turns = _turns_of(g)
     try:
         # Drop any stale session from a previous run or a failed close.
         # The e2e harness does the same before each launch (ZiroTUI.start).
@@ -74,21 +95,15 @@ def _drive_one(i: int, g: dict) -> dict:
             "--mode", "ask",
             "--flavour", _FLAVOUR,
         )
-        _su("wait", "text", _READY, "--timeout", _TIMEOUT_MS)
-        _su("submit", g["input"])
-        for step in g.get("hitl") or []:
-            if _su("wait", "text", _ASK, "--timeout", _TIMEOUT_MS, check=False) != 0:
-                row["hitl_seen"] = False
-                row["hitl_ok"] = False
+        for j, turn in enumerate(turns):
+            tr = _drive_turn(turn)
+            tr["index"] = j
+            row["turns"].append(tr)
+            if tr["status"] == "error":
+                row["status"] = "error"
+                for k in range(j + 1, len(turns)):
+                    row["turns"].append({"index": k, "status": "skipped"})
                 break
-            row["hitl_seen"] = True
-            key = _APPROVE_KEY if step.get("action") == "approve" else _DENY_KEY
-            _su("press", key)
-        if _su("wait", "text", _DONE, "--timeout", _TIMEOUT_MS, check=False) != 0:
-            row["status"] = "error"
-        snap = g.get("snapshot")
-        if snap and sys.platform.startswith("linux"):
-            row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
     except Exception as exc:  # noqa: BLE001 -- a wedged case is a named error, not a crash
         row["status"] = "error"
         row["reason"] = str(exc)
@@ -105,7 +120,7 @@ def main() -> None:
     rows = run_goldens(load_goldens())
     _MANIFEST.write_text(json.dumps(rows, indent=2), encoding="utf-8")
     ok = sum(r["status"] == "ok" for r in rows)
-    print(f"driver: {ok}/{len(rows)} turns completed; manifest -> {_MANIFEST}")
+    print(f"driver: {ok}/{len(rows)} conversations completed; manifest -> {_MANIFEST}")
 
 
 if __name__ == "__main__":
