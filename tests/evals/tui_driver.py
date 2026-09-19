@@ -61,6 +61,9 @@ def _drive_one(i: int, g: dict) -> dict:
         "status": "ok",
     }
     try:
+        # Drop any stale session from a previous run or a failed close.
+        # The e2e harness does the same before each launch (ZiroTUI.start).
+        _su("close", check=False)
         # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
         # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
         _su(
