@@ -36,7 +36,6 @@ from typesafe_sdk import (
     ScoreAnswer,
     TypeSafeClient,
 )
-
 from ziro.state.env_store import load_env_layers
 
 load_env_layers()

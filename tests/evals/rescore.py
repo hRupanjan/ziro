@@ -14,10 +14,9 @@ runs GEval Correctness with the fixed claude judge.
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
-
-import os
 
 from deepeval.metrics import GEval
 from deepeval.test_case import LLMTestCase, LLMTestCaseParams

@@ -20,9 +20,9 @@ from deepeval.metrics import (
 from deepeval.test_case import LLMTestCaseParams
 
 if os.getenv("ZIRO_EVAL_JUDGE", "claude").lower() == "openrouter":
-    from judge import make_judge
+    from .judge import make_judge
 else:
-    from claude_session_model import make_claude_judge as make_judge
+    from .claude_session_model import make_claude_judge as make_judge
 
 _judge = make_judge()
 
@@ -66,7 +66,7 @@ MULTI_TURN_METRICS = [
 #   rubric           -> JevRubric, graded correctness over an ordered rubric
 #   checks           -> JevChecks, correctness+faithfulness+safety in one call
 if os.getenv("ZIRO_EVAL_JEV", "0") == "1":
-    from jev_metric import JevChecks, JevCorrectness, JevRubric
+    from .jev_metric import JevChecks, JevCorrectness, JevRubric
 
     _JEV_METRICS: dict[str, type[JevCorrectness | JevRubric | JevChecks]] = {
         "noul": JevCorrectness,
