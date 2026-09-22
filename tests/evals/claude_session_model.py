@@ -159,7 +159,7 @@ class ClaudeSessionEvalModel(DeepEvalBaseLLM):
         ]
 
 
-def make_claude_judge() -> ClaudeSessionEvalModel:
+def make_claude_judge() -> DeepEvalBaseLLM:
     return ClaudeSessionEvalModel()
 
 

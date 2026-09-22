@@ -51,6 +51,7 @@ dev = [
 evals = [
     "chromadb>=1.5.9",
     "deepeval>=3.0",
+    "typesafe-sdk>=0.7,<0.8",
 ]
 # uv dev mirror of the PyPI extras above, so a `uv sync` dev checkout still gets
 # the guardrail + voice backends (kept installed by default via default-groups).

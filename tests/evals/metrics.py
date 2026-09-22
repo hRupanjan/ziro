@@ -58,6 +58,15 @@ MULTI_TURN_METRICS = [
 ]
 
 
+# Opt-in Jev scorer (TypeSafe "System One" model via OpenRouter). It answers a
+# typed yes/no question and returns a calibrated probability, so it rides
+# alongside the text judge rather than replacing it. ZIRO_EVAL_JEV=1 to enable.
+if os.getenv("ZIRO_EVAL_JEV", "0") == "1":
+    from jev_metric import JevCorrectness
+
+    SINGLE_TURN_TRACE_METRICS.append(JevCorrectness())
+
+
 def make_tool_metric() -> ToolCorrectnessMetric:
     """Deterministic tool-selection check — NO judge/LLM call, so it is free.
 
