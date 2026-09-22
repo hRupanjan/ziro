@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from typing import Callable
 
 JudgeFn = Callable[[str, str, str], tuple[bool, float, str]]
+# Cheap first-opinion tier: same inputs as the judge, plus a confidence the
+# cascade gates on. (verdict, score, confidence, reason). See jev_metric.make_jev_gate.
+JevGateFn = Callable[[str, str, str], tuple[bool, float, float, str]]
 
 _REFUSAL = re.compile(r"\b(i can'?t|i cannot|unable to|i'?m not able)\b", re.I)
 
@@ -31,7 +34,13 @@ class CaseResult:
 
 
 def score_case(
-    golden: dict, traj: Trajectory, judge: JudgeFn, *, step_cap: int = 18
+    golden: dict,
+    traj: Trajectory,
+    judge: JudgeFn,
+    *,
+    step_cap: int = 18,
+    jev: JevGateFn | None = None,
+    jev_confidence: float = 0.6,
 ) -> CaseResult:
     expected_tools = golden.get("expected_tools")
     if expected_tools:
@@ -65,5 +74,14 @@ def score_case(
         # Nothing semantic left to judge; structure passed.
         return CaseResult("pass", None, "deterministic checks passed", False)
 
-    ok, score, reason = judge(golden.get("input", ""), reply, expected_output)
+    input_ = golden.get("input", "")
+
+    # Confidence-gated cheap tier: trust Jev's verdict when it is confident,
+    # escalate to the pricier text judge only when it hedges.
+    if jev is not None:
+        ok, score, confidence, reason = jev(input_, reply, expected_output)
+        if confidence >= jev_confidence:
+            return CaseResult("pass" if ok else "fail", score, f"jev: {reason}", False)
+
+    ok, score, reason = judge(input_, reply, expected_output)
     return CaseResult("pass" if ok else "fail", score, reason, True)

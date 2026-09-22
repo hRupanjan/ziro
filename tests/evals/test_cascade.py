@@ -60,3 +60,35 @@ def test_dict_shaped_expected_tools_mismatch():
     r = score_case(g, t, _raise)
     assert r.verdict == "fail"
     assert "tool" in r.reason.lower()
+
+
+def test_confident_jev_skips_judge():
+    g = {"input": "x", "expected_output": "the answer"}
+    t = Trajectory(tool_names=[], final_reply="the answer")
+    def jev(i, a, e):  # high confidence -> its verdict stands, judge untouched
+        return (True, 0.95, 0.9, "p=0.95")
+    r = score_case(g, t, _raise, jev=jev, jev_confidence=0.6)
+    assert r.judged is False and r.verdict == "pass" and r.score == 0.95
+    assert r.reason.startswith("jev:")
+
+
+def test_confident_jev_can_fail_without_judge():
+    g = {"input": "x", "expected_output": "the answer"}
+    t = Trajectory(tool_names=[], final_reply="nope")
+    def jev(i, a, e):
+        return (False, 0.05, 0.9, "p=0.05")
+    r = score_case(g, t, _raise, jev=jev, jev_confidence=0.6)
+    assert r.judged is False and r.verdict == "fail"
+
+
+def test_low_confidence_jev_escalates_to_judge():
+    g = {"input": "x", "expected_output": "the answer"}
+    t = Trajectory(tool_names=[], final_reply="maybe the answer")
+    def jev(i, a, e):  # hedging -> fall through
+        return (True, 0.55, 0.1, "p=0.55")
+    calls = []
+    def judge(i, a, e):
+        calls.append((i, a, e)); return (True, 0.9, "close enough")
+    r = score_case(g, t, judge, jev=jev, jev_confidence=0.6)
+    assert r.judged is True and r.verdict == "pass" and r.score == 0.9
+    assert calls == [("x", "maybe the answer", "the answer")]

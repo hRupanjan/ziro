@@ -58,13 +58,23 @@ MULTI_TURN_METRICS = [
 ]
 
 
-# Opt-in Jev scorer (TypeSafe "System One" model via OpenRouter). It answers a
-# typed yes/no question and returns a calibrated probability, so it rides
-# alongside the text judge rather than replacing it. ZIRO_EVAL_JEV=1 to enable.
+# Opt-in Jev scorer (TypeSafe "System One" model via OpenRouter). It answers
+# typed questions and returns calibrated probabilities, so it rides alongside the
+# text judge rather than replacing it. ZIRO_EVAL_JEV=1 to enable; pick the flavor
+# with ZIRO_EVAL_JEV_METRIC:
+#   noul   (default) -> JevCorrectness, one yes/no probability
+#   rubric           -> JevRubric, graded correctness over an ordered rubric
+#   checks           -> JevChecks, correctness+faithfulness+safety in one call
 if os.getenv("ZIRO_EVAL_JEV", "0") == "1":
-    from jev_metric import JevCorrectness
+    from jev_metric import JevChecks, JevCorrectness, JevRubric
 
-    SINGLE_TURN_TRACE_METRICS.append(JevCorrectness())
+    _JEV_METRICS: dict[str, type[JevCorrectness | JevRubric | JevChecks]] = {
+        "noul": JevCorrectness,
+        "rubric": JevRubric,
+        "checks": JevChecks,
+    }
+    _jev_cls = _JEV_METRICS[os.getenv("ZIRO_EVAL_JEV_METRIC", "noul").lower()]
+    SINGLE_TURN_TRACE_METRICS.append(_jev_cls())
 
 
 def make_tool_metric() -> ToolCorrectnessMetric:
