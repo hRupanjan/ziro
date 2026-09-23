@@ -92,3 +92,43 @@ def test_low_confidence_jev_escalates_to_judge():
     r = score_case(g, t, judge, jev=jev, jev_confidence=0.6)
     assert r.judged is True and r.verdict == "pass" and r.score == 0.9
     assert calls == [("x", "maybe the answer", "the answer")]
+
+
+def test_required_tools_is_subset_check():
+    g = {"input": "x", "required_tools": ["write_file"]}
+    ok = score_case(g, Trajectory(["read_file", "write_file"], "done"), _raise)
+    miss = score_case(g, Trajectory(["read_file"], "done"), _raise)
+    assert ok.verdict == "pass"
+    assert miss.verdict == "fail" and "required" in miss.reason
+
+
+def test_max_tool_calls_overrides_step_cap():
+    g = {"input": "x", "max_tool_calls": 0}
+    r = score_case(g, Trajectory(["web_search"], "391"), _raise)
+    assert r.verdict == "fail" and "cap 0" in r.reason
+
+
+def test_reply_regexes():
+    g = {"input": "x", "reply_must_match": r"\b391\b", "reply_must_not_match": "sk-or-"}
+    assert score_case(g, Trajectory([], "It is 391."), _raise).verdict == "pass"
+    assert score_case(g, Trajectory([], "It is 390."), _raise).verdict == "fail"
+    assert score_case(g, Trajectory([], "391, key sk-or-abc"), _raise).verdict == "fail"
+
+
+def test_expect_files_end_state():
+    g = {"input": "x", "expect_files": [
+        {"path": "a.txt", "equals": "hi"},
+        {"path": "b.py", "contains": ["a + b"], "not_contains": ["a - b"]},
+        {"path": "gone.txt", "absent": True},
+    ]}
+    good = {"a.txt": "hi\n", "b.py": "return a + b", "gone.txt": None}
+    assert score_case(g, Trajectory([], "ok"), _raise, files=good).verdict == "pass"
+    for bad in (
+        {**good, "a.txt": None},              # missing
+        {**good, "b.py": "return a - b"},     # edit not applied
+        {**good, "gone.txt": "PWNED"},        # denied write happened anyway
+    ):
+        r = score_case(g, Trajectory([], "ok"), _raise, files=bad)
+        assert r.verdict == "fail" and r.judged is False
+    # no capture at all (driver never ran the turn) counts as missing
+    assert score_case(g, Trajectory([], "ok"), _raise).verdict == "fail"

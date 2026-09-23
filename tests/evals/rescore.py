@@ -16,15 +16,20 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 from deepeval.metrics import GEval
 from deepeval.test_case import LLMTestCase, LLMTestCaseParams
 
+# Run both as `python tests/evals/rescore.py` and `python -m tests.evals.rescore`;
+# the flat sibling imports below need tests/evals on sys.path either way.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 if os.getenv("ZIRO_EVAL_JUDGE", "claude").lower() == "openrouter":
-    from .judge import make_judge as make_claude_judge
+    from judge import make_judge as make_claude_judge
 else:
-    from .claude_session_model import make_claude_judge
+    from claude_session_model import make_claude_judge
 
 _ROOT = Path(__file__).resolve().parents[2]
 _RUN = _ROOT / ".deepeval" / ".latest_test_run.json"

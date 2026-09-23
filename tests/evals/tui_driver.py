@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import uuid
@@ -17,10 +18,16 @@ from pathlib import Path
 # root, NOT tests/evals/; the bare sibling import below needs this inserted first.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from goldens import load_goldens  # type: ignore[import-not-found]  # noqa: E402 -- sibling module, on sys.path via sys.path.insert above
+from goldens import load_goldens  # noqa: E402 -- sibling module, on sys.path via sys.path.insert above
 
 _SESSION = "eval"
 _MANIFEST = Path(__file__).with_name(".tui_run.json")
+_REPO = Path(__file__).resolve().parents[2]
+# Scratch workspace the behavioral goldens act on, reset from the fixture
+# before every golden. Hidden from git via .git/info/exclude, NOT .gitignore:
+# ziro's fs tools refuse to read gitignored files, and the agent must read these.
+_WS = _REPO / "eval_ws"
+_WS_FIXTURE = Path(__file__).with_name("fixtures") / "eval_ws"
 
 # Anchors. The input-box hint "Enter to send" is ALWAYS on screen while the TUI
 # is up, even mid-run, so it marks "TUI ready for input", NOT "turn done". The
@@ -32,6 +39,13 @@ _MANIFEST = Path(__file__).with_name(".tui_run.json")
 _READY = os.getenv("ZIRO_EVAL_READY_ANCHOR", "Enter to send")
 _BUSY = os.getenv("ZIRO_EVAL_BUSY_ANCHOR", "Ctrl+S to stop")
 _ASK = os.getenv("ZIRO_EVAL_ASK_ANCHOR", "tool_permission: action required")
+# A hitl step's `expect` picks the modal it waits for: "ask" = ApprovalModal
+# (tool permission), "plan" = PlanApprovalModal (exit_plan_mode). Both focus
+# their approve button on mount, so the same approve/deny keys drive either.
+_MODAL_ANCHORS = {
+    "ask": _ASK,
+    "plan": os.getenv("ZIRO_EVAL_PLAN_ANCHOR", "Review plan"),
+}
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
 
 # Ruling 3: approve/deny keys are env-overridable.
@@ -53,9 +67,25 @@ def _su(*args: str, check: bool = True) -> int:
 
 def _turns_of(g: dict) -> list[dict]:
     turns = g.get("turns")
-    if turns is not None:
-        return turns
-    return [{"input": g["input"], "hitl": g.get("hitl"), "snapshot": g.get("snapshot")}]
+    return turns if turns is not None else [g]
+
+
+def _reset_workspace() -> None:
+    exclude = _REPO / ".git" / "info" / "exclude"
+    if exclude.parent.is_dir():  # absent in a worktree (.git is a file); harmless to skip
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if "/eval_ws/" not in text:
+            exclude.write_text(text + "\n/eval_ws/\n", encoding="utf-8")
+    shutil.rmtree(_WS, ignore_errors=True)
+    shutil.copytree(_WS_FIXTURE, _WS)
+
+
+def _capture(specs: list[dict] | None) -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
+    for spec in specs or []:
+        f = _REPO / spec["path"]
+        out[spec["path"]] = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else None
+    return out
 
 
 def _drive_turn(turn: dict) -> dict:
@@ -63,7 +93,8 @@ def _drive_turn(turn: dict) -> dict:
     _su("wait", "text", _READY, "--timeout", _TIMEOUT_MS)
     _su("submit", turn["input"])
     for step in turn.get("hitl") or []:
-        if _su("wait", "text", _ASK, "--timeout", _TIMEOUT_MS, check=False) != 0:
+        anchor = _MODAL_ANCHORS[step.get("expect", "ask")]
+        if _su("wait", "text", anchor, "--timeout", _TIMEOUT_MS, check=False) != 0:
             row["hitl_seen"] = False
             row["hitl_ok"] = False
             break
@@ -79,6 +110,7 @@ def _drive_turn(turn: dict) -> dict:
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
         row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
+    row["files"] = _capture(turn.get("expect_files"))
     return row
 
 
@@ -90,6 +122,7 @@ def _drive_one(i: int, g: dict) -> dict:
         # Drop any stale session from a previous run or a failed close.
         # The e2e harness does the same before each launch (ZiroTUI.start).
         _su("close", check=False)
+        _reset_workspace()
         # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
         # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
         _su(
@@ -97,7 +130,7 @@ def _drive_one(i: int, g: dict) -> dict:
             "--thread", tid,
             "--user", "deepeval",
             "--agent", "default",
-            "--mode", "ask",
+            "--mode", g.get("mode", "ask"),
             "--flavour", _FLAVOUR,
         )
         for j, turn in enumerate(turns):

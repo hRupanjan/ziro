@@ -124,6 +124,15 @@ markers = [
     "e2e: real end-to-end run driving the TUI over a PTY (shell-use) with langfuse assertions; slow, opt-in, self-skips without the shell-use CLI or LANGFUSE_* creds",
 ]
 
+# tests/evals is a flat script dir, not a package: its modules import each other
+# as top-level siblings (`from judge import ...`), because deepeval/pytest and the
+# `python -m tests.evals.*` entry points put that dir on sys.path at runtime.
+# Tell mypy the same, so those imports resolve without relative-import rewrites
+# (which break the script entry points) or per-line ignores.
+[tool.mypy]
+mypy_path = "tests/evals"
+explicit_package_bases = true
+
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"

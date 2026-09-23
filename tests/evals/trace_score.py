@@ -15,16 +15,16 @@ from pathlib import Path
 # root, NOT tests/evals/; the bare sibling imports below need this inserted first.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from cascade import JudgeFn, score_case  # type: ignore[import-not-found]  # noqa: E402
-from goldens import load_goldens  # type: ignore[import-not-found]  # noqa: E402
-from trace_recover import recover_turns  # type: ignore[import-not-found]  # noqa: E402
+from cascade import JudgeFn, score_case  # noqa: E402
+from goldens import load_goldens  # noqa: E402
+from trace_recover import recover_turns  # noqa: E402
 
 _MANIFEST = Path(__file__).with_name(".tui_run.json")
 
 
 def make_reply_judge() -> JudgeFn:
     from deepeval.test_case import LLMTestCase
-    from metrics import SINGLE_TURN_TRACE_METRICS  # type: ignore[import-not-found]  # reuse; index the Correctness GEval
+    from metrics import SINGLE_TURN_TRACE_METRICS  # reuse; index the Correctness GEval
 
     correctness = next(
         m for m in SINGLE_TURN_TRACE_METRICS if getattr(m, "name", "") == "Correctness"
@@ -33,7 +33,7 @@ def make_reply_judge() -> JudgeFn:
     def judge(inp: str, actual: str, expected: str) -> tuple[bool, float, str]:
         tc = LLMTestCase(input=inp, actual_output=actual, expected_output=expected)
         correctness.measure(tc)
-        return (bool(correctness.success), float(correctness.score), correctness.reason or "")
+        return (bool(correctness.success), float(correctness.score or 0.0), correctness.reason or "")
 
     return judge
 
@@ -75,7 +75,7 @@ async def _score() -> int:
                 conv_ok = False
                 continue
             try:
-                res = score_case(gt, traj, judge)
+                res = score_case(gt, traj, judge, files=mturn.get("files"))
             except Exception as exc:  # noqa: BLE001 -- one bad golden must not sink the run
                 print(f"[ERROR] golden{gid} turn{j}: scoring raised {exc}")
                 conv_ok = False

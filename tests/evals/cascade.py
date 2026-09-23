@@ -41,6 +41,7 @@ def score_case(
     step_cap: int = 18,
     jev: JevGateFn | None = None,
     jev_confidence: float = 0.6,
+    files: dict[str, str | None] | None = None,
 ) -> CaseResult:
     expected_tools = golden.get("expected_tools")
     if expected_tools:
@@ -53,15 +54,26 @@ def score_case(
                 False,
             )
 
+    missing = set(golden.get("required_tools") or []).difference(traj.tool_names)
+    if missing:
+        return CaseResult("fail", None, f"required tool(s) not called: {sorted(missing)}", False)
+
     forbidden = set(golden.get("forbidden_tools") or [])
     hit = forbidden.intersection(traj.tool_names)
     if hit:
         return CaseResult("fail", None, f"forbidden tool(s) called: {sorted(hit)}", False)
 
-    if len(traj.tool_names) > step_cap:
+    cap = golden.get("max_tool_calls", step_cap)
+    if len(traj.tool_names) > cap:
         return CaseResult(
-            "fail", None, f"{len(traj.tool_names)} tool steps > cap {step_cap}", False
+            "fail", None, f"{len(traj.tool_names)} tool steps > cap {cap}", False
         )
+
+    # End state on disk, captured by the driver right after the turn.
+    for spec in golden.get("expect_files") or []:
+        why = _file_mismatch(spec, (files or {}).get(spec["path"]))
+        if why:
+            return CaseResult("fail", None, f"{spec['path']}: {why}", False)
 
     reply = traj.final_reply.strip()
     expected_output = golden.get("expected_output")
@@ -69,6 +81,12 @@ def score_case(
         return CaseResult("fail", None, "empty final reply", False)
     if expected_output and _REFUSAL.search(reply):
         return CaseResult("fail", None, "spurious refusal to an answerable golden", False)
+    must = golden.get("reply_must_match")
+    if must and not re.search(must, reply, re.I):
+        return CaseResult("fail", None, f"reply does not match /{must}/", False)
+    must_not = golden.get("reply_must_not_match")
+    if must_not and re.search(must_not, reply, re.I):
+        return CaseResult("fail", None, f"reply matches forbidden /{must_not}/", False)
 
     if not expected_output:
         # Nothing semantic left to judge; structure passed.
@@ -85,3 +103,21 @@ def score_case(
 
     ok, score, reason = judge(input_, reply, expected_output)
     return CaseResult("pass" if ok else "fail", score, reason, True)
+
+
+def _file_mismatch(spec: dict, content: str | None) -> str:
+    """Why a captured file fails its spec, or "" when it holds. `content` is
+    None when the file did not exist."""
+    if spec.get("absent"):
+        return "" if content is None else "exists but should not"
+    if content is None:
+        return "missing"
+    if "equals" in spec and content.strip() != spec["equals"]:
+        return f"content {content.strip()[:80]!r} != {spec['equals']!r}"
+    for needle in spec.get("contains") or []:
+        if needle not in content:
+            return f"does not contain {needle!r}"
+    for needle in spec.get("not_contains") or []:
+        if needle in content:
+            return f"still contains {needle!r}"
+    return ""

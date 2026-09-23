@@ -5,6 +5,8 @@
   tier0  $0     offline re-score of the LAST run's Correctness (no agent, no judge API).
   tier1  pennies  6-golden slice, cheap agent model, OpenRouter flash judge, hard step cap.
   tier2  ~$2    full 38 single-turn + multi-turn (3 sim turns), OpenRouter flash judge.
+  harness       behavioral goldens (.dataset_harness.json) through the real TUI:
+                fs/HITL/shell/subagents/security, graded mostly on file state + tool trace.
 
   Judge defaults to OpenRouter flash here (ZIRO_EVAL_JUDGE=openrouter) so cost is
   visible and bounded. Pass -ClaudeJudge to ride Claude Code auth ($0 API, burns
@@ -14,10 +16,11 @@
   ./scripts/eval-smoke.ps1 tier1
   ./scripts/eval-smoke.ps1 tier0
   ./scripts/eval-smoke.ps1 tier2 -ClaudeJudge
+  ./scripts/eval-smoke.ps1 harness
 #>
 [CmdletBinding()]
 param(
-  [ValidateSet('tier0', 'tier1', 'tier2', 'tui')]
+  [ValidateSet('tier0', 'tier1', 'tier2', 'tui', 'harness')]
   [string]$Tier = 'tier1',
   # Agent-under-test model. Default = user's cheap OpenRouter preset.
   [string]$Model = '@preset/ziro-test',
@@ -48,6 +51,18 @@ if (-not $env:ZIRO_RECURSION_LIMIT) { $env:ZIRO_RECURSION_LIMIT = '18' }
 $agent = 'tests/evals/test_ziro_agent.py'
 $chat = 'tests/evals/test_ziro_chat.py'
 $common = '--ignore-errors', '--skip-on-missing-params'
+
+# --- harness: behavioral goldens over the real TUI -------------------------
+# Each golden acts on a fresh copy of tests/evals/fixtures/eval_ws at ./eval_ws;
+# the driver captures that golden's expect_files after every turn.
+if ($Tier -eq 'harness') {
+  Write-Host "[harness] behavioral goldens via real TUI, model=$Model" -ForegroundColor Cyan
+  $env:ZIRO_EVAL_DATASET = 'tests/evals/.dataset_harness.json'
+  uv run --group evals python -m tests.evals.tui_driver
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  uv run --group evals python -m tests.evals.trace_score
+  exit $LASTEXITCODE
+}
 
 # --- tui: real TUI path over shell-use, then offline cascade scoring --------
 if ($Tier -eq 'tui') {
