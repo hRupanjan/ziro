@@ -118,7 +118,7 @@ def use_production() -> bool:
 # App identity OpenRouter shows on its activity/rankings pages. Pulled from .env so
 # the title + URL are configurable per deployment; defaults preserve prior behavior.
 OPENROUTER_APP_TITLE = os.getenv("OPENROUTER_APP_TITLE", "Ziro")
-OPENROUTER_APP_URL = os.getenv("OPENROUTER_APP_URL", "https://www.langchain.com/langgraph")
+OPENROUTER_APP_URL = os.getenv("OPENROUTER_APP_URL", "https://ziro-agent.com")
 # Header names per OpenRouter spec; sent on every ChatOpenAI call below.
 OPENROUTER_HEADERS = {
     "HTTP-Referer": OPENROUTER_APP_URL,
