@@ -721,7 +721,7 @@ def test_extract_handoff_prefers_handoff_block():
     from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="thinking...\nHANDOFF: The capital is Paris.")
-    summary, _ = _extract_handoff(msg)
+    summary, _ = _extract_handoff([HumanMessage(content="task"), msg])
     assert summary == "The capital is Paris."
 
 
@@ -729,7 +729,7 @@ def test_extract_handoff_falls_back_to_text():
     from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="Just the plain final answer.")
-    summary, _ = _extract_handoff(msg)
+    summary, _ = _extract_handoff([HumanMessage(content="task"), msg])
     assert summary == "Just the plain final answer."
 
 
@@ -737,8 +737,28 @@ def test_extract_handoff_never_empty():
     from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="")
-    summary, _ = _extract_handoff(msg)
+    summary, _ = _extract_handoff([HumanMessage(content="task"), msg])
     assert summary.strip() != ""
+    assert _extract_handoff([])[0].strip() != ""
+
+
+def test_extract_handoff_keeps_answer_written_before_closer():
+    # Live eval regression: the child put its summary beside a tool call, then
+    # closed with a line that only points back at it. The parent must get the
+    # summary, not just the closer.
+    from ziro.subagents.orchestrator import _extract_handoff
+
+    msgs = [
+        HumanMessage(content="Summarize notes.md"),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": "notes.md"}, "id": "c1"}]),
+        ToolMessage(content="...codename BLUEHERON...", tool_call_id="c1"),
+        AIMessage(content="Summary: launch in November, codename BLUEHERON.",
+                  tool_calls=[{"name": "update_todo", "args": {}, "id": "c2"}]),
+        ToolMessage(content="ok", tool_call_id="c2"),
+        AIMessage(content="The summary above covers the main points."),
+    ]
+    summary, _ = _extract_handoff(msgs)
+    assert "BLUEHERON" in summary
 
 
 # ---------------------------------------------------------------------------
