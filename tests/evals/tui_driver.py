@@ -185,7 +185,11 @@ def _drive_turn(turn: dict) -> dict:
 
 def _drive_one(i: int, g: dict) -> dict:
     tid = uuid.uuid4().hex
-    row: dict = {"golden_id": i, "thread_id": tid, "status": "ok", "turns": []}
+    # Long-term memory is keyed on the user, so a shared "deepeval" user leaked
+    # facts between runs (memory_save answered "already saved" and skipped the
+    # tool). A per-golden user starts every golden with an empty memory.
+    user = f"deepeval-{tid[:8]}"
+    row: dict = {"golden_id": i, "thread_id": tid, "user": user, "status": "ok", "turns": []}
     turns = _turns_of(g)
     try:
         # Drop any stale session from a previous run or a failed close.
@@ -197,7 +201,7 @@ def _drive_one(i: int, g: dict) -> dict:
         _su(
             "run", "uv", "run", "ziro",
             "--thread", tid,
-            "--user", "deepeval",
+            "--user", user,
             "--agent", _AGENT,
             "--mode", g.get("mode", "ask"),
             "--flavour", _FLAVOUR,
