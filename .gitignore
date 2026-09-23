@@ -70,4 +70,5 @@ next-env.d.ts
 # TUI eval harness run artifacts (Layer 1 driver output + HITL write probe)
 tests/evals/.tui_run.json
 tests/evals/.tui_score_*.json
+/.eval_workspace/
 /hitl_probe.txt

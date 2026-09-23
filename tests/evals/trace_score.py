@@ -25,10 +25,16 @@ if TYPE_CHECKING:
 # root, NOT tests/evals/; the bare sibling imports below need this inserted first.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from tui_driver import _AGENT, _FLAVOUR, _ISOLATE, _TIMEOUT_MS, _WS_ROOT  # noqa: E402
+
+# An isolated drive kept its checkpoints under the scratch workspace; point ziro
+# there before trace_recover imports its checkpointer.
+if _ISOLATE:
+    os.environ["ZIRO_WORKSPACE"] = str(_WS_ROOT)
+
 from cascade import JudgeFn, score_case  # noqa: E402
 from goldens import load_goldens  # noqa: E402
 from trace_recover import recover_turns  # noqa: E402
-from tui_driver import _AGENT, _FLAVOUR, _TIMEOUT_MS  # noqa: E402
 
 _MANIFEST = Path(__file__).with_name(".tui_run.json")
 

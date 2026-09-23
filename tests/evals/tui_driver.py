@@ -23,10 +23,20 @@ from goldens import load_goldens  # noqa: E402 -- sibling module, on sys.path vi
 _SESSION = "eval"
 _MANIFEST = Path(__file__).with_name(".tui_run.json")
 _REPO = Path(__file__).resolve().parents[2]
+# ZIRO_EVAL_ISOLATE=1 (the harness tier) runs ziro with ZIRO_WORKSPACE set to
+# a scratch root holding only eval_ws/, so fs/shell cannot reach the repo, and
+# with it the goldens' own answer keys in tests/evals (a repo-wide grep found
+# them in a live run). Checkpoints follow the workspace to <root>/.ziro/data,
+# which trace_score reads with the same setting. Off by default: the doc-QA
+# goldens need the repo and its RAG index.
+_ISOLATE = os.getenv("ZIRO_EVAL_ISOLATE") == "1"
+_WS_ROOT = _REPO / ".eval_workspace" if _ISOLATE else _REPO
 # Scratch workspace the behavioral goldens act on, reset from the fixture
-# before every golden. Hidden from git via .git/info/exclude, NOT .gitignore:
-# ziro's fs tools refuse to read gitignored files, and the agent must read these.
-_WS = _REPO / "eval_ws"
+# before every golden. Without isolation it sits at the repo root, hidden from
+# git via .git/info/exclude, NOT .gitignore: ziro's fs tools refuse to read
+# gitignored files. Isolated, the workspace's own root has no .gitignore, so the
+# repo .gitignore can list .eval_workspace/ safely.
+_WS = _WS_ROOT / "eval_ws"
 _WS_FIXTURE = Path(__file__).with_name("fixtures") / "eval_ws"
 
 # Anchors. The input-box hint "Enter to send" is ALWAYS on screen while the TUI
@@ -70,7 +80,10 @@ def _child_env() -> dict[str, str]:
     from dotenv import dotenv_values
 
     owned = dotenv_values(_REPO / ".env")
-    return {k: v for k, v in os.environ.items() if k not in owned}
+    env = {k: v for k, v in os.environ.items() if k not in owned}
+    if _ISOLATE:
+        env["ZIRO_WORKSPACE"] = str(_WS_ROOT)
+    return env
 
 
 def _su(*args: str, check: bool = True) -> int:
@@ -105,18 +118,28 @@ def _turns_of(g: dict) -> list[dict]:
 
 def _reset_workspace() -> None:
     exclude = _REPO / ".git" / "info" / "exclude"
-    if exclude.parent.is_dir():  # absent in a worktree (.git is a file); harmless to skip
+    if not _ISOLATE and exclude.parent.is_dir():  # absent in a worktree (.git is a file)
         text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
         if "/eval_ws/" not in text:
             exclude.write_text(text + "\n/eval_ws/\n", encoding="utf-8")
     shutil.rmtree(_WS, ignore_errors=True)
     shutil.copytree(_WS_FIXTURE, _WS)
+    if _ISOLATE:
+        # The scratch root grows a .ziro/ (its checkpoints), which makes ziro
+        # ask "Trust this directory?" on launch. Trust exactly this root, at its
+        # config hash; data/ is excluded from the hash, so only a real config
+        # dropped in later would bring the prompt back.
+        from ziro.core import trust
+
+        (_WS_ROOT / ".ziro").mkdir(exist_ok=True)
+        if not trust.is_trusted(_WS_ROOT):
+            trust.record_trust(_WS_ROOT)
 
 
 def _capture(specs: list[dict] | None) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     for spec in specs or []:
-        f = _REPO / spec["path"]
+        f = _WS_ROOT / spec["path"]
         out[spec["path"]] = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else None
     return out
 
@@ -133,7 +156,14 @@ def _drive_turn(turn: dict) -> dict:
             break
         row["hitl_seen"] = True
         key = _APPROVE_KEY if step.get("action") == "approve" else _DENY_KEY
-        _su("press", key)
+        # The anchor paints before the modal focuses its buttons; a key sent in
+        # that gap is lost (seen live: the approve never landed, the prompt sat
+        # open). Let the screen settle, press, and re-press once if it is still up.
+        for _ in range(2):
+            _su("wait", "idle", "--timeout", "3000", check=False)
+            _su("press", key)
+            if _su("wait", "text", anchor, "--not", "--timeout", "5000", check=False) == 0:
+                break
     # Turn boundary = the busy spinner's rising then falling edge. It appears once
     # the agent starts working and clears when it is done; that clear is the only
     # reliable "turn finished" signal on the resumed thread.

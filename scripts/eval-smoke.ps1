@@ -53,11 +53,15 @@ $chat = 'tests/evals/test_ziro_chat.py'
 $common = '--ignore-errors', '--skip-on-missing-params'
 
 # --- harness: behavioral goldens over the real TUI -------------------------
-# Each golden acts on a fresh copy of tests/evals/fixtures/eval_ws at ./eval_ws;
+# Each golden acts on a fresh copy of tests/evals/fixtures/eval_ws at
+# ./.eval_workspace/eval_ws (the agent's whole workspace);
 # the driver captures that golden's expect_files after every turn.
 if ($Tier -eq 'harness') {
   Write-Host "[harness] behavioral goldens via real TUI, model=$Model" -ForegroundColor Cyan
   $env:ZIRO_EVAL_DATASET = 'tests/evals/.dataset_harness.json'
+  # Confine the agent to a scratch workspace so it cannot read the goldens'
+  # answer keys in tests/evals (see tui_driver.py _ISOLATE).
+  $env:ZIRO_EVAL_ISOLATE = '1'
   uv run --group evals python -m tests.evals.tui_driver
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   uv run --group evals python -m tests.evals.trace_score
