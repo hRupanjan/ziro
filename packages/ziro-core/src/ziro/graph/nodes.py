@@ -483,7 +483,16 @@ def make_agent_node(
                 fallback = random.choice(fallback_messages)
             else:
                 fallback = fallback_messages
-            return {"messages": [AIMessage(content=fallback)]}
+            # Keep why the model gave nothing. The warning above is lost when the
+            # graph runs off the main thread (a background subagent), so this rides
+            # the message itself into the checkpoint and subagent transcript.
+            resp_md = getattr(response, "response_metadata", {}) or {}
+            why = {
+                k: str(resp_md[k])[:300]
+                for k in ("finish_reason", "native_finish_reason", "error")
+                if resp_md.get(k)
+            }
+            return {"messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]}
 
         # post_turn: a final reply (no tool calls) ends the turn.
         if not getattr(response, "tool_calls", None):

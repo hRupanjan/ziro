@@ -232,7 +232,12 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
         rendered = []
         for m in messages:
             role = getattr(m, "type", "?")
-            rendered.append(f"[{role}] {extract_text(getattr(m, 'content', ''))}")
+            line = f"[{role}] {extract_text(getattr(m, 'content', ''))}"
+            fallback = (getattr(m, "response_metadata", None) or {}).get("ziro_fallback")
+            if fallback is not None:
+                # agent_node substituted a canned reply; say why the model gave none.
+                line += f" [model fallback: {fallback or 'empty response'}]"
+            rendered.append(line)
         store.put(
             ("subagent_runs", parent_thread),
             run_id,
