@@ -307,6 +307,32 @@ def test_deny_blocks_and_returns_error_toolmessage():
     assert msgs[0].status == "error"
 
 
+def test_human_denial_tells_agent_not_to_retry_or_work_around(monkeypatch):
+    # Harness evals caught agents re-sending a denied call or routing around it
+    # through the shell. The denial result must say not to.
+    import ziro.graph.interrupts as interrupts
+    from ziro.graph.interrupts import InterruptResponse
+
+    monkeypatch.setattr(
+        interrupts, "request_permission",
+        lambda *a, **k: InterruptResponse(action="deny", source="human"),
+    )
+    rec = {}
+    tool = _spy_tool("click", rec)
+    reg = _Registry("playwright:click", tool)
+    pol = PermissionPolicy(dangerous_default_deny=[], ask=["playwright:*"])
+    node = _make_node(pol, reg)
+
+    ai = AIMessage(content="", tool_calls=[{"name": "playwright:click", "args": {}, "id": "1"}])
+    out = _run(node({"messages": [ai], "active_tools": ["playwright:click"]},
+                    {"configurable": {"user_id": "u", "agent_id": "researcher"}}))
+    msgs = out["messages"] if isinstance(out, dict) else out.update["messages"]
+    assert "ran" not in rec
+    text = msgs[0].content
+    assert msgs[0].status == "error" and "was not approved (deny)" in text
+    assert "Do not retry" in text and "another way" in text
+
+
 def test_default_deny_dangerous_tool_blocks():
     rec = {}
     tool = _spy_tool("rm", rec)

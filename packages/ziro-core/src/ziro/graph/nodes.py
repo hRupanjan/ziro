@@ -725,7 +725,15 @@ def make_dynamic_tool_node(
                     if not approved:
                         out_messages.append(
                             ToolMessage(
-                                f"Tool '{qname}' was not approved ({resp.action}).",
+                                # Say what a denial means. The bare "not approved"
+                                # read as a hiccup: evals caught agents re-sending
+                                # the same call, or routing around it through the
+                                # shell, until more prompts piled up.
+                                f"Tool '{qname}' was not approved ({resp.action}). "
+                                "The user declined this action. Do not retry it, and "
+                                "do not achieve the same effect another way (a different "
+                                "tool, the shell, or a subagent). Tell the user it was "
+                                "not done, and ask how they want to proceed if needed.",
                                 tool_call_id=call_id,
                                 status="error",
                             )
