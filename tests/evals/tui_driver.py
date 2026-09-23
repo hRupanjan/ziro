@@ -47,6 +47,7 @@ _MODAL_ANCHORS = {
     "plan": os.getenv("ZIRO_EVAL_PLAN_ANCHOR", "Review plan"),
 }
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
+_EXIT_TIMEOUT_MS = "30000"  # graceful /quit, including the Langfuse flush
 
 # Ruling 3: approve/deny keys are env-overridable.
 # "Enter" activates the focused "allow" button (default focus on ApprovalModal mount).
@@ -57,11 +58,24 @@ _DENY_KEY = os.getenv("ZIRO_EVAL_DENY_KEY", "Escape")
 # "chat" is the general-purpose flavour; the HITL golden (golden 38) needs
 # the default agent's ask-gated fs_write, which is present in every flavour.
 _FLAVOUR = os.getenv("ZIRO_EVAL_FLAVOUR", "chat")
+_AGENT = "default"
+
+
+def _child_env() -> dict[str, str]:
+    """This process's env minus every key the repo .env defines, so the spawned
+    ziro reads those from .env like a terminal run does. load_dotenv never
+    overrides a set var, so an inherited LANGFUSE_* (e.g. a Claude Code tracing
+    project) silently sent eval sessions to the wrong Langfuse project. Same rule
+    as tests/e2e/harness.py CHILD_ENV."""
+    from dotenv import dotenv_values
+
+    owned = dotenv_values(_REPO / ".env")
+    return {k: v for k, v in os.environ.items() if k not in owned}
 
 
 def _su(*args: str, check: bool = True) -> int:
     return subprocess.run(
-        ["shell-use", "--session", _SESSION, *args], check=check
+        ["shell-use", "--session", _SESSION, *args], check=check, env=_child_env()
     ).returncode
 
 
@@ -129,7 +143,7 @@ def _drive_one(i: int, g: dict) -> dict:
             "run", "uv", "run", "ziro",
             "--thread", tid,
             "--user", "deepeval",
-            "--agent", "default",
+            "--agent", _AGENT,
             "--mode", g.get("mode", "ask"),
             "--flavour", _FLAVOUR,
         )
@@ -149,6 +163,12 @@ def _drive_one(i: int, g: dict) -> dict:
         for k in range(done, len(turns)):
             row["turns"].append({"index": k, "status": "skipped"})
     finally:
+        # Quit gracefully before closing. Langfuse batches spans and sends the
+        # tail from its atexit hook; `close` alone kills the process and drops
+        # them, so a short conversation never reached Langfuse. Same order as
+        # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
+        _su("submit", "/quit", check=False)
+        _su("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
         _su("close", check=False)
     return row
 

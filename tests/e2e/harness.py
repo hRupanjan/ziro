@@ -25,6 +25,7 @@ fires in a warm-phase repaint gap before any generation.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -32,9 +33,14 @@ import time
 import uuid
 import warnings
 from collections.abc import Iterable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
+
+if TYPE_CHECKING:
+    from langfuse import Langfuse
 
 SES = "ziro-e2e"                      # shell-use PTY handle (NOT the ziro thread)
 TURN_MS = "90000"                     # per-turn timeout (cold model warm is slow)
@@ -230,20 +236,50 @@ class ZiroTUI:
         su("close", check=False)
 
 
+def _observations_where(lf: "Langfuse", column: str, value: str, since: datetime) -> list:
+    """All v2 observation rows with `column == value`, following the cursor. A
+    `filter` overrides the time query params, so the required start-time window
+    rides inside it too."""
+    flt = json.dumps([
+        {"type": "string", "column": column, "operator": "=", "value": value},
+        {"type": "datetime", "column": "startTime", "operator": ">=", "value": since.isoformat()},
+    ])
+    obs: list = []
+    cursor: str | None = None
+    while True:
+        page = lf.api.observations.get_many(filter=flt, limit=1000, cursor=cursor)
+        obs.extend(page.data)
+        cursor = page.meta.cursor
+        if not cursor or not page.data:
+            return obs
+
+
+def _session_observations(lf: "Langfuse", session_id: str, since: datetime) -> list:
+    """Every observation in a session, across all its traces, via the v2
+    observations endpoint (the legacy trace.list/trace.get reads are deprecated;
+    see https://langfuse.com/faq/all/deprecated-api-migration). Only a trace's
+    root row carries sessionId in v2, so filtering on it alone drops every child
+    span and generation: resolve the session to trace ids, then fetch each trace."""
+    trace_ids = {o.trace_id for o in _observations_where(lf, "sessionId", session_id, since)}
+    return [o for tid in sorted(trace_ids) for o in _observations_where(lf, "traceId", tid, since)]
+
+
 def fetch_observations(session_id: str, want_generations: int, tries: int = 30) -> list:
     """Poll langfuse for a session's observations, aggregated across its trace(s).
-    ziro emits ONE trace per thread, so we walk every trace in the session. Polls
-    toward `want_generations` (healthy runs reach it and stay quiet); returns whatever
-    it has after `tries` (~2s each). langfuse cloud reads can time out -- retried."""
+    Polls toward `want_generations` (healthy runs reach it and stay quiet); returns
+    whatever it has after `tries` (~2s each). langfuse cloud reads can time out --
+    retried."""
     from langfuse import Langfuse
 
     public_key, secret_key, host = reader_creds()
     lf = Langfuse(public_key=public_key, secret_key=secret_key, host=host)
+    # Sessions here are one test's thread, started minutes ago; a day of slack
+    # covers clock skew without scanning the whole project.
+    since = datetime.now(timezone.utc) - timedelta(days=1)
     obs: list = []
     for _ in range(tries):
         try:
-            obs = [o for t in lf.api.trace.list(session_id=session_id).data
-                   for o in lf.api.trace.get(t.id).observations]
+            obs = _session_observations(lf, session_id, since)
         except Exception:
             time.sleep(2)
             continue
