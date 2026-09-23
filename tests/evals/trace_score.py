@@ -215,6 +215,10 @@ async def _score() -> int:
         for j, (gt, traj) in enumerate(zip(g_turns, trajs)):
             seen = {"inp": gt.get("input", ""), "reply": traj.final_reply, "tools": traj.tool_names}
             mturn: dict = next((t for t in row["turns"] if t.get("index") == j), {})
+            if mturn.get("unexpected_prompt"):
+                emit(name, j, "fail", "agent raised an approval prompt the golden did not script (denied)", **seen)
+                conv_ok = False
+                continue
             if not mturn.get("hitl_ok", True):
                 emit(name, j, "fail", "expected HITL gate did not fire", **seen)
                 conv_ok = False

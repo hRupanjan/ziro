@@ -117,6 +117,28 @@ def test_glob_recursive(monkeypatch, tmp_path):
     assert "top.py" in out and "pkg/m.py" in out
 
 
+def test_glob_skips_unreadable_dir(monkeypatch, tmp_path):
+    # A WSL symlink like .venv-linux/lib64 raises WinError 1920 (an OSError that
+    # is not PermissionError) on Windows. It must be skipped, not abort the search.
+    import os
+
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "m.py").write_text("x\n")
+    (tmp_path / ".hidden.py").write_text("h\n")
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path).rstrip("/\\").endswith("broken"):
+            raise OSError(1920, "The file cannot be accessed by the system")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    out = glob_files.invoke({"pattern": "**/*.py"})
+    assert "pkg/m.py" in out and ".hidden.py" in out
+
+
 def test_glob_no_match(monkeypatch, tmp_path):
     glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
     out = glob_files.invoke({"pattern": "*.nope"})

@@ -79,6 +79,25 @@ def _su(*args: str, check: bool = True) -> int:
     ).returncode
 
 
+def _modal_open() -> bool:
+    return any(
+        _su("wait", "text", a, "--timeout", "1500", check=False) == 0
+        for a in _MODAL_ANCHORS.values()
+    )
+
+
+def _deny_open_modals() -> int:
+    """Esc every approval modal still on screen; returns how many. A pending
+    modal hides the busy spinner, so a turn stalled on an unscripted prompt
+    looks finished, and any later Enter (e.g. the /quit submit) would click its
+    focused approve button. Deny is the safe answer."""
+    denied = 0
+    while denied < 5 and _modal_open():
+        _su("press", _DENY_KEY)
+        denied += 1
+    return denied
+
+
 def _turns_of(g: dict) -> list[dict]:
     turns = g.get("turns")
     return turns if turns is not None else [g]
@@ -121,6 +140,12 @@ def _drive_turn(turn: dict) -> dict:
     _su("wait", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
     if _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False) != 0:
         row["status"] = "error"
+    if _deny_open_modals():
+        # The agent asked for an approval the golden did not script. Record it
+        # as a HITL failure; the denial lets the turn finish on its own terms.
+        row["hitl_ok"] = False
+        row["unexpected_prompt"] = True
+        _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False)
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
         row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
@@ -167,6 +192,8 @@ def _drive_one(i: int, g: dict) -> dict:
         # tail from its atexit hook; `close` alone kills the process and drops
         # them, so a short conversation never reached Langfuse. Same order as
         # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
+        # Clear any open modal first: /quit ends in Enter, which would approve it.
+        _deny_open_modals()
         _su("submit", "/quit", check=False)
         _su("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
         _su("close", check=False)

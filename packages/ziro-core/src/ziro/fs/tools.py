@@ -20,6 +20,7 @@ Tools return strings and never raise, matching the ``web_fetch`` refusal pattern
 from __future__ import annotations
 
 import fnmatch
+import glob as _glob  # aliased: grep's `glob` parameter would shadow the module
 import os
 import re
 from collections.abc import Iterator
@@ -299,10 +300,15 @@ def make_fs_tools(cfg: FsConfig) -> list:
         root = WORKSPACE_ROOT.resolve()
         # Gitignored files remain listable here (by design); only the sensitive
         # denylist (secrets / policy / git internals) is hidden from listings.
+        # stdlib glob, not Path.glob: on 3.11 Path.glob only survives
+        # PermissionError, so one unreadable entry (a WSL symlink such as
+        # .venv-linux/lib64 on Windows raises WinError 1920) aborted the whole
+        # search. glob's scanner skips any OSError. include_hidden keeps the
+        # dotfile listing Path.glob gave.
         matches = [
             p
-            for p in base.glob(pattern)
-            if p.is_file() and _denied_component(p, cfg) is None
+            for rel in _glob.glob(pattern, root_dir=base, recursive=True, include_hidden=True)
+            if (p := base / rel).is_file() and _denied_component(p, cfg) is None
         ]
         matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
         rels = [
