@@ -185,6 +185,16 @@ class ToolRegistry:
         """
         allow = allow if allow is not None else self._allow
 
+        # A query that IS a tool name gets that tool first. Semantic search alone
+        # missed it: search_tools("read_subagent") surfaced web_fetch in a live eval,
+        # since a bare identifier embeds nowhere near the tool's description.
+        exact = self.resolve_qualified_name(query.strip())
+        pinned = (
+            [self._descriptors[exact]]
+            if exact in self._descriptors and allow(exact)
+            else []
+        )
+
         from ziro.core.embeddings import EmbState, get_provider
         from ziro.rag.retriever import _load_vectorstore
 
@@ -207,7 +217,7 @@ class ToolRegistry:
                 and allow(doc.metadata["qualified_name"])
             ]
             if descriptors:
-                return descriptors[:k]
+                return (pinned + [d for d in descriptors if d not in pinned])[:k]
 
         # Fallback: keyword match on name (+2) and description words (+0.5 each).
         q = query.lower()
@@ -224,7 +234,7 @@ class ToolRegistry:
             if score > 0:
                 scored.append((score, desc))
         scored.sort(key=lambda x: -x[0])
-        return [d for _, d in scored[:k]]
+        return (pinned + [d for _, d in scored if d not in pinned])[:k]
 
     def view(self, allowed: set[str]) -> "ToolRegistry":
         """Return a restricted facade exposing only the ``allowed`` qualified names.

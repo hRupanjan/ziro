@@ -13,6 +13,7 @@ birth, so it is always pollable and killable regardless of how it was spawned.
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Annotated
 
 from langchain_core.messages import ToolMessage
@@ -47,7 +48,14 @@ def _enumerate_children(policy: SpawnPolicy) -> str:
             continue
         if policy.allowed_children and p.agent_id not in policy.allowed_children:
             continue
-        lines.append(f"{p.agent_id}: {p.description or p.name}")
+        # Name the child's tools: a description alone let the parent send local
+        # file reads to scout (web-only), which could not do them.
+        try:
+            tools = [t.split(":")[-1] for t in p.load_tool_policy().get("core_tools", [])]
+        except Exception:  # noqa: BLE001 -- a malformed child file must not hide the menu
+            tools = []
+        suffix = f" [tools: {', '.join(tools)}]" if tools else ""
+        lines.append(f"{p.agent_id}: {p.description or p.name}{suffix}")
     return "; ".join(lines) if lines else "(none configured)"
 
 
@@ -313,16 +321,30 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     async def read_subagent(
         handle: str,
         config: Annotated[RunnableConfig, InjectedToolArg],
+        wait_s: float = 0,
     ) -> str:
-        """Read a running child's status; once finished, its concise result. Use
-        get_subagent_transcript(run_id) for the full transcript if needed."""
+        """Read a running child's status; once finished, its concise result. Pass
+        wait_s (seconds) to block until the child finishes or the wait runs out,
+        instead of polling in a loop. Use get_subagent_transcript(run_id) for the
+        full transcript if needed."""
         thread_id = (config.get("configurable") or {}).get("thread_id") or "_default"
-        status, result = read_background_subagent(thread_id, handle)
-        if status == "unknown":
-            return f"[no such subagent: {handle!r}]"
-        if result is not None:  # completed / failed / terminal
-            return _render(result)
-        return f"[subagent {handle} {status}]"
+        # Waiting here costs one tool round; polling costs one per check, and a
+        # harness eval caught a parent spending its whole step budget on
+        # "[running]" replies. Capped at the policy's child timeout.
+        deadline = time.monotonic() + max(0.0, min(float(wait_s), float(policy.timeout_s)))
+        while True:
+            status, result = read_background_subagent(thread_id, handle)
+            if status == "unknown":
+                return f"[no such subagent: {handle!r}]"
+            if result is not None:  # completed / failed / terminal
+                return _render(result)
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(0.5)
+        return (
+            f"[subagent {handle} {status}] Call read_subagent({handle!r}, wait_s=60) "
+            "to wait for it instead of polling repeatedly."
+        )
 
     @tool
     async def kill_subagent(

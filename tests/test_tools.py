@@ -490,6 +490,24 @@ def test_search_uses_semantic_when_vectorstore_available():
     mock_vs.similarity_search.assert_called_once_with("weather forecast", k=9)
 
 
+def test_search_pins_exact_tool_name_ahead_of_semantic_hits():
+    # Live eval: search_tools("read_subagent") returned web_fetch. A query that is
+    # a tool's name (raw or qualified) must return that tool first.
+    reg = ToolRegistry()
+    reg.register(_make_tool("read_subagent", "Read a running child's status."), "subagent")
+    reg.register(_make_tool("web_fetch", "Fetch a web page."), "webfetch")
+    wrong = Document(page_content="web_fetch", metadata={"qualified_name": "webfetch:web_fetch"})
+    mock_vs = MagicMock()
+    mock_vs.similarity_search.return_value = [wrong]
+
+    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
+        raw = reg.search("read_subagent", k=3)
+        qualified = reg.search("subagent:read_subagent", k=3)
+
+    assert [h.qualified_name for h in raw] == ["subagent:read_subagent", "webfetch:web_fetch"]
+    assert qualified[0].qualified_name == "subagent:read_subagent"
+
+
 def test_search_falls_back_to_keyword_when_vectorstore_unavailable():
     """search() falls back to keyword scoring when vectorstore is None."""
     reg = ToolRegistry()
