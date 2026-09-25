@@ -31,6 +31,8 @@ from tui_driver import _AGENT, _FLAVOUR, _ISOLATE, _TIMEOUT_MS, _WS_ROOT  # noqa
 # there before trace_recover imports its checkpointer.
 if _ISOLATE:
     os.environ["ZIRO_WORKSPACE"] = str(_WS_ROOT)
+# Silent Confident AI upload: no browser tab per run (explicit env value wins).
+os.environ.setdefault("CONFIDENT_OPEN_BROWSER", "false")
 
 from cascade import JudgeFn, score_case  # noqa: E402
 from goldens import load_goldens  # noqa: E402
