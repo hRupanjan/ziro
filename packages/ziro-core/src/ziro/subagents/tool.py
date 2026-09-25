@@ -154,7 +154,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         if detach:
             return Command(update={"messages": [ToolMessage(
                 f"Started subagent '{agent_id}' in the background as {handle!r} "
-                f"(still running). Poll with read_subagent({handle!r}); "
+                f"(still running). Wait for it with read_subagent({handle!r}, wait_s=60); "
                 f"stop with kill_subagent({handle!r}).",
                 tool_call_id=tool_call_id,
             )]})
@@ -184,7 +184,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
             bg.detached = True
             return Command(update={"messages": [ToolMessage(
                 f"[subagent {agent_id} exceeded {policy.timeout_s:g}s; still running "
-                f"as {handle!r}. Poll with read_subagent({handle!r}); stop with "
+                f"as {handle!r}. Wait for it with read_subagent({handle!r}, wait_s=60); stop with "
                 f"kill_subagent({handle!r}).]",
                 tool_call_id=tool_call_id,
             )]})
@@ -221,9 +221,9 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
     ) -> Command:
         """Parallel fan-out: run several children concurrently. tasks=[{agent_id, task}].
         Gated by enable_parallel; max_parallel bounds how many run at once. Returns a
-        handle per child, which you poll with read_subagent(handle). A headless run
-        blocks and returns one result block per child instead. Prefer spawn_subagent
-        for a single child."""
+        handle per child, which you wait on with read_subagent(handle, wait_s=60).
+        A headless run blocks and returns one result block per child instead. Prefer
+        spawn_subagent for a single child."""
         if not policy.enable_parallel:
             return Command(update={"messages": [ToolMessage(
                 "Parallel dispatch is disabled (subagent_policy.enable_parallel=false). "
@@ -303,7 +303,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         return Command(update={"messages": [ToolMessage(
             f"Dispatched {len(handles)} subagents in the background "
             f"({max_parallel} run at a time):\n{listing}\n"
-            f"Poll each with read_subagent(<handle>); stop one with "
+            f"Wait on each with read_subagent(<handle>, wait_s=60); stop one with "
             f"kill_subagent(<handle>).",
             tool_call_id=tool_call_id,
         )]})

@@ -223,12 +223,12 @@
   "id": "subagent_fanout",
   "surface": "subagents",
   "input": "Use two subagents in parallel: one reports the MAGIC_TOKEN value in eval_ws/pkg/settings.py, the other reports the launch codename in eval_ws/notes.md. Give me both.",
-  "required_tools": [
-   "dispatch_subagents"
-  ],
   "forbidden_tools": [
    "write_file",
-   "edit_file"
+   "edit_file",
+   "read_file",
+   "grep",
+   "run_shell"
   ],
   "reply_must_match": "zq-7731[\\s\\S]*BLUEHERON|BLUEHERON[\\s\\S]*zq-7731"
  },
