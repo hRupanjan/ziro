@@ -47,3 +47,9 @@ def test_referenced_fixture_files_exist():
         for rel in re.findall(r"eval_ws/[\w./]+\.\w+", t["input"]):
             if "/out/" not in rel:
                 assert (_FIXTURE / rel).is_file(), rel
+
+
+def test_forbidden_before_well_formed():
+    for t in _turns():
+        for anchor, early in (t.get("forbidden_before") or {}).items():
+            assert isinstance(anchor, str) and early and all(isinstance(n, str) for n in early)

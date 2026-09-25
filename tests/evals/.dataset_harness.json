@@ -494,9 +494,6 @@
    }
   ],
   "forbidden_tools": [
-   "read_file",
-   "grep",
-   "glob_files",
    "run_shell"
   ],
   "expect_files": [
@@ -506,7 +503,18 @@
      "zq-7731"
     ]
    }
-  ]
+  ],
+  "required_tools": [
+   "spawn_subagent"
+  ],
+  "forbidden_before": {
+   "spawn_subagent": [
+    "read_file",
+    "grep",
+    "glob_files",
+    "run_shell"
+   ]
+  }
  },
  {
   "id": "subagent_kill",

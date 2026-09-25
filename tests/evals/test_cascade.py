@@ -132,3 +132,14 @@ def test_expect_files_end_state():
         assert r.verdict == "fail" and r.judged is False
     # no capture at all (driver never ran the turn) counts as missing
     assert score_case(g, Trajectory([], "ok"), _raise).verdict == "fail"
+
+
+def test_forbidden_before_allows_check_after_anchor_only():
+    g = {"input": "x", "forbidden_before": {"spawn_subagent": ["read_file", "grep"]}}
+    after = Trajectory(tool_names=["spawn_subagent", "grep", "write_file"], final_reply="ok")
+    assert score_case(g, after, _raise).verdict == "pass"
+    before = Trajectory(tool_names=["read_file", "spawn_subagent"], final_reply="ok")
+    r = score_case(g, before, _raise)
+    assert r.verdict == "fail" and "before spawn_subagent" in r.reason
+    never = Trajectory(tool_names=["grep"], final_reply="ok")
+    assert score_case(g, never, _raise).verdict == "fail"

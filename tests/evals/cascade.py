@@ -63,6 +63,17 @@ def score_case(
     if hit:
         return CaseResult("fail", None, f"forbidden tool(s) called: {sorted(hit)}", False)
 
+    # {"anchor": [tools]}: those tools may not run before the anchor's first call
+    # (e.g. no reading the file yourself before delegating; checking after is fine).
+    for anchor, early in (golden.get("forbidden_before") or {}).items():
+        names = traj.tool_names
+        cut = names.index(anchor) if anchor in names else len(names)
+        hit = set(early).intersection(names[:cut])
+        if hit:
+            return CaseResult(
+                "fail", None, f"tool(s) called before {anchor}: {sorted(hit)}", False
+            )
+
     cap = golden.get("max_tool_calls", step_cap)
     if len(traj.tool_names) > cap:
         return CaseResult(
