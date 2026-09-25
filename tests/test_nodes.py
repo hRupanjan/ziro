@@ -216,3 +216,40 @@ def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
     )
 
     assert recorded["agent_id"] == "scopeB"
+
+
+def test_agent_node_retries_once_on_returned_error(monkeypatch, tmp_path):
+    """A provider can *return* a failure (finish_reason "error", nothing else) instead
+    of raising, which the transport retry never sees. One more call rescues the turn."""
+    from langchain_core.messages import AIMessage
+
+    monkeypatch.chdir(tmp_path)
+    import ziro.graph.nodes as nodes_mod
+
+    node, fake_llm = _make_node(nodes_mod, tmp_path)
+    fake_llm.invoke.side_effect = [
+        AIMessage(content="", response_metadata={"finish_reason": "error"}),
+        AIMessage(content="real answer"),
+    ]
+    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
+    out = node(state, _make_config())
+
+    assert fake_llm.invoke.call_count == 2
+    assert out["messages"][-1].content == "real answer"
+
+
+def test_agent_node_falls_back_after_second_returned_error(monkeypatch, tmp_path):
+    from langchain_core.messages import AIMessage
+
+    monkeypatch.chdir(tmp_path)
+    import ziro.graph.nodes as nodes_mod
+
+    node, fake_llm = _make_node(nodes_mod, tmp_path)
+    fake_llm.invoke.return_value = AIMessage(
+        content="", response_metadata={"finish_reason": "error"}
+    )
+    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
+    out = node(state, _make_config())
+
+    assert fake_llm.invoke.call_count == 2
+    assert out["messages"][-1].response_metadata["ziro_fallback"] == {"finish_reason": "error"}

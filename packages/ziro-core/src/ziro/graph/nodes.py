@@ -450,22 +450,31 @@ def make_agent_node(
         clean_messages = _pair_tool_calls(clean_messages)
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
-        # retried beneath this call. Do NOT add an inner retry loop here. The
-        # finish_reason/empty net below remains the last-resort handler for
-        # *returned* errors (retry only re-runs on a raise, never on a returned-empty).
-        runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
-        response = llm_with_tools.invoke([system] + clean_messages, config)
-        runner.run(
-            HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
-        )
+        # retried beneath this call, so this loop never re-runs a raise. It covers
+        # only what that wrapper cannot see: a *returned* failure (finish_reason
+        # "error", or no content and no tool calls), which gets one more attempt
+        # before the fallback net below.
+        for attempt in range(2):
+            runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
+            response = llm_with_tools.invoke([system] + clean_messages, config)
+            runner.run(
+                HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
+            )
+            finish_reason = getattr(response, "response_metadata", {}).get(
+                "finish_reason", ""
+            )
+            failed = finish_reason == "error" or (
+                not response.content and not getattr(response, "tool_calls", None)
+            )
+            if not failed or attempt:
+                break
+            logger.warning(
+                "agent_turn LLM returned empty/error response finish_reason={}; retrying once",
+                finish_reason,
+            )
 
         # Don't persist empty error responses — they corrupt subsequent turns.
-        finish_reason = getattr(response, "response_metadata", {}).get(
-            "finish_reason", ""
-        )
-        if finish_reason == "error" or (
-            not response.content and not getattr(response, "tool_calls", None)
-        ):
+        if failed:
             logger.warning(
                 "agent_turn LLM returned empty/error response finish_reason={}",
                 finish_reason,
