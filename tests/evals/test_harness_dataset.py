@@ -34,6 +34,9 @@ def test_checks_well_formed():
         for key in ("reply_must_match", "reply_must_not_match"):
             if key in t:
                 re.compile(t[key])
+                # A JSON "\b" is a backspace, not a word boundary: the regex
+                # compiles fine and silently never matches.
+                assert t[key].isprintable(), f"control char in {key}: {t[key]!r}"
         for spec in t.get("expect_files") or []:
             assert set(spec) <= _FILE_KEYS, spec
             assert spec["path"].startswith("eval_ws/")
