@@ -13,7 +13,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from ziro.core.retry import RetryConfig, apply_retry
-from ziro.llm.adapter import LLMAdapter
+from ziro.llm.adapter import LLMAdapter, dedupe_stream_metadata
 from ziro.llm.models import Connection, GenParams
 
 
@@ -85,12 +85,12 @@ class OpenrouterAdapter(LLMAdapter):
     def invoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return self._runnable.invoke(messages, config)
+        return dedupe_stream_metadata(self._runnable.invoke(messages, config))
 
     async def ainvoke(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
     ) -> BaseMessage:
-        return await self._runnable.ainvoke(messages, config)
+        return dedupe_stream_metadata(await self._runnable.ainvoke(messages, config))
 
     def stream(
         self, messages: LanguageModelInput, config: RunnableConfig | None = None
