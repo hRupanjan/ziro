@@ -58,10 +58,13 @@ def test_schedule_reranker_warm_schedules_on_provider(monkeypatch):
     import ziro.rag.retriever as r
 
     monkeypatch.delenv("ZIRO_RAG_RERANK", raising=False)
+    monkeypatch.setattr(r, "_RERANKER", None)
+    monkeypatch.setattr(r, "_RERANK_FAILED", False)
     scheduled: list = []
     fake = SimpleNamespace(
         schedule_index=lambda fn: scheduled.append(fn),
         start_warming=lambda: None,
+        is_ready=lambda: False,
     )
     monkeypatch.setattr(emb, "get_provider", lambda: fake)
 
@@ -78,8 +81,58 @@ def test_schedule_reranker_warm_noop_when_disabled(monkeypatch):
     fake = SimpleNamespace(
         schedule_index=lambda fn: scheduled.append(fn),
         start_warming=lambda: None,
+        is_ready=lambda: False,
     )
     monkeypatch.setattr(emb, "get_provider", lambda: fake)
 
     r.schedule_reranker_warm()
     assert scheduled == []
+
+
+def test_schedule_reranker_warm_off_thread_when_ready(monkeypatch):
+    """Once embeddings are READY, schedule_index would run inline on the build
+    thread; the warm must go to its own thread instead."""
+    import threading
+
+    import ziro.core.embeddings as emb
+    import ziro.rag.retriever as r
+
+    monkeypatch.delenv("ZIRO_RAG_RERANK", raising=False)
+    monkeypatch.setattr(r, "_RERANKER", None)
+    monkeypatch.setattr(r, "_RERANK_FAILED", False)
+    fake = SimpleNamespace(
+        schedule_index=lambda fn: fn(),
+        start_warming=lambda: None,
+        is_ready=lambda: True,
+    )
+    monkeypatch.setattr(emb, "get_provider", lambda: fake)
+    loaded_on: list = []
+    done = threading.Event()
+
+    def load() -> None:
+        loaded_on.append(threading.current_thread())
+        done.set()
+
+    monkeypatch.setattr(r, "_warm_quiet", load)
+    r.schedule_reranker_warm()
+    assert done.wait(5)
+    assert loaded_on[0] is not threading.current_thread()
+
+
+def test_reranker_load_failure_is_not_retried(monkeypatch):
+    import sys
+
+    import ziro.rag.retriever as r
+
+    monkeypatch.setattr(r, "_RERANKER", None)
+    monkeypatch.setattr(r, "_RERANK_FAILED", False)
+    calls: list = []
+
+    def boom(_name: str) -> object:
+        calls.append(1)
+        raise OSError("offline")
+
+    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=boom))
+    for _ in range(3):
+        assert [d.page_content for d in r._rerank("q", _docs("a", "b"), top_k=1)] == ["a"]
+    assert calls == [1]

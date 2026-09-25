@@ -136,10 +136,13 @@ def _missing_file(path: str, target: Path, cfg: FsConfig) -> str:
     parent = target.parent
     if not parent.is_dir():
         return msg
-    names = sorted(
-        c.name for c in parent.iterdir()
-        if c.is_file() and _denied_component(c, cfg) is None
-    )
+    try:
+        names = sorted(
+            c.name for c in parent.iterdir()
+            if c.is_file() and _denied_component(c, cfg) is None
+        )
+    except OSError:  # unreadable dir or entry (e.g. WinError 1920): plain miss
+        return msg
     close = [n for n in names if Path(n).stem == target.stem]
     close += [n for n in difflib.get_close_matches(target.name, names, n=3, cutoff=0.6) if n not in close]
     if not close:
@@ -325,16 +328,25 @@ def make_fs_tools(cfg: FsConfig) -> list:
         # PermissionError, so one unreadable entry (a WSL symlink such as
         # .venv-linux/lib64 on Windows raises WinError 1920) aborted the whole
         # search. glob's scanner skips any OSError. include_hidden keeps the
-        # dotfile listing Path.glob gave.
-        matches = [
-            p
-            for rel in _glob.glob(pattern, root_dir=base, recursive=True, include_hidden=True)
-            if (p := base / rel).is_file() and _denied_component(p, cfg) is None
-        ]
-        matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        # dotfile listing Path.glob gave. Unlike 3.11 Path.glob, glob's ``**``
+        # follows symlinked dirs, and an absolute pattern ignores root_dir, so
+        # anything resolving outside the project root is dropped.
+        matches: list[tuple[Path, float]] = []
+        for rel in _glob.glob(pattern, root_dir=base, recursive=True, include_hidden=True):
+            p = base / rel
+            try:
+                real = p.resolve()
+                if not p.is_file() or not real.is_relative_to(root):
+                    continue
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            if _denied_component(p, cfg) is None and _denied_component(real, cfg) is None:
+                matches.append((real, mtime))
+        matches.sort(key=lambda m: m[1], reverse=True)
         rels = [
-            p.resolve().relative_to(root).as_posix()
-            for p in matches[: cfg.max_glob_results]
+            real.relative_to(root).as_posix()
+            for real, _ in matches[: cfg.max_glob_results]
         ]
         if not rels:
             return f"[no files matching {pattern!r}]"

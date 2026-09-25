@@ -457,7 +457,9 @@ def make_agent_node(
         # retried beneath this call, so this loop never re-runs a raise. It covers
         # only what that wrapper cannot see: a *returned* failure (finish_reason
         # "error", or no content and no tool calls), which is re-called after each
-        # backoff pause before the fallback net below.
+        # backoff pause before the fallback net below. Only an empty failure is
+        # re-called: a partial answer was already streamed, and a second call would
+        # show the user a full reply stacked under the truncated one.
         for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1):
             if attempt:
                 time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
@@ -472,7 +474,8 @@ def make_agent_node(
             failed = finish_reason == "error" or (
                 not response.content and not getattr(response, "tool_calls", None)
             )
-            if not failed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
+            streamed = response.content or getattr(response, "tool_calls", None)
+            if not failed or streamed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
                 break
             logger.warning(
                 "agent_turn LLM returned empty/error response finish_reason={}; retrying in {}s",

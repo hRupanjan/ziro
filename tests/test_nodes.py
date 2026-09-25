@@ -242,6 +242,26 @@ def test_agent_node_retries_returned_error_with_backoff(monkeypatch, tmp_path):
     assert out["messages"][-1].content == "real answer"
 
 
+def test_agent_node_does_not_retry_after_partial_stream(monkeypatch, tmp_path):
+    """An error after some content streamed must not re-call: the user would see a
+    second full answer under the truncated one."""
+    from langchain_core.messages import AIMessage
+
+    monkeypatch.chdir(tmp_path)
+    import ziro.graph.nodes as nodes_mod
+
+    monkeypatch.setattr(nodes_mod.time, "sleep", lambda _s: None)
+    node, fake_llm = _make_node(nodes_mod, tmp_path)
+    fake_llm.invoke.side_effect = [
+        AIMessage(content="partial ans", response_metadata={"finish_reason": "error"}),
+        AIMessage(content="second answer"),
+    ]
+    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
+    node(state, _make_config())
+
+    assert fake_llm.invoke.call_count == 1
+
+
 def test_agent_node_falls_back_after_last_returned_error(monkeypatch, tmp_path):
     from langchain_core.messages import AIMessage
 

@@ -20,6 +20,9 @@ from __future__ import annotations
 import os
 
 _EMB_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+# search_rag's cross-encoder (ziro.rag.retriever._RERANK_MODEL). Offline mode also
+# waits on it, else an install that cached only embeddings could never download it.
+_RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 
 
 def _hub_cache_dir() -> str:
@@ -71,7 +74,10 @@ def configure_hf_offline() -> bool:
     if explicit is not None:  # respect an operator's explicit choice, either way
         return explicit not in ("0", "", "false", "False")
     forced = os.environ.get("ZIRO_EMBEDDINGS_OFFLINE", "") in ("1", "true", "True")
-    if forced or _embeddings_cached():
+    rerank_ready = (
+        os.environ.get("ZIRO_RAG_RERANK", "1") == "0" or _embeddings_cached(_RERANK_MODEL)
+    )
+    if forced or (_embeddings_cached() and rerank_ready):
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
         return True

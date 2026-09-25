@@ -89,7 +89,8 @@ def make_mode_tools(modes_config: ModesConfig | None = None) -> list[BaseTool]:
         # docstring: code before it re-runs on every resume).
         assert modes_config is not None  # plan_gate=True implies a real ModesConfig
         exec_mode = spec.exec_mode or modes_config.default_name()
-        thread_id = (config.get("configurable") or {}).get("thread_id", "")
+        configurable = config.get("configurable") or {}
+        thread_id = configurable.get("thread_id", "")
         if thread_id:
             from ziro.state.threads_index import set_thread_mode
 
@@ -97,7 +98,9 @@ def make_mode_tools(modes_config: ModesConfig | None = None) -> list[BaseTool]:
 
         saved = ""
         try:
-            saved = f"\nSaved to: {save_approved_plan(plan)}"
+            ws = configurable.get("workspace")
+            path = save_approved_plan(plan, workspace=Path(ws) if ws else None)
+            saved = f"\nSaved to: {path}"
         except OSError as exc:  # a write failure must not abort an approved plan
             logger.warning("could not persist approved plan: {}", exc)
         return f"Plan approved, proceeding in {exec_mode}:\n{plan}{saved}"

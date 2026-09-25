@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 from langchain_community.vectorstores import VectorStore
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
+from loguru import logger
 
 from ziro.core import config
 from ziro.core.config import get_embeddings
@@ -28,6 +29,9 @@ _CACHE: dict[str, Optional[VectorStore]] = {}
 # graph-build path). Set ZIRO_RAG_RERANK=0 to disable.
 _RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
 _RERANKER: "Optional[CrossEncoder]" = None
+# Set once a load fails (offline / uncached): later searches skip the retry and
+# use embedding order instead of paying a failed load on every call.
+_RERANK_FAILED = False
 
 
 def _rerank_enabled() -> bool:
@@ -37,11 +41,17 @@ def _rerank_enabled() -> bool:
 def _get_reranker() -> "CrossEncoder":
     # ponytail: unlocked lazy init — a startup race just loads the model twice
     # (harmless); add a lock only if that ever shows up as real cost.
-    global _RERANKER
+    global _RERANKER, _RERANK_FAILED
+    if _RERANK_FAILED:
+        raise RuntimeError("reranker unavailable (earlier load failed)")
     if _RERANKER is None:
-        from sentence_transformers import CrossEncoder
+        try:
+            from sentence_transformers import CrossEncoder
 
-        _RERANKER = CrossEncoder(_RERANK_MODEL)
+            _RERANKER = CrossEncoder(_RERANK_MODEL)
+        except Exception:
+            _RERANK_FAILED = True
+            raise
     return _RERANKER
 
 
@@ -54,16 +64,27 @@ def schedule_reranker_warm() -> None:
     thread, never here on the build path (F26). Best-effort — the provider's task
     runner swallows/logs a load failure, and ``_rerank`` still fails open at query
     time."""
-    if not _rerank_enabled():
+    if not _rerank_enabled() or _RERANKER is not None or _RERANK_FAILED:
         return
     from ziro.core.embeddings import get_provider
 
-    def _warm() -> None:
-        _get_reranker()
-
     provider = get_provider()
-    provider.schedule_index(_warm)
+    if provider.is_ready():
+        # schedule_index runs inline once READY, which would load torch on the
+        # graph-build thread (subagent spawn, agent switch). Load off-thread instead.
+        import threading
+
+        threading.Thread(target=_warm_quiet, name="reranker-warm", daemon=True).start()
+        return
+    provider.schedule_index(_warm_quiet)
     provider.start_warming()
+
+
+def _warm_quiet() -> None:
+    try:
+        _get_reranker()
+    except Exception as exc:  # noqa: BLE001 — _rerank fails open on the flag
+        logger.warning("reranker load failed; search_rag keeps embedding order: {}", exc)
 
 
 def _rerank(query: str, docs: list, top_k: int) -> list:

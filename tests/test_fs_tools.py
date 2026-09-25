@@ -448,3 +448,44 @@ def test_read_missing_file_suggests_near_named_siblings(monkeypatch, tmp_path):
 def test_read_missing_file_without_near_names_stays_plain(monkeypatch, tmp_path):
     read_file = _tools(monkeypatch, tmp_path)["read_file"]
     assert read_file.invoke({"path": "nope/x.txt"}) == "[error: no such file: nope/x.txt]"
+
+
+def test_glob_drops_symlinked_dir_outside_root(monkeypatch, tmp_path):
+    # stdlib glob's ** follows symlinked dirs (3.11 Path.glob did not); a link out
+    # of the workspace must neither crash relative_to nor list outside files.
+    outside = tmp_path / "outside_glob"
+    outside.mkdir()
+    (outside / "leak.py").write_text("x\n")
+    workspace = tmp_path / "ws_glob"
+    workspace.mkdir()
+    (workspace / "own.py").write_text("y\n")
+    _make_symlink(workspace / "out", outside)
+    glob_files = _tools(monkeypatch, workspace)["glob_files"]
+    out = glob_files.invoke({"pattern": "**/*.py"})
+    assert "own.py" in out and "leak" not in out
+
+
+def test_glob_absolute_pattern_stays_in_root(monkeypatch, tmp_path):
+    outside = tmp_path / "outside_abs"
+    outside.mkdir()
+    (outside / "leak.py").write_text("x\n")
+    workspace = tmp_path / "ws_abs"
+    workspace.mkdir()
+    glob_files = _tools(monkeypatch, workspace)["glob_files"]
+    out = glob_files.invoke({"pattern": str(outside / "*.py")})
+    assert "leak" not in out
+
+
+def test_read_missing_file_unlistable_dir_stays_plain(monkeypatch, tmp_path):
+    # An unreadable entry (WinError 1920 on a WSL symlink) must not turn a plain
+    # miss into a tool error.
+    from pathlib import Path
+
+    (tmp_path / "d").mkdir()
+
+    def boom(self):
+        raise OSError(1920, "The file cannot be accessed by the system")
+
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    monkeypatch.setattr(Path, "iterdir", boom)
+    assert read_file.invoke({"path": "d/x.txt"}) == "[error: no such file: d/x.txt]"
