@@ -2,6 +2,7 @@
 
 import json
 import random
+import time
 from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.messages import SystemMessage
@@ -30,6 +31,9 @@ _HARD_BUDGET_NUDGE = (
     "Tool-call budget reached ({n} rounds). No further tools are available "
     "this turn, so respond now with your best answer from what you already have.\n"
 )
+# Pause before each re-call after a *returned* model failure. An immediate retry
+# was seen failing the same way 4s later, so give the provider time to recover.
+_RETURNED_FAILURE_BACKOFF_S = (2.0, 5.0)
 
 
 def _schema_bytes(tools: list) -> int:
@@ -452,9 +456,11 @@ def make_agent_node(
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
         # retried beneath this call, so this loop never re-runs a raise. It covers
         # only what that wrapper cannot see: a *returned* failure (finish_reason
-        # "error", or no content and no tool calls), which gets one more attempt
-        # before the fallback net below.
-        for attempt in range(2):
+        # "error", or no content and no tool calls), which is re-called after each
+        # backoff pause before the fallback net below.
+        for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1):
+            if attempt:
+                time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
             runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
             response = llm_with_tools.invoke([system] + clean_messages, config)
             runner.run(
@@ -466,11 +472,11 @@ def make_agent_node(
             failed = finish_reason == "error" or (
                 not response.content and not getattr(response, "tool_calls", None)
             )
-            if not failed or attempt:
+            if not failed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
                 break
             logger.warning(
-                "agent_turn LLM returned empty/error response finish_reason={}; retrying once",
-                finish_reason,
+                "agent_turn LLM returned empty/error response finish_reason={}; retrying in {}s",
+                finish_reason, _RETURNED_FAILURE_BACKOFF_S[attempt],
             )
 
         # Don't persist empty error responses — they corrupt subsequent turns.
