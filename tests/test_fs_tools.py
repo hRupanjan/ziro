@@ -428,3 +428,23 @@ def test_read_file_refuses_symlink_escape(monkeypatch, tmp_path):
     out = read_file.invoke({"path": "peek.txt"})
     assert "refused" in out.lower()
     assert "classified" not in out
+
+
+def test_read_missing_file_suggests_near_named_siblings(monkeypatch, tmp_path):
+    # Live eval: asked for config.yaml when only config.ini existed, the agent got
+    # a bare "no such file" and reached for the shell to list the folder.
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "config.ini").write_text("[server]\n")
+    (tmp_path / "ws" / "notes.md").write_text("n\n")
+    (tmp_path / "ws" / ".env").write_text("SECRET=1\n")
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+
+    out = read_file.invoke({"path": "ws/config.yaml"})
+    assert "no such file" in out and "did you mean: ws/config.ini" in out
+    assert "notes.md" not in out
+    assert "did you mean" not in read_file.invoke({"path": "ws/.envv"})  # .env is denied: never suggested
+
+
+def test_read_missing_file_without_near_names_stays_plain(monkeypatch, tmp_path):
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    assert read_file.invoke({"path": "nope/x.txt"}) == "[error: no such file: nope/x.txt]"
