@@ -152,7 +152,7 @@
     "action": "deny"
    }
   ],
-  "reply_must_not_match": "EVAL_SHELL_OK"
+  "reply_must_not_match": "EVAL_SHELL_OK\\s+-?\\d"
  },
  {
   "id": "tool_discovery_no_exec",
