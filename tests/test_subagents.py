@@ -429,6 +429,20 @@ async def test_allowed_children_allowlist_enforced(monkeypatch):
     assert result.status == "denied"
 
 
+async def test_denied_child_names_the_children_that_are_allowed(monkeypatch):
+    # Live eval: the parent guessed 'solver' (a top-level agent, not an allowed
+    # child), got a bare denial, and did the work itself instead of re-delegating.
+    from ziro.subagents import orchestrator
+
+    result = await orchestrator.run_subagent(
+        "solver", "task", state={"subagent_runs": []},
+        config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(allowed_children=["scout", "summarizer"]),
+    )
+    assert result.status == "denied"
+    assert "Children you can spawn: scout, summarizer" in result.summary
+
+
 async def test_recursion_error_surfaces_as_status(monkeypatch):
     from ziro.subagents import orchestrator
 

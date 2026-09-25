@@ -37,7 +37,7 @@ from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from loguru import logger
 
-from ziro.core.agent_profiles import get_subagent_profile
+from ziro.core.agent_profiles import get_subagent_profile, list_subagent_profiles
 from ziro.graph.graph import build_graph
 from ziro.graph.state import collect_turn_reply, extract_text
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
@@ -328,9 +328,16 @@ async def run_subagent(
             summary="Subagent dispatch not permitted at this depth.",
         )
     if not _is_allowed_child(agent_id, policy):
+        # Name the valid ids: a parent that guessed a child (e.g. a top-level
+        # agent's name) otherwise gave up on delegating and did the work itself.
+        allowed = [
+            p.agent_id for p in list_subagent_profiles()
+            if _is_allowed_child(p.agent_id, policy)
+        ]
         return SubagentRunResult(
             run_id="-", agent_id=agent_id, status="denied",
-            summary=f"'{agent_id}' may not be spawned here (denylist/allowlist/disabled).",
+            summary=f"'{agent_id}' may not be spawned here (denylist/allowlist/disabled). "
+            f"Children you can spawn: {', '.join(allowed) or 'none'}.",
         )
     if spawns_used >= policy.max_spawns_per_thread:
         return SubagentRunResult(
