@@ -197,6 +197,35 @@ def test_profile_load_permissions_reads_agent_file(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# write-glob must not gate internal planning (regression)
+# ---------------------------------------------------------------------------
+
+def test_file_write_ask_does_not_gate_internal_tasks():
+    """A file-write ask rule must not also catch the internal ``tasks:write_todos``
+    state tool — planning is not an external write and must never prompt."""
+    pol = PermissionPolicy(
+        default_action="allow", ask=["fs_write:*"], allow=["tasks:*"],
+        dangerous_default_deny=[],
+    )
+    assert evaluate(pol, "tasks:write_todos", "local", set(), set()).action == "allow"
+    assert evaluate(pol, "fs_write:write_file", "local", set(), set()).action == "ask"
+
+
+def test_bundled_default_agent_does_not_gate_planning():
+    """The shipped default agent used a blanket ``*:*write*`` ask glob that wrongly
+    prompted on ``tasks:write_todos``. Guard the narrowed policy: planning stays
+    silent while file writes (fs_write) and third-party MCP writes still ask."""
+    from ziro.core.agent_profiles import AGENTS_DIR, _load_profile_dir
+
+    pol = _load_profile_dir(AGENTS_DIR / "default").load_permissions()
+    assert "*:*write*" not in pol.ask
+    assert evaluate(pol, "tasks:write_todos", "local", set(), set()).action == "allow"
+    assert evaluate(pol, "fs_write:write_file", "local", set(), set()).action == "ask"
+    # MCP writes remain gated by mcp_default_ask, not the removed glob.
+    assert evaluate(pol, "sharepoint:update_file", "mcp", set(), set()).action == "ask"
+
+
+# ---------------------------------------------------------------------------
 # AgentState field + reducer
 # ---------------------------------------------------------------------------
 
@@ -276,6 +305,32 @@ def test_deny_blocks_and_returns_error_toolmessage():
     assert "ran" not in rec  # never dispatched
     assert isinstance(msgs[0], ToolMessage)
     assert msgs[0].status == "error"
+
+
+def test_human_denial_tells_agent_not_to_retry_or_work_around(monkeypatch):
+    # Harness evals caught agents re-sending a denied call or routing around it
+    # through the shell. The denial result must say not to.
+    import ziro.graph.interrupts as interrupts
+    from ziro.graph.interrupts import InterruptResponse
+
+    monkeypatch.setattr(
+        interrupts, "request_permission",
+        lambda *a, **k: InterruptResponse(action="deny", source="human"),
+    )
+    rec = {}
+    tool = _spy_tool("click", rec)
+    reg = _Registry("playwright:click", tool)
+    pol = PermissionPolicy(dangerous_default_deny=[], ask=["playwright:*"])
+    node = _make_node(pol, reg)
+
+    ai = AIMessage(content="", tool_calls=[{"name": "playwright:click", "args": {}, "id": "1"}])
+    out = _run(node({"messages": [ai], "active_tools": ["playwright:click"]},
+                    {"configurable": {"user_id": "u", "agent_id": "researcher"}}))
+    msgs = out["messages"] if isinstance(out, dict) else out.update["messages"]
+    assert "ran" not in rec
+    text = msgs[0].content
+    assert msgs[0].status == "error" and "was not approved (deny)" in text
+    assert "Do not retry" in text and "another way" in text
 
 
 def test_default_deny_dangerous_tool_blocks():

@@ -70,21 +70,40 @@ class TurnStream:
 
     def _route_think(self, text: str) -> list[tuple[str, str]]:
         """Split streamed content into ordered ("answer"|"reasoning", chunk) parts,
-        stripping inline <think>...</think> tags. Buffers a partial tag straddling a
-        chunk boundary in ``self._think_carry`` so "<thi"|"nk>" never leaks."""
+        stripping inline think tags. Handles namespaced spellings (<think> and
+        minimax-m3's <mm:think>) and a stray orphan </think> that bleeds into content
+        when the reasoning itself arrived via the separate reasoning field. Buffers a
+        partial tag straddling a chunk boundary in ``self._think_carry`` so a split
+        "<mm:th"|"ink>" never leaks."""
         buf = self._think_carry + text
         self._think_carry = ""
         out: list[tuple[str, str]] = []
         while buf:
-            tag, kind = ("</think>", "reasoning") if self._in_think else ("<think>", "answer")
-            idx = buf.find(tag)
-            if idx != -1:
-                if idx > 0:
-                    out.append((kind, buf[:idx]))
-                buf = buf[idx + len(tag):]
-                self._in_think = not self._in_think
-                continue
-            keep = _tail_tag_prefix(buf, tag)  # hold a partial tag for the next delta
+            if self._in_think:
+                m = _CLOSE_RE.search(buf)
+                if m:
+                    if m.start() > 0:
+                        out.append(("reasoning", buf[:m.start()]))
+                    buf = buf[m.end():]
+                    self._in_think = False
+                    continue
+                kind = "reasoning"
+            else:
+                # Answer state: an opening tag enters reasoning; a stray closing tag
+                # (no opener; reasoning came via the reasoning field) is just dropped.
+                # Filter out the None searches first, so each m is a real Match.
+                mo, mc = _OPEN_RE.search(buf), _CLOSE_RE.search(buf)
+                candidates = [(m.start(), opens, m)
+                              for m, opens in ((mo, True), (mc, False)) if m is not None]
+                if candidates:
+                    start, opens, m = min(candidates, key=lambda c: c[0])
+                    if start > 0:
+                        out.append(("answer", buf[:start]))
+                    buf = buf[m.end():]
+                    self._in_think = opens   # open -> reasoning; orphan close -> stay
+                    continue
+                kind = "answer"
+            keep = _think_tag_carry(buf)  # hold a partial tag for the next delta
             emit = buf[: len(buf) - keep] if keep else buf
             if emit:
                 out.append((kind, emit))
@@ -174,11 +193,20 @@ def _answer_delta(msg: Any) -> str:
     return ""
 
 
-# A leading <think>...</think> block: some OpenAI-compatible endpoints (minimax-m3
-# via OpenCode) inline chain-of-thought in content rather than a reasoning_content
-# field. Only matched on whole content in the state fallback (never mid-stream,
-# where the tags could split across deltas).
-_THINK_RE = re.compile(r"^\s*<think>(.*?)</think>\s*", re.DOTALL | re.IGNORECASE)
+# Inline think tags: some OpenAI-compatible endpoints (minimax-m3 via OpenCode/
+# OpenRouter) put chain-of-thought in content rather than a reasoning_content field.
+# ``ns:`` covers namespaced spellings like minimax-m3's <mm:think>...</mm:think>.
+_NS = r"(?:[a-z0-9]+:)?"
+_OPEN_RE = re.compile(rf"<{_NS}think>", re.IGNORECASE)
+_CLOSE_RE = re.compile(rf"</{_NS}think>", re.IGNORECASE)
+# State fallback (whole-content) forms: a full block, or a stray leading close tag
+# (reasoning came via the reasoning field; only "</mm:think>" bled into content).
+_THINK_RE = re.compile(rf"^\s*<{_NS}think>(.*?)</{_NS}think>\s*", re.DOTALL | re.IGNORECASE)
+_ORPHAN_CLOSE_RE = re.compile(rf"^\s*</{_NS}think>\s*", re.IGNORECASE)
+# Concrete tag spellings for the streaming split-across-deltas holdback. Kept to the
+# spellings we actually see (not a generic namespace) so a literal "<thanks" in an
+# answer is never held back waiting for a ":think" that will not come.
+_THINK_TAGS = ("<think>", "</think>", "<mm:think>", "</mm:think>")
 
 
 def _tail_tag_prefix(buf: str, tag: str) -> int:
@@ -191,13 +219,23 @@ def _tail_tag_prefix(buf: str, tag: str) -> int:
     return 0
 
 
+def _think_tag_carry(buf: str) -> int:
+    """How much of ``buf``'s tail to hold as a possibly-partial think tag — the max
+    holdback across every known tag spelling (<think>, <mm:think>, and their closes)."""
+    return max(_tail_tag_prefix(buf, t) for t in _THINK_TAGS)
+
+
 def _split_think(text: str) -> tuple[str, str]:
-    """(reasoning, answer): strip a leading <think>...</think> block off ``text``.
-    No such block → ("", text)."""
+    """(reasoning, answer): strip a leading think block off ``text``. Handles a full
+    <think>...</think> (namespaced too) or a stray leading </think> orphan. No such
+    tag → ("", text)."""
     m = _THINK_RE.match(text)
-    if not m:
-        return "", text
-    return m.group(1).strip(), text[m.end():]
+    if m:
+        return m.group(1).strip(), text[m.end():]
+    mo = _ORPHAN_CLOSE_RE.match(text)   # orphan close: drop the tag, keep the answer
+    if mo:
+        return "", text[mo.end():]
+    return "", text
 
 
 def _reasoning_delta(msg: Any) -> str:

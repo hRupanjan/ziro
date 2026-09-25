@@ -25,15 +25,16 @@ from ziro.core.embeddings import EmbState, EmbeddingsProvider
 def _clean_env(monkeypatch):
     """Start every bootstrap test from a known-empty env."""
     for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE",
-                "ZIRO_EMBEDDINGS_OFFLINE", "HUGGINGFACE_HUB_CACHE", "HF_HOME"):
+                "ZIRO_EMBEDDINGS_OFFLINE", "HUGGINGFACE_HUB_CACHE", "HF_HOME",
+                "ZIRO_RAG_RERANK"):
         monkeypatch.delenv(var, raising=False)
 
 
-def _make_cache(root, *, with_config: bool = True) -> None:
-    """Lay down a fake HF hub cache for the embeddings model under ``root``."""
+def _make_cache(root, *, with_config: bool = True, model: str = boot._EMB_MODEL) -> None:
+    """Lay down a fake HF hub cache for ``model`` (default: embeddings) under ``root``."""
     snap = os.path.join(
         root, "hub",
-        "models--sentence-transformers--all-MiniLM-L6-v2",
+        "models--" + model.replace("/", "--"),
         "snapshots", "deadbeef",
     )
     os.makedirs(snap, exist_ok=True)
@@ -62,9 +63,20 @@ def test_embeddings_cached_false_when_snapshot_missing_config(tmp_path, monkeypa
 def test_configure_offline_sets_env_when_cached(tmp_path, monkeypatch, _clean_env):
     monkeypatch.setenv("HF_HOME", str(tmp_path))
     _make_cache(str(tmp_path))
+    _make_cache(str(tmp_path), model=boot._RERANK_MODEL)
     assert boot.configure_hf_offline() is True
     assert os.environ["HF_HUB_OFFLINE"] == "1"
     assert os.environ["TRANSFORMERS_OFFLINE"] == "1"
+
+
+def test_configure_offline_stays_online_until_reranker_cached(tmp_path, monkeypatch, _clean_env):
+    """Offline with only embeddings cached would block the cross-encoder download
+    forever, so search_rag could never rerank."""
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    _make_cache(str(tmp_path))
+    assert boot.configure_hf_offline() is False
+    monkeypatch.setenv("ZIRO_RAG_RERANK", "0")  # reranker off: embeddings suffice
+    assert boot.configure_hf_offline() is True
 
 
 def test_configure_offline_stays_online_when_uncached(tmp_path, monkeypatch, _clean_env):

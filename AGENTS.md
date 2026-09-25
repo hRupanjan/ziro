@@ -69,9 +69,14 @@ python -m app.cli.startup                  # F24: pre-cache embeddings + spaCy +
 python -m app.cli.show_graph               # visualize graph (ASCII; --format mermaid|png)
 python -m app.tui.demo                     # scripted TUI demo (torch-free); textual serve for live browser demo
 mypy .                                     # type check
+uv run pytest tests/e2e -m e2e             # local-only PTY e2e (shell-use + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
 ```
+
+## Evals
+
+`./scripts/eval-smoke.ps1 tui` drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively. Multi-turn goldens live in `.dataset_multiturn.json` and carry a `harness_turns[]` list (not `turns[]`, which is a real `ConversationalGolden` field the `-p` simulator seeds from). Set `ZIRO_EVAL_DATASET` to point the TUI tier at that dataset; the loader renames `harness_turns` to `turns`, drops the prose-only scenarios (no `input`, no turns) that only the `-p` path can drive, and the tier drives each turn on one resumed thread scoring per turn, so a HITL approval in turn 1 can gate an effect that turn 2 depends on.
 
 ## Repo layout — two workspaces, never cross-import
 
@@ -197,7 +202,7 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `exit_plan_mode(plan)` | Core, when `plan_gate` | The only approved exit from plan mode |
 | `search_tools`/`load_tools`/`list_tools`/`unload_tools` | Meta | Progressive-loading discovery surface |
 | `spawn_subagent(id,task,background?)` / `dispatch_subagents(tasks)` | Deferred (`subagent`) | Delegate isolated subtask; fan-out gated by `enable_parallel` |
-| `read_subagent(handle)`/`kill_subagent(handle)` | Deferred (`subagent`) | Read/stop any child run regardless of how it started (see Background execution) |
+| `read_subagent(handle,wait_s?)`/`kill_subagent(handle)` | Companion (`subagent`) | Read (or wait on) / stop any child run regardless of how it started. Bound or loaded automatically alongside `spawn_subagent`/`dispatch_subagents` (`registry.COMPANIONS`) |
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch http/https, cleaned text, SSRF-guarded |
 | `web_search(q, max?)` | Deferred (`websearch`) | Ranked results; backend `duckduckgo` (keyless) or `searxng` |

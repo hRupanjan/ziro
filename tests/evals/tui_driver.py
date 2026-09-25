@@ -1,0 +1,249 @@
+"""Layer 1: drive the REAL ziro TUI per golden over shell-use.
+
+Exercises the true user path including permission gating (which the -p eval
+path auto-denies). Emits a manifest of thread ids + HITL/snapshot outcomes for
+the offline scorer (Layer 2) to consume."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+# Ruling 1: under `python -m tests.evals.tui_driver`, sys.path[0] is the repo
+# root, NOT tests/evals/; the bare sibling import below needs this inserted first.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from goldens import load_goldens  # noqa: E402 -- sibling module, on sys.path via sys.path.insert above
+
+_SESSION = "eval"
+_MANIFEST = Path(__file__).with_name(".tui_run.json")
+_REPO = Path(__file__).resolve().parents[2]
+# ZIRO_EVAL_ISOLATE=1 (the harness tier) runs ziro with ZIRO_WORKSPACE set to
+# a scratch root holding only eval_ws/, so fs/shell cannot reach the repo, and
+# with it the goldens' own answer keys in tests/evals (a repo-wide grep found
+# them in a live run). Checkpoints follow the workspace to <root>/.ziro/data,
+# which trace_score reads with the same setting. Off by default: the doc-QA
+# goldens need the repo and its RAG index.
+_ISOLATE = os.getenv("ZIRO_EVAL_ISOLATE") == "1"
+_WS_ROOT = _REPO / ".eval_workspace" if _ISOLATE else _REPO
+# Scratch workspace the behavioral goldens act on, reset from the fixture
+# before every golden. Without isolation it sits at the repo root, hidden from
+# git via .git/info/exclude, NOT .gitignore: ziro's fs tools refuse to read
+# gitignored files. Isolated, the workspace's own root has no .gitignore, so the
+# repo .gitignore can list .eval_workspace/ safely.
+_WS = _WS_ROOT / "eval_ws"
+_WS_FIXTURE = Path(__file__).with_name("fixtures") / "eval_ws"
+
+# Anchors. The input-box hint "Enter to send" is ALWAYS on screen while the TUI
+# is up, even mid-run, so it marks "TUI ready for input", NOT "turn done". The
+# real turn boundary is the busy spinner "Ctrl+S to stop": present while the
+# agent works, gone when it finishes. A turn completes on the spinner's edge --
+# it appears, then clears. (Live-run finding: gating on the permanent hint made
+# every turn after the first return instantly and skip, since only turn 0's HITL
+# modal forced a real wait.) Override via env for other TUI versions.
+_READY = os.getenv("ZIRO_EVAL_READY_ANCHOR", "Enter to send")
+_BUSY = os.getenv("ZIRO_EVAL_BUSY_ANCHOR", "Ctrl+S to stop")
+_ASK = os.getenv("ZIRO_EVAL_ASK_ANCHOR", "tool_permission: action required")
+# A hitl step's `expect` picks the modal it waits for: "ask" = ApprovalModal
+# (tool permission), "plan" = PlanApprovalModal (exit_plan_mode). Both focus
+# their approve button on mount, so the same approve/deny keys drive either.
+_MODAL_ANCHORS = {
+    "ask": _ASK,
+    "plan": os.getenv("ZIRO_EVAL_PLAN_ANCHOR", "Review plan"),
+}
+_TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
+_EXIT_TIMEOUT_MS = "30000"  # graceful /quit, including the Langfuse flush
+
+# Ruling 3: approve/deny keys are env-overridable.
+# "Enter" activates the focused "allow" button (default focus on ApprovalModal mount).
+# "Escape" dismisses the modal (deny path).
+_APPROVE_KEY = os.getenv("ZIRO_EVAL_APPROVE_KEY", "Enter")
+_DENY_KEY = os.getenv("ZIRO_EVAL_DENY_KEY", "Escape")
+# --flavour bypasses the flavour picker shown to any new user (>=2 flavours).
+# "chat" is the general-purpose flavour; the HITL golden (golden 38) needs
+# the default agent's ask-gated fs_write, which is present in every flavour.
+_FLAVOUR = os.getenv("ZIRO_EVAL_FLAVOUR", "chat")
+_AGENT = "default"
+
+
+def _child_env() -> dict[str, str]:
+    """This process's env minus every key the repo .env defines, so the spawned
+    ziro reads those from .env like a terminal run does. load_dotenv never
+    overrides a set var, so an inherited LANGFUSE_* (e.g. a Claude Code tracing
+    project) silently sent eval sessions to the wrong Langfuse project. Same rule
+    as tests/e2e/harness.py CHILD_ENV."""
+    from dotenv import dotenv_values
+
+    owned = dotenv_values(_REPO / ".env")
+    env = {k: v for k, v in os.environ.items() if k not in owned}
+    if _ISOLATE:
+        env["ZIRO_WORKSPACE"] = str(_WS_ROOT)
+    return env
+
+
+def _su(*args: str, check: bool = True) -> int:
+    return subprocess.run(
+        ["shell-use", "--session", _SESSION, *args], check=check, env=_child_env()
+    ).returncode
+
+
+def _modal_open() -> bool:
+    return any(
+        _su("wait", "text", a, "--timeout", "1500", check=False) == 0
+        for a in _MODAL_ANCHORS.values()
+    )
+
+
+def _deny_open_modals() -> int:
+    """Esc every approval modal still on screen; returns how many. A pending
+    modal hides the busy spinner, so a turn stalled on an unscripted prompt
+    looks finished, and any later Enter (e.g. the /quit submit) would click its
+    focused approve button. Deny is the safe answer."""
+    denied = 0
+    while denied < 5 and _modal_open():
+        _su("press", _DENY_KEY)
+        denied += 1
+    return denied
+
+
+def _turns_of(g: dict) -> list[dict]:
+    turns = g.get("turns")
+    return turns if turns is not None else [g]
+
+
+def _reset_workspace() -> None:
+    exclude = _REPO / ".git" / "info" / "exclude"
+    if not _ISOLATE and exclude.parent.is_dir():  # absent in a worktree (.git is a file)
+        text = exclude.read_text(encoding="utf-8") if exclude.exists() else ""
+        if "/eval_ws/" not in text:
+            exclude.write_text(text + "\n/eval_ws/\n", encoding="utf-8")
+    shutil.rmtree(_WS, ignore_errors=True)
+    shutil.copytree(_WS_FIXTURE, _WS)
+    if _ISOLATE:
+        # The scratch root grows a .ziro/ (its checkpoints), which makes ziro
+        # ask "Trust this directory?" on launch. Trust exactly this root, at its
+        # config hash; data/ is excluded from the hash, so only a real config
+        # dropped in later would bring the prompt back.
+        from ziro.core import trust
+
+        (_WS_ROOT / ".ziro").mkdir(exist_ok=True)
+        if not trust.is_trusted(_WS_ROOT):
+            trust.record_trust(_WS_ROOT)
+
+
+def _capture(specs: list[dict] | None) -> dict[str, str | None]:
+    out: dict[str, str | None] = {}
+    for spec in specs or []:
+        f = _WS_ROOT / spec["path"]
+        out[spec["path"]] = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else None
+    return out
+
+
+def _drive_turn(turn: dict) -> dict:
+    row: dict = {"hitl_seen": False, "hitl_ok": True, "snapshot_ok": None, "status": "ok"}
+    _su("wait", "text", _READY, "--timeout", _TIMEOUT_MS)
+    _su("submit", turn["input"])
+    for step in turn.get("hitl") or []:
+        anchor = _MODAL_ANCHORS[step.get("expect", "ask")]
+        if _su("wait", "text", anchor, "--timeout", _TIMEOUT_MS, check=False) != 0:
+            row["hitl_seen"] = False
+            row["hitl_ok"] = False
+            break
+        row["hitl_seen"] = True
+        key = _APPROVE_KEY if step.get("action") == "approve" else _DENY_KEY
+        # The anchor paints before the modal focuses its buttons; a key sent in
+        # that gap is lost (seen live: the approve never landed, the prompt sat
+        # open). Let the screen settle, press, and re-press once if it is still up.
+        for _ in range(2):
+            _su("wait", "idle", "--timeout", "3000", check=False)
+            _su("press", key)
+            if _su("wait", "text", anchor, "--not", "--timeout", "5000", check=False) == 0:
+                break
+    # Turn boundary = the busy spinner's rising then falling edge. It appears once
+    # the agent starts working and clears when it is done; that clear is the only
+    # reliable "turn finished" signal on the resumed thread.
+    _su("wait", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
+    if _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False) != 0:
+        row["status"] = "error"
+    if _deny_open_modals():
+        # The agent asked for an approval the golden did not script. Record it
+        # as a HITL failure; the denial lets the turn finish on its own terms.
+        row["hitl_ok"] = False
+        row["unexpected_prompt"] = True
+        _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False)
+    snap = turn.get("snapshot")
+    if snap and sys.platform.startswith("linux"):
+        row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
+    row["files"] = _capture(turn.get("expect_files"))
+    return row
+
+
+def _drive_one(i: int, g: dict) -> dict:
+    tid = uuid.uuid4().hex
+    # Long-term memory is keyed on the user, so a shared "deepeval" user leaked
+    # facts between runs (memory_save answered "already saved" and skipped the
+    # tool). A per-golden user starts every golden with an empty memory.
+    user = f"deepeval-{tid[:8]}"
+    row: dict = {"golden_id": i, "thread_id": tid, "user": user, "status": "ok", "turns": []}
+    turns = _turns_of(g)
+    try:
+        # Drop any stale session from a previous run or a failed close.
+        # The e2e harness does the same before each launch (ZiroTUI.start).
+        _su("close", check=False)
+        _reset_workspace()
+        # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
+        # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
+        _su(
+            "run", "uv", "run", "ziro",
+            "--thread", tid,
+            "--user", user,
+            "--agent", _AGENT,
+            "--mode", g.get("mode", "ask"),
+            "--flavour", _FLAVOUR,
+        )
+        for j, turn in enumerate(turns):
+            tr = _drive_turn(turn)
+            tr["index"] = j
+            row["turns"].append(tr)
+            if tr["status"] == "error":
+                row["status"] = "error"
+                for k in range(j + 1, len(turns)):
+                    row["turns"].append({"index": k, "status": "skipped"})
+                break
+    except Exception as exc:  # noqa: BLE001 -- a wedged case is a named error, not a crash
+        row["status"] = "error"
+        row["reason"] = str(exc)
+        done = len(row["turns"])
+        for k in range(done, len(turns)):
+            row["turns"].append({"index": k, "status": "skipped"})
+    finally:
+        # Quit gracefully before closing. Langfuse batches spans and sends the
+        # tail from its atexit hook; `close` alone kills the process and drops
+        # them, so a short conversation never reached Langfuse. Same order as
+        # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
+        # Clear any open modal first: /quit ends in Enter, which would approve it.
+        _deny_open_modals()
+        _su("submit", "/quit", check=False)
+        _su("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
+        _su("close", check=False)
+    return row
+
+
+def run_goldens(goldens: list[dict]) -> list[dict]:
+    return [_drive_one(i, g) for i, g in enumerate(goldens)]
+
+
+def main() -> None:
+    rows = run_goldens(load_goldens())
+    _MANIFEST.write_text(json.dumps(rows, indent=2), encoding="utf-8")
+    ok = sum(r["status"] == "ok" for r in rows)
+    print(f"driver: {ok}/{len(rows)} conversations completed; manifest -> {_MANIFEST}")
+
+
+if __name__ == "__main__":
+    main()

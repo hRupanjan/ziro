@@ -376,6 +376,29 @@ def test_subagent_tool_surface_is_five_tools():
     }
 
 
+def test_read_subagent_wait_returns_result_in_one_call(monkeypatch):
+    # Harness eval: a parent polled read_subagent until it ran out of steps.
+    # wait_s blocks until the child finishes; a bare read points at wait_s.
+    monkeypatch.setattr(orch, "run_subagent", _fake_run("waited-result"))
+    tools = _sub_tools(SpawnPolicy(allowed_children=["scout"]))
+
+    async def go():
+        h = orch.start_background_subagent(
+            "scout", "t", state={}, config={"configurable": {"thread_id": "w1"}},
+            spawn_ctx=None, policy=SpawnPolicy(background="always"),
+        )
+        bare = await tools["read_subagent"].ainvoke(
+            {"handle": h}, config={"configurable": {"thread_id": "w1"}})
+        waited = await tools["read_subagent"].ainvoke(
+            {"handle": h, "wait_s": 5}, config={"configurable": {"thread_id": "w1"}})
+        orch.close_subagent_bg("w1")
+        return bare, waited
+
+    bare, waited = asyncio.run(go())
+    assert "running" in bare and "wait_s" in bare
+    assert "waited-result" in waited
+
+
 def test_inline_spawn_returns_result_and_deregisters(monkeypatch):
     monkeypatch.setattr(orch, "run_subagent", _fake_run("inline-result"))
     tools = _sub_tools(SpawnPolicy(allowed_children=["scout"]))

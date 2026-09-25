@@ -93,6 +93,96 @@ def test_exit_plan_mode_approve_switches_thread_mode(monkeypatch, tmp_path):
     assert ti.thread_mode("t1") == "auto"
 
 
+def test_exit_plan_mode_persists_approved_plan(monkeypatch, tmp_path):
+    """Approved plans land under ~/.ziro/projects/<key>/plans/ as
+    <timestamp>-<slug(title)>.md; the title comes from the first heading."""
+    import ziro.state.threads_index as ti
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    ti.set_thread_mode("t1", "plan")
+    monkeypatch.setattr(
+        "ziro.graph.interrupts.interrupt",
+        lambda payload: {"action": "approve", "source": "human"},
+    )
+
+    from ziro.modes.tools import make_mode_tools
+
+    mc = ModesConfig(
+        enabled=True,
+        modes=[ModeSpec(name="plan", preset="readonly", plan_gate=True, exec_mode="auto")],
+    )
+    tool = {t.name: t for t in make_mode_tools(mc)}["exit_plan_mode"]
+    plan = "# Ship the thing\n\n1. do X\n2. do Y\n"
+    out = str(tool.invoke({"plan": plan}, config={"configurable": {"thread_id": "t1"}}))
+
+    from ziro.core.paths import resolve_project_dir
+
+    files = list((resolve_project_dir() / "plans").glob("*.md"))
+    assert len(files) == 1
+    assert files[0].name.endswith("-ship-the-thing.md")
+    assert files[0].read_text("utf-8") == plan
+    assert str(files[0]) in out
+
+
+def test_exit_plan_mode_saves_under_turn_workspace(monkeypatch, tmp_path):
+    """A turn's ``configurable.workspace`` picks the project, not the process cwd."""
+    import ziro.state.threads_index as ti
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    ti.set_thread_mode("t1", "plan")
+    monkeypatch.setattr(
+        "ziro.graph.interrupts.interrupt",
+        lambda payload: {"action": "approve", "source": "human"},
+    )
+
+    from ziro.modes.tools import make_mode_tools
+
+    mc = ModesConfig(
+        enabled=True,
+        modes=[ModeSpec(name="plan", preset="readonly", plan_gate=True, exec_mode="auto")],
+    )
+    tool = {t.name: t for t in make_mode_tools(mc)}["exit_plan_mode"]
+    other = tmp_path / "other"
+    other.mkdir()
+    cfg = {"configurable": {"thread_id": "t1", "workspace": str(other)}}
+    tool.invoke({"plan": "# P\n"}, config=cfg)
+
+    from ziro.core.paths import resolve_project_dir
+
+    assert len(list((resolve_project_dir(other) / "plans").glob("*.md"))) == 1
+    assert not (resolve_project_dir() / "plans").exists()
+
+
+def test_exit_plan_mode_rejected_plan_not_persisted(monkeypatch, tmp_path):
+    import ziro.state.threads_index as ti
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    ti.set_thread_mode("t1", "plan")
+    monkeypatch.setattr(
+        "ziro.graph.interrupts.interrupt",
+        lambda payload: {"action": "reject", "source": "human"},
+    )
+
+    from ziro.modes.tools import make_mode_tools
+
+    mc = ModesConfig(
+        enabled=True,
+        modes=[ModeSpec(name="plan", preset="readonly", plan_gate=True, exec_mode="auto")],
+    )
+    tool = {t.name: t for t in make_mode_tools(mc)}["exit_plan_mode"]
+    tool.invoke({"plan": "# nope\n"}, config={"configurable": {"thread_id": "t1"}})
+
+    from ziro.core.paths import resolve_project_dir
+
+    assert not (resolve_project_dir() / "plans").exists()
+
+
 def test_exit_plan_mode_reject_keeps_plan_mode(monkeypatch, tmp_path):
     import ziro.state.threads_index as ti
 

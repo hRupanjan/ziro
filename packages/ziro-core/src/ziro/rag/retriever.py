@@ -1,11 +1,15 @@
 """Vector store retrieval tools for the agent."""
 
 import os
-from typing import Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional
+
+if TYPE_CHECKING:
+    from sentence_transformers import CrossEncoder
 
 from langchain_community.vectorstores import VectorStore
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
+from loguru import logger
 
 from ziro.core import config
 from ziro.core.config import get_embeddings
@@ -17,6 +21,87 @@ from ziro.core.paths import (
 from ziro.plugins.discovery import enabled_plugin_skill_roots
 
 _CACHE: dict[str, Optional[VectorStore]] = {}
+
+# Cross-encoder reranker: over-fetch by embedding similarity, then reorder by a
+# query/passage cross-encoder for sharper top-k. sentence-transformers is already
+# a dep (embeddings), so no new install. Lazy singleton — the ~80 MB model loads on
+# first use, only when reranking is actually reached (kept off the torch-free
+# graph-build path). Set ZIRO_RAG_RERANK=0 to disable.
+_RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+_RERANKER: "Optional[CrossEncoder]" = None
+# Set once a load fails (offline / uncached): later searches skip the retry and
+# use embedding order instead of paying a failed load on every call.
+_RERANK_FAILED = False
+
+
+def _rerank_enabled() -> bool:
+    return os.getenv("ZIRO_RAG_RERANK", "1") != "0"
+
+
+def _get_reranker() -> "CrossEncoder":
+    # ponytail: unlocked lazy init — a startup race just loads the model twice
+    # (harmless); add a lock only if that ever shows up as real cost.
+    global _RERANKER, _RERANK_FAILED
+    if _RERANK_FAILED:
+        raise RuntimeError("reranker unavailable (earlier load failed)")
+    if _RERANKER is None:
+        try:
+            from sentence_transformers import CrossEncoder
+
+            _RERANKER = CrossEncoder(_RERANK_MODEL)
+        except Exception:
+            _RERANK_FAILED = True
+            raise
+    return _RERANKER
+
+
+def schedule_reranker_warm() -> None:
+    """Warm the cross-encoder on the embeddings warm thread (after the model loads),
+    so the first ``search_rag`` finds it hot instead of paying the ~80 MB cold load
+    inline mid-turn — the same "defer, don't degrade" trick the embeddings/tool-index
+    warm uses (F24). No-op when reranking is disabled. Torch-free to call: the actual
+    ``sentence_transformers`` import happens inside ``_get_reranker`` on the warm
+    thread, never here on the build path (F26). Best-effort — the provider's task
+    runner swallows/logs a load failure, and ``_rerank`` still fails open at query
+    time."""
+    if not _rerank_enabled() or _RERANKER is not None or _RERANK_FAILED:
+        return
+    from ziro.core.embeddings import get_provider
+
+    provider = get_provider()
+    if provider.is_ready():
+        # schedule_index runs inline once READY, which would load torch on the
+        # graph-build thread (subagent spawn, agent switch). Load off-thread instead.
+        import threading
+
+        threading.Thread(target=_warm_quiet, name="reranker-warm", daemon=True).start()
+        return
+    provider.schedule_index(_warm_quiet)
+    provider.start_warming()
+
+
+def _warm_quiet() -> None:
+    try:
+        _get_reranker()
+    except Exception as exc:  # noqa: BLE001 — _rerank fails open on the flag
+        logger.warning("reranker load failed; search_rag keeps embedding order: {}", exc)
+
+
+def _rerank(query: str, docs: list, top_k: int) -> list:
+    """Reorder ``docs`` by cross-encoder relevance to ``query`` and keep the top
+    ``top_k``. Fails OPEN: if reranking is disabled, there is nothing to rerank, or
+    the model can't load (offline / uncached), the embedding order is returned
+    untouched — a retrieval must never break a turn (mirrors the embeddings-provider
+    degrade-don't-crash posture)."""
+    if not docs or not _rerank_enabled():
+        return docs[:top_k]
+    try:
+        reranker = _get_reranker()
+        scores = reranker.predict([(query, d.page_content) for d in docs])
+        order = sorted(range(len(docs)), key=lambda i: scores[i], reverse=True)
+        return [docs[i] for i in order[:top_k]]
+    except Exception:  # noqa: BLE001 — fail open: reranker never breaks a turn
+        return docs[:top_k]
 
 # Bundled skills root (kept for back-compat / fallback). Skill lookup now walks
 # the layer chain (project ./.ziro/skills → ~/.ziro/skills → bundled), F19b.
@@ -205,9 +290,12 @@ def make_rag_tools() -> list:
                 "No documents indexed yet. "
                 "Index documents with: python -m rag.indexer <path>"
             )
-        results = vs.similarity_search(query, k=4)
+        # Over-fetch a candidate pool by embedding similarity, then cross-encoder
+        # rerank down to the 4 we actually return (fails open to embedding order).
+        results = vs.similarity_search(query, k=20)
         if not results:
             return "No relevant documents found for this query."
+        results = _rerank(query, results, top_k=4)
         return "\n\n---\n\n".join(d.page_content for d in results)
 
     @tool

@@ -61,6 +61,7 @@ acceptance criteria, testing, and a phased task checklist.
 | 26 | [Instant Usable TUI](26-instant-usable-tui.md) | I | — | 25 | M/L |
 | 27 | [Bash-Parity Shell + `write_file`](27-bash-parity-shell-and-write-file.md) | B | — (post-incident) | 10 (shipped) | M/L |
 | 29 | [LLM Provider Registry (pluggable adapters + capability facade)](29-llm-provider-registry.md) | A/LLM | 11 | F-adapter (shipped) | M |
+| 30 | [Multistep-Flow E2E Tests](30-multistep-flow-e2e-tests.md) | — (test infra) | — | — | M |
 
 > **Batch 2 (15–19)** adds two new tracks — **F** (MCP & Connectivity, plan 18)
 > and **G** (Distribution & Packaging, plan 19) — plus three Track-E TUI add-ons

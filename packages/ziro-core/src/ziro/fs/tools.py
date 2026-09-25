@@ -19,7 +19,9 @@ Tools return strings and never raise, matching the ``web_fetch`` refusal pattern
 
 from __future__ import annotations
 
+import difflib
 import fnmatch
+import glob as _glob  # aliased: grep's `glob` parameter would shadow the module
 import os
 import re
 from collections.abc import Iterator
@@ -127,6 +129,29 @@ def _resolve(
     return target, ""
 
 
+def _missing_file(path: str, target: Path, cfg: FsConfig) -> str:
+    """The no-such-file error, plus near-named siblings. A bare miss left the
+    agent guessing (a live eval reached for the shell to `ls` the folder)."""
+    msg = f"[error: no such file: {path}]"
+    parent = target.parent
+    if not parent.is_dir():
+        return msg
+    try:
+        names = sorted(
+            c.name for c in parent.iterdir()
+            if c.is_file() and _denied_component(c, cfg) is None
+        )
+    except OSError:  # unreadable dir or entry (e.g. WinError 1920): plain miss
+        return msg
+    close = [n for n in names if Path(n).stem == target.stem]
+    close += [n for n in difflib.get_close_matches(target.name, names, n=3, cutoff=0.6) if n not in close]
+    if not close:
+        return msg
+    base = path.replace("\\", "/").rsplit("/", 1)
+    prefix = base[0] + "/" if len(base) == 2 else ""
+    return msg[:-1] + f"; did you mean: {', '.join(prefix + n for n in close[:3])}]"
+
+
 def _turn_ctx(config: "RunnableConfig | None") -> "tuple[str | None, Path | None]":
     """Pull ``thread_id``/``workspace`` off the injected ``RunnableConfig``,
     tolerating ``config=None`` (direct tool invocation, tests, no turn context)."""
@@ -163,7 +188,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
         if target is None:
             return reason
         if not target.is_file():
-            return f"[error: no such file: {path}]"
+            return _missing_file(path, target, cfg)
         gi = _gitignore()
         if gi is not None and gi.ignored(target):
             return f"[refused: gitignored file (listable, not readable): {path}]"
@@ -299,15 +324,29 @@ def make_fs_tools(cfg: FsConfig) -> list:
         root = WORKSPACE_ROOT.resolve()
         # Gitignored files remain listable here (by design); only the sensitive
         # denylist (secrets / policy / git internals) is hidden from listings.
-        matches = [
-            p
-            for p in base.glob(pattern)
-            if p.is_file() and _denied_component(p, cfg) is None
-        ]
-        matches.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        # stdlib glob, not Path.glob: on 3.11 Path.glob only survives
+        # PermissionError, so one unreadable entry (a WSL symlink such as
+        # .venv-linux/lib64 on Windows raises WinError 1920) aborted the whole
+        # search. glob's scanner skips any OSError. include_hidden keeps the
+        # dotfile listing Path.glob gave. Unlike 3.11 Path.glob, glob's ``**``
+        # follows symlinked dirs, and an absolute pattern ignores root_dir, so
+        # anything resolving outside the project root is dropped.
+        matches: list[tuple[Path, float]] = []
+        for rel in _glob.glob(pattern, root_dir=base, recursive=True, include_hidden=True):
+            p = base / rel
+            try:
+                real = p.resolve()
+                if not p.is_file() or not real.is_relative_to(root):
+                    continue
+                mtime = p.stat().st_mtime
+            except OSError:
+                continue
+            if _denied_component(p, cfg) is None and _denied_component(real, cfg) is None:
+                matches.append((real, mtime))
+        matches.sort(key=lambda m: m[1], reverse=True)
         rels = [
-            p.resolve().relative_to(root).as_posix()
-            for p in matches[: cfg.max_glob_results]
+            real.relative_to(root).as_posix()
+            for real, _ in matches[: cfg.max_glob_results]
         ]
         if not rels:
             return f"[no files matching {pattern!r}]"

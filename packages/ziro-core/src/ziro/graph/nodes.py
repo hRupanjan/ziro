@@ -2,6 +2,7 @@
 
 import json
 import random
+import time
 from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.messages import SystemMessage
@@ -30,6 +31,9 @@ _HARD_BUDGET_NUDGE = (
     "Tool-call budget reached ({n} rounds). No further tools are available "
     "this turn, so respond now with your best answer from what you already have.\n"
 )
+# Pause before each re-call after a *returned* model failure. An immediate retry
+# was seen failing the same way 4s later, so give the provider time to recover.
+_RETURNED_FAILURE_BACKOFF_S = (2.0, 5.0)
 
 
 def _schema_bytes(tools: list) -> int:
@@ -450,22 +454,36 @@ def make_agent_node(
         clean_messages = _pair_tool_calls(clean_messages)
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
-        # retried beneath this call. Do NOT add an inner retry loop here. The
-        # finish_reason/empty net below remains the last-resort handler for
-        # *returned* errors (retry only re-runs on a raise, never on a returned-empty).
-        runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
-        response = llm_with_tools.invoke([system] + clean_messages, config)
-        runner.run(
-            HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
-        )
+        # retried beneath this call, so this loop never re-runs a raise. It covers
+        # only what that wrapper cannot see: a *returned* failure (finish_reason
+        # "error", or no content and no tool calls), which is re-called after each
+        # backoff pause before the fallback net below. Only an empty failure is
+        # re-called: a partial answer was already streamed, and a second call would
+        # show the user a full reply stacked under the truncated one.
+        for attempt in range(len(_RETURNED_FAILURE_BACKOFF_S) + 1):
+            if attempt:
+                time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
+            runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
+            response = llm_with_tools.invoke([system] + clean_messages, config)
+            runner.run(
+                HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
+            )
+            finish_reason = getattr(response, "response_metadata", {}).get(
+                "finish_reason", ""
+            )
+            failed = finish_reason == "error" or (
+                not response.content and not getattr(response, "tool_calls", None)
+            )
+            streamed = response.content or getattr(response, "tool_calls", None)
+            if not failed or streamed or attempt == len(_RETURNED_FAILURE_BACKOFF_S):
+                break
+            logger.warning(
+                "agent_turn LLM returned empty/error response finish_reason={}; retrying in {}s",
+                finish_reason, _RETURNED_FAILURE_BACKOFF_S[attempt],
+            )
 
         # Don't persist empty error responses — they corrupt subsequent turns.
-        finish_reason = getattr(response, "response_metadata", {}).get(
-            "finish_reason", ""
-        )
-        if finish_reason == "error" or (
-            not response.content and not getattr(response, "tool_calls", None)
-        ):
+        if failed:
             logger.warning(
                 "agent_turn LLM returned empty/error response finish_reason={}",
                 finish_reason,
@@ -483,7 +501,16 @@ def make_agent_node(
                 fallback = random.choice(fallback_messages)
             else:
                 fallback = fallback_messages
-            return {"messages": [AIMessage(content=fallback)]}
+            # Keep why the model gave nothing. The warning above is lost when the
+            # graph runs off the main thread (a background subagent), so this rides
+            # the message itself into the checkpoint and subagent transcript.
+            resp_md = getattr(response, "response_metadata", {}) or {}
+            why = {
+                k: str(resp_md[k])[:300]
+                for k in ("finish_reason", "native_finish_reason", "error")
+                if resp_md.get(k)
+            }
+            return {"messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]}
 
         # post_turn: a final reply (no tool calls) ends the turn.
         if not getattr(response, "tool_calls", None):
@@ -716,7 +743,15 @@ def make_dynamic_tool_node(
                     if not approved:
                         out_messages.append(
                             ToolMessage(
-                                f"Tool '{qname}' was not approved ({resp.action}).",
+                                # Say what a denial means. The bare "not approved"
+                                # read as a hiccup: evals caught agents re-sending
+                                # the same call, or routing around it through the
+                                # shell, until more prompts piled up.
+                                f"Tool '{qname}' was not approved ({resp.action}). "
+                                "The user declined this action. Do not retry it, and "
+                                "do not achieve the same effect another way (a different "
+                                "tool, the shell, or a subagent). Tell the user it was "
+                                "not done, and ask how they want to proceed if needed.",
                                 tool_call_id=call_id,
                                 status="error",
                             )

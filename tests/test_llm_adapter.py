@@ -187,3 +187,25 @@ def test_context_window_unknown_model_is_none(monkeypatch):
     assert adapter.context_window() is None
     assert adapter.max_output_tokens() is None
     assert adapter.supports("max_tokens") is None
+
+
+def test_invoke_undoes_doubled_stream_metadata(monkeypatch):
+    """OpenRouter repeats finish_reason on the usage chunk; merging streamed chunks
+    concatenates it, so a returned error read "errorerror" and slipped past
+    the `== "error"` check in agent_node."""
+    adapter = _build(retry_cfg=RetryConfig(enabled=False))
+
+    def fake_invoke(self, messages, config=None, **kwargs):
+        return AIMessage(content="", response_metadata={
+            "finish_reason": "errorerror",
+            "native_finish_reason": "stopstopstop",
+            "model_name": "google/gemini-2.5-flash-litegoogle/gemini-2.5-flash-lite",
+            "service_tier": "default",
+        })
+
+    monkeypatch.setattr(ChatOpenAI, "invoke", fake_invoke)
+    md = adapter.invoke("hello").response_metadata
+    assert md["finish_reason"] == "error"
+    assert md["native_finish_reason"] == "stop"
+    assert md["model_name"] == "google/gemini-2.5-flash-lite"
+    assert md["service_tier"] == "default"

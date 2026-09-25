@@ -10,7 +10,7 @@ from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 
 from ziro.graph.state import ReplaceActiveTools
-from ziro.tools.registry import ToolDescriptor, ToolRegistry
+from ziro.tools.registry import COMPANIONS, ToolDescriptor, ToolRegistry
 
 
 def _render_catalog(hits: list[ToolDescriptor]) -> str:
@@ -80,6 +80,15 @@ def make_meta_tools(
             elif qname not in current_set:
                 valid.append(qname)
                 current_set.add(qname)
+                for extra in COMPANIONS.get(qname, ()):
+                    if (
+                        extra not in current_set
+                        and registry.resolve_qualified_name(extra) == extra
+                        and extra not in _denylist
+                        and _allow(extra)
+                    ):
+                        valid.append(extra)
+                        current_set.add(extra)
             else:
                 already_active.append(qname)
 

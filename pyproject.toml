@@ -51,6 +51,7 @@ dev = [
 evals = [
     "chromadb>=1.5.9",
     "deepeval>=3.0",
+    "typesafe-sdk>=0.7,<0.8",
 ]
 # uv dev mirror of the PyPI extras above, so a `uv sync` dev checkout still gets
 # the guardrail + voice backends (kept installed by default via default-groups).
@@ -117,6 +118,20 @@ exclude_lines = [
     "raise NotImplementedError",
     "if __name__ == .__main__.:",
 ]
+
+[tool.pytest.ini_options]
+markers = [
+    "e2e: real end-to-end run driving the TUI over a PTY (shell-use) with langfuse assertions; slow, opt-in, self-skips without the shell-use CLI or LANGFUSE_* creds",
+]
+
+# tests/evals is a flat script dir, not a package: its modules import each other
+# as top-level siblings (`from judge import ...`), because deepeval/pytest and the
+# `python -m tests.evals.*` entry points put that dir on sys.path at runtime.
+# Tell mypy the same, so those imports resolve without relative-import rewrites
+# (which break the script entry points) or per-line ignores.
+[tool.mypy]
+mypy_path = "tests/evals"
+explicit_package_bases = true
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

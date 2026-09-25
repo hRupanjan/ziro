@@ -1394,7 +1394,7 @@ OPENROUTER_API_KEY=
 OPENROUTER_MODEL=google/gemini-2.5-flash-lite
 # App identity shown on OpenRouter activity/rankings (HTTP-Referer + X-OpenRouter-Title)
 OPENROUTER_APP_TITLE=Ziro
-OPENROUTER_APP_URL=https://www.langchain.com/langgraph
+OPENROUTER_APP_URL=https://ziro-agent.com
 
 # ── Anthropic (https://console.anthropic.com) ─────────────────
 # ANTHROPIC_API_KEY=

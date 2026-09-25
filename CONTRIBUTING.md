@@ -359,7 +359,26 @@ Build the docs RAG index the agent-under-test reads, or it flails (an empty
 python -m ziro.rag.indexer docs        # ingests **/*.md into data/faiss_docs
 ```
 
-### Run
+### Cheapest first: `scripts/eval-smoke.ps1`
+
+Three cost tiers, run the lowest one that answers your question:
+
+```powershell
+./scripts/eval-smoke.ps1 tier0   # $0    re-score last run's Correctness offline (no agent, no judge API)
+./scripts/eval-smoke.ps1 tier1   # cents 6-golden slice, cheap model, OpenRouter flash judge, hard step cap
+./scripts/eval-smoke.ps1 tier2   # ~$2   full 38 single-turn + multi-turn (3 sim turns)
+```
+
+Cost levers the script sets (all overridable as env vars):
+- `ZIRO_EVAL_JUDGE=openrouter` picks the cheap flash judge; `-ClaudeJudge` rides
+  Claude Code auth ($0 API, burns Claude quota).
+- `ZIRO_RECURSION_LIMIT=18` caps a flailing turn to a partial instead of dozens
+  of billed tool steps (the historical $30/day failure mode).
+- Goldens that declare `expected_tools` get a **free** `ToolCorrectnessMetric`
+  (deterministic name-set check, no judge call) run before the LLM metrics, so a
+  wrong tool set fails cheap.
+
+### Run (manual)
 
 Always via `deepeval test run`, never raw `pytest`, since collection is gated on
 `ZIRO_EVALS=1`. **Serial only.**
@@ -400,8 +419,11 @@ Selected in `tests/evals/metrics.py`:
 | Var | Purpose |
 |---|---|
 | `ZIRO_EVALS=1` | **Required**, un-skips suite collection |
+| `ZIRO_EVAL_JUDGE` | `claude` (default, $0 API) or `openrouter` (flash, cheap HTTP). Selects the judge in `metrics.py` without editing code |
 | `ZIRO_EVAL_MODEL` | Agent-under-test model. `minimax/minimax-m3` is the baseline; `@preset/...` for cheap; unset uses the agent's own pinned model |
 | `ZIRO_EVAL_LIMIT` | Score only the first N goldens |
+| `ZIRO_EVAL_MAX_TURNS` | Multi-turn sim turns per golden (default `6`); lower is cheaper |
+| `ZIRO_RECURSION_LIMIT` | Cap graph steps per turn; a flailing turn returns a partial instead of burning billed tool steps |
 | `ZIRO_EVAL_TURN_TIMEOUT` | Per-turn seconds (default **300**). Flailing goldens can exceed it, so raise to e.g. `600` or they fail as timeouts |
 | `ZIRO_EVAL_SPAN_TEXT_CAP` / `ZIRO_EVAL_SPAN_LIST_CAP` | Clamp trace span text and list size so a long turn's trace stays under the judge's request limit |
 

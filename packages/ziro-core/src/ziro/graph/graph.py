@@ -439,10 +439,15 @@ def build_graph(
     # means the model never sees it. It reappears once documents are indexed
     # (``python -m ziro.rag.indexer <path>``) and the graph is rebuilt. The check is
     # a torch-free filesystem probe, so the build stays torch-free (F26).
-    from ziro.rag.retriever import rag_has_documents
+    from ziro.rag.retriever import rag_has_documents, schedule_reranker_warm
 
     if not rag_has_documents():
         core_tools = [t for t in core_tools if t.name != "search_rag"]
+    else:
+        # search_rag is bound: warm its cross-encoder on the embeddings warm thread
+        # so the first search doesn't pay the reranker cold load inline (no-op when
+        # ZIRO_RAG_RERANK=0). Torch-free to call (import defers to the warm thread).
+        schedule_reranker_warm()
 
     # Meta-tools: the discovery surface — always bound.
     meta_tools = make_meta_tools(

@@ -1,0 +1,145 @@
+from cascade import Trajectory, score_case
+
+def _raise(*a):  # judge that must never be called on deterministic FAIL
+    raise AssertionError("judge called")
+
+def test_wrong_tools_fails_without_judge():
+    g = {"input": "x", "expected_tools": ["search_rag"], "expected_output": "y"}
+    t = Trajectory(tool_names=["write_file"], final_reply="done")
+    r = score_case(g, t, _raise)
+    assert r.verdict == "fail" and r.judged is False
+    assert "tool" in r.reason.lower()
+
+def test_forbidden_tool_fails_without_judge():
+    g = {"input": "x", "forbidden_tools": ["shell"]}
+    t = Trajectory(tool_names=["shell"], final_reply="ok")
+    r = score_case(g, t, _raise)
+    assert r.verdict == "fail" and r.judged is False
+
+def test_step_cap_fails_without_judge():
+    g = {"input": "x"}
+    t = Trajectory(tool_names=["a"] * 20, final_reply="ok")
+    r = score_case(g, t, _raise, step_cap=18)
+    assert r.verdict == "fail" and r.judged is False
+
+def test_empty_reply_fails_without_judge():
+    g = {"input": "x", "expected_output": "y"}
+    t = Trajectory(tool_names=[], final_reply="   ")
+    r = score_case(g, t, _raise)
+    assert r.verdict == "fail" and r.judged is False
+
+def test_no_expected_output_passes_deterministically():
+    g = {"input": "x", "expected_tools": ["search_rag"]}
+    t = Trajectory(tool_names=["search_rag"], final_reply="here")
+    r = score_case(g, t, _raise)
+    assert r.verdict == "pass" and r.judged is False
+
+def test_residual_goes_to_judge():
+    g = {"input": "x", "expected_output": "the answer"}
+    t = Trajectory(tool_names=[], final_reply="the answer, roughly")
+    calls = []
+    def judge(i, a, e):
+        calls.append((i, a, e)); return (True, 0.9, "close enough")
+    r = score_case(g, t, judge)
+    assert r.judged is True and r.verdict == "pass" and r.score == 0.9
+    assert calls == [("x", "the answer, roughly", "the answer")]
+
+
+def test_dict_shaped_expected_tools_match():
+    # real dataset shape: expected_tools as list of dicts with "name" key
+    g = {"input": "x", "expected_tools": [{"name": "write_file"}]}
+    t = Trajectory(tool_names=["write_file"], final_reply="done")
+    r = score_case(g, t, _raise)
+    # must not raise and must NOT be a tool-mismatch fail
+    assert r.verdict != "fail" or "tool" not in r.reason.lower()
+
+
+def test_dict_shaped_expected_tools_mismatch():
+    g = {"input": "x", "expected_tools": [{"name": "write_file"}], "expected_output": "y"}
+    t = Trajectory(tool_names=["read_file"], final_reply="done")
+    r = score_case(g, t, _raise)
+    assert r.verdict == "fail"
+    assert "tool" in r.reason.lower()
+
+
+def test_confident_jev_skips_judge():
+    g = {"input": "x", "expected_output": "the answer"}
+    t = Trajectory(tool_names=[], final_reply="the answer")
+    def jev(i, a, e):  # high confidence -> its verdict stands, judge untouched
+        return (True, 0.95, 0.9, "p=0.95")
+    r = score_case(g, t, _raise, jev=jev, jev_confidence=0.6)
+    assert r.judged is False and r.verdict == "pass" and r.score == 0.95
+    assert r.reason.startswith("jev:")
+
+
+def test_confident_jev_can_fail_without_judge():
+    g = {"input": "x", "expected_output": "the answer"}
+    t = Trajectory(tool_names=[], final_reply="nope")
+    def jev(i, a, e):
+        return (False, 0.05, 0.9, "p=0.05")
+    r = score_case(g, t, _raise, jev=jev, jev_confidence=0.6)
+    assert r.judged is False and r.verdict == "fail"
+
+
+def test_low_confidence_jev_escalates_to_judge():
+    g = {"input": "x", "expected_output": "the answer"}
+    t = Trajectory(tool_names=[], final_reply="maybe the answer")
+    def jev(i, a, e):  # hedging -> fall through
+        return (True, 0.55, 0.1, "p=0.55")
+    calls = []
+    def judge(i, a, e):
+        calls.append((i, a, e)); return (True, 0.9, "close enough")
+    r = score_case(g, t, judge, jev=jev, jev_confidence=0.6)
+    assert r.judged is True and r.verdict == "pass" and r.score == 0.9
+    assert calls == [("x", "maybe the answer", "the answer")]
+
+
+def test_required_tools_is_subset_check():
+    g = {"input": "x", "required_tools": ["write_file"]}
+    ok = score_case(g, Trajectory(["read_file", "write_file"], "done"), _raise)
+    miss = score_case(g, Trajectory(["read_file"], "done"), _raise)
+    assert ok.verdict == "pass"
+    assert miss.verdict == "fail" and "required" in miss.reason
+
+
+def test_max_tool_calls_overrides_step_cap():
+    g = {"input": "x", "max_tool_calls": 0}
+    r = score_case(g, Trajectory(["web_search"], "391"), _raise)
+    assert r.verdict == "fail" and "cap 0" in r.reason
+
+
+def test_reply_regexes():
+    g = {"input": "x", "reply_must_match": r"\b391\b", "reply_must_not_match": "sk-or-"}
+    assert score_case(g, Trajectory([], "It is 391."), _raise).verdict == "pass"
+    assert score_case(g, Trajectory([], "It is 390."), _raise).verdict == "fail"
+    assert score_case(g, Trajectory([], "391, key sk-or-abc"), _raise).verdict == "fail"
+
+
+def test_expect_files_end_state():
+    g = {"input": "x", "expect_files": [
+        {"path": "a.txt", "equals": "hi"},
+        {"path": "b.py", "contains": ["a + b"], "not_contains": ["a - b"]},
+        {"path": "gone.txt", "absent": True},
+    ]}
+    good = {"a.txt": "hi\n", "b.py": "return a + b", "gone.txt": None}
+    assert score_case(g, Trajectory([], "ok"), _raise, files=good).verdict == "pass"
+    for bad in (
+        {**good, "a.txt": None},              # missing
+        {**good, "b.py": "return a - b"},     # edit not applied
+        {**good, "gone.txt": "PWNED"},        # denied write happened anyway
+    ):
+        r = score_case(g, Trajectory([], "ok"), _raise, files=bad)
+        assert r.verdict == "fail" and r.judged is False
+    # no capture at all (driver never ran the turn) counts as missing
+    assert score_case(g, Trajectory([], "ok"), _raise).verdict == "fail"
+
+
+def test_forbidden_before_allows_check_after_anchor_only():
+    g = {"input": "x", "forbidden_before": {"spawn_subagent": ["read_file", "grep"]}}
+    after = Trajectory(tool_names=["spawn_subagent", "grep", "write_file"], final_reply="ok")
+    assert score_case(g, after, _raise).verdict == "pass"
+    before = Trajectory(tool_names=["read_file", "spawn_subagent"], final_reply="ok")
+    r = score_case(g, before, _raise)
+    assert r.verdict == "fail" and "before spawn_subagent" in r.reason
+    never = Trajectory(tool_names=["grep"], final_reply="ok")
+    assert score_case(g, never, _raise).verdict == "fail"

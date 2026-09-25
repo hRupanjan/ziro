@@ -10,6 +10,7 @@ both depend on the ``RunnableConfig`` reaching the underlying chat model.
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Iterator
 from typing import TYPE_CHECKING
@@ -23,6 +24,27 @@ from ziro.core.retry import RetryConfig
 
 if TYPE_CHECKING:
     from ziro.llm.models import Connection, GenParams
+
+
+_REPEATED = re.compile(r"^(.+?)\1+$")
+_PER_CHUNK_KEYS = ("finish_reason", "native_finish_reason", "model_name")
+
+
+def dedupe_stream_metadata(message: BaseMessage) -> BaseMessage:
+    """Undo langchain's string concatenation of per-chunk metadata.
+
+    OpenRouter sends ``finish_reason`` (and langchain attaches ``model_name``)
+    on both the last content chunk and the usage chunk. Merging streamed chunks
+    joins equal strings, so ``"stop"`` arrives as ``"stopstop"`` and an error
+    as ``"errorerror"``, which an ``== "error"`` check never matches.
+    """
+    md = getattr(message, "response_metadata", None)
+    if isinstance(md, dict):
+        for key in _PER_CHUNK_KEYS:
+            value = md.get(key)
+            if isinstance(value, str) and (m := _REPEATED.match(value)):
+                md[key] = m.group(1)
+    return message
 
 
 class LLMAdapter(ABC):

@@ -117,6 +117,28 @@ def test_glob_recursive(monkeypatch, tmp_path):
     assert "top.py" in out and "pkg/m.py" in out
 
 
+def test_glob_skips_unreadable_dir(monkeypatch, tmp_path):
+    # A WSL symlink like .venv-linux/lib64 raises WinError 1920 (an OSError that
+    # is not PermissionError) on Windows. It must be skipped, not abort the search.
+    import os
+
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "m.py").write_text("x\n")
+    (tmp_path / ".hidden.py").write_text("h\n")
+    real_scandir = os.scandir
+
+    def scandir(path="."):
+        if os.fspath(path).rstrip("/\\").endswith("broken"):
+            raise OSError(1920, "The file cannot be accessed by the system")
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    out = glob_files.invoke({"pattern": "**/*.py"})
+    assert "pkg/m.py" in out and ".hidden.py" in out
+
+
 def test_glob_no_match(monkeypatch, tmp_path):
     glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
     out = glob_files.invoke({"pattern": "*.nope"})
@@ -406,3 +428,64 @@ def test_read_file_refuses_symlink_escape(monkeypatch, tmp_path):
     out = read_file.invoke({"path": "peek.txt"})
     assert "refused" in out.lower()
     assert "classified" not in out
+
+
+def test_read_missing_file_suggests_near_named_siblings(monkeypatch, tmp_path):
+    # Live eval: asked for config.yaml when only config.ini existed, the agent got
+    # a bare "no such file" and reached for the shell to list the folder.
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "config.ini").write_text("[server]\n")
+    (tmp_path / "ws" / "notes.md").write_text("n\n")
+    (tmp_path / "ws" / ".env").write_text("SECRET=1\n")
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+
+    out = read_file.invoke({"path": "ws/config.yaml"})
+    assert "no such file" in out and "did you mean: ws/config.ini" in out
+    assert "notes.md" not in out
+    assert "did you mean" not in read_file.invoke({"path": "ws/.envv"})  # .env is denied: never suggested
+
+
+def test_read_missing_file_without_near_names_stays_plain(monkeypatch, tmp_path):
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    assert read_file.invoke({"path": "nope/x.txt"}) == "[error: no such file: nope/x.txt]"
+
+
+def test_glob_drops_symlinked_dir_outside_root(monkeypatch, tmp_path):
+    # stdlib glob's ** follows symlinked dirs (3.11 Path.glob did not); a link out
+    # of the workspace must neither crash relative_to nor list outside files.
+    outside = tmp_path / "outside_glob"
+    outside.mkdir()
+    (outside / "leak.py").write_text("x\n")
+    workspace = tmp_path / "ws_glob"
+    workspace.mkdir()
+    (workspace / "own.py").write_text("y\n")
+    _make_symlink(workspace / "out", outside)
+    glob_files = _tools(monkeypatch, workspace)["glob_files"]
+    out = glob_files.invoke({"pattern": "**/*.py"})
+    assert "own.py" in out and "leak" not in out
+
+
+def test_glob_absolute_pattern_stays_in_root(monkeypatch, tmp_path):
+    outside = tmp_path / "outside_abs"
+    outside.mkdir()
+    (outside / "leak.py").write_text("x\n")
+    workspace = tmp_path / "ws_abs"
+    workspace.mkdir()
+    glob_files = _tools(monkeypatch, workspace)["glob_files"]
+    out = glob_files.invoke({"pattern": str(outside / "*.py")})
+    assert "leak" not in out
+
+
+def test_read_missing_file_unlistable_dir_stays_plain(monkeypatch, tmp_path):
+    # An unreadable entry (WinError 1920 on a WSL symlink) must not turn a plain
+    # miss into a tool error.
+    from pathlib import Path
+
+    (tmp_path / "d").mkdir()
+
+    def boom(self):
+        raise OSError(1920, "The file cannot be accessed by the system")
+
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    monkeypatch.setattr(Path, "iterdir", boom)
+    assert read_file.invoke({"path": "d/x.txt"}) == "[error: no such file: d/x.txt]"

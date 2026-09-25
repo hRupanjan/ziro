@@ -490,6 +490,24 @@ def test_search_uses_semantic_when_vectorstore_available():
     mock_vs.similarity_search.assert_called_once_with("weather forecast", k=9)
 
 
+def test_search_pins_exact_tool_name_ahead_of_semantic_hits():
+    # Live eval: search_tools("read_subagent") returned web_fetch. A query that is
+    # a tool's name (raw or qualified) must return that tool first.
+    reg = ToolRegistry()
+    reg.register(_make_tool("read_subagent", "Read a running child's status."), "subagent")
+    reg.register(_make_tool("web_fetch", "Fetch a web page."), "webfetch")
+    wrong = Document(page_content="web_fetch", metadata={"qualified_name": "webfetch:web_fetch"})
+    mock_vs = MagicMock()
+    mock_vs.similarity_search.return_value = [wrong]
+
+    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
+        raw = reg.search("read_subagent", k=3)
+        qualified = reg.search("subagent:read_subagent", k=3)
+
+    assert [h.qualified_name for h in raw] == ["subagent:read_subagent", "webfetch:web_fetch"]
+    assert qualified[0].qualified_name == "subagent:read_subagent"
+
+
 def test_search_falls_back_to_keyword_when_vectorstore_unavailable():
     """search() falls back to keyword scoring when vectorstore is None."""
     reg = ToolRegistry()
@@ -1096,3 +1114,22 @@ def test_mcp_tool_search_then_load_pipeline():
     assert isinstance(cmd, Command)
     assert "filesystem:read_file" in cmd.update["active_tools"]
     assert "filesystem:list_dir" not in cmd.update["active_tools"]
+
+
+def test_spawn_tools_bring_read_and_kill_along():
+    """spawn/dispatch replies tell the agent to call read_subagent / kill_subagent
+    on the handle; a live run hit "Tool 'kill_subagent' is not active" doing so."""
+    from ziro.tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    for name in ("spawn_subagent", "read_subagent", "kill_subagent"):
+        reg.register(_make_tool(name, f"{name}."), "subagent")
+
+    assert reg.expand(["subagent:spawn_subagent"]) == [
+        "subagent:spawn_subagent", "subagent:read_subagent", "subagent:kill_subagent",
+    ]
+
+    load_t = next(t for t in make_meta_tools(reg, denylist=["subagent:kill_subagent"])
+                  if t.name == "load_tools")
+    cmd = _tc(load_t, {"names": ["spawn_subagent"]}, "tc9", {"active_tools": [], "messages": []})
+    assert cmd.update["active_tools"] == ["subagent:spawn_subagent", "subagent:read_subagent"]

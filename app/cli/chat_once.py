@@ -152,6 +152,19 @@ async def status(user_id: str, job_id: str) -> dict:
 
 
 def main() -> None:
+    # Harden stdio to UTF-8: the JSON/reply we print below can carry non-latin
+    # glyphs (e.g. "✓"), and Windows' default cp1252 stdout raises
+    # UnicodeEncodeError on them. backslashreplace is a belt-and-braces fallback
+    # for any stream that still can't encode a char. (Kept local — no textual dep.)
+    for _name in ("stdout", "stderr"):
+        _stream = getattr(sys, _name, None)
+        if _stream is None:
+            continue
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+        except Exception:  # noqa: BLE001 — non-reconfigurable stream (piped, already utf-8)
+            pass
+
     parser = argparse.ArgumentParser(
         description="Ziro: single-shot LLM-operable invocation"
     )

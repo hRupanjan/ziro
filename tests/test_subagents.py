@@ -429,6 +429,20 @@ async def test_allowed_children_allowlist_enforced(monkeypatch):
     assert result.status == "denied"
 
 
+async def test_denied_child_names_the_children_that_are_allowed(monkeypatch):
+    # Live eval: the parent guessed 'solver' (a top-level agent, not an allowed
+    # child), got a bare denial, and did the work itself instead of re-delegating.
+    from ziro.subagents import orchestrator
+
+    result = await orchestrator.run_subagent(
+        "solver", "task", state={"subagent_runs": []},
+        config=_config(), spawn_ctx=_spawn_ctx(),
+        policy=_policy(allowed_children=["scout", "summarizer"]),
+    )
+    assert result.status == "denied"
+    assert "Children you can spawn: scout, summarizer" in result.summary
+
+
 async def test_recursion_error_surfaces_as_status(monkeypatch):
     from ziro.subagents import orchestrator
 
@@ -721,7 +735,7 @@ def test_extract_handoff_prefers_handoff_block():
     from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="thinking...\nHANDOFF: The capital is Paris.")
-    summary, _ = _extract_handoff(msg)
+    summary, _ = _extract_handoff([HumanMessage(content="task"), msg])
     assert summary == "The capital is Paris."
 
 
@@ -729,7 +743,7 @@ def test_extract_handoff_falls_back_to_text():
     from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="Just the plain final answer.")
-    summary, _ = _extract_handoff(msg)
+    summary, _ = _extract_handoff([HumanMessage(content="task"), msg])
     assert summary == "Just the plain final answer."
 
 
@@ -737,8 +751,47 @@ def test_extract_handoff_never_empty():
     from ziro.subagents.orchestrator import _extract_handoff
 
     msg = AIMessage(content="")
-    summary, _ = _extract_handoff(msg)
+    summary, _ = _extract_handoff([HumanMessage(content="task"), msg])
     assert summary.strip() != ""
+    assert _extract_handoff([])[0].strip() != ""
+
+
+def test_persist_transcript_records_model_fallback_reason():
+    # A background child whose model returned nothing got a canned reply and no
+    # visible cause; the transcript must carry the provider's reason.
+    from ziro.subagents.orchestrator import _persist_transcript
+
+    class Store:
+        def put(self, ns, key, value):
+            self.value = value
+
+    store = Store()
+    msgs = [
+        HumanMessage(content="Summarize notes.md"),
+        AIMessage(content="I encountered an error processing your request.",
+                  response_metadata={"ziro_fallback": {"finish_reason": "error", "error": "upstream 502"}}),
+    ]
+    _persist_transcript(store, "parent", "parent::sub::summarizer::1", "summarizer", msgs)
+    assert "[model fallback: {'finish_reason': 'error', 'error': 'upstream 502'}]" in store.value["transcript"]
+
+
+def test_extract_handoff_keeps_answer_written_before_closer():
+    # Live eval regression: the child put its summary beside a tool call, then
+    # closed with a line that only points back at it. The parent must get the
+    # summary, not just the closer.
+    from ziro.subagents.orchestrator import _extract_handoff
+
+    msgs = [
+        HumanMessage(content="Summarize notes.md"),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {"path": "notes.md"}, "id": "c1"}]),
+        ToolMessage(content="...codename BLUEHERON...", tool_call_id="c1"),
+        AIMessage(content="Summary: launch in November, codename BLUEHERON.",
+                  tool_calls=[{"name": "update_todo", "args": {}, "id": "c2"}]),
+        ToolMessage(content="ok", tool_call_id="c2"),
+        AIMessage(content="The summary above covers the main points."),
+    ]
+    summary, _ = _extract_handoff(msgs)
+    assert "BLUEHERON" in summary
 
 
 # ---------------------------------------------------------------------------

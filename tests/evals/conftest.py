@@ -21,9 +21,14 @@ import sys
 # Force UTF-8 so the summary renders and results persist.
 for _stream in (sys.stdout, sys.stderr):
     try:
-        _stream.reconfigure(encoding="utf-8")
+        _stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
     except Exception:
         pass
+
+# Upload to Confident AI silently: deepeval otherwise opens the test-run link in a
+# browser after every run. `deepeval test run` runs pytest in-process, so this
+# reaches its end-of-run open_browser too. An explicit env value still wins.
+os.environ.setdefault("CONFIDENT_OPEN_BROWSER", "false")
 
 if not os.getenv("ZIRO_EVALS"):
     collect_ignore_glob = ["test_*"]

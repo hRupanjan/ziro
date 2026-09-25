@@ -37,9 +37,9 @@ from langchain_core.messages import HumanMessage
 from langgraph.errors import GraphBubbleUp, GraphRecursionError
 from loguru import logger
 
-from ziro.core.agent_profiles import get_subagent_profile
+from ziro.core.agent_profiles import get_subagent_profile, list_subagent_profiles
 from ziro.graph.graph import build_graph
-from ziro.graph.state import extract_text
+from ziro.graph.state import collect_turn_reply, extract_text
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
 
 if TYPE_CHECKING:
@@ -206,13 +206,16 @@ def _is_allowed_child(agent_id: str, policy: SpawnPolicy) -> bool:
 # Handoff extraction + transcript persistence
 # ---------------------------------------------------------------------------
 
-def _extract_handoff(last_message) -> tuple[str, list[str]]:
-    """Parse a trailing ``HANDOFF:`` block if present; else fall back to the last AI
-    message text. Never returns empty (resilience over a strict-JSON contract)."""
-    text = extract_text(getattr(last_message, "content", "")) if last_message is not None else ""
-    text = (text or "").strip()
+def _extract_handoff(messages: list) -> tuple[str, list[str]]:
+    """Parse the trailing ``HANDOFF:`` block if present; else all of the child's
+    assistant text. Reading only the last message dropped real results: a child
+    often writes its answer alongside a tool call, then closes with a thin line
+    like "The summary above covers ...", and the parent got only that line (the
+    same bug collect_turn_reply fixes for the main chat). Never returns empty
+    (resilience over a strict-JSON contract)."""
+    text = collect_turn_reply(messages).strip() if messages else ""
     if "HANDOFF:" in text:
-        summary = text.split("HANDOFF:", 1)[1].strip()
+        summary = text.rsplit("HANDOFF:", 1)[1].strip()
         if summary:
             return summary, []
     if text:
@@ -229,7 +232,12 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
         rendered = []
         for m in messages:
             role = getattr(m, "type", "?")
-            rendered.append(f"[{role}] {extract_text(getattr(m, 'content', ''))}")
+            line = f"[{role}] {extract_text(getattr(m, 'content', ''))}"
+            fallback = (getattr(m, "response_metadata", None) or {}).get("ziro_fallback")
+            if fallback is not None:
+                # agent_node substituted a canned reply; say why the model gave none.
+                line += f" [model fallback: {fallback or 'empty response'}]"
+            rendered.append(line)
         store.put(
             ("subagent_runs", parent_thread),
             run_id,
@@ -320,9 +328,16 @@ async def run_subagent(
             summary="Subagent dispatch not permitted at this depth.",
         )
     if not _is_allowed_child(agent_id, policy):
+        # Name the valid ids: a parent that guessed a child (e.g. a top-level
+        # agent's name) otherwise gave up on delegating and did the work itself.
+        allowed = [
+            p.agent_id for p in list_subagent_profiles()
+            if _is_allowed_child(p.agent_id, policy)
+        ]
         return SubagentRunResult(
             run_id="-", agent_id=agent_id, status="denied",
-            summary=f"'{agent_id}' may not be spawned here (denylist/allowlist/disabled).",
+            summary=f"'{agent_id}' may not be spawned here (denylist/allowlist/disabled). "
+            f"Children you can spawn: {', '.join(allowed) or 'none'}.",
         )
     if spawns_used >= policy.max_spawns_per_thread:
         return SubagentRunResult(
@@ -390,8 +405,7 @@ async def run_subagent(
             continue
 
         messages = final.get("messages", []) if isinstance(final, dict) else []
-        last = messages[-1] if messages else None
-        summary, artifacts = _extract_handoff(last)
+        summary, artifacts = _extract_handoff(messages)
         _persist_transcript(spawn_ctx.store, parent_thread, run_id, agent_id, messages)
         if spawn_ctx.runner is not None:
             try:

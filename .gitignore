@@ -26,6 +26,7 @@ tmp/
 .env.local
 .env*.local
 .mcp.json
+settings.local.json
 
 # Dev data (SQLite checkpoints and FAISS indexes)
 data/*.db
@@ -65,3 +66,9 @@ next-env.d.ts
 
 # DeepEval local result caches (tests/evals suite)
 .deepeval/
+
+# TUI eval harness run artifacts (Layer 1 driver output + HITL write probe)
+tests/evals/.tui_run.json
+tests/evals/.tui_score_*.json
+/.eval_workspace/
+/hitl_probe.txt
