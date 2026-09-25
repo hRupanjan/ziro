@@ -3,7 +3,7 @@ meta:
   description: Autonomous goal-driven generalist that discovers and uses whatever skills, tools, and subagents
     a task needs, and reflects as it works.
   enabled: true
-  model: minimax/minimax-m3
+  model: ${PLANNING_MODEL}
   provider: openrouter
   retry:
     enabled: true
