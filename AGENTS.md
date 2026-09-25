@@ -202,7 +202,7 @@ persist for the thread (`max_active`, LRU evict). Tracked in `AgentState.active_
 | `exit_plan_mode(plan)` | Core, when `plan_gate` | The only approved exit from plan mode |
 | `search_tools`/`load_tools`/`list_tools`/`unload_tools` | Meta | Progressive-loading discovery surface |
 | `spawn_subagent(id,task,background?)` / `dispatch_subagents(tasks)` | Deferred (`subagent`) | Delegate isolated subtask; fan-out gated by `enable_parallel` |
-| `read_subagent(handle)`/`kill_subagent(handle)` | Deferred (`subagent`) | Read/stop any child run regardless of how it started (see Background execution) |
+| `read_subagent(handle,wait_s?)`/`kill_subagent(handle)` | Companion (`subagent`) | Read (or wait on) / stop any child run regardless of how it started. Bound or loaded automatically alongside `spawn_subagent`/`dispatch_subagents` (`registry.COMPANIONS`) |
 | `get_subagent_transcript(run_id)` | Deferred (`subagent`) | Pull a past child run's full transcript (capped) |
 | `web_fetch(url)` | Deferred (`webfetch`) | Fetch http/https, cleaned text, SSRF-guarded |
 | `web_search(q, max?)` | Deferred (`websearch`) | Ranked results; backend `duckduckgo` (keyless) or `searxng` |

@@ -1114,3 +1114,22 @@ def test_mcp_tool_search_then_load_pipeline():
     assert isinstance(cmd, Command)
     assert "filesystem:read_file" in cmd.update["active_tools"]
     assert "filesystem:list_dir" not in cmd.update["active_tools"]
+
+
+def test_spawn_tools_bring_read_and_kill_along():
+    """spawn/dispatch replies tell the agent to call read_subagent / kill_subagent
+    on the handle; a live run hit "Tool 'kill_subagent' is not active" doing so."""
+    from ziro.tools.meta_tools import make_meta_tools
+
+    reg = ToolRegistry()
+    for name in ("spawn_subagent", "read_subagent", "kill_subagent"):
+        reg.register(_make_tool(name, f"{name}."), "subagent")
+
+    assert reg.expand(["subagent:spawn_subagent"]) == [
+        "subagent:spawn_subagent", "subagent:read_subagent", "subagent:kill_subagent",
+    ]
+
+    load_t = next(t for t in make_meta_tools(reg, denylist=["subagent:kill_subagent"])
+                  if t.name == "load_tools")
+    cmd = _tc(load_t, {"names": ["spawn_subagent"]}, "tc9", {"active_tools": [], "messages": []})
+    assert cmd.update["active_tools"] == ["subagent:spawn_subagent", "subagent:read_subagent"]

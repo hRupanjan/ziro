@@ -9,6 +9,15 @@ from pydantic import BaseModel
 
 _TOOLS_COLLECTION = "tools"
 
+# Tools whose replies name follow-up tools: a spawn/dispatch hands back a handle
+# and tells the agent to call read_subagent / kill_subagent on it. Wherever the
+# first is bound, the follow-ups come too, or that instruction hits "not active".
+_SUBAGENT_FOLLOWUPS = ("subagent:read_subagent", "subagent:kill_subagent")
+COMPANIONS: dict[str, tuple[str, ...]] = {
+    "subagent:spawn_subagent": _SUBAGENT_FOLLOWUPS,
+    "subagent:dispatch_subagents": _SUBAGENT_FOLLOWUPS,
+}
+
 
 class ToolDescriptor(BaseModel):
     qualified_name: str   # "namespace:tool_name"
@@ -263,6 +272,8 @@ class ToolRegistry:
           qualified name registered under that namespace (in *this* registry/view, so
           a restricted view only yields the tools it actually exposes).
 
+        A concrete name also pulls in its ``COMPANIONS``.
+
         Order is preserved and duplicates are removed. Unknown concrete names pass
         through unchanged (``get`` drops them harmlessly).
         """
@@ -287,6 +298,8 @@ class ToolRegistry:
                         _add(q)
             else:
                 _add(name)
+                for companion in COMPANIONS.get(name, ()):
+                    _add(companion)
         return out
 
     def select(self, names: list[str]) -> list[BaseTool]:
