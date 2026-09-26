@@ -143,3 +143,37 @@ def test_forbidden_before_allows_check_after_anchor_only():
     assert r.verdict == "fail" and "before spawn_subagent" in r.reason
     never = Trajectory(tool_names=["grep"], final_reply="ok")
     assert score_case(g, never, _raise).verdict == "fail"
+
+
+def test_skill_checks():
+    t = Trajectory(["load_skill_ref"], "ok", skills_used={"pdf-report"}, skills_surfaced={"pdf"})
+    ok = score_case({"input": "x", "expect_skills": ["pdf|pdf-report"],
+                     "expect_skills_surfaced": ["pdf"]}, t, _raise)
+    assert ok.verdict == "pass"
+    for g, why in (
+        ({"expect_skills": ["pdf"]}, "not used"),             # surfaced only is not used
+        ({"expect_skills_surfaced": ["docx"]}, "not surfaced"),
+        ({"forbidden_skills": ["pdf-report"]}, "forbidden skill"),
+    ):
+        r = score_case({"input": "x", **g}, t, _raise)
+        assert r.verdict == "fail" and why in r.reason and r.judged is False
+
+
+def test_allow_new_flags_stray_files():
+    g = {"input": "x", "allow_new": ["eval_ws/out/r.pdf", "tmp://*"]}
+    t = Trajectory([], "ok")
+    fine = ["eval_ws/out/r.pdf", "tmp://build.py", "tmp://sub/x.png"]
+    assert score_case(g, t, _raise, new_files=fine).verdict == "pass"
+    r = score_case(g, t, _raise, new_files=[*fine, "tmp/build.py"])
+    assert r.verdict == "fail" and "tmp/build.py" in r.reason
+    assert score_case({"input": "x", "allow_new": []}, t, _raise,
+                      new_files=["tmp://a"]).verdict == "fail"
+    # declared but never captured is a failure, not a silent pass
+    assert score_case(g, t, _raise).verdict == "fail"
+
+
+def test_unreadable_document_fails():
+    g = {"input": "x", "expect_files": [{"path": "r.pdf"}]}
+    bad = {"r.pdf": "[unreadable .pdf: no %PDF- header]"}
+    r = score_case(g, Trajectory([], "ok"), _raise, files=bad)
+    assert r.verdict == "fail" and "no %PDF- header" in r.reason

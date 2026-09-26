@@ -6,18 +6,22 @@ the offline scorer (Layer 2) to consume."""
 
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import uuid
+import zipfile
 from pathlib import Path
 
 # Ruling 1: under `python -m tests.evals.tui_driver`, sys.path[0] is the repo
 # root, NOT tests/evals/; the bare sibling import below needs this inserted first.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from cascade import UNREADABLE  # noqa: E402 -- sibling module, as below
 from goldens import load_goldens  # noqa: E402 -- sibling module, on sys.path via sys.path.insert above
 
 _SESSION = "eval"
@@ -136,16 +140,74 @@ def _reset_workspace() -> None:
             trust.record_trust(_WS_ROOT)
 
 
-def _capture(specs: list[dict] | None) -> dict[str, str | None]:
+def _scratch_dirs(tid: str) -> list[Path]:
+    """This thread's tmp:// dirs: its own plus any subagent's (`<tid>--<sub>`)."""
+    from ziro.core.paths import resolve_scratch_dir
+
+    base = resolve_scratch_dir(tid, _WS_ROOT)
+    return sorted(base.parent.glob(f"{tid}*")) if base.parent.is_dir() else []
+
+
+def _resolve(path: str, tid: str) -> Path | None:
+    if not path.startswith("tmp://"):
+        return _WS_ROOT / path
+    rel = path[len("tmp://"):]
+    return next((d / rel for d in _scratch_dirs(tid) if (d / rel).is_file()), None)
+
+
+def _read(f: Path) -> str:
+    """File text; for pdf/docx the extracted text, so contains/equals specs work
+    on documents. A document that will not parse (wrong magic, corrupt) comes
+    back as UNREADABLE + why, which the cascade fails on."""
+    suffix = f.suffix.lower()
+    try:
+        if suffix == ".pdf":
+            from pypdf import PdfReader
+
+            if not f.read_bytes().startswith(b"%PDF-"):
+                raise ValueError("no %PDF- header")
+            return "\n".join(p.extract_text() or "" for p in PdfReader(f).pages)
+        if suffix == ".docx":
+            xml = zipfile.ZipFile(f).read("word/document.xml").decode("utf-8")
+            return html.unescape(re.sub(r"<[^>]+>", "", xml.replace("</w:p>", "\n")))
+    except Exception as exc:  # noqa: BLE001 -- any parse failure is the verdict
+        return f"{UNREADABLE}{suffix}: {exc}]"
+    return f.read_text(encoding="utf-8", errors="replace")
+
+
+def _capture(specs: list[dict] | None, tid: str) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     for spec in specs or []:
-        f = _WS_ROOT / spec["path"]
-        out[spec["path"]] = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else None
+        f = _resolve(spec["path"], tid)
+        out[spec["path"]] = _read(f) if f is not None and f.is_file() else None
     return out
 
 
-def _drive_turn(turn: dict) -> dict:
+# Not walked for new files, besides every dot-dir (.git, .venv, and .ziro, which
+# holds the checkpoints every turn writes). Anything else a turn creates counts.
+_SNAPSHOT_SKIP = {"node_modules", "__pycache__"}
+
+
+def _snapshot(tid: str) -> set[str]:
+    """Every file under the workspace (posix, workspace-relative) and in the
+    thread's scratch (tmp://<rel>), for the allow_new diff."""
+    seen: set[str] = set()
+    for d, dirs, files in os.walk(_WS_ROOT):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in _SNAPSHOT_SKIP]
+        rel = Path(d).relative_to(_WS_ROOT)
+        seen.update((rel / f).as_posix() for f in files)
+    for sd in _scratch_dirs(tid):
+        seen.update(
+            "tmp://" + f.relative_to(sd).as_posix() for f in sd.rglob("*") if f.is_file()
+        )
+    return seen
+
+
+def _drive_turn(turn: dict, tid: str) -> dict:
     row: dict = {"hitl_seen": False, "hitl_ok": True, "snapshot_ok": None, "status": "ok"}
+    # Opt-in: a non-isolated walk covers the whole repo, so pay for it only
+    # when the golden asserts on new files.
+    before = _snapshot(tid) if "allow_new" in turn else None
     _su("wait", "text", _READY, "--timeout", _TIMEOUT_MS)
     _su("submit", turn["input"])
     for step in turn.get("hitl") or []:
@@ -179,7 +241,9 @@ def _drive_turn(turn: dict) -> dict:
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
         row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
-    row["files"] = _capture(turn.get("expect_files"))
+    row["files"] = _capture(turn.get("expect_files"), tid)
+    if before is not None:
+        row["new_files"] = sorted(_snapshot(tid) - before)
     return row
 
 
@@ -207,7 +271,7 @@ def _drive_one(i: int, g: dict) -> dict:
             "--flavour", _FLAVOUR,
         )
         for j, turn in enumerate(turns):
-            tr = _drive_turn(turn)
+            tr = _drive_turn(turn, tid)
             tr["index"] = j
             row["turns"].append(tr)
             if tr["status"] == "error":

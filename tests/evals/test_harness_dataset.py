@@ -39,7 +39,10 @@ def test_checks_well_formed():
                 assert t[key].isprintable(), f"control char in {key}: {t[key]!r}"
         for spec in t.get("expect_files") or []:
             assert set(spec) <= _FILE_KEYS, spec
-            assert spec["path"].startswith("eval_ws/")
+            assert spec["path"].startswith(("eval_ws/", "tmp://"))
+        for key in ("allow_new", "expect_skills", "expect_skills_surfaced", "forbidden_skills"):
+            if key in t:
+                assert isinstance(t[key], list) and all(isinstance(x, str) for x in t[key]), key
 
 
 def test_referenced_fixture_files_exist():

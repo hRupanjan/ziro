@@ -19,3 +19,5 @@ tests/__snapshots__/** -text
 *.gif binary
 *.ico binary
 *.db  binary
+*.pdf binary
+*.docx binary

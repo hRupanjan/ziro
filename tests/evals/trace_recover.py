@@ -6,20 +6,44 @@ that list back from the durable checkpointer by thread id."""
 
 from __future__ import annotations
 
+import json
+import re
+
 from cascade import Trajectory
 from ziro.memory.checkpointer import get_checkpointer
+
+# A tool arg pointing into a skill dir (running skills/pdf/scripts/x.py). Matched
+# over the JSON-dumped args, where a Windows backslash appears doubled.
+_SKILL_PATH = re.compile(r"\bskills[/\\]+([\w-]+)[/\\]")
+# What search_skills returns: full SKILL.md bodies (frontmatter first) plus an
+# "Available references for 'id'" footer per matched skill.
+_SURFACED = re.compile(r"(?m)^---\s*\nname:\s*([\w-]+)|Available references for '([\w-]+)'")
 
 
 def normalize_messages(messages: list) -> Trajectory:
     tool_names: list[str] = []
     final_reply = ""
+    used: set[str] = set()
+    surfaced: set[str] = set()
+    # ToolMessage.name is not always set (seen None live), so find a
+    # search_skills result by the id of the call that produced it.
+    search_ids: set[str] = set()
     for m in messages:
         calls = getattr(m, "tool_calls", None) or []
         for c in calls:
             name = c.get("name") if isinstance(c, dict) else getattr(c, "name", None)
+            args = (c.get("args") if isinstance(c, dict) else getattr(c, "args", None)) or {}
             if name:
                 tool_names.append(name)
+            call_id = c.get("id") if isinstance(c, dict) else getattr(c, "id", None)
+            if name == "search_skills" and call_id:
+                search_ids.add(call_id)
+            if name == "load_skill_ref" and args.get("skill_name"):
+                used.add(args["skill_name"])
+            used.update(_SKILL_PATH.findall(json.dumps(args)))
         content = getattr(m, "content", None)
+        if getattr(m, "type", None) == "tool" and getattr(m, "tool_call_id", None) in search_ids:
+            surfaced.update(a or b for a, b in _SURFACED.findall(str(content)))
         if (
             isinstance(content, str)
             and content.strip()
@@ -27,7 +51,7 @@ def normalize_messages(messages: list) -> Trajectory:
             and getattr(m, "type", None) == "ai"
         ):
             final_reply = content
-    return Trajectory(tool_names=tool_names, final_reply=final_reply)
+    return Trajectory(tool_names, final_reply, used, surfaced)
 
 
 def split_turns(messages: list) -> list[list]:
