@@ -46,3 +46,23 @@ def test_run_shell_sets_ziro_scratch_env(tmp_path):
     out = msg.content if hasattr(msg, "content") else str(msg)
     assert str(expected) in out
     assert expected.is_dir()  # mkdir(parents=True, exist_ok=True) ran before spawn
+
+
+def test_run_shell_sets_project_root_env(tmp_path):
+    """ZIRO_PROJECT_ROOT is the gate root the command starts in, so a scratch
+    script run by path (or after a stray cd into scratch) can still address
+    the project."""
+    run_shell = make_shell_tool(ShellConfig(enabled=True, workdir=str(tmp_path)))[0]
+    msg = asyncio.run(
+        run_shell.ainvoke(
+            {
+                "type": "tool_call",
+                "name": "run_shell",
+                "id": "t1",
+                "args": {"command": 'cd "$ZIRO_SCRATCH" && echo "root=$ZIRO_PROJECT_ROOT"'},
+            },
+            config={"configurable": {"thread_id": "root-env-thread", "workspace": str(tmp_path)}},
+        )
+    )
+    out = msg.content if hasattr(msg, "content") else str(msg)
+    assert f"root={tmp_path.resolve()}" in out

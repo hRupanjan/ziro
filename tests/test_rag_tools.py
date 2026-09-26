@@ -143,6 +143,16 @@ def test_load_skill_ref_missing_file_lists_available(tmp_path, monkeypatch):
     assert "guide.md" in out  # hint lists what IS available
 
 
+def test_skill_refs_list_files_not_directories(tmp_path, monkeypatch):
+    # docx ships scripts/office/ (a package); offering it made the agent call
+    # load_skill_ref("docx", "office"), which can only fail.
+    scripts = tmp_path / "alpha" / "scripts"
+    (scripts / "office").mkdir(parents=True)
+    (scripts / "pack.py").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(r, "_resolve_skill_root", lambda name: str(tmp_path))
+    assert r._list_skill_refs("alpha") == ["pack.py"]
+
+
 # --------------------------------------------------------------------------- #
 # _load_vectorstore branches
 # --------------------------------------------------------------------------- #

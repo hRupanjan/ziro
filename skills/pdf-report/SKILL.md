@@ -14,11 +14,14 @@ already have the material — it removes the layout work.
 
 1. **Load the template** for reference:
    `load_skill_ref(skill_name="pdf-report", filename="report_template.py")`.
-2. **Author a build script with `write_file`** — never `run_shell` + `python -c`
-   or a heredoc. Write the whole program verbatim; there is no quoting to fight.
-   Put your content into a `REPORT` dict (see the schema below) and call
-   `build_report(REPORT, "tmp/report.pdf")`.
-3. **Run it:** `run_shell` → `python tmp/build_report.py`.
+2. **Author a build script with `write_file` at `tmp://build_report.py`** (scratch,
+   not the project) — never `run_shell` + `python -c` or a heredoc. Write the
+   whole program verbatim; there is no quoting to fight. Put your content into a
+   `REPORT` dict (see the schema below) and call `build_report(REPORT, "<path>")`
+   with the project-relative path the user asked for (e.g. `"out/report.pdf"`).
+3. **Run it by path, from the project root:** `run_shell` →
+   `python "$ZIRO_SCRATCH/build_report.py"`. Do not `cd "$ZIRO_SCRATCH"` first, or
+   the relative output path lands in scratch instead of the project.
 
 The template is self-contained (only `reportlab`), so the build script can either
 `import` it after copying, or — simplest — paste the template's `build_report`
@@ -62,6 +65,6 @@ render in order. See `scripts/report_template.py` for the full, editable rendere
 
 - Never use Unicode sub/superscript glyphs in reportlab (they render as black
   boxes); use `<sub>`/`<super>` markup inside paragraph text instead.
-- Parent directories (`tmp/`) are created for you by `write_file`.
+- `build_report` creates the output's parent directories.
 - For non-report PDF operations (merge, split, extract, forms, OCR), use the
   general `pdf` skill instead.

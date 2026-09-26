@@ -5,7 +5,7 @@ on reportlab. Copy ``build_report`` into your build script (authored with the
 ``write_file`` tool), fill in a ``REPORT`` dict, and run it with ``run_shell``.
 
     from report_template import build_report   # or paste build_report inline
-    build_report(REPORT, "tmp/report.pdf")
+    build_report(REPORT, "out/report.pdf")   # project-relative deliverable
 
 Schema (every section field is optional; sections render in order):
 
@@ -22,6 +22,7 @@ Schema (every section field is optional; sections render in order):
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from reportlab.lib import colors
@@ -40,9 +41,9 @@ from reportlab.platypus import (
 
 
 def build_report(report: dict[str, Any], out_path: str) -> str:
-    """Render ``report`` to ``out_path`` and return the path. Raises on bad input
-    only via reportlab; the caller should ensure the parent dir exists (the
-    ``write_file`` tool creates ``tmp/`` for you when you write the build script)."""
+    """Render ``report`` to ``out_path`` (parent dirs created) and return the
+    path. Raises on bad input only via reportlab."""
+    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
     styles = getSampleStyleSheet()
     doc = SimpleDocTemplate(
         out_path,

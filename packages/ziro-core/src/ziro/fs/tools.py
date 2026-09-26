@@ -383,8 +383,10 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         intermediates, generated scripts, scratch drafts on the way to a PDF or
         doc — write to a ``tmp://<name>`` path instead of a repo path. ``tmp://``
         maps to a per-thread scratch dir outside the project; ``run_shell`` sees
-        it via ``$ZIRO_SCRATCH``. Use a normal repo path only for files the user
-        keeps."""
+        it via ``$ZIRO_SCRATCH``. Run such a script by path from the project root
+        (``python "$ZIRO_SCRATCH/build.py"``), not after ``cd``-ing into scratch,
+        so the files it writes land in the project. Use a normal repo path only
+        for files the user keeps."""
         if not cfg.allow_write:
             return "[refused: file writing disabled for this agent]"
         tid, ws = _turn_ctx(config)

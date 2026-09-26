@@ -787,6 +787,10 @@ def make_shell_tool(cfg: ShellConfig):
             env.setdefault("LC_ALL", "C.UTF-8")
         if scratch_dir is not None:
             env["ZIRO_SCRATCH"] = str(scratch_dir)
+        # The way back from scratch. Seen live: agents cd into $ZIRO_SCRATCH to
+        # run a scratch script, then guess the project with $OLDPWD or ../..
+        # and write the deliverable into scratch (or into Git's install dir).
+        env["ZIRO_PROJECT_ROOT"] = str(gate.root)
         return decision, env, scratch_dir, None
 
     async def _register(
@@ -886,6 +890,14 @@ def make_shell_tool(cfg: ShellConfig):
         the permission system, so most calls require human approval. Use for local
         inspection, builds, tests, and scripted tasks. ``cwd`` is optional and
         resolves against the project root.
+
+        Commands start in the project root (``$ZIRO_PROJECT_ROOT``); this thread's
+        throwaway scratch dir (``tmp://``) is ``$ZIRO_SCRATCH``. Run a scratch
+        script BY PATH from the project root, e.g. ``python "$ZIRO_SCRATCH/build.py"``,
+        and do not ``cd "$ZIRO_SCRATCH"``: relative paths the script writes then
+        land in the project, where deliverables belong. Under bash (the default,
+        also on Windows) discard output with ``/dev/null``: ``2>nul`` is a cmd.exe
+        idiom that bash turns into a stray file named ``nul``.
 
         Set ``background=True`` for a long-running command (dev server, watcher)
         you want to poll rather than block on: it returns a handle at once, and you
