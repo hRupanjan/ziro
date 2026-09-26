@@ -14,6 +14,7 @@ def test_scratch_command_text(tmp_path: Path):
     ws = tmp_path / "proj"
     ws.mkdir()
     resolved, _ = sc.resolve_scratch_path("tmp://a.txt", "t1", ws)
+    assert resolved is not None
     resolved.parent.mkdir(parents=True, exist_ok=True)
     resolved.write_bytes(b"12345")
 

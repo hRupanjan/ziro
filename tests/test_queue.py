@@ -572,6 +572,7 @@ def _seed_active_plugin(plugin_id: str) -> None:
     import ziro.plugins.discovery as disc
     from ziro.plugins.models import Plugin
 
+    assert disc._REGISTRY is not None
     disc._REGISTRY.add(Plugin(id=plugin_id, name=plugin_id.rsplit("/", 1)[-1]))
 
 

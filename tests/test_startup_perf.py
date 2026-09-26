@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import pytest
 
-from app import _hf_bootstrap as boot
+from ziro import _hf_bootstrap as boot
 from ziro.core.embeddings import EmbState, EmbeddingsProvider
 
 

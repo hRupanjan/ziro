@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 import pytest
-from deepeval import assert_test
+from deepeval import assert_test  # type: ignore[attr-defined]  # bound at runtime by deepeval._expose_public_api
 from deepeval.dataset import EvaluationDataset, Golden
 from deepeval.test_case import LLMTestCase, ToolCall
 
@@ -32,7 +32,10 @@ def test_ziro_agent(golden: Golden):
     # expected_tools; runs before the LLM-judge metrics so a wrong tool set
     # fails cheap. No judge call: ToolCorrectnessMetric compares name sets.
     if golden.expected_tools:
-        called = [ToolCall(name=n) for n in ziro_app.tools_called_from_trace()]
+        called = [
+            ToolCall(name=n, input_parameters=None)  # mypy sees the aliased field as required
+            for n in ziro_app.tools_called_from_trace()
+        ]
         assert_test(
             test_case=LLMTestCase(
                 input=golden.input,

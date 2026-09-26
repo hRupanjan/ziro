@@ -12,6 +12,7 @@ def test_clear_on_resume_helper(tmp_path: Path):
     ws = tmp_path / "proj"
     ws.mkdir()
     resolved, _ = sc.resolve_scratch_path("tmp://f.txt", "t1", ws)
+    assert resolved is not None
     resolved.parent.mkdir(parents=True, exist_ok=True)
     resolved.write_bytes(b"data")
 

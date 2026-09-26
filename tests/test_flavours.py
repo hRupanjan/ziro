@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import cast
 
 import pytest
 
+from ziro.capabilities.manager import CapabilityManager
 from ziro.core import agent_profiles as ap
 from ziro.core.flavours import FlavourManifest, load_flavour
 
@@ -133,7 +135,9 @@ def test_apply_flavour_order_and_swap() -> None:
         model="m", reasoning_effort="low",
     )
     session, manager = _StubSession(), _StubManager(ready=True)
-    result = asyncio.run(apply_flavour(man, session, manager, mode="auto"))
+    result = asyncio.run(
+        apply_flavour(man, session, cast(CapabilityManager, manager), mode="auto")
+    )
     assert manager.overrides == [("researcher", "guardrails_policy.yaml", "enabled", False)]
     assert [a[0] for a in manager.added] == ["webfetch", "shell"]
     # agent swap first, then model + effort (C9)
@@ -149,7 +153,7 @@ def test_apply_flavour_unavailable_capability_still_swaps() -> None:
         capabilities=("voice-local",),
     )
     session, manager = _StubSession(), _StubManager(ready=False)  # guided / not ready
-    result = asyncio.run(apply_flavour(man, session, manager))
+    result = asyncio.run(apply_flavour(man, session, cast(CapabilityManager, manager)))
     assert result.pending == ["voice-local"]
     assert ("agent", "default") in session.calls  # swap still happened (no hard-fail)
 

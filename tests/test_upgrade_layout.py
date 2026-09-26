@@ -229,7 +229,11 @@ def test_unmanaged_installs_keep_the_in_place_upgrade(
     assert not upgrade._is_managed()
 
     called: list[list[str]] = []
-    monkeypatch.setattr(upgrade, "_pip_in_place", lambda: called.append([]) or 0)
+    def _pip_in_place() -> int:
+        called.append([])
+        return 0
+
+    monkeypatch.setattr(upgrade, "_pip_in_place", _pip_in_place)
     with pytest.raises(SystemExit) as exc:
         upgrade.main([])
     assert exc.value.code == 0
