@@ -1104,6 +1104,16 @@ class TurnRunner:
                 "different approach."
             )
         )
+        # Record the notice in the thread, as the agent's message. Returned only,
+        # it showed on screen but the next turn's model never saw it and the
+        # checkpoint's last message stayed a tool result (an eval scored the
+        # turn as an empty reply).
+        try:
+            await self.graph.aupdate_state(  # type: ignore[union-attr]
+                self._config, {"messages": [notice]}, as_node="agent"
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("could not persist the recursion-limit notice: {}", exc)
         return {"messages": [*messages, notice], "recursion_limited": True}
 
     async def _invoke(
