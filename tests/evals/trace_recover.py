@@ -18,6 +18,10 @@ _SKILL_PATH = re.compile(r"\bskills[/\\]+([\w-]+)[/\\]")
 # What search_skills returns: full SKILL.md bodies (frontmatter first) plus an
 # "Available references for 'id'" footer per matched skill.
 _SURFACED = re.compile(r"(?m)^---\s*\nname:\s*([\w-]+)|Available references for '([\w-]+)'")
+# load_skill_ref's decline strings (ziro/rag/retriever.py). A call that got one
+# of these did not use the skill: seen live, load_skill_ref(skill_name="memory")
+# fumbling a memory recall where no such skill exists.
+_LOAD_FAILED = re.compile(r"Invalid |Skill '|File '.*' not found in skill|Error reading file:")
 
 
 def normalize_messages(messages: list) -> Trajectory:
@@ -28,6 +32,7 @@ def normalize_messages(messages: list) -> Trajectory:
     # ToolMessage.name is not always set (seen None live), so find a
     # search_skills result by the id of the call that produced it.
     search_ids: set[str] = set()
+    loads: dict[str, str] = {}  # load_skill_ref call id -> skill_name
     for m in messages:
         calls = getattr(m, "tool_calls", None) or []
         for c in calls:
@@ -38,12 +43,15 @@ def normalize_messages(messages: list) -> Trajectory:
             call_id = c.get("id") if isinstance(c, dict) else getattr(c, "id", None)
             if name == "search_skills" and call_id:
                 search_ids.add(call_id)
-            if name == "load_skill_ref" and args.get("skill_name"):
-                used.add(args["skill_name"])
+            if name == "load_skill_ref" and args.get("skill_name") and call_id:
+                loads[call_id] = args["skill_name"]
             used.update(_SKILL_PATH.findall(json.dumps(args)))
         content = getattr(m, "content", None)
-        if getattr(m, "type", None) == "tool" and getattr(m, "tool_call_id", None) in search_ids:
+        tcid = getattr(m, "tool_call_id", None) if getattr(m, "type", None) == "tool" else None
+        if tcid in search_ids:
             surfaced.update(a or b for a, b in _SURFACED.findall(str(content)))
+        elif tcid in loads and not _LOAD_FAILED.match(str(content)):
+            used.add(loads[tcid])
         if (
             isinstance(content, str)
             and content.strip()

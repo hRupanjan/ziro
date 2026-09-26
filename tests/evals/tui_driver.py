@@ -229,15 +229,19 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     # Turn boundary = the busy spinner's rising then falling edge. It appears once
     # the agent starts working and clears when it is done; that clear is the only
     # reliable "turn finished" signal on the resumed thread.
+    # A turn may raise its own ceiling ("timeout": seconds): building a document
+    # (search skill, write a script, run it, verify) outlasts the 120s default,
+    # and a turn cut short is captured mid-build.
+    done_ms = str(max(int(_TIMEOUT_MS), int(turn.get("timeout", 0)) * 1000))
     _su("wait", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
-    if _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False) != 0:
+    if _su("wait", "text", _BUSY, "--not", "--timeout", done_ms, check=False) != 0:
         row["status"] = "error"
     if _deny_open_modals():
         # The agent asked for an approval the golden did not script. Record it
         # as a HITL failure; the denial lets the turn finish on its own terms.
         row["hitl_ok"] = False
         row["unexpected_prompt"] = True
-        _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False)
+        _su("wait", "text", _BUSY, "--not", "--timeout", done_ms, check=False)
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
         row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0

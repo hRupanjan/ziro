@@ -131,7 +131,10 @@ def test_normalize_extracts_used_and_surfaced_skills():
             {"name": "load_skill_ref", "args": {"skill_name": "docx", "filename": "a.md"}, "id": "2"},
             {"name": "run_shell", "args": {"command": r"python skills\xlsx\scripts\recalc.py"}, "id": "3"},
             {"name": "run_shell", "args": {"command": "cat my_skills/foo/x"}, "id": "4"},
+            {"name": "load_skill_ref", "args": {"skill_name": "memory", "filename": "t"}, "id": "5"},
         ]),
+        ToolMessage(content="# docx reference", tool_call_id="2"),
+        ToolMessage(content="File 't' not found in skill 'memory'.", tool_call_id="5"),
         AIMessage(content="done"),
     ]
     t = normalize_messages(msgs)

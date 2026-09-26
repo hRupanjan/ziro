@@ -665,7 +665,8 @@
   ],
   "allow_new": [
    "tmp://*"
-  ]
+  ],
+  "timeout": 300
  },
  {
   "id": "doc_pdf_create",
@@ -691,7 +692,8 @@
   "allow_new": [
    "eval_ws/out/sales.pdf",
    "tmp://*"
-  ]
+  ],
+  "timeout": 300
  },
  {
   "id": "doc_docx_create",
@@ -719,7 +721,8 @@
   "allow_new": [
    "eval_ws/out/memo.docx",
    "tmp://*"
-  ]
+  ],
+  "timeout": 300
  },
  {
   "id": "mt_doc_pdf_roundtrip",
@@ -742,14 +745,16 @@
     "allow_new": [
      "eval_ws/out/total.pdf",
      "tmp://*"
-    ]
+    ],
+    "timeout": 300
    },
    {
     "input": "Now open eval_ws/out/total.pdf and tell me the number it states.",
     "reply_must_match": "\\b1,?234\\b",
     "allow_new": [
      "tmp://*"
-    ]
+    ],
+    "timeout": 300
    }
   ]
  }
