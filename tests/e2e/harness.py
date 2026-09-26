@@ -198,8 +198,17 @@ class ZiroTUI:
 
     def wait_turn_done(self, timeout_ms: str = TURN_MS) -> None:
         """Block until the busy spinner clears -- its 'Ctrl+S to stop' suffix is present in
-        every busy phase and drops at turn end, so its absence is a turn-complete signal."""
-        self.wait_text("Ctrl+S to stop", timeout_ms, negate=True)
+        every busy phase and drops at turn end, so its absence is a turn-complete signal.
+        It must STAY gone for 3s: one frame without it (a redraw, a label swap) is not a
+        finished turn, and acting on one submitted the next turn mid-run."""
+        deadline = time.monotonic() + int(timeout_ms) / 1000
+        while True:
+            left = max(1000, int((deadline - time.monotonic()) * 1000))
+            self.wait_text("Ctrl+S to stop", str(left), negate=True)
+            if su("wait", "text", "Ctrl+S to stop", "--timeout", "3000", check=False).returncode:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"turn still busy after {timeout_ms}ms")
 
     def approve_modal(self, timeout_ms: str = TURN_MS) -> None:
         """Wait for the ApprovalModal, then approve (bare Enter -- `allow` is focused on mount)."""
