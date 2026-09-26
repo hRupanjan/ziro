@@ -897,7 +897,10 @@ def make_shell_tool(cfg: ShellConfig):
         and do not ``cd "$ZIRO_SCRATCH"``: relative paths the script writes then
         land in the project, where deliverables belong. Under bash (the default,
         also on Windows) discard output with ``/dev/null``: ``2>nul`` is a cmd.exe
-        idiom that bash turns into a stray file named ``nul``.
+        idiom that bash turns into a stray file named ``nul``. Install a package a
+        task needs into scratch, never globally: ``npm install --prefix
+        "$ZIRO_SCRATCH" <pkg>`` (a script in scratch resolves it), or ``pip install
+        --target "$ZIRO_SCRATCH/py" <pkg>`` with ``PYTHONPATH="$ZIRO_SCRATCH/py"``.
 
         Set ``background=True`` for a long-running command (dev server, watcher)
         you want to poll rather than block on: it returns a handle at once, and you

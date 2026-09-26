@@ -54,7 +54,7 @@ python scripts/accept_changes.py input.docx output.docx
 
 ## Creating New Documents
 
-Generate .docx files with JavaScript, then validate. Install: `npm install -g docx`
+Generate .docx files with JavaScript, then validate. Write the script to `tmp://build.js`, install `docx` beside it only if `node -e "require('docx')"` fails (`npm install --prefix "$ZIRO_SCRATCH" docx`, never `-g`), and run it from the project root: `node "$ZIRO_SCRATCH/build.js"`.
 
 ### Setup
 ```javascript
@@ -584,6 +584,6 @@ After running `comment.py` (see Step 2), add markers to document.xml. For replie
 ## Dependencies
 
 - **pandoc**: Text extraction
-- **docx**: `npm install -g docx` (new documents)
+- **docx**: `npm install --prefix "$ZIRO_SCRATCH" docx` (new documents; scratch-local, not global)
 - **LibreOffice**: PDF conversion (auto-configured for sandboxed environments via `scripts/office/soffice.py`)
 - **Poppler**: `pdftoppm` for images
