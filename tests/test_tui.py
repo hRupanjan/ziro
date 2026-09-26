@@ -909,6 +909,19 @@ async def test_working_indicator_toggles_display():
         assert wi.display is False
 
 
+async def test_busy_change_keeps_the_started_label():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import WorkingIndicator
+
+        wi = app.query_one(WorkingIndicator)
+        wi.start("Agent working…  ·  Ctrl+S to stop")
+        app.store.busy = True  # what the BusyChanged that _drive posts does
+        await pilot.pause()
+        assert "Ctrl+S to stop" in str(wi.render())
+
+
 async def test_slash_suggestions_show_and_tab_completes():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

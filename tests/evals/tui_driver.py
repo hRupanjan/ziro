@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
 import zipfile
 from pathlib import Path
@@ -61,6 +62,7 @@ _MODAL_ANCHORS = {
     "plan": os.getenv("ZIRO_EVAL_PLAN_ANCHOR", "Review plan"),
 }
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
+_BUSY_SETTLE_MS = "3000"  # busy anchor must stay gone this long to end a turn
 _EXIT_TIMEOUT_MS = "30000"  # graceful /quit, including the Langfuse flush
 
 # Ruling 3: approve/deny keys are env-overridable.
@@ -203,6 +205,22 @@ def _snapshot(tid: str) -> set[str]:
     return seen
 
 
+def _busy_cleared(timeout_ms: str) -> bool:
+    """Wait for the busy anchor to clear AND stay clear. One frame without it
+    is not a finished turn: a redraw or a spinner label swap can drop it while
+    the agent still works (seen live: the driver moved on mid-turn and its
+    /quit cancelled the run, leaving an empty reply). False on timeout."""
+    deadline = time.monotonic() + int(timeout_ms) / 1000
+    while True:
+        left = str(max(1000, int((deadline - time.monotonic()) * 1000)))
+        if _su("wait", "text", _BUSY, "--not", "--timeout", left, check=False) != 0:
+            return False
+        if _su("wait", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False) != 0:
+            return True  # stayed gone for the settle window
+        if time.monotonic() >= deadline:
+            return False
+
+
 def _drive_turn(turn: dict, tid: str) -> dict:
     row: dict = {"hitl_seen": False, "hitl_ok": True, "snapshot_ok": None, "status": "ok"}
     # Opt-in: a non-isolated walk covers the whole repo, so pay for it only
@@ -234,14 +252,14 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     # and a turn cut short is captured mid-build.
     done_ms = str(max(int(_TIMEOUT_MS), int(turn.get("timeout", 0)) * 1000))
     _su("wait", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
-    if _su("wait", "text", _BUSY, "--not", "--timeout", done_ms, check=False) != 0:
+    if not _busy_cleared(done_ms):
         row["status"] = "error"
     if _deny_open_modals():
         # The agent asked for an approval the golden did not script. Record it
         # as a HITL failure; the denial lets the turn finish on its own terms.
         row["hitl_ok"] = False
         row["unexpected_prompt"] = True
-        _su("wait", "text", _BUSY, "--not", "--timeout", done_ms, check=False)
+        _busy_cleared(done_ms)
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
         row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0

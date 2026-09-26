@@ -490,7 +490,11 @@ class WorkingIndicator(Static):
         """Start/stop the spinner when the store's busy flag changes."""
         def _on_busy(_value: object) -> None:
             if store.busy:
-                self.start()
+                # Keep the label the caller started with: _drive shows "... Ctrl+S
+                # to stop" and then posts BusyChanged; restarting with the default
+                # label here hid the stop hint mid-turn (and with it the eval
+                # driver's busy anchor, which then quit a live turn).
+                self.start(self._label)
             else:
                 self.stop()
         self.watch(store, "busy", _on_busy, init=False)

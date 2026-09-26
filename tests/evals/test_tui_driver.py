@@ -51,3 +51,23 @@ def test_snapshot_and_resolve_cover_workspace_and_scratch(tmp_path, monkeypatch)
     assert tui_driver._resolve("tmp://notes.md", tid) == sub / "notes.md"
     assert tui_driver._resolve("tmp://nope", tid) is None
     assert tui_driver._resolve("eval_ws/out.pdf", tid) == ws / "eval_ws" / "out.pdf"
+
+
+def test_busy_cleared_ignores_a_one_frame_gap(monkeypatch):
+    # Scripted shell-use results: anchor gone (0), then back within the settle
+    # window (0 = found), then gone (0), then stays gone (1 = not found).
+    calls = []
+    results = iter([0, 0, 0, 1])
+
+    def fake_su(*args, check=True):
+        calls.append(args)
+        return next(results)
+
+    monkeypatch.setattr(tui_driver, "_su", fake_su)
+    assert tui_driver._busy_cleared("60000") is True
+    assert len(calls) == 4  # did not stop at the first gap
+
+
+def test_busy_cleared_times_out(monkeypatch):
+    monkeypatch.setattr(tui_driver, "_su", lambda *a, check=True: 1)  # never clears
+    assert tui_driver._busy_cleared("1000") is False
