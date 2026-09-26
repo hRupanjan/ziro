@@ -182,7 +182,23 @@ class ZiroTUI:
         turns need a larger timeout_ms (~240000)."""
         assert answer not in prompt, f"echo trap: {answer!r} is in the prompt"
         su("submit", prompt)
-        su("wait", "text", answer, "--timeout", timeout_ms)
+        # Anywhere on screen, `answer` can match text that is not this turn's
+        # reply: a short number in the header's token counter ("21K / 988K"), or
+        # an earlier turn's answer still visible. Either ended the wait early and
+        # the next prompt landed mid-turn. So wait for the turn itself (busy
+        # rises, then settles), and look for the answer only below this prompt.
+        su("wait", "text", "Ctrl+S to stop", "--timeout", "30000", check=False)
+        self.wait_turn_done(timeout_ms)
+        mark = prompt[:40]  # one screen line, so it survives the transcript's wrapping
+        deadline = time.monotonic() + int(timeout_ms) / 1000
+        while True:
+            screen = self.screen()
+            tail = screen[screen.rfind(mark):] if mark in screen else ""
+            if answer in tail:
+                return
+            assert time.monotonic() < deadline, (
+                f"{answer!r} not in the reply to {prompt!r}; screen tail:\n{tail[-600:]}")
+            time.sleep(1)
 
     def wait_text(self, text: str, timeout_ms: str = TURN_MS, *, negate: bool = False) -> None:
         """Block until `text` appears (or disappears, negate=True) on screen."""

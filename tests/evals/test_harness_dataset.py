@@ -41,6 +41,7 @@ def test_checks_well_formed():
             assert set(spec) <= _FILE_KEYS, spec
             assert spec["path"].startswith(("eval_ws/", "tmp://"))
         assert isinstance(t.get("timeout", 0), int)
+        assert isinstance(t.get("recursion_limit", 0), int)
         for key in ("allow_new", "expect_skills", "expect_skills_surfaced", "forbidden_skills"):
             if key in t:
                 assert isinstance(t[key], list) and all(isinstance(x, str) for x in t[key]), key

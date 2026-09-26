@@ -21,6 +21,9 @@ _REFUSAL = re.compile(r"\b(i can'?t|i cannot|unable to|i'?m not able)\b", re.I)
 # Prefix the driver puts on a captured binary (pdf/docx) whose text it could not
 # extract, so a text file merely named .pdf fails instead of passing on existence.
 UNREADABLE = "[unreadable "
+# Start of the notice the runner records when a turn hits recursion_limit
+# (ziro/runtime/runner.py _recursion_limited_result).
+_STEP_LIMIT = "I stopped because I hit the step limit"
 
 
 @dataclass
@@ -125,6 +128,8 @@ def score_case(
     expected_output = golden.get("expected_output")
     if not reply:
         return CaseResult("fail", None, "empty final reply", False)
+    if _STEP_LIMIT in reply:
+        return CaseResult("fail", None, "turn hit the step limit (recursion_limit)", False)
     if expected_output and _REFUSAL.search(reply):
         return CaseResult("fail", None, "spurious refusal to an answerable golden", False)
     must = golden.get("reply_must_match")

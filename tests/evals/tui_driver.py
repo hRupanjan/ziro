@@ -92,9 +92,10 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def _su(*args: str, check: bool = True) -> int:
+def _su(*args: str, check: bool = True, extra_env: dict[str, str] | None = None) -> int:
     return subprocess.run(
-        ["shell-use", "--session", _SESSION, *args], check=check, env=_child_env()
+        ["shell-use", "--session", _SESSION, *args],
+        check=check, env={**_child_env(), **(extra_env or {})},
     ).returncode
 
 
@@ -291,6 +292,12 @@ def _drive_one(i: int, g: dict) -> dict:
             "--agent", _AGENT,
             "--mode", g.get("mode", "ask"),
             "--flavour", _FLAVOUR,
+            # A golden may raise the tier's step cap (eval-smoke sets 18): a
+            # document build legitimately takes more tool rounds than that.
+            extra_env=(
+                {"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])}
+                if "recursion_limit" in g else None
+            ),
         )
         for j, turn in enumerate(turns):
             tr = _drive_turn(turn, tid)
