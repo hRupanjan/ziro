@@ -152,16 +152,15 @@ def _make_runner(monkeypatch, *, profile=None):
     return r
 
 
-def _intr_request(**kw) -> InterruptRequest:
-    base = dict(
-        kind=InterruptKind.TOOL_PERMISSION,
-        reason="Approve tool call: run_shell",
-        payload={"tool": "run_shell"},
-        options=["allow", "deny"],
-        default_action="deny",
-    )
-    base.update(kw)
-    return InterruptRequest(**base)
+def _intr_request(**kw: object) -> InterruptRequest:
+    return InterruptRequest.model_validate({
+        "kind": InterruptKind.TOOL_PERMISSION,
+        "reason": "Approve tool call: run_shell",
+        "payload": {"tool": "run_shell"},
+        "options": ["allow", "deny"],
+        "default_action": "deny",
+        **kw,
+    })
 
 
 # ---------------------------------------------------------------------------

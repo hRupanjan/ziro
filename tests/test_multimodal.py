@@ -206,9 +206,13 @@ def test_build_vision_model_list_content(monkeypatch, png_file: Path):
     hm = build_human_message("describe", [str(png_file)], "vision-model", cfg)
     assert isinstance(hm, HumanMessage)
     assert isinstance(hm.content, list)
-    assert hm.content[0]["type"] == "text"
-    assert hm.content[0]["text"] == "describe"
-    assert hm.content[1]["type"] == "image_url"
+    first = hm.content[0]
+    assert isinstance(first, dict)
+    assert first["type"] == "text"
+    assert first["text"] == "describe"
+    second = hm.content[1]
+    assert isinstance(second, dict)
+    assert second["type"] == "image_url"
 
 
 def test_build_text_only_model_drops_image(monkeypatch, png_file: Path):

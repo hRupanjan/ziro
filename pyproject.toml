@@ -132,6 +132,16 @@ markers = [
 [tool.mypy]
 mypy_path = "tests/evals"
 explicit_package_bases = true
+# Not type-checked: the vendored document skills' helper scripts (docx, pptx,
+# xlsx, pdf) are third-party code run by the agent in a subprocess, importing
+# untyped libs (lxml, defusedxml, openpyxl) and each other as script siblings.
+# The first-party pdf-report skill IS checked. tmp/ is local scratch.
+exclude = ['^skills/(docx|pptx|xlsx|pdf)/scripts/', '^tmp/']
+
+[[tool.mypy.overrides]]
+# reportlab ships no type information; pdf-report's template imports it.
+module = ["reportlab", "reportlab.*"]
+ignore_missing_imports = true
 
 [build-system]
 requires = ["hatchling", "hatch-vcs"]

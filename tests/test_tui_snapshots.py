@@ -10,11 +10,14 @@ import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
 from app.tui.app import ZiroTUI
+
+if TYPE_CHECKING:
+    from ziro.runtime.runner import TurnRunner
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +85,7 @@ class _SnapRunner:
 
 def snap_app_factory(runner: Any | None = None) -> ZiroTUI:
     """A ZiroTUI wired to a deterministic runner, carbon theme pinned."""
-    return ZiroTUI(runner or _SnapRunner(), initial_theme="carbon")
+    return ZiroTUI(cast("TurnRunner", runner or _SnapRunner()), initial_theme="carbon")
 
 
 def test_idle_ui(snap_compare):

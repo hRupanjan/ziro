@@ -21,9 +21,11 @@ def _runner_with(policy: SpawnPolicy) -> _FakeRunner:
 def _spy_writes(monkeypatch, app) -> list:
     writes: list = []
     log = app.query_one(TranscriptLog)
-    monkeypatch.setattr(
-        log, "write", lambda *a, **k: (writes.append(str(a[0]) if a else ""), log)[1]
-    )
+    def _write(*a: object, **k: object) -> TranscriptLog:
+        writes.append(str(a[0]) if a else "")
+        return log
+
+    monkeypatch.setattr(log, "write", _write)
     return writes
 
 
