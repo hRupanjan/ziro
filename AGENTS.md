@@ -70,6 +70,7 @@ python -m app.cli.show_graph               # visualize graph (ASCII; --format me
 python -m app.tui.demo                     # scripted TUI demo (torch-free); textual serve for live browser demo
 mypy .                                     # type check
 uv run pytest tests/e2e -m e2e             # local-only PTY e2e (shell-use + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
+ZIRO_E2E_BIN=installed uv run pytest tests/e2e -m e2e   # same, against the installed `ziro` on PATH (default: this checkout via uv run)
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
 ```
