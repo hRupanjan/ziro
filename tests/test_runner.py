@@ -583,3 +583,27 @@ class _FakeHuman:
 
 def _deny(req):
     return InterruptResponse(action="deny", source="auto_deny")
+
+
+async def test_recursion_limit_notice_is_persisted(monkeypatch):
+    from langgraph.errors import GraphRecursionError
+
+    class _LimitGraph:
+        def __init__(self):
+            self.updates = []
+
+        async def ainvoke(self, invoke_input, config=None):
+            raise GraphRecursionError("limit")
+
+        async def aget_state(self, config):
+            return types.SimpleNamespace(values={"messages": []})
+
+        async def aupdate_state(self, config, values, as_node=None):
+            self.updates.append((values, as_node))
+
+    r = _make_runner(monkeypatch)
+    r.graph = _LimitGraph()
+    res = await r.run_turn(_FakeHuman("hi"), renderer=lambda req: None)
+    assert "step limit" in res.reply
+    [(values, as_node)] = r.graph.updates
+    assert as_node == "agent" and "step limit" in values["messages"][0].content

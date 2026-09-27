@@ -245,10 +245,27 @@ class TranscriptLog(RichLog):
         kwargs.setdefault("markup", True)
         kwargs.setdefault("wrap", True)
         super().__init__(*args, **kwargs)
+        # Following the bottom is STATE, not geometry. The live tail below this
+        # log grows while a reply streams, shrinking this viewport without moving
+        # scroll_y, so "scroll_y >= max_scroll_y" read False mid-turn and the
+        # final reply was written below the fold (seen in e2e: reply in the
+        # checkpoint, not on screen until a terminal resize).
+        self._follow = True
 
     def _at_bottom(self) -> bool:
-        """True when the view is pinned to (or has never left) the bottom."""
-        return self.scroll_offset.y >= self.max_scroll_y - 1
+        """True while the reader follows the bottom (has not scrolled up)."""
+        return self._follow
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        # A scroll (the reader's, or our own pin) decides following; a viewport
+        # resize does not move scroll_y, so it cannot fake a scroll-up.
+        self._follow = new_value >= self.max_scroll_y - 1
+
+    def on_resize(self, event: events.Resize) -> None:
+        super().on_resize(event)
+        if self._follow:
+            self._pin_bottom()
 
     def _pin_bottom(self) -> None:
         """Jump to the bottom NOW.
@@ -490,7 +507,11 @@ class WorkingIndicator(Static):
         """Start/stop the spinner when the store's busy flag changes."""
         def _on_busy(_value: object) -> None:
             if store.busy:
-                self.start()
+                # Keep the label the caller started with: _drive shows "... Ctrl+S
+                # to stop" and then posts BusyChanged; restarting with the default
+                # label here hid the stop hint mid-turn (and with it the eval
+                # driver's busy anchor, which then quit a live turn).
+                self.start(self._label)
             else:
                 self.stop()
         self.watch(store, "busy", _on_busy, init=False)

@@ -1,0 +1,81 @@
+import zipfile
+from pathlib import Path
+
+import tui_driver
+from cascade import UNREADABLE
+
+_BRIEF = Path(__file__).with_name("fixtures") / "eval_ws" / "brief.pdf"
+
+
+def test_read_extracts_pdf_and_docx_text(tmp_path):
+    assert "ORCHID-7741" in tui_driver._read(_BRIEF)
+    doc = tmp_path / "m.docx"
+    with zipfile.ZipFile(doc, "w") as z:
+        z.writestr("word/document.xml",
+                   "<w:body><w:p><w:r><w:t>Launch &amp; memo</w:t></w:r></w:p>"
+                   "<w:p><w:r><w:t>BLUEHERON</w:t></w:r></w:p></w:body>")
+    assert tui_driver._read(doc).split() == ["Launch", "&", "memo", "BLUEHERON"]
+
+
+def test_read_marks_fake_documents_unreadable(tmp_path):
+    for name in ("fake.pdf", "fake.docx"):
+        f = tmp_path / name
+        f.write_text("just text, wrong format", encoding="utf-8")
+        assert tui_driver._read(f).startswith(UNREADABLE)
+
+
+def test_snapshot_and_resolve_cover_workspace_and_scratch(tmp_path, monkeypatch):
+    ws = tmp_path / "ws"
+    temp = tmp_path / "temp"
+    (ws / "eval_ws").mkdir(parents=True)
+    (ws / ".ziro").mkdir()
+    (ws / ".ziro" / "ckpt.db").write_text("x")
+    monkeypatch.setattr(tui_driver, "_WS_ROOT", ws)
+    monkeypatch.setattr("tempfile.tempdir", str(temp))
+    from ziro.core.paths import resolve_scratch_dir
+
+    tid = "abc123"
+    own = resolve_scratch_dir(tid, ws)
+    sub = own.with_name(f"{tid}--researcher")
+    other = own.with_name("otherthread")
+    for d in (own, sub, other):
+        d.mkdir(parents=True)
+    before = tui_driver._snapshot(tid)
+    (ws / "eval_ws" / "out.pdf").write_text("x")
+    (own / "draft.py").write_text("x")
+    (sub / "notes.md").write_text("y")
+    (other / "leak.txt").write_text("z")
+    assert tui_driver._snapshot(tid) - before == {
+        "eval_ws/out.pdf", "tmp://draft.py", "tmp://notes.md"
+    }
+    assert tui_driver._resolve("tmp://notes.md", tid) == sub / "notes.md"
+    assert tui_driver._resolve("tmp://nope", tid) is None
+    assert tui_driver._resolve("eval_ws/out.pdf", tid) == ws / "eval_ws" / "out.pdf"
+
+
+def test_busy_cleared_ignores_a_one_frame_gap(monkeypatch):
+    # Scripted shell-use results: anchor gone (0), then back within the settle
+    # window (0 = found), then gone (0), then stays gone (1 = not found).
+    calls = []
+    results = iter([0, 0, 0, 1])
+
+    def fake_su(*args, check=True):
+        calls.append(args)
+        return next(results)
+
+    monkeypatch.setattr(tui_driver, "_su", fake_su)
+    assert tui_driver._busy_cleared("60000") is True
+    assert len(calls) == 4  # did not stop at the first gap
+
+
+def test_busy_cleared_times_out(monkeypatch):
+    monkeypatch.setattr(tui_driver, "_su", lambda *a, check=True: 1)  # never clears
+    assert tui_driver._busy_cleared("1000") is False
+
+
+def test_busy_cleared_dead_session_is_not_a_finished_turn(monkeypatch):
+    # Anchor gone (0), then the settle wait fails with 3 (no session): that is
+    # shell-use breaking, not the anchor staying gone.
+    results = iter([0, 3])
+    monkeypatch.setattr(tui_driver, "_su", lambda *a, check=True: next(results))
+    assert tui_driver._busy_cleared("60000") is False

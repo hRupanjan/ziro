@@ -205,7 +205,23 @@ class ZiroTUI:
         turns need a larger timeout_ms (~240000)."""
         assert answer not in prompt, f"echo trap: {answer!r} is in the prompt"
         su("submit", prompt)
-        su("wait", "text", answer, "--timeout", timeout_ms)
+        # Anywhere on screen, `answer` can match text that is not this turn's
+        # reply: a short number in the header's token counter ("21K / 988K"), or
+        # an earlier turn's answer still visible. Either ended the wait early and
+        # the next prompt landed mid-turn. So wait for the turn itself (busy
+        # rises, then settles), and look for the answer only below this prompt.
+        su("wait", "text", "Ctrl+S to stop", "--timeout", "30000", check=False)
+        self.wait_turn_done(timeout_ms)
+        mark = prompt[:40]  # one screen line, so it survives the transcript's wrapping
+        deadline = time.monotonic() + int(timeout_ms) / 1000
+        while True:
+            screen = self.screen()
+            tail = screen[screen.rfind(mark):] if mark in screen else ""
+            if answer in tail:
+                return
+            assert time.monotonic() < deadline, (
+                f"{answer!r} not in the reply to {prompt!r}; screen tail:\n{tail[-600:]}")
+            time.sleep(1)
 
     def wait_text(self, text: str, timeout_ms: str = TURN_MS, *, negate: bool = False) -> None:
         """Block until `text` appears (or disappears, negate=True) on screen."""
@@ -221,8 +237,20 @@ class ZiroTUI:
 
     def wait_turn_done(self, timeout_ms: str = TURN_MS) -> None:
         """Block until the busy spinner clears -- its 'Ctrl+S to stop' suffix is present in
-        every busy phase and drops at turn end, so its absence is a turn-complete signal."""
-        self.wait_text("Ctrl+S to stop", timeout_ms, negate=True)
+        every busy phase and drops at turn end, so its absence is a turn-complete signal.
+        It must STAY gone for 3s: one frame without it (a redraw, a label swap) is not a
+        finished turn, and acting on one submitted the next turn mid-run."""
+        deadline = time.monotonic() + int(timeout_ms) / 1000
+        while True:
+            left = max(1000, int((deadline - time.monotonic()) * 1000))
+            self.wait_text("Ctrl+S to stop", str(left), negate=True)
+            cp = su("wait", "text", "Ctrl+S to stop", "--timeout", "3000", check=False)
+            if cp.returncode == 1:  # timed out: stayed gone for the settle window
+                return
+            if cp.returncode != 0:  # 2 = bad args, 3 = no session: not a finished turn
+                raise AssertionError(f"shell-use wait failed ({cp.returncode}): {cp.stderr.strip()}")
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"turn still busy after {timeout_ms}ms")
 
     def approve_modal(self, timeout_ms: str = TURN_MS) -> None:
         """Wait for the ApprovalModal, then approve (bare Enter -- `allow` is focused on mount)."""

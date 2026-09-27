@@ -10,7 +10,7 @@ from goldens import load_goldens
 _HERE = Path(__file__).parent
 _DS = _HERE / ".dataset_harness.json"
 _FIXTURE = _HERE / "fixtures"
-_FILE_KEYS = {"path", "equals", "contains", "not_contains", "absent"}
+_FILE_KEYS = {"path", "equals", "contains", "not_contains", "absent", "matches"}
 
 
 def _turns():
@@ -39,7 +39,20 @@ def test_checks_well_formed():
                 assert t[key].isprintable(), f"control char in {key}: {t[key]!r}"
         for spec in t.get("expect_files") or []:
             assert set(spec) <= _FILE_KEYS, spec
-            assert spec["path"].startswith("eval_ws/")
+            assert spec["path"].startswith(("eval_ws/", "tmp://"))
+            for rx in spec.get("matches") or []:
+                re.compile(rx)
+                assert rx.isprintable(), f"control char in matches: {rx!r}"
+        assert isinstance(t.get("timeout", 0), int)
+        assert isinstance(t.get("recursion_limit", 0), int)
+        for key in ("allow_new", "expect_skills", "expect_skills_surfaced", "forbidden_skills"):
+            if key in t:
+                assert isinstance(t[key], list) and all(isinstance(x, str) for x in t[key]), key
+        for skill, rxs in (t.get("expect_skills_followed") or {}).items():
+            assert isinstance(skill, str) and rxs, skill
+            for rx in rxs:
+                re.compile(rx)
+                assert rx.isprintable(), f"control char in expect_skills_followed: {rx!r}"
 
 
 def test_referenced_fixture_files_exist():

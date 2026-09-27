@@ -6,20 +6,60 @@ that list back from the durable checkpointer by thread id."""
 
 from __future__ import annotations
 
+import re
+
 from cascade import Trajectory
 from ziro.memory.checkpointer import get_checkpointer
+
+# A tool arg pointing into a skill dir (running skills/pdf/scripts/x.py). Only
+# path-like args count: free text (write_file content, a grep pattern) that
+# merely mentions skills/<id>/ is not use of the skill.
+_SKILL_PATH = re.compile(r"\bskills[/\\]+([\w-]+)[/\\]")
+_PATH_ARGS = ("path", "command", "cwd")
+# Discovery, not action: their args are queries and names, not the work done.
+_NOT_ACTIONS = {"search_skills", "search_tools", "load_skill_ref", "load_tools"}
+# What search_skills returns: full SKILL.md bodies (frontmatter first) plus an
+# "Available references for 'id'" footer per matched skill.
+_SURFACED = re.compile(r"(?m)^---\s*\nname:\s*([\w-]+)|Available references for '([\w-]+)'")
+# load_skill_ref's decline strings (ziro/rag/retriever.py). A call that got one
+# of these did not use the skill: seen live, load_skill_ref(skill_name="memory")
+# fumbling a memory recall where no such skill exists.
+_LOAD_FAILED = re.compile(r"Invalid |Skill '|File '.*' not found in skill|Error reading file:")
 
 
 def normalize_messages(messages: list) -> Trajectory:
     tool_names: list[str] = []
     final_reply = ""
+    used: set[str] = set()
+    surfaced: set[str] = set()
+    # ToolMessage.name is not always set (seen None live), so find a
+    # search_skills result by the id of the call that produced it.
+    search_ids: set[str] = set()
+    loads: dict[str, str] = {}  # load_skill_ref call id -> skill_name
+    actions: list[str] = []
     for m in messages:
         calls = getattr(m, "tool_calls", None) or []
         for c in calls:
             name = c.get("name") if isinstance(c, dict) else getattr(c, "name", None)
+            args = (c.get("args") if isinstance(c, dict) else getattr(c, "args", None)) or {}
             if name:
                 tool_names.append(name)
+            call_id = c.get("id") if isinstance(c, dict) else getattr(c, "id", None)
+            if name == "search_skills" and call_id:
+                search_ids.add(call_id)
+            if name == "load_skill_ref" and args.get("skill_name") and call_id:
+                loads[call_id] = args["skill_name"]
+            for key in _PATH_ARGS:
+                if isinstance(args.get(key), str):
+                    used.update(_SKILL_PATH.findall(args[key]))
+            if name not in _NOT_ACTIONS:
+                actions.extend(v for v in args.values() if isinstance(v, str))
         content = getattr(m, "content", None)
+        tcid = getattr(m, "tool_call_id", None) if getattr(m, "type", None) == "tool" else None
+        if tcid in search_ids:
+            surfaced.update(a or b for a, b in _SURFACED.findall(str(content)))
+        elif tcid in loads and not _LOAD_FAILED.match(str(content)):
+            used.add(loads[tcid])
         if (
             isinstance(content, str)
             and content.strip()
@@ -27,7 +67,7 @@ def normalize_messages(messages: list) -> Trajectory:
             and getattr(m, "type", None) == "ai"
         ):
             final_reply = content
-    return Trajectory(tool_names=tool_names, final_reply=final_reply)
+    return Trajectory(tool_names, final_reply, used, surfaced, "\n".join(actions))
 
 
 def split_turns(messages: list) -> list[list]:

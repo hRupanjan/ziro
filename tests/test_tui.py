@@ -564,6 +564,25 @@ async def test_transcript_follows_bottom_but_not_when_scrolled_up():
         assert log._at_bottom()
 
 
+async def test_reply_followed_after_viewport_shrinks():
+    """The live tail growing below the log shrinks its viewport without moving
+    scroll_y. That must not count as the reader scrolling up: the final reply
+    still lands in view (e2e repro: reply checkpointed but never on screen)."""
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        log = app.query_one(TranscriptLog)
+        for i in range(200):
+            log.write(f"line {i}")
+        await pilot.pause()
+        assert log._at_bottom()
+        log.styles.height = log.size.height - 5   # what a growing live tail does
+        await pilot.pause()
+        log.add_agent("21")
+        await pilot.pause()
+        assert log.scroll_offset.y >= log.max_scroll_y - 1   # reply in view
+
+
 async def test_add_user_always_jumps_to_bottom():
     """A new user turn returns to the bottom even if the user had scrolled up."""
     app = ZiroTUI(_FakeRunner())
@@ -907,6 +926,19 @@ async def test_working_indicator_toggles_display():
         assert wi.FRAMES[0] in "".join(wi.FRAMES)  # animates braille frames
         wi.stop()
         assert wi.display is False
+
+
+async def test_busy_change_keeps_the_started_label():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        from app.tui.widgets import WorkingIndicator
+
+        wi = app.query_one(WorkingIndicator)
+        wi.start("Agent working…  ·  Ctrl+S to stop")
+        app.store.busy = True  # what the BusyChanged that _drive posts does
+        await pilot.pause()
+        assert "Ctrl+S to stop" in str(wi.render())
 
 
 async def test_slash_suggestions_show_and_tab_completes():

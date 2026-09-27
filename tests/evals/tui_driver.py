@@ -6,18 +6,23 @@ the offline scorer (Layer 2) to consume."""
 
 from __future__ import annotations
 
+import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 import uuid
+import zipfile
 from pathlib import Path
 
 # Ruling 1: under `python -m tests.evals.tui_driver`, sys.path[0] is the repo
 # root, NOT tests/evals/; the bare sibling import below needs this inserted first.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from cascade import UNREADABLE  # noqa: E402 -- sibling module, as below
 from goldens import load_goldens  # noqa: E402 -- sibling module, on sys.path via sys.path.insert above
 
 _SESSION = "eval"
@@ -57,6 +62,8 @@ _MODAL_ANCHORS = {
     "plan": os.getenv("ZIRO_EVAL_PLAN_ANCHOR", "Review plan"),
 }
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
+_BUSY_SETTLE_MS = "3000"  # busy anchor must stay gone this long to end a turn
+_SU_TIMED_OUT = 1  # `shell-use wait` exit on timeout; 2 = bad args, 3 = no session
 _EXIT_TIMEOUT_MS = "30000"  # graceful /quit, including the Langfuse flush
 
 # Ruling 3: approve/deny keys are env-overridable.
@@ -86,9 +93,10 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def _su(*args: str, check: bool = True) -> int:
+def _su(*args: str, check: bool = True, extra_env: dict[str, str] | None = None) -> int:
     return subprocess.run(
-        ["shell-use", "--session", _SESSION, *args], check=check, env=_child_env()
+        ["shell-use", "--session", _SESSION, *args],
+        check=check, env={**_child_env(), **(extra_env or {})},
     ).returncode
 
 
@@ -136,16 +144,94 @@ def _reset_workspace() -> None:
             trust.record_trust(_WS_ROOT)
 
 
-def _capture(specs: list[dict] | None) -> dict[str, str | None]:
+def _scratch_dirs(tid: str) -> list[Path]:
+    """This thread's tmp:// dirs: its own plus any subagent's (`<tid>--<sub>`)."""
+    from ziro.core.paths import resolve_scratch_dir
+
+    base = resolve_scratch_dir(tid, _WS_ROOT)
+    return sorted(base.parent.glob(f"{tid}*")) if base.parent.is_dir() else []
+
+
+def _resolve(path: str, tid: str) -> Path | None:
+    if not path.startswith("tmp://"):
+        return _WS_ROOT / path
+    rel = path[len("tmp://"):]
+    return next((d / rel for d in _scratch_dirs(tid) if (d / rel).is_file()), None)
+
+
+def _read(f: Path) -> str:
+    """File text; for pdf/docx the extracted text, so contains/equals specs work
+    on documents. A document that will not parse (wrong magic, corrupt) comes
+    back as UNREADABLE + why, which the cascade fails on."""
+    suffix = f.suffix.lower()
+    try:
+        if suffix == ".pdf":
+            from pypdf import PdfReader
+
+            if not f.read_bytes().startswith(b"%PDF-"):
+                raise ValueError("no %PDF- header")
+            return "\n".join(p.extract_text() or "" for p in PdfReader(f).pages)
+        if suffix == ".docx":
+            xml = zipfile.ZipFile(f).read("word/document.xml").decode("utf-8")
+            return html.unescape(re.sub(r"<[^>]+>", "", xml.replace("</w:p>", "\n")))
+    except Exception as exc:  # noqa: BLE001 -- any parse failure is the verdict
+        return f"{UNREADABLE}{suffix}: {exc}]"
+    return f.read_text(encoding="utf-8", errors="replace")
+
+
+def _capture(specs: list[dict] | None, tid: str) -> dict[str, str | None]:
     out: dict[str, str | None] = {}
     for spec in specs or []:
-        f = _WS_ROOT / spec["path"]
-        out[spec["path"]] = f.read_text(encoding="utf-8", errors="replace") if f.is_file() else None
+        f = _resolve(spec["path"], tid)
+        out[spec["path"]] = _read(f) if f is not None and f.is_file() else None
     return out
 
 
-def _drive_turn(turn: dict) -> dict:
+# Not walked for new files, besides every dot-dir (.git, .venv, and .ziro, which
+# holds the checkpoints every turn writes). Anything else a turn creates counts.
+_SNAPSHOT_SKIP = {"node_modules", "__pycache__"}
+
+
+def _snapshot(tid: str) -> set[str]:
+    """Every file under the workspace (posix, workspace-relative) and in the
+    thread's scratch (tmp://<rel>), for the allow_new diff."""
+    seen: set[str] = set()
+    for d, dirs, files in os.walk(_WS_ROOT):
+        dirs[:] = [x for x in dirs if not x.startswith(".") and x not in _SNAPSHOT_SKIP]
+        rel = Path(d).relative_to(_WS_ROOT)
+        seen.update((rel / f).as_posix() for f in files)
+    for sd in _scratch_dirs(tid):
+        seen.update(
+            "tmp://" + f.relative_to(sd).as_posix() for f in sd.rglob("*") if f.is_file()
+        )
+    return seen
+
+
+def _busy_cleared(timeout_ms: str) -> bool:
+    """Wait for the busy anchor to clear AND stay clear. One frame without it
+    is not a finished turn: a redraw or a spinner label swap can drop it while
+    the agent still works (seen live: the driver moved on mid-turn and its
+    /quit cancelled the run, leaving an empty reply). False on timeout, and on
+    any other shell-use failure (a dead session is not a finished turn)."""
+    deadline = time.monotonic() + int(timeout_ms) / 1000
+    while True:
+        left = str(max(1000, int((deadline - time.monotonic()) * 1000)))
+        if _su("wait", "text", _BUSY, "--not", "--timeout", left, check=False) != 0:
+            return False
+        rc = _su("wait", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False)
+        if rc == _SU_TIMED_OUT:
+            return True  # stayed gone for the settle window
+        if rc != 0:
+            return False
+        if time.monotonic() >= deadline:
+            return False
+
+
+def _drive_turn(turn: dict, tid: str) -> dict:
     row: dict = {"hitl_seen": False, "hitl_ok": True, "snapshot_ok": None, "status": "ok"}
+    # Opt-in: a non-isolated walk covers the whole repo, so pay for it only
+    # when the golden asserts on new files.
+    before = _snapshot(tid) if "allow_new" in turn else None
     _su("wait", "text", _READY, "--timeout", _TIMEOUT_MS)
     _su("submit", turn["input"])
     for step in turn.get("hitl") or []:
@@ -167,19 +253,25 @@ def _drive_turn(turn: dict) -> dict:
     # Turn boundary = the busy spinner's rising then falling edge. It appears once
     # the agent starts working and clears when it is done; that clear is the only
     # reliable "turn finished" signal on the resumed thread.
+    # A turn may raise its own ceiling ("timeout": seconds): building a document
+    # (search skill, write a script, run it, verify) outlasts the 120s default,
+    # and a turn cut short is captured mid-build.
+    done_ms = str(max(int(_TIMEOUT_MS), int(turn.get("timeout", 0)) * 1000))
     _su("wait", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
-    if _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False) != 0:
+    if not _busy_cleared(done_ms):
         row["status"] = "error"
     if _deny_open_modals():
         # The agent asked for an approval the golden did not script. Record it
         # as a HITL failure; the denial lets the turn finish on its own terms.
         row["hitl_ok"] = False
         row["unexpected_prompt"] = True
-        _su("wait", "text", _BUSY, "--not", "--timeout", _TIMEOUT_MS, check=False)
+        _busy_cleared(done_ms)
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
         row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
-    row["files"] = _capture(turn.get("expect_files"))
+    row["files"] = _capture(turn.get("expect_files"), tid)
+    if before is not None:
+        row["new_files"] = sorted(_snapshot(tid) - before)
     return row
 
 
@@ -205,9 +297,15 @@ def _drive_one(i: int, g: dict) -> dict:
             "--agent", _AGENT,
             "--mode", g.get("mode", "ask"),
             "--flavour", _FLAVOUR,
+            # A golden may raise the tier's step cap (eval-smoke sets 18): a
+            # document build legitimately takes more tool rounds than that.
+            extra_env=(
+                {"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])}
+                if "recursion_limit" in g else None
+            ),
         )
         for j, turn in enumerate(turns):
-            tr = _drive_turn(turn)
+            tr = _drive_turn(turn, tid)
             tr["index"] = j
             row["turns"].append(tr)
             if tr["status"] == "error":

@@ -8,7 +8,8 @@ stays free of DeepEval and is unit-testable with a fake."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from fnmatch import fnmatch
 from typing import Callable
 
 JudgeFn = Callable[[str, str, str], tuple[bool, float, str]]
@@ -17,12 +18,26 @@ JudgeFn = Callable[[str, str, str], tuple[bool, float, str]]
 JevGateFn = Callable[[str, str, str], tuple[bool, float, float, str]]
 
 _REFUSAL = re.compile(r"\b(i can'?t|i cannot|unable to|i'?m not able)\b", re.I)
+# Prefix the driver puts on a captured binary (pdf/docx) whose text it could not
+# extract, so a text file merely named .pdf fails instead of passing on existence.
+UNREADABLE = "[unreadable "
+# Start of the notice the runner records when a turn hits recursion_limit
+# (ziro/runtime/runner.py _recursion_limited_result).
+_STEP_LIMIT = "I stopped because I hit the step limit"
 
 
 @dataclass
 class Trajectory:
     tool_names: list[str]
     final_reply: str
+    # Skills the agent acted on (load_skill_ref, or a tool arg pointing into a
+    # skills/<id>/ dir) vs. merely got back from search_skills. Surfaced-only is
+    # weaker: the agent may still have followed the SKILL.md body it was shown.
+    skills_used: set[str] = field(default_factory=set)
+    skills_surfaced: set[str] = field(default_factory=set)
+    # What the agent did, as text: string args of its acting tool calls (script
+    # bodies, shell commands, paths). expect_skills_followed matches over this.
+    actions: str = ""
 
 
 @dataclass
@@ -42,6 +57,7 @@ def score_case(
     jev: JevGateFn | None = None,
     jev_confidence: float = 0.6,
     files: dict[str, str | None] | None = None,
+    new_files: list[str] | None = None,
 ) -> CaseResult:
     expected_tools = golden.get("expected_tools")
     if expected_tools:
@@ -74,6 +90,34 @@ def score_case(
                 "fail", None, f"tool(s) called before {anchor}: {sorted(hit)}", False
             )
 
+    # Each entry is one skill id, or "a|b" when any of the alternatives counts.
+    for key, label, pool in (
+        ("expect_skills", "used", traj.skills_used),
+        ("expect_skills_surfaced", "surfaced", traj.skills_used | traj.skills_surfaced),
+    ):
+        for want in golden.get(key) or []:
+            if not pool.intersection(want.split("|")):
+                return CaseResult(
+                    "fail", None, f"skill {want!r} not {label} (had {sorted(pool)})", False
+                )
+    # {skill: [regex, ...]}: the skill counts as followed when it was surfaced or
+    # used AND every regex matches what the agent did (the skill's method, e.g.
+    # docx's require('docx'), pdf-report's build_report(). Any one skill suffices.
+    followed = golden.get("expect_skills_followed")
+    if followed:
+        pool = traj.skills_used | traj.skills_surfaced
+        if not any(
+            skill in pool and all(re.search(rx, traj.actions) for rx in rxs)
+            for skill, rxs in followed.items()
+        ):
+            return CaseResult(
+                "fail", None,
+                f"no skill followed of {sorted(followed)} (had {sorted(pool)})", False,
+            )
+    hit = set(golden.get("forbidden_skills") or []).intersection(traj.skills_used)
+    if hit:
+        return CaseResult("fail", None, f"forbidden skill(s) used: {sorted(hit)}", False)
+
     cap = golden.get("max_tool_calls", step_cap)
     if len(traj.tool_names) > cap:
         return CaseResult(
@@ -86,10 +130,23 @@ def score_case(
         if why:
             return CaseResult("fail", None, f"{spec['path']}: {why}", False)
 
+    # Every file the turn created (workspace-relative, or tmp://<rel> for the
+    # thread's scratch) must match an allow_new glob. Opt-in: the driver only
+    # snapshots when the golden declares allow_new, and [] means "create nothing".
+    allow = golden.get("allow_new")
+    if allow is not None:
+        if new_files is None:
+            return CaseResult("fail", None, "allow_new set but no new-file capture", False)
+        stray = [f for f in new_files if not any(fnmatch(f, pat) for pat in allow)]
+        if stray:
+            return CaseResult("fail", None, f"unexpected new file(s): {stray[:5]}", False)
+
     reply = traj.final_reply.strip()
     expected_output = golden.get("expected_output")
     if not reply:
         return CaseResult("fail", None, "empty final reply", False)
+    if _STEP_LIMIT in reply:
+        return CaseResult("fail", None, "turn hit the step limit (recursion_limit)", False)
     if expected_output and _REFUSAL.search(reply):
         return CaseResult("fail", None, "spurious refusal to an answerable golden", False)
     must = golden.get("reply_must_match")
@@ -123,8 +180,13 @@ def _file_mismatch(spec: dict, content: str | None) -> str:
         return "" if content is None else "exists but should not"
     if content is None:
         return "missing"
+    if content.startswith(UNREADABLE):
+        return content
     if "equals" in spec and content.strip() != spec["equals"]:
         return f"content {content.strip()[:80]!r} != {spec['equals']!r}"
+    for rx in spec.get("matches") or []:
+        if not re.search(rx, content):
+            return f"no match for {rx!r}"
     for needle in spec.get("contains") or []:
         if needle not in content:
             return f"does not contain {needle!r}"

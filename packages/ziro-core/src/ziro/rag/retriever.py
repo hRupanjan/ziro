@@ -191,7 +191,10 @@ def _safe_name(name: str) -> bool:
 
 
 def _list_skill_refs(skill_name: str) -> list[str]:
-    """Return filenames available under skills/<skill_name>/references/ and scripts/."""
+    """Return filenames available under skills/<skill_name>/references/ and scripts/.
+
+    Files only: ``load_skill_ref`` reads a file, so a listed subdirectory
+    (docx's ``scripts/office``) was an offer it could only refuse."""
     filenames: list[str] = []
     root = _resolve_skill_root(skill_name) or _SKILLS_DIR
     skill_dir = os.path.join(root, skill_name)
@@ -201,6 +204,7 @@ def _list_skill_refs(skill_name: str) -> list[str]:
             filenames.extend(
                 f for f in os.listdir(subdir_path)
                 if not f.startswith(".")
+                and os.path.isfile(os.path.join(subdir_path, f))
             )
     return sorted(filenames)
 

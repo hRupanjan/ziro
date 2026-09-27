@@ -190,14 +190,17 @@ async def _score() -> int:
 
     def emit(name: str, turn: int | None, verdict: str, reason: str,
              score: float | None = None, judged: bool = False, *,
-             inp: str = "", reply: str = "", tools: list[str] | None = None) -> None:
+             inp: str = "", reply: str = "", tools: list[str] | None = None,
+             skills: list[str] | None = None, new_files: list[str] | None = None) -> None:
         results.append({"golden": name, "turn": turn, "verdict": verdict,
                         "reason": reason, "score": score, "judged": judged,
-                        "input": inp, "reply": reply, "tools": tools or []})
+                        "input": inp, "reply": reply, "tools": tools or [],
+                        "skills": skills or [], "new_files": new_files})
         where = f"{name} turn{turn}" if turn is not None else name
         num = f" {score:.2f}" if score is not None else ""
         tag = f"[{verdict.upper()}]".ljust(8)
-        print(f"{tag}{where}{num}{' (judged)' if judged else ''} - {reason}")
+        sk = f" [skills: {', '.join(skills)}]" if skills else ""
+        print(f"{tag}{where}{num}{' (judged)' if judged else ''} - {reason}{sk}")
 
     failures = 0
     for row in rows:
@@ -221,8 +224,15 @@ async def _score() -> int:
             continue
         conv_ok = True
         for j, (gt, traj) in enumerate(zip(g_turns, trajs)):
-            seen = {"inp": gt.get("input", ""), "reply": traj.final_reply, "tools": traj.tool_names}
             mturn: dict = next((t for t in row["turns"] if t.get("index") == j), {})
+            # Skills land in the report for every turn, asserted on or not;
+            # "(surfaced)" marks one search_skills returned but nothing acted on.
+            skills = sorted(traj.skills_used) + [
+                f"{s} (surfaced)" for s in sorted(traj.skills_surfaced - traj.skills_used)
+            ]
+            seen = {"inp": gt.get("input", ""), "reply": traj.final_reply,
+                    "tools": traj.tool_names, "skills": skills,
+                    "new_files": mturn.get("new_files")}
             if mturn.get("unexpected_prompt"):
                 emit(name, j, "fail", "agent raised an approval prompt the golden did not script (denied)", **seen)
                 conv_ok = False
@@ -236,7 +246,8 @@ async def _score() -> int:
                 conv_ok = False
                 continue
             try:
-                res = score_case(gt, traj, judge, files=mturn.get("files"))
+                res = score_case(gt, traj, judge, files=mturn.get("files"),
+                                 new_files=mturn.get("new_files"))
             except Exception as exc:  # noqa: BLE001 -- one bad golden must not sink the run
                 emit(name, j, "error", f"scoring raised {exc}", **seen)
                 conv_ok = False

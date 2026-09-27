@@ -15,11 +15,13 @@ Defense in depth:
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import shlex
 import shutil
 import signal
+import subprocess
 from pathlib import Path
 from typing import Annotated
 
@@ -96,6 +98,24 @@ def _cap_shell_output(text: str, max_bytes: int) -> tuple[str, bool]:
 def _scrub_env(passthrough: list[str]) -> dict:
     """Only ``passthrough`` env vars reach the child — secrets are not inherited."""
     return {k: os.environ[k] for k in passthrough if k in os.environ}
+
+
+@functools.lru_cache(maxsize=1)
+def _npm_global_root() -> str | None:
+    """``npm root -g``, or None without npm. Node never searches the global
+    ``node_modules`` on its own, so a scratch script could not ``require`` a
+    package the task installed with ``npm install -g``."""
+    npm = shutil.which("npm")
+    if npm is None:
+        return None
+    try:
+        out = subprocess.run(
+            [npm, "root", "-g"], capture_output=True, text=True, timeout=15
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    root = out.stdout.strip()
+    return root if out.returncode == 0 and root else None
 
 
 def _tail_file(path: "Path | None", offset: int) -> tuple[str, int]:
@@ -787,6 +807,15 @@ def make_shell_tool(cfg: ShellConfig):
             env.setdefault("LC_ALL", "C.UTF-8")
         if scratch_dir is not None:
             env["ZIRO_SCRATCH"] = str(scratch_dir)
+        # The way back from scratch. Seen live: agents cd into $ZIRO_SCRATCH to
+        # run a scratch script, then guess the project with $OLDPWD or ../..
+        # and write the deliverable into scratch (or into Git's install dir).
+        env["ZIRO_PROJECT_ROOT"] = str(gate.root)
+        npm_root = None if cfg.mode == "sandbox" else _npm_global_root()
+        if npm_root:
+            env["NODE_PATH"] = os.pathsep.join(
+                p for p in (env.get("NODE_PATH"), npm_root) if p
+            )
         return decision, env, scratch_dir, None
 
     async def _register(
@@ -887,6 +916,16 @@ def make_shell_tool(cfg: ShellConfig):
         inspection, builds, tests, and scripted tasks. ``cwd`` is optional and
         resolves against the project root.
 
+        Commands start in the project root (``$ZIRO_PROJECT_ROOT``); this thread's
+        throwaway scratch dir (``tmp://``) is ``$ZIRO_SCRATCH``. Run a scratch
+        script BY PATH from the project root, e.g. ``python "$ZIRO_SCRATCH/build.py"``,
+        and do not ``cd "$ZIRO_SCRATCH"``: relative paths the script writes then
+        land in the project, where deliverables belong. Under bash (the default,
+        also on Windows) discard output with ``/dev/null``: ``2>nul`` is a cmd.exe
+        idiom that bash turns into a stray file named ``nul``. ``NODE_PATH``
+        includes the global npm root, so a scratch script can ``require`` a
+        package installed with ``npm install -g``.
+
         Set ``background=True`` for a long-running command (dev server, watcher)
         you want to poll rather than block on: it returns a handle at once, and you
         read it with ``read_shell(handle)`` or stop it with ``kill_shell(handle)``.
@@ -896,6 +935,10 @@ def make_shell_tool(cfg: ShellConfig):
         Note: this agent's shell policy may force foreground or background
         regardless of what you pass here.
         """
+        if cfg.mode != "sandbox":
+            # First call shells out to npm; keep it off the event loop. _prep then
+            # reads the cached value.
+            await asyncio.to_thread(_npm_global_root)
         decision, env, scratch_dir, err = _prep(config, command, cwd)
         if err is not None:
             return err
