@@ -12,6 +12,12 @@ from __future__ import annotations
 from pathlib import Path
 
 
+
+def _record(calls: list[str], coll: str, n: int) -> int:
+    """index_fn stub: note the collection indexed, report ``n`` docs."""
+    calls.append(coll)
+    return n
+
 def _make_skill(root: Path, skill_id: str, body: str) -> None:
     d = root / skill_id
     d.mkdir(parents=True)
@@ -167,7 +173,7 @@ def test_reindex_skips_when_fingerprint_matches(tmp_path: Path):
     calls: list[str] = []
     res = reindex_skills(
         data_dir=data, roots=[root],
-        index_fn=lambda docs, coll, dd: calls.append(coll) or len(docs),
+        index_fn=lambda docs, coll, dd: _record(calls, coll, len(docs)),
         invalidate_fn=lambda c: None,
     )
     assert res["status"] == "skipped"
@@ -227,7 +233,7 @@ def test_reindex_force_rebuilds_even_when_unchanged(tmp_path: Path):
     calls: list[str] = []
     res = reindex_skills(
         force=True, data_dir=data, roots=[root],
-        index_fn=lambda docs, coll, dd: calls.append(coll) or len(docs),
+        index_fn=lambda docs, coll, dd: _record(calls, coll, len(docs)),
         invalidate_fn=lambda c: None,
     )
     assert res["status"] == "rebuilt"

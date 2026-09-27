@@ -5,14 +5,14 @@ import sys
 
 
 def test_moved_module_identity():
-    import app.fs.tools as legacy
+    import app.fs.tools as legacy  # type: ignore[import-untyped]  # runtime alias of ziro.fs.tools
     import ziro.fs.tools as real
 
     assert legacy is real
 
 
 def test_moved_package_identity():
-    import app.fs as legacy
+    import app.fs as legacy  # type: ignore[import-untyped]  # runtime alias of ziro.fs
     import ziro.fs as real
 
     assert legacy is real

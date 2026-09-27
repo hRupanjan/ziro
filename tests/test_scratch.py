@@ -37,6 +37,7 @@ def test_resolve_refuses_escape(tmp_path: Path):
 def test_clear_removes_files(tmp_path: Path):
     ws = _ws(tmp_path)
     resolved, _ = sc.resolve_scratch_path("tmp://f.txt", "t1", ws)
+    assert resolved is not None
     resolved.parent.mkdir(parents=True, exist_ok=True)
     resolved.write_bytes(b"hello")
     assert sc.scratch_size_bytes("t1", ws) == 5
@@ -48,6 +49,7 @@ def test_clear_removes_files(tmp_path: Path):
 def test_gc_sweep_removes_old(tmp_path: Path, monkeypatch):
     ws = _ws(tmp_path)
     resolved, _ = sc.resolve_scratch_path("tmp://f.txt", "t1", ws)
+    assert resolved is not None
     resolved.parent.mkdir(parents=True, exist_ok=True)
     resolved.write_bytes(b"x")
     # backdate mtime 10 days
@@ -61,6 +63,7 @@ def test_gc_sweep_removes_old(tmp_path: Path, monkeypatch):
 def test_gc_sweep_keeps_fresh(tmp_path: Path):
     ws = _ws(tmp_path)
     resolved, _ = sc.resolve_scratch_path("tmp://f.txt", "t2", ws)
+    assert resolved is not None
     resolved.parent.mkdir(parents=True, exist_ok=True)
     resolved.write_bytes(b"x")
     sc.gc_sweep(ttl_days=7)

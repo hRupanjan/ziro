@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -11,6 +12,7 @@ from ziro.capabilities.builtins import SHELL, VOICE_LOCAL, WEBFETCH
 from ziro.capabilities.context import CapabilityContext
 from ziro.capabilities.models import ModelArtifact, PolicyPatch, Step
 from ziro.capabilities.registry import CapabilityRegistry, build_capability_registry
+from ziro.core.agent_profiles import AgentProfile
 from ziro.tools.registry import ToolRegistry
 
 
@@ -80,7 +82,7 @@ def ctx(tmp_path: Path) -> CapabilityContext:
     agent_dir = layer / "agents" / "t"
     agent_dir.mkdir(parents=True)
     return CapabilityContext(
-        profile=_FakeProfile(agent_dir),
+        profile=cast(AgentProfile, _FakeProfile(agent_dir)),
         registry=ToolRegistry(),
         store=None,
         models_dir=tmp_path / "models",
@@ -295,7 +297,7 @@ def _stub_ctx() -> CapabilityContext:
             return Path(f)
 
     return CapabilityContext(
-        profile=_P(), registry=ToolRegistry(), store=None,
+        profile=cast(AgentProfile, _P()), registry=ToolRegistry(), store=None,
         models_dir=Path("."), layer_root=Path("."),
     )
 
