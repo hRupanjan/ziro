@@ -48,6 +48,23 @@ EXPECT_NODES = {"input_guard", "agent"}   # stable movement nodes (route naming 
 # Raw think-tag spellings that must never reach the visible transcript (the
 # minimax-m3 leak fixed in app/tui/turn_stream.py). Checked case-insensitively.
 THINK_TAG_MARKERS = ("<think>", "</think>", "mm:think")
+_REPO = Path(__file__).resolve().parents[2]
+
+
+def ziro_cmd() -> list[str]:
+    """The ziro under test. Default: this checkout, via `uv run --project <repo>`
+    (works from an isolated tmp cwd too). A bare `ziro` would resolve on PATH, which
+    on a dev box can be an older installed build without this branch's changes.
+    ZIRO_E2E_BIN="installed" tests the installed `ziro` on PATH; any other value is
+    taken as the executable to run."""
+    choice = os.getenv("ZIRO_E2E_BIN", "")
+    if not choice:
+        return ["uv", "run", "--project", str(_REPO), "ziro"]
+    if choice == "installed":
+        found = shutil.which("ziro")
+        assert found, "ZIRO_E2E_BIN=installed but no `ziro` on PATH"
+        return [found]
+    return [choice]
 
 
 def _dotenv() -> dict[str, str]:
@@ -161,14 +178,20 @@ class ZiroTUI:
         su("daemon", "stop", "--session", SES, check=False)
         # shell-use's run inherits cwd (passed explicitly for isolated flows), so ziro's
         # find_dotenv(usecwd=True) resolves .env at the project root for the smoke path.
-        args = ["run", "ziro", "--thread", self.thread]
+        args = ["run", *ziro_cmd(), "--thread", self.thread]
         if self.user:
             args += ["--user", self.user]
         if self.flavour:
             args += ["--flavour", self.flavour]
         if self.agent:
             args += ["--agent", self.agent]
-        su(*args, cwd=str(self.cwd) if self.cwd else None, env=self.env)
+        env = self.env
+        if env is None and os.getenv("ZIRO_E2E_BIN"):
+            # A non-checkout build does not auto-trust this repo (only a dev checkout
+            # trusts its own tree), so its folder-trust prompt would block the
+            # composer. Trusting our own repo for the run is safe.
+            env = {**CHILD_ENV, "ZIRO_TRUST_ALL": "1"}
+        su(*args, cwd=str(self.cwd) if self.cwd else None, env=env)
         su("wait", "text", "Enter to send", "--timeout", "30000")   # TUI drawn
 
     def submit(self, prompt: str) -> None:

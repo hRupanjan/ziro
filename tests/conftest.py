@@ -70,6 +70,15 @@ def _disable_update_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_user_root(monkeypatch, tmp_path_factory):
+    """Point ``ZIRO_HOME`` at a per-test tmp dir so nothing a test does lands in
+    the developer's real ``~/.ziro``. Seen: every ``init_project`` test recorded
+    its pytest tmp dir in the real ``trusted.json`` (450+ stale entries). A test
+    that needs a specific home sets its own ``ZIRO_HOME``, which overrides."""
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path_factory.mktemp("ziro-home")))
+
+
+@pytest.fixture(autouse=True)
 def _dummy_llm_credentials(monkeypatch):
     """Building a real adapter (``langchain_openai.ChatOpenAI`` /
     ``langchain_anthropic.ChatAnthropic``) requires an ``api_key`` at construction
