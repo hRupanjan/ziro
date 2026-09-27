@@ -71,3 +71,11 @@ def test_busy_cleared_ignores_a_one_frame_gap(monkeypatch):
 def test_busy_cleared_times_out(monkeypatch):
     monkeypatch.setattr(tui_driver, "_su", lambda *a, check=True: 1)  # never clears
     assert tui_driver._busy_cleared("1000") is False
+
+
+def test_busy_cleared_dead_session_is_not_a_finished_turn(monkeypatch):
+    # Anchor gone (0), then the settle wait fails with 3 (no session): that is
+    # shell-use breaking, not the anchor staying gone.
+    results = iter([0, 3])
+    monkeypatch.setattr(tui_driver, "_su", lambda *a, check=True: next(results))
+    assert tui_driver._busy_cleared("60000") is False

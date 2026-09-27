@@ -140,3 +140,21 @@ def test_normalize_extracts_used_and_surfaced_skills():
     t = normalize_messages(msgs)
     assert t.skills_used == {"docx", "xlsx"}
     assert t.skills_surfaced == {"pdf", "pdf-report"}
+
+
+def test_skill_path_only_from_path_args_and_actions_skip_discovery():
+    msgs = [
+        HumanMessage(content="go"),
+        AIMessage(content="", tool_calls=[
+            {"name": "search_skills", "args": {"query": "reportlab pdf"}, "id": "1"},
+            {"name": "write_file", "args": {"path": "tmp://b.py",
+                                            "content": "# see skills/pdf/SKILL.md\nimport reportlab"}, "id": "2"},
+            {"name": "grep", "args": {"pattern": "skills/xlsx/", "path": "."}, "id": "3"},
+            {"name": "read_file", "args": {"path": "skills/docx/SKILL.md"}, "id": "4"},
+        ]),
+        AIMessage(content="done"),
+    ]
+    t = normalize_messages(msgs)
+    assert t.skills_used == {"docx"}  # free-text mentions of pdf/xlsx do not count
+    assert "import reportlab" in t.actions
+    assert "reportlab pdf" not in t.actions  # a search query is not an action

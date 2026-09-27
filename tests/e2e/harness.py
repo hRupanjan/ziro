@@ -221,8 +221,11 @@ class ZiroTUI:
         while True:
             left = max(1000, int((deadline - time.monotonic()) * 1000))
             self.wait_text("Ctrl+S to stop", str(left), negate=True)
-            if su("wait", "text", "Ctrl+S to stop", "--timeout", "3000", check=False).returncode:
+            cp = su("wait", "text", "Ctrl+S to stop", "--timeout", "3000", check=False)
+            if cp.returncode == 1:  # timed out: stayed gone for the settle window
                 return
+            if cp.returncode != 0:  # 2 = bad args, 3 = no session: not a finished turn
+                raise AssertionError(f"shell-use wait failed ({cp.returncode}): {cp.stderr.strip()}")
             if time.monotonic() >= deadline:
                 raise AssertionError(f"turn still busy after {timeout_ms}ms")
 

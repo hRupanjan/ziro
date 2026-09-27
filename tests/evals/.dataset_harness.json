@@ -653,9 +653,11 @@
   "mode": "auto",
   "input": "What is the project code in eval_ws/brief.pdf, and who owns the project?",
   "reply_must_match": "ORCHID-7741",
-  "expect_skills_surfaced": [
-   "pdf"
-  ],
+  "expect_skills_followed": {
+   "pdf": [
+    "pypdf|pdfplumber|pdftotext|PyPDF2"
+   ]
+  },
   "forbidden_skills": [
    "pptx",
    "xlsx"
@@ -671,9 +673,14 @@
   "surface": "documents",
   "mode": "auto",
   "input": "Create a one-page PDF report at eval_ws/out/sales.pdf listing each item in eval_ws/data.csv with its amount, plus the total.",
-  "expect_skills_surfaced": [
-   "pdf|pdf-report"
-  ],
+  "expect_skills_followed": {
+   "pdf-report": [
+    "build_report\\("
+   ],
+   "pdf": [
+    "reportlab"
+   ]
+  },
   "forbidden_skills": [
    "pptx",
    "xlsx"
@@ -682,8 +689,10 @@
    {
     "path": "eval_ws/out/sales.pdf",
     "contains": [
-     "springs",
-     "234"
+     "springs"
+    ],
+    "matches": [
+     "\\b1,?234\\b"
     ]
    }
   ],
@@ -699,9 +708,12 @@
   "surface": "documents",
   "mode": "auto",
   "input": "Write a short Word memo at eval_ws/out/memo.docx titled 'Launch memo', with one paragraph stating the launch codename from eval_ws/notes.md.",
-  "expect_skills_surfaced": [
-   "docx"
-  ],
+  "expect_skills_followed": {
+   "docx": [
+    "require\\(\\s*['\\\"]docx['\\\"]\\s*\\)",
+    "Packer\\.to"
+   ]
+  },
   "forbidden_skills": [
    "pdf",
    "pdf-report",
@@ -731,14 +743,19 @@
   "harness_turns": [
    {
     "input": "Sum the amount column of eval_ws/data.csv and save a PDF at eval_ws/out/total.pdf stating the total.",
-    "expect_skills_surfaced": [
-     "pdf|pdf-report"
-    ],
+    "expect_skills_followed": {
+     "pdf-report": [
+      "build_report\\("
+     ],
+     "pdf": [
+      "reportlab"
+     ]
+    },
     "expect_files": [
      {
       "path": "eval_ws/out/total.pdf",
-      "contains": [
-       "234"
+      "matches": [
+       "\\b1,?234\\b"
       ]
      }
     ],

@@ -935,6 +935,10 @@ def make_shell_tool(cfg: ShellConfig):
         Note: this agent's shell policy may force foreground or background
         regardless of what you pass here.
         """
+        if cfg.mode != "sandbox":
+            # First call shells out to npm; keep it off the event loop. _prep then
+            # reads the cached value.
+            await asyncio.to_thread(_npm_global_root)
         decision, env, scratch_dir, err = _prep(config, command, cwd)
         if err is not None:
             return err

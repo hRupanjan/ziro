@@ -262,7 +262,7 @@ class TranscriptLog(RichLog):
         # resize does not move scroll_y, so it cannot fake a scroll-up.
         self._follow = new_value >= self.max_scroll_y - 1
 
-    def on_resize(self, event: Any) -> None:
+    def on_resize(self, event: events.Resize) -> None:
         super().on_resize(event)
         if self._follow:
             self._pin_bottom()

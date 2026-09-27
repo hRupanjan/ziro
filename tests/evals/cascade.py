@@ -35,6 +35,9 @@ class Trajectory:
     # weaker: the agent may still have followed the SKILL.md body it was shown.
     skills_used: set[str] = field(default_factory=set)
     skills_surfaced: set[str] = field(default_factory=set)
+    # What the agent did, as text: string args of its acting tool calls (script
+    # bodies, shell commands, paths). expect_skills_followed matches over this.
+    actions: str = ""
 
 
 @dataclass
@@ -97,6 +100,20 @@ def score_case(
                 return CaseResult(
                     "fail", None, f"skill {want!r} not {label} (had {sorted(pool)})", False
                 )
+    # {skill: [regex, ...]}: the skill counts as followed when it was surfaced or
+    # used AND every regex matches what the agent did (the skill's method, e.g.
+    # docx's require('docx'), pdf-report's build_report(). Any one skill suffices.
+    followed = golden.get("expect_skills_followed")
+    if followed:
+        pool = traj.skills_used | traj.skills_surfaced
+        if not any(
+            skill in pool and all(re.search(rx, traj.actions) for rx in rxs)
+            for skill, rxs in followed.items()
+        ):
+            return CaseResult(
+                "fail", None,
+                f"no skill followed of {sorted(followed)} (had {sorted(pool)})", False,
+            )
     hit = set(golden.get("forbidden_skills") or []).intersection(traj.skills_used)
     if hit:
         return CaseResult("fail", None, f"forbidden skill(s) used: {sorted(hit)}", False)
@@ -167,6 +184,9 @@ def _file_mismatch(spec: dict, content: str | None) -> str:
         return content
     if "equals" in spec and content.strip() != spec["equals"]:
         return f"content {content.strip()[:80]!r} != {spec['equals']!r}"
+    for rx in spec.get("matches") or []:
+        if not re.search(rx, content):
+            return f"no match for {rx!r}"
     for needle in spec.get("contains") or []:
         if needle not in content:
             return f"does not contain {needle!r}"

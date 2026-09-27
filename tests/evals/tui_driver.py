@@ -63,6 +63,7 @@ _MODAL_ANCHORS = {
 }
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
 _BUSY_SETTLE_MS = "3000"  # busy anchor must stay gone this long to end a turn
+_SU_TIMED_OUT = 1  # `shell-use wait` exit on timeout; 2 = bad args, 3 = no session
 _EXIT_TIMEOUT_MS = "30000"  # graceful /quit, including the Langfuse flush
 
 # Ruling 3: approve/deny keys are env-overridable.
@@ -210,14 +211,18 @@ def _busy_cleared(timeout_ms: str) -> bool:
     """Wait for the busy anchor to clear AND stay clear. One frame without it
     is not a finished turn: a redraw or a spinner label swap can drop it while
     the agent still works (seen live: the driver moved on mid-turn and its
-    /quit cancelled the run, leaving an empty reply). False on timeout."""
+    /quit cancelled the run, leaving an empty reply). False on timeout, and on
+    any other shell-use failure (a dead session is not a finished turn)."""
     deadline = time.monotonic() + int(timeout_ms) / 1000
     while True:
         left = str(max(1000, int((deadline - time.monotonic()) * 1000)))
         if _su("wait", "text", _BUSY, "--not", "--timeout", left, check=False) != 0:
             return False
-        if _su("wait", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False) != 0:
+        rc = _su("wait", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False)
+        if rc == _SU_TIMED_OUT:
             return True  # stayed gone for the settle window
+        if rc != 0:
+            return False
         if time.monotonic() >= deadline:
             return False
 
