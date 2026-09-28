@@ -337,6 +337,8 @@ returns a degraded result — it *waits* for the real model.
   `OnnxMiniLMEmbeddings`, `OnnxCrossEncoder` (reranker), and `guardrails/backends.py:onnx_text_classification`
   (DeBERTa). Outputs match the old sentence-transformers / transformers-pipeline results; parity tests
   pin recorded reference values. A custom `local_classifier` model must publish `onnx/model.onnx`.
+  onnxruntime threads cap at 8 on >8-core hosts (`ZIRO_ONNX_THREADS`, 0 = all cores): the warm
+  runs during the engine build and the full pool starved it.
 - **`EmbeddingsProvider`** (`ziro/core/embeddings.py`) — process singleton (`cold`/`warming`/`ready`/
   `failed`), warmed on a daemon thread. `get_embeddings()` **blocks-until-ready**, never a stub.
   Keyword/substring fallbacks fire ONLY on permanent `FAILED`, never during warmup. `schedule_index`

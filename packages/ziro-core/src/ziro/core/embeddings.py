@@ -10,6 +10,7 @@ reached only on permanent failure (``FAILED``), never during warmup.
 
 from __future__ import annotations
 
+import os
 import threading
 from enum import Enum
 from typing import Any, Callable, List, Optional
@@ -45,7 +46,19 @@ def load_onnx_model(
     providers = ["CPUExecutionProvider"]
     if device.startswith("cuda"):
         providers.insert(0, "CUDAExecutionProvider")
-    session = ort.InferenceSession(hf_hub_download(repo, _ONNX_FILE), providers=providers)
+    opts = ort.SessionOptions()
+    # onnxruntime defaults to one thread per core. These models warm on a
+    # background thread DURING the engine build, and on a many-core box the full
+    # pool starves it (build_ready median 2.69 s uncapped vs 2.48 s at 8 on 32
+    # cores, with 3.9 s outliers only uncapped). 8 keeps bulk embedding (skills
+    # reindex) within ~30% of uncapped; a cap of 4 halves it. 0 = onnxruntime default.
+    # ponytail: fixed cap, tune per host via ZIRO_ONNX_THREADS if it matters.
+    threads = int(os.environ.get("ZIRO_ONNX_THREADS", "8" if (os.cpu_count() or 0) > 8 else "0"))
+    if threads:
+        opts.intra_op_num_threads = threads
+    session = ort.InferenceSession(
+        hf_hub_download(repo, _ONNX_FILE), sess_options=opts, providers=providers
+    )
     return tok, session, {i.name for i in session.get_inputs()}
 
 
