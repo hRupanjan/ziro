@@ -15,6 +15,8 @@ and is meaningless immediately after a compaction. Use it for telemetry only.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from functools import lru_cache
+from typing import Any
 
 from langchain_core.messages import BaseMessage
 
@@ -37,34 +39,65 @@ def _message_text(m: BaseMessage) -> str:
     return "\n".join(p for p in parts if p)
 
 
+# langchain_openai only implements the chat message formula for these families;
+# for any other model name get_num_tokens_from_messages raises NotImplementedError.
+_OPENAI_MESSAGE_FORMULA = ("gpt-3.5-turbo", "gpt-4", "gpt-5")
+
+
+@lru_cache(maxsize=8)
+def _encoding(model: str) -> Any:
+    """The tiktoken encoding ``ChatOpenAI._get_encoding_model`` picks for ``model``
+    (model-specific if tiktoken knows it, else o200k for gpt-4o/4.1/5, else
+    cl100k), without building a ChatOpenAI and its HTTP clients."""
+    import tiktoken
+
+    try:
+        return tiktoken.encoding_for_model(model)
+    except KeyError:
+        lower = model.lower()
+        return tiktoken.get_encoding(
+            "o200k_base" if lower.startswith(("gpt-4o", "gpt-4.1", "gpt-5")) else "cl100k_base"
+        )
+
+
+@lru_cache(maxsize=8)
+def _openai_counter(model: str) -> Any:
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(model=model)
+
+
 def count_tokens(messages: Sequence[BaseMessage] | str, model: str) -> int:
     """Token count for a message list (or a raw string).
 
-    Prefers the model tokenizer via ``ChatOpenAI.get_num_tokens_from_messages``
-    (for non-OpenAI OpenRouter models it falls back to a ``cl100k_base``
-    approximation — acceptable as a heuristic); degrades to a chars/4 count if
-    the tokenizer is unavailable so it stays model-agnostic and never raises.
+    Strings: tiktoken with the encoding ChatOpenAI would pick (cl100k_base for
+    non-OpenAI OpenRouter models, an acceptable approximation). Message lists:
+    ChatOpenAI's per-message formula for the GPT families it implements, else a
+    chars/4 count (what the old ChatOpenAI path fell back to for them anyway).
+    Never raises.
+
+    Nothing here builds a client per call: constructing ChatOpenAI just to count
+    cost ~0.5 s (SSL context + two httpx clients) on the graph build and on turns,
+    and without OPENAI_API_KEY set it raised, silently forcing the heuristic.
     """
     if isinstance(messages, str):
         text = messages
         if not text:
             return 0
         try:
-            from langchain_openai import ChatOpenAI
-
-            return ChatOpenAI(model=model).get_num_tokens(text)
+            return len(_encoding(model).encode(text))
         except Exception:
             return _heuristic_count(text)
 
     msg_list = list(messages)
     if not msg_list:
         return 0
-    try:
-        from langchain_openai import ChatOpenAI
-
-        return ChatOpenAI(model=model).get_num_tokens_from_messages(msg_list)
-    except Exception:
-        return sum(_heuristic_count(_message_text(m)) for m in msg_list)
+    if model.startswith(_OPENAI_MESSAGE_FORMULA):
+        try:
+            return int(_openai_counter(model).get_num_tokens_from_messages(msg_list))
+        except Exception:
+            pass
+    return sum(_heuristic_count(_message_text(m)) for m in msg_list)
 
 
 def count_request_tokens(
