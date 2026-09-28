@@ -1,6 +1,6 @@
 """F24 — process-wide embedding-model lifecycle with an explicit readiness gate.
 
-The embedding-model load is ~20 s cold (sentence-transformers import + weight load).
+The embedding-model load is ~2 s (onnxruntime session + tokenizer; was ~20 s on torch).
 This provider lets that load run on a daemon thread started at launch while the UI
 paints, and guarantees every consumer receives the SAME fully-loaded model: a caller
 that arrives during warmup **blocks until ready** (defer), it is never handed a
@@ -14,6 +14,7 @@ import threading
 from enum import Enum
 from typing import Any, Callable, List, Optional
 
+from langchain_core.embeddings import Embeddings
 from loguru import logger
 
 
@@ -22,6 +23,57 @@ class EmbState(str, Enum):
     WARMING = "warming"  # background load (and tool-index build) in flight
     READY = "ready"      # model loaded + scheduled indexes built — usable
     FAILED = "failed"    # load failed (e.g. forced-offline + uncached) — permanent
+
+
+class OnnxMiniLMEmbeddings(Embeddings):
+    """all-MiniLM-L6-v2 on onnxruntime: the repo's own ``onnx/model.onnx`` export plus
+    the sentence-transformers pipeline (mean pooling + L2 normalize), so vectors match
+    the torch model and existing FAISS/store indexes stay valid. Loads in ~2 s with no
+    torch import (the torch path took ~9-12 s)."""
+
+    _MAX_TOKENS = 256  # sentence-transformers max_seq_length for this model
+    _BATCH = 32  # sentence-transformers encode() default batch_size
+
+    def __init__(self) -> None:
+        import onnxruntime as ort
+        from huggingface_hub import hf_hub_download
+        from tokenizers import Tokenizer
+
+        from ziro._hf_bootstrap import _EMB_FILE, _EMB_MODEL
+
+        self._tok = Tokenizer.from_file(hf_hub_download(_EMB_MODEL, "tokenizer.json"))
+        self._tok.enable_truncation(self._MAX_TOKENS)
+        self._tok.enable_padding()
+        self._session = ort.InferenceSession(
+            hf_hub_download(_EMB_MODEL, _EMB_FILE), providers=["CPUExecutionProvider"]
+        )
+        self._inputs = {i.name for i in self._session.get_inputs()}
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        # Batched like sentence-transformers (32): one padded batch over a whole
+        # skills reindex (thousands of chunks) is slow and allocates GBs.
+        out: list[list[float]] = []
+        for i in range(0, len(texts), self._BATCH):
+            out.extend(self._embed_batch(texts[i:i + self._BATCH]))
+        return out
+
+    def _embed_batch(self, texts: list[str]) -> list[list[float]]:
+        import numpy as np
+
+        enc = self._tok.encode_batch(texts)
+        feed = {
+            "input_ids": np.array([e.ids for e in enc], dtype=np.int64),
+            "attention_mask": np.array([e.attention_mask for e in enc], dtype=np.int64),
+            "token_type_ids": np.array([e.type_ids for e in enc], dtype=np.int64),
+        }
+        tokens = self._session.run(None, {k: v for k, v in feed.items() if k in self._inputs})[0]
+        mask = feed["attention_mask"][..., None].astype(tokens.dtype)
+        pooled = (tokens * mask).sum(1) / np.clip(mask.sum(1), 1e-9, None)
+        pooled /= np.clip(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-12, None)
+        return pooled.tolist()
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed_documents([text])[0]
 
 
 class EmbeddingsProvider:
@@ -48,11 +100,7 @@ class EmbeddingsProvider:
         """Construct the model. The ~9 s HF Hub stall is already avoided by the early
         ``ziro._hf_bootstrap.configure_hf_offline()`` (which set ``HF_HUB_OFFLINE``
         before huggingface_hub imported, when the model is cached); here we build."""
-        from langchain_huggingface import HuggingFaceEmbeddings
-
-        return HuggingFaceEmbeddings(
-            model_name="sentence-transformers/all-MiniLM-L6-v2"
-        )
+        return OnnxMiniLMEmbeddings()
 
     # ---- warmup ------------------------------------------------------------
     def start_warming(self) -> None:
@@ -70,22 +118,25 @@ class EmbeddingsProvider:
         try:
             model = self._load()
             self._model = model  # visible to re-entrant get() before READY is set
-            # Drain scheduled index tasks, then flip READY only when none remain —
-            # under the lock, so a task scheduled at the boundary is never lost.
-            while True:
-                with self._lock:
-                    tasks = list(self._index_tasks)
-                    self._index_tasks.clear()
-                    if not tasks:
-                        self._state = EmbState.READY
-                        break
-                self._run_tasks(tasks)
+            self._drain_tasks()
         except Exception as exc:  # noqa: BLE001 — degrade permanently, never crash
             logger.warning("embeddings warm failed; offline fallbacks active: {}", exc)
             with self._lock:
                 self._state = EmbState.FAILED
-        finally:
-            self._ready.set()
+                self._ready.set()
+
+    def _drain_tasks(self) -> None:
+        # Drain scheduled index tasks, then flip READY only when none remain —
+        # under the lock, so a task scheduled at the boundary is never lost.
+        while True:
+            with self._lock:
+                tasks = list(self._index_tasks)
+                self._index_tasks.clear()
+                if not tasks:
+                    self._state = EmbState.READY
+                    self._ready.set()  # with READY, so a racing schedule_index's clear() wins
+                    return
+            self._run_tasks(tasks)
 
     @staticmethod
     def _run_tasks(tasks: List[Callable[[], None]]) -> None:
@@ -121,17 +172,24 @@ class EmbeddingsProvider:
 
     def schedule_index(self, fn: Callable[[], None]) -> None:
         """Register a callable (e.g. ``registry.index_descriptions``) to run once the
-        model is loaded. Runs immediately if already READY; otherwise the warm thread
-        runs it right after the model loads (before flipping READY), so a consumer
-        that waits for readiness finds the tool index already built."""
+        model is loaded, always on the warm thread, never the caller's: callers are
+        the graph-build path, and a skills reindex can take minutes. If already
+        READY, drop back to WARMING and start a fresh drain thread, so a consumer
+        that waits for readiness still finds the index built."""
         with self._lock:
-            if self._state is EmbState.READY:
-                run_now = True
-            else:
-                self._index_tasks.append(fn)
-                run_now = False
-        if run_now:
-            self._run_tasks([fn])
+            self._index_tasks.append(fn)
+            if self._state is not EmbState.READY:
+                return  # COLD: start_warming drains it; WARMING: the live loop does
+            self._state = EmbState.WARMING
+            self._ready.clear()
+            self._warm_thread = threading.Thread(
+                target=self._drain_run, name="embeddings-index", daemon=True
+            )
+        self._warm_thread.start()
+
+    def _drain_run(self) -> None:
+        """Index-only warm: the model is already loaded, just drain the queue."""
+        self._drain_tasks()
 
 
 _PROVIDER = EmbeddingsProvider()

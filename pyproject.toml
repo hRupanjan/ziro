@@ -143,6 +143,11 @@ exclude = ['^skills/(docx|pptx|xlsx|pdf)/scripts/', '^tmp/']
 module = ["reportlab", "reportlab.*"]
 ignore_missing_imports = true
 
+[[tool.mypy.overrides]]
+# onnxruntime / tokenizers ship no type information; the ONNX embeddings use them.
+module = ["onnxruntime", "onnxruntime.*", "tokenizers", "tokenizers.*"]
+ignore_missing_imports = true
+
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"

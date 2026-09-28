@@ -90,8 +90,8 @@ def test_schedule_reranker_warm_noop_when_disabled(monkeypatch):
 
 
 def test_schedule_reranker_warm_off_thread_when_ready(monkeypatch):
-    """Once embeddings are READY, schedule_index would run inline on the build
-    thread; the warm must go to its own thread instead."""
+    """Once embeddings are READY the reranker warm (a torch load) must still run
+    off the build thread; the provider's schedule_index guarantees that."""
     import threading
 
     import ziro.core.embeddings as emb
@@ -100,12 +100,11 @@ def test_schedule_reranker_warm_off_thread_when_ready(monkeypatch):
     monkeypatch.delenv("ZIRO_RAG_RERANK", raising=False)
     monkeypatch.setattr(r, "_RERANKER", None)
     monkeypatch.setattr(r, "_RERANK_FAILED", False)
-    fake = SimpleNamespace(
-        schedule_index=lambda fn: fn(),
-        start_warming=lambda: None,
-        is_ready=lambda: True,
-    )
-    monkeypatch.setattr(emb, "get_provider", lambda: fake)
+    provider = emb.EmbeddingsProvider()
+    monkeypatch.setattr(provider, "_load", lambda: object())
+    provider.start_warming()
+    assert provider.wait_ready(timeout=5)
+    monkeypatch.setattr(emb, "get_provider", lambda: provider)
     loaded_on: list = []
     done = threading.Event()
 

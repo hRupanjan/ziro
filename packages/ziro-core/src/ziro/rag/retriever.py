@@ -69,14 +69,7 @@ def schedule_reranker_warm() -> None:
     from ziro.core.embeddings import get_provider
 
     provider = get_provider()
-    if provider.is_ready():
-        # schedule_index runs inline once READY, which would load torch on the
-        # graph-build thread (subagent spawn, agent switch). Load off-thread instead.
-        import threading
-
-        threading.Thread(target=_warm_quiet, name="reranker-warm", daemon=True).start()
-        return
-    provider.schedule_index(_warm_quiet)
+    provider.schedule_index(_warm_quiet)  # always off-thread, even once READY
     provider.start_warming()
 
 

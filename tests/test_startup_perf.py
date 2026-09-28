@@ -39,7 +39,10 @@ def _make_cache(root, *, with_config: bool = True, model: str = boot._EMB_MODEL)
     )
     os.makedirs(snap, exist_ok=True)
     if with_config:
-        with open(os.path.join(snap, "config.json"), "w", encoding="utf-8") as fh:
+        required = boot._EMB_FILE if model == boot._EMB_MODEL else "config.json"
+        path = os.path.join(snap, required)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write("{}")
 
 
@@ -58,6 +61,39 @@ def test_embeddings_cached_false_when_snapshot_missing_config(tmp_path, monkeypa
     monkeypatch.setenv("HF_HOME", str(tmp_path))
     _make_cache(str(tmp_path), with_config=False)  # snapshot dir but no config.json
     assert boot._embeddings_cached() is False
+
+
+def test_embeddings_cached_false_with_only_torch_weights(tmp_path, monkeypatch, _clean_env):
+    """A pre-ONNX cache (config.json, no onnx/model.onnx) must not count as cached,
+    else launches go offline and the ONNX export can never be fetched."""
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    snap = os.path.join(tmp_path, "hub", "models--" + boot._EMB_MODEL.replace("/", "--"),
+                        "snapshots", "deadbeef")
+    os.makedirs(snap)
+    with open(os.path.join(snap, "config.json"), "w", encoding="utf-8") as fh:
+        fh.write("{}")
+    assert boot._embeddings_cached() is False
+
+
+def test_onnx_embeddings_match_sentence_transformers():
+    """The ONNX path must reproduce the torch model's vectors, so indexes built
+    before the switch stay valid. Skips unless both models are already cached."""
+    if not boot._embeddings_cached():
+        pytest.skip("embeddings model not cached")
+    st = pytest.importorskip("sentence_transformers")
+    import numpy as np
+
+    from ziro.core.embeddings import OnnxMiniLMEmbeddings
+
+    docs = ["read a pdf and summarise it", "x " * 600, "emoji 🚀 ümlaut"]
+    try:
+        ref = st.SentenceTransformer(boot._EMB_MODEL).encode(docs, normalize_embeddings=True)
+    except Exception:  # noqa: BLE001 — torch weights not cached / offline
+        pytest.skip("sentence-transformers reference model unavailable")
+    got = np.array(OnnxMiniLMEmbeddings().embed_documents(docs))
+    assert got.shape == (3, 384)
+    assert ((got * ref).sum(1) > 0.9999).all()
+    assert OnnxMiniLMEmbeddings().embed_documents([]) == []
 
 
 def test_configure_offline_sets_env_when_cached(tmp_path, monkeypatch, _clean_env):
@@ -187,14 +223,30 @@ def test_schedule_index_runs_during_warm_with_model_loaded(monkeypatch):
     assert p.state is EmbState.READY
 
 
-def test_schedule_index_runs_immediately_when_already_ready(monkeypatch):
+def test_schedule_index_when_ready_runs_off_caller_thread(monkeypatch):
+    """Once READY (the ONNX model loads in ~1 s, before build_graph schedules), a
+    task must still run off the caller's thread: the caller is the graph build, and
+    a skills reindex inline there blocked the UI for minutes. Waiters see WARMING
+    until it finishes, so they never read a half-built index."""
+    import threading
+
     p = EmbeddingsProvider()
     monkeypatch.setattr(p, "_load", lambda: _Sentinel())
     p.start_warming()
-    p.wait_ready(timeout=5)
-    ran = {"flag": False}
-    p.schedule_index(lambda: ran.__setitem__("flag", True))
-    assert ran["flag"] is True  # ready ⇒ run now, no wait
+    assert p.wait_ready(timeout=5) is True
+    release = threading.Event()
+    ran = {"thread": None}
+
+    def _task():
+        ran["thread"] = threading.current_thread()
+        release.wait(5)
+
+    p.schedule_index(_task)
+    assert p.state is EmbState.WARMING  # returned without running the task
+    release.set()
+    assert p.wait_ready(timeout=5) is True
+    assert ran["thread"] is not threading.current_thread()
+    assert p.get(timeout=1) is not None
 
 
 def test_index_task_may_call_get_without_deadlock(monkeypatch):
