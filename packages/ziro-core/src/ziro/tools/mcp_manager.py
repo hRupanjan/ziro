@@ -121,6 +121,9 @@ class McpManager:
         # _lock: connect_all fans out _connect_locked concurrently under ONE hold of
         # _lock, so _lock does not serialize the siblings' index calls.
         self._index_lock = asyncio.Lock()
+        # Coalesced background index refresh; see _index_soon.
+        self._index_task: asyncio.Task | None = None
+        self._index_dirty = False
 
     # ---- public API (F17 contract) --------------------------------------
     async def connect(self, server_name: str) -> ServerStatus:
@@ -136,7 +139,7 @@ class McpManager:
                 )
             await self._close_session(server_name)
             reingest_mcp_server(self._registry, server_name, [])  # pure removal
-            await self._safe_index()
+            self._index_soon()
             self._status[server_name] = st.model_copy(
                 update={
                     "state": "disconnected",
@@ -212,6 +215,8 @@ class McpManager:
         return added, removed
 
     async def aclose(self) -> None:
+        if self._index_task is not None:
+            self._index_task.cancel()  # the in-flight thread finishes on its own
         for name in list(self._servers):
             try:
                 await self._close_session(name)
@@ -270,7 +275,7 @@ class McpManager:
                 for t in tools
             ]
             reingest_mcp_server(self._registry, server_name, tools)
-            await self._safe_index()
+            self._index_soon()
             return self._mark(
                 server_name,
                 state="connected",
@@ -283,7 +288,7 @@ class McpManager:
             logger.warning("MCP '{}' connect failed: {}", server_name, exc)
             await self._close_session(server_name)
             reingest_mcp_server(self._registry, server_name, [])
-            await self._safe_index()
+            self._index_soon()
             return self._mark(
                 server_name,
                 state="error",
@@ -452,6 +457,25 @@ class McpManager:
                     await result
             except Exception as exc:
                 logger.warning("MCP '{}' session close error (ignored): {}", server_name, exc)
+
+    def _index_soon(self) -> None:
+        """Refresh the tool index in the background instead of awaiting it on the
+        connect path. ``index_descriptions`` waits for the embeddings provider to be
+        READY (model + scheduled index tasks, incl. the reranker warm), so awaiting
+        it held every server in "connecting" and ``connect_all`` open for seconds
+        after the session was live. The registry already holds the new tools
+        (reingest runs first), so search sees the same set either way.
+
+        Coalesced: N servers connecting at once trigger one refresh, plus one more
+        if tools changed while it ran, instead of N full re-embeds back to back."""
+        self._index_dirty = True
+        if self._index_task is None or self._index_task.done():
+            self._index_task = asyncio.create_task(self._index_loop())
+
+    async def _index_loop(self) -> None:
+        while self._index_dirty:
+            self._index_dirty = False
+            await self._safe_index()
 
     async def _safe_index(self) -> None:
         """Refresh the semantic search index; never let an index error escape.

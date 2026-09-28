@@ -755,6 +755,8 @@ def test_safe_index_does_not_block_the_event_loop():
             patch("ziro.tools.mcp_manager._fetch_one", side_effect=_fake_fetch_one), \
             patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()):
             await mgr.connect_all()
+            assert mgr._index_task is not None
+            await mgr._index_task  # the refresh runs in the background now
         wd.cancel()
         return worst
 
@@ -763,6 +765,36 @@ def test_safe_index_does_not_block_the_event_loop():
         f"event loop stalled {worst:.2f}s on index_descriptions — sibling MCP "
         "connects would starve and time out"
     )
+
+
+def test_connect_does_not_wait_for_index_and_refreshes_are_coalesced():
+    """connect_all must return (servers "connected") without waiting on the index,
+    which blocks until the embeddings provider is READY; and N servers connecting
+    together must trigger one refresh, not N back-to-back full re-embeds."""
+    import threading
+
+    reg = _registry()
+    gate = threading.Event()
+    calls = {"n": 0}
+
+    def gated_index(collection: str = "tools") -> int:
+        calls["n"] += 1
+        gate.wait(5)  # stands in for waiting on embeddings READY
+        return 0
+
+    reg.index_descriptions = gated_index  # type: ignore[method-assign]
+    mgr = McpManager(reg, _config("a", "b", "c"))
+
+    async def run() -> None:
+        with patch("ziro.tools.mcp_manager._build_connection", side_effect=_fake_build),             patch("ziro.tools.mcp_manager._fetch_one", side_effect=_fake_fetch_one),             patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()):
+            st = await asyncio.wait_for(mgr.connect_all(), timeout=2)
+        assert all(s.state == "connected" for s in st.values())
+        gate.set()
+        assert mgr._index_task is not None
+        await mgr._index_task
+
+    asyncio.run(run())
+    assert 1 <= calls["n"] <= 2  # one refresh, plus at most one catch-up
 
 
 async def _fake_build(cfg):
