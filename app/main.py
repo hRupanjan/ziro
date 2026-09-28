@@ -4,8 +4,6 @@ import threading
 import uuid
 from typing import Any, TextIO
 
-from langgraph.errors import GraphRecursionError
-from langgraph.types import Command
 from rich.console import Console, Group
 from rich.markdown import Markdown
 from rich.rule import Rule
@@ -113,6 +111,8 @@ async def chat(
     from ziro.memory.checkpointer import get_checkpointer
     from ziro.memory.store import get_store
     from ziro.queue.inflight import InflightBuffer
+    from langgraph.errors import GraphRecursionError
+    from langgraph.types import Command
 
     profile = select_profile(agent, interactive=True)
     # A3: an explicit thread_id means the launch flow resolved a thread to RESUME

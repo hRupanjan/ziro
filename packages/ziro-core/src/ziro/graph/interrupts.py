@@ -20,7 +20,6 @@ from contextvars import ContextVar
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Literal, Optional
 
-from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 if TYPE_CHECKING:
@@ -138,6 +137,15 @@ class InterruptResponse(BaseModel):
     action: str                                             # the chosen option (or free-text reply for handoff)
     payload: dict[str, Any] = Field(default_factory=dict)   # optional edited data
     source: Literal["human", "auto_deny", "timeout", "policy"] = "human"
+
+
+def interrupt(value: Any) -> Any:
+    """LangGraph's ``interrupt``, imported on first call: the TUI imports this module
+    for the request/response models before it paints, and ``langgraph.types``
+    costs ~0.4 s there. Stays a module-level name so tests can patch it."""
+    from langgraph.types import interrupt as _interrupt
+
+    return _interrupt(value)
 
 
 def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
