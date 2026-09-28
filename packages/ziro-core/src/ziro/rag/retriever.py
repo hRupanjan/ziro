@@ -4,7 +4,7 @@ import os
 from typing import TYPE_CHECKING, Annotated, Optional
 
 if TYPE_CHECKING:
-    from sentence_transformers import CrossEncoder
+    from ziro.core.embeddings import OnnxCrossEncoder
 
 from langchain_community.vectorstores import VectorStore
 from langchain_core.runnables import RunnableConfig
@@ -23,12 +23,11 @@ from ziro.plugins.discovery import enabled_plugin_skill_roots
 _CACHE: dict[str, Optional[VectorStore]] = {}
 
 # Cross-encoder reranker: over-fetch by embedding similarity, then reorder by a
-# query/passage cross-encoder for sharper top-k. sentence-transformers is already
-# a dep (embeddings), so no new install. Lazy singleton — the ~80 MB model loads on
-# first use, only when reranking is actually reached (kept off the torch-free
-# graph-build path). Set ZIRO_RAG_RERANK=0 to disable.
+# query/passage cross-encoder for sharper top-k. Runs on onnxruntime (no torch),
+# like the embeddings. Lazy singleton: the ~90 MB model loads on first use or on
+# the warm thread, never on the graph-build path. Set ZIRO_RAG_RERANK=0 to disable.
 _RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
-_RERANKER: "Optional[CrossEncoder]" = None
+_RERANKER: "Optional[OnnxCrossEncoder]" = None
 # Set once a load fails (offline / uncached): later searches skip the retry and
 # use embedding order instead of paying a failed load on every call.
 _RERANK_FAILED = False
@@ -38,7 +37,7 @@ def _rerank_enabled() -> bool:
     return os.getenv("ZIRO_RAG_RERANK", "1") != "0"
 
 
-def _get_reranker() -> "CrossEncoder":
+def _get_reranker() -> "OnnxCrossEncoder":
     # ponytail: unlocked lazy init — a startup race just loads the model twice
     # (harmless); add a lock only if that ever shows up as real cost.
     global _RERANKER, _RERANK_FAILED
@@ -46,9 +45,9 @@ def _get_reranker() -> "CrossEncoder":
         raise RuntimeError("reranker unavailable (earlier load failed)")
     if _RERANKER is None:
         try:
-            from sentence_transformers import CrossEncoder
+            from ziro.core.embeddings import OnnxCrossEncoder
 
-            _RERANKER = CrossEncoder(_RERANK_MODEL)
+            _RERANKER = OnnxCrossEncoder(_RERANK_MODEL)
         except Exception:
             _RERANK_FAILED = True
             raise
@@ -57,11 +56,11 @@ def _get_reranker() -> "CrossEncoder":
 
 def schedule_reranker_warm() -> None:
     """Warm the cross-encoder on the embeddings warm thread (after the model loads),
-    so the first ``search_rag`` finds it hot instead of paying the ~80 MB cold load
+    so the first ``search_rag`` finds it hot instead of paying the ~90 MB cold load
     inline mid-turn — the same "defer, don't degrade" trick the embeddings/tool-index
-    warm uses (F24). No-op when reranking is disabled. Torch-free to call: the actual
-    ``sentence_transformers`` import happens inside ``_get_reranker`` on the warm
-    thread, never here on the build path (F26). Best-effort — the provider's task
+    warm uses (F24). No-op when reranking is disabled. Cheap to call: the model load
+    happens inside ``_get_reranker`` on the warm thread, never here on the build
+    path (F26). Best-effort — the provider's task
     runner swallows/logs a load failure, and ``_rerank`` still fails open at query
     time."""
     if not _rerank_enabled() or _RERANKER is not None or _RERANK_FAILED:

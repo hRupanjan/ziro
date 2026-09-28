@@ -119,8 +119,7 @@ def test_schedule_reranker_warm_off_thread_when_ready(monkeypatch):
 
 
 def test_reranker_load_failure_is_not_retried(monkeypatch):
-    import sys
-
+    import ziro.core.embeddings as emb
     import ziro.rag.retriever as r
 
     monkeypatch.setattr(r, "_RERANKER", None)
@@ -131,7 +130,7 @@ def test_reranker_load_failure_is_not_retried(monkeypatch):
         calls.append(1)
         raise OSError("offline")
 
-    monkeypatch.setitem(sys.modules, "sentence_transformers", SimpleNamespace(CrossEncoder=boom))
+    monkeypatch.setattr(emb, "OnnxCrossEncoder", boom)
     for _ in range(3):
         assert [d.page_content for d in r._rerank("q", _docs("a", "b"), top_k=1)] == ["a"]
     assert calls == [1]

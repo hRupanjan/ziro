@@ -39,8 +39,7 @@ def _make_cache(root, *, with_config: bool = True, model: str = boot._EMB_MODEL)
     )
     os.makedirs(snap, exist_ok=True)
     if with_config:
-        required = boot._EMB_FILE if model == boot._EMB_MODEL else "config.json"
-        path = os.path.join(snap, required)
+        path = os.path.join(snap, boot._ONNX_FILE)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("{}")
@@ -75,25 +74,43 @@ def test_embeddings_cached_false_with_only_torch_weights(tmp_path, monkeypatch, 
     assert boot._embeddings_cached() is False
 
 
+# Reference outputs recorded from sentence-transformers 5.5.1 (torch) before it was
+# dropped as a dependency: the ONNX path must keep reproducing them, so indexes
+# built on torch stay valid and search_rag keeps the same order.
+_EMB_TEXTS = ["read a pdf and summarise it", "x " * 600, "emoji 🚀 ümlaut"]
+_EMB_REF_HEAD = [  # first 6 dims of each normalized vector
+    [0.03524, 0.02597, -0.12404, 0.03336, -0.01825, -0.00576],
+    [-0.00206, -0.03747, -0.03149, -0.04256, -0.10017, -0.08265],
+    [-0.03805, 0.03096, 0.08136, 0.0092, 0.00456, -0.06467],
+]
+_CE_PAIRS = [("read a pdf", d) for d in ("Use pypdf to extract text.", "Git commits.", "pdf " * 600)]
+_CE_REF = [-10.5343, -11.0115, -3.564]  # CrossEncoder.predict raw logits
+
+
 def test_onnx_embeddings_match_sentence_transformers():
-    """The ONNX path must reproduce the torch model's vectors, so indexes built
-    before the switch stay valid. Skips unless both models are already cached."""
+    """Includes a >256-token input (truncation) and non-ASCII text. Skips unless
+    the ONNX export is cached (no network in unit tests)."""
     if not boot._embeddings_cached():
         pytest.skip("embeddings model not cached")
-    st = pytest.importorskip("sentence_transformers")
     import numpy as np
 
     from ziro.core.embeddings import OnnxMiniLMEmbeddings
 
-    docs = ["read a pdf and summarise it", "x " * 600, "emoji 🚀 ümlaut"]
-    try:
-        ref = st.SentenceTransformer(boot._EMB_MODEL).encode(docs, normalize_embeddings=True)
-    except Exception:  # noqa: BLE001 — torch weights not cached / offline
-        pytest.skip("sentence-transformers reference model unavailable")
-    got = np.array(OnnxMiniLMEmbeddings().embed_documents(docs))
+    got = np.array(OnnxMiniLMEmbeddings().embed_documents(_EMB_TEXTS))
     assert got.shape == (3, 384)
-    assert ((got * ref).sum(1) > 0.9999).all()
+    assert np.allclose(np.linalg.norm(got, axis=1), 1.0, atol=1e-5)
+    assert np.abs(got[:, :6] - np.array(_EMB_REF_HEAD)).max() < 1e-4
     assert OnnxMiniLMEmbeddings().embed_documents([]) == []
+
+
+def test_onnx_cross_encoder_matches_sentence_transformers():
+    if not boot._embeddings_cached(boot._RERANK_MODEL):
+        pytest.skip("reranker model not cached")
+    from ziro.core.embeddings import OnnxCrossEncoder
+
+    got = OnnxCrossEncoder(boot._RERANK_MODEL).predict(_CE_PAIRS)
+    assert max(abs(g - r) for g, r in zip(got, _CE_REF)) < 1e-3
+    assert OnnxCrossEncoder(boot._RERANK_MODEL).predict([]) == []
 
 
 def test_configure_offline_sets_env_when_cached(tmp_path, monkeypatch, _clean_env):

@@ -25,6 +25,38 @@ class EmbState(str, Enum):
     FAILED = "failed"    # load failed (e.g. forced-offline + uncached) — permanent
 
 
+def load_onnx_model(repo: str, max_tokens: int) -> tuple[Any, Any, set[str]]:
+    """(tokenizer, onnxruntime session, input names) for a HF repo's own
+    ``onnx/model.onnx`` export. Tokenizer truncates at ``max_tokens`` and pads
+    each batch to its longest row. Shared by the embeddings and the reranker."""
+    import onnxruntime as ort
+    from huggingface_hub import hf_hub_download
+    from tokenizers import Tokenizer
+
+    from ziro._hf_bootstrap import _ONNX_FILE
+
+    tok = Tokenizer.from_file(hf_hub_download(repo, "tokenizer.json"))
+    tok.enable_truncation(max_tokens)
+    tok.enable_padding()
+    session = ort.InferenceSession(
+        hf_hub_download(repo, _ONNX_FILE), providers=["CPUExecutionProvider"]
+    )
+    return tok, session, {i.name for i in session.get_inputs()}
+
+
+def onnx_feed(enc: list[Any], inputs: set[str]) -> dict[str, Any]:
+    """Model inputs for a batch of tokenizer encodings, limited to what the
+    graph declares (some exports drop token_type_ids)."""
+    import numpy as np
+
+    feed = {
+        "input_ids": np.array([e.ids for e in enc], dtype=np.int64),
+        "attention_mask": np.array([e.attention_mask for e in enc], dtype=np.int64),
+        "token_type_ids": np.array([e.type_ids for e in enc], dtype=np.int64),
+    }
+    return {k: v for k, v in feed.items() if k in inputs}
+
+
 class OnnxMiniLMEmbeddings(Embeddings):
     """all-MiniLM-L6-v2 on onnxruntime: the repo's own ``onnx/model.onnx`` export plus
     the sentence-transformers pipeline (mean pooling + L2 normalize), so vectors match
@@ -35,19 +67,9 @@ class OnnxMiniLMEmbeddings(Embeddings):
     _BATCH = 32  # sentence-transformers encode() default batch_size
 
     def __init__(self) -> None:
-        import onnxruntime as ort
-        from huggingface_hub import hf_hub_download
-        from tokenizers import Tokenizer
+        from ziro._hf_bootstrap import _EMB_MODEL
 
-        from ziro._hf_bootstrap import _EMB_FILE, _EMB_MODEL
-
-        self._tok = Tokenizer.from_file(hf_hub_download(_EMB_MODEL, "tokenizer.json"))
-        self._tok.enable_truncation(self._MAX_TOKENS)
-        self._tok.enable_padding()
-        self._session = ort.InferenceSession(
-            hf_hub_download(_EMB_MODEL, _EMB_FILE), providers=["CPUExecutionProvider"]
-        )
-        self._inputs = {i.name for i in self._session.get_inputs()}
+        self._tok, self._session, self._inputs = load_onnx_model(_EMB_MODEL, self._MAX_TOKENS)
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         # Batched like sentence-transformers (32): one padded batch over a whole
@@ -61,12 +83,8 @@ class OnnxMiniLMEmbeddings(Embeddings):
         import numpy as np
 
         enc = self._tok.encode_batch(texts)
-        feed = {
-            "input_ids": np.array([e.ids for e in enc], dtype=np.int64),
-            "attention_mask": np.array([e.attention_mask for e in enc], dtype=np.int64),
-            "token_type_ids": np.array([e.type_ids for e in enc], dtype=np.int64),
-        }
-        tokens = self._session.run(None, {k: v for k, v in feed.items() if k in self._inputs})[0]
+        feed = onnx_feed(enc, self._inputs)
+        tokens = self._session.run(None, feed)[0]
         mask = feed["attention_mask"][..., None].astype(tokens.dtype)
         pooled = (tokens * mask).sum(1) / np.clip(mask.sum(1), 1e-9, None)
         pooled /= np.clip(np.linalg.norm(pooled, axis=1, keepdims=True), 1e-12, None)
@@ -74,6 +92,27 @@ class OnnxMiniLMEmbeddings(Embeddings):
 
     def embed_query(self, text: str) -> list[float]:
         return self.embed_documents([text])[0]
+
+
+class OnnxCrossEncoder:
+    """ms-marco-MiniLM-L-6-v2 on onnxruntime, a drop-in for the one call ziro makes
+    on sentence-transformers' ``CrossEncoder``: ``predict(pairs)``. Returns the raw
+    relevance logit per (query, passage); callers only sort by it, and
+    ``CrossEncoder.predict``'s sigmoid is monotonic, so the order is identical."""
+
+    _MAX_TOKENS = 512  # the model's max_position_embeddings
+    _BATCH = 32  # CrossEncoder.predict default batch_size
+
+    def __init__(self, repo: str) -> None:
+        self._tok, self._session, self._inputs = load_onnx_model(repo, self._MAX_TOKENS)
+
+    def predict(self, pairs: list[tuple[str, str]]) -> list[float]:
+        out: list[float] = []
+        for i in range(0, len(pairs), self._BATCH):
+            enc = self._tok.encode_batch(pairs[i:i + self._BATCH])
+            logits = self._session.run(None, onnx_feed(enc, self._inputs))[0]
+            out.extend(float(x) for x in logits[:, 0])
+        return out
 
 
 class EmbeddingsProvider:
