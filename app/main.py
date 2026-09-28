@@ -577,14 +577,16 @@ def _defer_transformers():
 def _start_import_prewarm() -> threading.Thread:
     """Import the engine's heavy modules on a daemon thread while the launch-flow
     pickers are on screen, so the engine build that follows finds them cached:
-    the graph stack (~0.4 s) and langchain_openai + openai's lazily imported chat
-    resources (~1.3 s of _build_llm). Torch-free under the same deferral as _bg.
+    the graph stack (~0.4 s), langchain_openai + openai's lazily imported chat
+    resources (~1.3 s of _build_llm) and langfuse (TurnRunner.__init__). Imports
+    only, no clients. Torch-free under the same deferral as _bg.
     The build thread joins this before its own _defer_transformers(), so the two
     never hold the sys.modules shim at once."""
     def _run() -> None:
         try:
             with _defer_transformers():
                 import langchain_openai  # noqa: F401
+                import langfuse.langchain  # noqa: F401  (TurnRunner.__init__, ~1.7 s)
                 import openai.resources.chat  # noqa: F401
 
                 import ziro.runtime.runner  # noqa: F401
