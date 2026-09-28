@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import threading
 import uuid
 from typing import Any, TextIO
 
@@ -573,6 +574,28 @@ def _defer_transformers():
             sys.modules.pop("transformers", None)  # restore: real import works again
 
 
+def _start_import_prewarm() -> threading.Thread:
+    """Import the engine's heavy modules on a daemon thread while the launch-flow
+    pickers are on screen, so the engine build that follows finds them cached:
+    the graph stack (~0.4 s) and langchain_openai + openai's lazily imported chat
+    resources (~1.3 s of _build_llm). Torch-free under the same deferral as _bg.
+    The build thread joins this before its own _defer_transformers(), so the two
+    never hold the sys.modules shim at once."""
+    def _run() -> None:
+        try:
+            with _defer_transformers():
+                import langchain_openai  # noqa: F401
+                import openai.resources.chat  # noqa: F401
+
+                import ziro.runtime.runner  # noqa: F401
+        except Exception:  # noqa: BLE001 — best-effort; the build imports for real
+            pass
+
+    t = threading.Thread(target=_run, name="ziro-prewarm", daemon=True)
+    t.start()
+    return t
+
+
 def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) -> bool:
     """Launch the Textual TUI. Returns False (caller degrades) if Textual is absent.
 
@@ -587,7 +610,7 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         return False
     import threading
 
-    from app.onboarding.flow import build_initial_state
+    from app.onboarding.flow import build_initial_state, compute_steps
 
     state = build_initial_state(
         user_flag=args.user, agent_flag=args.agent, thread_flag=args.thread,
@@ -599,6 +622,10 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
     # writes encoding-safe BEFORE Textual captures sys.__stdout__.
     _silence_console_logging()
     _make_console_encoding_safe()
+    # Pickers will be on screen → overlap the engine's heavy imports with them.
+    # Started after the console is made safe: import-time warnings from this
+    # thread must not reach the raw writer (see tui-bg-thread-stdout-freeze).
+    prewarm = _start_import_prewarm() if compute_steps(state) else None
 
     graph_loop = asyncio.new_event_loop()
     stop = threading.Event()
@@ -610,6 +637,8 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
             # F26: import the graph stack with the eager GPT-2/torch import deferred, so
             # the engine builds torch-free and fast; torch loads lazily on the warm
             # thread (embeddings) / first guarded turn.
+            if prewarm is not None:
+                prewarm.join()  # its imports are ours; never share the shim
             with _defer_transformers():
                 from ziro.runtime.runner import TurnRunner  # heavy import — off the UI thread
 
