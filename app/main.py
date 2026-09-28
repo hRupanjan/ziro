@@ -425,30 +425,14 @@ async def chat(
 
 
 def _silence_ml_output() -> None:
-    """Quiet ML-library progress/log output (transformers "Loading weights", tqdm)
-    so a model load can't scribble on the TUI's alt-screen. Env vars must be set
-    before transformers/huggingface_hub import, so this runs at launch. (llama.cpp's
+    """Quiet ML-library progress/log output (HF Hub download bars, tokenizers
+    fork warnings) so a model load can't scribble on the TUI's alt-screen. Env vars
+    must be set before huggingface_hub imports, so this runs at launch. (llama.cpp's
     native logs are silenced in ziro.guardrails.backends._silence_llama_cpp_logging.)"""
     import os
 
-    import sys
-
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
-    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
-    os.environ.setdefault("TRANSFORMERS_NO_ADVISORY_WARNINGS", "1")
     os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
-    # F26: configure transformers logging ONLY if it's already imported — importing it
-    # here costs seconds (the package init) and would block the TUI shell from painting.
-    # The env vars above already silence the bg thread's later transformers import; this
-    # is just belt-and-suspenders for a process that loaded transformers earlier.
-    if "transformers" in sys.modules:
-        try:
-            from transformers.utils import logging as _hf_logging
-
-            _hf_logging.set_verbosity_error()
-            _hf_logging.disable_progress_bar()
-        except Exception:  # noqa: BLE001 — transformers optional / not installed
-            pass
 
 
 class _ResilientTextIO:
@@ -547,49 +531,20 @@ def _silence_console_logging() -> None:
     threading.excepthook = _thread_excepthook
 
 
-import contextlib
-
-
-@contextlib.contextmanager
-def _defer_transformers():
-    """F26: skip langchain_core's eager GPT-2-tokenizer import during the graph build.
-
-    ``langchain_core.language_models.base`` does ``try: from transformers import
-    GPT2TokenizerFast`` at import — pulling **torch (~5.7s)** even though this app counts
-    tokens with tiktoken and never uses that fallback. We temporarily make ``import
-    transformers`` raise ImportError (only if it isn't already loaded), so langchain_core
-    sets ``_HAS_TRANSFORMERS=False`` and the graph builds torch-free. transformers is
-    restored on exit, so embeddings + the DeBERTa guardrail still import it lazily later
-    (on the background warm thread / first guarded turn) — nothing is removed.
-    """
-    import sys
-
-    inserted = "transformers" not in sys.modules
-    if inserted:
-        sys.modules["transformers"] = None  # → ImportError on `import transformers`
-    try:
-        yield
-    finally:
-        if inserted:
-            sys.modules.pop("transformers", None)  # restore: real import works again
-
-
 def _start_import_prewarm() -> threading.Thread:
     """Import the engine's heavy modules on a daemon thread while the launch-flow
     pickers are on screen, so the engine build that follows finds them cached:
     the graph stack (~0.4 s), langchain_openai + openai's lazily imported chat
     resources (~1.3 s of _build_llm) and langfuse (TurnRunner.__init__). Imports
-    only, no clients. Torch-free under the same deferral as _bg.
-    The build thread joins this before its own _defer_transformers(), so the two
-    never hold the sys.modules shim at once."""
+    only, no clients. The build thread joins this before it imports, so a slow
+    prewarm never races it into a half-initialised module."""
     def _run() -> None:
         try:
-            with _defer_transformers():
-                import langchain_openai  # noqa: F401
-                import langfuse.langchain  # noqa: F401  (TurnRunner.__init__, ~1.7 s)
-                import openai.resources.chat  # noqa: F401
+            import langchain_openai  # noqa: F401
+            import langfuse.langchain  # noqa: F401  (TurnRunner.__init__, ~1.7 s)
+            import openai.resources.chat  # noqa: F401
 
-                import ziro.runtime.runner  # noqa: F401
+            import ziro.runtime.runner  # noqa: F401
         except Exception:  # noqa: BLE001 — best-effort; the build imports for real
             pass
 
@@ -636,13 +591,9 @@ def _launch_tui(args, setup_forced: bool = False, flavour_forced: bool = False) 
         asyncio.set_event_loop(graph_loop)
 
         async def _hold() -> None:
-            # F26: import the graph stack with the eager GPT-2/torch import deferred, so
-            # the engine builds torch-free and fast; torch loads lazily on the warm
-            # thread (embeddings) / first guarded turn.
             if prewarm is not None:
-                prewarm.join()  # its imports are ours; never share the shim
-            with _defer_transformers():
-                from ziro.runtime.runner import TurnRunner  # heavy import — off the UI thread
+                prewarm.join()  # its imports are ours; don't race a half-imported module
+            from ziro.runtime.runner import TurnRunner  # heavy import — off the UI thread
 
             try:
                 runner = TurnRunner(

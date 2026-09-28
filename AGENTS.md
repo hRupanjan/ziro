@@ -325,18 +325,28 @@ always kept verbatim. Budget math is model-aware via the OpenRouter catalog
 
 ## Fast startup (F24/F26) — "defer, don't degrade"
 
-UI paints in ~1.6s; the engine builds torch-free on a bg thread (~5s); torch (~5.7s) loads on the warm
-thread / first guarded turn. No consumer ever returns a degraded result — it *waits* for the real model.
+UI paints in ~1.6s; the engine builds on a bg thread (~2.3s, ~1.8s after a picker thanks to the
+import prewarm). No torch anywhere: all three local models (embeddings, `search_rag` reranker, DeBERTa
+injection guardrail) run on onnxruntime from each HF repo's own `onnx/model.onnx`. No consumer ever
+returns a degraded result — it *waits* for the real model.
 
 - **HF offline** `ziro/_hf_bootstrap.py` (first, before any `huggingface_hub` import) sets `HF_HUB_OFFLINE`
-  only when the embeddings model is cached (or `ZIRO_EMBEDDINGS_OFFLINE=1`). Fresh machine downloads once.
+  only when the embeddings AND reranker ONNX exports are cached (or `ZIRO_EMBEDDINGS_OFFLINE=1`).
+  Fresh machine downloads once; `python -m app.cli.startup` pre-fetches both.
+- **ONNX models** `ziro/core/embeddings.py`: `load_onnx_model`/`onnx_feed` shared by
+  `OnnxMiniLMEmbeddings`, `OnnxCrossEncoder` (reranker), and `guardrails/backends.py:onnx_text_classification`
+  (DeBERTa). Outputs match the old sentence-transformers / transformers-pipeline results; parity tests
+  pin recorded reference values. A custom `local_classifier` model must publish `onnx/model.onnx`.
 - **`EmbeddingsProvider`** (`ziro/core/embeddings.py`) — process singleton (`cold`/`warming`/`ready`/
   `failed`), warmed on a daemon thread. `get_embeddings()` **blocks-until-ready**, never a stub.
-  Keyword/substring fallbacks fire ONLY on permanent `FAILED`, never during warmup.
-- **Torch-free shell**: `import app.main` / `app.tui.app` stay torch-free (subprocess-guarded).
-  `app/main.py:_defer_transformers()` blocks the `transformers` import while the bg thread builds the graph
-  (langchain_core skips its eager GPT-2 tokenizer; app counts tokens with tiktoken).
-  `ziro/guardrails/backends.py` imports `transformers.pipeline` lazily. Input typed before ready is
+  Keyword/substring fallbacks fire ONLY on permanent `FAILED`, never during warmup. `schedule_index`
+  always runs tasks on a background thread (back to WARMING until done), never the caller's: callers are
+  the graph build, and a skills reindex takes minutes on a large library.
+- **Import prewarm** `app/main.py:_start_import_prewarm()` imports the graph stack, langchain_openai/openai
+  and langfuse while launch pickers are on screen; the build thread joins it before importing.
+- **MCP**: servers connect concurrently; the tool-index refresh runs in one coalesced background task
+  (`McpManager._index_soon`), so "connected" never waits on an embed.
+- Keep `import app.main` / `app.tui.app` torch-free (subprocess-guarded tests). Input typed before ready is
   **queued** and drains in order. Docs: `docs/planning/2{4,6}-*.md`.
 
 ## Onboarding + session pickers (F28)

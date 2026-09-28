@@ -121,7 +121,6 @@ def test_make_console_encoding_safe_is_failsafe():
 def test_silence_ml_output_sets_quiet_env():
     for var in (
         "HF_HUB_DISABLE_PROGRESS_BARS",
-        "TRANSFORMERS_VERBOSITY",
         "TOKENIZERS_PARALLELISM",
     ):
         os.environ.pop(var, None)
@@ -129,7 +128,6 @@ def test_silence_ml_output_sets_quiet_env():
     _silence_ml_output()
 
     assert os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] == "1"
-    assert os.environ["TRANSFORMERS_VERBOSITY"] == "error"
     assert os.environ["TOKENIZERS_PARALLELISM"] == "false"
 
 

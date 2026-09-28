@@ -27,8 +27,8 @@ dependencies = [
 
 # F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
 # install is the text core (LangChain/LangGraph + FAISS/sqlite + rich/textual);
-# the heavy RAG/embedding stack (torch/transformers/sentence-transformers)
-# comes in transitively via the ziro-core dependency. Heavy / native guardrail
+# the RAG/embedding stack (onnxruntime models: embeddings, reranker, injection
+# classifier; no torch) comes in transitively via the ziro-core dependency. Heavy / native guardrail
 # + voice backends are opt-in. These extra NAMES are the F21 capability-install
 # targets — keep them stable. Task 4: engine deps (and thus these extras'
 # actual contents) now live on ziro-core; root just forwards.

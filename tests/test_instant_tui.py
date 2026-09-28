@@ -39,15 +39,13 @@ def test_main_import_is_torch_free():
     )
 
 
-def test_import_prewarm_is_torch_free_and_restores_transformers():
-    """The picker-time prewarm imports the graph stack + langchain_openai under the
-    transformers deferral: it must load them, stay torch-free, and leave
-    ``import transformers`` working afterwards (embeddings/guardrails need it)."""
+def test_import_prewarm_is_torch_free():
+    """The picker-time prewarm imports the graph stack + langchain_openai +
+    langfuse: it must load them and stay torch-free."""
     code = (
         "import sys, app.main as M; M._start_import_prewarm().join(); "
         "assert 'ziro.runtime.runner' in sys.modules and 'langchain_openai' in sys.modules; "
-        "assert 'torch' not in sys.modules, 'prewarm pulled torch'; "
-        "assert sys.modules.get('transformers', 1) is not None, 'shim left in place'"
+        "assert 'torch' not in sys.modules, 'prewarm pulled torch'"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr[-800:]

@@ -122,10 +122,10 @@ venv — exactly like `claude`. After install:
 ziro --user <USER_ID>
 ```
 
-> **Heads-up on size:** the base install pulls the RAG stack (torch,
-> transformers, sentence-transformers, faiss) — a few hundred MB. That's
-> intentional: RAG works out of the box. Guardrails/voice stay opt-in via
-> `[all]` or `ziro capability add <name>` after install.
+> **Heads-up on size:** the base install pulls the RAG stack (onnxruntime,
+> tokenizers, faiss; no torch), and the first run downloads the embeddings and
+> reranker ONNX models (~90 MB each). That's intentional: RAG works out of the box. Guardrails/voice
+> stay opt-in via `[all]` or `ziro capability add <name>` after install.
 
 ---
 

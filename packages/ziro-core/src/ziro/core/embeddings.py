@@ -25,10 +25,14 @@ class EmbState(str, Enum):
     FAILED = "failed"    # load failed (e.g. forced-offline + uncached) — permanent
 
 
-def load_onnx_model(repo: str, max_tokens: int) -> tuple[Any, Any, set[str]]:
+def load_onnx_model(
+    repo: str, max_tokens: int, device: str = "cpu"
+) -> tuple[Any, Any, set[str]]:
     """(tokenizer, onnxruntime session, input names) for a HF repo's own
     ``onnx/model.onnx`` export. Tokenizer truncates at ``max_tokens`` and pads
-    each batch to its longest row. Shared by the embeddings and the reranker."""
+    each batch to its longest row. Shared by the embeddings, the reranker and the
+    injection classifier. ``device="cuda..."`` asks for the CUDA provider, which
+    onnxruntime falls back from to CPU unless onnxruntime-gpu is installed."""
     import onnxruntime as ort
     from huggingface_hub import hf_hub_download
     from tokenizers import Tokenizer
@@ -38,9 +42,10 @@ def load_onnx_model(repo: str, max_tokens: int) -> tuple[Any, Any, set[str]]:
     tok = Tokenizer.from_file(hf_hub_download(repo, "tokenizer.json"))
     tok.enable_truncation(max_tokens)
     tok.enable_padding()
-    session = ort.InferenceSession(
-        hf_hub_download(repo, _ONNX_FILE), providers=["CPUExecutionProvider"]
-    )
+    providers = ["CPUExecutionProvider"]
+    if device.startswith("cuda"):
+        providers.insert(0, "CUDAExecutionProvider")
+    session = ort.InferenceSession(hf_hub_download(repo, _ONNX_FILE), providers=providers)
     return tok, session, {i.name for i in session.get_inputs()}
 
 

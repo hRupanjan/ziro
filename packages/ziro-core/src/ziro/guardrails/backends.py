@@ -3,6 +3,7 @@ import base64
 import binascii
 import os
 import re
+from collections.abc import Callable
 from typing import Any
 
 from langchain_core.runnables import Runnable, RunnableConfig
@@ -68,10 +69,44 @@ def _build_prompt(rule: PolicyRule, text: str) -> str:
         f"Return allowed=true if it does NOT violate the policy, allowed=false if it does."
     )
 
-# F26: transformers (→ torch, ~5.7s) is imported LAZILY in _load_pipeline, not at
-# module load — so importing the guardrails (which build_graph does) stays torch-free
-# and the engine builds fast. ``hf_pipeline`` stays a module-level name (a test seam,
-# patchable as before) but starts as None and is populated on first classification.
+def onnx_text_classification(
+    task: str, *, model: str, device: str = "cpu", truncation: bool = True,
+    max_length: int = 512,
+) -> Callable[..., list[dict[str, Any]]]:
+    """``transformers.pipeline("text-classification", ...)`` on onnxruntime: same
+    call shape and output (``[{"label", "score"}]``, softmax top label per input),
+    no torch. Needs the model repo to publish ``onnx/model.onnx`` (the default
+    protectai DeBERTa does)."""
+    import json
+
+    import numpy as np
+    from huggingface_hub import hf_hub_download
+
+    from ziro.core.embeddings import load_onnx_model, onnx_feed
+
+    tok, session, inputs = load_onnx_model(model, max_length, device)
+    with open(hf_hub_download(model, "config.json"), encoding="utf-8") as fh:
+        id2label = {int(k): v for k, v in json.load(fh)["id2label"].items()}
+
+    def classify(texts: list[str], batch_size: int = 8) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for i in range(0, len(texts), batch_size):
+            logits = session.run(None, onnx_feed(tok.encode_batch(texts[i:i + batch_size]), inputs))[0]
+            exp = np.exp(logits - logits.max(axis=1, keepdims=True))
+            probs = exp / exp.sum(axis=1, keepdims=True)
+            out += [
+                {"label": id2label[int(j)], "score": float(row[j])}
+                for row, j in zip(probs, probs.argmax(axis=1))
+            ]
+        return out
+
+    return classify
+
+
+# The classifier model loads LAZILY in _load_pipeline, not at module load, so
+# importing the guardrails (which build_graph does) stays fast. ``hf_pipeline`` stays
+# a module-level name (a test seam, patchable as before) but starts as None and is
+# set to onnx_text_classification on first classification.
 hf_pipeline = None  # type: ignore[assignment]
 
 _PIPELINE_CACHE: dict[str, Any] = {}
@@ -376,14 +411,14 @@ class LocalClassifierRunnable(Runnable):
 
     def _load_pipeline(self):
         global hf_pipeline
-        if hf_pipeline is None:  # F26: lazy — import transformers (→ torch) on first use
+        if hf_pipeline is None:  # lazy: onnxruntime + the model load on first use
             try:
-                from transformers import pipeline as _pipeline
+                import onnxruntime  # noqa: F401
             except ImportError as exc:  # pragma: no cover
                 raise RuntimeError(
-                    "Install 'transformers' and 'torch' to use local_classifier backend."
+                    "Install 'onnxruntime' to use the local_classifier backend."
                 ) from exc
-            hf_pipeline = _pipeline
+            hf_pipeline = onnx_text_classification
         key = f"{self._cfg.model_name}:{self._cfg.device}"
         if key not in _PIPELINE_CACHE:
             _PIPELINE_CACHE[key] = hf_pipeline(
