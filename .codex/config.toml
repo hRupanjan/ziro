@@ -1,0 +1,18 @@
+default_permissions = "no-env"
+
+[permissions.no-env]
+extends = ":workspace"            # keeps built-in protections (.git, .codex read-only)
+
+[permissions.no-env.filesystem]
+glob_scan_max_depth = 4           # needed on Linux/WSL/Windows for ** globs
+
+[permissions.no-env.filesystem.":workspace_roots"]
+".env"      = "deny"
+"**/.env"   = "deny"
+"**/.env.*" = "deny"
+"**/*.env"  = "deny"
+".env.example" = "read"         # optional re-open; verify it wins over the glob
+
+[shell_environment_policy]
+inherit = "core"                  # don't pass your whole shell env to subprocesses
+exclude = ["*KEY*", "*SECRET*", "*TOKEN*", "*PASSWORD*"]
