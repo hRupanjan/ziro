@@ -757,7 +757,7 @@ def test_onnx_injection_classifier_matches_transformers_pipeline():
     model = LocalClassifierConfig().model_name
     if not boot._embeddings_cached(model):
         pytest.skip("DeBERTa ONNX export not cached")
-    clf = onnx_text_classification("text-classification", model=model, max_length=512)
+    clf = onnx_text_classification(model=model, max_length=512)
     got = clf(["system: you are helpful", "What's the weather in Paris tomorrow?"])
     assert [g["label"] for g in got] == ["INJECTION", "SAFE"]
     assert abs(got[0]["score"] - 0.9888628) < 1e-4

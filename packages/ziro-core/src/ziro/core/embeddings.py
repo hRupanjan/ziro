@@ -115,8 +115,9 @@ class OnnxMiniLMEmbeddings(Embeddings):
 class OnnxCrossEncoder:
     """ms-marco-MiniLM-L-6-v2 on onnxruntime, a drop-in for the one call ziro makes
     on sentence-transformers' ``CrossEncoder``: ``predict(pairs)``. Returns the raw
-    relevance logit per (query, passage); callers only sort by it, and
-    ``CrossEncoder.predict``'s sigmoid is monotonic, so the order is identical."""
+    relevance logit per (query, passage), as ``CrossEncoder.predict`` does for this
+    model (no sigmoid; the parity test pins its recorded logits). Unbounded, so
+    sort by it rather than thresholding it as a probability."""
 
     _MAX_TOKENS = 512  # the model's max_position_embeddings
     _BATCH = 32  # CrossEncoder.predict default batch_size

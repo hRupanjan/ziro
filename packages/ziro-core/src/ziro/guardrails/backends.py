@@ -70,13 +70,13 @@ def _build_prompt(rule: PolicyRule, text: str) -> str:
     )
 
 def onnx_text_classification(
-    task: str, *, model: str, device: str = "cpu", truncation: bool = True,
-    max_length: int = 512,
+    *, model: str, device: str = "cpu", max_length: int = 512,
 ) -> Callable[..., list[dict[str, Any]]]:
     """``transformers.pipeline("text-classification", ...)`` on onnxruntime: same
-    call shape and output (``[{"label", "score"}]``, softmax top label per input),
-    no torch. Needs the model repo to publish ``onnx/model.onnx`` (the default
-    protectai DeBERTa does)."""
+    output (``[{"label", "score"}]``, softmax top label per input), no torch.
+    Input always truncates at ``max_length`` tokens, since a longer sequence
+    overflows the model's position embeddings. Needs the model repo to publish
+    ``onnx/model.onnx`` (the default protectai DeBERTa does)."""
     import json
 
     import numpy as np
@@ -422,11 +422,7 @@ class LocalClassifierRunnable(Runnable):
         key = f"{self._cfg.model_name}:{self._cfg.device}"
         if key not in _PIPELINE_CACHE:
             _PIPELINE_CACHE[key] = hf_pipeline(
-                "text-classification",
-                model=self._cfg.model_name,
-                device=self._cfg.device,
-                truncation=True,
-                max_length=512,
+                model=self._cfg.model_name, device=self._cfg.device, max_length=512,
             )
         return _PIPELINE_CACHE[key]
 
