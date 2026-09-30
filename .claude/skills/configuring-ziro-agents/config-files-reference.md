@@ -594,6 +594,13 @@ resources:                   # CEILINGS: a project layer may LOWER, never raise;
 security:
   fs_deny_paths: ["build_secrets/*"]   # FLOOR: ADDED to the shipped non-removable secret
                                        #   denials; a project/agent can tighten, never open a hole
+skills:
+  ref_extensions: [".md", ".txt", ".py", ".sh", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".html", ".dot",
+                   ".json", ".yaml", ".yml", ""]
+                                         # file types load_skill_ref lists and reads from
+                                         #   anywhere in a skill's folder (the default shown);
+                                         #   most-specific layer's list REPLACES, [] allows none;
+                                         #   ignored from an UNTRUSTED project
 mcp:
   servers:                   # the SHARED catalog — server definitions live here ONCE
     github:
@@ -623,6 +630,19 @@ mcp:
 - **`security.fs_deny_paths`** is the symmetric floor: it only ever ADDS to the
   shipped secret denials, so a project (or an agent's own `fs` section) can tighten
   what the fs tools refuse but never subtract from the non-removable baseline.
+- **`skills.ref_extensions`** controls which reference/script files the agent can
+  pull on demand: `search_skills` lists only matching files and `load_skill_ref`
+  refuses any other type. Entries may omit the dot and match case-insensitively;
+  `""` allows files with no extension (e.g. bash helpers with a shebang). The
+  default covers docs, scripts and data files. Any folder in a skill works
+  (`assets/`, `examples/`, `agents/`, ...): a file next to SKILL.md or directly in
+  `references/`/`scripts/` loads by bare name, anything else by its path from the
+  skill folder (`examples/stdio-server.json`, `scripts/office/unpack.py`). Hidden files/dirs, `__pycache__` and
+  `node_modules` are never offered or loaded.
+  An untrusted project's `skills:` section is ignored, since the list also governs
+  user and bundled skills.
+  Reference files are never read ahead of time; each is read only when the agent
+  calls `load_skill_ref`.
 - **`mcp.servers`** is the shared catalog each agent's `mcp` selector draws from
   (see the `mcp` section above). Bundled + plugin + project catalogs merge;
   `${VAR}` interpolates from `.env`; an untrusted project catalog is ignored.

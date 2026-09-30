@@ -182,23 +182,70 @@ def _safe_name(name: str) -> bool:
     return ".." not in name and "/" not in name and "\\" not in name
 
 
-def _list_skill_refs(skill_name: str) -> list[str]:
-    """Return filenames available under skills/<skill_name>/references/ and scripts/.
+# Where a bare filename is looked up, in order: the skill folder itself (siblings
+# of SKILL.md, e.g. pptx's editing.md, which SKILL.md links by bare name), then
+# references/ and scripts/. A name in several resolves to the first. Files deeper
+# down are addressed by their path from the skill folder (mintlify's
+# reference/components.md, docx's scripts/office/unpack.py).
+_REF_SUBDIRS = ("", "references", "scripts")
+# Never offered or loaded: build/cache output, not something a skill author wrote.
+_SKIP_DIRS = frozenset({"__pycache__", "node_modules"})
+# search_skills lists at most this many files per matched skill; the rest are
+# still loadable by path.
+_MAX_LISTED_REFS = 60
 
-    Files only: ``load_skill_ref`` reads a file, so a listed subdirectory
-    (docx's ``scripts/office``) was an offer it could only refuse."""
-    filenames: list[str] = []
+
+def _ref_allowed(filename: str, exts: frozenset[str]) -> bool:
+    return os.path.splitext(filename)[1].lower() in exts
+
+
+def _ref_parts(filename: str) -> list[str] | None:
+    """``filename`` split into path segments, or None when it is not a safe path
+    relative to the skill folder: absolute, a drive, ``..``, an empty segment, a
+    hidden segment (``.git``, ``.env``) or a skipped dir (``__pycache__``)."""
+    rel = filename.replace("\\", "/")
+    if not rel or rel.startswith("/") or ":" in rel:
+        return None
+    parts = rel.split("/")
+    for p in parts:
+        if not p or p == ".." or p.startswith(".") or p in _SKIP_DIRS:
+            return None
+    return parts
+
+
+def _skill_files(skill_dir: str) -> list[str]:
+    """Every file under ``skill_dir`` as a ``/`` path relative to it, skipping
+    hidden and skipped dirs, hidden files, and the top-level SKILL.md."""
+    out: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(skill_dir):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in _SKIP_DIRS]
+        rel_dir = os.path.relpath(dirpath, skill_dir).replace("\\", "/")
+        for f in filenames:
+            if f.startswith(".") or (rel_dir == "." and f == "SKILL.md"):
+                continue
+            out.append(f if rel_dir == "." else f"{rel_dir}/{f}")
+    return out
+
+
+def _list_skill_refs(skill_name: str) -> list[str]:
+    """Return the files ``load_skill_ref`` can load for ``skill_name``: a bare
+    name for one next to SKILL.md or directly in references/ or scripts/, else
+    its path from the skill folder.
+
+    Files only: ``load_skill_ref`` reads a file, so a directory (docx's
+    ``scripts/office``) was an offer it could only refuse. Likewise only
+    extensions allowed by ``skills.ref_extensions`` are listed, and SKILL.md
+    itself is left out (``search_skills`` already returned it)."""
+    from ziro.core.resources import skill_ref_extensions
+
+    exts = skill_ref_extensions()
     root = _resolve_skill_root(skill_name) or _SKILLS_DIR
-    skill_dir = os.path.join(root, skill_name)
-    for subdir in ("references", "scripts"):
-        subdir_path = os.path.join(skill_dir, subdir)
-        if os.path.isdir(subdir_path):
-            filenames.extend(
-                f for f in os.listdir(subdir_path)
-                if not f.startswith(".")
-                and os.path.isfile(os.path.join(subdir_path, f))
-            )
-    return sorted(filenames)
+    names: set[str] = set()
+    for rel in _skill_files(os.path.join(root, skill_name)):
+        head, _, tail = rel.rpartition("/")
+        if _ref_allowed(tail, exts):
+            names.add(tail if head in _REF_SUBDIRS else rel)
+    return sorted(names)
 
 
 def _scoped_skills(config: Optional[RunnableConfig]) -> Optional[set[str]]:
@@ -336,10 +383,13 @@ def make_rag_tools() -> list:
                 seen.add(skill_name)
                 refs = _list_skill_refs(skill_name)
                 if refs:
+                    more = len(refs) - _MAX_LISTED_REFS
                     ref_lines.append(
                         f"Available references for '{skill_name}': "
-                        + ", ".join(refs)
-                        + f"\n  → Use load_skill_ref(skill_name='{skill_name}', filename='<name>') to load one."
+                        + ", ".join(refs[:_MAX_LISTED_REFS])
+                        + (f" (+{more} more)" if more > 0 else "")
+                        + f"\n  → Use load_skill_ref(skill_name='{skill_name}', "
+                        "filename='<name or path as listed>') to load one."
                     )
 
         if ref_lines:
@@ -353,12 +403,15 @@ def make_rag_tools() -> list:
         filename: str,
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> str:
-        """Load a specific reference or script file from a skill directory on demand.
+        """Load a specific reference or script file from a skill on demand.
 
-        Use after search_skills() reveals available references for a skill.
+        ``filename`` is a name or path exactly as search_skills() listed it: a bare
+        name for a file next to SKILL.md or in references/ or scripts/, else its
+        path from the skill folder (e.g. 'reference/components.md').
         Only load the file(s) relevant to the current task step.
         """
-        if not _safe_name(skill_name) or not _safe_name(filename):
+        parts = _ref_parts(filename)
+        if not _safe_name(skill_name) or parts is None:
             return "Invalid skill_name or filename."
 
         scope = _scoped_skills(config)
@@ -372,12 +425,24 @@ def make_rag_tools() -> list:
         if blocked is not None:
             return blocked
 
+        from ziro.core.resources import skill_ref_extensions
+
+        exts = skill_ref_extensions()
+        if not _ref_allowed(parts[-1], exts):
+            shown = sorted(e or "(no extension)" for e in exts)
+            return (
+                f"File type of '{filename}' is not allowed (skills.ref_extensions: "
+                f"{', '.join(shown) or 'none'})."
+            )
+
         skill_root = _resolve_skill_root(skill_name) or _SKILLS_DIR
-        base = os.path.realpath(skill_root)
-        for subdir in ("references", "scripts"):
-            path = os.path.join(skill_root, skill_name, subdir, filename)
+        skill_dir = os.path.join(skill_root, skill_name)
+        base = os.path.realpath(skill_dir)
+        for subdir in _REF_SUBDIRS:
+            path = os.path.join(skill_dir, subdir, *parts)
             resolved = os.path.realpath(path)
-            if not (resolved == base or resolved.startswith(base + os.sep)):
+            # A symlink inside the skill must not lead out of it.
+            if not resolved.startswith(base + os.sep):
                 return "Invalid path."
             if os.path.isfile(resolved):
                 try:
@@ -385,7 +450,7 @@ def make_rag_tools() -> list:
                         return f.read()
                 except Exception as e:
                     return f"Error reading file: {e}"
-        available = _list_skill_refs(skill_name)
+        available = _list_skill_refs(skill_name)[:_MAX_LISTED_REFS]
         hint = f" Available: {', '.join(available)}" if available else ""
         return f"File '{filename}' not found in skill '{skill_name}'.{hint}"
 

@@ -144,7 +144,9 @@ persona + running compaction summary into the system prompt each call.
   keys from lower layers), not wholesale replace. Host-resource
   knobs lift to a **layer-root** `settings.yaml`: `resources:` (subagent fan-out,
   job pool, scratch/bg-shell GC - instance wins, per-agent fallback, see
-  `core/resources.py`) and a `security:` floor (`fs_deny_paths`, extend-only). MCP
+  `core/resources.py`), a `security:` floor (`fs_deny_paths`, extend-only) and
+  `skills.ref_extensions` (file types `load_skill_ref` may list/read; ignored from an
+  untrusted project). MCP
   server defs live in a shared layer-root `mcp.servers` catalog; per-agent `mcp` is
   a selector (`enable`/`deny` + inline). `ziro migrate-config` folds split files.
   Design: `docs/superpowers/specs/2026-07-31-config-consolidation-design.md`.
