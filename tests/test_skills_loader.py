@@ -1,7 +1,7 @@
 """Tests for the layered skills keyword index (F39/F40).
 
 ``collect_skill_documents`` walks a list of skill roots (most-specific first) and
-builds the LangChain ``Document`` list, deduping by skill id so a project/user
+builds one LangChain ``Document`` per SKILL.md, deduping by skill id so a project/user
 skill shadows a bundled one. ``skills_index`` / ``reindex_skills`` build the BM25
 index over those documents, cached in memory by the library's fingerprint.
 """
@@ -38,7 +38,7 @@ def test_collect_merges_roots_and_dedupes_by_id(tmp_path: Path):
     _make_skill(bundled, "shared", "BUNDLED VERSION")
     _make_skill(bundled, "only-bundled", "ob")
 
-    skill_docs, _ref_docs = collect_skill_documents([proj, bundled])
+    skill_docs = collect_skill_documents([proj, bundled])
     names = sorted(d.metadata["skill_name"] for d in skill_docs)
     assert names == ["only-bundled", "only-proj", "shared"]  # union, deduped
 
@@ -46,22 +46,30 @@ def test_collect_merges_roots_and_dedupes_by_id(tmp_path: Path):
     assert "PROJECT VERSION" in shared.page_content  # most-specific layer wins
 
 
-def test_collect_dedupes_references_by_skill_and_filename(tmp_path: Path):
+def test_collect_does_not_read_references(tmp_path: Path, monkeypatch):
+    """References are loaded on demand by load_skill_ref, never by the index build."""
+    import builtins
+
     from skills.loader import collect_skill_documents
 
-    proj = tmp_path / "proj"
-    bundled = tmp_path / "bundled"
-    _make_skill(proj, "s", "proj body")
-    (proj / "s" / "references").mkdir()
-    (proj / "s" / "references" / "guide.md").write_text("PROJ GUIDE", encoding="utf-8")
-    _make_skill(bundled, "s", "bundled body")
-    (bundled / "s" / "references").mkdir()
-    (bundled / "s" / "references" / "guide.md").write_text("BUNDLED GUIDE", encoding="utf-8")
+    root = tmp_path / "r"
+    _make_skill(root, "s", "body")
+    (root / "s" / "references").mkdir()
+    (root / "s" / "references" / "guide.md").write_text("GUIDE", encoding="utf-8")
+    (root / "s" / "scripts").mkdir()
+    (root / "s" / "scripts" / "run.py").write_text("print()", encoding="utf-8")
 
-    _skill_docs, ref_docs = collect_skill_documents([proj, bundled])
-    guides = [d for d in ref_docs if d.metadata["filename"] == "guide.md"]
-    assert len(guides) == 1  # one skill 's' → one guide.md, project wins
-    assert "PROJ GUIDE" in guides[0].page_content
+    opened: list[str] = []
+    real_open = builtins.open
+
+    def _spy(f, *a, **k):
+        opened.append(str(f))
+        return real_open(f, *a, **k)
+
+    monkeypatch.setattr(builtins, "open", _spy)
+    docs = collect_skill_documents([root], verbose=False)
+    assert [d.metadata["skill_name"] for d in docs] == ["s"]
+    assert all(p.endswith("SKILL.md") for p in opened)
 
 
 def test_collect_skips_missing_roots(tmp_path: Path):
@@ -69,7 +77,7 @@ def test_collect_skips_missing_roots(tmp_path: Path):
 
     real = tmp_path / "real"
     _make_skill(real, "a", "x")
-    skill_docs, _ = collect_skill_documents([tmp_path / "nope", real])
+    skill_docs = collect_skill_documents([tmp_path / "nope", real])
     assert [d.metadata["skill_name"] for d in skill_docs] == ["a"]
 
 
@@ -124,6 +132,20 @@ def test_fingerprint_ignores_shadowed_bundled_skill(tmp_path: Path):
         encoding="utf-8",
     )
     assert skills_fingerprint([proj, bundled]) == f1
+
+
+def test_fingerprint_ignores_reference_edits(tmp_path: Path):
+    """References are not indexed, so editing one must not force a rebuild."""
+    from skills.loader import skills_fingerprint
+
+    root = tmp_path / "r"
+    _make_skill(root, "a", "x")
+    (root / "a" / "references").mkdir()
+    guide = root / "a" / "references" / "guide.md"
+    guide.write_text("short", encoding="utf-8")
+    f1 = skills_fingerprint([root])
+    guide.write_text("a much longer reference body now", encoding="utf-8")
+    assert skills_fingerprint([root]) == f1
 
 
 # --- F40: fingerprint-cached keyword index ----------------------------------
