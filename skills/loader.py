@@ -1,34 +1,43 @@
-"""Index all SKILL.md files in the skills directory into the vector store.
+"""Keyword (BM25) index over every SKILL.md, for ``search_skills``.
 
-Discovery is **layered, bottom-to-top** (F39): `load_all_skills_layered()` walks
-every `skill_roots()` layer — `<proj>/.ziro/skills` → `~/.ziro/skills` → bundled
-`skills/` — deduping by skill id so a project/user skill shadows a bundled one.
-`collect_skill_documents(roots)` is the torch-free half (build the Document list);
-the embedding/index call lives in `index_raw_documents` (imported lazily).
+Discovery is **layered, bottom-to-top** (F39): the roots are every
+`skill_roots()` layer, `<proj>/.ziro/skills` → `~/.ziro/skills` → bundled
+`skills/`, plus enabled plugins' skill dirs, deduping by skill id so a
+project/user skill shadows a bundled one.
+
+The index lives in memory, built on the first search (~0.5 s for ~3800 chunks)
+and cached by `skills_fingerprint` (a stat-only sweep, ~40 ms), so an added,
+edited or removed skill is picked up by the next search with no reindex step.
+It replaced an embedding index whose cold rebuild took ~2 min and blocked every
+search behind it; see ``ziro/rag/lexical.py``.
 """
 
 import hashlib
 import os
-import shutil
+import threading
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from langchain_core.documents import Document
+
+if TYPE_CHECKING:
+    from ziro.rag.lexical import BM25Index
 
 _REF_EXTENSIONS = {".md"}
 _SCRIPT_EXTENSIONS = {".py", ".sh"}
 
-# Sidecar next to faiss_skills recording the fingerprint the index was built from.
-_FINGERPRINT_FILE = "faiss_skills.fingerprint"
-
 
 def collect_skill_documents(
-    roots: list[str | Path],
+    roots: list[str | Path], *, verbose: bool = True,
 ) -> tuple[list[Document], list[Document]]:
     """Walk ``roots`` (most-specific first) → (skill_docs, ref_docs).
 
     A skill id / (skill id, reference filename) seen in an earlier (more-specific)
     root shadows the same id in a later one, so a project skill overrides a
     bundled skill of the same name. Pure: filesystem read only, no indexing.
+    ``verbose=False`` keeps it silent: the search path runs on the TUI's graph
+    thread, which must never write to stdout.
     """
     skill_docs: list[Document] = []
     ref_docs: list[Document] = []
@@ -57,9 +66,11 @@ def collect_skill_documents(
                         metadata={"skill_name": skill_name, "source": path, "type": "skill"},
                     )
                 )
-                print(f"Loaded skill: {skill_name}")
+                if verbose:
+                    print(f"Loaded skill: {skill_name}")
             except Exception as e:
-                print(f"Warning: could not read {path}: {e}")
+                if verbose:
+                    print(f"Warning: could not read {path}: {e}")
 
             # Index references/ and scripts/ sibling directories
             for subdir, ref_type, extensions in [
@@ -91,9 +102,11 @@ def collect_skill_documents(
                                 },
                             )
                         )
-                        print(f"  Loaded {ref_type}: {skill_name}/{subdir}/{ref_file}")
+                        if verbose:
+                            print(f"  Loaded {ref_type}: {skill_name}/{subdir}/{ref_file}")
                     except Exception as e:
-                        print(f"Warning: could not read {ref_path}: {e}")
+                        if verbose:
+                            print(f"Warning: could not read {ref_path}: {e}")
 
     return skill_docs, ref_docs
 
@@ -136,9 +149,9 @@ def _indexed_files(roots: list[str | Path]) -> list[tuple[str, str]]:
 
 def skills_fingerprint(roots: list[str | Path]) -> str:
     """A stable content fingerprint (sha256) of the skills that would be indexed
-    across ``roots`` — path key + size + mtime per file. Torch-free (os.stat only)
-    so the auto-reload gate (F40) is a cheap disk sweep. Unchanged library →
-    identical string → reindex skipped."""
+    across ``roots`` — path key + size + mtime per file. A stat-only sweep, so it is
+    cheap enough to check on every search: unchanged library → identical string →
+    the cached index is reused."""
     h = hashlib.sha256()
     for key, path in sorted(_indexed_files(roots)):
         try:
@@ -150,159 +163,78 @@ def skills_fingerprint(roots: list[str | Path]) -> str:
     return h.hexdigest()
 
 
-def _fingerprint_path(data_dir: str | Path) -> Path:
-    return Path(data_dir) / _FINGERPRINT_FILE
+_CHUNK_SIZE, _CHUNK_OVERLAP = 1000, 200  # same chunks the embedding index used
 
 
-def _read_fingerprint(data_dir: str | Path) -> str:
-    try:
-        return _fingerprint_path(data_dir).read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
+@dataclass(frozen=True)
+class _Built:
+    fingerprint: str
+    index: "BM25Index[Document]"
+    skills: int  # SKILL.md files behind the index
 
 
-def _write_fingerprint(data_dir: str | Path, fingerprint: str) -> None:
-    Path(data_dir).mkdir(parents=True, exist_ok=True)
-    _fingerprint_path(data_dir).write_text(fingerprint, encoding="utf-8")
+_lock = threading.Lock()
+_built: _Built | None = None
 
 
-def needs_reindex(roots: list[str | Path], data_dir: str | Path) -> bool:
-    """True when the on-disk skills index is stale vs. the current library (F40):
-    a fingerprint mismatch, or a matching fingerprint whose FAISS index dir is
-    gone. Torch-free — the auto-reload gate calls this before touching torch."""
-    if _read_fingerprint(data_dir) != skills_fingerprint(list(roots)):
-        return True
-    return not (Path(data_dir) / "faiss_skills").is_dir()
+def _default_roots() -> list[str | Path]:
+    # F33.1: native layer chain + enabled plugins' skill dirs.
+    from ziro.plugins.discovery import combined_skill_roots
+
+    return list(combined_skill_roots())
 
 
-def _index_collection(docs: list[Document], collection: str, data_dir: str) -> int:
-    """Embed + write one collection into ``data_dir``, **atomically** for FAISS
-    (build in a temp dir, then rename-swap) so a concurrent ``search_skills``
-    never reads a half-written index. Prod/PGVector rebuilds the named collection
-    (pre_delete). Torch-heavy — injected as a seam so the orchestrator is testable
-    torch-free."""
-    if not docs:
-        return 0
+def _build(roots: list[str | Path], fingerprint: str) -> _Built:
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    from ziro.core import config
-    from ziro.core.config import get_embeddings
+    from ziro.rag.lexical import BM25Index
 
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-    splits = splitter.split_documents(docs)
-    embeddings = get_embeddings()
-
-    if config.use_production():
-        from langchain_postgres import PGVector
-
-        PGVector.from_documents(
-            documents=splits,
-            embedding=embeddings,
-            collection_name=collection,
-            connection=config.get_database_url(),
-            pre_delete_collection=True,
-        )
-        return len(splits)
-
-    from langchain_community.vectorstores import FAISS
-
-    os.makedirs(data_dir, exist_ok=True)
-    final = os.path.join(data_dir, f"faiss_{collection}")
-    tmp = final + ".__tmp"
-    shutil.rmtree(tmp, ignore_errors=True)
-    FAISS.from_documents(splits, embeddings).save_local(tmp)
-    if os.path.isdir(final):  # rename-swap: move current aside, new in, drop old
-        old = final + ".__old"
-        shutil.rmtree(old, ignore_errors=True)
-        os.replace(final, old)
-        os.replace(tmp, final)
-        shutil.rmtree(old, ignore_errors=True)
-    else:
-        os.replace(tmp, final)
-    return len(splits)
+    skill_docs, _refs = collect_skill_documents(roots, verbose=False)
+    chunks = RecursiveCharacterTextSplitter(
+        chunk_size=_CHUNK_SIZE, chunk_overlap=_CHUNK_OVERLAP
+    ).split_documents(skill_docs)
+    # The skill id rides in the text too: "pdf" in pdf-report's name counts.
+    index = BM25Index(
+        chunks, [f"{d.metadata.get('skill_name', '')} {d.page_content}" for d in chunks]
+    )
+    return _Built(fingerprint, index, len(skill_docs))
 
 
-def reindex_skills(
-    force: bool = False,
-    *,
-    data_dir: str | Path | None = None,
-    roots: list[str | Path] | None = None,
-    index_fn=None,
-    invalidate_fn=None,
-) -> dict:
-    """Rebuild the layered skills index for one workspace (F40, Option A).
-
-    Fingerprint-gated: with ``force=False`` an unchanged library is a no-op
-    (``status="skipped"``, no embed). Otherwise it collects across ``roots``,
-    (re)writes the ``skills``/``skill_refs`` collections into ``data_dir``, records
-    the fingerprint, and invalidates the retriever cache so the next
-    ``search_skills`` reloads. ``index_fn``/``invalidate_fn`` are injectable seams
-    (defaults do the real torch work) so the gate/flow is testable torch-free.
-    """
-    if data_dir is None:
-        from ziro.core.paths import resolve_workspace_data_dir
-
-        data_dir = resolve_workspace_data_dir()
-    if roots is None:
-        # F33.1: native layer chain + enabled plugins' skill dirs, so a reindex
-        # (manual /reload-skills or launch auto) surfaces plugin skills too.
-        from ziro.plugins.discovery import combined_skill_roots
-
-        roots = list(combined_skill_roots())
-    roots = list(roots)
-    data_dir = Path(data_dir)
-
-    if not force and not needs_reindex(roots, data_dir):
-        return {"status": "skipped", "skills": 0, "refs": 0, "roots": len(roots)}
-
-    if index_fn is None:
-        index_fn = _index_collection
-    if invalidate_fn is None:
-        from ziro.rag.retriever import invalidate as invalidate_fn
-
-    skill_docs, ref_docs = collect_skill_documents(roots)
-    n_skills = index_fn(skill_docs, "skills", str(data_dir)) if skill_docs else 0
-    n_refs = index_fn(ref_docs, "skill_refs", str(data_dir)) if ref_docs else 0
-    _write_fingerprint(data_dir, skills_fingerprint(roots))
-    invalidate_fn("skills")
-    invalidate_fn("skill_refs")
-    return {"status": "rebuilt", "skills": n_skills, "refs": n_refs, "roots": len(roots)}
+def _current(roots: list[str | Path], *, force: bool) -> tuple[_Built, bool]:
+    """(index for ``roots``, whether it was rebuilt by this call)."""
+    global _built
+    fingerprint = skills_fingerprint(roots)
+    with _lock:
+        if force or _built is None or _built.fingerprint != fingerprint:
+            _built = _build(roots, fingerprint)
+            return _built, True
+        return _built, False
 
 
-def _index(skill_docs: list[Document], ref_docs: list[Document]) -> int:
-    """Embed + index the collected docs. Returns skill-chunk count. Torch-heavy
-    (imported lazily so `collect_skill_documents` stays torch-free)."""
-    if not skill_docs:
-        print("No SKILL.md files found.")
-        return 0
-
-    from ziro.rag.indexer import index_raw_documents
-
-    count = index_raw_documents(skill_docs, collection="skills")
-    print(f"Indexed {count} skill chunks from {len(skill_docs)} SKILL.md files")
-
-    if ref_docs:
-        ref_count = index_raw_documents(ref_docs, collection="skill_refs")
-        print(f"Indexed {ref_count} ref chunks from {len(ref_docs)} reference/script files")
-
-    return count
+def skills_index(roots: list[str | Path] | None = None) -> "BM25Index[Document]":
+    """The BM25 index over SKILL.md chunks, rebuilt only when the library's
+    fingerprint changes. Items are ``Document`` chunks with ``skill_name`` metadata."""
+    built, _ = _current(list(roots) if roots is not None else _default_roots(), force=False)
+    return built.index
 
 
-def load_all_skills(skills_dir: str = "./skills") -> int:
-    """Index every SKILL.md (+ references/scripts) under a single ``skills_dir``.
-    Returns the skill-chunk count. (Single-root; see `load_all_skills_layered`.)"""
-    skill_docs, ref_docs = collect_skill_documents([skills_dir])
-    return _index(skill_docs, ref_docs)
+def reindex_skills(force: bool = False, *, roots: list[str | Path] | None = None) -> dict:
+    """Build the skills index now (``/reload-skills``, plugin hot-load, the CLI).
 
-
-def load_all_skills_layered() -> int:
-    """Index skills across the bottom-to-top layer chain (F39): project → user →
-    bundled, deduped by id (most-specific wins), writing the F40 fingerprint so a
-    later auto-reload can skip an unchanged library. Force-rebuilds (a manual/CLI
-    index is always authoritative). Returns the skill-chunk count."""
-    res = reindex_skills(force=True)
-    return int(res.get("skills", 0))
+    Searches already pick up library changes on their own (fingerprint check);
+    this exists to pay the build up front and report counts. ``force`` rebuilds
+    even when the fingerprint matches. Returns ``status`` ("rebuilt"/"skipped"),
+    ``skills`` (SKILL.md files), ``chunks`` and ``roots``."""
+    roots = list(roots) if roots is not None else _default_roots()
+    built, rebuilt = _current(roots, force=force)
+    return {
+        "status": "rebuilt" if rebuilt else "skipped",
+        "skills": built.skills,
+        "chunks": len(built.index),
+        "roots": len(roots),
+    }
 
 
 if __name__ == "__main__":
-    load_all_skills_layered()
+    res = reindex_skills(force=True)
+    print(f"Indexed {res['chunks']} chunks from {res['skills']} skills across {res['roots']} root(s).")

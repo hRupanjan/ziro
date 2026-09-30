@@ -52,7 +52,6 @@ def _build(spec, llm, monkeypatch):
     import ziro.graph.graph as graph_mod
     from ziro.tools.bootstrap import build_local_registry
 
-    monkeypatch.setattr(graph_mod, "_schedule_tool_index", lambda registry: None)
     store = InMemoryStore()
     profile = SpecProfile(spec)
     registry = build_local_registry(store, profile=profile)

@@ -1,22 +1,24 @@
-"""Tests for the layered skills indexer collection (F39).
+"""Tests for the layered skills keyword index (F39/F40).
 
-``collect_skill_documents`` is the torch-free half of the indexer: it walks a list
-of skill roots (most-specific first) and builds the LangChain ``Document`` list,
-deduping by skill id so a project/user skill shadows a bundled one — without ever
-touching the vector store. The actual embedding/index call stays in
-``load_all_skills`` / ``load_all_skills_layered`` (torch, not unit-tested here).
+``collect_skill_documents`` walks a list of skill roots (most-specific first) and
+builds the LangChain ``Document`` list, deduping by skill id so a project/user
+skill shadows a bundled one. ``skills_index`` / ``reindex_skills`` build the BM25
+index over those documents, cached in memory by the library's fingerprint.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 
 
-def _record(calls: list[str], coll: str, n: int) -> int:
-    """index_fn stub: note the collection indexed, report ``n`` docs."""
-    calls.append(coll)
-    return n
+@pytest.fixture(autouse=True)
+def _fresh_index(monkeypatch):
+    """Each test starts with no cached index (module-level cache)."""
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "_built", None)
 
 def _make_skill(root: Path, skill_id: str, body: str) -> None:
     d = root / skill_id
@@ -124,86 +126,50 @@ def test_fingerprint_ignores_shadowed_bundled_skill(tmp_path: Path):
     assert skills_fingerprint([proj, bundled]) == f1
 
 
-# --- F40: needs_reindex gate ------------------------------------------------
+# --- F40: fingerprint-cached keyword index ----------------------------------
 
-def test_needs_reindex_true_without_index_or_fingerprint(tmp_path: Path):
-    from skills.loader import needs_reindex
+def test_skills_index_finds_skill_by_keyword(tmp_path: Path):
+    from skills.loader import skills_index
+
+    root = tmp_path / "r"
+    _make_skill(root, "pdf-report", "Build a PDF report with reportlab tables.")
+    _make_skill(root, "docx", "Create Word documents.")
+    hits = skills_index([root]).search("create a pdf report", k=3)
+    assert hits and hits[0].metadata["skill_name"] == "pdf-report"
+
+
+def test_skills_index_is_cached_until_the_library_changes(tmp_path: Path):
+    from skills.loader import skills_index
+
+    root = tmp_path / "r"
+    _make_skill(root, "a", "alpha")
+    first = skills_index([root])
+    assert skills_index([root]) is first  # unchanged fingerprint: reused
+    _make_skill(root, "b", "bravo")  # a skill added since the last search
+    second = skills_index([root])
+    assert second is not first
+    assert [d.metadata["skill_name"] for d in second.search("bravo", k=1)] == ["b"]
+
+
+def test_collect_is_silent_when_not_verbose(tmp_path: Path, capsys):
+    """The search path runs on the TUI's graph thread, which must not print."""
+    from skills.loader import collect_skill_documents
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")
-    data = tmp_path / "data"
-    data.mkdir()
-    assert needs_reindex([root], data) is True
+    collect_skill_documents([root], verbose=False)
+    assert capsys.readouterr().out == ""
 
-
-def test_needs_reindex_false_when_fingerprint_matches(tmp_path: Path):
-    from skills.loader import needs_reindex, skills_fingerprint, _write_fingerprint
-
-    root = tmp_path / "r"
-    _make_skill(root, "a", "x")
-    data = tmp_path / "data"
-    (data / "faiss_skills").mkdir(parents=True)  # index present
-    _write_fingerprint(data, skills_fingerprint([root]))
-    assert needs_reindex([root], data) is False
-
-
-def test_needs_reindex_true_when_content_changed(tmp_path: Path):
-    from skills.loader import needs_reindex, skills_fingerprint, _write_fingerprint
-
-    root = tmp_path / "r"
-    _make_skill(root, "a", "x")
-    data = tmp_path / "data"
-    (data / "faiss_skills").mkdir(parents=True)
-    _write_fingerprint(data, skills_fingerprint([root]))
-    _make_skill(root, "b", "y")  # library changed
-    assert needs_reindex([root], data) is True
-
-
-# --- F40: reindex orchestrator (indexer injected to stay torch-free) --------
 
 def test_reindex_skips_when_fingerprint_matches(tmp_path: Path):
-    from skills.loader import reindex_skills, skills_fingerprint, _write_fingerprint
+    from skills.loader import reindex_skills
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")
-    data = tmp_path / "data"
-    (data / "faiss_skills").mkdir(parents=True)
-    _write_fingerprint(data, skills_fingerprint([root]))
-
-    calls: list[str] = []
-    res = reindex_skills(
-        data_dir=data, roots=[root],
-        index_fn=lambda docs, coll, dd: _record(calls, coll, len(docs)),
-        invalidate_fn=lambda c: None,
-    )
+    assert reindex_skills(roots=[root])["status"] == "rebuilt"
+    res = reindex_skills(roots=[root])
     assert res["status"] == "skipped"
-    assert calls == []  # no embedding happened on the skip path
-
-
-def test_reindex_rebuilds_writes_fingerprint_and_invalidates(tmp_path: Path):
-    from skills.loader import reindex_skills, _read_fingerprint
-
-    root = tmp_path / "r"
-    _make_skill(root, "a", "x")
-    data = tmp_path / "data"
-    data.mkdir()
-    calls: list[tuple[str, int]] = []
-    inval: list[str] = []
-
-    def fake_index(docs, coll, dd):
-        (Path(dd) / f"faiss_{coll}").mkdir(parents=True, exist_ok=True)  # simulate write
-        calls.append((coll, len(docs)))
-        return len(docs)
-
-    res = reindex_skills(
-        data_dir=data, roots=[root], index_fn=fake_index,
-        invalidate_fn=lambda c: inval.append(c),
-    )
-    assert res["status"] == "rebuilt"
-    assert res["skills"] >= 1 and res["roots"] == 1
-    assert any(c[0] == "skills" for c in calls)
-    assert "skills" in inval  # cache dropped so the next search reloads
-    assert _read_fingerprint(data)  # fingerprint persisted
+    assert res["skills"] == 1 and res["roots"] == 1
 
 
 def test_reindex_default_roots_use_combined_skill_roots(tmp_path: Path, monkeypatch):
@@ -214,27 +180,16 @@ def test_reindex_default_roots_use_combined_skill_roots(tmp_path: Path, monkeypa
 
     sentinel = [tmp_path / "root_a", tmp_path / "root_b"]
     monkeypatch.setattr(discovery, "combined_skill_roots", lambda: sentinel)
-    res = loader.reindex_skills(
-        force=True, data_dir=tmp_path / "data",  # roots omitted → combined
-        index_fn=lambda docs, coll, dd: 0, invalidate_fn=lambda c: None,
-    )
+    res = loader.reindex_skills(force=True)  # roots omitted -> combined
     assert res["roots"] == 2  # the two sentinel roots were used
 
 
 def test_reindex_force_rebuilds_even_when_unchanged(tmp_path: Path):
-    from skills.loader import reindex_skills, skills_fingerprint, _write_fingerprint
+    from skills.loader import reindex_skills, skills_index
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")
-    data = tmp_path / "data"
-    (data / "faiss_skills").mkdir(parents=True)
-    _write_fingerprint(data, skills_fingerprint([root]))
-
-    calls: list[str] = []
-    res = reindex_skills(
-        force=True, data_dir=data, roots=[root],
-        index_fn=lambda docs, coll, dd: _record(calls, coll, len(docs)),
-        invalidate_fn=lambda c: None,
-    )
+    first = skills_index([root])
+    res = reindex_skills(force=True, roots=[root])
     assert res["status"] == "rebuilt"
-    assert "skills" in calls  # force ignores the matching fingerprint
+    assert skills_index([root]) is not first  # force ignores the matching fingerprint

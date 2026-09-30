@@ -7,8 +7,6 @@ from typing import Literal
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 
-_TOOLS_COLLECTION = "tools"
-
 # Tools whose replies name follow-up tools: a spawn/dispatch hands back a handle
 # and tells the agent to call read_subagent / kill_subagent on it. Wherever the
 # first is bound, the follow-ups come too, or that instruction hits "not active".
@@ -145,33 +143,6 @@ class ToolRegistry:
             self.unregister(q)
         return removed
 
-    def index_descriptions(self, collection: str = _TOOLS_COLLECTION) -> int:
-        """Embed all registered tool descriptors into the tools vector-store collection.
-
-        Re-indexes on every call — cheap for small registries, ensures freshness.
-        Invalidates the retriever cache so the next search() picks up the new index.
-        """
-        from langchain_core.documents import Document
-        from ziro.rag.indexer import index_raw_documents
-        from ziro.rag.retriever import _CACHE
-
-        docs = [
-            Document(
-                page_content=f"{d.name}: {d.description}",
-                metadata={
-                    "qualified_name": d.qualified_name,
-                    "name": d.name,
-                    "namespace": d.namespace,
-                    "args_summary": d.args_summary,
-                },
-            )
-            for d in self._descriptors.values()
-        ]
-        count = index_raw_documents(docs, collection=collection)
-        # Invalidate stale cache entry so search() re-loads the fresh index.
-        _CACHE.pop(collection, None)
-        return count
-
     def source_of(self, qualified_name: str) -> str:
         """Tool origin ("local" | "mcp") for a qualified name; "local" if unknown."""
         d = self._descriptors.get(qualified_name)
@@ -185,65 +156,36 @@ class ToolRegistry:
         return matches[0] if len(matches) == 1 else None
 
     def search(self, query: str, k: int = 5, allow=None) -> list[ToolDescriptor]:
-        """Semantic search over embedded tool descriptions; keyword fallback if index unavailable.
+        """Keyword (BM25) search over tool names and descriptions.
 
         ``allow`` (optional predicate over qualified name) filters hits so a child's
         progressive discovery can never surface a tool outside its intersected rights
         (F09). When ``None``, the registry's own ``_allow`` predicate is used (the full
         registry allows everything; a restricted ``view`` narrows it).
+
+        Ranked per call over the allowed descriptors: a few dozen tools score in
+        well under a millisecond, so there is no index to build, warm, or refresh
+        when MCP servers connect.
         """
+        from ziro.rag.lexical import BM25Index
+
         allow = allow if allow is not None else self._allow
 
-        # A query that IS a tool name gets that tool first. Semantic search alone
-        # missed it: search_tools("read_subagent") surfaced web_fetch in a live eval,
-        # since a bare identifier embeds nowhere near the tool's description.
+        # A query that IS a tool name gets that tool first: a bare identifier such as
+        # "read_subagent" also matches every description that mentions it.
         exact = self.resolve_qualified_name(query.strip())
         pinned = (
             [self._descriptors[exact]]
             if exact in self._descriptors and allow(exact)
             else []
         )
-
-        from ziro.core.embeddings import EmbState, get_provider
-        from ziro.rag.retriever import _load_vectorstore
-
-        # F24 "defer, don't degrade": while the embedding model is warming, BLOCK
-        # until it is ready and use the real semantic index — never the keyword
-        # fallback (that would return a worse result than the same query a moment
-        # later). The keyword fallback is reached only when embeddings are
-        # permanently unavailable (FAILED) or the index genuinely won't load.
-        provider = get_provider()
-        if provider.state is EmbState.WARMING:
-            provider.wait_ready()
-        vs = None if provider.state is EmbState.FAILED else _load_vectorstore(_TOOLS_COLLECTION)
-        if vs is not None:
-            # Over-fetch then filter so the allow predicate doesn't starve results.
-            results = vs.similarity_search(query, k=k * 3)
-            descriptors = [
-                self._descriptors[doc.metadata["qualified_name"]]
-                for doc in results
-                if doc.metadata.get("qualified_name") in self._descriptors
-                and allow(doc.metadata["qualified_name"])
-            ]
-            if descriptors:
-                return (pinned + [d for d in descriptors if d not in pinned])[:k]
-
-        # Fallback: keyword match on name (+2) and description words (+0.5 each).
-        q = query.lower()
-        scored: list[tuple[float, ToolDescriptor]] = []
-        for desc in self._descriptors.values():
-            if not allow(desc.qualified_name):
-                continue
-            score = 0.0
-            if q in desc.name.lower():
-                score += 2.0
-            for word in q.split():
-                if word in desc.description.lower():
-                    score += 0.5
-            if score > 0:
-                scored.append((score, desc))
-        scored.sort(key=lambda x: -x[0])
-        return (pinned + [d for _, d in scored if d not in pinned])[:k]
+        candidates = [d for d in self._descriptors.values() if allow(d.qualified_name)]
+        # The name counts twice: "shell" in run_shell outranks a passing mention.
+        index = BM25Index(
+            candidates, [f"{d.name} {d.name} {d.description}" for d in candidates]
+        )
+        ranked = index.search(query, k=k + len(pinned))
+        return (pinned + [d for d in ranked if d not in pinned])[:k]
 
     def view(self, allowed: set[str]) -> "ToolRegistry":
         """Return a restricted facade exposing only the ``allowed`` qualified names.

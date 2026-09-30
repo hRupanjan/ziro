@@ -26,6 +26,25 @@ class _FakeVS:
         return self._docs[:k]
 
 
+class _FakeIndex:
+    """Stands in for the skills BM25 index (``skills.loader.skills_index``)."""
+
+    def __init__(self, docs):
+        self._docs = docs
+
+    def __len__(self):
+        return len(self._docs)
+
+    def search(self, query, k):
+        return self._docs[:k]
+
+
+def _skills(monkeypatch, docs):
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "skills_index", lambda roots=None: _FakeIndex(docs))
+
+
 def _tools():
     return {t.name: t for t in r.make_rag_tools()}
 
@@ -64,15 +83,14 @@ def test_search_rag_joins_hits(monkeypatch):
 # --------------------------------------------------------------------------- #
 # search_skills
 # --------------------------------------------------------------------------- #
-def test_search_skills_no_index(monkeypatch):
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: None)
+def test_search_skills_empty_library(monkeypatch):
+    _skills(monkeypatch, [])
     out = _tools()["search_skills"].func("q", config=None)
-    assert "No skills indexed yet" in out
+    assert "No skills found" in out
 
 
 def test_search_skills_unscoped_returns_hits_with_refs(monkeypatch):
-    vs = _FakeVS([_Doc("do the thing", {"skill_name": "alpha"})])
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: vs)
+    _skills(monkeypatch, [_Doc("do the thing", {"skill_name": "alpha"})])
     monkeypatch.setattr(r, "_list_skill_refs", lambda name: ["guide.md"])
     out = _tools()["search_skills"].func("q", config=None)
     assert "do the thing" in out
@@ -81,19 +99,22 @@ def test_search_skills_unscoped_returns_hits_with_refs(monkeypatch):
 
 
 def test_search_skills_no_hits(monkeypatch):
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: _FakeVS([]))
+    class _NoHits(_FakeIndex):
+        def search(self, query, k):
+            return []
+
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "skills_index", lambda roots=None: _NoHits([_Doc("x")]))
     out = _tools()["search_skills"].func("q", config=None)
     assert "No relevant skills found for this query" in out
 
 
 def test_search_skills_scoped_filters_to_declared_skills(monkeypatch):
-    vs = _FakeVS(
-        [
-            _Doc("in-scope", {"skill_name": "alpha"}),
-            _Doc("out-of-scope", {"skill_name": "beta"}),
-        ]
-    )
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: vs)
+    _skills(monkeypatch, [
+        _Doc("in-scope", {"skill_name": "alpha"}),
+        _Doc("out-of-scope", {"skill_name": "beta"}),
+    ])
     monkeypatch.setattr(r, "_list_skill_refs", lambda name: [])
     cfg = {"configurable": {"scoped_skills": ["alpha"]}}
     out = _tools()["search_skills"].func("q", config=cfg)
@@ -102,8 +123,7 @@ def test_search_skills_scoped_filters_to_declared_skills(monkeypatch):
 
 
 def test_search_skills_scoped_no_match_reports_scope(monkeypatch):
-    vs = _FakeVS([_Doc("nope", {"skill_name": "gamma"})])
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: vs)
+    _skills(monkeypatch, [_Doc("nope", {"skill_name": "gamma"})])
     cfg = {"configurable": {"scoped_skills": ["alpha", "beta"]}}
     out = _tools()["search_skills"].func("q", config=cfg)
     assert "within your scoped skills" in out

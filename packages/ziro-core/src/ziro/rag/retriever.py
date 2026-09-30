@@ -300,16 +300,15 @@ def make_rag_tools() -> list:
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> str:
         """Search the skills library for task-specific instructions and capabilities."""
-        vs = _load_vectorstore("skills")
-        if vs is None:
-            return (
-                "No skills indexed yet. "
-                "Index skills with: python -m skills.loader"
-            )
+        from skills.loader import skills_index
+
+        index = skills_index()
+        if not len(index):
+            return "No skills found in the skill library."
         scope = _scoped_skills(config)
         if scope is not None:
             # Subagent scope: over-fetch then keep only the agent's declared skills.
-            raw = vs.similarity_search(query, k=12)
+            raw = index.search(query, k=12)
             results = [d for d in raw if d.metadata.get("skill_name") in scope][:3]
             if not results:
                 return (
@@ -318,7 +317,7 @@ def make_rag_tools() -> list:
                     + "."
                 )
         else:
-            results = vs.similarity_search(query, k=3)
+            results = index.search(query, k=3)
         if not results:
             return "No relevant skills found for this query."
 

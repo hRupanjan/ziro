@@ -94,8 +94,7 @@ def test_startup_status_build_ready(monkeypatch):
     from ziro.core import embeddings as emb
 
     class _Prov:
-        def is_ready(self):
-            return True
+        state = emb.EmbState.READY
 
     monkeypatch.setattr(emb, "get_provider", lambda: _Prov())
 

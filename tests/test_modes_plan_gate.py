@@ -269,8 +269,6 @@ async def test_exit_plan_mode_is_bound_as_core_tool_for_default_agent(monkeypatc
     from ziro.core.agent_profiles import get_agent_profile
     from ziro.tools.bootstrap import build_local_registry
 
-    monkeypatch.setattr(graph_mod, "_schedule_tool_index", lambda registry: None)
-    monkeypatch.setattr(graph_mod, "_schedule_skills_reindex", lambda: None)
 
     llm = MagicMock()
     llm.bind_tools.return_value = llm
