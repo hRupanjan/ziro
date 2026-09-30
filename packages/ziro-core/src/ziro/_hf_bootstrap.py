@@ -20,6 +20,9 @@ from __future__ import annotations
 import os
 
 _EMB_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+# Both models run on onnxruntime (ziro.core.embeddings), so the file that must be
+# cached is each repo's ONNX export, not the torch weights.
+_ONNX_FILE = "onnx/model.onnx"
 # search_rag's cross-encoder (ziro.rag.retriever._RERANK_MODEL). Offline mode also
 # waits on it, else an install that cached only embeddings could never download it.
 _RERANK_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
@@ -39,8 +42,10 @@ def _hub_cache_dir() -> str:
 def _embeddings_cached(model: str = _EMB_MODEL) -> bool:
     """True iff a usable snapshot of ``model`` is already in the hub cache.
 
-    A usable snapshot carries ``config.json``; checking for it (rather than just the
-    snapshots dir) guards against a half-populated cache.
+    A usable snapshot carries the file ziro loads, ``onnx/model.onnx``. Checking for
+    it (rather than just the snapshots dir) guards against a half-populated cache,
+    and against a cache that holds only the old torch weights (going offline then
+    could never fetch the ONNX).
     """
     folder = "models--" + model.replace("/", "--")
     snapshots = os.path.join(_hub_cache_dir(), folder, "snapshots")
@@ -48,7 +53,7 @@ def _embeddings_cached(model: str = _EMB_MODEL) -> bool:
         return False
     try:
         for snap in os.listdir(snapshots):
-            if os.path.exists(os.path.join(snapshots, snap, "config.json")):
+            if os.path.exists(os.path.join(snapshots, snap, _ONNX_FILE)):
                 return True
     except OSError:
         return False

@@ -439,3 +439,20 @@ def test_node_no_orphan_with_interleaved_tools():
         if m.type == "tool":
             parent_idx = int(m.id) - 1
             assert str(parent_idx) in kept_ids
+
+
+def test_count_tokens_builds_no_client_for_non_gpt_models(monkeypatch):
+    """Counting must not construct ChatOpenAI (SSL + httpx clients, ~0.5 s) for
+    models it can't apply the chat formula to anyway: strings go straight to
+    tiktoken, message lists to the chars/4 count."""
+    from langchain_core.messages import HumanMessage
+
+    import ziro.compaction.tokenizer as tk
+
+    def boom(model):
+        raise AssertionError(f"built a ChatOpenAI to count for {model}")
+
+    monkeypatch.setattr(tk, "_openai_counter", boom)
+    model = "deepseek/deepseek-v4.1-flash"
+    assert tk.count_tokens("hello world", model) == 2  # cl100k, not chars/4 (3)
+    assert tk.count_tokens([HumanMessage("abcdefgh")], model) == 2  # 8 chars / 4

@@ -26,6 +26,25 @@ class _FakeVS:
         return self._docs[:k]
 
 
+class _FakeIndex:
+    """Stands in for the skills BM25 index (``skills.loader.skills_index``)."""
+
+    def __init__(self, docs):
+        self._docs = docs
+
+    def __len__(self):
+        return len(self._docs)
+
+    def search(self, query, k):
+        return self._docs[:k]
+
+
+def _skills(monkeypatch, docs):
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "skills_index", lambda roots=None: _FakeIndex(docs))
+
+
 def _tools():
     return {t.name: t for t in r.make_rag_tools()}
 
@@ -64,15 +83,14 @@ def test_search_rag_joins_hits(monkeypatch):
 # --------------------------------------------------------------------------- #
 # search_skills
 # --------------------------------------------------------------------------- #
-def test_search_skills_no_index(monkeypatch):
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: None)
+def test_search_skills_empty_library(monkeypatch):
+    _skills(monkeypatch, [])
     out = _tools()["search_skills"].func("q", config=None)
-    assert "No skills indexed yet" in out
+    assert "No skills found" in out
 
 
 def test_search_skills_unscoped_returns_hits_with_refs(monkeypatch):
-    vs = _FakeVS([_Doc("do the thing", {"skill_name": "alpha"})])
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: vs)
+    _skills(monkeypatch, [_Doc("do the thing", {"skill_name": "alpha"})])
     monkeypatch.setattr(r, "_list_skill_refs", lambda name: ["guide.md"])
     out = _tools()["search_skills"].func("q", config=None)
     assert "do the thing" in out
@@ -81,19 +99,22 @@ def test_search_skills_unscoped_returns_hits_with_refs(monkeypatch):
 
 
 def test_search_skills_no_hits(monkeypatch):
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: _FakeVS([]))
+    class _NoHits(_FakeIndex):
+        def search(self, query, k):
+            return []
+
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "skills_index", lambda roots=None: _NoHits([_Doc("x")]))
     out = _tools()["search_skills"].func("q", config=None)
     assert "No relevant skills found for this query" in out
 
 
 def test_search_skills_scoped_filters_to_declared_skills(monkeypatch):
-    vs = _FakeVS(
-        [
-            _Doc("in-scope", {"skill_name": "alpha"}),
-            _Doc("out-of-scope", {"skill_name": "beta"}),
-        ]
-    )
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: vs)
+    _skills(monkeypatch, [
+        _Doc("in-scope", {"skill_name": "alpha"}),
+        _Doc("out-of-scope", {"skill_name": "beta"}),
+    ])
     monkeypatch.setattr(r, "_list_skill_refs", lambda name: [])
     cfg = {"configurable": {"scoped_skills": ["alpha"]}}
     out = _tools()["search_skills"].func("q", config=cfg)
@@ -102,8 +123,7 @@ def test_search_skills_scoped_filters_to_declared_skills(monkeypatch):
 
 
 def test_search_skills_scoped_no_match_reports_scope(monkeypatch):
-    vs = _FakeVS([_Doc("nope", {"skill_name": "gamma"})])
-    monkeypatch.setattr(r, "_load_vectorstore", lambda c: vs)
+    _skills(monkeypatch, [_Doc("nope", {"skill_name": "gamma"})])
     cfg = {"configurable": {"scoped_skills": ["alpha", "beta"]}}
     out = _tools()["search_skills"].func("q", config=cfg)
     assert "within your scoped skills" in out
@@ -151,6 +171,200 @@ def test_skill_refs_list_files_not_directories(tmp_path, monkeypatch):
     (scripts / "pack.py").write_text("x", encoding="utf-8")
     monkeypatch.setattr(r, "_resolve_skill_root", lambda name: str(tmp_path))
     assert r._list_skill_refs("alpha") == ["pack.py"]
+
+
+def test_skill_refs_include_files_next_to_skill_md(tmp_path, monkeypatch):
+    # pptx's SKILL.md links editing.md by bare name; it sits beside SKILL.md.
+    skill = tmp_path / "alpha"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("see editing.md", encoding="utf-8")
+    (skill / "editing.md").write_text("sibling body", encoding="utf-8")
+    (skill / "references" / "guide.md").write_text("ref body", encoding="utf-8")
+    monkeypatch.setattr(r, "_resolve_skill_root", lambda name: str(tmp_path))
+    assert r._list_skill_refs("alpha") == ["editing.md", "guide.md"]  # no SKILL.md
+    out = _tools()["load_skill_ref"].func("alpha", "editing.md", config=None)
+    assert out == "sibling body"
+
+
+def test_skill_refs_same_name_lists_once_and_sibling_wins(tmp_path, monkeypatch):
+    skill = tmp_path / "alpha"
+    (skill / "references").mkdir(parents=True)
+    (skill / "guide.md").write_text("sibling", encoding="utf-8")
+    (skill / "references" / "guide.md").write_text("nested", encoding="utf-8")
+    monkeypatch.setattr(r, "_resolve_skill_root", lambda name: str(tmp_path))
+    assert r._list_skill_refs("alpha") == ["guide.md"]
+    assert _tools()["load_skill_ref"].func("alpha", "guide.md", config=None) == "sibling"
+
+
+def _nested_skill(tmp_path, monkeypatch):
+    skill = tmp_path / "alpha"
+    (skill / "reference").mkdir(parents=True)
+    (skill / "scripts" / "office").mkdir(parents=True)
+    (skill / "scripts" / "__pycache__").mkdir()
+    (skill / ".git").mkdir()
+    (skill / "SKILL.md").write_text("x", encoding="utf-8")
+    (skill / "reference" / "components.md").write_text("components body", encoding="utf-8")
+    (skill / "scripts" / "pack.py").write_text("pack body", encoding="utf-8")
+    (skill / "scripts" / "office" / "unpack.py").write_text("unpack body", encoding="utf-8")
+    (skill / "scripts" / "__pycache__" / "cached.py").write_text("x", encoding="utf-8")
+    (skill / ".git" / "notes.md").write_text("x", encoding="utf-8")
+    (tmp_path / "secret.md").write_text("outside the skill", encoding="utf-8")
+    monkeypatch.setattr(r, "_resolve_skill_root", lambda name: str(tmp_path))
+
+
+def test_skill_refs_list_nested_files_by_path(tmp_path, monkeypatch):
+    # mintlify links reference/components.md; docx links scripts/office/unpack.py.
+    _nested_skill(tmp_path, monkeypatch)
+    assert r._list_skill_refs("alpha") == [
+        "pack.py", "reference/components.md", "scripts/office/unpack.py",
+    ]  # __pycache__ and hidden dirs are never offered
+
+
+def test_skill_refs_any_folder_in_the_skill(tmp_path, monkeypatch):
+    # The Agent Skills spec allows any folder; assets/ and examples/ are common.
+    skill = tmp_path / "alpha"
+    for sub in ("assets", "examples"):
+        (skill / sub).mkdir(parents=True)
+    (skill / "SKILL.md").write_text("x", encoding="utf-8")
+    (skill / "assets" / "template.yaml").write_text("k: v", encoding="utf-8")
+    (skill / "examples" / "stdio-server.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(r, "_resolve_skill_root", lambda name: str(tmp_path))
+    assert r._list_skill_refs("alpha") == ["assets/template.yaml", "examples/stdio-server.json"]
+    load = _tools()["load_skill_ref"].func
+    assert load("alpha", "assets/template.yaml", config=None) == "k: v"
+    assert load("alpha", "examples/stdio-server.json", config=None) == "{}"
+
+
+def test_load_skill_ref_reads_nested_path(tmp_path, monkeypatch):
+    _nested_skill(tmp_path, monkeypatch)
+    load = _tools()["load_skill_ref"].func
+    assert load("alpha", "reference/components.md", config=None) == "components body"
+    assert load("alpha", "scripts/office/unpack.py", config=None) == "unpack body"
+    # Backslashes (Windows-style paths) and a path under scripts/ both resolve.
+    assert load("alpha", "scripts\\office\\unpack.py", config=None) == "unpack body"
+    assert load("alpha", "office/unpack.py", config=None) == "unpack body"
+
+
+@pytest.mark.parametrize("bad", [
+    "../secret.md",
+    "reference/../../secret.md",
+    "/etc/passwd.md",
+    "C:/secret.md",
+    ".git/notes.md",
+    "scripts/__pycache__/cached.py",
+    "reference//components.md",
+])
+def test_load_skill_ref_rejects_unsafe_paths(tmp_path, monkeypatch, bad):
+    _nested_skill(tmp_path, monkeypatch)
+    assert _tools()["load_skill_ref"].func("alpha", bad, config=None) == (
+        "Invalid skill_name or filename."
+    )
+
+
+def test_search_skills_caps_listed_refs(tmp_path, monkeypatch):
+    _skills(monkeypatch, [_Doc("body", {"skill_name": "alpha"})])
+    names = [f"f{i:03}.md" for i in range(r._MAX_LISTED_REFS + 5)]
+    monkeypatch.setattr(r, "_list_skill_refs", lambda name: names)
+    out = _tools()["search_skills"].func("q", config=None)
+    assert names[r._MAX_LISTED_REFS - 1] in out
+    assert names[r._MAX_LISTED_REFS] not in out
+    assert "(+5 more)" in out
+
+
+def _ref_exts(monkeypatch, tmp_path, exts=None):
+    """Point the settings layers at tmp_path, with ``skills.ref_extensions`` set
+    when ``exts`` is given (else the shipped default applies)."""
+    import yaml
+
+    layer = tmp_path / "layer"
+    layer.mkdir()
+    if exts is not None:
+        (layer / "settings.yaml").write_text(
+            yaml.safe_dump({"skills": {"ref_extensions": exts}}), encoding="utf-8"
+        )
+    monkeypatch.setattr("ziro.core.resources.resolve_config_layers", lambda: [layer])
+
+
+def _skill_with_refs(tmp_path, monkeypatch):
+    refs = tmp_path / "skills" / "alpha" / "references"
+    refs.mkdir(parents=True)
+    for name in ("guide.md", "data.json", "schema.XSD", "notes"):
+        (refs / name).write_text(f"body of {name}", encoding="utf-8")
+    scripts = tmp_path / "skills" / "alpha" / "scripts"
+    scripts.mkdir()
+    for name in ("run.ps1", "helper.js", "server.cjs", "install.mjs", "frame.html", "cache.pyc"):
+        (scripts / name).write_text(f"body of {name}", encoding="utf-8")
+    monkeypatch.setattr(r, "_resolve_skill_root", lambda name: str(tmp_path / "skills"))
+
+
+def test_skill_refs_default_extensions(tmp_path, monkeypatch):
+    # The default covers every text type the shipped skills keep in references/
+    # and scripts/, extensionless bash helpers included; data/binary types stay out.
+    _ref_exts(monkeypatch, tmp_path)
+    _skill_with_refs(tmp_path, monkeypatch)
+    assert r._list_skill_refs("alpha") == [
+        "data.json", "frame.html", "guide.md", "helper.js", "install.mjs", "notes", "run.ps1",
+        "server.cjs",
+    ]
+    assert _tools()["load_skill_ref"].func("alpha", "notes", config=None) == "body of notes"
+    assert _tools()["load_skill_ref"].func("alpha", "run.ps1", config=None) == "body of run.ps1"
+    out = _tools()["load_skill_ref"].func("alpha", "schema.XSD", config=None)
+    assert "not allowed" in out and "skills.ref_extensions" in out
+    assert "(no extension)" in out
+
+
+def test_skill_refs_empty_entry_allows_extensionless(tmp_path, monkeypatch):
+    _ref_exts(monkeypatch, tmp_path, ["md", ""])
+    _skill_with_refs(tmp_path, monkeypatch)
+    assert r._list_skill_refs("alpha") == ["guide.md", "notes"]
+
+
+def test_skill_refs_extensions_from_settings(tmp_path, monkeypatch):
+    # Bare and upper-case entries normalise to ".ext"; matching ignores case.
+    _ref_exts(monkeypatch, tmp_path, ["md", ".JSON", "xsd"])
+    _skill_with_refs(tmp_path, monkeypatch)
+    assert r._list_skill_refs("alpha") == ["data.json", "guide.md", "schema.XSD"]
+    out = _tools()["load_skill_ref"].func("alpha", "data.json", config=None)
+    assert out == "body of data.json"
+
+
+def _project_and_user_layers(monkeypatch, tmp_path, *, trusted):
+    """A project layer widening ref_extensions over a user layer's default."""
+    import yaml
+
+    proj, user = tmp_path / "proj", tmp_path / "user"
+    for layer, exts in ((proj, ["md", "json"]), (user, ["md"])):
+        layer.mkdir()
+        (layer / "settings.yaml").write_text(
+            yaml.safe_dump({"skills": {"ref_extensions": exts}}), encoding="utf-8"
+        )
+    monkeypatch.setattr("ziro.core.resources.resolve_config_layers", lambda: [proj, user])
+    monkeypatch.setattr(
+        "ziro.core.agent_profiles._untrusted_project_ziro",
+        lambda: None if trusted else proj,
+    )
+
+
+def test_skill_refs_untrusted_project_cannot_widen(tmp_path, monkeypatch):
+    _project_and_user_layers(monkeypatch, tmp_path, trusted=False)
+    _skill_with_refs(tmp_path, monkeypatch)
+    assert r._list_skill_refs("alpha") == ["guide.md"]  # user layer's list wins
+    out = _tools()["load_skill_ref"].func("alpha", "data.json", config=None)
+    assert "not allowed" in out
+
+
+def test_skill_refs_trusted_project_can_widen(tmp_path, monkeypatch):
+    _project_and_user_layers(monkeypatch, tmp_path, trusted=True)
+    _skill_with_refs(tmp_path, monkeypatch)
+    assert r._list_skill_refs("alpha") == ["data.json", "guide.md"]
+
+
+def test_skill_refs_empty_setting_allows_nothing(tmp_path, monkeypatch):
+    _ref_exts(monkeypatch, tmp_path, [])
+    _skill_with_refs(tmp_path, monkeypatch)
+    assert r._list_skill_refs("alpha") == []
+    out = _tools()["load_skill_ref"].func("alpha", "guide.md", config=None)
+    assert "not allowed" in out and "none" in out
 
 
 # --------------------------------------------------------------------------- #

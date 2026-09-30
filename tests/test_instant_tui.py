@@ -39,6 +39,18 @@ def test_main_import_is_torch_free():
     )
 
 
+def test_import_prewarm_is_torch_free():
+    """The picker-time prewarm imports the graph stack + langchain_openai +
+    langfuse: it must load them and stay torch-free."""
+    code = (
+        "import sys, app.main as M; M._start_import_prewarm().join(); "
+        "assert 'ziro.runtime.runner' in sys.modules and 'langchain_openai' in sys.modules; "
+        "assert 'torch' not in sys.modules, 'prewarm pulled torch'"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr[-800:]
+
+
 def test_resolving_a_provider_is_torch_free():
     """Resolving a provider / reading capabilities must NOT pull torch. The registry
     and capability facade reference the adapter through a lazy ``adapter_loader``
@@ -82,8 +94,7 @@ def test_startup_status_build_ready(monkeypatch):
     from ziro.core import embeddings as emb
 
     class _Prov:
-        def is_ready(self):
-            return True
+        state = emb.EmbState.READY
 
     monkeypatch.setattr(emb, "get_provider", lambda: _Prov())
 

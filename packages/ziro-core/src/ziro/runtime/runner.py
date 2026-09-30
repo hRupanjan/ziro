@@ -489,12 +489,9 @@ class TurnRunner:
         use the lighter ``_rebuild_graph`` instead — reconnecting MCP on an effort
         flip needlessly re-runs OAuth flows and can hang the switch (F15/F18)."""
         assert self._store is not None  # session() opens the store before any _rebuild
-        # F24: kick the embedding-model warm on its daemon thread FIRST so it overlaps
-        # the (often slow) MCP connect + graph build below — the UI paints once the
-        # graph is built, without waiting on the ~16 s model load.
-        from ziro.core.embeddings import get_provider
-
-        get_provider().start_warming()
+        # No embeddings warm here: tools and skills search by keyword. The model
+        # loads only for search_rag (warmed by build_graph when documents are
+        # indexed) or on the first semantic memory write.
         llm = self._build_llm()
         registry = build_local_registry(self._store, profile=self.profile)
         # F18: a live McpManager owns per-server sessions and (re)ingests tools
@@ -548,10 +545,13 @@ class TurnRunner:
         """F25: snapshot of background-warm progress for the UI indicator. Reads are
         atomic (enum, ``task.done()``) and ``status()`` returns a dict copy over
         init-fixed keys, so this is safe to call from the TUI (UI) thread while the
-        build runs on the graph loop. ``ready`` ⇒ model warm AND MCP connect settled."""
-        from ziro.core.embeddings import get_provider
+        build runs on the graph loop. ``ready`` ⇒ no model warm in flight AND MCP
+        connect settled."""
+        from ziro.core.embeddings import EmbState, get_provider
 
-        model_ready = get_provider().is_ready()
+        # Only a warm in flight counts as "not ready": a model nobody needs this
+        # session stays COLD, and must not hold the indicator up forever.
+        model_ready = get_provider().state is not EmbState.WARMING
         task = self._mcp_task
         mcp_done = task is None or task.done()
         connecting = connected = errored = total = 0

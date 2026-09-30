@@ -62,7 +62,7 @@ and friends do not exist on disk; `import app.graph` resolves, but grep and
 editors need `packages/ziro-core/src/ziro/graph/`. A few genuine shims survive
 where a module moved but its CLI path stayed (`app/cli/runner.py` points at
 `ziro.runtime.runner`). `python -m app.<moved>` no longer runs `__main__`; use
-`python -m ziro.rag.indexer` and `python -m ziro.tools.indexer`.
+`python -m ziro.rag.indexer`.
 
 Install scripts live only in `apps/web/public/install.{sh,ps1}` and are served as
 `text/plain` (`apps/web/next.config.ts`) so `curl … | bash` works. They are not in
@@ -86,8 +86,7 @@ python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m app.cli.show_graph               # visualize the graph (--format mermaid|png)
 python -m app.tui.demo                     # scripted TUI demo (torch-free)
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, .pdf, .md)
-python -m ziro.tools.indexer               # re-index tool descriptions
-python -m skills.loader                    # index all SKILL.md files
+python -m skills.loader                    # build + count the skills keyword index (optional)
 mypy .                                     # type check
 pytest                                     # test suite
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines (RUN ON LINUX)
@@ -299,7 +298,7 @@ python -m ziro.rag.indexer ./my-docs/
 ```bash
 mkdir -p skills/my-skill/references
 # create skills/my-skill/SKILL.md, plus optional reference files
-python -m skills.loader
+# search_skills picks it up on its next call; no index step
 ```
 
 **Add an agent**

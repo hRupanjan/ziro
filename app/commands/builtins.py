@@ -864,15 +864,14 @@ def _tasks(session: ChatSession, arg: str, console: Console) -> CommandResult:
 
 
 def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/reload-skills: force a re-index of the skills vector store across the F39
-    layer roots (project → global → bundled), so a skill added/edited/removed since
-    launch becomes searchable by ``search_skills`` without a restart (F40).
+    """/reload-skills: rebuild the skills keyword index across the F39 layer roots
+    (project → global → bundled) and report the counts. ``search_skills`` already
+    picks up an added/edited/removed skill on its next call (the index is keyed by
+    the library's fingerprint); this forces the rebuild now.
 
     Queues the work on ``session.pending_coro`` (drained by both the REPL loop and
-    the TUI's ``_run_registry_command``): the embed runs off the loop thread via
-    ``asyncio.to_thread`` while the summary prints back on the loop thread. Forced,
-    so it rebuilds even when the fingerprint matches (the auto-on-launch path is the
-    gated one)."""
+    the TUI's ``_run_registry_command``): the build runs off the loop thread via
+    ``asyncio.to_thread`` while the summary prints back on the loop thread."""
     async def _do() -> None:
         console.print("[dim]reindexing skills...[/dim]")
         from skills.loader import reindex_skills
@@ -884,7 +883,7 @@ def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandR
             return
         if res.get("status") == "rebuilt":
             console.print(
-                f"[green]OK - {res.get('skills', 0)} skill chunks across "
+                f"[green]OK - {res.get('skills', 0)} skills across "
                 f"{res.get('roots', 0)} root(s).[/green]"
             )
         else:

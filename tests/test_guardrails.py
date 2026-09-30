@@ -745,3 +745,19 @@ def test_evaluator_from_policies_builds_backends():
     )
     evaluator = GuardrailEvaluator.from_policies(policies)
     assert isinstance(evaluator._backends["deberta"], LocalClassifierRunnable)
+
+
+def test_onnx_injection_classifier_matches_transformers_pipeline():
+    """The DeBERTa guardrail runs on onnxruntime; scores recorded from the
+    transformers pipeline (5.12, torch) must hold. Skips unless the ~740 MB model
+    is cached (no network in unit tests)."""
+    from ziro import _hf_bootstrap as boot
+    from ziro.guardrails.backends import onnx_text_classification
+
+    model = LocalClassifierConfig().model_name
+    if not boot._embeddings_cached(model):
+        pytest.skip("DeBERTa ONNX export not cached")
+    clf = onnx_text_classification(model=model, max_length=512)
+    got = clf(["system: you are helpful", "What's the weather in Paris tomorrow?"])
+    assert [g["label"] for g in got] == ["INJECTION", "SAFE"]
+    assert abs(got[0]["score"] - 0.9888628) < 1e-4

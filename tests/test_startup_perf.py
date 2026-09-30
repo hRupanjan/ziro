@@ -10,7 +10,6 @@ substitute.
 from __future__ import annotations
 
 import os
-from unittest.mock import patch
 
 import pytest
 
@@ -39,7 +38,9 @@ def _make_cache(root, *, with_config: bool = True, model: str = boot._EMB_MODEL)
     )
     os.makedirs(snap, exist_ok=True)
     if with_config:
-        with open(os.path.join(snap, "config.json"), "w", encoding="utf-8") as fh:
+        path = os.path.join(snap, boot._ONNX_FILE)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
             fh.write("{}")
 
 
@@ -58,6 +59,57 @@ def test_embeddings_cached_false_when_snapshot_missing_config(tmp_path, monkeypa
     monkeypatch.setenv("HF_HOME", str(tmp_path))
     _make_cache(str(tmp_path), with_config=False)  # snapshot dir but no config.json
     assert boot._embeddings_cached() is False
+
+
+def test_embeddings_cached_false_with_only_torch_weights(tmp_path, monkeypatch, _clean_env):
+    """A pre-ONNX cache (config.json, no onnx/model.onnx) must not count as cached,
+    else launches go offline and the ONNX export can never be fetched."""
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    snap = os.path.join(tmp_path, "hub", "models--" + boot._EMB_MODEL.replace("/", "--"),
+                        "snapshots", "deadbeef")
+    os.makedirs(snap)
+    with open(os.path.join(snap, "config.json"), "w", encoding="utf-8") as fh:
+        fh.write("{}")
+    assert boot._embeddings_cached() is False
+
+
+# Reference outputs recorded from sentence-transformers 5.5.1 (torch) before it was
+# dropped as a dependency: the ONNX path must keep reproducing them, so indexes
+# built on torch stay valid and search_rag keeps the same order.
+_EMB_TEXTS = ["read a pdf and summarise it", "x " * 600, "emoji 🚀 ümlaut"]
+_EMB_REF_HEAD = [  # first 6 dims of each normalized vector
+    [0.03524, 0.02597, -0.12404, 0.03336, -0.01825, -0.00576],
+    [-0.00206, -0.03747, -0.03149, -0.04256, -0.10017, -0.08265],
+    [-0.03805, 0.03096, 0.08136, 0.0092, 0.00456, -0.06467],
+]
+_CE_PAIRS = [("read a pdf", d) for d in ("Use pypdf to extract text.", "Git commits.", "pdf " * 600)]
+_CE_REF = [-10.5343, -11.0115, -3.564]  # CrossEncoder.predict raw logits
+
+
+def test_onnx_embeddings_match_sentence_transformers():
+    """Includes a >256-token input (truncation) and non-ASCII text. Skips unless
+    the ONNX export is cached (no network in unit tests)."""
+    if not boot._embeddings_cached():
+        pytest.skip("embeddings model not cached")
+    import numpy as np
+
+    from ziro.core.embeddings import OnnxMiniLMEmbeddings
+
+    got = np.array(OnnxMiniLMEmbeddings().embed_documents(_EMB_TEXTS))
+    assert got.shape == (3, 384)
+    assert np.allclose(np.linalg.norm(got, axis=1), 1.0, atol=1e-5)
+    assert np.abs(got[:, :6] - np.array(_EMB_REF_HEAD)).max() < 1e-4
+    assert OnnxMiniLMEmbeddings().embed_documents([]) == []
+
+
+def test_onnx_cross_encoder_matches_sentence_transformers():
+    if not boot._embeddings_cached(boot._RERANK_MODEL):
+        pytest.skip("reranker model not cached")
+    from ziro.core.embeddings import OnnxCrossEncoder
+
+    got = OnnxCrossEncoder(boot._RERANK_MODEL).predict(_CE_PAIRS)
+    assert max(abs(g - r) for g, r in zip(got, _CE_REF)) < 1e-3
+    assert OnnxCrossEncoder(boot._RERANK_MODEL).predict([]) == []
 
 
 def test_configure_offline_sets_env_when_cached(tmp_path, monkeypatch, _clean_env):
@@ -187,14 +239,30 @@ def test_schedule_index_runs_during_warm_with_model_loaded(monkeypatch):
     assert p.state is EmbState.READY
 
 
-def test_schedule_index_runs_immediately_when_already_ready(monkeypatch):
+def test_schedule_index_when_ready_runs_off_caller_thread(monkeypatch):
+    """Once READY (the ONNX model loads in ~1 s, before build_graph schedules), a
+    task must still run off the caller's thread: the caller is the graph build, and
+    a skills reindex inline there blocked the UI for minutes. Waiters see WARMING
+    until it finishes, so they never read a half-built index."""
+    import threading
+
     p = EmbeddingsProvider()
     monkeypatch.setattr(p, "_load", lambda: _Sentinel())
     p.start_warming()
-    p.wait_ready(timeout=5)
-    ran = {"flag": False}
-    p.schedule_index(lambda: ran.__setitem__("flag", True))
-    assert ran["flag"] is True  # ready ⇒ run now, no wait
+    assert p.wait_ready(timeout=5) is True
+    release = threading.Event()
+    ran = {"thread": None}
+
+    def _task():
+        ran["thread"] = threading.current_thread()
+        release.wait(5)
+
+    p.schedule_index(_task)
+    assert p.state is EmbState.WARMING  # returned without running the task
+    release.set()
+    assert p.wait_ready(timeout=5) is True
+    assert ran["thread"] is not threading.current_thread()
+    assert p.get(timeout=1) is not None
 
 
 def test_index_task_may_call_get_without_deadlock(monkeypatch):
@@ -232,7 +300,8 @@ def test_get_embeddings_delegates_to_provider(monkeypatch):
 
 
 # =========================================================================== #
-# Phase 2 — "defer, don't degrade" on every embedding consumer
+# Phase 2 — "defer, don't degrade" on the embedding consumers (memory, RAG).
+# Tool and skill search are keyword-only now and never touch the provider.
 # =========================================================================== #
 class _FakeProvider:
     """Controllable provider for consumer tests. ``wait_ready`` records the call and
@@ -265,100 +334,6 @@ def _patch_provider(monkeypatch, provider):
     from ziro.core import embeddings as emb_mod
 
     monkeypatch.setattr(emb_mod, "get_provider", lambda: provider)
-
-
-# ---- graph._schedule_tool_index: index is scheduled, not run inline ---------
-def test_schedule_tool_index_defers_not_inline(monkeypatch):
-    from ziro.graph import graph as graph_mod
-
-    provider = _FakeProvider(EmbState.COLD)
-    _patch_provider(monkeypatch, provider)
-
-    ran = {"indexed": False}
-
-    class _Reg:
-        def index_descriptions(self):
-            ran["indexed"] = True
-
-    reg = _Reg()
-    graph_mod._schedule_tool_index(reg)
-    # The index callable is handed to the provider's warm, NOT executed inline.
-    assert ran["indexed"] is False
-    assert provider.scheduled == [reg.index_descriptions]
-    assert provider.warmed is True
-
-
-# ---- registry.search: wait during warm, keyword only on FAILED --------------
-def _registry_with_one_tool():
-    from langchain_core.tools import tool
-    from ziro.tools.registry import ToolRegistry
-
-    @tool
-    def weather_api(query: str) -> str:
-        """Get current weather for a location."""
-        return ""
-
-    reg = ToolRegistry()
-    reg.register(weather_api, "web")
-    return reg
-
-
-def _mock_vs_returning_weather():
-    from unittest.mock import MagicMock
-    from langchain_core.documents import Document
-
-    doc = Document(
-        page_content="weather_api: Get current weather for a location.",
-        metadata={"qualified_name": "web:weather_api", "name": "weather_api",
-                  "namespace": "web", "args_summary": "query: string"},
-    )
-    vs = MagicMock()
-    vs.similarity_search.return_value = [doc]
-    return vs
-
-
-def test_search_waits_during_warm_then_semantic(monkeypatch):
-    """WARMING ⇒ search BLOCKS until ready, then returns the semantic hit — it must
-    NOT take the keyword fallback during warmup (the cardinal sin)."""
-    reg = _registry_with_one_tool()
-    provider = _FakeProvider(EmbState.WARMING, becomes=EmbState.READY)
-    _patch_provider(monkeypatch, provider)
-
-    with patch("ziro.rag.retriever._load_vectorstore",
-               return_value=_mock_vs_returning_weather()) as load:
-        hits = reg.search("forecast", k=3)
-
-    assert provider.waited is True            # deferred
-    load.assert_called_once()                 # semantic path used
-    assert [h.qualified_name for h in hits] == ["web:weather_api"]
-
-
-def test_search_keyword_fallback_only_on_failed(monkeypatch):
-    """FAILED (permanent) ⇒ keyword fallback, even though a vectorstore would load."""
-    reg = _registry_with_one_tool()
-    provider = _FakeProvider(EmbState.FAILED)
-    _patch_provider(monkeypatch, provider)
-
-    with patch("ziro.rag.retriever._load_vectorstore",
-               return_value=_mock_vs_returning_weather()) as load:
-        hits = reg.search("weather", k=3)
-
-    load.assert_not_called()                  # FAILED ⇒ never touch the vectorstore
-    assert any(h.name == "weather_api" for h in hits)  # keyword match still works
-
-
-def test_search_ready_uses_semantic_without_waiting(monkeypatch):
-    reg = _registry_with_one_tool()
-    provider = _FakeProvider(EmbState.READY)
-    _patch_provider(monkeypatch, provider)
-
-    with patch("ziro.rag.retriever._load_vectorstore",
-               return_value=_mock_vs_returning_weather()) as load:
-        hits = reg.search("forecast", k=3)
-
-    assert provider.waited is False           # already ready ⇒ no wait
-    load.assert_called_once()
-    assert [h.qualified_name for h in hits] == ["web:weather_api"]
 
 
 # ---- memory store: lazy index proxy, substring only on FAILED ---------------

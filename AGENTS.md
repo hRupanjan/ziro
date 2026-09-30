@@ -63,8 +63,7 @@ ziro plugin list|install|update|remove|enable|disable|info ...   # Track J plugi
 ziro plugin marketplace add|list|remove|search ...              # F35 marketplace registry
 python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
-python -m skills.loader                    # index all SKILL.md files (skills/ stays at repo root)
-python -m ziro.tools.indexer               # re-index tool descriptions
+python -m skills.loader                    # build + count the skills keyword index (optional; searches self-build)
 python -m app.cli.startup                  # F24: pre-cache embeddings + spaCy + Llama Guard (launches go HF-offline)
 python -m app.cli.show_graph               # visualize graph (ASCII; --format mermaid|png)
 python -m app.tui.demo                     # scripted TUI demo (torch-free); textual serve for live browser demo
@@ -98,7 +97,7 @@ skills/                        # SKILL.md files, read by path, not imported
   **But the alias is import-only**: `app/graph/`, `app/core/`, `app/tools/`, `app/llm/` etc. do NOT
   exist on disk — Read/Grep/Glob them under `packages/ziro-core/src/ziro/`. A few real shims survive
   where a module moved but the CLI path stayed (`app/cli/runner.py` → `ziro.runtime.runner`).
-  `python -m app.<moved>` no longer runs `__main__` (use `python -m ziro.rag.indexer` / `ziro.tools.indexer`).
+  `python -m app.<moved>` no longer runs `__main__` (use `python -m ziro.rag.indexer`).
 - **Install scripts** live ONLY in `apps/web/public/install.{sh,ps1}`, served as `text/plain`
   (`apps/web/next.config.ts`) so `curl … | bash` works. Not in docs (Mintlify blocks `.sh`) or `scripts/`.
 - **JS scripts**: `pnpm dev|build|check` fan out through turbo; `pnpm docs` runs docs alone.
@@ -145,7 +144,9 @@ persona + running compaction summary into the system prompt each call.
   keys from lower layers), not wholesale replace. Host-resource
   knobs lift to a **layer-root** `settings.yaml`: `resources:` (subagent fan-out,
   job pool, scratch/bg-shell GC - instance wins, per-agent fallback, see
-  `core/resources.py`) and a `security:` floor (`fs_deny_paths`, extend-only). MCP
+  `core/resources.py`), a `security:` floor (`fs_deny_paths`, extend-only) and
+  `skills.ref_extensions` (file types `load_skill_ref` may list/read; ignored from an
+  untrusted project). MCP
   server defs live in a shared layer-root `mcp.servers` catalog; per-agent `mcp` is
   a selector (`enable`/`deny` + inline). `ziro migrate-config` folds split files.
   Design: `docs/superpowers/specs/2026-07-31-config-consolidation-design.md`.
@@ -325,18 +326,39 @@ always kept verbatim. Budget math is model-aware via the OpenRouter catalog
 
 ## Fast startup (F24/F26) — "defer, don't degrade"
 
-UI paints in ~1.6s; the engine builds torch-free on a bg thread (~5s); torch (~5.7s) loads on the warm
-thread / first guarded turn. No consumer ever returns a degraded result — it *waits* for the real model.
+UI paints in ~1.6s; the engine builds on a bg thread (~2.3s, ~1.8s after a picker thanks to the
+import prewarm). No torch anywhere: all three local models (embeddings, `search_rag` reranker, DeBERTa
+injection guardrail) run on onnxruntime from each HF repo's own `onnx/model.onnx`. No consumer ever
+returns a degraded result — it *waits* for the real model.
+
+- **Tool + skill search are keyword (BM25), not embeddings** (`ziro/rag/lexical.py`). `search_tools`
+  ranks the allowed descriptors per call (name counted twice; exact-name query pinned first).
+  `search_skills` uses `skills/loader.py:skills_index()`: SKILL.md chunks (1000/200), built in memory on
+  first search (~0.5s) and cached by `skills_fingerprint` (stat sweep, ~40ms per call), so an edited
+  skill is live on the next search with no reindex step. On the model's real queries BM25 matched the
+  old embedding index's quality; the embedding reindex took ~135s cold and blocked `search_tools`.
+- **The embedding model is lazy**: nothing warms it at launch. It loads for `search_rag` (warmed by
+  `build_graph` only when `faiss_docs` exists) or on the first semantic memory write/search.
 
 - **HF offline** `ziro/_hf_bootstrap.py` (first, before any `huggingface_hub` import) sets `HF_HUB_OFFLINE`
-  only when the embeddings model is cached (or `ZIRO_EMBEDDINGS_OFFLINE=1`). Fresh machine downloads once.
+  only when the embeddings AND reranker ONNX exports are cached (or `ZIRO_EMBEDDINGS_OFFLINE=1`).
+  Fresh machine downloads once; `python -m app.cli.startup` pre-fetches both.
+- **ONNX models** `ziro/core/embeddings.py`: `load_onnx_model`/`onnx_feed` shared by
+  `OnnxMiniLMEmbeddings`, `OnnxCrossEncoder` (reranker), and `guardrails/backends.py:onnx_text_classification`
+  (DeBERTa). Outputs match the old sentence-transformers / transformers-pipeline results; parity tests
+  pin recorded reference values. A custom `local_classifier` model must publish `onnx/model.onnx`.
+  onnxruntime threads cap at 8 on >8-core hosts (`ZIRO_ONNX_THREADS`, 0 = all cores): the warm
+  runs during the engine build and the full pool starved it.
 - **`EmbeddingsProvider`** (`ziro/core/embeddings.py`) — process singleton (`cold`/`warming`/`ready`/
   `failed`), warmed on a daemon thread. `get_embeddings()` **blocks-until-ready**, never a stub.
-  Keyword/substring fallbacks fire ONLY on permanent `FAILED`, never during warmup.
-- **Torch-free shell**: `import app.main` / `app.tui.app` stay torch-free (subprocess-guarded).
-  `app/main.py:_defer_transformers()` blocks the `transformers` import while the bg thread builds the graph
-  (langchain_core skips its eager GPT-2 tokenizer; app counts tokens with tiktoken).
-  `ziro/guardrails/backends.py` imports `transformers.pipeline` lazily. Input typed before ready is
+  Memory's substring dedup fires ONLY on permanent `FAILED`, never during warmup. `schedule_index`
+  always runs tasks on a background thread (back to WARMING until done), never the caller's. The
+  startup indicator counts the model as not ready only while WARMING, so a session that never needs it
+  (COLD) still clears.
+- **Import prewarm** `app/main.py:_start_import_prewarm()` imports the graph stack, langchain_openai/openai
+  and langfuse while launch pickers are on screen; the build thread joins it before importing.
+- **MCP**: servers connect concurrently; a connected server's tools are searchable at once (no index).
+- Keep `import app.main` / `app.tui.app` torch-free (subprocess-guarded tests). Input typed before ready is
   **queued** and drains in order. Docs: `docs/planning/2{4,6}-*.md`.
 
 ## Onboarding + session pickers (F28)

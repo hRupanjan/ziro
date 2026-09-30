@@ -39,26 +39,30 @@ def ensure_gguf() -> None:
 
 
 def ensure_embeddings() -> None:
-    """Pre-download the embeddings model so the F24 offline pin is always satisfied.
+    """Pre-download the embeddings + reranker ONNX exports so the F24 offline pin is
+    always satisfied.
 
-    With the model cached, launches set ``HF_HUB_OFFLINE`` (skipping ~9 s of Hub
+    With both cached, launches set ``HF_HUB_OFFLINE`` (skipping ~9 s of Hub
     metadata checks); without it, the first run downloads it (and only then can go
     offline). Running this on a provisioned host guarantees the fast path. No-op when
     already cached.
     """
-    from ziro._hf_bootstrap import _embeddings_cached
+    from ziro._hf_bootstrap import _EMB_MODEL, _ONNX_FILE, _RERANK_MODEL, _embeddings_cached
 
-    if _embeddings_cached():
+    missing = [m for m in (_EMB_MODEL, _RERANK_MODEL) if not _embeddings_cached(m)]
+    if not missing:
         return
-    print("[startup] Downloading sentence-transformers/all-MiniLM-L6-v2...")
     # Force online for the download even if an env forced offline.
     import os
 
     for var in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE"):
         os.environ.pop(var, None)
-    from langchain_huggingface import HuggingFaceEmbeddings
+    from huggingface_hub import hf_hub_download
 
-    HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    for model in missing:
+        print(f"[startup] Downloading {model} (ONNX)...")
+        for name in ("config.json", "tokenizer.json", _ONNX_FILE):
+            hf_hub_download(model, name)
 
 
 def ensure_voice() -> None:

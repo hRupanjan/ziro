@@ -128,13 +128,12 @@ def isolated_env(home: Path, workspace: Path, *, langfuse: bool = True) -> dict[
               "ANTHROPIC_API_KEY", "OPENAI_API_KEY"):
         if dot.get(k):
             env[k] = dot[k]
-    # Model pin. The repo .env's OPENROUTER_MODEL is google/gemini-2.5-flash-lite-preview-
-    # 09-2025, which 404s on this account. Agents with a hardcoded model (default -> minimax)
-    # run, but tier tokens (coder ${EXECUTION_MODEL}, writer ${PLANNING_MODEL}) and any
-    # OPENROUTER_MODEL user resolve to the dead model. Pin the whole model surface -- the
-    # provider default plus every tier (env_store.MODEL_TIERS) -- to a known-working model
-    # (the one the default agent ships), overridable via ZIRO_E2E_MODEL.
-    model = os.getenv("ZIRO_E2E_MODEL", "minimax/minimax-m3")
+    # Model pin: the whole model surface -- the provider default plus every tier
+    # (env_store.MODEL_TIERS) -- runs one model, so tier tokens (coder
+    # ${EXECUTION_MODEL}, writer ${PLANNING_MODEL}) never resolve to something else.
+    # Precedence: ZIRO_E2E_MODEL, else the repo .env's OPENROUTER_MODEL (the model you
+    # actually use), else minimax/minimax-m3 as a last-resort known-working default.
+    model = os.getenv("ZIRO_E2E_MODEL") or dot.get("OPENROUTER_MODEL") or "minimax/minimax-m3"
     env["OPENROUTER_MODEL"] = model
     for tier in ("PLANNING", "EXECUTION", "FAST_EXECUTION"):
         env[f"OPENROUTER_{tier}_MODEL"] = model

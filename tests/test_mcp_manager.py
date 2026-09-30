@@ -1,13 +1,11 @@
 """F18 — McpManager lifecycle + non-fatal posture + idempotent re-ingest.
 
-Fully offline: ``_build_connection`` / ``_fetch_one`` and the client are stubbed,
-``index_descriptions`` is patched to a no-op so no vector store is touched.
+Fully offline: ``_build_connection`` / ``_fetch_one`` and the client are stubbed.
 """
 
 from __future__ import annotations
 
 import asyncio
-import time
 from unittest.mock import patch
 
 import pytest
@@ -26,10 +24,7 @@ def _tool(name: str) -> StructuredTool:
 
 
 def _registry() -> ToolRegistry:
-    r = ToolRegistry()
-    # index_descriptions hits the vector store; stub it on the instance.
-    r.index_descriptions = lambda collection="tools": 0  # type: ignore[method-assign]
-    return r
+    return ToolRegistry()
 
 
 def _config(*names: str) -> dict:
@@ -711,58 +706,6 @@ def test_bounded_fallback_never_hangs(monkeypatch):
     st = asyncio.run(asyncio.wait_for(mgr.connect("h"), timeout=5))  # test-level guard
     assert st.state == "error"
     assert "timed out" in (st.last_error or "")
-
-
-# ---------------------------------------------------------------------------
-# Index refresh must not starve the event loop
-# ---------------------------------------------------------------------------
-
-def test_safe_index_does_not_block_the_event_loop():
-    """``index_descriptions`` is synchronous and can take tens of seconds on a cold
-    start (it loads the embedding model, then embeds every descriptor). Running it
-    directly on the event loop freezes every SIBLING server's in-flight connect —
-    their HTTP/stdio handshakes starve and blow their own timeouts, so the first
-    server to connect knocks the rest into state="error". This is the startup
-    "some MCPs randomly fail to connect" bug: it reproduces only when an MCP server
-    connects before the background embedding warm finishes.
-
-    Assert the loop keeps breathing while the (slow, blocking) index runs.
-    """
-    reg = _registry()
-    blocking_index_s = 0.5
-
-    def slow_index(collection: str = "tools") -> int:
-        time.sleep(blocking_index_s)  # stands in for the cold embedding-model load
-        return 0
-
-    reg.index_descriptions = slow_index  # type: ignore[method-assign]
-    mgr = McpManager(reg, _config("a"))
-
-    async def run() -> float:
-        worst = 0.0
-
-        async def watchdog() -> None:
-            nonlocal worst
-            last = time.monotonic()
-            while True:
-                await asyncio.sleep(0.01)
-                now = time.monotonic()
-                worst = max(worst, now - last - 0.01)
-                last = now
-
-        wd = asyncio.create_task(watchdog())
-        with patch("ziro.tools.mcp_manager._build_connection", side_effect=_fake_build), \
-            patch("ziro.tools.mcp_manager._fetch_one", side_effect=_fake_fetch_one), \
-            patch("ziro.tools.mcp_manager.McpManager._build_client", return_value=object()):
-            await mgr.connect_all()
-        wd.cancel()
-        return worst
-
-    worst = asyncio.run(run())
-    assert worst < blocking_index_s / 2, (
-        f"event loop stalled {worst:.2f}s on index_descriptions — sibling MCP "
-        "connects would starve and time out"
-    )
 
 
 async def _fake_build(cfg):
