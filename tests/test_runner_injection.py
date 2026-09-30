@@ -24,10 +24,8 @@ def _sandbox_state_files(tmp_path, monkeypatch):
 @pytest.fixture(autouse=True)
 def _no_heavy_warmup(monkeypatch):
     """Keep the embeddings model + tool index off the test path."""
-    import ziro.graph.graph as graph_mod
     from ziro.core.embeddings import EmbeddingsProvider
 
-    monkeypatch.setattr(graph_mod, "_schedule_tool_index", lambda registry: None)
     monkeypatch.setattr(EmbeddingsProvider, "start_warming", lambda self: None)
 
 

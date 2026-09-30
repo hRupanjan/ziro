@@ -10,7 +10,6 @@ substitute.
 from __future__ import annotations
 
 import os
-from unittest.mock import patch
 
 import pytest
 
@@ -301,7 +300,8 @@ def test_get_embeddings_delegates_to_provider(monkeypatch):
 
 
 # =========================================================================== #
-# Phase 2 — "defer, don't degrade" on every embedding consumer
+# Phase 2 — "defer, don't degrade" on the embedding consumers (memory, RAG).
+# Tool and skill search are keyword-only now and never touch the provider.
 # =========================================================================== #
 class _FakeProvider:
     """Controllable provider for consumer tests. ``wait_ready`` records the call and
@@ -334,100 +334,6 @@ def _patch_provider(monkeypatch, provider):
     from ziro.core import embeddings as emb_mod
 
     monkeypatch.setattr(emb_mod, "get_provider", lambda: provider)
-
-
-# ---- graph._schedule_tool_index: index is scheduled, not run inline ---------
-def test_schedule_tool_index_defers_not_inline(monkeypatch):
-    from ziro.graph import graph as graph_mod
-
-    provider = _FakeProvider(EmbState.COLD)
-    _patch_provider(monkeypatch, provider)
-
-    ran = {"indexed": False}
-
-    class _Reg:
-        def index_descriptions(self):
-            ran["indexed"] = True
-
-    reg = _Reg()
-    graph_mod._schedule_tool_index(reg)
-    # The index callable is handed to the provider's warm, NOT executed inline.
-    assert ran["indexed"] is False
-    assert provider.scheduled == [reg.index_descriptions]
-    assert provider.warmed is True
-
-
-# ---- registry.search: wait during warm, keyword only on FAILED --------------
-def _registry_with_one_tool():
-    from langchain_core.tools import tool
-    from ziro.tools.registry import ToolRegistry
-
-    @tool
-    def weather_api(query: str) -> str:
-        """Get current weather for a location."""
-        return ""
-
-    reg = ToolRegistry()
-    reg.register(weather_api, "web")
-    return reg
-
-
-def _mock_vs_returning_weather():
-    from unittest.mock import MagicMock
-    from langchain_core.documents import Document
-
-    doc = Document(
-        page_content="weather_api: Get current weather for a location.",
-        metadata={"qualified_name": "web:weather_api", "name": "weather_api",
-                  "namespace": "web", "args_summary": "query: string"},
-    )
-    vs = MagicMock()
-    vs.similarity_search.return_value = [doc]
-    return vs
-
-
-def test_search_waits_during_warm_then_semantic(monkeypatch):
-    """WARMING ⇒ search BLOCKS until ready, then returns the semantic hit — it must
-    NOT take the keyword fallback during warmup (the cardinal sin)."""
-    reg = _registry_with_one_tool()
-    provider = _FakeProvider(EmbState.WARMING, becomes=EmbState.READY)
-    _patch_provider(monkeypatch, provider)
-
-    with patch("ziro.rag.retriever._load_vectorstore",
-               return_value=_mock_vs_returning_weather()) as load:
-        hits = reg.search("forecast", k=3)
-
-    assert provider.waited is True            # deferred
-    load.assert_called_once()                 # semantic path used
-    assert [h.qualified_name for h in hits] == ["web:weather_api"]
-
-
-def test_search_keyword_fallback_only_on_failed(monkeypatch):
-    """FAILED (permanent) ⇒ keyword fallback, even though a vectorstore would load."""
-    reg = _registry_with_one_tool()
-    provider = _FakeProvider(EmbState.FAILED)
-    _patch_provider(monkeypatch, provider)
-
-    with patch("ziro.rag.retriever._load_vectorstore",
-               return_value=_mock_vs_returning_weather()) as load:
-        hits = reg.search("weather", k=3)
-
-    load.assert_not_called()                  # FAILED ⇒ never touch the vectorstore
-    assert any(h.name == "weather_api" for h in hits)  # keyword match still works
-
-
-def test_search_ready_uses_semantic_without_waiting(monkeypatch):
-    reg = _registry_with_one_tool()
-    provider = _FakeProvider(EmbState.READY)
-    _patch_provider(monkeypatch, provider)
-
-    with patch("ziro.rag.retriever._load_vectorstore",
-               return_value=_mock_vs_returning_weather()) as load:
-        hits = reg.search("forecast", k=3)
-
-    assert provider.waited is False           # already ready ⇒ no wait
-    load.assert_called_once()
-    assert [h.qualified_name for h in hits] == ["web:weather_api"]
 
 
 # ---- memory store: lazy index proxy, substring only on FAILED ---------------

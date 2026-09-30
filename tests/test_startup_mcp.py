@@ -128,12 +128,15 @@ class _Task:
         return self._done
 
 
-def _patch_provider_ready(monkeypatch, ready: bool):
+def _patch_provider_ready(monkeypatch, ready: bool, *, state=None):
+    """``ready=False`` = a warm in flight (WARMING); ``ready=True`` = READY. Pass
+    ``state`` to pin another state (e.g. COLD: nothing asked for the model)."""
     from ziro.core import embeddings as emb_mod
 
+    st = state or (emb_mod.EmbState.READY if ready else emb_mod.EmbState.WARMING)
+
     class _Prov:
-        def is_ready(self):
-            return ready
+        state = st
 
     monkeypatch.setattr(emb_mod, "get_provider", lambda: _Prov())
 
@@ -177,6 +180,21 @@ def test_startup_status_not_ready_while_model_warms(monkeypatch):
     assert s["mcp_done"] is True
     assert s["model_ready"] is False
     assert s["ready"] is False
+
+
+def test_startup_status_ready_when_model_never_needed(monkeypatch):
+    """Tools and skills search by keyword, so most sessions never load the model
+    (it stays COLD). That must not hold the startup indicator up forever."""
+    from ziro.core.embeddings import EmbState
+
+    r = _make_runner(monkeypatch, interactive=True)
+    _patch_provider_ready(monkeypatch, False, state=EmbState.COLD)
+    r.mcp_manager = _FakeManager(statuses={"a": _Status("connected")})  # type: ignore[assignment]
+    r._mcp_task = _Task(done=True)  # type: ignore[assignment]
+    r.graph = object()
+    s = r.startup_status()
+    assert s["model_ready"] is True
+    assert s["ready"] is True
 
 
 def test_startup_status_counts_connected_and_errored(monkeypatch):

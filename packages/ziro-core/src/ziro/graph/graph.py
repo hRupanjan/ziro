@@ -239,56 +239,6 @@ def make_reply_fallback_node():
     return reply_fallback_node
 
 
-def _schedule_tool_index(registry) -> None:
-    """F24: build the tool-description index on the embeddings warm thread (after the
-    model loads) instead of inline. Keeps ``build_graph`` off the ~16 s model load so
-    the UI paints fast, while still giving ``search_tools`` a real index once the warm
-    completes — never a keyword-only fallback during warmup ("defer, don't degrade")."""
-    from ziro.core.embeddings import get_provider
-
-    provider = get_provider()
-    provider.schedule_index(registry.index_descriptions)
-    provider.start_warming()
-
-
-def _skills_reindex_task() -> None:
-    """F40: fingerprint-gated skills reindex, run on the embeddings warm thread.
-
-    `reindex_skills(force=False)` skips when the library is unchanged (a cheap disk
-    fingerprint sweep), so a launch self-heals the index only when a skill was
-    added/edited/removed. Prod/PGVector is **opt-in** (`ZIRO_SKILLS_AUTOINDEX=1`)
-    because a rebuild there is a network delete+reinsert. Never raises — a launch
-    must not break on an auto-reload."""
-    try:
-        import os
-
-        from ziro.core import config
-
-        if config.use_production() and os.environ.get("ZIRO_SKILLS_AUTOINDEX") != "1":
-            return
-        # F33.1: build the plugin registry first so enabled plugins' skill dirs
-        # join the roots before the (fingerprint-gated) reindex runs.
-        from ziro.plugins.discovery import get_registry
-
-        get_registry()
-        from skills.loader import reindex_skills
-
-        reindex_skills(force=False)
-    except Exception:  # noqa: BLE001 — auto-reload is best-effort, never fatal
-        pass
-
-
-def _schedule_skills_reindex() -> None:
-    """Schedule the F40 auto-reload on the embeddings warm thread (after the model
-    loads, alongside the tool index) so build_graph stays torch-free (F26) — the
-    task's own imports happen on the warm thread at run time, not here."""
-    from ziro.core.embeddings import get_provider
-
-    provider = get_provider()
-    provider.schedule_index(_skills_reindex_task)
-    provider.start_warming()
-
-
 def _fold_plugin_hooks(hooks_cfg, gate, *, headless: bool):
     """Fold enabled plugins' CC hooks into ``hooks_cfg``, filtered by the plugin
     policy ``gate``.
@@ -405,14 +355,6 @@ def build_graph(
 
     validate_agent_security(profile, registry)
 
-    # F24: index tool descriptions on the embeddings warm thread (not inline) so the
-    # build doesn't block on the model load; search_tools waits for the real index
-    # during warmup rather than degrading to keyword search.
-    _schedule_tool_index(registry)
-    # F40: auto-reload the skills index on the same warm thread (fingerprint-gated,
-    # ~ms when unchanged) so added/edited skills become searchable without a command.
-    _schedule_skills_reindex()
-
     # Modes: per-agent execution-mode overlay (missing/disabled modes_policy.yaml →
     # ModesConfig(enabled=False), resolved to passthrough by resolve_spec — no
     # behavior change for a mode-free agent). ``SpecProfile`` (code-first agents)
@@ -444,9 +386,9 @@ def build_graph(
     if not rag_has_documents():
         core_tools = [t for t in core_tools if t.name != "search_rag"]
     else:
-        # search_rag is bound: warm its cross-encoder on the embeddings warm thread
-        # so the first search doesn't pay the reranker cold load inline (no-op when
-        # ZIRO_RAG_RERANK=0). Torch-free to call (import defers to the warm thread).
+        # search_rag is bound: warm the embeddings + its cross-encoder in the
+        # background so the first search doesn't pay the load inline (the only
+        # launch-time warm left; tools and skills search by keyword). Cheap to call.
         schedule_reranker_warm()
 
     # Meta-tools: the discovery surface — always bound.

@@ -67,6 +67,8 @@ resources:                 # CEILINGS: a project may lower, never raise; ignored
   background_shells: { ttl_hours: 24, persist_default: false }
 security:                  # FLOOR: ADDED to the shipped secret denials, never subtractable
   fs_deny_paths: ["build_secrets/*"]
+skills:                    # file types load_skill_ref may list/read (default shown; [] = none; ignored from an untrusted project)
+  ref_extensions: [".md", ".txt", ".py", ".sh", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".html", ".dot", ".json", ".yaml", ".yml", ""]  # "" = no extension
 mcp:                       # shared MCP catalog — server DEFINITIONS live here once
   servers:
     github: { transport: stdio, command: npx, args: ["-y","@modelcontextprotocol/server-github"], env: { GITHUB_TOKEN: ${GITHUB_TOKEN} } }
@@ -162,6 +164,7 @@ split file (still dual-read) — the section key is that name minus its suffix.
 | Scratchpad GC / quota | `resources.scratch` | `ttl_days`, `clear_on_resume`, `max_scratch_bytes` |
 | Keep background shells across restarts | `resources.background_shells` | `ttl_hours`, `persist_default` |
 | Extra fs denials (floor, never subtractable) | `security.fs_deny_paths` | list of globs |
+| Which skill reference/script file types the agent may load | `skills.ref_extensions` | list of extensions |
 | Define an MCP server once, share it | `mcp.servers` | catalog: `transport`, `command`/`url`, `env` |
 
 Full schema for each → `config-files-reference.md`.

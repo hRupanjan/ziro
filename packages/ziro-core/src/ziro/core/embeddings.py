@@ -228,9 +228,9 @@ class EmbeddingsProvider:
         return self._state is EmbState.READY
 
     def schedule_index(self, fn: Callable[[], None]) -> None:
-        """Register a callable (e.g. ``registry.index_descriptions``) to run once the
+        """Register a callable (e.g. the reranker warm) to run once the
         model is loaded, always on the warm thread, never the caller's: callers are
-        the graph-build path, and a skills reindex can take minutes. If already
+        the graph-build path, which must not block on the model load. If already
         READY, drop back to WARMING and start a fresh drain thread, so a consumer
         that waits for readiness still finds the index built."""
         with self._lock:

@@ -83,21 +83,34 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
-def _merged_resources_dict() -> dict:
-    """The ``resources:`` section merged across every layer's
-    ``<layer>/settings.yaml``, most-specific-last (project overrides user
-    overrides bundled). Only explicitly-set keys appear — the raw source of truth
-    behind both :func:`load_resources_config` and :func:`resource_override`."""
+def _layer_section(name: str, *, skip_untrusted: bool = False) -> dict:
+    """The ``name:`` section merged across every layer's ``<layer>/settings.yaml``,
+    most-specific-last (project overrides user overrides bundled). Only
+    explicitly-set keys appear. ``skip_untrusted`` drops an untrusted project
+    layer, for a section that could widen what the agent may do."""
+    untrusted = None
+    if skip_untrusted:
+        from ziro.core.agent_profiles import _untrusted_project_ziro
+
+        untrusted = _untrusted_project_ziro()
     merged: dict = {}
     for layer in reversed(resolve_config_layers()):  # bundled → user → project
+        if untrusted is not None and layer.resolve() == untrusted.resolve():
+            continue
         path = layer / "settings.yaml"
         if not path.exists():
             continue
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        section = data.get("resources")
+        section = data.get(name)
         if isinstance(section, dict):
             merged = _deep_merge(merged, section)
     return merged
+
+
+def _merged_resources_dict() -> dict:
+    """The ``resources:`` section across the layers — the raw source of truth
+    behind both :func:`load_resources_config` and :func:`resource_override`."""
+    return _layer_section("resources")
 
 
 def load_resources_config() -> ResourcesConfig:
@@ -174,16 +187,7 @@ def _security_dict() -> dict:
     """The ``security:`` section merged across every layer's ``settings.yaml``.
     The floor only ever GROWS (denials union, never subtract), so an untrusted
     project adding entries is safe — no trust gate is needed here."""
-    merged: dict = {}
-    for layer in reversed(resolve_config_layers()):  # bundled → user → project
-        path = layer / "settings.yaml"
-        if not path.exists():
-            continue
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        section = data.get("security")
-        if isinstance(section, dict):
-            merged = _deep_merge(merged, section)
-    return merged
+    return _layer_section("security")
 
 
 def fs_deny_floor() -> list[str]:
@@ -197,6 +201,38 @@ def fs_deny_floor() -> list[str]:
     if isinstance(extra, list):
         floor += [str(x) for x in extra]
     return list(dict.fromkeys(floor))
+
+
+# The text types skills keep for the agent to read: docs, scripts, and the data
+# files the Agent Skills spec expects in assets/ (mcp-integration's
+# examples/*.json). "" is extensionless (bash helpers like executing-plans'
+# scripts/task-done).
+DEFAULT_SKILL_REF_EXTENSIONS = (
+    ".md", ".txt", ".py", ".sh", ".ps1", ".js", ".mjs", ".cjs", ".ts", ".html", ".dot",
+    ".json", ".yaml", ".yml", "",
+)
+
+
+def _normalise_ext(entry: object) -> str:
+    e = str(entry).strip().lower()
+    if e in ("", "."):
+        return ""  # extensionless
+    return e if e.startswith(".") else f".{e}"
+
+
+def skill_ref_extensions() -> frozenset[str]:
+    """File extensions ``load_skill_ref`` may list and read from anywhere in a
+    skill's folder: ``skills.ref_extensions`` from the
+    layers (the most-specific layer's list replaces, it does not extend), else
+    :data:`DEFAULT_SKILL_REF_EXTENSIONS`. Entries normalise to a lowercase
+    ``.ext``, so ``"MD"`` and ``".md"`` are the same; ``""`` allows files with no
+    extension. An untrusted project's ``skills:`` section is ignored: the list
+    applies to user and bundled skills too, so a cloned repo must not widen what
+    the agent reads from them."""
+    raw = _layer_section("skills", skip_untrusted=True).get("ref_extensions")
+    if not isinstance(raw, list):
+        raw = list(DEFAULT_SKILL_REF_EXTENSIONS)
+    return frozenset(_normalise_ext(e) for e in raw)
 
 
 def effective_fs_deny_paths(cfg) -> list[str]:

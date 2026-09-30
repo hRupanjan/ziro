@@ -1,10 +1,8 @@
 """Tests for ToolRegistry, meta-tools, DynamicToolNode, and state reducer."""
 
 import asyncio
-from unittest.mock import MagicMock, patch
 
 import pytest
-from langchain_core.documents import Document
 from langchain_core.tools import StructuredTool
 from langgraph.store.memory import InMemoryStore
 
@@ -417,140 +415,48 @@ def test_dynamic_tool_node_propagates_graph_interrupt():
 
 
 # ---------------------------------------------------------------------------
-# Phase 2 — index_descriptions + semantic search
+# Phase 2 — keyword (BM25) search
 # ---------------------------------------------------------------------------
 
-def test_index_descriptions_builds_correct_documents():
-    """index_descriptions() passes Documents with correct content/metadata to indexer."""
+def test_search_ranks_name_match_over_description_mention():
+    """A tool named for the query outranks one that only mentions it."""
     reg = ToolRegistry()
-    reg.register(_make_tool("fetch_data", "Fetch data from remote API."), "api")
-    reg.register(_make_tool("send_alert", "Send an alert notification."), "notify")
-
-    captured: list[Document] = []
-
-    def fake_index(docs, collection="docs"):
-        captured.extend(docs)
-        return len(docs)
-
-    # patch index_raw_documents where it's imported inside the method
-    with patch("ziro.rag.retriever._CACHE", {}):
-        with patch("ziro.rag.indexer.index_raw_documents", side_effect=fake_index) as mock_idx:
-            reg.index_descriptions(collection="tools")
-
-    assert mock_idx.called
-    call_docs = mock_idx.call_args[0][0]
-    qnames = {doc.metadata["qualified_name"] for doc in call_docs}
-    assert "api:fetch_data" in qnames
-    assert "notify:send_alert" in qnames
-
-    for doc in call_docs:
-        assert doc.metadata["qualified_name"] in ("api:fetch_data", "notify:send_alert")
-        assert "name" in doc.metadata
-        assert "namespace" in doc.metadata
-        assert "args_summary" in doc.metadata
-        # page_content is "<name>: <description>"
-        assert ":" in doc.page_content
+    reg.register(_make_tool("notes", "Keep notes; can also run shell snippets."), "ns")
+    reg.register(_make_tool("run_shell", "Execute a command on the host."), "shell")
+    hits = reg.search("shell", k=2)
+    assert hits[0].qualified_name == "shell:run_shell"
 
 
-def test_index_descriptions_invalidates_retriever_cache():
-    """index_descriptions() removes stale 'tools' entry from retriever cache."""
+def test_search_pins_exact_tool_name_first():
+    """A query that IS a tool name returns that tool first, bare or qualified,
+    even when other descriptions mention it more (the read_subagent eval miss)."""
     reg = ToolRegistry()
-    reg.register(_make_tool("alpha", "Alpha tool."), "ns")
-
-    fake_cache: dict = {"tools": None}  # stale None entry
-
-    with patch("ziro.rag.indexer.index_raw_documents", return_value=1):
-        with patch("ziro.rag.retriever._CACHE", fake_cache):
-            reg.index_descriptions(collection="tools")
-
-    assert "tools" not in fake_cache
+    reg.register(_make_tool("read_subagent", "Read a subagent's output."), "subagent")
+    reg.register(_make_tool("web_fetch", "Fetch pages; see read_subagent read_subagent."), "web")
+    for q in ("read_subagent", "subagent:read_subagent"):
+        assert reg.search(q, k=3)[0].qualified_name == "subagent:read_subagent"
 
 
-def test_search_uses_semantic_when_vectorstore_available():
-    """search() returns results from the vectorstore when it's loaded."""
+def test_search_respects_allow_predicate():
     reg = ToolRegistry()
-    reg.register(_make_tool("weather_api", "Get current weather for a location."), "web")
-    reg.register(_make_tool("send_email", "Send an email message."), "mail")
-
-    # Mock vectorstore returning a weather_api hit
-    mock_doc = Document(
-        page_content="weather_api: Get current weather for a location.",
-        metadata={"qualified_name": "web:weather_api", "name": "weather_api",
-                  "namespace": "web", "args_summary": "query: string"},
-    )
-    mock_vs = MagicMock()
-    mock_vs.similarity_search.return_value = [mock_doc]
-
-    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
-        hits = reg.search("weather forecast", k=3)
-
-    assert len(hits) == 1
-    assert hits[0].qualified_name == "web:weather_api"
-    # search() over-fetches (k*3) then filters by the allow predicate before slicing to k.
-    mock_vs.similarity_search.assert_called_once_with("weather forecast", k=9)
+    reg.register(_make_tool("invoice_tool", "Create invoices."), "erp")
+    reg.register(_make_tool("invoice_admin", "Delete invoices."), "admin")
+    hits = reg.search("invoice", k=5, allow=lambda q: q.startswith("erp:"))
+    assert [h.qualified_name for h in hits] == ["erp:invoice_tool"]
 
 
-def test_search_pins_exact_tool_name_ahead_of_semantic_hits():
-    # Live eval: search_tools("read_subagent") returned web_fetch. A query that is
-    # a tool's name (raw or qualified) must return that tool first.
+def test_search_needs_no_embeddings(monkeypatch):
+    """Tool search must never load the embedding model."""
+    from ziro.core import embeddings
+
+    def boom(*a, **k):
+        raise AssertionError("tool search touched the embeddings provider")
+
+    monkeypatch.setattr(embeddings.EmbeddingsProvider, "get", boom)
+    monkeypatch.setattr(embeddings.EmbeddingsProvider, "start_warming", boom)
     reg = ToolRegistry()
-    reg.register(_make_tool("read_subagent", "Read a running child's status."), "subagent")
-    reg.register(_make_tool("web_fetch", "Fetch a web page."), "webfetch")
-    wrong = Document(page_content="web_fetch", metadata={"qualified_name": "webfetch:web_fetch"})
-    mock_vs = MagicMock()
-    mock_vs.similarity_search.return_value = [wrong]
-
-    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
-        raw = reg.search("read_subagent", k=3)
-        qualified = reg.search("subagent:read_subagent", k=3)
-
-    assert [h.qualified_name for h in raw] == ["subagent:read_subagent", "webfetch:web_fetch"]
-    assert qualified[0].qualified_name == "subagent:read_subagent"
-
-
-def test_search_falls_back_to_keyword_when_vectorstore_unavailable():
-    """search() falls back to keyword scoring when vectorstore is None."""
-    reg = ToolRegistry()
-    reg.register(_make_tool("invoice_tool", "Fetch invoice data from ERP."), "erp")
-
-    with patch("ziro.rag.retriever._load_vectorstore", return_value=None):
-        hits = reg.search("invoice", k=5)
-
-    assert any(d.name == "invoice_tool" for d in hits)
-
-
-def test_search_falls_back_to_keyword_when_vectorstore_returns_unknown_names():
-    """search() falls back to keyword if vectorstore metadata has no known qualified_name."""
-    reg = ToolRegistry()
-    reg.register(_make_tool("known_tool", "Does known things."), "ns")
-
-    stale_doc = Document(
-        page_content="old_tool: Old description.",
-        metadata={"qualified_name": "ns:old_tool"},  # not in registry
-    )
-    mock_vs = MagicMock()
-    mock_vs.similarity_search.return_value = [stale_doc]
-
-    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
-        hits = reg.search("known", k=5)
-
-    # Fell back to keyword; finds known_tool by name match
-    assert any(d.name == "known_tool" for d in hits)
-
-
-def test_search_respects_k_with_vectorstore():
-    """search() passes k to vectorstore similarity_search."""
-    reg = ToolRegistry()
-    reg.register(_make_tool("t1", "Tool one."), "ns")
-
-    mock_vs = MagicMock()
-    mock_vs.similarity_search.return_value = []
-
-    with patch("ziro.rag.retriever._load_vectorstore", return_value=mock_vs):
-        reg.search("anything", k=7)
-
-    # over-fetch factor of 3 (see ToolRegistry.search)
-    mock_vs.similarity_search.assert_called_once_with("anything", k=21)
+    reg.register(_make_tool("weather_api", "Get weather forecasts."), "api")
+    assert reg.search("weather", k=3)[0].name == "weather_api"
 
 
 # ---------------------------------------------------------------------------
