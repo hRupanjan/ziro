@@ -10,13 +10,15 @@ fields, new sections, widened enums, description changes. Removing or renaming
 a key, narrowing a type or enum, or making a field required means a new ``v2/``
 directory, and ``v1/`` stays published unchanged.
 
-This package is import-light on purpose (constants only); the builder that
-imports every section model is ``ziro.schemas.build``.
+This package is import-light on purpose (constants and ``validate_lenient``,
+which needs only pydantic); the builder that imports every section model is
+``ziro.schemas.build``.
 
 Design: docs/superpowers/specs/2026-10-01-config-json-schemas-design.md
 """
 from __future__ import annotations
 
 from ziro.schemas.finalize import SCHEMA_BASE_URL, SCHEMA_VERSION, schema_url
+from ziro.schemas.lenient import validate_lenient
 
-__all__ = ["SCHEMA_BASE_URL", "SCHEMA_VERSION", "schema_url"]
+__all__ = ["SCHEMA_BASE_URL", "SCHEMA_VERSION", "schema_url", "validate_lenient"]
