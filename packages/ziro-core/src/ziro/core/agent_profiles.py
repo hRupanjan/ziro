@@ -229,7 +229,7 @@ class AgentProfile:
         cache[key] = data
         return data
 
-    def _section(self, name: str) -> dict | None:
+    def _section(self, name: str, *, skip_unreadable: bool = False) -> dict | None:
         """The effective config for one section, deep-merged across layers
         most-specific-last (project overrides user overrides bundled). At EACH
         layer the contribution is that layer's ``settings.yaml`` section if
@@ -239,7 +239,11 @@ class AgentProfile:
         overrides a bundled ``settings.yaml`` section. A *dangerous* section
         (permissions / mcp / hooks / plugins) is dropped from an untrusted project
         layer. Returns ``None`` when no layer defines it, so the caller
-        default-constructs exactly as a missing file does today."""
+        default-constructs exactly as a missing file does today.
+
+        A file with a YAML syntax error raises, unless ``skip_unreadable``: then
+        that one layer is skipped with a ``ziro.config`` warning and the lower
+        layers still apply."""
         from ziro.core.resources import _deep_merge
         from ziro.core.trust import DANGEROUS_SECTIONS
 
@@ -250,16 +254,22 @@ class AgentProfile:
             if untrusted is not None and _is_within(agent_dir, untrusted):
                 continue
             contribution: dict | None = None
-            if allow_settings:
-                section = self._settings_at(agent_dir).get(name)
-                if isinstance(section, dict):
-                    contribution = section
-            if contribution is None and legacy is not None:
-                fp = agent_dir / legacy
-                if fp.exists():
-                    loaded = yaml.safe_load(fp.read_text(encoding="utf-8")) or {}
-                    if isinstance(loaded, dict):
-                        contribution = loaded
+            try:
+                if allow_settings:
+                    section = self._settings_at(agent_dir).get(name)
+                    if isinstance(section, dict):
+                        contribution = section
+                if contribution is None and legacy is not None:
+                    fp = agent_dir / legacy
+                    if fp.exists():
+                        loaded = yaml.safe_load(fp.read_text(encoding="utf-8")) or {}
+                        if isinstance(loaded, dict):
+                            contribution = loaded
+            except yaml.YAMLError as exc:
+                if not skip_unreadable:
+                    raise
+                _config_log.warning("ignoring %s config in %s: %s", name, agent_dir, exc)
+                continue
             if contribution is not None:
                 merged = _deep_merge(merged or {}, contribution)
         return merged
@@ -296,11 +306,10 @@ class AgentProfile:
             )
         from ziro.core.config import load_agent_config
 
-        try:
-            return self._cfg("persona", "agent_config.yaml", load_agent_config)
-        except yaml.YAMLError as exc:
-            _config_log.warning("ignoring persona of agent %s: %s", self.agent_id, exc)
-            return PersonaConfig()
+        # Like ``_cfg``, but a layer whose file has a YAML error is skipped, so a
+        # broken override does not blank the persona the lower layers define.
+        sec = self._section("persona", skip_unreadable=True)
+        return load_agent_config(data=sec) if sec is not None else load_agent_config()
 
     def load_tool_policy(self) -> dict:
         """Tool policy. A subagent ``*.agent.md`` declares its allowed surface in

@@ -187,3 +187,12 @@ def test_folder_profile_meta(tmp_path: Path) -> None:
     assert (p.name, p.description, p.enabled, p.model, p.provider) == ("7", "", False, None, None)
     (folder / "meta.yaml").write_text("- a\n", encoding="utf-8")
     assert _FolderProfile(folder).name == "mine"
+
+
+def test_folder_profile_yaml_error_gives_defaults(tmp_path: Path) -> None:
+    from ziro.profiles import _FolderProfile
+
+    folder = tmp_path / "mine"
+    folder.mkdir()
+    (folder / "meta.yaml").write_text("name: [unclosed\n", encoding="utf-8")
+    assert _FolderProfile(folder).name == "mine"

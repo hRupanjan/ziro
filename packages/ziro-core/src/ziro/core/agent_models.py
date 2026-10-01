@@ -25,7 +25,9 @@ def _scalar_to_str(value: object) -> object:
 
 
 def _text(value: object) -> object:
-    return "" if value is None else _scalar_to_str(value)
+    # Falsy reads as unset, as every consumer treated it: an unquoted ``no`` or
+    # ``off`` is YAML false and must not become the text "False".
+    return _scalar_to_str(value) if value else ""
 
 
 def _optional(value: object) -> object:

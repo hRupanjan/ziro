@@ -51,16 +51,12 @@ class _FolderProfile:
     """
 
     def __init__(self, folder: Path) -> None:
-        import yaml
-
         self._folder = folder
         from ziro.core.agent_models import parse_meta
+        from ziro.core.agent_profiles import _read_yaml
 
-        raw: object = None
         meta_path = folder / "meta.yaml"
-        if meta_path.exists():
-            with meta_path.open() as f:
-                raw = yaml.safe_load(f)
+        raw = _read_yaml(meta_path) if meta_path.exists() else None
         meta = parse_meta(raw, source=str(meta_path))
         self.agent_id = folder.name
         self.name = meta.name or folder.name

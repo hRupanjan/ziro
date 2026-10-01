@@ -29,7 +29,7 @@
 | Input | Before | After |
 |---|---|---|
 | `name: 2024` (YAML int) | `profile.name == 2024`, crashes on `.casefold()` in `get_agent_profile` | `"2024"` |
-| `name: null` | `None`, same crash | folder name |
+| `name: null`, `name: ''`, `name: 0`, `name: false` | `None` / `''` / `0` / `False` (crash or blank name) | folder name |
 | `description: null` | `None` | `""` |
 | `meta.yaml` or `registry.yaml` that is a list or has a YAML syntax error | exception while enumerating agents (launch picker dies) | defaults plus a warning |
 | `settings.yaml` with a YAML syntax error | exception while enumerating agents | agents enumerate (meta from other layers or defaults); loading any section still raises as today |

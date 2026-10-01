@@ -108,3 +108,47 @@ def test_spec_profile_persona() -> None:
     from ziro.spec import AgentSpec
 
     assert SpecProfile(AgentSpec()).load_agent_config() == PersonaConfig()
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"intro": False},  # unquoted `no` / `off`
+        {"system_prompt": 0},
+        {"soul_prompt": None},
+        {"fallback_messages": "one"},
+        {"intro": "I", "unknown": 1},
+    ],
+)
+def test_odd_but_valid_persona_characterization(raw: dict) -> None:
+    from ziro.core.config import load_agent_config
+
+    cfg = load_agent_config(data=raw)
+    assert {k: _get(cfg, k) for k in KEYS} == {k: raw.get(k) or None for k in KEYS}
+
+
+@pytest.mark.parametrize("broken", ["settings.yaml", "agent_config.yaml"])
+def test_broken_layer_keeps_lower_layer_persona(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, broken: str
+) -> None:
+    low, high = tmp_path / "low" / "agents" / "a", tmp_path / "high" / "agents" / "a"
+    low.mkdir(parents=True)
+    high.mkdir(parents=True)
+    (low / "settings.yaml").write_text("persona:\n  intro: LOW\n  system_prompt: SYS\n", encoding="utf-8")
+    (high / broken).write_text("persona: [unclosed\n", encoding="utf-8")
+    monkeypatch.setattr(ap, "resolve_config_layers", lambda: [tmp_path / "high", tmp_path / "low"])
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        cfg = _profile(high).load_agent_config()
+    assert (cfg.intro, cfg.system_prompt) == ("LOW", "SYS")
+    assert len(_messages(caplog)) == 1
+
+
+def test_broken_layer_still_raises_for_other_sections(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import yaml
+
+    monkeypatch.setattr(ap, "resolve_config_layers", lambda: [])
+    (tmp_path / "settings.yaml").write_text("tools: [unclosed\n", encoding="utf-8")
+    with pytest.raises(yaml.YAMLError):
+        _profile(tmp_path).load_tool_policy()

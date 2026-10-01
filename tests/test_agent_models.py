@@ -106,3 +106,10 @@ def test_registry() -> None:
     assert validate_lenient(RegistrySpec, {"default": "coder"}, source="r").default == "coder"
     assert validate_lenient(RegistrySpec, {"default": None}, source="r").default == "default"
     assert validate_lenient(RegistrySpec, ["x"], source="r").default == "default"
+
+
+def test_falsy_text_reads_as_unset() -> None:
+    # Unquoted `no` / `off` / 0: every consumer treated a falsy value as unset.
+    p = validate_lenient(PersonaConfig, {"intro": False, "system_prompt": 0}, source="p")
+    assert (p.intro, p.system_prompt) == ("", "")
+    assert parse_meta({"description": False}, source="s").description == ""
