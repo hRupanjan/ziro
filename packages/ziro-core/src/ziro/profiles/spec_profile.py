@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ziro.core.agent_models import PersonaConfig
 from ziro.spec import AgentSpec
 
 if TYPE_CHECKING:
@@ -74,18 +75,14 @@ class SpecProfile:
 
     # ---- persona / tools -------------------------------------------------
 
-    def load_agent_config(self) -> dict:
+    def load_agent_config(self) -> PersonaConfig:
         s = self.spec
-        cfg: dict = {}
-        if s.system_prompt:
-            cfg["system_prompt"] = s.system_prompt
-        if s.soul_prompt:
-            cfg["soul_prompt"] = s.soul_prompt
-        if s.intro:
-            cfg["intro"] = s.intro
-        if s.fallback_messages:
-            cfg["fallback_messages"] = list(s.fallback_messages)
-        return cfg
+        return PersonaConfig(
+            system_prompt=s.system_prompt or "",
+            soul_prompt=s.soul_prompt or "",
+            intro=s.intro or "",
+            fallback_messages=list(s.fallback_messages) or None,
+        )
 
     def load_tool_policy(self) -> dict:
         t = self.spec.tools

@@ -126,8 +126,8 @@ def test_load_subagent_md_profile(tmp_path):
     assert p.agent_md_path == md
     # persona
     cfg = p.load_agent_config()
-    assert cfg["system_prompt"] == "Persona body."
-    assert cfg["soul_prompt"].strip() == "soul text"
+    assert cfg.system_prompt == "Persona body."
+    assert cfg.soul_prompt.strip() == "soul text"
     # tool policy = tools + namespaces (expanded later by the registry)
     assert p.load_tool_policy()["core_tools"] == ["rag:search_skills", "memory"]
 
@@ -167,7 +167,7 @@ def test_add_subagent_scaffolds_valid_profile(tmp_path, monkeypatch):
     assert p.skills == ["deep-research"]
     pol = p.load_tool_policy()["core_tools"]
     assert "rag" in pol and "memory" in pol  # namespace tokens preserved
-    assert p.load_agent_config()["system_prompt"].startswith("You are Probe")
+    assert p.load_agent_config().system_prompt.startswith("You are Probe")
 
     # idempotency guard: a second add refuses rather than clobbering.
     assert ma.cmd_add_subagent(args) == 1

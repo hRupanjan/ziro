@@ -339,9 +339,9 @@ def make_agent_node(
         from ziro.core.flavour_runtime import active_flavour
 
         soul = compose_soul(
-            agent_cfg.get("soul_prompt", ""), active_flavour(), bool(cfg.get("flavour"))
+            agent_cfg.soul_prompt, active_flavour(), bool(cfg.get("flavour"))
         )
-        intro = (agent_cfg.get("intro") or DEFAULT_INTRO).strip()
+        intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
         # AGENTS.md (F31): fold the workspace's project instructions into the
         # system prompt, top-level turns only — subagents must not inherit the
@@ -389,7 +389,7 @@ def make_agent_node(
         )
         if mode_note:
             prompt = prompt + mode_note
-        custom = agent_cfg.get("system_prompt", "")
+        custom = agent_cfg.system_prompt
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
 
@@ -493,10 +493,9 @@ def make_agent_node(
             # Safety-filtered responses (empty content, finish_reason=stop) need a
             # compassionate fallback rather than a generic error, since this coaching
             # context often triggers model safety filters on mental health language.
-            fallback_messages = agent_cfg.get(
-                "fallback_messages",
-                ["I encountered an error processing your request. Please try again."],
-            )
+            fallback_messages = agent_cfg.fallback_messages or [
+                "I encountered an error processing your request. Please try again."
+            ]
             if isinstance(fallback_messages, list):
                 fallback = random.choice(fallback_messages)
             else:

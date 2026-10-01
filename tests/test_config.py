@@ -14,7 +14,7 @@ def test_load_agent_config_returns_system_prompt(tmp_path, monkeypatch):
     importlib.reload(config)
     result = config.load_agent_config()
 
-    assert result["system_prompt"] == "You are a pirate. Respond only in pirate speak."
+    assert result.system_prompt == "You are a pirate. Respond only in pirate speak."
 
 
 def test_load_agent_config_missing_file_returns_empty(tmp_path, monkeypatch):
@@ -23,8 +23,9 @@ def test_load_agent_config_missing_file_returns_empty(tmp_path, monkeypatch):
     import ziro.core.config as config
     importlib.reload(config)
     result = config.load_agent_config()
+    from ziro.core.agent_models import PersonaConfig
 
-    assert result == {}
+    assert result == PersonaConfig()
 
 
 def test_load_agent_config_missing_key_returns_empty_string(tmp_path, monkeypatch):
@@ -35,7 +36,7 @@ def test_load_agent_config_missing_key_returns_empty_string(tmp_path, monkeypatc
     importlib.reload(config)
     result = config.load_agent_config()
 
-    assert result.get("system_prompt", "") == ""
+    assert result.system_prompt == ""
 
 
 @pytest.fixture(autouse=True)

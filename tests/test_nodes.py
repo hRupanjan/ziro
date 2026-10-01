@@ -1,6 +1,7 @@
 import importlib
 from unittest.mock import MagicMock
 
+import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.store.memory import InMemoryStore
 
@@ -31,7 +32,10 @@ def _make_node(nodes_mod, tmp_path, agent_config=None, modes_config=None):
     registry = ToolRegistry()
     profile = get_agent_profile("default")
     if agent_config is not None:
-        profile.load_agent_config = lambda: agent_config  # type: ignore[method-assign]
+        from ziro.core.agent_models import PersonaConfig
+
+        persona = PersonaConfig(**agent_config)
+        profile.load_agent_config = lambda: persona  # type: ignore[method-assign]
     return nodes_mod.make_agent_node(
         fake_llm, registry, [], [], store, profile=profile, modes_config=modes_config
     ), fake_llm
@@ -278,3 +282,30 @@ def test_agent_node_falls_back_after_last_returned_error(monkeypatch, tmp_path):
 
     assert fake_llm.invoke.call_count == 3
     assert out["messages"][-1].response_metadata["ziro_fallback"] == {"finish_reason": "error"}
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        ([], "I encountered an error processing your request. Please try again."),
+        ("", "I encountered an error processing your request. Please try again."),
+        ("just one", "just one"),
+        (["only"], "only"),
+    ],
+)
+def test_agent_node_fallback_message_shapes(monkeypatch, tmp_path, configured, expected):
+    from langchain_core.messages import AIMessage
+
+    monkeypatch.chdir(tmp_path)
+    import ziro.graph.nodes as nodes_mod
+
+    monkeypatch.setattr(nodes_mod.time, "sleep", lambda s: None)
+    node, fake_llm = _make_node(
+        nodes_mod, tmp_path, agent_config={"fallback_messages": configured}
+    )
+    fake_llm.invoke.return_value = AIMessage(
+        content="", response_metadata={"finish_reason": "error"}
+    )
+    out = node({"messages": [HumanMessage(content="hello")], "active_tools": []}, _make_config())
+
+    assert out["messages"][-1].content == expected

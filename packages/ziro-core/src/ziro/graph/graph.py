@@ -110,10 +110,10 @@ def _build_compaction_node(
         from ziro.graph.nodes import DEFAULT_INTRO
 
         base_prompt = BASE_SYSTEM.format(
-            intro=(agent_cfg.get("intro") or DEFAULT_INTRO).strip(),
+            intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
             memories="None yet.",
             namespaces=namespace_str,
-            soul_prompt=agent_cfg.get("soul_prompt", "").strip(),
+            soul_prompt=agent_cfg.soul_prompt.strip(),
             # Approximation like memories="None yet." above — the actual
             # AGENTS.md block size (F31) isn't counted here, mirroring the
             # pre-existing simplification for per-user memories.
@@ -122,7 +122,7 @@ def _build_compaction_node(
             # counted here, mirroring project_instructions="" above.
             project_memory="",
         )
-        custom = agent_cfg.get("system_prompt", "")
+        custom = agent_cfg.system_prompt
         if custom:
             base_prompt = base_prompt + "\n\n## Additional Instructions\n" + custom
         base_system_tokens = count_tokens(base_prompt, model)

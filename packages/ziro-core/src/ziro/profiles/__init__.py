@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
+    from ziro.core.agent_models import PersonaConfig
     from ziro.compaction.models import CompactionConfig
     from ziro.core.agent_profiles import AgentProfile
     from ziro.guardrails.models import PolicyConfig
@@ -72,7 +73,7 @@ class _FolderProfile:
     def _path(self, filename: str) -> Path:
         return self._folder / filename
 
-    def load_agent_config(self) -> dict:
+    def load_agent_config(self) -> "PersonaConfig":
         from ziro.core.config import load_agent_config
 
         return load_agent_config(self._path("agent_config.yaml"))
@@ -172,10 +173,10 @@ def from_profile(profile: _AnyProfile) -> "AgentSpec":
         name=profile.agent_id,
         description=profile.description,
         llm=profile.model,
-        system_prompt=cfg.get("system_prompt"),
-        soul_prompt=cfg.get("soul_prompt"),
-        intro=cfg.get("intro"),
-        fallback_messages=tuple(cfg.get("fallback_messages", []) or []),
+        system_prompt=cfg.system_prompt or None,
+        soul_prompt=cfg.soul_prompt or None,
+        intro=cfg.intro or None,
+        fallback_messages=tuple(cfg.fallback_messages or []),
         tools=ToolConfig(
             core=tuple(pol.get("core_tools", [])),
             search_k=int(pol.get("search_k", 5)),

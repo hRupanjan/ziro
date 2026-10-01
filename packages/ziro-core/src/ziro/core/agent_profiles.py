@@ -59,7 +59,7 @@ from ziro.core.paths import (
     project_config_dir,
     resolve_config_layers,
 )
-from ziro.core.agent_models import RegistrySpec, parse_meta
+from ziro.core.agent_models import PersonaConfig, RegistrySpec, parse_meta
 from ziro.schemas.lenient import logger as _config_log
 from ziro.schemas.lenient import validate_lenient
 
@@ -275,25 +275,32 @@ class AgentProfile:
             return loader(data=sec, **kw)
         return loader(**kw)
 
-    def load_agent_config(self) -> dict:
-        """Persona dict. A single-file ``*.agent.md`` (subagent format) takes
+    def load_agent_config(self) -> PersonaConfig:
+        """Persona. A single-file ``*.agent.md`` (subagent format) takes
         precedence: its Markdown body becomes ``system_prompt`` and its frontmatter
-        ``soul`` becomes ``soul_prompt``. Otherwise the split ``agent_config.yaml``."""
+        ``soul`` becomes ``soul_prompt``. Otherwise the ``persona`` section (or the
+        split ``agent_config.yaml``). Never raises on content."""
         if self.agent_md_path is not None:
             from ziro.core.agent_md import parse_agent_md
 
             frontmatter, body = parse_agent_md(self.agent_md_path)
-            cfg: dict = {}
-            if body:
-                cfg["system_prompt"] = body
-            if frontmatter.get("soul"):
-                cfg["soul_prompt"] = str(frontmatter["soul"])
-            if frontmatter.get("fallback_messages"):
-                cfg["fallback_messages"] = frontmatter["fallback_messages"]
-            return cfg
+            soul = frontmatter.get("soul")
+            return validate_lenient(
+                PersonaConfig,
+                {
+                    "system_prompt": body,
+                    "soul_prompt": str(soul) if soul else "",
+                    "fallback_messages": frontmatter.get("fallback_messages") or None,
+                },
+                source=self.agent_md_path.name,
+            )
         from ziro.core.config import load_agent_config
 
-        return self._cfg("persona", "agent_config.yaml", load_agent_config)
+        try:
+            return self._cfg("persona", "agent_config.yaml", load_agent_config)
+        except yaml.YAMLError as exc:
+            _config_log.warning("ignoring persona of agent %s: %s", self.agent_id, exc)
+            return PersonaConfig()
 
     def load_tool_policy(self) -> dict:
         """Tool policy. A subagent ``*.agent.md`` declares its allowed surface in
