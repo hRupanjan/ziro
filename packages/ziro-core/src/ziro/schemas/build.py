@@ -2,6 +2,7 @@
 ``app/`` and is added by ``ziro schema``)."""
 from __future__ import annotations
 
+from ziro.core.agent_models import RegistrySpec
 from ziro.core.settings_io import SECTION_MAP
 from ziro.schemas.finalize import (
     DRAFT,
@@ -53,7 +54,12 @@ def build_schemas() -> dict[str, JsonSchema]:
             description="Host-level config shared by every agent in a layer: <layer>/settings.yaml.",
         ),
         "flavour": _open("flavour", "Ziro flavour", "A flavour manifest: flavours/<name>/flavour.yaml."),
-        "registry": _open("registry", "Ziro agent registry", "The agent manifest: agents/registry.yaml."),
+        "registry": finalize_schema(
+            RegistrySpec.model_json_schema(mode="validation"),
+            name="registry",
+            title="Ziro agent registry",
+            description="The agent manifest: agents/registry.yaml.",
+        ),
     }
     for filename, section in sorted(SECTION_MAP.items(), key=lambda kv: kv[1]):
         out[f"sections/{section}"] = _section_wrapper(section, filename)

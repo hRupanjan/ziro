@@ -1,7 +1,16 @@
 {
   "$id": "https://ziro-agent.com/schemas/v1/registry.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "The agent manifest: agents/registry.yaml.",
+  "properties": {
+    "default": {
+      "default": "default",
+      "description": "Agent id used when none is named. If that agent is disabled, the first enabled agent is used.",
+      "title": "Default",
+      "type": "string"
+    }
+  },
   "title": "Ziro agent registry",
   "type": "object"
 }
