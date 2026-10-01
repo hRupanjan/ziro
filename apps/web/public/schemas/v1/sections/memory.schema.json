@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/sections/memory.schema.json",
+  "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/memory",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Legacy split file for the 'memory' section of settings.yaml.",
+  "title": "Ziro memory_policy.yaml"
+}

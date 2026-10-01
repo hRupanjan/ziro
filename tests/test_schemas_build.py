@@ -1,0 +1,121 @@
+"""build_schemas: the published config schema set (rollout PR 1)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import jsonschema
+import pytest
+import yaml
+from referencing import Registry, Resource
+
+from ziro.core.settings_io import SECTION_MAP
+from ziro.schemas.build import build_schemas
+from ziro.schemas.finalize import schema_url
+from ziro.schemas.settings import AgentSettings, LayerSettings
+
+ZIRO = Path(__file__).resolve().parents[1] / "packages" / "ziro-core" / "src" / "ziro"
+PLACEHOLDER_SECTIONS = ["meta", "persona", "tools", "mcp", "plugins"]
+
+
+@pytest.fixture(scope="module")
+def schemas() -> dict[str, dict]:
+    return build_schemas()
+
+
+def _validator(schemas: dict[str, dict], name: str) -> jsonschema.Draft202012Validator:
+    registry = Registry().with_resources(
+        (s["$id"], Resource.from_contents(s)) for s in schemas.values()
+    )
+    return jsonschema.Draft202012Validator(schemas[name], registry=registry)
+
+
+def test_agent_settings_has_every_section() -> None:
+    assert set(AgentSettings.model_fields) == set(SECTION_MAP.values())
+
+
+def test_layer_settings_sections() -> None:
+    assert set(LayerSettings.model_fields) == {"resources", "security", "skills", "mcp"}
+
+
+def test_schema_set(schemas: dict[str, dict]) -> None:
+    expected = {"agent-settings", "layer-settings", "flavour", "registry"}
+    expected |= {f"sections/{s}" for s in SECTION_MAP.values()}
+    assert set(schemas) == expected
+    for name, s in schemas.items():
+        assert s["$id"] == schema_url(name)
+
+
+def test_no_section_required(schemas: dict[str, dict]) -> None:
+    assert "required" not in schemas["agent-settings"]
+    assert "required" not in schemas["layer-settings"]
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({})
+
+
+@pytest.mark.parametrize(
+    "path", sorted((ZIRO / "agents").glob("*/settings.yaml")), ids=lambda p: p.parent.name
+)
+def test_bundled_agent_settings_validate(schemas: dict[str, dict], path: Path) -> None:
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    errors = [f"{list(e.absolute_path)}: {e.message}" for e in _validator(schemas, "agent-settings").iter_errors(doc)]
+    assert errors == []
+
+
+def test_typo_in_typed_section_rejected(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"shell": {"enabled": True}})
+    assert not v.is_valid({"shell": {"enabeld": True}})
+    assert not v.is_valid({"shel": {}})
+
+
+def test_null_section_validates(schemas: dict[str, dict]) -> None:
+    assert _validator(schemas, "agent-settings").is_valid({"shell": None, "meta": None})
+
+
+def test_placeholder_sections_accept_any_keys(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    for section in PLACEHOLDER_SECTIONS:
+        assert v.is_valid({section: {"anything": {"nested": [1, "x"]}}}), section
+    lv = _validator(schemas, "layer-settings")
+    for section in ["security", "skills", "mcp"]:
+        assert lv.is_valid({section: {"anything": 1}}), section
+
+
+def test_layer_resources_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "layer-settings")
+    assert v.is_valid({"resources": {}})
+    assert not v.is_valid({"resources": {"subagnts": {}}})
+
+
+def test_guardrail_backend_without_type(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"guardrails": {"backends": {"judge": {"model": "m"}}}})
+
+
+def test_wrapper_validates_split_file(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "sections/permissions")
+    assert v.is_valid({"enabled": True})
+    assert not v.is_valid({"enabeld": True})
+
+
+def test_wrapper_accepts_empty_file(schemas: dict[str, dict]) -> None:
+    assert _validator(schemas, "sections/shell").is_valid(None)
+
+
+def test_bundled_split_file_validates(schemas: dict[str, dict]) -> None:
+    path = Path(__file__).resolve().parents[1] / ".ziro" / "agents" / "default" / "agents_md_policy.yaml"
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert list(_validator(schemas, "sections/agents_md").iter_errors(doc)) == []
+
+
+def test_placeholder_files_are_open(schemas: dict[str, dict]) -> None:
+    for name in ["flavour", "registry"]:
+        assert _validator(schemas, name).is_valid({"anything": 1}), name
+
+
+def test_partial_overlay_backend_without_type(schemas: dict[str, dict]) -> None:
+    # A project layer may tweak a bundled non-openai backend without repeating
+    # its type; the layers are deep-merged before validation, so this loads.
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"guardrails": {"backends": {"regex_injection": {"detect_base64": False}}}})
+    assert not v.is_valid({"guardrails": {"backends": {"regex_injection": {"detect_base64x": False}}}})

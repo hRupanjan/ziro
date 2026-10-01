@@ -150,6 +150,11 @@ persona + running compaction summary into the system prompt each call.
   server defs live in a shared layer-root `mcp.servers` catalog; per-agent `mcp` is
   a selector (`enable`/`deny` + inline). `ziro migrate-config` folds split files.
   Design: `docs/superpowers/specs/2026-07-31-config-consolidation-design.md`.
+- **Config JSON Schemas** (`ziro/schemas/`, `ziro schema`): generated from the config models into
+  `apps/web/public/schemas/v1/` (the only copy, served at `ziro-agent.com/schemas/v1/`). After changing
+  any config model run `ziro schema --write` and commit; `tests/test_config_schemas.py` fails on drift.
+  `v1` is additive-only. Schema strictness (`additionalProperties: false`) is schema-side; runtime stays
+  `extra="ignore"`. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/

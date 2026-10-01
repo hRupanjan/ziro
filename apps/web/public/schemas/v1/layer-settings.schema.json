@@ -1,0 +1,169 @@
+{
+  "$defs": {
+    "BackgroundShellResources": {
+      "additionalProperties": false,
+      "properties": {
+        "persist_default": {
+          "default": false,
+          "title": "Persist Default",
+          "type": "boolean"
+        },
+        "ttl_hours": {
+          "default": 24,
+          "title": "Ttl Hours",
+          "type": "integer"
+        }
+      },
+      "title": "BackgroundShellResources",
+      "type": "object"
+    },
+    "JobResources": {
+      "additionalProperties": false,
+      "properties": {
+        "inflight_max_depth": {
+          "default": 16,
+          "title": "Inflight Max Depth",
+          "type": "integer"
+        },
+        "job_recursion_limit": {
+          "default": 50,
+          "title": "Job Recursion Limit",
+          "type": "integer"
+        },
+        "max_depth": {
+          "default": 32,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "result_ttl_days": {
+          "default": 7,
+          "title": "Result Ttl Days",
+          "type": "integer"
+        },
+        "workers": {
+          "default": 2,
+          "title": "Workers",
+          "type": "integer"
+        }
+      },
+      "title": "JobResources",
+      "type": "object"
+    },
+    "ResourcesConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "background_shells": {
+          "$ref": "#/$defs/BackgroundShellResources"
+        },
+        "jobs": {
+          "$ref": "#/$defs/JobResources"
+        },
+        "scratch": {
+          "$ref": "#/$defs/ScratchResources"
+        },
+        "subagents": {
+          "$ref": "#/$defs/SubagentResources"
+        }
+      },
+      "title": "ResourcesConfig",
+      "type": "object"
+    },
+    "ScratchResources": {
+      "additionalProperties": false,
+      "properties": {
+        "clear_on_resume": {
+          "default": false,
+          "title": "Clear On Resume",
+          "type": "boolean"
+        },
+        "max_scratch_bytes": {
+          "default": 268435456,
+          "title": "Max Scratch Bytes",
+          "type": "integer"
+        },
+        "ttl_days": {
+          "default": 7,
+          "title": "Ttl Days",
+          "type": "integer"
+        }
+      },
+      "title": "ScratchResources",
+      "type": "object"
+    },
+    "SubagentResources": {
+      "additionalProperties": false,
+      "properties": {
+        "max_background": {
+          "default": 4,
+          "title": "Max Background",
+          "type": "integer"
+        },
+        "max_parallel": {
+          "default": 3,
+          "title": "Max Parallel",
+          "type": "integer"
+        }
+      },
+      "title": "SubagentResources",
+      "type": "object"
+    }
+  },
+  "$id": "https://ziro-agent.com/schemas/v1/layer-settings.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Host-level config shared by every agent in a layer: <layer>/settings.yaml.",
+  "properties": {
+    "mcp": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mcp"
+    },
+    "resources": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ResourcesConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "security": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Security"
+    },
+    "skills": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Skills"
+    }
+  },
+  "title": "Ziro layer settings",
+  "type": "object"
+}

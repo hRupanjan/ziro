@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/sections/persona.schema.json",
+  "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/persona",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Legacy split file for the 'persona' section of settings.yaml.",
+  "title": "Ziro agent_config.yaml"
+}

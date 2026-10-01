@@ -15,5 +15,20 @@
     // VS Code re-tints terminal colors to hit a contrast ratio, which shifts the
     // theme's exact palette (e.g. the steel-blue agent name). 1 = use the theme's
     // colors verbatim.
-    "terminal.integrated.minimumContrastRatio": 1
+    "terminal.integrated.minimumContrastRatio": 1,
+    // --- Config JSON Schemas (Red Hat YAML extension) ---
+    // Point at the working-tree schemas so a field added in a branch is known
+    // before it is deployed. Split-file schemas under sections/ $ref the
+    // deployed agent-settings schema, so they resolve only once it is live.
+    "yaml.schemas": {
+        "./apps/web/public/schemas/v1/agent-settings.schema.json": [
+            "packages/ziro-core/src/ziro/agents/*/settings.yaml",
+            ".ziro/agents/*/settings.yaml"
+        ],
+        "./apps/web/public/schemas/v1/layer-settings.schema.json": [".ziro/settings.yaml"],
+        "./apps/web/public/schemas/v1/flavour.schema.json": ["packages/ziro-core/src/ziro/flavours/*/flavour.yaml"],
+        "./apps/web/public/schemas/v1/registry.schema.json": ["packages/ziro-core/src/ziro/agents/registry.yaml"],
+        "./apps/web/public/schemas/v1/theme.schema.json": ["app/tui/themes/*.yaml"],
+        "./apps/web/public/schemas/v1/sections/agents_md.schema.json": [".ziro/agents/*/agents_md_policy.yaml"]
+    }
 }

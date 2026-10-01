@@ -41,6 +41,34 @@ downloads them as an attachment; with it they open as readable text, so telling
 people to read a script before piping it into a shell is honest advice rather
 than a formality. Editing either file ships it on the next deploy.
 
+## It serves the config schemas
+
+`public/schemas/` holds the JSON Schemas for Ziro's YAML config, served at
+`https://ziro-agent.com/schemas/v1/`. Editors use them for completion, hover
+docs and typo detection. Like the install scripts, these are the **only**
+copies in the repository.
+
+They are generated from the Pydantic models, never edited by hand. From the
+repo root:
+
+```bash
+ziro schema --write   # regenerate after changing a config model
+ziro schema --check   # exit 1 if the committed files are out of date
+```
+
+`tests/test_config_schemas.py` fails until the committed files match the
+models, so a stale schema cannot merge. A Pydantic upgrade can change the
+generated output too; regenerate and commit when it does.
+
+Versioning: within `v1` only additive changes are allowed (new optional fields,
+new sections, widened enums, description changes). Removing or renaming a key,
+narrowing a type, or making a field required means a new `v2/` directory, and
+`v1/` stays published unchanged, because older installs keep pointing at it.
+
+`next.config.ts` serves them as `application/schema+json` with
+`Access-Control-Allow-Origin: *`, since browser-based editors fetch schemas
+cross-origin.
+
 ## Analytics
 
 Google Analytics loads only when `NEXT_PUBLIC_GA_ID` is set. Copy
@@ -87,9 +115,9 @@ apps/web/
 │   ├── Terminal.tsx        # the hero: a scripted replay of a real turn
 │   ├── terminal.css
 │   └── InstallCommand.tsx  # OS tabs and copy button
-├── next.config.ts          # /docs redirects + text/plain headers for the scripts
+├── next.config.ts          # /docs redirects + headers for the scripts and schemas
 ├── .env.example            # NEXT_PUBLIC_GA_ID template
-└── public/                 # install scripts + brand assets, served at /
+└── public/                 # install scripts, config schemas, brand assets, served at /
 ```
 
 ## Design notes
@@ -125,4 +153,5 @@ check both of the things that can only be confirmed in production:
 ```bash
 curl -sI https://ziro-agent.com/install.sh | head -3   # 200, text/plain
 curl -sI https://ziro-agent.com/docs | head -3         # 308 to docs.ziro-agent.com
+curl -sI https://ziro-agent.com/schemas/v1/agent-settings.schema.json | head -5   # 200, application/schema+json
 ```

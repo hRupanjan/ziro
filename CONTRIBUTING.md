@@ -89,11 +89,16 @@ python -m ziro.rag.indexer <path>          # index docs (dir, .txt, .pdf, .md)
 python -m skills.loader                    # build + count the skills keyword index (optional)
 mypy .                                     # type check
 pytest                                     # test suite
+ziro schema --write                        # regenerate config JSON Schemas after changing a config model
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines (RUN ON LINUX)
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector; optional SearXNG; sandbox image
 pnpm install && pnpm docs                  # docs site preview at localhost:3000
 pnpm build                                 # mint validate (strict);  pnpm check = broken-links
 ```
+
+Install the Red Hat YAML extension in VS Code to get completion and typo
+checks in config files; `.vscode/settings.json` maps them to the schemas in
+`apps/web/public/schemas/v1/`.
 
 `apps/docs/docs.json` owns the docs sidebar: a page not listed in its
 `navigation` does not appear. See `apps/docs/README.md` for page layout and brand

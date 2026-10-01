@@ -1,0 +1,72 @@
+"""Root models for the two kinds of ``settings.yaml``.
+
+They exist to generate the published schemas. Each field reuses the model its
+loader already validates with; sections still read as plain dicts are typed
+``dict[str, Any]`` until their own models land (spec rollout PRs 3 to 6), which
+publishes them as open objects so ``v1`` can only grow stricter additively.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+from ziro.agents_md import AgentsMdConfig
+from ziro.clarify.models import ClarifyConfig
+from ziro.compaction.models import CompactionConfig
+from ziro.core.resources import ResourcesConfig
+from ziro.fs.models import FsConfig
+from ziro.guardrails.models import PolicyConfig
+from ziro.handoff.models import HandoffConfig
+from ziro.hooks.models import HooksConfig
+from ziro.io.attachments import AttachmentConfig
+from ziro.memory.models import MemoryConfig
+from ziro.modes.models import ModesConfig
+from ziro.permissions.models import PermissionPolicy
+from ziro.queue.models import QueueConfig
+from ziro.subagents.models import SpawnPolicy
+from ziro.tools.shell_models import ShellConfig
+from ziro.voice.models import VoiceConfig
+from ziro.webfetch.models import WebFetchConfig
+from ziro.websearch.models import WebSearchConfig
+
+
+class AgentSettings(BaseModel):
+    """One agent's config: <layer>/agents/<id>/settings.yaml. Every section is
+    optional; a layer may override just one of them."""
+
+    model_config = ConfigDict(title="Ziro agent settings")
+
+    meta: dict[str, Any] | None = None
+    persona: dict[str, Any] | None = None
+    tools: dict[str, Any] | None = None
+    mcp: dict[str, Any] | None = None
+    guardrails: PolicyConfig | None = None
+    compaction: CompactionConfig | None = None
+    attachments: AttachmentConfig | None = None
+    hooks: HooksConfig | None = None
+    permissions: PermissionPolicy | None = None
+    modes: ModesConfig | None = None
+    handoff: HandoffConfig | None = None
+    memory: MemoryConfig | None = None
+    subagents: SpawnPolicy | None = None
+    webfetch: WebFetchConfig | None = None
+    websearch: WebSearchConfig | None = None
+    clarify: ClarifyConfig | None = None
+    agents_md: AgentsMdConfig | None = None
+    fs: FsConfig | None = None
+    plugins: dict[str, Any] | None = None
+    shell: ShellConfig | None = None
+    voice: VoiceConfig | None = None
+    queue: QueueConfig | None = None
+
+
+class LayerSettings(BaseModel):
+    """Host-level config shared by every agent in a layer: <layer>/settings.yaml."""
+
+    model_config = ConfigDict(title="Ziro layer settings")
+
+    resources: ResourcesConfig | None = None
+    security: dict[str, Any] | None = None
+    skills: dict[str, Any] | None = None
+    mcp: dict[str, Any] | None = None

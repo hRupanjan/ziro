@@ -805,6 +805,11 @@ def main() -> None:
 
         sys.argv = ["ziro migrate-config", *argv[1:]]
         return migrate_main()
+    if argv and argv[0] == "schema":
+        # Write or check the published config JSON Schemas.
+        from app.cli.schema import main as schema_main
+
+        raise SystemExit(schema_main(argv[1:]))
     # F28: `ziro setup` forces the wizard open (re-key, switch model/theme, …) even
     # when a key is already configured. Strip the subcommand and keep parsing flags
     # normally (e.g. `ziro setup --theme nord`).

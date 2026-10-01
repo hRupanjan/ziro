@@ -14,6 +14,9 @@
 # into a form that fails the comparison on the CI runner.
 tests/__snapshots__/** -text
 
+# Published config schemas are generated with LF and compared by the drift test.
+apps/web/public/schemas/** text eol=lf
+
 # Binary assets: never touch them.
 *.png binary
 *.gif binary
