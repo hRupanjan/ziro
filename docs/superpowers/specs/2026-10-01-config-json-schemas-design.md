@@ -62,13 +62,50 @@ selector, `mcp` catalog, `plugins`, `security`, `skills`, `FlavourSpec`,
 (`FlavourManifest`, `Palette`). The loader validates into the model and builds
 the dataclass from it, so downstream consumers do not change.
 
+### Dynamic maps: free keys, typed values
+
+Collections keyed by a user-chosen name are typed as `dict[str, <Model>]`. Any
+key is accepted, and every value is validated against the entry model, unknown
+keys inside an entry included. The generated schema is
+`"additionalProperties": {"$ref": "#/$defs/<Model>"}`.
+
+- **MCP servers** (`mcp.servers` in the layer catalog and inline in the
+  per-agent selector): `dict[str, McpServerSpec]`. `McpServerSpec` is a union
+  discriminated on `transport`, so a stdio entry (`command`, `args`, `env`, ...)
+  and an HTTP entry (`url`, `headers`, `timeout_s`, ...) each accept only their
+  own fields.
+- **`${ENV}` tokens.** The loader interpolates `${VAR}` before use, so a
+  non-string field (for example `timeout_s`) also accepts a string matching
+  `^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`. A literal wrong type is still flagged.
+- **Flavour `shared_policies`**: keys are the legacy filenames from
+  `SECTION_MAP`, each a named property `$ref`-ing that section's model
+  (`shell_policy.yaml` -> `ShellConfig`). An unknown filename is flagged.
+- **Flavour `policies`**: keys are `<agent_id>/<filename>`. One
+  `patternProperties` entry per `SECTION_MAP` filename
+  (`^[A-Za-z0-9_-]+/shell_policy\.yaml$` -> `ShellConfig`), plus
+  `additionalProperties: false`, so a misspelled filename is flagged.
+- **Plugins**: the `plugins` section is only the gate (`enabled`, `allow`,
+  `deny`, `preapproved_marketplaces`), fixed keys with string lists. Installed
+  plugins are state, not config, and are not in these files.
+
+Flavour overlays are partial by design: an overlay sets a few keys and the rest
+come from the agent's own config. So at runtime `FlavourSpec` keeps each overlay
+as the raw dict after `validate_lenient` has dropped invalid keys. It must
+**never** be replaced by `model_dump()`, which would materialize defaults and
+override the agent's own settings. The typing above is enforced through the
+schema and the lenient drop, not by round-tripping through the model.
+
+No map is open in both keys and values. The remaining free-form maps have open
+keys but typed scalar values: MCP `env` / `headers` and persona template
+variables are `dict[str, str]`.
+
 ### Strictness pass
 
 The builder walks each generated schema and sets `additionalProperties: false`
-on every object that came from a model. Free-form maps are left open: they are
-typed `dict[str, ...]` or carry `json_schema_extra={"x-ziro-open": True}`.
-Known open maps: flavour `policies` / `shared_policies`, hook matchers, MCP
-`env` / `headers`, persona template variables.
+on every object that came from a model and has no `additionalProperties` of
+its own. It never overwrites an existing `additionalProperties` schema, so the
+typed-value maps above keep validating their entries. A test asserts that every
+`dict[str, <Model>]` field still has its `$ref` after the pass.
 
 ## 2. Generation, publishing, CI
 
@@ -226,6 +263,8 @@ loader never read. These stay within `v1`.
 
 - Schema drift (`--check` equivalent).
 - Writer bypass grep.
+- Typed-value maps keep their `$ref` after the strictness pass; a typo inside an MCP server entry or a flavour overlay is rejected.
+- Flavour overlays stay partial at runtime (no defaults materialized).
 - Bundled-file modelines.
 - Characterization test per migrated loader.
 - `validate_lenient`: deepest-key drop, pass bound, logs only via `ziro.config`.
