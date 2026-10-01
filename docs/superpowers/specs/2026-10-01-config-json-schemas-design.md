@@ -40,11 +40,12 @@ they get separate schemas.
 | `flavour.schema.json` | `flavours/<name>/flavour.yaml` | `FlavourSpec` |
 | `registry.schema.json` | `agents/registry.yaml` | `RegistrySpec` |
 | `theme.schema.json` | `tui/themes/*.yaml` | `PaletteModel` (in `app/`) |
-| `sections/<section>.schema.json` | each legacy split file (`permissions.yaml`, `shell_policy.yaml`, ...) | wrapper: a single `$ref` to `../agent-settings.schema.json#/$defs/<Model>` |
+| `sections/<section>.schema.json` | each legacy split file (`permissions.yaml`, `shell_policy.yaml`, ...) | wrapper: a single `$ref` to `../agent-settings.schema.json#/properties/<section>` (nullable, so an empty split file validates) |
 
 The wrappers exist because a fragment inside a modeline `$schema` URL is not
 reliably resolved by yaml-language-server, while a cross-file `$ref` is
-standard. Definitions live only in `agent-settings`.
+standard. Definitions live only in `agent-settings`. Until their models land, `flavour`, `registry` and `theme`
+publish as open `{"type": "object"}` placeholders, like the untyped sections.
 
 ### Model coverage
 
