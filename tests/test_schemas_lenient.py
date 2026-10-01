@@ -145,3 +145,22 @@ def test_reexported() -> None:
     import ziro.schemas
 
     assert ziro.schemas.validate_lenient is validate_lenient
+
+
+class _Picky(BaseModel):
+    n: int = 1
+
+    @model_validator(mode="after")
+    def _check(self) -> "_Picky":
+        if self.n == 13:
+            # Pydantic only wraps ValueError/AssertionError in ValidationError;
+            # anything else escapes model_validate.
+            raise TypeError("unlucky")
+        return self
+
+
+def test_non_validation_error_gives_defaults(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        m = validate_lenient(_Picky, {"n": 13}, source="s")
+    assert m.n == 1
+    assert _messages(caplog) == ["ignoring s: unlucky; using defaults"]

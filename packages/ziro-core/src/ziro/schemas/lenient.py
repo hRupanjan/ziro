@@ -72,7 +72,10 @@ def validate_lenient(model: type[M], data: object, *, source: str) -> M:
     """Validate ``data`` into ``model``, dropping invalid values instead of
     raising. ``source`` names the file or section in warnings, e.g.
     ``settings.yaml[meta]``. ``None`` gives the defaults quietly; a non-mapping
-    or an input that stays invalid gives the defaults with a warning."""
+    or an input that stays invalid gives the defaults with a warning.
+
+    Precondition: ``model()`` with no arguments is valid, as for every config
+    model (all fields have defaults). That is what makes "never raises" hold."""
     if data is None:
         return model()
     if not isinstance(data, Mapping):
@@ -88,5 +91,8 @@ def validate_lenient(model: type[M], data: object, *, source: str) -> M:
             if dropped is None:
                 break
             logger.warning("ignoring invalid %s.%s: %s", source, _format(dropped), error["msg"])
+        except Exception as exc:  # noqa: BLE001 - a validator raising e.g. TypeError escapes pydantic
+            logger.warning("ignoring %s: %s; using defaults", source, exc)
+            return model()
     logger.warning("ignoring %s: still invalid after dropping fields, using defaults", source)
     return model()
