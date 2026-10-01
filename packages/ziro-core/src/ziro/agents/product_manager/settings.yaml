@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/agent-settings.schema.json
 meta:
   name: Product Manager
   description: Turns ideas into concrete requirements, specs, and prioritized task lists.

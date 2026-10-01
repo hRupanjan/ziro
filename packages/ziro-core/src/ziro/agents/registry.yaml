@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/registry.schema.json
 # Multi-agent manifest.
 #
 # Plug-and-play is per-agent: each agent has its own `enabled` flag in its

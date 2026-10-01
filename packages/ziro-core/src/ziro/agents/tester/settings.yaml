@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/agent-settings.schema.json
 meta:
   name: Tester (subagent config)
   description: Config layer for the tester subagent, not directly selectable.

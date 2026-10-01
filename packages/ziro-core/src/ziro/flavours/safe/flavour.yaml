@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/flavour.schema.json
 # Safety-first — input and output guardrails enabled.
 name: safe
 description: Safety-first. Input and output guardrails enabled.

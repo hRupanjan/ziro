@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/sections/agents_md.schema.json
 # Project override for THIS repo only (layer 0: <project>/.ziro/agents/default/).
 #
 # The library default is max_tokens: 2000, i.e. an 8000-char cap. Our AGENTS.md is

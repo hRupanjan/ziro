@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/agent-settings.schema.json
 meta:
   name: Analyst
   description: Quantitative researcher. Datasets, statistics, and reproducible analysis scripts.
