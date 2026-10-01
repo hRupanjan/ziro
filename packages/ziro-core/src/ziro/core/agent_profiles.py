@@ -59,6 +59,9 @@ from ziro.core.paths import (
     project_config_dir,
     resolve_config_layers,
 )
+from ziro.core.agent_models import RegistrySpec, parse_meta
+from ziro.schemas.lenient import logger as _config_log
+from ziro.schemas.lenient import validate_lenient
 
 MANIFEST = AGENTS_DIR / "registry.yaml"
 
@@ -479,19 +482,30 @@ class AgentProfile:
         return self._cfg("queue", "queue_policy.yaml", load_queue_config)
 
 
-def _read_manifest() -> dict:
+def _read_yaml(path: Path, encoding: str | None = None) -> object:
+    """Parsed YAML, or ``None`` with a ``ziro.config`` warning when the file
+    cannot be read or parsed. ``encoding=None`` keeps the locale default that
+    ``meta.yaml`` and ``registry.yaml`` have always been read with."""
+    try:
+        return yaml.safe_load(path.read_text(encoding=encoding))
+    except (OSError, ValueError, yaml.YAMLError) as exc:  # ValueError: a decode error
+        _config_log.warning("ignoring %s: %s", path, exc)
+        return None
+
+
+def _read_manifest() -> RegistrySpec:
     """The default-agent manifest, resolved most-specific-first across layers so a
-    project (or user) can pick its own default agent."""
+    project (or user) can pick its own default agent. A malformed file reads as
+    the defaults, like a missing one."""
     for layer in resolve_config_layers():
         mp = _agents_root(layer) / "registry.yaml"
         if mp.exists():
-            with mp.open() as f:
-                return yaml.safe_load(f) or {}
-    return {}
+            return validate_lenient(RegistrySpec, _read_yaml(mp), source="registry.yaml")
+    return RegistrySpec()
 
 
 def default_agent_id() -> str:
-    return _read_manifest().get("default", "default")
+    return _read_manifest().default
 
 
 def _root_fallback_profile() -> AgentProfile:
@@ -511,37 +525,38 @@ def _root_fallback_profile() -> AgentProfile:
 def _load_profile_dir(agent_dir: Path) -> AgentProfile:
     """Build a profile from a single agent dir (no layering) — used directly by
     tests and internally by the layered builder for the single-layer case."""
+    return _profile_from_meta(agent_dir.name, _meta_at(agent_dir), config_dir=agent_dir)
+
+
+def _meta_at(agent_dir: Path) -> dict:
+    """One agent dir's raw meta: ``meta.yaml`` overlaid by the ``settings.yaml``
+    ``meta:`` section (settings.yaml is the consolidated source, so it wins). A
+    file that is unreadable or not a mapping contributes nothing."""
     meta: dict = {}
-    meta_path = agent_dir / "meta.yaml"
-    if meta_path.exists():
-        with meta_path.open() as f:
-            meta = yaml.safe_load(f) or {}
-    _merge_settings_meta(meta, agent_dir)  # settings.yaml [meta] wins over meta.yaml
-    agent_id = agent_dir.name
-    return _profile_from_meta(agent_id, meta, config_dir=agent_dir)
-
-
-def _merge_settings_meta(meta: dict, agent_dir: Path) -> None:
-    """Fold a ``settings.yaml`` ``meta:`` section into ``meta`` in place; it wins
-    over a same-dir ``meta.yaml`` (settings.yaml is the consolidated source)."""
+    mp = agent_dir / "meta.yaml"
+    if mp.exists():
+        loaded = _read_yaml(mp)
+        if isinstance(loaded, dict):
+            meta.update(loaded)
     sp = agent_dir / "settings.yaml"
-    if not sp.exists():
-        return
-    doc = yaml.safe_load(sp.read_text(encoding="utf-8")) or {}
-    if isinstance(doc.get("meta"), dict):
-        meta.update(doc["meta"])
+    if sp.exists():
+        doc = _read_yaml(sp, encoding="utf-8")
+        if isinstance(doc, dict) and isinstance(doc.get("meta"), dict):
+            meta.update(doc["meta"])
+    return meta
 
 
 def _profile_from_meta(agent_id: str, meta: dict, config_dir: Path) -> AgentProfile:
+    m = parse_meta(meta, source=f"agents/{agent_id}/settings.yaml[meta]")
     return AgentProfile(
         agent_id=agent_id,
-        name=meta.get("name", agent_id),
-        description=meta.get("description", ""),
+        name=m.name or agent_id,
+        description=m.description,
         config_dir=config_dir,
-        enabled=bool(meta.get("enabled", True)),
-        model=(meta.get("model") or None),
-        provider=(meta.get("provider") or None),
-        reasoning_effort=(meta.get("reasoning_effort") or None),
+        enabled=m.enabled,
+        model=m.model,
+        provider=m.provider,
+        reasoning_effort=m.reasoning_effort,
     )
 
 
@@ -564,11 +579,7 @@ def _build_layered_profile(agent_id: str) -> AgentProfile:
         return _root_fallback_profile()
     meta: dict = {}
     for d in reversed(dirs):  # lowest layer first; higher layers override
-        mp = d / "meta.yaml"
-        if mp.exists():
-            with mp.open() as f:
-                meta.update(yaml.safe_load(f) or {})
-        _merge_settings_meta(meta, d)  # settings.yaml [meta] wins within the layer
+        meta.update(_meta_at(d))
     return _profile_from_meta(agent_id, meta, config_dir=dirs[0])
 
 

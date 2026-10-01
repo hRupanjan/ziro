@@ -53,18 +53,21 @@ class _FolderProfile:
         import yaml
 
         self._folder = folder
-        meta: dict = {}
+        from ziro.core.agent_models import parse_meta
+
+        raw: object = None
         meta_path = folder / "meta.yaml"
         if meta_path.exists():
             with meta_path.open() as f:
-                meta = yaml.safe_load(f) or {}
+                raw = yaml.safe_load(f)
+        meta = parse_meta(raw, source=str(meta_path))
         self.agent_id = folder.name
-        self.name = str(meta.get("name", folder.name))
-        self.description = str(meta.get("description", ""))
-        self.enabled = bool(meta.get("enabled", True))
-        self.model = meta.get("model") or None
-        self.provider = meta.get("provider") or None
-        self.reasoning_effort = meta.get("reasoning_effort") or None
+        self.name = meta.name or folder.name
+        self.description = meta.description
+        self.enabled = meta.enabled
+        self.model = meta.model
+        self.provider = meta.provider
+        self.reasoning_effort = meta.reasoning_effort
 
     def _path(self, filename: str) -> Path:
         return self._folder / filename
