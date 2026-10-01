@@ -111,3 +111,11 @@ def test_bundled_split_file_validates(schemas: dict[str, dict]) -> None:
 def test_placeholder_files_are_open(schemas: dict[str, dict]) -> None:
     for name in ["flavour", "registry"]:
         assert _validator(schemas, name).is_valid({"anything": 1}), name
+
+
+def test_partial_overlay_backend_without_type(schemas: dict[str, dict]) -> None:
+    # A project layer may tweak a bundled non-openai backend without repeating
+    # its type; the layers are deep-merged before validation, so this loads.
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"guardrails": {"backends": {"regex_injection": {"detect_base64": False}}}})
+    assert not v.is_valid({"guardrails": {"backends": {"regex_injection": {"detect_base64x": False}}}})

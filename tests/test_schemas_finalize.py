@@ -1,4 +1,4 @@
-"""finalize_schema / apply_default_variant / render_schema (config JSON Schemas)."""
+"""finalize_schema / accept_missing_discriminator / render_schema (config JSON Schemas)."""
 from __future__ import annotations
 
 import json
@@ -11,7 +11,7 @@ from ziro.schemas.finalize import (
     DRAFT,
     SCHEMA_BASE_URL,
     SCHEMA_VERSION,
-    apply_default_variant,
+    accept_missing_discriminator,
     finalize_schema,
     render_schema,
     schema_url,
@@ -97,12 +97,13 @@ class _Backends(BaseModel):
 
 def test_backend_without_type_validates() -> None:
     s = finalize_schema(
-        apply_default_variant(_Backends.model_json_schema(mode="validation"), prop="type", value="openai"),
+        accept_missing_discriminator(_Backends.model_json_schema(mode="validation"), prop="type"),
         name="h",
         title="H",
     )
     v = _validator(s)
     assert v.is_valid({"backends": {"x": {"model": "m"}}})
+    assert v.is_valid({"backends": {"x": {"language": "de"}}})
     assert v.is_valid({"backends": {"x": {"type": "presidio", "language": "de"}}})
     assert not v.is_valid({"backends": {"x": {"type": "presidio", "model": "m"}}})
     assert not v.is_valid({"backends": {"x": {"modle": "m"}}})

@@ -6,16 +6,11 @@ from ziro.core.settings_io import SECTION_MAP
 from ziro.schemas.finalize import (
     DRAFT,
     JsonSchema,
-    apply_default_variant,
+    accept_missing_discriminator,
     finalize_schema,
     schema_url,
 )
 from ziro.schemas.settings import AgentSettings, LayerSettings
-
-# The guardrails loader fills in ``type: openai`` for a backend that omits it,
-# so the schema must accept that too.
-_GUARDRAIL_DEFAULT_BACKEND = "openai"
-
 
 def _section_wrapper(section: str, filename: str) -> JsonSchema:
     # A legacy split file holds one section's body. Point at that property of the
@@ -39,10 +34,10 @@ def _open(name: str, title: str, description: str) -> JsonSchema:
 def build_schemas() -> dict[str, JsonSchema]:
     """Every core schema, keyed by its path under the version directory without
     ``.schema.json`` (``agent-settings``, ``sections/shell``, ...)."""
-    agent_raw = apply_default_variant(
-        AgentSettings.model_json_schema(mode="validation"),
-        prop="type",
-        value=_GUARDRAIL_DEFAULT_BACKEND,
+    # Guardrail backends are discriminated on ``type``, which a file may omit:
+    # the loader defaults it to openai, and a partial overlay inherits it.
+    agent_raw = accept_missing_discriminator(
+        AgentSettings.model_json_schema(mode="validation"), prop="type"
     )
     out: dict[str, JsonSchema] = {
         "agent-settings": finalize_schema(

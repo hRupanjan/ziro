@@ -76,28 +76,30 @@ def finalize_schema(
     return out
 
 
-def _default_variant(node: object, prop: str, value: str) -> object:
+def _missing_discriminator(node: object, prop: str) -> object:
     if isinstance(node, list):
-        return [_default_variant(item, prop, value) for item in node]
+        return [_missing_discriminator(item, prop) for item in node]
     if not isinstance(node, dict):
         return node
-    rebuilt = {k: _default_variant(v, prop, value) for k, v in node.items()}
+    rebuilt = {k: _missing_discriminator(v, prop) for k, v in node.items()}
     disc = rebuilt.get("discriminator")
     mapping = disc.get("mapping") if isinstance(disc, dict) else None
-    if isinstance(disc, dict) and disc.get("propertyName") == prop and isinstance(mapping, dict) and value in mapping:
+    if isinstance(disc, dict) and disc.get("propertyName") == prop and isinstance(mapping, dict) and mapping:
         return {
             "if": {"not": {"required": [prop]}},
-            "then": {"$ref": mapping[value]},
+            "then": {"anyOf": [{"$ref": ref} for _, ref in sorted(mapping.items())]},
             "else": rebuilt,
         }
     return rebuilt
 
 
-def apply_default_variant(schema: JsonSchema, *, prop: str, value: str) -> JsonSchema:
-    """Make a discriminated union accept entries that omit the discriminator,
-    validating them as the ``value`` variant. Mirrors loaders that fill in a
-    default discriminator before validation."""
-    out = _default_variant(copy.deepcopy(schema), prop, value)
+def accept_missing_discriminator(schema: JsonSchema, *, prop: str) -> JsonSchema:
+    """Make every union discriminated on ``prop`` accept entries that omit it,
+    as long as they fit some variant. A layer's partial overlay may leave the
+    discriminator to a lower layer (layers deep-merge before validation), and
+    some loaders fill in a default; either way the file alone has no ``prop``.
+    A key that no variant has is still rejected."""
+    out = _missing_discriminator(copy.deepcopy(schema), prop)
     assert isinstance(out, dict)
     return out
 

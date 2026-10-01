@@ -1011,7 +1011,23 @@
               }
             },
             "then": {
-              "$ref": "#/$defs/BackendConfig"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LlamaGuardConfig"
+                },
+                {
+                  "$ref": "#/$defs/LocalClassifierConfig"
+                },
+                {
+                  "$ref": "#/$defs/BackendConfig"
+                },
+                {
+                  "$ref": "#/$defs/PresidioConfig"
+                },
+                {
+                  "$ref": "#/$defs/RegexInjectionConfig"
+                }
+              ]
             }
           },
           "default": {},
