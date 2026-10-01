@@ -5301,6 +5301,18 @@ wheels = [
 ]
 
 [[package]]
+name = "types-jsonschema"
+version = "4.26.0.20260518"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "referencing" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/dd/46/73b6a5d61a61015c4248030a8cb07e5bdddb4041430fae9e585a68692578/types_jsonschema-4.26.0.20260518.tar.gz", hash = "sha256:e1dd53dc97a64f5eccdd6fa9839666e09bb500a8ebba2db6fdaf1789faea81a6", size = 16638, upload-time = "2026-05-18T06:06:44.106Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/07/d5/134f8a147dcecda10db7f60cfc6af0578a25a5c53c87b3907a64385e0184/types_jsonschema-4.26.0.20260518-py3-none-any.whl", hash = "sha256:30b30a518c7fe335df85c919fcbcc631b69c03d4a4b5b632fa916bea03065307", size = 16072, upload-time = "2026-05-18T06:06:43.264Z" },
+]
+
+[[package]]
 name = "types-psutil"
 version = "7.2.2.20260518"
 source = { registry = "https://pypi.org/simple" }
@@ -6083,11 +6095,13 @@ voice-local = [
 [package.dev-dependencies]
 dev = [
     { name = "grandalf" },
+    { name = "jsonschema" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-textual-snapshot" },
     { name = "textual-dev" },
+    { name = "types-jsonschema" },
     { name = "types-psutil" },
     { name = "types-pyyaml" },
 ]
@@ -6124,11 +6138,13 @@ provides-extras = ["all", "guardrails-local", "voice-local"]
 [package.metadata.requires-dev]
 dev = [
     { name = "grandalf", specifier = "~=0.8.0" },
+    { name = "jsonschema", specifier = ">=4.23,<5" },
     { name = "mypy", specifier = ">=2.1,<2.4" },
     { name = "pytest", specifier = ">=9.0.3,<9.2.0" },
     { name = "pytest-cov", specifier = ">=7.0,<7.2" },
     { name = "pytest-textual-snapshot", specifier = "~=1.0.0" },
     { name = "textual-dev", specifier = "~=1.8.0" },
+    { name = "types-jsonschema", specifier = ">=4.23,<5" },
     { name = "types-psutil", specifier = ">=7.0,<7.3" },
     { name = "types-pyyaml", specifier = "~=6.0.12" },
 ]
