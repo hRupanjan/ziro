@@ -26,6 +26,16 @@ const nextConfig: NextConfig = {
           { key: "Cache-Control", value: "public, max-age=300, must-revalidate" },
         ],
       },
+      {
+        // Config JSON Schemas for editors. yaml-language-server fetches them
+        // directly; browser-based editors fetch cross-origin and need CORS.
+        source: "/schemas/:path*",
+        headers: [
+          { key: "Content-Type", value: "application/schema+json; charset=utf-8" },
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Cache-Control", value: "public, max-age=300, must-revalidate" },
+        ],
+      },
     ];
   },
 };
