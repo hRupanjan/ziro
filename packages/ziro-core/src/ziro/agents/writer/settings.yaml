@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/agent-settings.schema.json
 meta:
   name: Writer
   description: Research writer. Turns the team's verified findings into structured, cited reports.

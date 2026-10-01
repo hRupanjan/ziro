@@ -42,6 +42,7 @@ from ziro.core.agent_profiles import (
     all_subagent_profiles,
     default_agent_id,
 )
+from ziro.core.settings_io import dump_config, schema_for
 
 _CONFIG_FILES = (
     "agent_config.yaml",
@@ -61,8 +62,7 @@ def _read_manifest() -> dict:
 
 def _write_manifest(data: dict) -> None:
     AGENTS_DIR.mkdir(exist_ok=True)
-    with MANIFEST.open("w") as f:
-        yaml.safe_dump(data, f, sort_keys=False)
+    MANIFEST.write_text(dump_config(data, schema_for(MANIFEST), allow_unicode=False), encoding="utf-8")
 
 
 def _autosync_launch() -> None:
@@ -86,8 +86,8 @@ def _read_meta(agent_dir: Path) -> dict:
 
 
 def _write_meta(agent_dir: Path, meta: dict) -> None:
-    with (agent_dir / "meta.yaml").open("w") as f:
-        yaml.safe_dump(meta, f, sort_keys=False)
+    path = agent_dir / "meta.yaml"
+    path.write_text(dump_config(meta, schema_for(path), allow_unicode=False), encoding="utf-8")
 
 
 def _set_enabled(agent_id: str, enabled: bool) -> int:

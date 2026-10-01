@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/theme.schema.json
 name: ziro
 label: Ziro
 # The brand palette. Neon is punctuation, not paint: it marks focus and the one

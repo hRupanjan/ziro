@@ -350,20 +350,20 @@ def _read_yaml(path: Path) -> dict:
 
 
 def _write_yaml(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:  # ruamel round-trip preserves comments when it is installed
-        from ruamel.yaml import YAML  # type: ignore[import-not-found,import-untyped]
+    # Through dump_config so the file keeps its schema modeline. ASCII output:
+    # split policy files are read back without an explicit encoding.
+    from ziro.core.settings_io import dump_config, schema_for
 
-        y = YAML()
-        with path.open("w", encoding="utf-8") as f:
-            y.dump(data, f)
-        return
-    except Exception:  # noqa: BLE001 — ruamel optional; degrade to stdlib + marker
-        pass
-    header = "# Managed by the ziro capability manager (F21). Hand-edits are kept.\n"
-    with path.open("w", encoding="utf-8") as f:
-        f.write(header)
-        yaml.safe_dump(data, f, sort_keys=False)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        dump_config(
+            data,
+            schema_for(path),
+            note="Managed by the ziro capability manager (F21). Hand-edits are kept.",
+            allow_unicode=False,
+        ),
+        encoding="utf-8",
+    )
 
 
 def _set_dotted(data: dict, dotted: str, value: Any) -> None:

@@ -250,9 +250,10 @@ One PR each:
    `{"type": "object"}` placeholders.
 2. `validate_lenient`, `dump_config`, the writer-bypass test, bundled-file
    modelines.
-3. `meta` (with `retry`) and `persona`.
+3. `meta` (with `retry`), `persona` and `RegistrySpec` (moved up from PR 5 on
+   2026-10-01: `registry.yaml` holds one key, so it costs little here).
 4. `tools`, `mcp` selector and catalog.
-5. `plugins`, `security`, `skills`, `RegistrySpec`.
+5. `plugins`, `security`, `skills`.
 6. `FlavourSpec`, `PaletteModel`.
 
 Replacing a placeholder with a model in PRs 3 to 6 tightens only previously

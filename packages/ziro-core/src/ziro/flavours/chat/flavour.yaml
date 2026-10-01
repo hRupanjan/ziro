@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/flavour.schema.json
 # Chat — the default everyday-copilot flavour: one capable assistant that
 # searches by default, handles files, and remembers the user.
 name: chat

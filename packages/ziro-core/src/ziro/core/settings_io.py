@@ -13,6 +13,8 @@ from pathlib import Path
 
 import yaml
 
+from ziro.schemas.finalize import schema_url
+
 # Legacy per-agent filename → settings.yaml section key (file stem minus the
 # ``_policy``/``_servers``/``_config`` suffixes). The inverse of the mapping the
 # dual-read loaders use in AgentProfile._cfg.
@@ -43,6 +45,10 @@ SECTION_MAP: dict[str, str] = {
 
 _SETTINGS = "settings.yaml"
 
+# yaml-language-server reads this comment to find a file's schema. yaml.dump
+# drops comments, so every config writer goes through dump_config to put it back.
+MODELINE_PREFIX = "# yaml-language-server: $schema="
+
 
 class _BlockDumper(yaml.SafeDumper):
     """Dump multi-line strings as readable block literals (``|``) instead of the
@@ -57,9 +63,33 @@ def _represent_str(dumper: yaml.SafeDumper, data: str):
 _BlockDumper.add_representer(str, _represent_str)
 
 
-def _dump(doc: dict) -> str:
-    return yaml.dump(
-        doc, Dumper=_BlockDumper, sort_keys=False, allow_unicode=True,
+def schema_for(path: Path) -> str | None:
+    """The published schema for a config file, named as under the schema version
+    directory (``agent-settings``, ``sections/shell``), or ``None`` for a file
+    with no schema. Decided by file name; a ``settings.yaml`` directly inside an
+    ``agents/<id>/`` directory is per-agent, any other is a layer's."""
+    name = path.name
+    if name == _SETTINGS:
+        return "agent-settings" if path.parent.parent.name == "agents" else "layer-settings"
+    if name == "registry.yaml":
+        return "registry"
+    if name == "flavour.yaml":
+        return "flavour"
+    section = SECTION_MAP.get(name)
+    return f"sections/{section}" if section else None
+
+
+def dump_config(
+    doc: dict, schema: str | None, *, note: str | None = None, allow_unicode: bool = True
+) -> str:
+    """Text for a config YAML file: the schema modeline (when ``schema`` is set),
+    a ``# note`` line (when set), then block-style YAML. ``allow_unicode=False``
+    escapes non-ASCII, for files whose readers do not open them as UTF-8."""
+    head = f"{MODELINE_PREFIX}{schema_url(schema)}\n" if schema is not None else ""
+    if note:
+        head += f"# {note}\n"
+    return head + yaml.dump(
+        doc, Dumper=_BlockDumper, sort_keys=False, allow_unicode=allow_unicode,
         default_flow_style=False, width=100,
     )
 
@@ -75,14 +105,13 @@ def read_settings(agent_dir: str | Path) -> dict:
 def write_section(agent_dir: str | Path, section: str, data: dict) -> None:
     """Set one ``settings.yaml`` section in ``agent_dir`` and rewrite the file,
     leaving the other sections untouched. The single write-seam for config
-    mutation."""
+    mutation. The file is rewritten through dump_config, so its schema modeline
+    is kept."""
     doc = read_settings(agent_dir)
     doc[section] = data
     d = Path(agent_dir)
     d.mkdir(parents=True, exist_ok=True)
-    (d / _SETTINGS).write_text(
-        _dump(doc), encoding="utf-8"
-    )
+    (d / _SETTINGS).write_text(dump_config(doc, "agent-settings"), encoding="utf-8")
 
 
 def fold_agent_dir(
@@ -106,9 +135,7 @@ def fold_agent_dir(
         return sorted(folded)
     doc = read_settings(d)
     doc.update(folded)  # folded split files win over any existing section
-    (d / _SETTINGS).write_text(
-        _dump(doc), encoding="utf-8"
-    )
+    (d / _SETTINGS).write_text(dump_config(doc, "agent-settings"), encoding="utf-8")
     for filename, section in SECTION_MAP.items():
         if section not in folded:
             continue

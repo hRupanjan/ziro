@@ -15,6 +15,7 @@ from pathlib import Path
 import yaml
 
 from ziro.core.paths import BUNDLED_AGENTS_DIR, CONFIG_DIRNAME
+from ziro.core.settings_io import dump_config, schema_for
 
 
 def _meta_dict(agent_id: str) -> dict:
@@ -27,11 +28,15 @@ def _meta_dict(agent_id: str) -> dict:
 
 
 def _write_meta(path: Path, agent_id: str) -> None:
-    path.write_text(yaml.safe_dump(_meta_dict(agent_id), sort_keys=False), encoding="utf-8")
+    path.write_text(
+        dump_config(_meta_dict(agent_id), schema_for(path), allow_unicode=False), encoding="utf-8"
+    )
 
 
 def _write_registry(path: Path, agent_id: str) -> None:
-    path.write_text(yaml.safe_dump({"default": agent_id}, sort_keys=False), encoding="utf-8")
+    path.write_text(
+        dump_config({"default": agent_id}, schema_for(path), allow_unicode=False), encoding="utf-8"
+    )
 
 
 def _merge_policy_yaml(path: Path, patch: dict) -> None:
@@ -41,7 +46,7 @@ def _merge_policy_yaml(path: Path, patch: dict) -> None:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     data.update(patch)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    path.write_text(dump_config(data, schema_for(path), allow_unicode=False), encoding="utf-8")
 
 
 def init_project(

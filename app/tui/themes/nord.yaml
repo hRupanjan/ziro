@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/theme.schema.json
 name: nord
 label: Nord
 background: "#2E3440"

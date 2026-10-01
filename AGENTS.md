@@ -154,7 +154,9 @@ persona + running compaction summary into the system prompt each call.
   `apps/web/public/schemas/v1/` (the only copy, served at `ziro-agent.com/schemas/v1/`). After changing
   any config model run `ziro schema --write` and commit; `tests/test_config_schemas.py` fails on drift.
   `v1` is additive-only. Schema strictness (`additionalProperties: false`) is schema-side; runtime stays
-  `extra="ignore"`. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
+  `extra="ignore"`. Every config YAML writer goes through `settings_io.dump_config`, which writes the
+  `yaml-language-server` modeline that `yaml.dump` would drop; `tests/test_config_writers.py`
+  fails on a writer that bypasses it. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/
