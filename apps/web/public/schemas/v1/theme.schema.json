@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/theme.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A TUI colour palette: tui/themes/<name>.yaml.",
+  "title": "Ziro TUI theme",
+  "type": "object"
+}

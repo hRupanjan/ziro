@@ -46,13 +46,28 @@ def _close_objects(node: object) -> None:
             _close_objects(item)
 
 
+def _drop_model_docs(node: object) -> None:
+    # Pydantic publishes each model's docstring as its description. Those are
+    # contributor notes (RST markup, internal paths), not editor hover text; the
+    # user-facing text is Field(description=...), which sits on the property.
+    if isinstance(node, dict):
+        if node.get("type") == "object" and "properties" in node:
+            node.pop("description", None)
+        for value in node.values():
+            _drop_model_docs(value)
+    elif isinstance(node, list):
+        for item in node:
+            _drop_model_docs(item)
+
+
 def finalize_schema(
     schema: JsonSchema, *, name: str, title: str, description: str | None = None
 ) -> JsonSchema:
     """A closed copy of ``schema`` with ``$schema``, ``$id``, ``title`` and
-    (optionally) ``description`` set."""
+    (optionally) ``description`` set. Model docstrings are not published."""
     out = copy.deepcopy(schema)
     _close_objects(out)
+    _drop_model_docs(out)
     out["$schema"] = DRAFT
     out["$id"] = schema_url(name)
     out["title"] = title

@@ -1,0 +1,2089 @@
+{
+  "$defs": {
+    "AgentsMdConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "fallback": {
+          "default": [
+            "AGENTS.md",
+            "CLAUDE.md"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Fallback",
+          "type": "array"
+        },
+        "max_tokens": {
+          "default": 2000,
+          "title": "Max Tokens",
+          "type": "integer"
+        }
+      },
+      "title": "AgentsMdConfig",
+      "type": "object"
+    },
+    "AttachmentConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_image_types": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Image Types",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "max_image_bytes": {
+          "default": 4000000,
+          "title": "Max Image Bytes",
+          "type": "integer"
+        },
+        "oversize_notice": {
+          "default": "[image '{name}' skipped: {size} bytes exceeds cap of {cap} bytes]",
+          "title": "Oversize Notice",
+          "type": "string"
+        },
+        "unreadable_notice": {
+          "default": "[image '{name}' skipped: {reason}]",
+          "title": "Unreadable Notice",
+          "type": "string"
+        },
+        "vision_unsupported_notice": {
+          "default": "[note: this model can't read images; your attachment was ignored and only your text was processed.]",
+          "title": "Vision Unsupported Notice",
+          "type": "string"
+        }
+      },
+      "title": "AttachmentConfig",
+      "type": "object"
+    },
+    "BackendConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "api_key_env": {
+          "default": "OPENROUTER_API_KEY",
+          "title": "Api Key Env",
+          "type": "string"
+        },
+        "base_url": {
+          "default": "https://openrouter.ai/api/v1",
+          "title": "Base Url",
+          "type": "string"
+        },
+        "fail_open": {
+          "default": false,
+          "title": "Fail Open",
+          "type": "boolean"
+        },
+        "max_concurrency": {
+          "default": 4,
+          "title": "Max Concurrency",
+          "type": "integer"
+        },
+        "max_tokens": {
+          "default": 128,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "model": {
+          "default": "google/gemini-2.5-flash-lite",
+          "title": "Model",
+          "type": "string"
+        },
+        "temperature": {
+          "default": 0.0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "type": {
+          "const": "openai",
+          "default": "openai",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "BackendConfig",
+      "type": "object"
+    },
+    "ClarifyConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "max_options": {
+          "default": 4,
+          "title": "Max Options",
+          "type": "integer"
+        },
+        "max_questions": {
+          "default": 4,
+          "title": "Max Questions",
+          "type": "integer"
+        },
+        "non_interactive_default": {
+          "const": "first_option",
+          "default": "first_option",
+          "title": "Non Interactive Default",
+          "type": "string"
+        }
+      },
+      "title": "ClarifyConfig",
+      "type": "object"
+    },
+    "CompactionConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "absolute_trigger_cap": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Absolute Trigger Cap"
+        },
+        "auto_output_ceiling": {
+          "default": 8192,
+          "title": "Auto Output Ceiling",
+          "type": "integer"
+        },
+        "default_context_window": {
+          "default": 32000,
+          "title": "Default Context Window",
+          "type": "integer"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "extract_facts": {
+          "default": false,
+          "title": "Extract Facts",
+          "type": "boolean"
+        },
+        "keep_recent_min": {
+          "default": 6,
+          "title": "Keep Recent Min",
+          "type": "integer"
+        },
+        "max_tool_message_pct": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Tool Message Pct"
+        },
+        "max_tool_message_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 4000,
+          "title": "Max Tool Message Tokens"
+        },
+        "model_context_window": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Context Window"
+        },
+        "reserved_output_tokens": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reserved Output Tokens"
+        },
+        "schema_headroom_pct": {
+          "default": 0.05,
+          "title": "Schema Headroom Pct",
+          "type": "number"
+        },
+        "strategy": {
+          "default": "hybrid",
+          "enum": [
+            "hybrid",
+            "trim"
+          ],
+          "title": "Strategy",
+          "type": "string"
+        },
+        "summary_max_tokens": {
+          "default": 512,
+          "title": "Summary Max Tokens",
+          "type": "integer"
+        },
+        "summary_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summary Model"
+        },
+        "target_pct": {
+          "default": 0.5,
+          "title": "Target Pct",
+          "type": "number"
+        },
+        "trigger_pct": {
+          "default": 0.75,
+          "title": "Trigger Pct",
+          "type": "number"
+        }
+      },
+      "title": "CompactionConfig",
+      "type": "object"
+    },
+    "FsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allow_write": {
+          "default": true,
+          "title": "Allow Write",
+          "type": "boolean"
+        },
+        "clear_on_resume": {
+          "default": false,
+          "title": "Clear On Resume",
+          "type": "boolean"
+        },
+        "confine": {
+          "default": true,
+          "title": "Confine",
+          "type": "boolean"
+        },
+        "deny_paths": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny Paths",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "ignore_dirs": {
+          "default": [
+            ".git",
+            "node_modules",
+            "__pycache__",
+            ".venv",
+            "venv",
+            ".mypy_cache",
+            ".pytest_cache",
+            "dist",
+            "build"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Ignore Dirs",
+          "type": "array"
+        },
+        "max_glob_results": {
+          "default": 200,
+          "title": "Max Glob Results",
+          "type": "integer"
+        },
+        "max_grep_matches": {
+          "default": 200,
+          "title": "Max Grep Matches",
+          "type": "integer"
+        },
+        "max_read_bytes": {
+          "default": 256000,
+          "title": "Max Read Bytes",
+          "type": "integer"
+        },
+        "max_read_lines": {
+          "default": 2000,
+          "title": "Max Read Lines",
+          "type": "integer"
+        },
+        "max_scratch_bytes": {
+          "default": 268435456,
+          "title": "Max Scratch Bytes",
+          "type": "integer"
+        },
+        "max_write_bytes": {
+          "default": 512000,
+          "title": "Max Write Bytes",
+          "type": "integer"
+        },
+        "respect_gitignore": {
+          "default": true,
+          "title": "Respect Gitignore",
+          "type": "boolean"
+        },
+        "scratch_enabled": {
+          "default": true,
+          "title": "Scratch Enabled",
+          "type": "boolean"
+        },
+        "ttl_days": {
+          "default": 7,
+          "title": "Ttl Days",
+          "type": "integer"
+        }
+      },
+      "title": "FsConfig",
+      "type": "object"
+    },
+    "HandoffConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "fallback_message": {
+          "default": "A team member will follow up with you shortly. In the meantime, is there anything else I can help with?",
+          "title": "Fallback Message",
+          "type": "string"
+        },
+        "inject_as": {
+          "default": "assistant",
+          "enum": [
+            "assistant",
+            "tool"
+          ],
+          "title": "Inject As",
+          "type": "string"
+        },
+        "on_timeout": {
+          "default": "fallback",
+          "enum": [
+            "fallback",
+            "refuse",
+            "keep_waiting"
+          ],
+          "title": "On Timeout",
+          "type": "string"
+        },
+        "operator_prompt": {
+          "default": "[HUMAN HANDOFF] The agent escalated this conversation.\nReason: {reason}\nType your reply to the user (blank = use fallback):",
+          "title": "Operator Prompt",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout Seconds"
+        }
+      },
+      "title": "HandoffConfig",
+      "type": "object"
+    },
+    "HookEvent": {
+      "enum": [
+        "session_start",
+        "pre_turn",
+        "post_turn",
+        "pre_tool",
+        "post_tool",
+        "pre_model",
+        "post_model",
+        "session_end",
+        "pre_compact",
+        "subagent_stop",
+        "notification"
+      ],
+      "title": "HookEvent",
+      "type": "string"
+    },
+    "HookSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "cwd": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cwd"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "object"
+        },
+        "event": {
+          "$ref": "#/$defs/HookEvent"
+        },
+        "interpolate": {
+          "default": true,
+          "title": "Interpolate",
+          "type": "boolean"
+        },
+        "matcher": {
+          "default": "*",
+          "title": "Matcher",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "on_error": {
+          "default": "allow",
+          "enum": [
+            "allow",
+            "deny"
+          ],
+          "title": "On Error",
+          "type": "string"
+        },
+        "plugin_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Plugin Id"
+        },
+        "python": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Python"
+        },
+        "shell": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shell"
+        },
+        "stdin": {
+          "default": "ziro",
+          "enum": [
+            "ziro",
+            "claude_code"
+          ],
+          "title": "Stdin",
+          "type": "string"
+        },
+        "timeout_s": {
+          "default": 10.0,
+          "title": "Timeout S",
+          "type": "number"
+        },
+        "use_bash": {
+          "default": false,
+          "title": "Use Bash",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "event"
+      ],
+      "title": "HookSpec",
+      "type": "object"
+    },
+    "HooksConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "hooks": {
+          "items": {
+            "$ref": "#/$defs/HookSpec"
+          },
+          "title": "Hooks",
+          "type": "array"
+        },
+        "version": {
+          "default": "1",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "title": "HooksConfig",
+      "type": "object"
+    },
+    "LlamaGuardConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "block_categories": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Block Categories",
+          "type": "array"
+        },
+        "fail_open": {
+          "default": false,
+          "title": "Fail Open",
+          "type": "boolean"
+        },
+        "max_tokens": {
+          "default": 32,
+          "title": "Max Tokens",
+          "type": "integer"
+        },
+        "model_path": {
+          "title": "Model Path",
+          "type": "string"
+        },
+        "n_ctx": {
+          "default": 512,
+          "title": "N Ctx",
+          "type": "integer"
+        },
+        "n_threads": {
+          "default": 4,
+          "title": "N Threads",
+          "type": "integer"
+        },
+        "type": {
+          "const": "llama_guard",
+          "default": "llama_guard",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model_path"
+      ],
+      "title": "LlamaGuardConfig",
+      "type": "object"
+    },
+    "LocalClassifierConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "batch_size": {
+          "default": 8,
+          "title": "Batch Size",
+          "type": "integer"
+        },
+        "device": {
+          "default": "cpu",
+          "title": "Device",
+          "type": "string"
+        },
+        "fail_open": {
+          "default": false,
+          "title": "Fail Open",
+          "type": "boolean"
+        },
+        "injection_label": {
+          "default": "INJECTION",
+          "title": "Injection Label",
+          "type": "string"
+        },
+        "model_name": {
+          "default": "protectai/deberta-v3-base-prompt-injection",
+          "title": "Model Name",
+          "type": "string"
+        },
+        "threshold": {
+          "default": 0.5,
+          "title": "Threshold",
+          "type": "number"
+        },
+        "type": {
+          "const": "local_classifier",
+          "default": "local_classifier",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "LocalClassifierConfig",
+      "type": "object"
+    },
+    "MemoryConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "dedup_search_k": {
+          "default": 5,
+          "title": "Dedup Search K",
+          "type": "integer"
+        },
+        "dedup_threshold": {
+          "default": 0.88,
+          "title": "Dedup Threshold",
+          "type": "number"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "hard_prune": {
+          "default": false,
+          "title": "Hard Prune",
+          "type": "boolean"
+        },
+        "inherit_from_parent": {
+          "default": true,
+          "title": "Inherit From Parent",
+          "type": "boolean"
+        },
+        "max_index_tokens": {
+          "default": 2000,
+          "title": "Max Index Tokens",
+          "type": "integer"
+        },
+        "project_memory_enabled": {
+          "default": true,
+          "title": "Project Memory Enabled",
+          "type": "boolean"
+        },
+        "recency_half_life_days": {
+          "default": 30.0,
+          "title": "Recency Half Life Days",
+          "type": "number"
+        },
+        "reflect_every_k": {
+          "default": 6,
+          "title": "Reflect Every K",
+          "type": "integer"
+        },
+        "reflect_max_tokens": {
+          "default": 1024,
+          "title": "Reflect Max Tokens",
+          "type": "integer"
+        },
+        "reflect_model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reflect Model"
+        },
+        "reflect_record_threshold": {
+          "default": 20,
+          "title": "Reflect Record Threshold",
+          "type": "integer"
+        },
+        "salience_weight": {
+          "default": 0.6,
+          "title": "Salience Weight",
+          "type": "number"
+        },
+        "top_n": {
+          "default": 12,
+          "title": "Top N",
+          "type": "integer"
+        }
+      },
+      "title": "MemoryConfig",
+      "type": "object"
+    },
+    "ModeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow",
+          "type": "array"
+        },
+        "ask": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Ask",
+          "type": "array"
+        },
+        "badge_color": {
+          "anyOf": [
+            {
+              "enum": [
+                "steel",
+                "amber",
+                "red",
+                "muted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Badge Color"
+        },
+        "deny": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny",
+          "type": "array"
+        },
+        "exec_mode": {
+          "default": "",
+          "title": "Exec Mode",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "note": {
+          "default": "",
+          "title": "Note",
+          "type": "string"
+        },
+        "plan_gate": {
+          "default": false,
+          "title": "Plan Gate",
+          "type": "boolean"
+        },
+        "preset": {
+          "default": "passthrough",
+          "enum": [
+            "passthrough",
+            "readonly",
+            "confirm",
+            "auto"
+          ],
+          "title": "Preset",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ModeSpec",
+      "type": "object"
+    },
+    "ModesConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "default": {
+          "default": "",
+          "title": "Default",
+          "type": "string"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "modes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ModeSpec"
+          },
+          "title": "Modes",
+          "type": "array"
+        },
+        "mutating_globs": {
+          "default": [
+            "fs_write:*",
+            "shell:*"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Mutating Globs",
+          "type": "array"
+        },
+        "version": {
+          "default": "1",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "title": "ModesConfig",
+      "type": "object"
+    },
+    "PermissionPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow",
+          "type": "array"
+        },
+        "ask": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Ask",
+          "type": "array"
+        },
+        "dangerous_default_deny": {
+          "default": [
+            "shell:*"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Dangerous Default Deny",
+          "type": "array"
+        },
+        "default_action": {
+          "default": "allow",
+          "enum": [
+            "allow",
+            "deny",
+            "ask"
+          ],
+          "title": "Default Action",
+          "type": "string"
+        },
+        "deny": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "mcp_default_ask": {
+          "default": true,
+          "title": "Mcp Default Ask",
+          "type": "boolean"
+        },
+        "remember_default_scope": {
+          "default": "thread",
+          "enum": [
+            "once",
+            "thread",
+            "always"
+          ],
+          "title": "Remember Default Scope",
+          "type": "string"
+        },
+        "version": {
+          "default": "1",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "title": "PermissionPolicy",
+      "type": "object"
+    },
+    "PolicyConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "backends": {
+          "additionalProperties": {
+            "else": {
+              "discriminator": {
+                "mapping": {
+                  "llama_guard": "#/$defs/LlamaGuardConfig",
+                  "local_classifier": "#/$defs/LocalClassifierConfig",
+                  "openai": "#/$defs/BackendConfig",
+                  "presidio": "#/$defs/PresidioConfig",
+                  "regex_injection": "#/$defs/RegexInjectionConfig"
+                },
+                "propertyName": "type"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/BackendConfig"
+                },
+                {
+                  "$ref": "#/$defs/LocalClassifierConfig"
+                },
+                {
+                  "$ref": "#/$defs/PresidioConfig"
+                },
+                {
+                  "$ref": "#/$defs/LlamaGuardConfig"
+                },
+                {
+                  "$ref": "#/$defs/RegexInjectionConfig"
+                }
+              ]
+            },
+            "if": {
+              "not": {
+                "required": [
+                  "type"
+                ]
+              }
+            },
+            "then": {
+              "$ref": "#/$defs/BackendConfig"
+            }
+          },
+          "default": {},
+          "title": "Backends",
+          "type": "object"
+        },
+        "default_refusal_templates": {
+          "default": [
+            "I'm unable to process that request.",
+            "That request can't be handled right now.",
+            "I can't help with that."
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Default Refusal Templates",
+          "type": "array"
+        },
+        "enable_input_guard": {
+          "default": true,
+          "title": "Enable Input Guard",
+          "type": "boolean"
+        },
+        "enable_output_guard": {
+          "default": true,
+          "title": "Enable Output Guard",
+          "type": "boolean"
+        },
+        "input_rules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PolicyRule"
+          },
+          "title": "Input Rules",
+          "type": "array"
+        },
+        "output_rules": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PolicyRule"
+          },
+          "title": "Output Rules",
+          "type": "array"
+        },
+        "version": {
+          "default": "1",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "title": "PolicyConfig",
+      "type": "object"
+    },
+    "PolicyRule": {
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "title": "Backend",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "refusal_message": {
+          "title": "Refusal Message",
+          "type": "string"
+        },
+        "refusal_templates": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Refusal Templates",
+          "type": "array"
+        },
+        "severity": {
+          "default": "block",
+          "enum": [
+            "block",
+            "flag"
+          ],
+          "title": "Severity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "refusal_message",
+        "backend"
+      ],
+      "title": "PolicyRule",
+      "type": "object"
+    },
+    "PresidioConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "entities": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Entities",
+          "type": "array"
+        },
+        "fail_open": {
+          "default": false,
+          "title": "Fail Open",
+          "type": "boolean"
+        },
+        "languages": {
+          "default": [
+            "en"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Languages",
+          "type": "array"
+        },
+        "score_threshold": {
+          "default": 0.5,
+          "title": "Score Threshold",
+          "type": "number"
+        },
+        "type": {
+          "const": "presidio",
+          "default": "presidio",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "title": "PresidioConfig",
+      "type": "object"
+    },
+    "QueueConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "inflight_max_depth": {
+          "default": 16,
+          "title": "Inflight Max Depth",
+          "type": "integer"
+        },
+        "job_recursion_limit": {
+          "default": 50,
+          "title": "Job Recursion Limit",
+          "type": "integer"
+        },
+        "max_depth": {
+          "default": 32,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "requeue_running_on_start": {
+          "default": true,
+          "title": "Requeue Running On Start",
+          "type": "boolean"
+        },
+        "result_ttl_days": {
+          "default": 7,
+          "title": "Result Ttl Days",
+          "type": "integer"
+        },
+        "workers": {
+          "default": 2,
+          "title": "Workers",
+          "type": "integer"
+        }
+      },
+      "title": "QueueConfig",
+      "type": "object"
+    },
+    "RegexInjectionConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "detect_base64": {
+          "default": true,
+          "title": "Detect Base64",
+          "type": "boolean"
+        },
+        "detect_char_spacing": {
+          "default": true,
+          "title": "Detect Char Spacing",
+          "type": "boolean"
+        },
+        "detect_hex": {
+          "default": true,
+          "title": "Detect Hex",
+          "type": "boolean"
+        },
+        "detect_typoglycemia": {
+          "default": true,
+          "title": "Detect Typoglycemia",
+          "type": "boolean"
+        },
+        "encoded_keywords": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Encoded Keywords",
+          "type": "array"
+        },
+        "extra_patterns": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Extra Patterns",
+          "type": "array"
+        },
+        "min_encoded_len": {
+          "default": 12,
+          "title": "Min Encoded Len",
+          "type": "integer"
+        },
+        "type": {
+          "const": "regex_injection",
+          "default": "regex_injection",
+          "title": "Type",
+          "type": "string"
+        },
+        "typoglycemia_targets": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Typoglycemia Targets",
+          "type": "array"
+        }
+      },
+      "title": "RegexInjectionConfig",
+      "type": "object"
+    },
+    "ShellConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow",
+          "type": "array"
+        },
+        "background": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "title": "Background",
+          "type": "string"
+        },
+        "bash_path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Bash Path"
+        },
+        "bg_shell_ttl_hours": {
+          "default": 24,
+          "title": "Bg Shell Ttl Hours",
+          "type": "integer"
+        },
+        "confine": {
+          "default": false,
+          "title": "Confine",
+          "type": "boolean"
+        },
+        "deny": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny",
+          "type": "array"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "env_passthrough": {
+          "default": [
+            "PATH",
+            "LANG",
+            "LC_ALL",
+            "HOME",
+            "USERPROFILE",
+            "TEMP",
+            "TMP",
+            "SYSTEMROOT",
+            "ZIRO_SCRATCH"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Env Passthrough",
+          "type": "array"
+        },
+        "interpreter": {
+          "default": "bash",
+          "enum": [
+            "bash",
+            "host"
+          ],
+          "title": "Interpreter",
+          "type": "string"
+        },
+        "max_background": {
+          "default": 4,
+          "title": "Max Background",
+          "type": "integer"
+        },
+        "max_output_bytes": {
+          "default": 16000,
+          "title": "Max Output Bytes",
+          "type": "integer"
+        },
+        "mode": {
+          "default": "host",
+          "enum": [
+            "host",
+            "sandbox"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "persist_background": {
+          "default": false,
+          "title": "Persist Background",
+          "type": "boolean"
+        },
+        "sandbox_image": {
+          "default": "",
+          "title": "Sandbox Image",
+          "type": "string"
+        },
+        "sandbox_launcher": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sandbox Launcher"
+        },
+        "session": {
+          "default": "oneshot",
+          "enum": [
+            "oneshot",
+            "persistent"
+          ],
+          "title": "Session",
+          "type": "string"
+        },
+        "shell_executable": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Shell Executable"
+        },
+        "timeout_s": {
+          "default": 120.0,
+          "title": "Timeout S",
+          "type": "number"
+        },
+        "use_shell": {
+          "default": true,
+          "title": "Use Shell",
+          "type": "boolean"
+        },
+        "workdir": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workdir"
+        }
+      },
+      "title": "ShellConfig",
+      "type": "object"
+    },
+    "SpawnPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_children": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Children",
+          "type": "array"
+        },
+        "auto_reinvoke": {
+          "default": false,
+          "title": "Auto Reinvoke",
+          "type": "boolean"
+        },
+        "background": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "title": "Background",
+          "type": "string"
+        },
+        "child_recursion_count_default": {
+          "default": 25,
+          "title": "Child Recursion Count Default",
+          "type": "integer"
+        },
+        "denylist": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Denylist",
+          "type": "array"
+        },
+        "enable_parallel": {
+          "default": false,
+          "title": "Enable Parallel",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "inherit_permissions": {
+          "default": true,
+          "title": "Inherit Permissions",
+          "type": "boolean"
+        },
+        "max_background": {
+          "default": 4,
+          "title": "Max Background",
+          "type": "integer"
+        },
+        "max_depth": {
+          "default": 1,
+          "title": "Max Depth",
+          "type": "integer"
+        },
+        "max_parallel": {
+          "default": 3,
+          "title": "Max Parallel",
+          "type": "integer"
+        },
+        "max_spawns_per_thread": {
+          "default": 8,
+          "title": "Max Spawns Per Thread",
+          "type": "integer"
+        },
+        "model_defaults": {
+          "additionalProperties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SubagentModelDefault"
+            },
+            "type": "object"
+          },
+          "default": {},
+          "title": "Model Defaults",
+          "type": "object"
+        },
+        "notify_on_completion": {
+          "default": true,
+          "title": "Notify On Completion",
+          "type": "boolean"
+        },
+        "timeout_s": {
+          "default": 300.0,
+          "title": "Timeout S",
+          "type": "number"
+        },
+        "transcript_max_chars": {
+          "default": 20000,
+          "title": "Transcript Max Chars",
+          "type": "integer"
+        }
+      },
+      "title": "SpawnPolicy",
+      "type": "object"
+    },
+    "SubagentModelDefault": {
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Model",
+          "type": "array"
+        },
+        "reasoning_effort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reasoning Effort"
+        }
+      },
+      "title": "SubagentModelDefault",
+      "type": "object"
+    },
+    "VoiceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "default": 1,
+          "title": "Channels",
+          "type": "integer"
+        },
+        "enabled": {
+          "default": false,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "fail_open": {
+          "default": true,
+          "title": "Fail Open",
+          "type": "boolean"
+        },
+        "input_device": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Input Device"
+        },
+        "max_record_seconds": {
+          "default": 60.0,
+          "title": "Max Record Seconds",
+          "type": "number"
+        },
+        "max_tts_chars": {
+          "default": 4000,
+          "title": "Max Tts Chars",
+          "type": "integer"
+        },
+        "output_device": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Output Device"
+        },
+        "sample_rate": {
+          "default": 16000,
+          "title": "Sample Rate",
+          "type": "integer"
+        },
+        "speak_refusals": {
+          "default": true,
+          "title": "Speak Refusals",
+          "type": "boolean"
+        },
+        "stt_api_key_env": {
+          "default": "OPENAI_API_KEY",
+          "title": "Stt Api Key Env",
+          "type": "string"
+        },
+        "stt_backend": {
+          "default": "local",
+          "enum": [
+            "local",
+            "cloud_openai",
+            "cloud_deepgram"
+          ],
+          "title": "Stt Backend",
+          "type": "string"
+        },
+        "stt_base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stt Base Url"
+        },
+        "stt_language": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Stt Language"
+        },
+        "stt_model": {
+          "default": "base",
+          "title": "Stt Model",
+          "type": "string"
+        },
+        "tts_api_key_env": {
+          "default": "OPENAI_API_KEY",
+          "title": "Tts Api Key Env",
+          "type": "string"
+        },
+        "tts_backend": {
+          "default": "local",
+          "enum": [
+            "local",
+            "cloud_openai",
+            "cloud_elevenlabs"
+          ],
+          "title": "Tts Backend",
+          "type": "string"
+        },
+        "tts_base_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tts Base Url"
+        },
+        "tts_model": {
+          "default": "en_US-amy-medium",
+          "title": "Tts Model",
+          "type": "string"
+        },
+        "tts_voice": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tts Voice"
+        }
+      },
+      "title": "VoiceConfig",
+      "type": "object"
+    },
+    "WebFetchConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "allowed_schemes": {
+          "default": [
+            "http",
+            "https"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Schemes",
+          "type": "array"
+        },
+        "block_private_hosts": {
+          "default": true,
+          "title": "Block Private Hosts",
+          "type": "boolean"
+        },
+        "denylist_hosts": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Denylist Hosts",
+          "type": "array"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "max_content_chars": {
+          "default": 20000,
+          "title": "Max Content Chars",
+          "type": "integer"
+        },
+        "max_redirects": {
+          "default": 5,
+          "title": "Max Redirects",
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "default": 15.0,
+          "title": "Timeout Seconds",
+          "type": "number"
+        },
+        "user_agent": {
+          "default": "ziro-webfetch/1.0 (+https://example.invalid/bot)",
+          "title": "User Agent",
+          "type": "string"
+        }
+      },
+      "title": "WebFetchConfig",
+      "type": "object"
+    },
+    "WebSearchConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "max_results": {
+          "default": 5,
+          "title": "Max Results",
+          "type": "integer"
+        },
+        "max_snippet_chars": {
+          "default": 500,
+          "title": "Max Snippet Chars",
+          "type": "integer"
+        },
+        "provider": {
+          "default": "duckduckgo",
+          "title": "Provider",
+          "type": "string"
+        },
+        "region": {
+          "default": "wt-wt",
+          "title": "Region",
+          "type": "string"
+        },
+        "safesearch": {
+          "default": "moderate",
+          "title": "Safesearch",
+          "type": "string"
+        },
+        "searxng_categories": {
+          "default": "general",
+          "title": "Searxng Categories",
+          "type": "string"
+        },
+        "searxng_url": {
+          "default": "",
+          "title": "Searxng Url",
+          "type": "string"
+        },
+        "timeout_seconds": {
+          "default": 15.0,
+          "title": "Timeout Seconds",
+          "type": "number"
+        }
+      },
+      "title": "WebSearchConfig",
+      "type": "object"
+    }
+  },
+  "$id": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "One agent's config: <layer>/agents/<id>/settings.yaml.",
+  "properties": {
+    "agents_md": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentsMdConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "attachments": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AttachmentConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "clarify": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ClarifyConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "compaction": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CompactionConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "fs": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/FsConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "guardrails": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PolicyConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "handoff": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HandoffConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "hooks": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/HooksConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "mcp": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Mcp"
+    },
+    "memory": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MemoryConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "meta": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Meta"
+    },
+    "modes": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ModesConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "permissions": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PermissionPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "persona": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Persona"
+    },
+    "plugins": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Plugins"
+    },
+    "queue": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QueueConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "shell": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ShellConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "subagents": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SpawnPolicy"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "tools": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tools"
+    },
+    "voice": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/VoiceConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "webfetch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WebFetchConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "websearch": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/WebSearchConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    }
+  },
+  "title": "Ziro agent settings",
+  "type": "object"
+}

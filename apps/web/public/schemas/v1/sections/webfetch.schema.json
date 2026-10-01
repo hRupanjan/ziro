@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/sections/webfetch.schema.json",
+  "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/webfetch",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Legacy split file for the 'webfetch' section of settings.yaml.",
+  "title": "Ziro webfetch_policy.yaml"
+}

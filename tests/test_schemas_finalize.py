@@ -111,3 +111,30 @@ def test_backend_without_type_validates() -> None:
 def test_render_is_deterministic_lf() -> None:
     out = render_schema({"b": 1, "a": "é"})
     assert out == '{\n  "a": "é",\n  "b": 1\n}\n'
+
+
+class _DocInner(BaseModel):
+    """Internal developer notes — with ``rst`` markup."""
+
+    a: int = Field(default=1, description="Shown to users.")
+
+
+class _Documented(BaseModel):
+    """Root developer notes."""
+
+    inner: _DocInner = _DocInner()
+
+
+def test_model_docstrings_not_published() -> None:
+    # Model docstrings are written for contributors (RST, em-dashes); only
+    # Field(description=...) text is user-facing hover text.
+    s = finalize_schema(_Documented.model_json_schema(), name="d", title="D")
+    text = render_schema(s)
+    assert "developer notes" not in text
+    assert s["$defs"]["_DocInner"]["properties"]["a"]["description"] == "Shown to users."
+    assert "description" not in s
+
+
+def test_explicit_root_description_kept() -> None:
+    s = finalize_schema(_Documented.model_json_schema(), name="d", title="D", description="Root doc")
+    assert s["description"] == "Root doc"

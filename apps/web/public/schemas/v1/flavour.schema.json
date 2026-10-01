@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/flavour.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A flavour manifest: flavours/<name>/flavour.yaml.",
+  "title": "Ziro flavour",
+  "type": "object"
+}

@@ -1,0 +1,7 @@
+{
+  "$id": "https://ziro-agent.com/schemas/v1/registry.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The agent manifest: agents/registry.yaml.",
+  "title": "Ziro agent registry",
+  "type": "object"
+}
