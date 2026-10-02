@@ -1,13 +1,10 @@
 """Root models for the two kinds of ``settings.yaml``.
 
 They exist to generate the published schemas. Each field reuses the model its
-loader already validates with; sections still read as plain dicts are typed
-``dict[str, Any]`` until their own models land (spec rollout PRs 5 and 6), which
-publishes them as open objects so ``v1`` can only grow stricter additively.
+loader validates with. Every section has a model; the flavour manifest and
+themes are typed in rollout PR 6.
 """
 from __future__ import annotations
-
-from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
@@ -15,7 +12,7 @@ from ziro.agents_md import AgentsMdConfig
 from ziro.clarify.models import ClarifyConfig
 from ziro.compaction.models import CompactionConfig
 from ziro.core.agent_models import MetaConfig, PersonaConfig, ToolPolicy
-from ziro.core.resources import ResourcesConfig
+from ziro.core.resources import ResourcesConfig, SecurityConfig, SkillsConfig
 from ziro.fs.models import FsConfig
 from ziro.guardrails.models import PolicyConfig
 from ziro.handoff.models import HandoffConfig
@@ -25,6 +22,7 @@ from ziro.memory.models import MemoryConfig
 from ziro.modes.models import ModesConfig
 from ziro.permissions.models import PermissionPolicy
 from ziro.queue.models import QueueConfig
+from ziro.spec import PluginsSection
 from ziro.subagents.models import SpawnPolicy
 from ziro.tools.mcp_models import McpCatalog, McpSelector
 from ziro.tools.shell_models import ShellConfig
@@ -57,7 +55,7 @@ class AgentSettings(BaseModel):
     clarify: ClarifyConfig | None = None
     agents_md: AgentsMdConfig | None = None
     fs: FsConfig | None = None
-    plugins: dict[str, Any] | None = None
+    plugins: PluginsSection | None = None
     shell: ShellConfig | None = None
     voice: VoiceConfig | None = None
     queue: QueueConfig | None = None
@@ -69,6 +67,6 @@ class LayerSettings(BaseModel):
     model_config = ConfigDict(title="Ziro layer settings")
 
     resources: ResourcesConfig | None = None
-    security: dict[str, Any] | None = None
-    skills: dict[str, Any] | None = None
+    security: SecurityConfig | None = None
+    skills: SkillsConfig | None = None
     mcp: McpCatalog | None = None

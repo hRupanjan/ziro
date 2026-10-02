@@ -1630,6 +1630,50 @@
       "title": "PersonaConfig",
       "type": "object"
     },
+    "PluginsSection": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "description": "Plugin id globs this agent may use.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow",
+          "type": "array"
+        },
+        "deny": {
+          "description": "Plugin id globs this agent never uses; deny wins over allow.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Deny",
+          "type": "array"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "false surfaces no plugins for this agent. Unset leaves the gate open (allow and deny still apply).",
+          "title": "Enabled"
+        },
+        "preapproved_marketplaces": {
+          "description": "Marketplace URLs registered as fetch origins. Consent and trust still apply.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Preapproved Marketplaces",
+          "type": "array"
+        }
+      },
+      "title": "PluginsSection",
+      "type": "object"
+    },
     "PolicyConfig": {
       "additionalProperties": false,
       "properties": {
@@ -3447,15 +3491,13 @@
     "plugins": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/PluginsSection"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Plugins"
+      "default": null
     },
     "queue": {
       "anyOf": [

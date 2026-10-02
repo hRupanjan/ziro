@@ -328,6 +328,57 @@
       "title": "ScratchResources",
       "type": "object"
     },
+    "SecurityConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "fs_deny_paths": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Path globs added to the built-in fs deny list for every agent. A layer can only add entries, never remove one.",
+          "title": "Fs Deny Paths"
+        }
+      },
+      "title": "SecurityConfig",
+      "type": "object"
+    },
+    "SkillsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "ref_extensions": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "File types load_skill_ref may list and read, e.g. [\".md\", \".py\", \"\"] (\"\" means no extension). Unset uses the built-in list. Ignored from an untrusted project.",
+          "title": "Ref Extensions"
+        }
+      },
+      "title": "SkillsConfig",
+      "type": "object"
+    },
     "SseServer": {
       "additionalProperties": false,
       "properties": {
@@ -661,28 +712,24 @@
     "security": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/SecurityConfig"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Security"
+      "default": null
     },
     "skills": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/SkillsConfig"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Skills"
+      "default": null
     }
   },
   "title": "Ziro layer settings",

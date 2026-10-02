@@ -14,7 +14,6 @@ from ziro.schemas.finalize import schema_url
 from ziro.schemas.settings import AgentSettings, LayerSettings
 
 ZIRO = Path(__file__).resolve().parents[1] / "packages" / "ziro-core" / "src" / "ziro"
-PLACEHOLDER_SECTIONS = ["plugins"]
 
 
 @pytest.fixture(scope="module")
@@ -70,15 +69,6 @@ def test_typo_in_typed_section_rejected(schemas: dict[str, dict]) -> None:
 
 def test_null_section_validates(schemas: dict[str, dict]) -> None:
     assert _validator(schemas, "agent-settings").is_valid({"shell": None, "meta": None})
-
-
-def test_placeholder_sections_accept_any_keys(schemas: dict[str, dict]) -> None:
-    v = _validator(schemas, "agent-settings")
-    for section in PLACEHOLDER_SECTIONS:
-        assert v.is_valid({section: {"anything": {"nested": [1, "x"]}}}), section
-    lv = _validator(schemas, "layer-settings")
-    for section in ["security", "skills"]:
-        assert lv.is_valid({section: {"anything": 1}}), section
 
 
 def test_layer_resources_typed(schemas: dict[str, dict]) -> None:
@@ -217,3 +207,28 @@ def test_catalog_entry_without_transport_is_stdio(schemas: dict[str, dict]) -> N
     v = _validator(schemas, "layer-settings")
     assert v.is_valid({"mcp": {"servers": {"s": {"command": "npx"}}}})
     assert not v.is_valid({"mcp": {"servers": {"s": {"url": "https://y"}}}})
+
+
+def test_plugins_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"plugins": {"enabled": True, "allow": ["cc/*"], "deny": []}})
+    assert not v.is_valid({"plugins": {"enabeld": True}})
+    assert not v.is_valid({"plugins": {"allow": "cc/x"}})  # the loader fails closed on this
+    assert not v.is_valid({"plugins": {"enabled": "yes"}})
+
+
+def test_security_and_skills_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "layer-settings")
+    assert v.is_valid({"security": {"fs_deny_paths": ["*.secret"]}, "skills": {"ref_extensions": [".md", ""]}})
+    assert v.is_valid({"skills": {"ref_extensions": "md"}})
+    assert not v.is_valid({"security": {"fs_deny_path": ["x"]}})
+    assert not v.is_valid({"skills": {"ref_extension": [".md"]}})
+
+
+def test_no_open_sections_left(schemas: dict[str, dict]) -> None:
+    # Every settings.yaml section now has a model; only flavour/theme stay open (PR 6).
+    from ziro.schemas.settings import AgentSettings, LayerSettings
+
+    for model in (AgentSettings, LayerSettings):
+        for name, field in model.model_fields.items():
+            assert "Any" not in str(field.annotation), name
