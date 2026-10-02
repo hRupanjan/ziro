@@ -19,7 +19,9 @@ import logging
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
+from ziro.core.agent_models import _StrList
 from ziro.core.paths import resolve_config_layers
+from ziro.schemas.lenient import validate_lenient
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +71,26 @@ class ResourcesConfig(BaseModel):
             )
             self.subagents.max_parallel = self.subagents.max_background
         return self
+
+
+class SecurityConfig(BaseModel):
+    """The layer-root ``security`` section: a floor every agent inherits."""
+
+    fs_deny_paths: _StrList = Field(
+        default_factory=list,
+        description="Path globs added to the built-in fs deny list for every agent. "
+        "A layer can only add entries, never remove one.",
+    )
+
+
+class SkillsConfig(BaseModel):
+    """The layer-root ``skills`` section."""
+
+    ref_extensions: _StrList | None = Field(
+        default=None,
+        description='File types load_skill_ref may list and read, e.g. [".md", ".py", ""] '
+        '("" means no extension). Unset uses the built-in list. Ignored from an untrusted project.',
+    )
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -197,9 +219,8 @@ def fs_deny_floor() -> list[str]:
     from ziro.fs.models import SENSITIVE_DENY_DEFAULTS
 
     floor = list(SENSITIVE_DENY_DEFAULTS)
-    extra = _security_dict().get("fs_deny_paths")
-    if isinstance(extra, list):
-        floor += [str(x) for x in extra]
+    sec = validate_lenient(SecurityConfig, _security_dict(), source="settings.yaml[security]")
+    floor += sec.fs_deny_paths
     return list(dict.fromkeys(floor))
 
 
@@ -229,9 +250,10 @@ def skill_ref_extensions() -> frozenset[str]:
     extension. An untrusted project's ``skills:`` section is ignored: the list
     applies to user and bundled skills too, so a cloned repo must not widen what
     the agent reads from them."""
-    raw = _layer_section("skills", skip_untrusted=True).get("ref_extensions")
-    if not isinstance(raw, list):
-        raw = list(DEFAULT_SKILL_REF_EXTENSIONS)
+    sec = validate_lenient(
+        SkillsConfig, _layer_section("skills", skip_untrusted=True), source="settings.yaml[skills]"
+    )
+    raw = sec.ref_extensions if sec.ref_extensions is not None else list(DEFAULT_SKILL_REF_EXTENSIONS)
     return frozenset(_normalise_ext(e) for e in raw)
 
 
