@@ -15,7 +15,7 @@ import logging
 from collections.abc import Mapping
 from typing import TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 M = TypeVar("M", bound=BaseModel)
 
@@ -96,3 +96,27 @@ def validate_lenient(model: type[M], data: object, *, source: str) -> M:
             return model()
     logger.warning("ignoring %s: still invalid after dropping fields, using defaults", source)
     return model()
+
+
+def prune_invalid(model: type, data: Mapping, *, source: str) -> dict:
+    """A copy of ``data`` with each value ``model`` rejects removed, for a partial
+    overlay that must stay partial (no defaults filled in). One warning per
+    removed value. An error that names no key in the data (a model-level check,
+    which judged the overlay against defaults it will never be merged with) ends
+    pruning and keeps the rest: the merged config is validated by its own loader."""
+    # A TypeAdapter, because some section models are pydantic dataclasses.
+    adapter: TypeAdapter[object] = TypeAdapter(model)
+    work = copy.deepcopy(dict(data))
+    for _ in range(MAX_PASSES):
+        try:
+            adapter.validate_python(work)
+            return work
+        except ValidationError as exc:
+            error = exc.errors()[0]
+            dropped = _drop(work, tuple(error["loc"]))
+            if dropped is None:
+                return work
+            logger.warning("ignoring invalid %s.%s: %s", source, _format(dropped), error["msg"])
+        except Exception:  # noqa: BLE001 - same as validate_lenient: never raise
+            return work
+    return work
