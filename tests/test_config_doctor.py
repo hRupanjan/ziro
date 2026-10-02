@@ -91,9 +91,10 @@ def test_mcp_problems(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_runtime_accepted_inputs_not_flagged(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml": (
         "tools:\n  denylist: web:web_fetch\n"
-        "guardrails:\n  backends:\n    regex_injection:\n      detect_base64: false\n"
+        "mcp:\n  servers:\n    s:\n      command: npx\n      timeout_s: ${T}\n"
     )})
-    assert _mine(root) == []
+    # A typeless guardrails backend is covered by the two tests further down.
+    assert [i for i in _mine(root) if i.severity == "error"] == []
 
 
 def test_split_file_and_shadowing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -171,3 +172,88 @@ def test_nothing_on_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capf
     run_doctor()
     out = capfd.readouterr()
     assert (out.out, out.err) == ("", "")
+
+
+# --- review fixes -----------------------------------------------------------
+
+
+def test_typeless_backend_judged_as_runtime_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # No lower layer defines `inj`, so the runtime makes it an openai backend:
+    # detect_hex is not an openai field.
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "guardrails:\n  backends:\n    inj:\n      detect_hex: false\n"})
+    got = _by_path(_mine(root))
+    assert got["guardrails.backends.inj.detect_hex"].message == "unknown key"
+
+
+def test_typeless_backend_inherits_lower_layer_type(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The bundled default agent defines regex_injection with its type; a project
+    # overlay without type inherits it.
+    root = _project(tmp_path, monkeypatch, {"agents/default/settings.yaml":
+        "guardrails:\n  backends:\n    regex_injection:\n      detect_base64: false\n"})
+    assert [i for i in _mine(root) if i.severity == "error"] == []
+
+
+def test_meta_yaml_not_shadowed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {
+        "agents/a/settings.yaml": "meta:\n  name: U1\n",
+        "agents/a/meta.yaml": "enabled: false\n",
+    })
+    assert not any(i.effect == E.SHADOWED for i in _mine(root))
+
+
+def test_meta_yaml_syntax_error_fails_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/meta.yaml": "name: [unclosed\n"})
+    (i,) = _mine(root)
+    assert i.effect == E.FAILS
+
+
+def test_stdio_auth_null_is_fine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "mcp:\n  servers:\n    s:\n      command: npx\n      auth: null\n"})
+    assert [i for i in _mine(root) if i.severity == "error"] == []
+
+
+def test_duplicate_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "shell:\n  enabled: true\nmeta:\n  name: A\nshell:\n  enabled: false\n  timeot_s: 5\n"})
+    got = _by_path(_mine(root))
+    assert got["shell"].effect == E.DUPLICATE and "1" in got["shell"].message
+    assert got["shell.timeot_s"].line == 7  # located in the block that wins
+
+
+def test_unreadable_agent_settings_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml": b"meta:\n  name: \xff\n"})  # type: ignore[dict-item]
+    (i,) = _mine(root)
+    assert i.effect == E.FAILS
+
+
+def test_non_string_top_key_is_unknown_section(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml": "1: x\n"})
+    (i,) = _mine(root)
+    assert (i.path, i.message, i.effect) == ("1", "unknown section", E.IGNORED)
+
+
+def test_unknown_transport_drops_server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "mcp:\n  servers:\n    t:\n      transport: http\n      url: u\n"})
+    errs = [i for i in _mine(root) if i.severity == "error"]
+    assert [(i.path, i.effect) for i in errs] == [("mcp.servers.t", E.SERVER_UNUSED)]
+
+
+def test_one_issue_per_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _project(tmp_path, monkeypatch, {"agents/a/settings.yaml":
+        "mcp:\n  servers:\n    s:\n      command: npx\n      timeout_s: abc\n"})
+    errs = [i for i in _mine(root) if i.severity == "error"]
+    assert len(errs) == 1 and errs[0].path == "mcp.servers.s.timeout_s"
+
+
+def test_logging_state_restored() -> None:
+    import logging
+
+    logging.disable(logging.INFO)
+    try:
+        run_doctor()
+        assert logging.root.manager.disable == logging.INFO
+    finally:
+        logging.disable(logging.NOTSET)

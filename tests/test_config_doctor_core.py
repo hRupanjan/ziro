@@ -45,7 +45,10 @@ def test_runtime_accepted_inputs_not_flagged() -> None:
     doc = {
         "tools": {"denylist": "web:web_fetch"},
         "mcp": {"servers": {"s": {"command": "npx", "timeout_s": "${T}"}}},
-        "guardrails": with_backend_types({"backends": {"r": {"detect_base64": False}, "j": {"model": "m"}}}),
+        # r inherits its type from a lower layer; j gets the loader default (openai).
+        "guardrails": with_backend_types(
+            {"backends": {"r": {"detect_base64": False}, "j": {"model": "m"}}}, {"r": "regex_injection"}
+        ),
     }
     assert strict_problems(AgentSettings, doc) == []
 

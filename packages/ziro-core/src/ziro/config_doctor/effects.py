@@ -25,6 +25,7 @@ UNTRUSTED = "Ignored until this project is trusted."
 SHADOWED = "Not read: settings.yaml in the same folder defines this section."
 THEME_SKIPPED = "Theme skipped."
 THEME_COLOUR = "The built-in Ziro colour is used for this slot."
+DUPLICATE = "The earlier value is ignored."
 
 # Sections whose loaders drop an invalid value instead of raising.
 _LENIENT = frozenset({"meta", "persona", "tools", "mcp"})
@@ -46,7 +47,7 @@ def section_effect(section: str, inner: tuple[str | int, ...], *, unknown_key: b
 
 
 def split_yaml_effect(section: str) -> str:
-    if section in ("meta", "persona"):
+    if section == "persona":
         return "Ignored; lower layers or defaults are used."
     if section == "plugins":
         return PLUGINS_OFF

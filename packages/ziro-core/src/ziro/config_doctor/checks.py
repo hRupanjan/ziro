@@ -3,14 +3,57 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 
 import yaml
 
 from ziro.config_doctor import effects as E
 from ziro.config_doctor.discover import ConfigFile
-from ziro.config_doctor.locate import Parsed, error_line, parse, resolve
+from ziro.config_doctor.locate import Parsed, duplicate_keys, error_line, parse, resolve
 from ziro.config_doctor.report import Issue, Severity
 from ziro.config_doctor.validate import strict_problems, with_backend_types
+
+_TRANSPORTS = frozenset({"stdio", "sse", "streamable_http", "websocket"})
+
+
+@dataclass
+class Context:
+    """What the checks share: every agent id, and every file in discovery order
+    (most specific layer first)."""
+
+    agents: set[str]
+    files: list[ConfigFile] = field(default_factory=list)
+
+    def inherited_backend_types(self, f: ConfigFile) -> dict[str, str]:
+        """Guardrails backend types the layers below ``f`` define for the same
+        agent (``f``'s own layer root included). Layers deep-merge before the
+        loader fills ``type``, so a typeless backend takes its type from here."""
+        types: dict[str, str] = {}
+        later = self.files[self.files.index(f) + 1:] if f in self.files else []
+        for other in later:
+            if other.kind == "agent" and other.agent == f.agent:
+                section = _read_section(other, "guardrails")
+            elif other.kind == "split" and other.section == "guardrails" and other.agent in (f.agent, None):
+                section = _read_whole(other)
+            else:
+                continue
+            backends = section.get("backends") if isinstance(section, dict) else None
+            for name, cfg in (backends or {}).items() if isinstance(backends, dict) else ():
+                if isinstance(cfg, dict) and isinstance(cfg.get("type"), str):
+                    types.setdefault(str(name), cfg["type"])
+        return types
+
+
+def _read_whole(f: ConfigFile) -> object:
+    try:
+        return yaml.safe_load(f.path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError):
+        return None
+
+
+def _read_section(f: ConfigFile, name: str) -> object:
+    doc = _read_whole(f)
+    return doc.get(name) if isinstance(doc, dict) else None
 
 
 def _issue(f: ConfigFile, parsed: Parsed | None, loc: Sequence[str | int], severity: Severity,
@@ -19,25 +62,33 @@ def _issue(f: ConfigFile, parsed: Parsed | None, loc: Sequence[str | int], sever
     return Issue(str(f.path), line, f.layer, severity, path, message, effect)
 
 
-def _load(f: ConfigFile, yaml_effect: str, not_mapping: str) -> tuple[Parsed | None, list[Issue]]:
-    """``(parsed, [])`` for a usable mapping or an empty file (``parsed.data`` None),
-    ``(None, [issue])`` otherwise."""
+def load_file(f: ConfigFile, yaml_effect: str, not_mapping: str,
+              unreadable: str | None = None) -> tuple[Parsed | None, list[Issue]]:
+    """``(parsed, issues)``. ``parsed`` is None when the file cannot be used; an
+    empty file gives ``parsed.data`` None. Duplicate keys are reported here."""
     try:
         parsed = parse(f.path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:  # ValueError: not UTF-8
-        return None, [Issue(str(f.path), None, f.layer, "error", "", f"cannot read: {exc}", yaml_effect)]
+        effect = unreadable or yaml_effect
+        return None, [Issue(str(f.path), None, f.layer, "error", "", f"cannot read: {exc}", effect)]
     except yaml.YAMLError as exc:
         problem = getattr(exc, "problem", None) or str(exc)
         return None, [Issue(str(f.path), error_line(exc), f.layer, "error", "", f"YAML syntax error: {problem}", yaml_effect)]
     if parsed.data is not None and not isinstance(parsed.data, dict):
         msg = f"expected a mapping, got {type(parsed.data).__name__}"
         return None, [Issue(str(f.path), 1, f.layer, "error", "", msg, not_mapping)]
-    return parsed, []
+    issues = [
+        Issue(str(f.path), later, f.layer, "error", ".".join(str(p) for p in path),
+              f"duplicate key (also on line {first})", E.DUPLICATE)
+        for path, first, later in duplicate_keys(parsed.root)
+    ]
+    return parsed, issues
 
 
 def _drop_unusable_servers(f: ConfigFile, parsed: Parsed, doc: dict, prefix: tuple[str, ...]) -> list[Issue]:
     """Report MCP servers the loader removes whole, and remove them from ``doc``
-    (a copy) so their fields are not reported again."""
+    (a copy) so their fields are not reported again. Also drops ``auth: null``,
+    which the loader reads as unset."""
     from ziro.tools.mcp_models import _unusable
 
     node: object = doc
@@ -49,52 +100,69 @@ def _drop_unusable_servers(f: ConfigFile, parsed: Parsed, doc: dict, prefix: tup
     out: list[Issue] = []
     for name in list(servers):
         entry = servers[name]
-        reason = _unusable(entry) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            reason: str | None = f"expected a mapping, got {type(entry).__name__}"
+        elif "transport" in entry and entry["transport"] not in _TRANSPORTS:
+            reason = f"unknown transport {entry['transport']!r}"
+        else:
+            if entry.get("auth", ...) is None:
+                del entry["auth"]
+            reason = _unusable(entry)
         if reason:
             out.append(_issue(f, parsed, (*prefix, "servers", name), "error", reason, E.SERVER_UNUSED))
             del servers[name]
     return out
 
 
-def check_agent(f: ConfigFile, agents: set[str]) -> list[Issue]:
+def _top_key_issue(f: ConfigFile, parsed: Parsed, loc: tuple[str | int, ...], unknown_key: bool) -> Issue | None:
+    """An unknown (or non-text) top-level key is an unknown section, ignored."""
+    if loc and (not isinstance(loc[0], str) or (len(loc) == 1 and unknown_key)):
+        return _issue(f, parsed, loc[:1], "error", "unknown section", E.IGNORED)
+    return None
+
+
+def check_agent(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.trust import DANGEROUS_SECTIONS
     from ziro.schemas.settings import AgentSettings
 
-    parsed, issues = _load(f, E.AGENT_YAML, E.FILE_IGNORED)
+    parsed, issues = load_file(f, E.AGENT_YAML, E.FILE_IGNORED, unreadable=E.FAILS)
     if parsed is None or parsed.data is None:
         return issues
     doc = copy.deepcopy(parsed.data)
     assert isinstance(doc, dict)
     issues += _drop_unusable_servers(f, parsed, doc, ("mcp",))
     if "guardrails" in doc:
-        doc["guardrails"] = with_backend_types(doc["guardrails"])
+        doc["guardrails"] = with_backend_types(doc["guardrails"], ctx.inherited_backend_types(f))
     for p in strict_problems(AgentSettings, doc):
+        top = _top_key_issue(f, parsed, p.loc, p.unknown_key)
+        if top is not None:
+            issues.append(top)
+            continue
         section = str(p.loc[0]) if p.loc else ""
-        if len(p.loc) == 1 and p.unknown_key:
-            issues.append(_issue(f, parsed, p.loc, "error", "unknown section", E.IGNORED))
-        else:
-            effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
-            issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
+        effect = E.section_effect(section, p.loc[1:], unknown_key=p.unknown_key)
+        issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
     if f.untrusted:
-        for section in sorted(DANGEROUS_SECTIONS & set(doc)):
+        for section in sorted(DANGEROUS_SECTIONS & {k for k in doc if isinstance(k, str)}):
             issues.append(_issue(f, parsed, (section,), "warning",
                                  f"{section} in an untrusted project", E.UNTRUSTED))
     return issues
 
 
-def check_split(f: ConfigFile, agents: set[str]) -> list[Issue]:
+def check_split(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.trust import DANGEROUS_PROJECT_FILES
     from ziro.schemas.sections import section_model
 
     assert f.section is not None
     not_mapping = E.PLUGINS_OFF if f.section == "plugins" else E.FILE_IGNORED
-    parsed, issues = _load(f, E.split_yaml_effect(f.section), not_mapping)
+    unreadable = E.PLUGINS_OFF if f.section == "plugins" else E.FAILS
+    parsed, issues = load_file(f, E.split_yaml_effect(f.section), not_mapping, unreadable)
     if parsed is not None and parsed.data is not None:
         data = copy.deepcopy(parsed.data)
         assert isinstance(data, dict)
         if f.section == "mcp":
             issues += _drop_unusable_servers(f, parsed, data, ())
-        checked = with_backend_types(data) if f.section == "guardrails" else data
+        checked = (with_backend_types(data, ctx.inherited_backend_types(f))
+                   if f.section == "guardrails" else data)
         for p in strict_problems(section_model(f.section), checked):
             effect = E.section_effect(f.section, p.loc, unknown_key=p.unknown_key)
             issues.append(_issue(f, parsed, p.loc, "error", p.message, effect))
@@ -107,22 +175,23 @@ def check_split(f: ConfigFile, agents: set[str]) -> list[Issue]:
     return issues
 
 
-def check_layer(f: ConfigFile, agents: set[str]) -> list[Issue]:
+def check_layer(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.schemas.settings import LayerSettings
 
-    parsed, issues = _load(f, E.LAYER_YAML, E.FILE_IGNORED)
+    parsed, issues = load_file(f, E.LAYER_YAML, E.FILE_IGNORED)
     if parsed is None or parsed.data is None:
         return issues
     doc = copy.deepcopy(parsed.data)
     assert isinstance(doc, dict)
     issues += _drop_unusable_servers(f, parsed, doc, ("mcp",))
     for p in strict_problems(LayerSettings, doc):
+        top = _top_key_issue(f, parsed, p.loc, p.unknown_key)
+        if top is not None:
+            issues.append(top)
+            continue
         section = str(p.loc[0]) if p.loc else ""
-        if len(p.loc) == 1 and p.unknown_key:
-            issues.append(_issue(f, parsed, p.loc, "error", "unknown section", E.IGNORED))
-        else:
-            issues.append(_issue(f, parsed, p.loc, "error", p.message,
-                                 E.layer_effect(section, unknown_key=p.unknown_key)))
+        issues.append(_issue(f, parsed, p.loc, "error", p.message,
+                             E.layer_effect(section, unknown_key=p.unknown_key)))
     if f.untrusted:
         for section in ("mcp", "skills"):
             if section in doc:
@@ -131,10 +200,10 @@ def check_layer(f: ConfigFile, agents: set[str]) -> list[Issue]:
     return issues
 
 
-def check_registry(f: ConfigFile, agents: set[str]) -> list[Issue]:
+def check_registry(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.agent_models import RegistrySpec
 
-    parsed, issues = _load(f, E.REGISTRY_DEFAULT, E.REGISTRY_DEFAULT)
+    parsed, issues = load_file(f, E.REGISTRY_DEFAULT, E.REGISTRY_DEFAULT)
     if parsed is None or parsed.data is None:
         return issues
     for p in strict_problems(RegistrySpec, parsed.data):
@@ -143,13 +212,13 @@ def check_registry(f: ConfigFile, agents: set[str]) -> list[Issue]:
     return issues
 
 
-def check_flavour(f: ConfigFile, agents: set[str]) -> list[Issue]:
+def check_flavour(f: ConfigFile, ctx: Context) -> list[Issue]:
     from ziro.core.flavours import FlavourSpec
     from ziro.core.settings_io import SECTION_MAP
     from ziro.schemas.lenient import validate_lenient
     from ziro.schemas.sections import section_model
 
-    parsed, issues = _load(f, E.FLAVOUR_YAML, E.FLAVOUR_YAML)
+    parsed, issues = load_file(f, E.FLAVOUR_YAML, E.FLAVOUR_YAML)
     if parsed is None or parsed.data is None:
         return issues
     data = parsed.data
@@ -169,21 +238,23 @@ def check_flavour(f: ConfigFile, agents: set[str]) -> list[Issue]:
                 issues.append(_issue(f, parsed, (group, key), "error", "expected a mapping", E.OVERLAY_IGNORED))
             else:
                 section = SECTION_MAP[fname]
+                # An overlay replaces the whole backends key, so a typeless
+                # backend in it gets the loader default (openai).
                 checked = with_backend_types(patch) if section == "guardrails" else patch
                 for p in strict_problems(section_model(section), checked):
                     issues.append(_issue(f, parsed, (group, key, *p.loc), "error", p.message, E.OVERLAY_VALUE))
     spec = validate_lenient(FlavourSpec, data, source=str(f.path))
-    missing = [a for a in spec.agents if a not in agents]
+    missing = [a for a in spec.agents if a not in ctx.agents]
     if missing:
         issues.append(_issue(f, parsed, ("agents",), "warning",
                              f"no such agent: {', '.join(missing)}", E.FLAVOUR_AGENT))
-    if (spec.default_agent or "default") not in agents:
+    if (spec.default_agent or "default") not in ctx.agents:
         issues.append(_issue(f, parsed, ("default_agent",), "warning",
                              f"no such agent: {spec.default_agent or 'default'}", E.FLAVOUR_AGENT))
     return issues
 
 
-def check_registry_default(f: ConfigFile, agents: set[str]) -> list[Issue]:
+def check_registry_default(f: ConfigFile, ctx: Context) -> list[Issue]:
     """The effective registry (the most specific one) names an existing agent."""
     from ziro.core.agent_models import RegistrySpec
     from ziro.schemas.lenient import validate_lenient
@@ -193,13 +264,25 @@ def check_registry_default(f: ConfigFile, agents: set[str]) -> list[Issue]:
     except (OSError, ValueError, yaml.YAMLError):
         return []
     spec = validate_lenient(RegistrySpec, parsed.data, source=str(f.path))
-    if spec.default in agents:
+    if spec.default in ctx.agents:
         return []
     return [_issue(f, parsed, ("default",), "warning",
                    f"no such agent: {spec.default}", E.REGISTRY_FALLBACK)]
 
 
-CHECKS: dict[str, Callable[[ConfigFile, set[str]], list[Issue]]] = {
+def dedupe(issues: list[Issue]) -> list[Issue]:
+    """One issue per place: a field typed as a union gets one error per variant."""
+    seen: set[tuple[str, int | None, str, str]] = set()
+    out: list[Issue] = []
+    for i in issues:
+        key = (i.file, i.line, i.path, i.severity)
+        if key not in seen:
+            seen.add(key)
+            out.append(i)
+    return out
+
+
+CHECKS: dict[str, Callable[[ConfigFile, Context], list[Issue]]] = {
     "agent": check_agent,
     "split": check_split,
     "layer": check_layer,

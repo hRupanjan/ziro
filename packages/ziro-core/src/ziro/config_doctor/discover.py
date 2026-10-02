@@ -20,6 +20,7 @@ class ConfigFile:
     section: str | None = None  # split files
     untrusted: bool = False  # in a project layer that is not trusted
     shadowed: bool = False  # split file whose section the same folder's settings.yaml defines
+    agent: str | None = None  # the agent folder this file belongs to
 
 
 def _sections_in(path: Path) -> set[str]:
@@ -49,9 +50,10 @@ def discover() -> tuple[list[ConfigFile], set[str]]:
             name = "user"
         risky = untrusted is not None and layer.resolve() == untrusted.resolve()
 
-        def add(kind: Kind, path: Path, section: str | None = None, shadowed: bool = False) -> None:
+        def add(kind: Kind, path: Path, section: str | None = None, shadowed: bool = False,
+                agent: str | None = None) -> None:
             if path.is_file():
-                files.append(ConfigFile(kind, path, name, section, risky, shadowed))
+                files.append(ConfigFile(kind, path, name, section, risky, shadowed, agent))
 
         add("layer", layer / "settings.yaml")
         for fname, section in sorted(SECTION_MAP.items()):
@@ -64,9 +66,11 @@ def discover() -> tuple[list[ConfigFile], set[str]]:
                     continue
                 agents.add(d.name)
                 defined = _sections_in(d / "settings.yaml")
-                add("agent", d / "settings.yaml")
+                add("agent", d / "settings.yaml", agent=d.name)
                 for fname, section in sorted(SECTION_MAP.items()):
-                    add("split", d / fname, section, shadowed=section in defined)
+                    # meta.yaml is always read; settings.yaml's meta only overlays it.
+                    shadowed = section in defined and section != "meta"
+                    add("split", d / fname, section, shadowed=shadowed, agent=d.name)
         froot = _flavours_root(layer)
         if froot.is_dir():
             for d in sorted(froot.iterdir()):

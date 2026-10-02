@@ -2,7 +2,6 @@
 with the loaders' own coercions still applied."""
 from __future__ import annotations
 
-import typing
 from collections.abc import Mapping
 from typing import NamedTuple
 
@@ -42,35 +41,17 @@ def strict_problems(model: type, data: object) -> list[Problem]:
     return []
 
 
-def _backend_tags() -> list[str]:
-    from ziro.guardrails.models import AnyBackendConfig
-
-    union = typing.get_args(AnyBackendConfig)[0]
-    return [str(cls.model_fields["type"].default) for cls in typing.get_args(union)]
-
-
-def with_backend_types(guardrails: object) -> object:
+def with_backend_types(guardrails: object, inherited: Mapping[str, str] | None = None) -> object:
     """A copy of a guardrails section where a backend without ``type`` gets the
-    first variant it fits (a layer overlay may leave ``type`` to a lower layer,
-    as the published schema allows), else ``openai``, the loader's default, so
-    its errors are reported against what the loader would use."""
+    type the runtime gives it: the same backend's type in a lower layer (layers
+    deep-merge before the loader fills a default), else ``openai``, the
+    loader's default. Its fields are then checked against that type."""
     if not isinstance(guardrails, Mapping) or not isinstance(guardrails.get("backends"), Mapping):
         return guardrails
-    from ziro.guardrails.models import AnyBackendConfig
-
-    adapter: TypeAdapter[object] = TypeAdapter(AnyBackendConfig)
-
-    def fits(cfg: dict) -> bool:
-        try:
-            adapter.validate_python(cfg, extra="forbid")
-        except Exception:  # noqa: BLE001
-            return False
-        return True
-
+    inherited = inherited or {}
     backends: dict = {}
     for name, cfg in guardrails["backends"].items():
         if isinstance(cfg, Mapping) and "type" not in cfg:
-            tag = next((t for t in _backend_tags() if fits({**cfg, "type": t})), "openai")
-            cfg = {**cfg, "type": tag}
+            cfg = {**cfg, "type": inherited.get(str(name), "openai")}
         backends[name] = cfg
     return {**guardrails, "backends": backends}
