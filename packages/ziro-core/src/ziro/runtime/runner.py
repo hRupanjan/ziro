@@ -1149,12 +1149,18 @@ class TurnRunner:
                 break
             if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
                 rounds += 1
+        import uuid
+
+        from ziro.graph.nodes import STEP_LIMIT_NOTICE_PREFIX
+
         notice = AIMessage(
             content=(
                 f"I stopped at the step limit for one turn after {rounds} tool rounds, "
                 "before finishing. The work above is saved in this thread. Say "
                 "\"continue\" and I'll pick up from here."
-            )
+            ),
+            # The prefix keeps it out of the model's input on later turns.
+            id=f"{STEP_LIMIT_NOTICE_PREFIX}{uuid.uuid4().hex}",
         )
         # Record the notice in the thread, as the agent's message. Returned only,
         # it showed on screen but the next turn's model never saw it and the

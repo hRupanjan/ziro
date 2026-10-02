@@ -36,6 +36,10 @@ _HARD_BUDGET_NUDGE = (
 # was seen failing the same way 4s later, so give the provider time to recover.
 _RETURNED_FAILURE_BACKOFF_S = (2.0, 5.0)
 
+# Message-id prefix of the runner's step-limit notice; the agent node leaves
+# these out of the model's input (see the clean_messages filter).
+STEP_LIMIT_NOTICE_PREFIX = "ziro-step-limit-"
+
 
 def _schema_bytes(tools: list) -> int:
     """Approximate JSON-schema size in bytes for the given tools (proxy for token cost)."""
@@ -434,6 +438,10 @@ def make_agent_node(
 
         # Strip malformed empty AI messages (persisted from prior API errors) so they
         # don't corrupt the conversation history sent to the provider.
+        # Step-limit notices (runner._recursion_limited_result) stay in the thread
+        # for the user and evals but never reach the model: a model that saw two
+        # of them in its own voice ended the next turn by writing a third, stopping
+        # work it had steps left for.
         clean_messages = [
             m
             for m in state["messages"]
@@ -442,6 +450,7 @@ def make_agent_node(
                 and not getattr(m, "content", None)
                 and not getattr(m, "tool_calls", None)
             )
+            and not str(getattr(m, "id", "") or "").startswith(STEP_LIMIT_NOTICE_PREFIX)
         ]
         # Native Anthropic STRICTLY requires every tool_use block to be answered by a
         # tool_result immediately after. An orphaned tool_call — an interrupted or
