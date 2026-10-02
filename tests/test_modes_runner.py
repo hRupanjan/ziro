@@ -20,6 +20,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ziro.modes.models import ModeSpec, ModesConfig
+from ziro.core.agent_models import ToolPolicy
+from ziro.tools.mcp_models import McpSelector
 
 
 def _modes(names: list[str], default: str | None = None, enabled: bool = True) -> ModesConfig:
@@ -54,10 +56,10 @@ class _FakeProfile:
         return {}
 
     def load_tool_policy(self):
-        return {"core_tools": []}
+        return ToolPolicy()
 
     def load_mcp_config(self):
-        return {}
+        return McpSelector()
 
     def load_fs_config(self):
         from ziro.fs.models import FsConfig

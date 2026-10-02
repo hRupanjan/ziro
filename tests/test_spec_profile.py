@@ -4,6 +4,7 @@ from __future__ import annotations
 from langchain_core.tools import tool
 
 from ziro.spec import AgentSpec, Guardrails, ToolConfig
+from ziro.tools.mcp_models import server_dicts
 
 
 @tool
@@ -61,8 +62,8 @@ def test_agent_config_from_spec_fields():
 def test_tool_policy_qualifies_tool_objects_into_core():
     p = _sp(AgentSpec(tools=ToolConfig(core=("rag:search_rag", echo), deferred=(echo,))))
     pol = p.load_tool_policy()
-    assert pol["core_tools"] == ["rag:search_rag", "custom:echo"]
-    assert (pol["search_k"], pol["max_active"], pol["denylist"]) == (5, 20, [])
+    assert pol.core_tools == ["rag:search_rag", "custom:echo"]
+    assert (pol.search_k, pol.max_active, pol.denylist) == (5, 20, [])
     entries = p.extra_tool_entries()
     assert entries == [(echo, "custom"), (echo, "custom")]
 
@@ -72,8 +73,8 @@ def test_defaults_never_read_project_yaml(tmp_path, monkeypatch):
     (tmp_path / "tool_policy.yaml").write_text("core_tools: [shell:run_shell]\nsearch_k: 99\n")
     monkeypatch.chdir(tmp_path)
     pol = _sp(AgentSpec()).load_tool_policy()
-    assert pol["core_tools"] == []
-    assert pol["search_k"] == 5
+    assert pol.core_tools == []
+    assert pol.search_k == 5
 
 
 def test_config_object_passthrough():
@@ -95,7 +96,7 @@ def test_config_object_passthrough():
     assert p.load_subagent_policy() is spawn
     assert p.load_hooks_config() is hooks
     assert p.load_memory_config() is mem
-    assert p.load_mcp_config() == {"servers": {"srv": {"transport": "sse"}}}
+    assert server_dicts(p.load_mcp_config().servers) == {"srv": {"transport": "sse"}}
 
 
 def test_library_defaults_when_omitted():
@@ -103,7 +104,7 @@ def test_library_defaults_when_omitted():
     assert p.load_compaction_config().enabled is True
     assert p.load_permissions().default_action == "allow"
     assert p.load_shell_config().enabled is False        # shell stays default-OFF
-    assert p.load_mcp_config() == {"servers": {}}
+    assert server_dicts(p.load_mcp_config().servers) == {}
     pol = p.load_policies()
     assert pol.input_rules == [] and pol.output_rules == []
 

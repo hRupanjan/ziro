@@ -37,8 +37,12 @@ def build_schemas() -> dict[str, JsonSchema]:
     ``.schema.json`` (``agent-settings``, ``sections/shell``, ...)."""
     # Guardrail backends are discriminated on ``type``, which a file may omit:
     # the loader defaults it to openai, and a partial overlay inherits it.
+    # Per-agent MCP servers are discriminated on ``transport``, which an agent
+    # overlay may omit (it deep-merges onto a lower layer's entry). The layer-root
+    # catalog replaces entries per id, so there a missing transport means stdio.
     agent_raw = accept_missing_discriminator(
-        AgentSettings.model_json_schema(mode="validation"), prop="type"
+        accept_missing_discriminator(AgentSettings.model_json_schema(mode="validation"), prop="type"),
+        prop="transport",
     )
     out: dict[str, JsonSchema] = {
         "agent-settings": finalize_schema(

@@ -23,14 +23,14 @@ def test_loader_equivalence_shipped_agents(agent_id):
     real_pol = real.load_tool_policy()
     spec_pol = sp.load_tool_policy()
     for key in ("core_tools", "search_k", "max_active", "denylist"):
-        assert spec_pol[key] == real_pol[key], key
+        assert getattr(spec_pol, key) == getattr(real_pol, key), key
 
     assert sp.load_policies() == real.load_policies()
     assert sp.load_compaction_config() == real.load_compaction_config()
     assert sp.load_permissions() == real.load_permissions()
     assert sp.load_subagent_policy() == real.load_subagent_policy()
     assert sp.load_hooks_config() == real.load_hooks_config()
-    assert sp.load_mcp_config()["servers"] == real.load_mcp_config()["servers"]
+    assert sp.load_mcp_config().servers == real.load_mcp_config().servers
     assert sp.load_memory_config() == real.load_memory_config()
 
     real_cfg = real.load_agent_config()

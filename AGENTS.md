@@ -157,9 +157,10 @@ persona + running compaction summary into the system prompt each call.
   `extra="ignore"`. Every config YAML writer goes through `settings_io.dump_config`, which writes the
   `yaml-language-server` modeline that `yaml.dump` would drop; `tests/test_config_writers.py`
   fails on a writer that bypasses it.
-  `meta`, `persona` and `registry.yaml` load through models in `ziro/core/agent_models.py` via
-  `validate_lenient` (bad value = default + a `ziro.config` warning, never a raise); `tools`, `mcp`,
-  `plugins`, `security`, `skills`, flavours and themes are still open placeholders. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
+  `meta`, `persona`, `tools`, `mcp` and `registry.yaml` load through models (`ziro/core/agent_models.py`,
+  `ziro/tools/mcp_models.py`) via `validate_lenient` (bad value = default + a `ziro.config` warning; an
+  MCP server with invalid `auth` is dropped whole). The MCP runtime still takes plain dicts:
+  `server_dicts()` converts. `plugins`, `security`, `skills`, flavours and themes are still open placeholders. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/

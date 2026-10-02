@@ -1,6 +1,7 @@
-"""Models for an agent's identity config: the ``meta`` and ``persona`` sections
-of ``agents/<id>/settings.yaml`` (legacy ``meta.yaml`` / ``agent_config.yaml``)
-and the ``agents/registry.yaml`` manifest.
+"""Models for an agent's identity and tool config: the ``meta``, ``persona`` and
+``tools`` sections of ``agents/<id>/settings.yaml`` (legacy ``meta.yaml`` /
+``agent_config.yaml`` / ``tool_policy.yaml``) and the ``agents/registry.yaml``
+manifest.
 
 These replaced plain-dict reads, so the coercions below reproduce what the dict
 code did (``bool(x)``, ``x or None``, a null read as unset). Loaders validate
@@ -39,6 +40,27 @@ _Text = Annotated[str, BeforeValidator(_text)]
 _OptionalText = Annotated[str | None, BeforeValidator(_optional)]
 # ``bool(x)``, not pydantic's parse: the string "false" has always been truthy.
 _Truthy = Annotated[bool, BeforeValidator(bool)]
+
+
+def _str_list(value: object) -> object:
+    # Restrictive lists must never be dropped: an empty denylist denies nothing
+    # and an empty allowlist exposes every tool. So every shape becomes strings:
+    # one string is one entry (it used to be iterated per character), a mapping
+    # gives its keys (the old ``set(value)``), and a stray item becomes text that
+    # matches no real name, so a bad entry still fails closed.
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set, dict)):
+        return [v if isinstance(v, str) else str(v) for v in value]
+    return [str(value)]
+
+
+# The schema advertises the accepted input shapes, not only the stored list.
+_StrList = Annotated[
+    list[str], BeforeValidator(_str_list, json_schema_input_type=list[str] | str | None)
+]
 
 
 class MetaConfig(BaseModel):
@@ -80,6 +102,29 @@ class PersonaConfig(BaseModel):
     fallback_messages: list[str] | str | None = Field(
         default=None,
         description="Reply used when the model returns nothing. One is picked at random from a list.",
+    )
+
+
+class ToolPolicy(BaseModel):
+    """An agent's ``tools`` section: what is bound every turn and how discovery behaves."""
+
+    core_tools: list[str] = Field(
+        default_factory=list,
+        description="Tools bound every turn: qualified names (rag:search_rag) or a whole "
+        "namespace (rag or rag:*).",
+    )
+    search_k: int = Field(default=5, description="Results returned by search_tools.")
+    max_active: int = Field(
+        default=20, description="Most tools loaded at once; the oldest is unloaded first."
+    )
+    denylist: _StrList = Field(
+        default_factory=list, description="Qualified tool names that discovery never offers."
+    )
+    soft_tool_round_budget: int | None = Field(
+        default=None, description="Tool rounds in one turn before the agent is nudged to wrap up."
+    )
+    hard_tool_round_budget: int | None = Field(
+        default=None, description="Tool rounds in one turn after which tools are withheld."
     )
 
 

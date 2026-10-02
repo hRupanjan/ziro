@@ -76,18 +76,23 @@ def finalize_schema(
     return out
 
 
-def _missing_discriminator(node: object, prop: str) -> object:
+_OVERLAY = "Overlay"
+
+
+def _missing_discriminator(node: object, prop: str, used: set[str]) -> object:
     if isinstance(node, list):
-        return [_missing_discriminator(item, prop) for item in node]
+        return [_missing_discriminator(item, prop, used) for item in node]
     if not isinstance(node, dict):
         return node
-    rebuilt = {k: _missing_discriminator(v, prop) for k, v in node.items()}
+    rebuilt = {k: _missing_discriminator(v, prop, used) for k, v in node.items()}
     disc = rebuilt.get("discriminator")
     mapping = disc.get("mapping") if isinstance(disc, dict) else None
     if isinstance(disc, dict) and disc.get("propertyName") == prop and isinstance(mapping, dict) and mapping:
+        refs = [ref for _, ref in sorted(mapping.items())]
+        used.update(refs)
         return {
             "if": {"not": {"required": [prop]}},
-            "then": {"anyOf": [{"$ref": ref} for _, ref in sorted(mapping.items())]},
+            "then": {"anyOf": [{"$ref": ref + _OVERLAY} for ref in refs]},
             "else": rebuilt,
         }
     return rebuilt
@@ -99,8 +104,21 @@ def accept_missing_discriminator(schema: JsonSchema, *, prop: str) -> JsonSchema
     discriminator to a lower layer (layers deep-merge before validation), and
     some loaders fill in a default; either way the file alone has no ``prop``.
     A key that no variant has is still rejected."""
-    out = _missing_discriminator(copy.deepcopy(schema), prop)
+    used: set[str] = set()
+    out = _missing_discriminator(copy.deepcopy(schema), prop, used)
     assert isinstance(out, dict)
+    # A variant that requires ``prop`` could never match an entry without it, so
+    # the entry is checked against copies with ``prop`` optional.
+    defs = out.setdefault("$defs", {})
+    for ref in sorted(used):
+        name = ref.rsplit("/", 1)[-1]
+        variant = copy.deepcopy(defs[name])
+        required = [r for r in variant.get("required", []) if r != prop]
+        if required:
+            variant["required"] = required
+        else:
+            variant.pop("required", None)
+        defs[name + _OVERLAY] = variant
     return out
 
 

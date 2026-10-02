@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from ziro.core.agent_models import ToolPolicy
+
 
 def test_rebuild_for_model_threads_provider(monkeypatch):
     import app.commands.session as s
@@ -141,4 +143,4 @@ class _FakeProfile:
         from ziro.core.retry import RetryConfig
         return RetryConfig(enabled=False)
     def load_tool_policy(self):
-        return {"core_tools": []}
+        return ToolPolicy()

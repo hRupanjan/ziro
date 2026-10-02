@@ -15,6 +15,7 @@ import pytest
 from ziro.queue.inflight import InflightBuffer
 from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
 from ziro.queue.worker import JobRegistry, WorkerPool
+from ziro.tools.mcp_models import McpSelector
 
 
 # --------------------------------------------------------------------------- #
@@ -173,7 +174,7 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
             self.provider = None
 
         def load_mcp_config(self):
-            return {}
+            return McpSelector()
 
         def load_attachment_config(self):
             return object()
@@ -248,7 +249,7 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
             self.provider = None
 
         def load_mcp_config(self):
-            return {}
+            return McpSelector()
 
         def load_attachment_config(self):
             return object()
@@ -587,7 +588,7 @@ class _GateProfile:
         self._gate = gate
 
     def load_mcp_config(self):
-        return {}
+        return McpSelector()
 
     def load_attachment_config(self):
         return object()
@@ -722,3 +723,36 @@ async def test_run_one_mcp_merge_receives_gate_filtered_active_ids(monkeypatch):
     assert calls["merge_active_ids"] == {"cc/x"}
     # Sanity: the job still ran to completion with the spied merge in place.
     assert "researcher" in captured
+
+
+class _CatalogProfile(_GateProfile):
+    def load_mcp_config(self):
+        return McpSelector(enable=["cat"])
+
+
+async def test_run_one_mcp_includes_catalog_servers(monkeypatch):
+    """A background job builds its MCP set like TurnRunner: catalog servers the
+    agent enables are included, not only its inline ones."""
+    import ziro.plugins.discovery as disc_mod
+    from ziro.spec import PluginConfig
+
+    calls: dict = {}
+
+    def _spy_merge(mcp_config, *, headless=False, active_ids=None):
+        calls["cfg"] = mcp_config
+        return mcp_config
+
+    monkeypatch.setattr(disc_mod, "effective_active_ids", lambda tid, *, gate=None: set())
+    monkeypatch.setattr(disc_mod, "merge_plugin_mcp_servers", _spy_merge)
+    monkeypatch.setattr(
+        "ziro.tools.mcp_catalog.load_mcp_catalog", lambda: {"cat": {"transport": "sse", "url": "u"}}
+    )
+    _patch_run_one_pipeline(monkeypatch, lambda aid: _CatalogProfile(aid, PluginConfig(enabled=False)))
+
+    store = FakeStore()
+    pool = WorkerPool(QueueConfig(enabled=True, workers=1, max_depth=8), JobRegistry(store), store=store, checkpointer=None)
+    await pool.start("u1")
+    await pool.submit(user_id="u1", agent_id="researcher", message="hello")
+    await pool.drain()
+
+    assert "cat" in calls["cfg"]["servers"]

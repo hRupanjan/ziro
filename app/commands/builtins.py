@@ -925,8 +925,10 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
 
             active = effective_active_ids(
                 getattr(session, "thread_id", None), gate=_session_gate(session))
+            from ziro.tools.mcp_catalog import resolve_agent_mcp
+
             merged = merge_plugin_mcp_servers(
-                prof.load_mcp_config(), headless=headless, active_ids=active)
+                resolve_agent_mcp(prof), headless=headless, active_ids=active)
             try:
                 added, removed = await mgr.sync_servers(merged)
                 if added or removed:

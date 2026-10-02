@@ -13,8 +13,9 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ziro.core.agent_models import PersonaConfig
+from ziro.core.agent_models import PersonaConfig, ToolPolicy
 from ziro.spec import AgentSpec
+from ziro.tools.mcp_models import McpSelector, validate_mcp
 
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
@@ -84,18 +85,15 @@ class SpecProfile:
             fallback_messages=list(s.fallback_messages) or None,
         )
 
-    def load_tool_policy(self) -> dict:
+    def load_tool_policy(self) -> ToolPolicy:
         t = self.spec.tools
         core = [
             entry if isinstance(entry, str) else f"{CUSTOM_NAMESPACE}:{entry.name}"
             for entry in t.core
         ]
-        return {
-            "core_tools": core,
-            "search_k": t.search_k,
-            "max_active": t.max_active,
-            "denylist": list(t.denylist),
-        }
+        return ToolPolicy(
+            core_tools=core, search_k=t.search_k, max_active=t.max_active, denylist=list(t.denylist)
+        )
 
     def extra_tool_entries(self) -> "list[tuple[BaseTool, str]]":
         t = self.spec.tools
@@ -153,8 +151,10 @@ class SpecProfile:
 
     # ---- policy objects: spec override or library default ------------------
 
-    def load_mcp_config(self) -> dict:
-        return {"servers": dict(self.spec.mcp_servers or {})}
+    def load_mcp_config(self) -> McpSelector:
+        return validate_mcp(
+            McpSelector, {"servers": dict(self.spec.mcp_servers or {})}, source="AgentSpec.mcp_servers"
+        )
 
     def load_compaction_config(self) -> "CompactionConfig":
         if self.spec.compaction is not None:

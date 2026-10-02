@@ -14,7 +14,7 @@ from ziro.schemas.finalize import schema_url
 from ziro.schemas.settings import AgentSettings, LayerSettings
 
 ZIRO = Path(__file__).resolve().parents[1] / "packages" / "ziro-core" / "src" / "ziro"
-PLACEHOLDER_SECTIONS = ["tools", "mcp", "plugins"]
+PLACEHOLDER_SECTIONS = ["plugins"]
 
 
 @pytest.fixture(scope="module")
@@ -77,7 +77,7 @@ def test_placeholder_sections_accept_any_keys(schemas: dict[str, dict]) -> None:
     for section in PLACEHOLDER_SECTIONS:
         assert v.is_valid({section: {"anything": {"nested": [1, "x"]}}}), section
     lv = _validator(schemas, "layer-settings")
-    for section in ["security", "skills", "mcp"]:
+    for section in ["security", "skills"]:
         assert lv.is_valid({section: {"anything": 1}}), section
 
 
@@ -160,3 +160,60 @@ def test_partial_overlay_backend_without_type(schemas: dict[str, dict]) -> None:
     v = _validator(schemas, "agent-settings")
     assert v.is_valid({"guardrails": {"backends": {"regex_injection": {"detect_base64": False}}}})
     assert not v.is_valid({"guardrails": {"backends": {"regex_injection": {"detect_base64x": False}}}})
+
+
+def test_tools_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"tools": {"core_tools": ["rag"], "denylist": "web:web_fetch"}})
+    assert not v.is_valid({"tools": {"core_tool": ["rag"]}})
+
+
+def test_mcp_server_entry_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    ok = {"transport": "streamable_http", "url": "https://x", "headers": {"A": "b"}}
+    assert v.is_valid({"mcp": {"enable": ["gh*"], "servers": {"g": ok}}})
+    assert not v.is_valid({"mcp": {"servers": {"g": {**ok, "header": {}}}}})
+    assert not v.is_valid({"mcp": {"servers": {"g": {"transport": "grpc"}}}})
+    assert not v.is_valid({"mcp": {"servers": {"g": {"transport": "stdio", "url": "u"}}}})
+    assert not v.is_valid({"mcp": {"enabel": ["x"]}})
+
+
+def test_server_overlay_without_transport_validates(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"mcp": {"servers": {"github-pat": {"enabled": False}}}})
+    assert v.is_valid({"mcp": {"servers": {"s": {"command": "npx", "args": ["-y", "x"]}}}})
+
+
+def test_env_token_in_non_string_field(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    srv = {"transport": "sse", "url": "u", "timeout_s": "${MCP_TIMEOUT}", "enabled": "${GH_ON}"}
+    assert v.is_valid({"mcp": {"servers": {"s": srv}}})
+    assert not v.is_valid({"mcp": {"servers": {"s": {**srv, "timeout_s": "soon"}}}})
+
+
+def test_layer_catalog_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "layer-settings")
+    assert v.is_valid({"mcp": {"servers": {"g": {"transport": "sse", "url": "u"}}}})
+    assert not v.is_valid({"mcp": {"servers": {"g": {"transport": "sse", "ulr": "u"}}}})
+    assert not v.is_valid({"mcp": {"enable": ["x"]}})  # a selector key at the layer root
+
+
+def test_wrapper_for_split_mcp_file(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "sections/mcp")
+    assert v.is_valid({"servers": {"s": {"command": "c"}}})
+    assert not v.is_valid({"server": {}})
+
+
+def test_remote_server_overlay_without_transport_validates(schemas: dict[str, dict]) -> None:
+    # The natural project overlay of the bundled github-pat server.
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"mcp": {"servers": {"github-pat": {"headers": {"Authorization": "Bearer ${T}"}}}}})
+    assert v.is_valid({"mcp": {"servers": {"github-pat": {"url": "https://y"}}}})
+    assert not v.is_valid({"mcp": {"servers": {"github-pat": {"heders": {}}}}})
+
+
+def test_catalog_entry_without_transport_is_stdio(schemas: dict[str, dict]) -> None:
+    # Catalog entries replace per id (no deep merge), so a missing transport means stdio.
+    v = _validator(schemas, "layer-settings")
+    assert v.is_valid({"mcp": {"servers": {"s": {"command": "npx"}}}})
+    assert not v.is_valid({"mcp": {"servers": {"s": {"url": "https://y"}}}})

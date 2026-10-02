@@ -608,7 +608,7 @@ class TurnRunner:
         spawn_ctx = SpawnContext(
             llm=llm, store=self._store, checkpointer=self._checkpointer,
             registry=self._registry,
-            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+            parent_core=list(self.profile.load_tool_policy().core_tools),
             runner=hook_runner,
             # Phase 2 completion push. A STABLE bound method is captured here (this
             # build runs on the bg thread, before attach_runner can set the actual

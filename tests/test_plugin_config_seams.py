@@ -4,6 +4,8 @@ import asyncio
 import pytest
 
 from ziro.spec import PluginConfig
+from ziro.core.agent_models import ToolPolicy
+from ziro.tools.mcp_models import McpSelector
 
 
 class _FakeProfile:
@@ -521,8 +523,8 @@ def test_rebuild_for_agent_forwards_the_new_profiles_gate_to_mcp_merge(monkeypat
     new_gate = PluginConfig(enabled=False)
     new_profile = _FakeProfile(new_gate)
     new_profile.agent_id = "researcher"
-    new_profile.load_mcp_config = lambda: {}
-    new_profile.load_tool_policy = lambda: {"core_tools": []}
+    new_profile.load_mcp_config = lambda: McpSelector()
+    new_profile.load_tool_policy = lambda: ToolPolicy()
     new_profile.load_attachment_config = lambda: None
 
     monkeypatch.setattr("ziro.core.agent_profiles.get_agent_profile", lambda aid: new_profile)
@@ -600,7 +602,7 @@ def test_resync_plugin_mcp_forwards_the_session_gate(monkeypatch):
     gate = PluginConfig(enabled=False)
     s = object.__new__(sess_mod.ChatSession)
     s.mcp_manager = _Mgr()
-    s.profile = types.SimpleNamespace(load_mcp_config=lambda: {})
+    s.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector())
     s.thread_id = "u_default_abcd1234"
     s.plugin_gate = gate
 
@@ -640,7 +642,7 @@ def test_plugin_hotload_coro_forwards_the_repl_sessions_gate(monkeypatch):
 
     gate = PluginConfig(enabled=False)
     session = types.SimpleNamespace(
-        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: {}),
+        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: McpSelector()),
         thread_id="t1", interactive=True, commands=None, plugin_gate=gate,
     )
 
@@ -682,7 +684,7 @@ def test_plugin_hotload_coro_forwards_the_tui_runners_gate(monkeypatch):
 
     gate = PluginConfig(enabled=True, deny=("cc/*",))
     session = types.SimpleNamespace(
-        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: {}),
+        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: McpSelector()),
         thread_id="t1", interactive=True, commands=None,
         runner=types.SimpleNamespace(plugin_gate=gate),
     )
@@ -916,3 +918,87 @@ def test_no_config_anywhere_yields_todays_active_set(monkeypatch):
     ungated = disc.effective_active_ids("t1")
     gated_by_unset = disc.effective_active_ids("t1", gate=PC())
     assert ungated == gated_by_unset == {"cc/alpha"}
+
+
+_CATALOG = {"cat": {"transport": "sse", "url": "u"}}
+
+
+def test_rebuild_for_agent_includes_catalog_servers(monkeypatch):
+    """The REPL agent switch builds its MCP set like TurnRunner: catalog servers
+    the agent enables are connected, not only its inline ones."""
+    import app.commands.session as sess_mod
+    from app.commands.session import ChatSession
+
+    new_profile = _FakeProfile(PluginConfig(enabled=False))
+    new_profile.agent_id = "researcher"
+    new_profile.load_mcp_config = lambda: McpSelector(enable=["cat"])
+    new_profile.load_tool_policy = lambda: ToolPolicy()
+    new_profile.load_attachment_config = lambda: None
+
+    monkeypatch.setattr("ziro.core.agent_profiles.get_agent_profile", lambda aid: new_profile)
+    monkeypatch.setattr("ziro.core.config.get_agent_llm", lambda p, reasoning_effort=None: object())
+    monkeypatch.setattr("ziro.tools.bootstrap.build_local_registry", lambda store, profile: object())
+    monkeypatch.setattr("ziro.tools.bootstrap.register_subagent_tools", lambda *a, **k: None)
+    monkeypatch.setattr("ziro.subagents.orchestrator.SpawnContext", lambda **kw: object())
+    monkeypatch.setattr(sess_mod, "build_graph", lambda *a, **k: object())
+    monkeypatch.setattr("ziro.tools.mcp_catalog.load_mcp_catalog", lambda: dict(_CATALOG))
+
+    seen: dict = {}
+
+    class _FakeMcpManager:
+        def __init__(self, registry, cfg):
+            seen["cfg"] = cfg
+
+        async def connect_all(self):
+            return None
+
+    monkeypatch.setattr("ziro.tools.mcp_manager.McpManager", _FakeMcpManager)
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", lambda tid, *, gate=None: set())
+    monkeypatch.setattr(
+        "ziro.plugins.discovery.merge_plugin_mcp_servers",
+        lambda cfg, *, headless=False, active_ids=None: cfg,
+    )
+
+    session = ChatSession(
+        user_id="u1", profile=_FakeProfile(PluginConfig(enabled=False)), thread_id="t1",
+        store=object(), checkpointer=object(),
+    )
+    asyncio.run(session.rebuild_for_agent("researcher"))
+    assert "cat" in seen["cfg"]["servers"]
+
+
+def test_plugin_hotload_coro_keeps_catalog_servers(monkeypatch):
+    """A /plugins hot-load reconcile must not drop catalog servers: the set it
+    syncs to includes them, so sync_servers never disconnects them."""
+    import types
+
+    import app.commands.builtins as b
+    import skills.loader as loader
+
+    monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", lambda tid, *, gate=None: set())
+    monkeypatch.setattr(
+        "ziro.plugins.discovery.merge_plugin_mcp_servers",
+        lambda cfg, *, headless=False, active_ids=None: cfg,
+    )
+    monkeypatch.setattr("ziro.tools.mcp_catalog.load_mcp_catalog", lambda: dict(_CATALOG))
+
+    synced: dict = {}
+
+    class _Mgr:
+        async def sync_servers(self, cfg):
+            synced["cfg"] = cfg
+            return ([], [])
+
+    session = types.SimpleNamespace(
+        mcp_manager=_Mgr(),
+        profile=types.SimpleNamespace(load_mcp_config=lambda: McpSelector(enable=["cat"])),
+        thread_id="t1", interactive=True, commands=None, plugin_gate=PluginConfig(enabled=False),
+    )
+
+    class _MuteConsole:
+        def print(self, *a, **k):
+            pass
+
+    asyncio.run(b._plugin_hotload_coro(session, _MuteConsole()))
+    assert "cat" in synced["cfg"]["servers"]

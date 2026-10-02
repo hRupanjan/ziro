@@ -51,7 +51,7 @@ def _enumerate_children(policy: SpawnPolicy) -> str:
         # Name the child's tools: a description alone let the parent send local
         # file reads to scout (web-only), which could not do them.
         try:
-            tools = [t.split(":")[-1] for t in p.load_tool_policy().get("core_tools", [])]
+            tools = [t.split(":")[-1] for t in p.load_tool_policy().core_tools]
         except Exception:  # noqa: BLE001 -- a malformed child file must not hide the menu
             tools = []
         suffix = f" [tools: {', '.join(tools)}]" if tools else ""

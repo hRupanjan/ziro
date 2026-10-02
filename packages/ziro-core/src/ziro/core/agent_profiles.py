@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
+    from ziro.tools.mcp_models import McpSelector
     from ziro.websearch.models import WebSearchConfig
 
 from ziro.core.paths import (
@@ -59,7 +60,7 @@ from ziro.core.paths import (
     project_config_dir,
     resolve_config_layers,
 )
-from ziro.core.agent_models import PersonaConfig, RegistrySpec, parse_meta
+from ziro.core.agent_models import PersonaConfig, RegistrySpec, ToolPolicy, parse_meta
 from ziro.schemas.lenient import logger as _config_log
 from ziro.schemas.lenient import validate_lenient
 
@@ -311,30 +312,27 @@ class AgentProfile:
         sec = self._section("persona", skip_unreadable=True)
         return load_agent_config(data=sec) if sec is not None else load_agent_config()
 
-    def load_tool_policy(self) -> dict:
+    def load_tool_policy(self) -> ToolPolicy:
         """Tool policy. A subagent ``*.agent.md`` declares its allowed surface in
         frontmatter via ``tools`` (qualified names and/or ``ns:*``) and/or
         ``namespaces`` (bare namespace names); both feed ``core_tools`` and are
-        expanded against the registry at bind time. Otherwise ``tool_policy.yaml``."""
+        expanded against the registry at bind time. Otherwise the ``tools`` section."""
         if self.agent_md_path is not None:
             from ziro.core.agent_md import parse_agent_md
 
-            frontmatter, _ = parse_agent_md(self.agent_md_path)
-            core = list(frontmatter.get("tools", []) or [])
-            core += list(frontmatter.get("namespaces", []) or [])
-            return {
-                "core_tools": core,
-                "search_k": int(frontmatter.get("search_k", 5)),
-                "max_active": int(frontmatter.get("max_active", 20)),
-                "denylist": list(frontmatter.get("denylist", []) or []),
-                "soft_tool_round_budget": frontmatter.get("soft_tool_round_budget"),
-                "hard_tool_round_budget": frontmatter.get("hard_tool_round_budget"),
+            fm, _ = parse_agent_md(self.agent_md_path)
+            raw = {
+                k: fm[k]
+                for k in ("search_k", "max_active", "denylist", "soft_tool_round_budget", "hard_tool_round_budget")
+                if k in fm
             }
+            raw["core_tools"] = list(fm.get("tools", []) or []) + list(fm.get("namespaces", []) or [])
+            return validate_lenient(ToolPolicy, raw, source=self.agent_md_path.name)
         from ziro.core.config import load_tool_policy
 
         return self._cfg("tools", "tool_policy.yaml", load_tool_policy)
 
-    def load_mcp_config(self) -> dict:
+    def load_mcp_config(self) -> "McpSelector":
         from ziro.core.config import load_mcp_config
 
         return self._cfg("mcp", "mcp_servers.yaml", load_mcp_config)
