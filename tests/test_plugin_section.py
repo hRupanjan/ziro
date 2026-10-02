@@ -52,6 +52,7 @@ def test_data_and_overrides(tmp_path: Path) -> None:
     assert load_plugin_config(data={"enabled": True}, overrides={"deny": ["x"]}) == PluginConfig(
         enabled=True, deny=("x",)
     )
+
 def test_yaml_error_in_settings_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     from ziro.core import agent_profiles as ap
     from ziro.plugins.discovery import _resolve_plugin_gate, apply_plugin_gate
@@ -76,3 +77,20 @@ def test_raising_loader_fails_closed() -> None:
             raise RuntimeError("boom")
 
     assert _resolve_plugin_gate(_Broken()) == PluginConfig(enabled=False)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ("allow:\n", PluginConfig()),
+        ("allow: null\n", PluginConfig()),
+        ("enabled: true\ndeny:\n", PluginConfig(enabled=True)),
+        ("preapproved_marketplaces:\n", PluginConfig()),
+    ],
+)
+def test_null_list_is_empty_not_invalid(tmp_path: Path, body: str, expected: PluginConfig) -> None:
+    # A list emptied by commenting out its last item reads as null; it always meant "none".
+    p = tmp_path / "plugin_config.yaml"
+    p.write_text(body, encoding="utf-8")
+    assert load_plugin_config(p) == expected
+    assert load_plugin_config(data={"allow": None}) == PluginConfig()

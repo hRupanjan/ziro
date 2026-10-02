@@ -1634,20 +1634,34 @@
       "additionalProperties": false,
       "properties": {
         "allow": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "Plugin id globs this agent may use.",
-          "items": {
-            "type": "string"
-          },
-          "title": "Allow",
-          "type": "array"
+          "title": "Allow"
         },
         "deny": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "Plugin id globs this agent never uses; deny wins over allow.",
-          "items": {
-            "type": "string"
-          },
-          "title": "Deny",
-          "type": "array"
+          "title": "Deny"
         },
         "enabled": {
           "anyOf": [
@@ -1663,12 +1677,19 @@
           "title": "Enabled"
         },
         "preapproved_marketplaces": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "Marketplace URLs registered as fetch origins. Consent and trust still apply.",
-          "items": {
-            "type": "string"
-          },
-          "title": "Preapproved Marketplaces",
-          "type": "array"
+          "title": "Preapproved Marketplaces"
         }
       },
       "title": "PluginsSection",

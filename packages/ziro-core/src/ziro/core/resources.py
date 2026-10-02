@@ -79,7 +79,7 @@ class SecurityConfig(BaseModel):
     fs_deny_paths: _StrList = Field(
         default_factory=list,
         description="Path globs added to the built-in fs deny list for every agent. "
-        "A layer can only add entries, never remove one.",
+        "The built-in entries can never be removed; a higher layer's list replaces a lower one's.",
     )
 
 

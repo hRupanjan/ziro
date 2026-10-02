@@ -232,3 +232,13 @@ def test_no_open_sections_left(schemas: dict[str, dict]) -> None:
     for model in (AgentSettings, LayerSettings):
         for name, field in model.model_fields.items():
             assert "Any" not in str(field.annotation), name
+
+
+def test_plugins_null_list_validates(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"plugins": {"enabled": True, "deny": None}})
+
+
+def test_fs_deny_description_is_accurate(schemas: dict[str, dict]) -> None:
+    desc = schemas["layer-settings"]["$defs"]["SecurityConfig"]["properties"]["fs_deny_paths"]["description"]
+    assert "never remove" not in desc

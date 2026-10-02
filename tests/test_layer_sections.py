@@ -1,7 +1,6 @@
 """security / skills layer sections: same values as the dict reads."""
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
 import pytest
@@ -29,10 +28,6 @@ def test_ref_extensions_characterization(tmp_path: Path, monkeypatch: pytest.Mon
     _layer(tmp_path, monkeypatch, {"skills": {"ref_extensions": exts}})
     raw = exts if isinstance(exts, list) else list(R.DEFAULT_SKILL_REF_EXTENSIONS)
     assert R.skill_ref_extensions() == frozenset(R._normalise_ext(e) for e in raw)
-
-
-def _messages(caplog: pytest.LogCaptureFixture) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.name == "ziro.config"]
 
 
 @pytest.mark.parametrize(
