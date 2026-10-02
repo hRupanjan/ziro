@@ -14,7 +14,7 @@ from ziro.schemas.finalize import schema_url
 from ziro.schemas.settings import AgentSettings, LayerSettings
 
 ZIRO = Path(__file__).resolve().parents[1] / "packages" / "ziro-core" / "src" / "ziro"
-PLACEHOLDER_SECTIONS = ["meta", "persona", "tools", "mcp", "plugins"]
+PLACEHOLDER_SECTIONS = ["tools", "mcp", "plugins"]
 
 
 @pytest.fixture(scope="module")
@@ -109,8 +109,49 @@ def test_bundled_split_file_validates(schemas: dict[str, dict]) -> None:
 
 
 def test_placeholder_files_are_open(schemas: dict[str, dict]) -> None:
-    for name in ["flavour", "registry"]:
-        assert _validator(schemas, name).is_valid({"anything": 1}), name
+    assert _validator(schemas, "flavour").is_valid({"anything": 1})
+
+
+def test_meta_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"meta": {"name": "A", "enabled": True, "model": None, "retry": {"max_attempts": 2}}})
+    assert not v.is_valid({"meta": {"nmae": "A"}})
+    assert not v.is_valid({"meta": {"enabled": "yes"}})
+    assert not v.is_valid({"meta": {"retry": {"max_atempts": 2}}})
+
+
+def test_persona_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"persona": {"intro": "i", "fallback_messages": ["a"]}})
+    assert v.is_valid({"persona": {"fallback_messages": "one"}})
+    assert not v.is_valid({"persona": {"sytem_prompt": "x"}})
+    assert not v.is_valid({"persona": {"fallback_messages": [1]}})
+
+
+def test_meta_and_persona_wrappers(schemas: dict[str, dict]) -> None:
+    assert _validator(schemas, "sections/meta").is_valid({"name": "A"})
+    assert not _validator(schemas, "sections/meta").is_valid({"nmae": "A"})
+    assert not _validator(schemas, "sections/persona").is_valid({"sytem_prompt": "x"})
+
+
+def test_registry_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "registry")
+    assert v.is_valid({"default": "coder"})
+    assert v.is_valid({})
+    assert not v.is_valid({"defualt": "coder"})
+    assert not v.is_valid({"default": 7})
+
+
+def test_bundled_registry_validates(schemas: dict[str, dict]) -> None:
+    doc = yaml.safe_load((ZIRO / "agents" / "registry.yaml").read_text(encoding="utf-8"))
+    assert list(_validator(schemas, "registry").iter_errors(doc)) == []
+
+
+def test_init_meta_validates(schemas: dict[str, dict]) -> None:
+    # `ziro init` writes `model: null`; a scaffolded file must not be flagged.
+    from app.cli.init import _meta_dict
+
+    assert _validator(schemas, "sections/meta").is_valid(_meta_dict("my-agent"))
 
 
 def test_partial_overlay_backend_without_type(schemas: dict[str, dict]) -> None:

@@ -758,6 +758,89 @@
       "title": "MemoryConfig",
       "type": "object"
     },
+    "MetaConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "One line shown in the agent picker.",
+          "title": "Description",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "description": "A disabled agent is hidden from the picker and cannot be selected.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Model id, or a tier token such as ${PLANNING_MODEL}. Unset uses the provider's default model from the environment.",
+          "title": "Model"
+        },
+        "name": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Display name. Defaults to the agent's folder name.",
+          "title": "Name"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "LLM provider id. Unset uses ZIRO_LLM_PROVIDER, else openrouter.",
+          "title": "Provider"
+        },
+        "reasoning_effort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "high, medium, low or \"off\". Quote \"off\": bare off is YAML false and reads as unset. Unset uses the environment default.",
+          "title": "Reasoning Effort"
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetryConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Retry policy for this agent's provider calls."
+        }
+      },
+      "title": "MetaConfig",
+      "type": "object"
+    },
     "ModeSpec": {
       "additionalProperties": false,
       "properties": {
@@ -967,6 +1050,50 @@
         }
       },
       "title": "PermissionPolicy",
+      "type": "object"
+    },
+    "PersonaConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "fallback_messages": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Reply used when the model returns nothing. One is picked at random from a list.",
+          "title": "Fallback Messages"
+        },
+        "intro": {
+          "default": "",
+          "description": "Opening identity line of the system prompt.",
+          "title": "Intro",
+          "type": "string"
+        },
+        "soul_prompt": {
+          "default": "",
+          "description": "Short description of the agent's character.",
+          "title": "Soul Prompt",
+          "type": "string"
+        },
+        "system_prompt": {
+          "default": "",
+          "description": "Instructions appended to the system prompt under 'Additional Instructions'.",
+          "title": "System Prompt",
+          "type": "string"
+        }
+      },
+      "title": "PersonaConfig",
       "type": "object"
     },
     "PolicyConfig": {
@@ -1275,6 +1402,50 @@
         }
       },
       "title": "RegexInjectionConfig",
+      "type": "object"
+    },
+    "RetryConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "base_delay": {
+          "default": 1.0,
+          "title": "Base Delay",
+          "type": "number"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "exponential_jitter": {
+          "default": true,
+          "title": "Exponential Jitter",
+          "type": "boolean"
+        },
+        "max_attempts": {
+          "default": 3,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "max_delay": {
+          "default": 20.0,
+          "title": "Max Delay",
+          "type": "number"
+        },
+        "max_elapsed": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 60.0,
+          "title": "Max Elapsed"
+        }
+      },
+      "title": "RetryConfig",
       "type": "object"
     },
     "ShellConfig": {
@@ -1962,15 +2133,13 @@
     "meta": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/MetaConfig"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Meta"
+      "default": null
     },
     "modes": {
       "anyOf": [
@@ -1997,15 +2166,13 @@
     "persona": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/PersonaConfig"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Persona"
+      "default": null
     },
     "plugins": {
       "anyOf": [

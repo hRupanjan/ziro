@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
+    from ziro.core.agent_models import PersonaConfig
     from ziro.compaction.models import CompactionConfig
     from ziro.core.agent_profiles import AgentProfile
     from ziro.guardrails.models import PolicyConfig
@@ -50,26 +51,25 @@ class _FolderProfile:
     """
 
     def __init__(self, folder: Path) -> None:
-        import yaml
-
         self._folder = folder
-        meta: dict = {}
+        from ziro.core.agent_models import parse_meta
+        from ziro.core.agent_profiles import _read_yaml
+
         meta_path = folder / "meta.yaml"
-        if meta_path.exists():
-            with meta_path.open() as f:
-                meta = yaml.safe_load(f) or {}
+        raw = _read_yaml(meta_path) if meta_path.exists() else None
+        meta = parse_meta(raw, source=str(meta_path))
         self.agent_id = folder.name
-        self.name = str(meta.get("name", folder.name))
-        self.description = str(meta.get("description", ""))
-        self.enabled = bool(meta.get("enabled", True))
-        self.model = meta.get("model") or None
-        self.provider = meta.get("provider") or None
-        self.reasoning_effort = meta.get("reasoning_effort") or None
+        self.name = meta.name or folder.name
+        self.description = meta.description
+        self.enabled = meta.enabled
+        self.model = meta.model
+        self.provider = meta.provider
+        self.reasoning_effort = meta.reasoning_effort
 
     def _path(self, filename: str) -> Path:
         return self._folder / filename
 
-    def load_agent_config(self) -> dict:
+    def load_agent_config(self) -> "PersonaConfig":
         from ziro.core.config import load_agent_config
 
         return load_agent_config(self._path("agent_config.yaml"))
@@ -169,10 +169,10 @@ def from_profile(profile: _AnyProfile) -> "AgentSpec":
         name=profile.agent_id,
         description=profile.description,
         llm=profile.model,
-        system_prompt=cfg.get("system_prompt"),
-        soul_prompt=cfg.get("soul_prompt"),
-        intro=cfg.get("intro"),
-        fallback_messages=tuple(cfg.get("fallback_messages", []) or []),
+        system_prompt=cfg.system_prompt or None,
+        soul_prompt=cfg.soul_prompt or None,
+        intro=cfg.intro or None,
+        fallback_messages=tuple(cfg.fallback_messages or []),
         tools=ToolConfig(
             core=tuple(pol.get("core_tools", [])),
             search_k=int(pol.get("search_k", 5)),

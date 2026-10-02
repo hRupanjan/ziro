@@ -36,12 +36,8 @@ def test_loader_equivalence_shipped_agents(agent_id):
     real_cfg = real.load_agent_config()
     spec_cfg = sp.load_agent_config()
     for key in ("system_prompt", "soul_prompt", "intro"):
-        assert spec_cfg.get(key) == real_cfg.get(key) or (
-            not spec_cfg.get(key) and not real_cfg.get(key)
-        ), key
-    assert list(spec_cfg.get("fallback_messages", [])) == list(
-        real_cfg.get("fallback_messages", []) or []
-    )
+        assert getattr(spec_cfg, key) == getattr(real_cfg, key), key
+    assert list(spec_cfg.fallback_messages or []) == list(real_cfg.fallback_messages or [])
 
 
 def test_loader_carries_identity_and_model():

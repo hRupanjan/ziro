@@ -50,11 +50,12 @@ def test_adapter_object_llm_means_no_model_id():
 def test_agent_config_from_spec_fields():
     p = _sp(AgentSpec(system_prompt="SP", soul_prompt="SOUL", intro="INTRO",
                       fallback_messages=("fb1",)))
-    assert p.load_agent_config() == {
-        "system_prompt": "SP", "soul_prompt": "SOUL", "intro": "INTRO",
-        "fallback_messages": ["fb1"],
-    }
-    assert _sp(AgentSpec()).load_agent_config() == {}
+    cfg = p.load_agent_config()
+    assert (cfg.system_prompt, cfg.soul_prompt, cfg.intro, cfg.fallback_messages) == (
+        "SP", "SOUL", "INTRO", ["fb1"],
+    )
+    empty = _sp(AgentSpec()).load_agent_config()
+    assert (empty.system_prompt, empty.fallback_messages) == ("", None)
 
 
 def test_tool_policy_qualifies_tool_objects_into_core():

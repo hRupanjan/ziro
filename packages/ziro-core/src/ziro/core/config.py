@@ -7,6 +7,7 @@ import yaml
 from pydantic import SecretStr
 
 if TYPE_CHECKING:
+    from ziro.core.agent_models import PersonaConfig
     from ziro.core.retry import RetryConfig
     from ziro.spec import PluginConfig
 
@@ -151,8 +152,22 @@ def _load_yaml_or_data(
         return yaml.safe_load(f) or {}
 
 
-def load_agent_config(path: str | Path | None = None, *, data: dict | None = None) -> dict:
-    return _load_yaml_or_data(path, "agent_config.yaml", data) or {}
+def load_agent_config(
+    path: str | Path | None = None, *, data: dict | None = None
+) -> "PersonaConfig":
+    """Persona (``agent_config.yaml`` or a ``settings.yaml`` ``persona`` section).
+    Never raises on content: a missing or malformed file gives the defaults and
+    an invalid field falls back to its default, with a ``ziro.config`` warning."""
+    from ziro.core.agent_models import PersonaConfig
+    from ziro.schemas.lenient import logger, validate_lenient
+
+    raw: object
+    try:
+        raw = _load_yaml_or_data(path, "agent_config.yaml", data)
+    except yaml.YAMLError as exc:
+        logger.warning("ignoring %s: %s", path or "agent_config.yaml", exc)
+        raw = None
+    return validate_lenient(PersonaConfig, raw, source="settings.yaml[persona]")
 
 
 def load_mcp_config(path: str | Path | None = None, *, data: dict | None = None) -> dict:
