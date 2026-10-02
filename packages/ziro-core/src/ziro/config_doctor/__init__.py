@@ -8,11 +8,51 @@ Design: docs/superpowers/specs/2026-10-02-config-doctor-design.md
 """
 from __future__ import annotations
 
+import contextlib
+import logging
+from collections.abc import Callable, Iterable, Iterator
+
 from ziro.config_doctor.locate import Parsed, error_line, parse, resolve
 from ziro.config_doctor.report import Issue, Report
 from ziro.config_doctor.validate import Problem, strict_problems, with_backend_types
 
 __all__ = [
     "Issue", "Parsed", "Problem", "Report",
-    "error_line", "parse", "resolve", "strict_problems", "with_backend_types",
+    "error_line", "parse", "resolve", "run_doctor", "strict_problems", "with_backend_types",
 ]
+
+
+@contextlib.contextmanager
+def _quiet() -> Iterator[None]:
+    # Validators log (loguru and stdlib) while the doctor checks; the report is
+    # the only output.
+    from loguru import logger as loguru_logger
+
+    logging.disable(logging.CRITICAL)
+    loguru_logger.disable("ziro")
+    try:
+        yield
+    finally:
+        logging.disable(logging.NOTSET)
+        loguru_logger.enable("ziro")
+
+
+def run_doctor(*, extra_checks: Iterable[Callable[[], tuple[int, list[Issue]]]] = ()) -> Report:
+    """Check every config file Ziro reads. ``extra_checks`` each return
+    ``(files checked, issues)`` (the CLI adds themes, which live in ``app/``)."""
+    from ziro.config_doctor.checks import CHECKS, check_registry_default
+    from ziro.config_doctor.discover import discover
+
+    with _quiet():
+        files, agents = discover()
+        report = Report(files_checked=len(files))
+        for f in files:
+            report.issues += CHECKS[f.kind](f, agents)
+        registry = next((f for f in files if f.kind == "registry"), None)
+        if registry is not None:
+            report.issues += check_registry_default(registry, agents)
+        for check in extra_checks:
+            count, issues = check()
+            report.files_checked += count
+            report.issues += issues
+    return report
