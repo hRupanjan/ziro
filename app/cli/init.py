@@ -106,7 +106,10 @@ def init_project(
             a_id, _, policy_file = target_key.partition("/")
             if not policy_file:
                 a_id, policy_file = manifest.default_agent, a_id
-            if not isinstance(patch, dict):
+            from ziro.core.flavours import prune_overlay
+
+            patch = prune_overlay(policy_file, patch, source=f"flavour {manifest.name} policies.{target_key}")
+            if not patch:
                 continue
             adir = root / "agents" / a_id
             section = SECTION_MAP.get(policy_file)
