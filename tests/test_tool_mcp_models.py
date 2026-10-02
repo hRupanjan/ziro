@@ -134,3 +134,46 @@ def test_selector_and_catalog_defaults() -> None:
     assert (McpSelector().enable, McpSelector().deny) == (None, [])
     assert McpCatalog().servers == {}
     assert validate_mcp(McpSelector, ["x"], source="m") == McpSelector()
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [([1], ["1"]), ([None], ["None"]), ({"search": True}, ["search"]), (5, ["5"])],
+)
+def test_bad_restrictive_list_fails_closed(value: object, expected: list[str]) -> None:
+    # Dropping it would mean "no allowlist" (every tool) or "nothing denied".
+    sel = validate_mcp(
+        McpSelector, {"deny": value, "servers": {"s": {"command": "c", "allowlist": value}}}, source="m"
+    )
+    assert sel.deny == expected
+    assert server_dicts(sel.servers)["s"]["allowlist"] == expected
+    assert validate_lenient(ToolPolicy, {"denylist": value}, source="t").denylist == expected
+
+
+def test_enable_one_string_matches_old_reading() -> None:
+    assert validate_mcp(McpSelector, {"enable": "*"}, source="m").enable == ["*"]
+
+
+def test_args_scalars_become_strings() -> None:
+    sel = validate_mcp(
+        McpSelector, {"servers": {"s": {"command": "c", "args": ["--port", 8080, "--v"]}}}, source="m"
+    )
+    assert server_dicts(sel.servers)["s"]["args"] == ["--port", "8080", "--v"]
+    one = validate_mcp(McpSelector, {"servers": {"s": {"command": "c", "args": "--flag"}}}, source="m")
+    assert server_dicts(one.servers)["s"]["args"] == ["--flag"]
+
+
+def test_unusable_args_remove_server(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        sel = validate_mcp(McpSelector, {"servers": {"s": {"command": "c", "args": {"a": 1}}}}, source="m")
+    assert sel.servers == {}
+    assert any("args" in m for m in _messages(caplog))
+
+
+def test_auth_without_type_is_oauth() -> None:
+    sel = validate_mcp(
+        McpSelector,
+        {"servers": {"s": {"transport": "sse", "url": "u", "auth": {"client_id": "c"}}}},
+        source="m",
+    )
+    assert server_dicts(sel.servers)["s"]["auth"] == {"type": "oauth", "client_id": "c"}

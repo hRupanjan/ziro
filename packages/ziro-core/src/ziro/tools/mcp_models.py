@@ -78,7 +78,10 @@ def auth_kind_of(cfg: dict) -> AuthKind:
     return "none"
 
 
-# ``${VAR}`` is interpolated by the loader, so a non-string field may hold one.
+# The spec allows a ``${VAR}`` token in a non-string field. The loader expands
+# tokens only in ``args``, ``url``, ``env``, ``headers`` and ``command``, so in
+# ``timeout_s`` / ``enabled`` it is accepted but read as before: the timeout
+# falls back to its default and the server stays enabled.
 EnvToken = Annotated[str, StringConstraints(pattern=r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")]
 
 
@@ -99,19 +102,42 @@ class _ServerBase(BaseModel):
     )
 
 
+def _args(value: object) -> object:
+    # Positional, so an item is never dropped: YAML ``8080`` means "8080". A
+    # shape that cannot be argv removes the whole server (see validate_mcp).
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [v if isinstance(v, str) else str(v) for v in value]
+    return value
+
+
 class StdioServer(_ServerBase):
     transport: Literal["stdio"] = "stdio"
     command: str | None = Field(default=None, description="Executable to spawn.")
-    args: list[str] = Field(default_factory=list, description="Arguments for command.")
+    args: Annotated[
+        list[str], BeforeValidator(_args, json_schema_input_type=list[str | int | float] | str)
+    ] = Field(default_factory=list, description="Arguments for command.")
     env: dict[str, str] = Field(
         default_factory=dict, description="Extra environment variables for the process."
     )
 
 
+def _oauth_type(value: object) -> object:
+    # OAuthConfig defaults ``type`` to oauth, but the runtime checks the dict for
+    # ``type: oauth``; setting it here keeps it in the dumped entry, so written
+    # auth is always applied, never silently skipped.
+    if isinstance(value, Mapping) and "type" not in value:
+        return {**value, "type": "oauth"}
+    return value
+
+
 class _RemoteServer(_ServerBase):
     url: str | None = Field(default=None, description="Server endpoint.")
     headers: dict[str, str] = Field(default_factory=dict, description="HTTP headers sent on every request.")
-    auth: OAuthConfig | None = Field(default=None, description="OAuth settings for this server.")
+    auth: Annotated[OAuthConfig | None, BeforeValidator(_oauth_type)] = Field(
+        default=None, description="OAuth settings for this server."
+    )
 
 
 class SseServer(_RemoteServer):
@@ -144,7 +170,7 @@ McpServerSpec = Annotated[
 class McpSelector(BaseModel):
     """An agent's ``mcp`` section: which catalog servers it uses, plus private ones."""
 
-    enable: list[str] | None = Field(
+    enable: _StrList | None = Field(
         default=None, description="Globs over catalog server ids. Unset uses no catalog server."
     )
     deny: _StrList = Field(default_factory=list, description="Globs over catalog server ids to skip.")
@@ -176,16 +202,27 @@ def _auth_ok(entry: Mapping[str, object]) -> bool:
     return True
 
 
+def _unusable(entry: Mapping[str, object]) -> str | None:
+    """Why a server must be removed whole rather than partly dropped, if so."""
+    if entry.get("auth") is not None and not _auth_ok(entry):
+        return "invalid auth"
+    if "args" in entry and not isinstance(entry["args"], (str, list)):
+        return "args is not a list"
+    return None
+
+
 def validate_mcp(model: type[M], data: object, *, source: str) -> M:
-    """``validate_lenient`` for an MCP section, failing closed on auth: a server
-    whose ``auth`` was written but is not valid is removed whole, so it never
-    connects without the auth it asked for. ``auth: null`` counts as unset."""
+    """``validate_lenient`` for an MCP section, failing closed where dropping one
+    value would change what the server does: written ``auth`` that is not valid
+    (it would connect unauthenticated) or ``args`` that cannot be argv removes
+    the server whole. ``auth: null`` counts as unset."""
     if isinstance(data, Mapping) and isinstance(data.get("servers"), Mapping):
         data = copy.deepcopy(dict(data))
         servers = data["servers"]
         for name, entry in list(servers.items()):
-            if isinstance(entry, Mapping) and entry.get("auth") is not None and not _auth_ok(entry):
-                logger.warning("ignoring %s.servers.%s: invalid auth, server not used", source, name)
+            reason = _unusable(entry) if isinstance(entry, Mapping) else None
+            if reason:
+                logger.warning("ignoring %s.servers.%s: %s, server not used", source, name, reason)
                 del servers[name]
     return validate_lenient(model, data, source=source)
 

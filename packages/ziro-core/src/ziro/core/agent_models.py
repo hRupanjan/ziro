@@ -43,11 +43,18 @@ _Truthy = Annotated[bool, BeforeValidator(bool)]
 
 
 def _str_list(value: object) -> object:
-    # A restrictive list given as one string means that one entry. Before the
-    # model it was iterated per character, which denied nothing.
+    # Restrictive lists must never be dropped: an empty denylist denies nothing
+    # and an empty allowlist exposes every tool. So every shape becomes strings:
+    # one string is one entry (it used to be iterated per character), a mapping
+    # gives its keys (the old ``set(value)``), and a stray item becomes text that
+    # matches no real name, so a bad entry still fails closed.
     if value is None:
         return []
-    return [value] if isinstance(value, str) else value
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (list, tuple, set, dict)):
+        return [v if isinstance(v, str) else str(v) for v in value]
+    return [str(value)]
 
 
 # The schema advertises the accepted input shapes, not only the stored list.

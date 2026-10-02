@@ -202,3 +202,18 @@ def test_wrapper_for_split_mcp_file(schemas: dict[str, dict]) -> None:
     v = _validator(schemas, "sections/mcp")
     assert v.is_valid({"servers": {"s": {"command": "c"}}})
     assert not v.is_valid({"server": {}})
+
+
+def test_remote_server_overlay_without_transport_validates(schemas: dict[str, dict]) -> None:
+    # The natural project overlay of the bundled github-pat server.
+    v = _validator(schemas, "agent-settings")
+    assert v.is_valid({"mcp": {"servers": {"github-pat": {"headers": {"Authorization": "Bearer ${T}"}}}}})
+    assert v.is_valid({"mcp": {"servers": {"github-pat": {"url": "https://y"}}}})
+    assert not v.is_valid({"mcp": {"servers": {"github-pat": {"heders": {}}}}})
+
+
+def test_catalog_entry_without_transport_is_stdio(schemas: dict[str, dict]) -> None:
+    # Catalog entries replace per id (no deep merge), so a missing transport means stdio.
+    v = _validator(schemas, "layer-settings")
+    assert v.is_valid({"mcp": {"servers": {"s": {"command": "npx"}}}})
+    assert not v.is_valid({"mcp": {"servers": {"s": {"url": "https://y"}}}})

@@ -36,6 +36,12 @@
 | server entry that is not a mapping, or `transport: grpc` | `McpManager` crashes building its status table | entry removed plus a warning |
 | server `env` / `headers` value that is not a string (`PORT: 8080`) | spawn or request crash | that value removed plus a warning |
 | server `auth` with any invalid field (`scopes: x`, no `client_id`) | connect error at connect time | server removed at load, plus a warning |
+| server `auth` that is not OAuth (`{type: bearer, token: t}`) | auth ignored, connected with headers only | server removed at load, plus a warning |
+| server `auth` without `type` (`{client_id: c}`) | auth ignored, connected unauthenticated | treated as OAuth (`type: oauth` written into the entry) |
+| restrictive list with non-string items or a mapping (`allowlist: [1]`, `{search: true}`, `5`) | a set of those items/keys, or a crash | items as strings / mapping keys (still fails closed; nothing is dropped) |
+| stdio `args` with a number (`["--port", 8080]`) or one string | server skipped at connect | `["--port", "8080"]` / `["--flag"]` |
+| stdio `args` that is a mapping or null | server skipped at connect | server removed at load, plus a warning |
+| selector `enable: "*"` (one string) | iterated per character (`*` matched every server) | `["*"]` (same match) |
 | an unknown key inside a server entry | carried in the dict, never read | dropped (the schema flags it) |
 
 ## Review Focus

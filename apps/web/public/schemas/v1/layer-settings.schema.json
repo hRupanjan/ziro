@@ -152,54 +152,29 @@
       "properties": {
         "servers": {
           "additionalProperties": {
-            "else": {
-              "discriminator": {
-                "mapping": {
-                  "sse": "#/$defs/SseServer",
-                  "stdio": "#/$defs/StdioServer",
-                  "streamable_http": "#/$defs/HttpServer",
-                  "websocket": "#/$defs/WebsocketServer"
-                },
-                "propertyName": "transport"
+            "discriminator": {
+              "mapping": {
+                "sse": "#/$defs/SseServer",
+                "stdio": "#/$defs/StdioServer",
+                "streamable_http": "#/$defs/HttpServer",
+                "websocket": "#/$defs/WebsocketServer"
               },
-              "oneOf": [
-                {
-                  "$ref": "#/$defs/StdioServer"
-                },
-                {
-                  "$ref": "#/$defs/SseServer"
-                },
-                {
-                  "$ref": "#/$defs/HttpServer"
-                },
-                {
-                  "$ref": "#/$defs/WebsocketServer"
-                }
-              ]
+              "propertyName": "transport"
             },
-            "if": {
-              "not": {
-                "required": [
-                  "transport"
-                ]
+            "oneOf": [
+              {
+                "$ref": "#/$defs/StdioServer"
+              },
+              {
+                "$ref": "#/$defs/SseServer"
+              },
+              {
+                "$ref": "#/$defs/HttpServer"
+              },
+              {
+                "$ref": "#/$defs/WebsocketServer"
               }
-            },
-            "then": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SseServer"
-                },
-                {
-                  "$ref": "#/$defs/StdioServer"
-                },
-                {
-                  "$ref": "#/$defs/HttpServer"
-                },
-                {
-                  "$ref": "#/$defs/WebsocketServer"
-                }
-              ]
-            }
+            ]
           },
           "description": "Server definitions keyed by id.",
           "title": "Servers",
@@ -474,12 +449,29 @@
           "title": "Allowlist"
         },
         "args": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            }
+          ],
           "description": "Arguments for command.",
-          "items": {
-            "type": "string"
-          },
-          "title": "Args",
-          "type": "array"
+          "title": "Args"
         },
         "command": {
           "anyOf": [
