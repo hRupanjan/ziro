@@ -1,7 +1,150 @@
 {
   "$id": "https://ziro-agent.com/schemas/v1/theme.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "A TUI colour palette: tui/themes/<name>.yaml.",
+  "properties": {
+    "background": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "App background.",
+      "title": "Background"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Errors.",
+      "title": "Error"
+    },
+    "foreground": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Body text.",
+      "title": "Foreground"
+    },
+    "label": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Display name. Defaults to the name, title-cased.",
+      "title": "Label"
+    },
+    "muted": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Meta text, done items.",
+      "title": "Muted"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Theme id for /theme. Defaults to the file name.",
+      "title": "Name"
+    },
+    "panel": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Side pane and footer.",
+      "title": "Panel"
+    },
+    "primary": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The accent: focus borders, the agent name.",
+      "title": "Primary"
+    },
+    "secondary": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Hairlines, section rules, detail text.",
+      "title": "Secondary"
+    },
+    "surface": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Modals, the input box, tables.",
+      "title": "Surface"
+    }
+  },
+  "required": [
+    "background",
+    "surface",
+    "panel",
+    "foreground",
+    "primary",
+    "secondary",
+    "muted",
+    "error"
+  ],
   "title": "Ziro TUI theme",
   "type": "object"
 }

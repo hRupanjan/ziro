@@ -160,7 +160,8 @@ persona + running compaction summary into the system prompt each call.
   `meta`, `persona`, `tools`, `mcp`, `plugins`, `registry.yaml` and the layer-root `security` / `skills` load through models (`ziro/core/agent_models.py`,
   `ziro/tools/mcp_models.py`) via `validate_lenient` (bad value = default + a `ziro.config` warning; an
   MCP server with invalid `auth` is dropped whole). The MCP runtime still takes plain dicts:
-  `server_dicts()` converts. Flavours and themes are still open placeholders. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
+  `server_dicts()` converts. Flavour overlays stay raw dicts, pruned per section at use
+  (`prune_overlay`); themes load through `PaletteModel`. No published schema is an open placeholder. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/

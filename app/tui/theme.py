@@ -232,12 +232,11 @@ def apply_theme(app: "App", name: str | None = None) -> bool:
 
 
 def theme_schema() -> dict[str, Any]:
-    """Published schema for ``tui/themes/*.yaml``. An open object until the
-    palette model lands (config schemas spec, rollout PR 6)."""
+    """Published schema for ``tui/themes/*.yaml``."""
     from ziro.schemas.finalize import finalize_schema
 
     return finalize_schema(
-        {"type": "object"},
+        PaletteModel.model_json_schema(mode="validation"),
         name="theme",
         title="Ziro TUI theme",
         description="A TUI colour palette: tui/themes/<name>.yaml.",

@@ -2,7 +2,10 @@
 ``app/`` and is added by ``ziro schema``)."""
 from __future__ import annotations
 
+import re
+
 from ziro.core.agent_models import RegistrySpec
+from ziro.core.flavours import FlavourSpec
 from ziro.core.settings_io import SECTION_MAP
 from ziro.schemas.finalize import (
     DRAFT,
@@ -26,10 +29,31 @@ def _section_wrapper(section: str, filename: str) -> JsonSchema:
     }
 
 
-def _open(name: str, title: str, description: str) -> JsonSchema:
-    # Published before its model exists, so the URL is stable; later PRs tighten
-    # it additively.
-    return finalize_schema({"type": "object"}, name=name, title=title, description=description)
+def _overlay_ref(section: str) -> JsonSchema:
+    # The same definition the agent schema uses for that section (nullable, partial).
+    return {"$ref": f"{schema_url('agent-settings')}#/properties/{section}"}
+
+
+def _flavour_schema() -> JsonSchema:
+    raw = FlavourSpec.model_json_schema(mode="validation")
+    by_file = sorted(SECTION_MAP.items())
+    raw["properties"]["shared_policies"] = {
+        **{k: v for k, v in raw["properties"]["shared_policies"].items() if k in ("description", "title")},
+        "type": "object",
+        "properties": {fname: _overlay_ref(section) for fname, section in by_file},
+        "additionalProperties": False,
+    }
+    raw["properties"]["policies"] = {
+        **{k: v for k, v in raw["properties"]["policies"].items() if k in ("description", "title")},
+        "type": "object",
+        "patternProperties": {
+            f"^([^/]+/)?{re.escape(fname)}$": _overlay_ref(section) for fname, section in by_file
+        },
+        "additionalProperties": False,
+    }
+    return finalize_schema(
+        raw, name="flavour", title="Ziro flavour", description="A flavour manifest: flavours/<name>/flavour.yaml."
+    )
 
 
 def build_schemas() -> dict[str, JsonSchema]:
@@ -57,7 +81,7 @@ def build_schemas() -> dict[str, JsonSchema]:
             title="Ziro layer settings",
             description="Host-level config shared by every agent in a layer: <layer>/settings.yaml.",
         ),
-        "flavour": _open("flavour", "Ziro flavour", "A flavour manifest: flavours/<name>/flavour.yaml."),
+        "flavour": _flavour_schema(),
         "registry": finalize_schema(
             RegistrySpec.model_json_schema(mode="validation"),
             name="registry",

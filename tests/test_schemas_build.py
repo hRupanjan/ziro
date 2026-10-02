@@ -98,10 +98,6 @@ def test_bundled_split_file_validates(schemas: dict[str, dict]) -> None:
     assert list(_validator(schemas, "sections/agents_md").iter_errors(doc)) == []
 
 
-def test_placeholder_files_are_open(schemas: dict[str, dict]) -> None:
-    assert _validator(schemas, "flavour").is_valid({"anything": 1})
-
-
 def test_meta_typed(schemas: dict[str, dict]) -> None:
     v = _validator(schemas, "agent-settings")
     assert v.is_valid({"meta": {"name": "A", "enabled": True, "model": None, "retry": {"max_attempts": 2}}})
@@ -242,3 +238,34 @@ def test_plugins_null_list_validates(schemas: dict[str, dict]) -> None:
 def test_fs_deny_description_is_accurate(schemas: dict[str, dict]) -> None:
     desc = schemas["layer-settings"]["$defs"]["SecurityConfig"]["properties"]["fs_deny_paths"]["description"]
     assert "never remove" not in desc
+
+
+def test_flavour_typed(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "flavour")
+    assert v.is_valid({"name": "x", "agents": ["a"], "shared_policies": {"shell_policy.yaml": {"enabled": True}}})
+    assert v.is_valid({"policies": {"coder/webfetch_policy.yaml": {"enabled": False}}})
+    assert v.is_valid({"policies": {"guardrails_policy.yaml": {"enable_input_guard": False}}})  # bare file
+    assert not v.is_valid({"nmae": "x"})
+    assert not v.is_valid({"shared_policies": {"shel_policy.yaml": {}}})
+    assert not v.is_valid({"policies": {"coder/webfetch_polcy.yaml": {}}})
+    assert not v.is_valid({"shared_policies": {"shell_policy.yaml": {"enabeld": True}}})
+
+
+@pytest.mark.parametrize(
+    "path", sorted((ZIRO / "flavours").glob("*/flavour.yaml")), ids=lambda p: p.parent.name
+)
+def test_bundled_flavours_validate(schemas: dict[str, dict], path: Path) -> None:
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert [e.message for e in _validator(schemas, "flavour").iter_errors(doc)] == []
+
+
+def test_theme_typed() -> None:
+    import jsonschema
+
+    from app.tui.theme import BUNDLED_THEMES, theme_schema
+
+    s = theme_schema()
+    for f in sorted(BUNDLED_THEMES.glob("*.yaml")):
+        assert jsonschema.Draft202012Validator(s).is_valid(yaml.safe_load(f.read_text(encoding="utf-8"))), f.name
+    assert not jsonschema.Draft202012Validator(s).is_valid({"name": "x", "primry": "#fff"})
+    assert not jsonschema.Draft202012Validator(s).is_valid({"name": "x"})  # slots required

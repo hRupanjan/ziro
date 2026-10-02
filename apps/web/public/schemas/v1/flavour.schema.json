@@ -1,7 +1,264 @@
 {
   "$id": "https://ziro-agent.com/schemas/v1/flavour.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "A flavour manifest: flavours/<name>/flavour.yaml.",
+  "properties": {
+    "agents": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Agent ids this flavour shows.",
+      "title": "Agents"
+    },
+    "capabilities": {
+      "anyOf": [
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Capabilities ensured when the flavour is applied.",
+      "title": "Capabilities"
+    },
+    "default_agent": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Agent selected when the flavour starts. Defaults to default.",
+      "title": "Default Agent"
+    },
+    "description": {
+      "default": "",
+      "description": "One line shown in the flavour picker.",
+      "title": "Description",
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Model the flavour switches to.",
+      "title": "Model"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Flavour id. Defaults to the folder name.",
+      "title": "Name"
+    },
+    "policies": {
+      "additionalProperties": false,
+      "description": "Per-agent overlays keyed <agent_id>/<file>.yaml (a bare <file>.yaml applies to default_agent). They win over shared_policies.",
+      "patternProperties": {
+        "^([^/]+/)?agent_config\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/persona"
+        },
+        "^([^/]+/)?agents_md_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/agents_md"
+        },
+        "^([^/]+/)?attachment_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/attachments"
+        },
+        "^([^/]+/)?clarify_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/clarify"
+        },
+        "^([^/]+/)?compaction_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/compaction"
+        },
+        "^([^/]+/)?fs_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/fs"
+        },
+        "^([^/]+/)?guardrails_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/guardrails"
+        },
+        "^([^/]+/)?handoff_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/handoff"
+        },
+        "^([^/]+/)?hooks\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/hooks"
+        },
+        "^([^/]+/)?mcp_servers\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/mcp"
+        },
+        "^([^/]+/)?memory_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/memory"
+        },
+        "^([^/]+/)?meta\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/meta"
+        },
+        "^([^/]+/)?modes_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/modes"
+        },
+        "^([^/]+/)?permissions\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/permissions"
+        },
+        "^([^/]+/)?plugin_config\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/plugins"
+        },
+        "^([^/]+/)?queue_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/queue"
+        },
+        "^([^/]+/)?shell_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/shell"
+        },
+        "^([^/]+/)?subagent_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/subagents"
+        },
+        "^([^/]+/)?tool_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/tools"
+        },
+        "^([^/]+/)?voice_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/voice"
+        },
+        "^([^/]+/)?webfetch_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/webfetch"
+        },
+        "^([^/]+/)?websearch_policy\\.yaml$": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/websearch"
+        }
+      },
+      "title": "Policies",
+      "type": "object"
+    },
+    "provider": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Provider for model.",
+      "title": "Provider"
+    },
+    "reasoning_effort": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Reasoning effort the flavour sets.",
+      "title": "Reasoning Effort"
+    },
+    "shared_policies": {
+      "additionalProperties": false,
+      "properties": {
+        "agent_config.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/persona"
+        },
+        "agents_md_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/agents_md"
+        },
+        "attachment_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/attachments"
+        },
+        "clarify_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/clarify"
+        },
+        "compaction_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/compaction"
+        },
+        "fs_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/fs"
+        },
+        "guardrails_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/guardrails"
+        },
+        "handoff_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/handoff"
+        },
+        "hooks.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/hooks"
+        },
+        "mcp_servers.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/mcp"
+        },
+        "memory_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/memory"
+        },
+        "meta.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/meta"
+        },
+        "modes_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/modes"
+        },
+        "permissions.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/permissions"
+        },
+        "plugin_config.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/plugins"
+        },
+        "queue_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/queue"
+        },
+        "shell_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/shell"
+        },
+        "subagent_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/subagents"
+        },
+        "tool_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/tools"
+        },
+        "voice_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/voice"
+        },
+        "webfetch_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/webfetch"
+        },
+        "websearch_policy.yaml": {
+          "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/websearch"
+        }
+      },
+      "title": "Shared Policies",
+      "type": "object"
+    }
+  },
   "title": "Ziro flavour",
   "type": "object"
 }
