@@ -15,6 +15,7 @@ import pytest
 from ziro.queue.inflight import InflightBuffer
 from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
 from ziro.queue.worker import JobRegistry, WorkerPool
+from ziro.tools.mcp_models import McpSelector
 
 
 # --------------------------------------------------------------------------- #
@@ -173,7 +174,7 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
             self.provider = None
 
         def load_mcp_config(self):
-            return {}
+            return McpSelector()
 
         def load_attachment_config(self):
             return object()
@@ -248,7 +249,7 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
             self.provider = None
 
         def load_mcp_config(self):
-            return {}
+            return McpSelector()
 
         def load_attachment_config(self):
             return object()
@@ -587,7 +588,7 @@ class _GateProfile:
         self._gate = gate
 
     def load_mcp_config(self):
-        return {}
+        return McpSelector()
 
     def load_attachment_config(self):
         return object()

@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
     from ziro.core.agent_models import PersonaConfig, ToolPolicy
+    from ziro.tools.mcp_models import McpSelector
     from ziro.compaction.models import CompactionConfig
     from ziro.core.agent_profiles import AgentProfile
     from ziro.guardrails.models import PolicyConfig
@@ -79,7 +80,7 @@ class _FolderProfile:
 
         return load_tool_policy(self._path("tool_policy.yaml"))
 
-    def load_mcp_config(self) -> dict:
+    def load_mcp_config(self) -> "McpSelector":
         from ziro.core.config import load_mcp_config
 
         return load_mcp_config(self._path("mcp_servers.yaml"))
@@ -162,6 +163,7 @@ def from_profile(profile: _AnyProfile) -> "AgentSpec":
     SDK-default-off for every agent loaded via ``ziro.profiles.load()``. Leaving
     ``spec.plugins`` as ``None`` is what keeps that inversion from happening."""
     from ziro.spec import AgentSpec, ToolConfig
+    from ziro.tools.mcp_models import server_dicts
 
     cfg = profile.load_agent_config()
     pol = profile.load_tool_policy()
@@ -183,7 +185,7 @@ def from_profile(profile: _AnyProfile) -> "AgentSpec":
         compaction=profile.load_compaction_config(),
         permissions=profile.load_permissions(),
         subagents=profile.load_subagent_policy(),
-        mcp_servers=dict(profile.load_mcp_config().get("servers", {})),
+        mcp_servers=server_dicts(profile.load_mcp_config().servers),
         hooks=profile.load_hooks_config(),
         memory=profile.load_memory_config(),
         reasoning_effort=profile.reasoning_effort,

@@ -4,6 +4,7 @@ from __future__ import annotations
 from langchain_core.tools import tool
 
 from ziro.spec import AgentSpec, Guardrails, ToolConfig
+from ziro.tools.mcp_models import server_dicts
 
 
 @tool
@@ -95,7 +96,7 @@ def test_config_object_passthrough():
     assert p.load_subagent_policy() is spawn
     assert p.load_hooks_config() is hooks
     assert p.load_memory_config() is mem
-    assert p.load_mcp_config() == {"servers": {"srv": {"transport": "sse"}}}
+    assert server_dicts(p.load_mcp_config().servers) == {"srv": {"transport": "sse"}}
 
 
 def test_library_defaults_when_omitted():
@@ -103,7 +104,7 @@ def test_library_defaults_when_omitted():
     assert p.load_compaction_config().enabled is True
     assert p.load_permissions().default_action == "allow"
     assert p.load_shell_config().enabled is False        # shell stays default-OFF
-    assert p.load_mcp_config() == {"servers": {}}
+    assert server_dicts(p.load_mcp_config().servers) == {}
     pol = p.load_policies()
     assert pol.input_rules == [] and pol.output_rules == []
 

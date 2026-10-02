@@ -31,6 +31,7 @@ from ziro.graph.interrupts import (
     InterruptResponse,
     MAX_INTERRUPT_ROUNDS,
 )
+from ziro.tools.mcp_models import McpSelector
 
 
 @pytest.fixture(autouse=True)
@@ -92,7 +93,7 @@ class _FakeProfile:
         return ToolPolicy()
 
     def load_mcp_config(self):
-        return {}
+        return McpSelector()
 
     def load_fs_config(self):
         from ziro.fs.models import FsConfig

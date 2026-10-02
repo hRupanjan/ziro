@@ -265,7 +265,9 @@ async def build_mcp_tools(
     """
     if mcp_config is None:
         from ziro.core.config import load_mcp_config
-        mcp_config = load_mcp_config()
+        from ziro.tools.mcp_models import server_dicts
+
+        mcp_config = {"servers": server_dicts(load_mcp_config().servers)}
 
     servers_cfg: dict[str, dict[str, Any]] = mcp_config.get("servers", {})
     enabled = {

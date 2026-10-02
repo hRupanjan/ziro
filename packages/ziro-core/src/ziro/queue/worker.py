@@ -241,8 +241,10 @@ class WorkerPool:
                 # entirely — a pre-existing gap from the earlier thread-scoped-
                 # plugins feature, not this one: per-thread plugin scoping never
                 # reached queued jobs' MCP merge until now).
+                from ziro.tools.mcp_models import server_dicts
+
                 mcp_cfg = merge_plugin_mcp_servers(
-                    profile.load_mcp_config(), headless=True,
+                    {"servers": server_dicts(profile.load_mcp_config().servers)}, headless=True,
                     active_ids=effective_active_ids(job.thread_id, gate=plugin_gate),
                 )
                 mcp_manager = McpManager(registry, mcp_cfg)

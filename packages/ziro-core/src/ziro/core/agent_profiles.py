@@ -48,6 +48,7 @@ if TYPE_CHECKING:
     from ziro.tools.shell_models import ShellConfig
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
+    from ziro.tools.mcp_models import McpSelector
     from ziro.websearch.models import WebSearchConfig
 
 from ziro.core.paths import (
@@ -331,7 +332,7 @@ class AgentProfile:
 
         return self._cfg("tools", "tool_policy.yaml", load_tool_policy)
 
-    def load_mcp_config(self) -> dict:
+    def load_mcp_config(self) -> "McpSelector":
         from ziro.core.config import load_mcp_config
 
         return self._cfg("mcp", "mcp_servers.yaml", load_mcp_config)

@@ -2,6 +2,7 @@ import asyncio
 import types
 
 import app.commands.session as sess_mod
+from ziro.tools.mcp_models import McpSelector
 
 
 class _Mgr:
@@ -26,7 +27,7 @@ def test_resync_passes_thread_active_ids(monkeypatch):
 
     s = object.__new__(sess_mod.ChatSession)
     s.mcp_manager = _Mgr()
-    s.profile = types.SimpleNamespace(load_mcp_config=lambda: {})
+    s.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector())
     s.thread_id = "u_default_abcd1234"
     s.interactive = True
     asyncio.run(s._resync_plugin_mcp())
@@ -49,7 +50,7 @@ def test_resync_noop_without_manager(monkeypatch):
 
     s = object.__new__(sess_mod.ChatSession)
     s.mcp_manager = None
-    s.profile = types.SimpleNamespace(load_mcp_config=lambda: {})
+    s.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector())
     s.thread_id = "u_default_abcd1234"
     asyncio.run(s._resync_plugin_mcp())  # must not raise
     assert called["merge"] is False
@@ -69,6 +70,6 @@ def test_resync_swallows_sync_error(monkeypatch):
 
     s = object.__new__(sess_mod.ChatSession)
     s.mcp_manager = _BoomMgr()
-    s.profile = types.SimpleNamespace(load_mcp_config=lambda: {})
+    s.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector())
     s.thread_id = "u_default_abcd1234"
     asyncio.run(s._resync_plugin_mcp())  # must return without raising

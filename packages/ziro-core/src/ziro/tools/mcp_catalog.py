@@ -46,8 +46,9 @@ def load_mcp_catalog() -> dict[str, dict]:
     # Reuse the loader's token interpolation (path tokens + ${ENV}) by feeding the
     # merged servers back through it.
     from ziro.core.config import load_mcp_config
+    from ziro.tools.mcp_models import server_dicts
 
-    return load_mcp_config(data={"servers": merged}).get("servers", {})
+    return server_dicts(load_mcp_config(data={"servers": merged}).servers)
 
 
 def resolve_agent_mcp(profile) -> dict:
@@ -55,16 +56,15 @@ def resolve_agent_mcp(profile) -> dict:
     ``enable``/``deny`` selector matches, plus its inline private ``servers``
     (inline wins an id clash). An agent with no ``enable`` pulls nothing from the
     catalog, so no agent silently fans out to every server on the machine."""
+    from ziro.tools.mcp_models import server_dicts
+
     catalog = load_mcp_catalog()
-    agent = profile.load_mcp_config() or {}
-    enable = agent.get("enable")
-    deny = agent.get("deny") or []
+    agent = profile.load_mcp_config()
     selected: dict[str, dict] = {}
-    if enable:
+    if agent.enable:
         for cid, cfg in catalog.items():
-            if any(fnmatch.fnmatch(cid, g) for g in enable) and not any(
-                fnmatch.fnmatch(cid, g) for g in deny
+            if any(fnmatch.fnmatch(cid, g) for g in agent.enable) and not any(
+                fnmatch.fnmatch(cid, g) for g in agent.deny
             ):
                 selected[cid] = cfg
-    inline = agent.get("servers") or {}
-    return {"servers": {**selected, **inline}}
+    return {"servers": {**selected, **server_dicts(agent.servers)}}

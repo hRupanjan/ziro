@@ -13,6 +13,7 @@ from app.commands.registry import Command, CommandRegistry, CommandResult
 from app.commands.session import ChatSession
 from ziro.core.paths import resolve_workspace_root
 from ziro.core.agent_models import ToolPolicy
+from ziro.tools.mcp_models import McpSelector
 
 
 # --------------------------------------------------------------------------- #
@@ -763,7 +764,7 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
 
     new_profile = FakeProfile(agent_id="default", model=None, enabled=True)
     new_profile.load_attachment_config = lambda: "ATTACH"  # type: ignore[attr-defined]
-    new_profile.load_mcp_config = lambda: {}  # type: ignore[attr-defined]
+    new_profile.load_mcp_config = lambda: McpSelector()  # type: ignore[attr-defined]
     new_profile.load_tool_policy = lambda: ToolPolicy(core_tools=["a"])  # type: ignore[attr-defined]
 
     monkeypatch.setattr(

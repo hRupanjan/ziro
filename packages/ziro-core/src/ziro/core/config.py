@@ -8,6 +8,7 @@ from pydantic import SecretStr
 
 if TYPE_CHECKING:
     from ziro.core.agent_models import PersonaConfig, ToolPolicy
+    from ziro.tools.mcp_models import McpSelector
     from ziro.core.retry import RetryConfig
     from ziro.spec import PluginConfig
 
@@ -170,8 +171,10 @@ def load_agent_config(
     return validate_lenient(PersonaConfig, raw, source="settings.yaml[persona]")
 
 
-def load_mcp_config(path: str | Path | None = None, *, data: dict | None = None) -> dict:
-    """Load mcp_servers.yaml; returns {'servers': {}} if missing.
+def load_mcp_config(
+    path: str | Path | None = None, *, data: dict | None = None
+) -> "McpSelector":
+    """Load mcp_servers.yaml or a settings.yaml ``mcp`` section into an ``McpSelector``.
 
     Interpolates two classes of token into every string field of a server entry
     (``args``, ``url``, and the values of ``env`` / ``headers``):
@@ -185,10 +188,11 @@ def load_mcp_config(path: str | Path | None = None, *, data: dict | None = None)
     """
     import re
 
+    from ziro.tools.mcp_models import McpSelector, validate_mcp
+
     data = _load_yaml_or_data(path, "mcp_servers.yaml", data)
     if data is None:
-        return {"servers": {}}
-    data.setdefault("servers", {})
+        return McpSelector()
 
     from ziro.core.paths import PROJECT_ROOT, AGENTS_DIR, SKILLS_DIR, DATA_DIR
     tokens = {
@@ -220,14 +224,15 @@ def load_mcp_config(path: str | Path | None = None, *, data: dict | None = None)
             return {k: _interp(v) if isinstance(v, str) else v for k, v in field.items()}
         return field
 
-    for server_cfg in data.get("servers", {}).values():
+    servers = data.get("servers") if isinstance(data, dict) else None
+    for server_cfg in servers.values() if isinstance(servers, dict) else ():
         if not isinstance(server_cfg, dict):
             continue
         for key in ("args", "url", "env", "headers", "command"):
             if key in server_cfg:
                 server_cfg[key] = _interp_field(server_cfg[key])
 
-    return data
+    return validate_mcp(McpSelector, data, source="settings.yaml[mcp]")
 
 
 def load_tool_policy(

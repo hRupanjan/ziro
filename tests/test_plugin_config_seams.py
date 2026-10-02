@@ -5,6 +5,7 @@ import pytest
 
 from ziro.spec import PluginConfig
 from ziro.core.agent_models import ToolPolicy
+from ziro.tools.mcp_models import McpSelector
 
 
 class _FakeProfile:
@@ -522,7 +523,7 @@ def test_rebuild_for_agent_forwards_the_new_profiles_gate_to_mcp_merge(monkeypat
     new_gate = PluginConfig(enabled=False)
     new_profile = _FakeProfile(new_gate)
     new_profile.agent_id = "researcher"
-    new_profile.load_mcp_config = lambda: {}
+    new_profile.load_mcp_config = lambda: McpSelector()
     new_profile.load_tool_policy = lambda: ToolPolicy()
     new_profile.load_attachment_config = lambda: None
 
@@ -601,7 +602,7 @@ def test_resync_plugin_mcp_forwards_the_session_gate(monkeypatch):
     gate = PluginConfig(enabled=False)
     s = object.__new__(sess_mod.ChatSession)
     s.mcp_manager = _Mgr()
-    s.profile = types.SimpleNamespace(load_mcp_config=lambda: {})
+    s.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector())
     s.thread_id = "u_default_abcd1234"
     s.plugin_gate = gate
 
@@ -641,7 +642,7 @@ def test_plugin_hotload_coro_forwards_the_repl_sessions_gate(monkeypatch):
 
     gate = PluginConfig(enabled=False)
     session = types.SimpleNamespace(
-        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: {}),
+        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: McpSelector()),
         thread_id="t1", interactive=True, commands=None, plugin_gate=gate,
     )
 
@@ -683,7 +684,7 @@ def test_plugin_hotload_coro_forwards_the_tui_runners_gate(monkeypatch):
 
     gate = PluginConfig(enabled=True, deny=("cc/*",))
     session = types.SimpleNamespace(
-        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: {}),
+        mcp_manager=_Mgr(), profile=types.SimpleNamespace(load_mcp_config=lambda: McpSelector()),
         thread_id="t1", interactive=True, commands=None,
         runner=types.SimpleNamespace(plugin_gate=gate),
     )

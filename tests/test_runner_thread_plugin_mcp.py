@@ -2,6 +2,7 @@ import asyncio
 import types
 
 import ziro.runtime.runner as runner_mod
+from ziro.tools.mcp_models import McpSelector
 
 
 class _Mgr:
@@ -24,7 +25,7 @@ def test_runner_resync_uses_thread_active_ids(monkeypatch):
                         lambda tid, gate=None: {"cc/y"})
     r = object.__new__(runner_mod.TurnRunner)
     r.mcp_manager = _Mgr()
-    r.profile = types.SimpleNamespace(load_mcp_config=lambda: {})
+    r.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector())
     r.thread_id = "u_default_abcd1234"
     r.interactive = True
     asyncio.run(r._resync_plugin_mcp())

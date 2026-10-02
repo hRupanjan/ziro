@@ -11,6 +11,7 @@ import os
 import tempfile
 
 from ziro.core.config import load_mcp_config
+from ziro.tools.mcp_models import server_dicts
 
 
 def _write(yaml_text: str) -> str:
@@ -32,31 +33,43 @@ def test_env_var_expanded_in_args(monkeypatch):
         "    enabled: true\n"
     )
     try:
-        cfg = load_mcp_config(path)
-        args = cfg["servers"]["tavily-search"]["args"]
+        args = server_dicts(load_mcp_config(path).servers)["tavily-search"]["args"]
         assert args[-1] == "https://mcp.tavily.com/mcp/?tavilyApiKey=sk-tavily-123"
     finally:
         os.unlink(path)
 
 
-def test_env_var_expanded_in_url_env_headers(monkeypatch):
+def test_env_var_expanded_in_url_and_headers(monkeypatch):
     monkeypatch.setenv("MY_TOKEN", "tok-9")
-    monkeypatch.setenv("MY_KEY", "key-1")
     path = _write(
         "servers:\n"
         "  s:\n"
         "    transport: streamable_http\n"
         "    url: https://api.test/${MY_TOKEN}\n"
-        "    env:\n"
-        "      API_KEY: ${MY_KEY}\n"
         "    headers:\n"
         "      Authorization: Bearer ${MY_TOKEN}\n"
     )
     try:
-        s = load_mcp_config(path)["servers"]["s"]
+        s = server_dicts(load_mcp_config(path).servers)["s"]
         assert s["url"] == "https://api.test/tok-9"
-        assert s["env"]["API_KEY"] == "key-1"
         assert s["headers"]["Authorization"] == "Bearer tok-9"
+    finally:
+        os.unlink(path)
+
+
+def test_env_var_expanded_in_stdio_env(monkeypatch):
+    # env is read only for stdio servers, so it is checked on one.
+    monkeypatch.setenv("MY_KEY", "key-1")
+    path = _write(
+        "servers:\n"
+        "  s:\n"
+        "    transport: stdio\n"
+        "    command: npx\n"
+        "    env:\n"
+        "      API_KEY: ${MY_KEY}\n"
+    )
+    try:
+        assert server_dicts(load_mcp_config(path).servers)["s"]["env"] == {"API_KEY": "key-1"}
     finally:
         os.unlink(path)
 
@@ -71,9 +84,9 @@ def test_unset_env_var_left_literal_and_warns(monkeypatch, caplog):
         '    args: ["${DEFINITELY_UNSET_VAR}"]\n'
     )
     try:
-        cfg = load_mcp_config(path)
+        cfg = server_dicts(load_mcp_config(path).servers)
         # Unresolved → left untouched (not silently blanked) so the failure is visible.
-        assert cfg["servers"]["s"]["args"] == ["${DEFINITELY_UNSET_VAR}"]
+        assert cfg["s"]["args"] == ["${DEFINITELY_UNSET_VAR}"]
     finally:
         os.unlink(path)
 
@@ -89,7 +102,7 @@ def test_path_tokens_still_interpolated():
         '    args: ["${PROJECT_ROOT}/script.py"]\n'
     )
     try:
-        args = load_mcp_config(path)["servers"]["s"]["args"]
+        args = server_dicts(load_mcp_config(path).servers)["s"]["args"]
         assert args[0] == f"{PROJECT_ROOT}/script.py"
         assert "${PROJECT_ROOT}" not in args[0]
     finally:

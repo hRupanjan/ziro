@@ -50,11 +50,11 @@ def test_tool_policy_data_applies_setdefaults(tmp_path):
 
 def test_mcp_data_interpolates_like_file(tmp_path, monkeypatch):
     monkeypatch.setenv("MY_TOKEN", "secret")
-    cfg = {"servers": {"s": {"url": "http://x/${MY_TOKEN}"}}}
+    cfg = {"servers": {"s": {"transport": "sse", "url": "http://x/${MY_TOKEN}"}}}
     f = tmp_path / "mcp_servers.yaml"
     _wr(f, cfg)
     assert C.load_mcp_config(f) == C.load_mcp_config(data=cfg)
-    assert C.load_mcp_config(data=cfg)["servers"]["s"]["url"].endswith("secret")
+    assert C.load_mcp_config(data=cfg).servers["s"].url.endswith("secret")  # type: ignore[union-attr]
 
 
 def test_mcp_data_not_mutated(tmp_path):
