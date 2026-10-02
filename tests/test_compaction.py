@@ -456,3 +456,54 @@ def test_count_tokens_builds_no_client_for_non_gpt_models(monkeypatch):
     model = "deepseek/deepseek-v4.1-flash"
     assert tk.count_tokens("hello world", model) == 2  # cl100k, not chars/4 (3)
     assert tk.count_tokens([HumanMessage("abcdefgh")], model) == 2  # 8 chars / 4
+
+
+# --------------------------------------------------------------------------- #
+# Mid-turn compaction (docs/planning/31): one long coding turn must be able to
+# compact its own earlier tool rounds, and must keep the request verbatim.
+# --------------------------------------------------------------------------- #
+def _long_turn(rounds=10):
+    spec = [("h", "fix all twenty modules")]
+    for _ in range(rounds):
+        spec += [("atc", "x" * 40), ("t", "y" * 60)]
+    return _msgs(spec)
+
+
+def _mid_cfg():
+    return CompactionConfig(model_context_window=1000, reserved_output_tokens=0,
+                            schema_headroom_pct=0.0, trigger_pct=0.75, target_pct=0.50,
+                            keep_recent_min=2)
+
+
+def test_mid_turn_compaction_keeps_the_request_and_never_orphans():
+    msgs = _long_turn()  # 1 human + 10 rounds x 100 chars > trigger 750
+    node = _node(_mid_cfg())
+    assert node.needs_compaction({"messages": msgs}) is True
+    out = node({"messages": msgs, "running_summary": ""}, {})
+    dropped = {m.id for m in out["messages"] if isinstance(m, RemoveMessage)}
+    assert dropped and "0" not in dropped  # the human request (id 0) is pinned
+    kept = [m for m in msgs if m.id not in dropped]
+    assert kept[0].type == "human"
+    # Every kept tool result still has its parent call (no orphan either way).
+    kept_ids = {m.id for m in kept}
+    for i, m in enumerate(msgs):
+        if m.type == "tool" and m.id in kept_ids:
+            assert msgs[i - 1].id in kept_ids
+        if getattr(m, "tool_calls", None) and m.id in kept_ids and i + 1 < len(msgs):
+            assert msgs[i + 1].id in kept_ids
+
+
+def test_needs_compaction_false_under_trigger_or_mid_call():
+    node = _node(_mid_cfg())
+    assert node.needs_compaction({"messages": _long_turn(2)}) is False
+    pending = _long_turn() + _msgs([("atc", "pending")])
+    assert node.needs_compaction({"messages": pending}) is False
+
+
+def test_pick_split_counts_the_pinned_message():
+    msgs = _msgs([("h", "x" * 50)] + [("a", "y" * 10)] * 10)
+    cfg = CompactionConfig(keep_recent_min=1)
+    # Without the pin, keeping the last 5 (=50) meets target 60; with the 50-char
+    # pinned request also kept, only the last 1 (=10) fits.
+    assert pick_split(msgs, cfg, target=60, model="m") == 5
+    assert pick_split(msgs, cfg, target=60, model="m", pinned=0) == 10
