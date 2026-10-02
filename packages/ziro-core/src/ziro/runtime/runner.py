@@ -199,9 +199,16 @@ class TurnRunner:
         store: "BaseStore | None" = None,
         checkpointer: "BaseCheckpointSaver | None" = None,
         callbacks: "list[BaseCallbackHandler] | None" = None,
+        tui_parity: bool = False,
     ):
         self.user_id = user_id
         self.interactive = interactive
+        # A headless run (-p / chat_once) that must behave like the TUI: trusted
+        # plugins stay active, background subagents/shells detach and escalate
+        # exactly as in the TUI (this process's loop lives until the run ends,
+        # and print_once drains finished subagents the TUI way). Only who
+        # answers an `ask` differs: there is no human, so it is denied.
+        self.tui_parity = tui_parity
         # Observability seam: extra LangChain callback handlers folded into every
         # RunnableConfig this runner builds (eval harnesses — e.g. DeepEval's
         # CallbackHandler — inject tracing here; langfuse rides the same slot).
@@ -350,7 +357,7 @@ class TurnRunner:
                 # spawn tool reads this to fall back to blocking there. getattr keeps
                 # config-only stubs (object.__new__ in tests) working, like the
                 # `mode` gate below.
-                "interactive": getattr(self, "interactive", True),
+                "interactive": getattr(self, "interactive", True) or getattr(self, "tui_parity", False),
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
                 # plugin-config: the policy ceiling every surfacing seam filters
@@ -528,7 +535,7 @@ class TurnRunner:
         from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         mcp_cfg = merge_plugin_mcp_servers(
-            resolve_agent_mcp(self.profile), headless=not self.interactive,
+            resolve_agent_mcp(self.profile), headless=self._plugins_headless(),
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
@@ -557,6 +564,23 @@ class TurnRunner:
             try:
                 await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 — best-effort
+                pass
+
+    def _plugins_headless(self) -> bool:
+        """Whether trusted plugins' dangerous parts stay inert. Unattended runs
+        (queue jobs) keep them inert; a TUI-parity run honors the trust a human
+        already recorded, like the TUI (ZIRO_STRICT_SECURITY still forces inert)."""
+        return not (getattr(self, "interactive", True) or getattr(self, "tui_parity", False))
+
+    async def _await_mcp(self) -> None:
+        """Defer, don't degrade: a turn waits for the in-flight MCP connect, so
+        the TUI's first turn sees the same tool surface a -p run does (which
+        awaits the connect before its only turn)."""
+        task = self._mcp_task
+        if task is not None and not task.done():
+            try:
+                await asyncio.shield(task)
+            except Exception:  # noqa: BLE001 — a failed connect is reported by the panel
                 pass
 
     def startup_status(self) -> dict:
@@ -638,7 +662,7 @@ class TurnRunner:
             llm, self._store, self._checkpointer,
             registry=self._registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
-            headless=not self.interactive,  # F33.5: -p runs keep plugin hooks inert
+            headless=self._plugins_headless(),  # F33.5: unattended runs keep plugin hooks inert
         )
         self._config = self._build_config()
 
@@ -846,7 +870,7 @@ class TurnRunner:
         )
         from ziro.tools.mcp_catalog import resolve_agent_mcp
 
-        headless = not getattr(self, "interactive", True)
+        headless = self._plugins_headless()
         active = effective_active_ids(self.thread_id, gate=getattr(self, "plugin_gate", None))
         merged = merge_plugin_mcp_servers(
             resolve_agent_mcp(prof), headless=headless, active_ids=active)
@@ -1026,6 +1050,7 @@ class TurnRunner:
         invoke_input: "dict | Command" = {"messages": [human]}
         interrupt_log: list[dict] = []
         result: dict = {}
+        await self._await_mcp()
         for _ in range(MAX_INTERRUPT_ROUNDS):
             try:
                 result = await self._invoke(invoke_input, on_event)
@@ -1215,8 +1240,67 @@ async def print_once(
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
         reasoning_effort=reasoning_effort, mode=resolved_mode, flavour=flavour,
+        tui_parity=True,
     )
     async with runner.session():
+        done: list[tuple[str, str, str]] = []
+        runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))
         human, _ = runner.make_human(message, attach)
         res = await runner.run_turn(human, renderer=render_non_interactive)
-    return res.to_json()
+        replies = [res.reply]
+        for follow in await _drain_background(runner, done):
+            replies.append(follow.reply)
+            res = follow
+    out = res.to_json()
+    out["reply"] = "\n\n".join(r for r in replies if r)
+    return out
+
+
+def subagent_done_notice(run_id: str, agent_id: str, status: str) -> str:
+    """The notice a finished background subagent produces, shown in the TUI
+    transcript and fed back as the event-driven turn (TUI and -p share it)."""
+    return (
+        f"Background subagent '{agent_id}' finished ({status}), run_id {run_id}. "
+        f"Read its result with read_subagent or get_subagent_transcript."
+    )
+
+
+async def _drain_background(
+    runner: "TurnRunner", done: list[tuple[str, str, str]]
+) -> list["TurnResult"]:
+    """After a -p turn, do what the TUI does when a background subagent finishes:
+    with ``notify_on_completion`` and ``auto_reinvoke`` on, wait for the thread's
+    detached children and run the same event-driven turn the TUI injects for each.
+    Without auto_reinvoke the TUI only shows a notice and the model reads the
+    handle on the user's next turn, so a one-shot run has nothing to wait for.
+    Waits at most the policy's ``timeout_s`` per round; leftovers are reaped by
+    session teardown, as when the TUI quits."""
+    from ziro.subagents.orchestrator import _SUB_BG
+
+    try:
+        policy = runner.profile.load_subagent_policy()
+    except Exception:  # noqa: BLE001 — no policy: nothing was spawned in the background
+        return []
+    if not (getattr(policy, "notify_on_completion", True) and getattr(policy, "auto_reinvoke", False)):
+        return []
+    follow_ups: list[TurnResult] = []
+    for _ in range(MAX_INTERRUPT_ROUNDS):
+        if not done:
+            pending = [
+                asyncio.ensure_future(bg.wait())
+                for bg in _SUB_BG.get(runner.thread_id, {}).values()
+                if bg.detached and bg.status in ("running", "queued")
+            ]
+            if not pending:
+                break
+            await asyncio.wait(pending, timeout=policy.timeout_s,
+                               return_when=asyncio.FIRST_COMPLETED)
+            for fut in pending:
+                fut.cancel()
+            await asyncio.sleep(0)  # let the done-callbacks post to the sink
+            if not done:
+                break  # timed out: leave the rest to teardown
+        rid, aid, status = done.pop(0)
+        human, _ = runner.make_human(subagent_done_notice(rid, aid, status), None)
+        follow_ups.append(await runner.run_turn(human, renderer=render_non_interactive))
+    return follow_ups
