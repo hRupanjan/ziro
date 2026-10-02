@@ -14,16 +14,18 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import yaml
 from loguru import logger
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from rich.theme import Theme as RichTheme
 from textual.theme import Theme
 
 if TYPE_CHECKING:
     from textual.app import App
 
+from ziro.core.agent_models import _OptionalText
 from ziro.core.paths import PROJECT_ROOT
 
 # Brand literals. NEON and INK/BONE are the shared brand identity (byte-identical
@@ -82,20 +84,55 @@ BUILTIN_CARBON = Palette(
 )
 
 
+def _colour(value: object) -> object:
+    from textual.color import Color, ColorParseError
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("expected a colour such as '#C4F03C'")
+    try:
+        Color.parse(value)  # rejects anything Textual cannot render
+    except ColorParseError as exc:
+        raise ValueError(str(exc)) from exc
+    return value
+
+
+_Colour = Annotated[str | None, BeforeValidator(_colour)]
+
+
+class PaletteModel(BaseModel):
+    """``tui/themes/<name>.yaml``: a name, a label and eight colour slots."""
+
+    model_config = ConfigDict(json_schema_extra={"required": list(_SLOTS)})
+
+    # ``_OptionalText`` matches the old ``str(x or default)`` reads (``name: 2024`` is text).
+    name: _OptionalText = Field(default=None, description="Theme id for /theme. Defaults to the file name.")
+    label: _OptionalText = Field(default=None, description="Display name. Defaults to the name, title-cased.")
+    background: _Colour = Field(default=None, description="App background.")
+    surface: _Colour = Field(default=None, description="Modals, the input box, tables.")
+    panel: _Colour = Field(default=None, description="Side pane and footer.")
+    foreground: _Colour = Field(default=None, description="Body text.")
+    primary: _Colour = Field(default=None, description="The accent: focus borders, the agent name.")
+    secondary: _Colour = Field(default=None, description="Hairlines, section rules, detail text.")
+    muted: _Colour = Field(default=None, description="Meta text, done items.")
+    error: _Colour = Field(default=None, description="Errors.")
+
+
 def load_palette(path: Path) -> Palette:
     """Parse one theme YAML file into a Palette. Raises ValueError on a missing slot."""
-    data: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    from ziro.schemas.lenient import validate_lenient
+
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise ValueError(f"theme {path.name} is not a mapping")
     missing = [s for s in _SLOTS if not data.get(s)]
     if missing:
         raise ValueError(f"theme {path.name} missing slots: {', '.join(missing)}")
-    name = str(data.get("name") or path.stem)
-    return Palette(
-        name=name,
-        label=str(data.get("label") or name.title()),
-        background=data["background"], surface=data["surface"], panel=data["panel"],
-        foreground=data["foreground"], primary=data["primary"],
-        secondary=data["secondary"], muted=data["muted"], error=data["error"],
-    )
+    m = validate_lenient(PaletteModel, data, source=path.name)
+    name = str(m.name or path.stem)
+    slots = {s: getattr(m, s) or getattr(BUILTIN_ZIRO, s) for s in _SLOTS}
+    return Palette(name=name, label=str(m.label or name.title()), **slots)
 
 
 # Per-name Textual Theme cache so a palette maps to a stable object (and carbon
