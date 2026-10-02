@@ -166,6 +166,26 @@ def _looks_binary(data: bytes) -> bool:
     return b"\x00" in data
 
 
+_BOM = "﻿"
+
+
+def _uses_crlf(text: str) -> bool:
+    """True when most line breaks in ``text`` are CRLF (a Windows checkout)."""
+    crlf = text.count("\r\n")
+    return crlf > 0 and crlf >= text.count("\n") - crlf
+
+
+def _match_eol(existing: str, incoming: str) -> str:
+    """Give ``incoming`` the line endings and BOM of the file it replaces.
+    The model sees and writes LF (read_file splits lines), so a CRLF file
+    rewritten verbatim would churn every line in the diff."""
+    if _uses_crlf(existing) and "\r\n" not in incoming:
+        incoming = incoming.replace("\n", "\r\n")
+    if existing.startswith(_BOM) and not incoming.startswith(_BOM):
+        incoming = _BOM + incoming
+    return incoming
+
+
 def make_fs_tools(cfg: FsConfig) -> list:
     """Build the cross-platform fs tools (read_file, grep, glob_files) bound to ``cfg``."""
 
@@ -397,6 +417,11 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
             return f"[error: path is a directory: {path}]"
         if target.exists() and not overwrite:
             return f"[refused: file exists (overwrite=False): {path}]"
+        if target.is_file():
+            try:
+                content = _match_eol(target.read_bytes().decode("utf-8"), content)
+            except (OSError, UnicodeDecodeError):
+                pass  # unreadable or non-UTF-8 old file: write content as given
         data = content.encode("utf-8")
         if len(data) > cfg.max_write_bytes:
             return (
@@ -451,8 +476,18 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         raw = target.read_bytes()
         if _looks_binary(raw[:1024]):
             return f"[refused: binary file: {path}]"
-        text = raw.decode("utf-8", "replace")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # A lossy decode would rewrite every undecodable byte as U+FFFD.
+            return f"[refused: not valid UTF-8, editing would corrupt it: {path}]"
         occurrences = text.count(old)
+        if occurrences == 0 and "\r\n" in text and "\n" in old and "\r\n" not in old:
+            # read_file shows CRLF files with LF breaks, so a multi-line `old`
+            # copied from it carries LF. Match it in the file's own endings.
+            old = old.replace("\n", "\r\n")
+            new = new.replace("\r\n", "\n").replace("\n", "\r\n")
+            occurrences = text.count(old)
         if occurrences == 0:
             return f"[error: `old` not found in {path}]"
         if count == 1 and occurrences > 1:
