@@ -73,3 +73,27 @@ def test_resync_swallows_sync_error(monkeypatch):
     s.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector())
     s.thread_id = "u_default_abcd1234"
     asyncio.run(s._resync_plugin_mcp())  # must return without raising
+
+
+def test_resync_includes_catalog_servers(monkeypatch):
+    """The REPL reconcile builds its server set like TurnRunner: catalog servers
+    the agent enables are included, so a thread switch never drops them."""
+    captured = {}
+
+    def _merge(cfg, *, headless=False, active_ids=None):
+        captured["cfg"] = cfg
+        return cfg
+
+    monkeypatch.setattr("ziro.plugins.discovery.merge_plugin_mcp_servers", _merge)
+    monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", lambda tid, gate=None: set())
+    monkeypatch.setattr(
+        "ziro.tools.mcp_catalog.load_mcp_catalog", lambda: {"cat": {"transport": "sse", "url": "u"}}
+    )
+
+    s = object.__new__(sess_mod.ChatSession)
+    s.mcp_manager = _Mgr()
+    s.profile = types.SimpleNamespace(load_mcp_config=lambda: McpSelector(enable=["cat"]))
+    s.thread_id = "u_default_abcd1234"
+    s.interactive = True
+    asyncio.run(s._resync_plugin_mcp())
+    assert "cat" in captured["cfg"]["servers"]

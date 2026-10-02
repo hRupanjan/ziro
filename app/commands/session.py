@@ -395,10 +395,10 @@ class ChatSession:
             merge_plugin_mcp_servers,
         )
 
-        from ziro.tools.mcp_models import server_dicts
+        from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         mcp_cfg = merge_plugin_mcp_servers(
-            {"servers": server_dicts(profile.load_mcp_config().servers)}, headless=False,
+            resolve_agent_mcp(profile), headless=False,
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(self.tool_registry, mcp_cfg)
         await self.mcp_manager.connect_all()
@@ -527,10 +527,10 @@ class ChatSession:
         # mode) → headless=False, matching rebuild_for_agent's own merge.
         headless = False
         active = effective_active_ids(self.thread_id, gate=self.plugin_gate)
-        from ziro.tools.mcp_models import server_dicts
+        from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         merged = merge_plugin_mcp_servers(
-            {"servers": server_dicts(prof.load_mcp_config().servers)}, headless=headless, active_ids=active)
+            resolve_agent_mcp(prof), headless=headless, active_ids=active)
         try:
             await mgr.sync_servers(merged)
         except Exception:  # noqa: BLE001 — MCP reconcile is best-effort
