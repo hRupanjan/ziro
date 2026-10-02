@@ -105,6 +105,7 @@ def test_sync_turn_contract(Z) -> None:
         assert set(j) == {
             "thread_id", "agent_id", "reply", "guardrail_blocked",
             "guardrail_reason", "guardrail_category", "interrupted", "interrupts",
+            "recursion_limited",
         }
 
 

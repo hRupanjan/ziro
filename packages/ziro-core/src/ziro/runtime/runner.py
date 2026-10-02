@@ -576,7 +576,7 @@ class TurnRunner:
         """Defer, don't degrade: a turn waits for the in-flight MCP connect, so
         the TUI's first turn sees the same tool surface a -p run does (which
         awaits the connect before its only turn)."""
-        task = self._mcp_task
+        task = getattr(self, "_mcp_task", None)
         if task is not None and not task.done():
             try:
                 await asyncio.shield(task)
