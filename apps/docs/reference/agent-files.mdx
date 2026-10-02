@@ -44,6 +44,13 @@ suffix.
 Two rules worth knowing: an agent no layer supplies a `plugins` section for
 surfaces zero plugins (absence is opt-out, unlike every other section), and a
 malformed `plugins` section fails closed rather than falling back to permissive.
+So does an agent `settings.yaml` that cannot be parsed: that agent gets no
+plugins.
+
+Every file starts with a `# yaml-language-server: $schema=...` line when Ziro
+writes it, which gives your editor completion and typo checks. What happens to a
+value Ziro cannot use differs by section; see
+[Validating config](/guides/config-validation).
 
 ## Top-level (app / instance) tier
 

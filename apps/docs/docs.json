@@ -76,6 +76,7 @@
             "group": "Guides",
             "pages": [
               "guides/configuration",
+              "guides/config-validation",
               "guides/providers",
               "guides/permissions",
               "guides/shell-and-files",

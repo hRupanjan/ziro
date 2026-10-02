@@ -105,6 +105,7 @@ The `python -m app.cli.*` / `python -m app.main` forms below work only in a
 | Single-shot turn | `python -m app.cli.chat_once …` | `ziro-once …` |
 | Launch chat | `python -m app.main --user … [--agent …]` | `ziro --user … [--agent …]` |
 | Wizard / plugins | `python -m app.main setup` / `… plugin …` | `ziro setup` / `ziro plugin …` |
+| Check config | `python -m app.main config doctor` | `ziro config doctor` |
 
 Below, recipes use the source-checkout spelling; translate via this table for an
 installed Ziro. (Agent management by hand — editing `~/.ziro/agents/…` — always
@@ -123,9 +124,20 @@ works regardless of which CLI is present.)
 4. **Restart to apply.** Config loads at build time. After editing, restart the
    session — or use the matching `/` command (`/agent`, `/model`, `/settings`),
    which rebuilds. Editing mid-turn does nothing until rebuild.
-5. **Valid YAML only** — two-space indent, no tabs. A malformed **security** file
-   (permissions/guardrails/plugin) fails **closed** (locks down) by design.
+5. **Valid YAML only:** two-space indent, no tabs. Loaders are forgiving, so a
+   typo is often *ignored* rather than reported: **run `ziro config doctor` after
+   every hand edit** (see "Verify"). What a bad value does depends on the section:
+   `meta`/`persona`/`tools`/`mcp` fall back to the default; `plugins` disables
+   plugins for the agent (fails closed, also for an unparseable `settings.yaml`);
+   `modes` disables modes; every other section (`shell`, `permissions`,
+   `guardrails`, ...) makes the agent's config **fail to load**.
 6. **Back up before a big edit:** `cp meta.yaml meta.yaml.bak`.
+7. **Keep the schema line.** Ziro writes `# yaml-language-server: $schema=...` as
+   line 1 of every config file; with a YAML language server (VS Code: Red Hat YAML)
+   it gives completion and flags typos as you type. Add it to hand-made files:
+   `https://ziro-agent.com/schemas/v1/agent-settings.schema.json` for an agent's
+   `settings.yaml` (others: `layer-settings`, `registry`, `flavour`, `theme`,
+   `sections/<section>` for a split file).
 
 ## Which section do I edit? (lookup)
 
@@ -337,9 +349,15 @@ python -m app.cli.manage_agents enable|disable my-agent
 ## Verify your change worked
 
 ```bash
+ziro config doctor                                   # every config problem: file, line, effect (exit 1 on errors)
 python -m app.cli.manage_agents list                 # agents + on/off + model
 python -m app.cli.chat_once --user test --agent my-agent --message "hi"   # one real turn (JSON)
 ```
+- `ziro config doctor` finds the project from the current folder (`--project DIR`
+  for another one, `--json` for scripts). It is read-only. Treat every **error** as
+  real: each line says what the runtime does (e.g. "Ignored.", "This agent's config
+  fails to load."). **Warnings** flag legal-but-suspicious config (missing default
+  agent, untrusted project, a split file shadowed by `settings.yaml`).
 - Agent vanished from `list`? Broken YAML — check indentation.
 - Provider/model issues surface as an error in the `chat_once` JSON, not a crash.
 - **`ask`-gated tools (shell, writes) can't be tested with `chat_once`** — it
@@ -351,6 +369,8 @@ python -m app.cli.chat_once --user test --agent my-agent --message "hi"   # one 
 | Symptom | Cause | Fix |
 |---|---|---|
 | Edited a file, nothing changed | Config loads at build | Restart / use the matching `/` command |
+| A setting has no effect | Typo or wrong type: the key is ignored | `ziro config doctor` names the key and line |
+| Edited `shell_policy.yaml`, nothing changed | Same folder's `settings.yaml` has a `shell:` section, which wins | Edit the section (doctor warns "shadowed") |
 | Enabled shell, still can't run it | Only edited `shell_policy.yaml` | Also allow+ask `shell:run_shell` in `permissions.yaml` |
 | Agent gone from the picker | Invalid YAML or `enabled: false` | Fix indentation / `enabled: true` |
 | Change to installed Ziro ignored | Edited the wrong layer | Put files under `~/.ziro/agents/<id>/` (see layers) |
@@ -358,3 +378,11 @@ python -m app.cli.chat_once --user test --agent my-agent --message "hi"   # one 
 | `deny`/`ask` seems ignored | Precedence: `dangerous_default_deny` > `deny` > `ask` > `allow` > `default_action` | A higher list is matching first |
 | Provider switched but 404s | Model isn't that provider's | Use a matching model, or unset `model` |
 | Project `.ziro` permissions/mcp/hooks ignored | Untrusted project layer (F19b) | Trust the folder, or use `~/.ziro`/package layer |
+| All plugins gone for one agent | Invalid `plugins` section, or that agent's `settings.yaml` does not parse | `ziro config doctor` |
+
+## For Ziro contributors
+
+The schemas are generated from the config models. After changing any config model,
+run `ziro schema --write` and commit `apps/web/public/schemas/v1/`;
+`tests/test_config_schemas.py` fails on drift. `v1` is additive-only. When a
+loader's failure mode changes, update `ziro/config_doctor/effects.py` too.

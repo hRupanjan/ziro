@@ -21,6 +21,16 @@ its section key. Run `ziro migrate-config` to fold split files into `settings.ya
 Host-resource ceilings, the fs security floor, and the shared MCP server catalog
 are **app-level**, not per-agent — see **"App-level tier"** at the bottom.
 
+**Validation.** Every file has a JSON Schema at
+`https://ziro-agent.com/schemas/v1/` (Ziro writes the `# yaml-language-server:
+$schema=...` line for you), and `ziro config doctor` checks every file with file,
+line and runtime effect. Runtime models ignore unknown keys, so check after
+editing. Read generously (not errors): one string where a list of names is
+expected (`denylist: web:web_fetch`, `allowlist: search`, `deny: "gh*"`,
+`ref_extensions: md`) is a one-item list; a number or mapping in such a list is
+read as text; `allow:` with no value is an empty list; text fields in `meta` and
+`persona` accept numbers, and YAML false there means unset.
+
 For authoring *workflows* (personas, subagents, flavours, code-first), see
 `authoring-agents.md`. This file is the per-section/per-file field reference.
 
@@ -173,6 +183,14 @@ ignored wholesale. Server failures are non-fatal. MCP tools are deferred
 (discovered, not auto-bound). Manage live with `/mcp` / Ctrl+O in the TUI.
 Per-server `timeout_s` matters for remote servers — they reconnect on every
 call, so a slow/unreachable one would otherwise freeze the turn.
+Each server entry accepts only its transport's fields (`command`/`args`/`env` for
+stdio; `url`/`headers`/`auth` for sse and streamable_http); a missing `transport`
+means stdio, except in a per-agent overlay of a lower layer's server, which keeps
+that server's transport. A server is **not used** (with a warning) when its `auth`
+is present but invalid (OAuth only, sse/streamable_http only), its `args` is neither
+a list nor a string, or its `transport` is unknown. `auth` without `type` is OAuth;
+`auth: null` is none. Numbers in `args` are passed as text. `allowlist` and `deny`
+take one string as a one-item list.
 **Filesystem and web search are native now** (`fs:*` / `fs_write:*` +
 `websearch:web_search`); the old filesystem and Tavily MCP entries are gone.
 
@@ -405,8 +423,9 @@ defining a genuinely different permission surface per mode. `mutating_globs`
 redefines *which* tools the presets act on. `label`/`badge_color` drive the TUI
 badge; `plan_gate` forces an `exit_plan_mode` approval to leave; `note` is
 injected while the mode is active. Modes cycle in order (`next_name`), switched
-live in-session. **All fields are pydantic — an unknown key is silently dropped**,
-so a typo (`asks:` for `ask:`) fails quietly; verify after editing.
+live in-session. **All fields are pydantic: an unknown key is dropped at
+runtime**, so a typo (`asks:` for `ask:`) does nothing; `ziro config doctor` (or the
+editor schema) flags it. An invalid value disables modes for the agent.
 
 ---
 
@@ -419,7 +438,10 @@ deny: []
 preapproved_marketplaces: []   # auto-register these fetch origins (still consent-gated)
 ```
 Only the `default` agent ships a permissive copy. A new agent has **no** plugin
-file → surfaces zero plugins until you add one. A malformed file **fails closed**.
+file → surfaces zero plugins until you add one. A malformed file **fails closed**:
+any unknown key or wrong type (`allow: cc/x`, `enabled: "yes"`) disables plugins
+for the agent, and so does an agent `settings.yaml` that does not parse. A list
+with no value (`deny:`) is empty, not invalid.
 Installing/trusting plugins is separate (`/plugins`, `ziro plugin …`).
 
 **To make an agent surface no plugins:** the idiomatic way is to **omit the file

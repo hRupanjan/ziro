@@ -54,6 +54,12 @@ suffix: `shell_policy.yaml` → `shell`, `mcp_servers.yaml` → `mcp`,
 `registry.yaml` is deliberately tiny: it names the default agent and nothing else.
 Whether an agent is selectable is its own `meta.enabled` flag, not a central list.
 
+<Tip>
+  Every config file has a published JSON Schema, so your editor can flag a typo as
+  you type, and `ziro config doctor` checks every file at once. See
+  [Validating config](/guides/config-validation).
+</Tip>
+
 ## The resolution chain
 
 Config resolves across three layers, most specific first:
@@ -130,7 +136,9 @@ security:                   # instance-wide floor: agents extend, never shrink
 raise them above the user layer, and the whole block is ignored from an untrusted
 project. `security.fs_deny_paths` is the symmetric **floor**: it only ever adds to
 the non-removable shipped secret list, so a project (or an agent's own `fs`
-section) can tighten what is denied but never open a hole in it.
+section) can never open a hole in the shipped denials. Like any list, a higher
+layer's `fs_deny_paths` replaces a lower layer's, so put entries you rely on in
+the layer you control.
 
 Where the top-level tier is unset, each knob falls back to the per-agent value
 (`subagents`, `queue`, `fs` sections), so existing configs keep working.
@@ -220,6 +228,7 @@ docker compose up -d   # PostgreSQL + pgvector for prod mode
 ## Inspecting and editing
 
 ```bash
+ziro config doctor                                      # every problem in every config file
 python -m app.cli.manage_agents list                    # agents + on/off state
 python -m app.cli.manage_agents add my_agent --name "My Agent"
 python -m app.cli.manage_agents set-model my_agent anthropic/claude-sonnet-4
@@ -233,6 +242,9 @@ In chat, `/settings` edits the API key, model, Langfuse, and database entries in
 ## Next steps
 
 <Columns cols={3}>
+  <Card title="Validating config" icon="shield-check" href="/guides/config-validation">
+    Editor schemas and `ziro config doctor`.
+  </Card>
   <Card title="Agent file reference" icon="folder" href="/reference/agent-files">
     Every section of `settings.yaml`.
   </Card>
