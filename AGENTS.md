@@ -157,10 +157,10 @@ persona + running compaction summary into the system prompt each call.
   `extra="ignore"`. Every config YAML writer goes through `settings_io.dump_config`, which writes the
   `yaml-language-server` modeline that `yaml.dump` would drop; `tests/test_config_writers.py`
   fails on a writer that bypasses it.
-  `meta`, `persona`, `tools`, `mcp` and `registry.yaml` load through models (`ziro/core/agent_models.py`,
+  `meta`, `persona`, `tools`, `mcp`, `plugins`, `registry.yaml` and the layer-root `security` / `skills` load through models (`ziro/core/agent_models.py`,
   `ziro/tools/mcp_models.py`) via `validate_lenient` (bad value = default + a `ziro.config` warning; an
   MCP server with invalid `auth` is dropped whole). The MCP runtime still takes plain dicts:
-  `server_dicts()` converts. `plugins`, `security`, `skills`, flavours and themes are still open placeholders. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
+  `server_dicts()` converts. Flavours and themes are still open placeholders. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/
@@ -554,7 +554,8 @@ explicitly trusted** — the security spine.
 - **Plugin policy (`plugin_config.yaml`)**: config is a GATE, state stays state. `PluginConfig`
   (`ziro/spec.py`: `enabled`/`allow`/`deny` globs/`preapproved_marketplaces`; the last is discovery-only —
   it auto-registers fetch origins, never skips consent/trust). **Per-agent opt-in**: an agent with NO
-  `plugin_config.yaml` from any layer surfaces ZERO plugins, and a malformed file **fails closed**. Only
+  `plugin_config.yaml` from any layer surfaces ZERO plugins, and a malformed file **fails closed** (so does an unreadable `settings.yaml` or a raising loader:
+  the gate becomes `enabled=False`, never `None`). Only
   `agents/default/` ships permissive (pinned by `test_bundled_generalist_policy_is_permissive`).
   Enforcement = `apply_plugin_gate` in `effective_active_ids`; `_resolve_plugin_gate(profile)` lives in
   `discovery.py` (re-exported from `runner.py`) to break a circular import, and all THREE drivers

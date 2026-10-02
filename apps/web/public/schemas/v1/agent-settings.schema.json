@@ -1630,6 +1630,71 @@
       "title": "PersonaConfig",
       "type": "object"
     },
+    "PluginsSection": {
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plugin id globs this agent may use.",
+          "title": "Allow"
+        },
+        "deny": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Plugin id globs this agent never uses; deny wins over allow.",
+          "title": "Deny"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "false surfaces no plugins for this agent. Unset leaves the gate open (allow and deny still apply).",
+          "title": "Enabled"
+        },
+        "preapproved_marketplaces": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Marketplace URLs registered as fetch origins. Consent and trust still apply.",
+          "title": "Preapproved Marketplaces"
+        }
+      },
+      "title": "PluginsSection",
+      "type": "object"
+    },
     "PolicyConfig": {
       "additionalProperties": false,
       "properties": {
@@ -3447,15 +3512,13 @@
     "plugins": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/PluginsSection"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Plugins"
+      "default": null
     },
     "queue": {
       "anyOf": [

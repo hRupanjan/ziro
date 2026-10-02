@@ -13,7 +13,9 @@ stack, no pydantic at import time (config-model types are TYPE_CHECKING-only).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Mapping, Union
+from typing import TYPE_CHECKING, Annotated, Mapping, Union
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
@@ -65,6 +67,39 @@ class PluginConfig:
     allow: tuple[str, ...] = ()
     deny: tuple[str, ...] = ()
     preapproved_marketplaces: tuple[str, ...] = ()
+
+
+def _none_is_empty(value: object) -> object:
+    # ``allow:`` with no value (its last item commented out) has always meant none.
+    return [] if value is None else value
+
+
+_GlobList = Annotated[
+    list[str], BeforeValidator(_none_is_empty, json_schema_input_type=list[str] | None)
+]
+
+
+class PluginsSection(BaseModel):
+    """The ``plugins`` section as written (``plugin_config.yaml``). Strict, with
+    unknown keys rejected: any invalid value makes the loader fail closed as a
+    whole, because dropping one field (an ``allow`` or ``deny``) would widen the
+    plugin set. The runtime type stays the frozen ``PluginConfig``."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    enabled: bool | None = Field(
+        default=None,
+        description="false surfaces no plugins for this agent. Unset leaves the gate open "
+        "(allow and deny still apply).",
+    )
+    allow: _GlobList = Field(default_factory=list, description="Plugin id globs this agent may use.")
+    deny: _GlobList = Field(
+        default_factory=list, description="Plugin id globs this agent never uses; deny wins over allow."
+    )
+    preapproved_marketplaces: _GlobList = Field(
+        default_factory=list,
+        description="Marketplace URLs registered as fetch origins. Consent and trust still apply.",
+    )
 
 
 @dataclass(frozen=True)
