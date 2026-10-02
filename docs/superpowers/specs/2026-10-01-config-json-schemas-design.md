@@ -256,6 +256,10 @@ One PR each:
 5. `plugins`, `security`, `skills`.
 6. `FlavourSpec`, `PaletteModel`.
 
+All six shipped by 2026-10-02 (#113 to #117, then this PR). The follow-up
+`ziro config check` command (validate every config file against the published
+schemas) is its own PR.
+
 Replacing a placeholder with a model in PRs 3 to 6 tightens only previously
 untyped keys. Every key a loader actually reads is in its model, so any file
 that worked still validates; `additionalProperties: false` flags only keys the

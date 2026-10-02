@@ -54,9 +54,11 @@ async def apply_flavour(
         agent_id, _, policy_file = target.partition("/")
         if not policy_file:  # a bare filename → applies to the default agent
             agent_id, policy_file = manifest.default_agent, agent_id
-        if isinstance(patch, dict):
-            for key, value in patch.items():
-                manager.apply_policy_override(agent_id, policy_file, key, value)
+        from ziro.core.flavours import prune_overlay
+
+        patch = prune_overlay(policy_file, patch, source=f"flavour {manifest.name} policies.{target}")
+        for key, value in patch.items():
+            manager.apply_policy_override(agent_id, policy_file, key, value)
 
     # 2) ensure each capability via the F21 manager (auto in a venv, else guided).
     for cap_id in manifest.capabilities:

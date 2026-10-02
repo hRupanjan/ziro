@@ -40,11 +40,17 @@ def flavour_overrides(agent_id: str, filename: str) -> dict:
     Merges the flavour-wide ``shared_policies[filename]`` with the per-agent
     ``policies["<agent_id>/<filename>"]`` — the per-agent entry wins on a key
     clash. Returns ``{}`` when no flavour is active, or when the active flavour
-    targets neither.
+    targets neither. Values a section model rejects are dropped with a
+    ``ziro.config`` warning; the overlay stays partial (no defaults added).
     """
     manifest = _ACTIVE
     if manifest is None:
         return {}
-    shared = manifest.shared_policies.get(filename, {}) or {}
-    per_agent = manifest.policies.get(f"{agent_id}/{filename}", {}) or {}
+    from ziro.core.flavours import prune_overlay
+
+    shared = prune_overlay(filename, manifest.shared_policies.get(filename) or {},
+                           source=f"flavour {manifest.name} shared_policies.{filename}")
+    key = f"{agent_id}/{filename}"
+    per_agent = prune_overlay(filename, manifest.policies.get(key) or {},
+                              source=f"flavour {manifest.name} policies.{key}")
     return {**shared, **per_agent}

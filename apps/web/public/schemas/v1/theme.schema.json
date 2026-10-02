@@ -1,7 +1,94 @@
 {
   "$id": "https://ziro-agent.com/schemas/v1/theme.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
   "description": "A TUI colour palette: tui/themes/<name>.yaml.",
+  "properties": {
+    "background": {
+      "default": null,
+      "description": "App background.",
+      "title": "Background",
+      "type": "string"
+    },
+    "error": {
+      "default": null,
+      "description": "Errors.",
+      "title": "Error",
+      "type": "string"
+    },
+    "foreground": {
+      "default": null,
+      "description": "Body text.",
+      "title": "Foreground",
+      "type": "string"
+    },
+    "label": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Display name. Defaults to the name, title-cased.",
+      "title": "Label"
+    },
+    "muted": {
+      "default": null,
+      "description": "Meta text, done items.",
+      "title": "Muted",
+      "type": "string"
+    },
+    "name": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Theme id for /theme. Defaults to the file name.",
+      "title": "Name"
+    },
+    "panel": {
+      "default": null,
+      "description": "Side pane and footer.",
+      "title": "Panel",
+      "type": "string"
+    },
+    "primary": {
+      "default": null,
+      "description": "The accent: focus borders, the agent name.",
+      "title": "Primary",
+      "type": "string"
+    },
+    "secondary": {
+      "default": null,
+      "description": "Hairlines, section rules, detail text.",
+      "title": "Secondary",
+      "type": "string"
+    },
+    "surface": {
+      "default": null,
+      "description": "Modals, the input box, tables.",
+      "title": "Surface",
+      "type": "string"
+    }
+  },
+  "required": [
+    "background",
+    "surface",
+    "panel",
+    "foreground",
+    "primary",
+    "secondary",
+    "muted",
+    "error"
+  ],
   "title": "Ziro TUI theme",
   "type": "object"
 }

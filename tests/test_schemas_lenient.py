@@ -164,3 +164,49 @@ def test_non_validation_error_gives_defaults(caplog: pytest.LogCaptureFixture) -
         m = validate_lenient(_Picky, {"n": 13}, source="s")
     assert m.n == 1
     assert _messages(caplog) == ["ignoring s: unlucky; using defaults"]
+
+
+def test_prune_returns_raw_dict_without_defaults(caplog: pytest.LogCaptureFixture) -> None:
+    from ziro.schemas.lenient import prune_invalid
+    from ziro.tools.shell_models import ShellConfig
+
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        out = prune_invalid(ShellConfig, {"enabled": True, "timeout_s": "soon"}, source="f[shell]")
+    assert out == {"enabled": True}
+    assert len(_messages(caplog)) == 1
+
+
+def test_prune_keeps_data_on_model_level_error() -> None:
+    from ziro.schemas.lenient import prune_invalid
+
+    class _Band(BaseModel):
+        low: int = 1
+        high: int = 2
+
+        @model_validator(mode="after")
+        def _order(self) -> "_Band":
+            if self.low > self.high:
+                raise ValueError("low > high")
+            return self
+
+    # Alone it fails against the default `high`; merged with the agent's own value it may not.
+    assert prune_invalid(_Band, {"low": 5}, source="s") == {"low": 5}
+
+
+def test_prune_does_not_mutate_input() -> None:
+    from ziro.schemas.lenient import prune_invalid
+    from ziro.tools.shell_models import ShellConfig
+
+    data = {"timeout_s": "soon"}
+    prune_invalid(ShellConfig, data, source="s")
+    assert data == {"timeout_s": "soon"}
+
+
+def test_prune_warns_when_giving_up(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from ziro.schemas.lenient import prune_invalid
+    from ziro.tools.shell_models import ShellConfig
+
+    monkeypatch.setattr(lenient, "MAX_PASSES", 1)
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        prune_invalid(ShellConfig, {"timeout_s": "a", "max_output_bytes": "b"}, source="s")
+    assert any("still invalid" in m for m in _messages(caplog))
