@@ -50,7 +50,10 @@ def _str_list(value: object) -> object:
     return [value] if isinstance(value, str) else value
 
 
-_StrList = Annotated[list[str], BeforeValidator(_str_list)]
+# The schema advertises the accepted input shapes, not only the stored list.
+_StrList = Annotated[
+    list[str], BeforeValidator(_str_list, json_schema_input_type=list[str] | str | None)
+]
 
 
 class MetaConfig(BaseModel):

@@ -2,7 +2,7 @@
 
 They exist to generate the published schemas. Each field reuses the model its
 loader already validates with; sections still read as plain dicts are typed
-``dict[str, Any]`` until their own models land (spec rollout PRs 4 to 6), which
+``dict[str, Any]`` until their own models land (spec rollout PRs 5 and 6), which
 publishes them as open objects so ``v1`` can only grow stricter additively.
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from ziro.agents_md import AgentsMdConfig
 from ziro.clarify.models import ClarifyConfig
 from ziro.compaction.models import CompactionConfig
-from ziro.core.agent_models import MetaConfig, PersonaConfig
+from ziro.core.agent_models import MetaConfig, PersonaConfig, ToolPolicy
 from ziro.core.resources import ResourcesConfig
 from ziro.fs.models import FsConfig
 from ziro.guardrails.models import PolicyConfig
@@ -26,6 +26,7 @@ from ziro.modes.models import ModesConfig
 from ziro.permissions.models import PermissionPolicy
 from ziro.queue.models import QueueConfig
 from ziro.subagents.models import SpawnPolicy
+from ziro.tools.mcp_models import McpCatalog, McpSelector
 from ziro.tools.shell_models import ShellConfig
 from ziro.voice.models import VoiceConfig
 from ziro.webfetch.models import WebFetchConfig
@@ -40,8 +41,8 @@ class AgentSettings(BaseModel):
 
     meta: MetaConfig | None = None
     persona: PersonaConfig | None = None
-    tools: dict[str, Any] | None = None
-    mcp: dict[str, Any] | None = None
+    tools: ToolPolicy | None = None
+    mcp: McpSelector | None = None
     guardrails: PolicyConfig | None = None
     compaction: CompactionConfig | None = None
     attachments: AttachmentConfig | None = None
@@ -70,4 +71,4 @@ class LayerSettings(BaseModel):
     resources: ResourcesConfig | None = None
     security: dict[str, Any] | None = None
     skills: dict[str, Any] | None = None
-    mcp: dict[str, Any] | None = None
+    mcp: McpCatalog | None = None

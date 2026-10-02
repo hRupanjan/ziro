@@ -37,8 +37,11 @@ def build_schemas() -> dict[str, JsonSchema]:
     ``.schema.json`` (``agent-settings``, ``sections/shell``, ...)."""
     # Guardrail backends are discriminated on ``type``, which a file may omit:
     # the loader defaults it to openai, and a partial overlay inherits it.
+    # MCP servers are discriminated on ``transport``, which a file may omit too
+    # (stdio, or inherited from a lower layer).
     agent_raw = accept_missing_discriminator(
-        AgentSettings.model_json_schema(mode="validation"), prop="type"
+        accept_missing_discriminator(AgentSettings.model_json_schema(mode="validation"), prop="type"),
+        prop="transport",
     )
     out: dict[str, JsonSchema] = {
         "agent-settings": finalize_schema(
@@ -48,7 +51,9 @@ def build_schemas() -> dict[str, JsonSchema]:
             description="One agent's config: <layer>/agents/<id>/settings.yaml.",
         ),
         "layer-settings": finalize_schema(
-            LayerSettings.model_json_schema(mode="validation"),
+            accept_missing_discriminator(
+                LayerSettings.model_json_schema(mode="validation"), prop="transport"
+            ),
             name="layer-settings",
             title="Ziro layer settings",
             description="Host-level config shared by every agent in a layer: <layer>/settings.yaml.",

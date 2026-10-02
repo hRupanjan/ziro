@@ -583,6 +583,104 @@
       "title": "HooksConfig",
       "type": "object"
     },
+    "HttpServer": {
+      "additionalProperties": false,
+      "properties": {
+        "allowlist": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only these tool names from the server are exposed.",
+          "title": "Allowlist"
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OAuthConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "OAuth settings for this server."
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            }
+          ],
+          "default": true,
+          "description": "false skips this server.",
+          "title": "Enabled"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "HTTP headers sent on every request.",
+          "title": "Headers",
+          "type": "object"
+        },
+        "timeout_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-call timeout in seconds. Invalid or unset uses the default.",
+          "title": "Timeout S"
+        },
+        "transport": {
+          "const": "streamable_http",
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Server endpoint.",
+          "title": "Url"
+        }
+      },
+      "required": [
+        "transport"
+      ],
+      "title": "HttpServer",
+      "type": "object"
+    },
     "LlamaGuardConfig": {
       "additionalProperties": false,
       "properties": {
@@ -672,6 +770,102 @@
         }
       },
       "title": "LocalClassifierConfig",
+      "type": "object"
+    },
+    "McpSelector": {
+      "additionalProperties": false,
+      "properties": {
+        "deny": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Globs over catalog server ids to skip.",
+          "title": "Deny"
+        },
+        "enable": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Globs over catalog server ids. Unset uses no catalog server.",
+          "title": "Enable"
+        },
+        "servers": {
+          "additionalProperties": {
+            "else": {
+              "discriminator": {
+                "mapping": {
+                  "sse": "#/$defs/SseServer",
+                  "stdio": "#/$defs/StdioServer",
+                  "streamable_http": "#/$defs/HttpServer",
+                  "websocket": "#/$defs/WebsocketServer"
+                },
+                "propertyName": "transport"
+              },
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/StdioServer"
+                },
+                {
+                  "$ref": "#/$defs/SseServer"
+                },
+                {
+                  "$ref": "#/$defs/HttpServer"
+                },
+                {
+                  "$ref": "#/$defs/WebsocketServer"
+                }
+              ]
+            },
+            "if": {
+              "not": {
+                "required": [
+                  "transport"
+                ]
+              }
+            },
+            "then": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/SseServer"
+                },
+                {
+                  "$ref": "#/$defs/StdioServer"
+                },
+                {
+                  "$ref": "#/$defs/HttpServer"
+                },
+                {
+                  "$ref": "#/$defs/WebsocketServer"
+                }
+              ]
+            }
+          },
+          "description": "Servers private to this agent; they win an id clash.",
+          "title": "Servers",
+          "type": "object"
+        }
+      },
+      "title": "McpSelector",
       "type": "object"
     },
     "MemoryConfig": {
@@ -974,6 +1168,109 @@
         }
       },
       "title": "ModesConfig",
+      "type": "object"
+    },
+    "OAuthConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "authorization_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Authorization Url"
+        },
+        "client_id": {
+          "title": "Client Id",
+          "type": "string"
+        },
+        "client_secret": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Client Secret"
+        },
+        "device_authorization_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Device Authorization Url"
+        },
+        "discovery_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Discovery Url"
+        },
+        "flow": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "authorization_code",
+            "device_code"
+          ],
+          "title": "Flow",
+          "type": "string"
+        },
+        "redirect_port": {
+          "default": 0,
+          "title": "Redirect Port",
+          "type": "integer"
+        },
+        "scopes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        },
+        "token_url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Token Url"
+        },
+        "type": {
+          "const": "oauth",
+          "default": "oauth",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "client_id"
+      ],
+      "title": "OAuthConfig",
       "type": "object"
     },
     "PermissionPolicy": {
@@ -1723,6 +2020,196 @@
       "title": "SpawnPolicy",
       "type": "object"
     },
+    "SseServer": {
+      "additionalProperties": false,
+      "properties": {
+        "allowlist": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only these tool names from the server are exposed.",
+          "title": "Allowlist"
+        },
+        "auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OAuthConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "OAuth settings for this server."
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            }
+          ],
+          "default": true,
+          "description": "false skips this server.",
+          "title": "Enabled"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "HTTP headers sent on every request.",
+          "title": "Headers",
+          "type": "object"
+        },
+        "timeout_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-call timeout in seconds. Invalid or unset uses the default.",
+          "title": "Timeout S"
+        },
+        "transport": {
+          "const": "sse",
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Server endpoint.",
+          "title": "Url"
+        }
+      },
+      "required": [
+        "transport"
+      ],
+      "title": "SseServer",
+      "type": "object"
+    },
+    "StdioServer": {
+      "additionalProperties": false,
+      "properties": {
+        "allowlist": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only these tool names from the server are exposed.",
+          "title": "Allowlist"
+        },
+        "args": {
+          "description": "Arguments for command.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Executable to spawn.",
+          "title": "Command"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            }
+          ],
+          "default": true,
+          "description": "false skips this server.",
+          "title": "Enabled"
+        },
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Extra environment variables for the process.",
+          "title": "Env",
+          "type": "object"
+        },
+        "timeout_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-call timeout in seconds. Invalid or unset uses the default.",
+          "title": "Timeout S"
+        },
+        "transport": {
+          "const": "stdio",
+          "default": "stdio",
+          "title": "Transport",
+          "type": "string"
+        }
+      },
+      "title": "StdioServer",
+      "type": "object"
+    },
     "SubagentModelDefault": {
       "additionalProperties": false,
       "properties": {
@@ -1748,6 +2235,77 @@
         }
       },
       "title": "SubagentModelDefault",
+      "type": "object"
+    },
+    "ToolPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "core_tools": {
+          "description": "Tools bound every turn: qualified names (rag:search_rag) or a whole namespace (rag or rag:*).",
+          "items": {
+            "type": "string"
+          },
+          "title": "Core Tools",
+          "type": "array"
+        },
+        "denylist": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Qualified tool names that discovery never offers.",
+          "title": "Denylist"
+        },
+        "hard_tool_round_budget": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tool rounds in one turn after which tools are withheld.",
+          "title": "Hard Tool Round Budget"
+        },
+        "max_active": {
+          "default": 20,
+          "description": "Most tools loaded at once; the oldest is unloaded first.",
+          "title": "Max Active",
+          "type": "integer"
+        },
+        "search_k": {
+          "default": 5,
+          "description": "Results returned by search_tools.",
+          "title": "Search K",
+          "type": "integer"
+        },
+        "soft_tool_round_budget": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Tool rounds in one turn before the agent is nudged to wrap up.",
+          "title": "Soft Tool Round Budget"
+        }
+      },
+      "title": "ToolPolicy",
       "type": "object"
     },
     "VoiceConfig": {
@@ -2011,6 +2569,84 @@
       },
       "title": "WebSearchConfig",
       "type": "object"
+    },
+    "WebsocketServer": {
+      "additionalProperties": false,
+      "properties": {
+        "allowlist": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only these tool names from the server are exposed.",
+          "title": "Allowlist"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            }
+          ],
+          "default": true,
+          "description": "false skips this server.",
+          "title": "Enabled"
+        },
+        "timeout_s": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "pattern": "^\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Per-call timeout in seconds. Invalid or unset uses the default.",
+          "title": "Timeout S"
+        },
+        "transport": {
+          "const": "websocket",
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Server endpoint.",
+          "title": "Url"
+        }
+      },
+      "required": [
+        "transport"
+      ],
+      "title": "WebsocketServer",
+      "type": "object"
     }
   },
   "$id": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json",
@@ -2109,15 +2745,13 @@
     "mcp": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/McpSelector"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Mcp"
+      "default": null
     },
     "memory": {
       "anyOf": [
@@ -2223,15 +2857,13 @@
     "tools": {
       "anyOf": [
         {
-          "additionalProperties": true,
-          "type": "object"
+          "$ref": "#/$defs/ToolPolicy"
         },
         {
           "type": "null"
         }
       ],
-      "default": null,
-      "title": "Tools"
+      "default": null
     },
     "voice": {
       "anyOf": [
