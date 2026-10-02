@@ -1,5 +1,4 @@
 import os
-import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -381,71 +380,46 @@ def load_plugin_config(
     unset.
 
     **Deliberately fails CLOSED, unlike every other loader in this module.** A
-    malformed file yields ``PluginConfig(enabled=False)`` plus one loud warning:
+    malformed file yields ``PluginConfig(enabled=False)`` plus one ``ziro.config`` warning (never
+    printed: this runs on the graph build thread):
     the file existing at all means the author intended to constrain something, and
     deferring to the next layer on a YAML typo would silently hand back the plugins
     they were fencing off. The cost — a typo disables all plugins until fixed — is
-    acceptable because it is loud.
+    acceptable because it is reported.
     """
-    from ziro.spec import PluginConfig
+    from pydantic import ValidationError
 
-    def _str_list(value: object, field: str) -> tuple[str, ...]:
-        """A YAML list of strings is the only valid shape for a ``plugin_config.yaml``
-        list field. Reject a bare scalar (e.g. ``allow: cc/ralph-loop``) instead of
-        letting ``tuple(...)`` silently iterate a string into single-character
-        garbage — that's a typo, not a one-element list. Reject non-string items
-        too (e.g. ``allow: [foo, [nested, list]]``): coercing every item through
-        ``str()`` would turn a nested list or number into a plausible-looking but
-        wrong plugin id/glob — the same silent-misparse failure the list-shape
-        check above exists to prevent, one level deeper."""
-        if value is None:
-            return ()
-        if not isinstance(value, list):
-            raise TypeError(f"{field!r} must be a list, got {type(value).__name__}")
-        for item in value:
-            if not isinstance(item, str):
-                raise TypeError(
-                    f"{field!r} items must all be strings, got {type(item).__name__}"
-                )
-        return tuple(value)
+    from ziro.schemas.lenient import logger
+    from ziro.spec import PluginConfig, PluginsSection
 
     path = Path(path) if path is not None else Path("plugin_config.yaml")
-    parsed: dict = {}
     try:
         if data is not None:
             import copy
 
-            parsed = copy.deepcopy(data)
+            parsed: object = copy.deepcopy(data)
         elif path.exists():
             with path.open(encoding="utf-8") as f:
                 parsed = yaml.safe_load(f) or {}
+        else:
+            parsed = {}
         if not isinstance(parsed, dict):
             raise TypeError(f"expected a mapping, got {type(parsed).__name__}")
         if overrides:
             parsed = {**parsed, **overrides}
-        data = parsed
-        unknown = set(data) - {"enabled", "allow", "deny", "preapproved_marketplaces"}
-        if unknown:
-            raise ValueError(f"unknown key(s): {', '.join(sorted(unknown))}")
-        enabled = data.get("enabled")
-        if enabled is not None and not isinstance(enabled, bool):
-            raise TypeError(f"'enabled' must be a boolean, got {type(enabled).__name__}")
-        return PluginConfig(
-            enabled=enabled,
-            allow=_str_list(data.get("allow"), "allow"),
-            deny=_str_list(data.get("deny"), "deny"),
-            preapproved_marketplaces=_str_list(
-                data.get("preapproved_marketplaces"), "preapproved_marketplaces"
-            ),
-        )
-    except Exception as exc:  # noqa: BLE001 — fail closed, loudly (see docstring)
-        warnings.warn(
-            f"Could not load {path}: {exc}. Disabling all plugins for safety. "
-            f"Fix the file to re-enable them.",
-            UserWarning,
-            stacklevel=2,
+        sec = PluginsSection.model_validate(parsed)
+    except (OSError, ValueError, TypeError, yaml.YAMLError, ValidationError) as exc:
+        # Fail closed, see the docstring. ValidationError is a ValueError; listed for clarity.
+        logger.warning(
+            "ignoring %s: %s; disabling all plugins for this agent until it is fixed", path, exc
         )
         return PluginConfig(enabled=False)
+    return PluginConfig(
+        enabled=sec.enabled,
+        allow=tuple(sec.allow),
+        deny=tuple(sec.deny),
+        preapproved_marketplaces=tuple(sec.preapproved_marketplaces),
+    )
 
 
 def load_shell_config(

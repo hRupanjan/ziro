@@ -1,5 +1,5 @@
 """PluginConfig type + plugin_config.yaml loader (plugin-config Task 1)."""
-import warnings
+import logging
 
 import pytest
 
@@ -57,26 +57,29 @@ def test_empty_file_is_unset_not_disabled(tmp_path):
     assert load_plugin_config(p).enabled is None
 
 
-def test_malformed_yaml_fails_closed_and_warns(tmp_path):
+def test_malformed_yaml_fails_closed_and_warns(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("enabled: [unclosed\n", encoding="utf-8")
-    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(p)
+    assert any("plugin_config.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False  # fail closed — the file existing means intent
 
 
-def test_wrong_schema_fails_closed(tmp_path):
+def test_wrong_schema_fails_closed(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("- a\n- b\n", encoding="utf-8")  # list at top level
-    with pytest.warns(UserWarning):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         assert load_plugin_config(p).enabled is False
+    assert caplog.records
 
 
-def test_unknown_key_fails_closed(tmp_path):
+def test_unknown_key_fails_closed(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("enabled: true\nbogus_key: 1\n", encoding="utf-8")
-    with pytest.warns(UserWarning):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         assert load_plugin_config(p).enabled is False
+    assert caplog.records
 
 
 def test_overrides_merge_shallow_override_wins(tmp_path):
@@ -87,57 +90,64 @@ def test_overrides_merge_shallow_override_wins(tmp_path):
     assert cfg.enabled is True
 
 
-def test_scalar_allow_fails_closed_and_warns(tmp_path):
+def test_scalar_allow_fails_closed_and_warns(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("allow: cc/ralph-loop\n", encoding="utf-8")
-    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(p)
+    assert any("plugin_config.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False
 
 
-def test_scalar_deny_fails_closed_and_warns(tmp_path):
+def test_scalar_deny_fails_closed_and_warns(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("deny: some/untrusted-plugin\n", encoding="utf-8")
-    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(p)
+    assert any("plugin_config.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False
 
 
-def test_non_bool_enabled_fails_closed_and_warns(tmp_path):
+def test_non_bool_enabled_fails_closed_and_warns(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text('enabled: "yes"\n', encoding="utf-8")
-    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(p)
+    assert any("plugin_config.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False
 
 
-def test_bad_override_value_fails_closed_and_warns(tmp_path):
+def test_bad_override_value_fails_closed_and_warns(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("enabled: true\n", encoding="utf-8")
-    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(p, overrides={"allow": "not-a-list"})
+    assert any("plugin_config.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False
 
 
-def test_unknown_key_via_overrides_no_file_fails_closed(tmp_path):
-    with pytest.warns(UserWarning, match="nope.yaml"):
+def test_unknown_key_via_overrides_no_file_fails_closed(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(
             tmp_path / "nope.yaml", overrides={"bogus_typo_key": True}
         )
+    assert any("nope.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False
 
 
-def test_unknown_key_via_overrides_on_valid_file_fails_closed(tmp_path):
+def test_unknown_key_via_overrides_on_valid_file_fails_closed(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("enabled: true\n", encoding="utf-8")
-    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(p, overrides={"bogus_typo_key": True})
+    assert any("plugin_config.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False
 
 
-def test_non_string_item_in_allow_fails_closed_and_warns(tmp_path):
+def test_non_string_item_in_allow_fails_closed_and_warns(tmp_path, caplog):
     p = tmp_path / "plugin_config.yaml"
     p.write_text("allow:\n  - foo\n  - [nested, list]\n", encoding="utf-8")
-    with pytest.warns(UserWarning, match="plugin_config.yaml"):
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
         cfg = load_plugin_config(p)
+    assert any("plugin_config.yaml" in r.getMessage() for r in caplog.records)
     assert cfg.enabled is False

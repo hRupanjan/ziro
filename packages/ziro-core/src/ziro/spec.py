@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Mapping, Union
 
+from pydantic import BaseModel, ConfigDict, Field
+
 if TYPE_CHECKING:
     from langchain_core.tools import BaseTool
     from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -65,6 +67,29 @@ class PluginConfig:
     allow: tuple[str, ...] = ()
     deny: tuple[str, ...] = ()
     preapproved_marketplaces: tuple[str, ...] = ()
+
+
+class PluginsSection(BaseModel):
+    """The ``plugins`` section as written (``plugin_config.yaml``). Strict, with
+    unknown keys rejected: any invalid value makes the loader fail closed as a
+    whole, because dropping one field (an ``allow`` or ``deny``) would widen the
+    plugin set. The runtime type stays the frozen ``PluginConfig``."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    enabled: bool | None = Field(
+        default=None,
+        description="false surfaces no plugins for this agent. Unset leaves the gate open "
+        "(allow and deny still apply).",
+    )
+    allow: list[str] = Field(default_factory=list, description="Plugin id globs this agent may use.")
+    deny: list[str] = Field(
+        default_factory=list, description="Plugin id globs this agent never uses; deny wins over allow."
+    )
+    preapproved_marketplaces: list[str] = Field(
+        default_factory=list,
+        description="Marketplace URLs registered as fetch origins. Consent and trust still apply.",
+    )
 
 
 @dataclass(frozen=True)
