@@ -24,7 +24,8 @@ installed on the dev machine (baseline counts in the plan):
 - `${CLAUDE_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}`, `${CLAUDE_PROJECT_DIR}` resolve in
   every field the spec lists.
 - A trusted plugin hook's decision and context take effect as they do in Claude Code.
-- A plugin agent never gets a tool its `tools:` list does not grant.
+- A plugin agent gets the tools its `tools:` list grants (mapped to Ziro names,
+  capped by the parent's rights), or inherits the parent's rights when `tools:` is absent.
 - No relaxation of trust: code-running components stay inert until trusted, and
   force-inert under `ZIRO_STRICT_SECURITY` or headless.
 
@@ -47,7 +48,7 @@ installed on the dev machine (baseline counts in the plan):
 | D4 | Variable substitution | One helper `ziro/plugins/vars.py::expand_plugin_vars`, applied at load time to Markdown bodies and at config-translation time to MCP and hook fields. Unknown `${...}` is left as is. Paths rendered with forward slashes. |
 | D5 | Plugin data dir | CC-installed plugin: share Claude Code's `~/.claude/plugins/data/<sanitised-id>/` (parity, one cache). Ziro-installed: `<USER_ROOT>/plugins/data/<sanitised-id>/`. Created lazily. |
 | D6 | CC tool names | One bidirectional table `ziro/plugins/tool_map.py::CC_TOOL_MAP`. Used for agent `tools:` (A1), command `allowed-tools` (C2), hook matchers and hook stdin (H3). Unknown CC tool names map to nothing (fail closed). |
-| D7 | Agent tool restriction | A plugin agent with `tools:` gets exactly the mapped set, and its deferred tool search is limited to that set. `disallowedTools` subtracts. No `tools:` inherits, as in Claude Code. |
+| D7 | Agent tools | Plugin agent `tools:` (comma string or list) maps through `CC_TOOL_MAP` into `core_tools`; `disallowedTools` subtracts. No `tools:` inherits the parent's rights, as in Claude Code. The existing child ceiling (`resolve_child_allowed`: request intersected with parent rights, then `registry.view`) stays the enforcement point, unchanged. |
 | D8 | Model aliases | `inherit` means no override. `sonnet`/`opus`/`haiku` resolve to a provider and model pair from the provider registry, only when the active provider has a mapping; otherwise inherit. Never set a model without its provider. |
 | D9 | Hook output | Specs with `stdin="claude_code"` parse stdout with a Claude Code translator into `HookDecision`; native specs keep today's parser. Ziro policy is the ceiling: a hook `allow` never overrides a Ziro deny. |
 | D10 | Hook context | `HookDecision` gains `context: str`; `session_start` and `pre_turn` outcomes inject it into the model context. Size capped by a config knob. Never printed. |
@@ -207,26 +208,31 @@ skills in `plugin_skill_owners()`, `_load_plugin_subagent_md` (persona body), an
 
 ## 5. Agents and commands
 
-### 5.1 Current defect (verified while writing this spec)
+### 5.1 Current defect (verified in code while writing this spec)
 
 `AgentProfile.load_tool_policy` builds `core_tools` from
 `list(fm.get("tools", []))`. Claude Code writes `tools: Glob, Grep, Read` as a comma
-string, so `list()` splits it into characters, `registry.expand` matches nothing, and
-the agent binds no core tools. The deferred path (`search_tools` / `load_tools`) still
-reaches the full registry, so the author's restriction is not enforced: a read-only
-reviewer can load the shell tool. This conflicts with the AGENTS.md rule that a
-HITL-gated parent must not allow a shell- or write-capable child.
+string, so `list()` splits it into characters and `registry.expand` matches nothing.
+The orchestrator then builds the child on `registry.view(requested & parent_rights)`
+(`subagents/orchestrator.py::resolve_child_allowed`, `get_child_graph`), so the child
+gets an empty registry: no core tools and nothing to discover. A plugin agent with no
+`tools:` key also requests nothing and gets nothing, where Claude Code means "inherit
+everything". Net effect: every plugin agent spawns toolless.
+
+There is no permission-widening gap: the view is the ceiling and deferred search runs
+against it. The fix must keep it that way.
 
 ### 5.2 Fix (D6, D7)
 
 - Plugin agents only (native `*.agent.md` unchanged): parse `tools` as comma string or
-  list, map with `cc_to_ziro`, drop unknowns, subtract `disallowedTools`.
-- The mapped set becomes `core_tools`, and a new `ToolPolicy.restrict_to: list[str] | None`
-  limits what deferred search can return and load for that agent. `None` (default)
-  keeps today's behavior for every existing agent. Enforcement at the same point the
-  registry view is built for a child, so the parent's own gate still applies on top.
+  list, map with `cc_to_ziro`, drop unknown names, subtract `disallowedTools`. Result
+  is `core_tools`.
+- `tools:` absent: request the parent's full rights. Mechanism: a sentinel on the
+  plugin profile (`inherit_tools=True`) that `resolve_child_allowed` treats as
+  "request = parent_rights". Native agents never set it.
 - `mcp__<server>__<tool>` names map to the plugin's namespaced MCP tool.
-- `tools:` absent: inherit, unchanged.
+- Enforcement unchanged: `resolve_child_allowed` intersection plus `registry.view`.
+  A HITL-gated parent still cannot hand a child more than it holds.
 
 ### 5.3 Model (D8)
 
@@ -339,8 +345,8 @@ refused on add. Trust hash per D15. Manifest `version` pins updates.
 - Golden fixtures copied in shape (not content) from real plugins: caveman (manifest
   hooks), playwright (flat `.mcp.json`), telegram (root var in MCP args),
   feature-dev (agent `tools:` + `model:`), desktop-commander (inline MCP, extra skills).
-- Security tests: path traversal and symlink escape rejected; read-only plugin agent
-  cannot load the shell or write tools through deferred search; hook `allow` cannot
+- Security tests: path traversal and symlink escape rejected; read-only plugin agent's
+  child registry holds only its mapped tools; inherit never exceeds parent rights; hook `allow` cannot
   override a Ziro deny; untrusted plugin still runs no hook and spawns no stdio MCP;
   `${user_config.*}` in a shell-form hook is refused.
 - Threading: context injection test asserts nothing is written to stdout or stderr.
@@ -349,7 +355,7 @@ refused on add. Trust hash per D15. Manifest `version` pins updates.
 
 | Risk | Mitigation |
 |---|---|
-| `restrict_to` breaks agents that relied on deferred search | applies only to plugin agents that declare `tools:` |
+| Inheriting parent rights gives plugin agents more tools than today (today: none) | capped by parent rights, same ceiling as native agents; spawn still gated per thread |
 | Hook context bloats every turn (caveman, claude-mem inject large text) | `hooks.max_context_chars` cap; `/plugins disable` per thread |
 | Translator misreads a hook and blocks turns | plugin hooks keep `on_error="allow"`; deny only on explicit exit 2 / block fields |
 | Shared CC data dir: Ziro and Claude Code write the same cache concurrently | same as running two Claude Code sessions; plugins already handle it |

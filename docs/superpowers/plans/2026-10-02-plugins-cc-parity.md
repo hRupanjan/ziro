@@ -29,7 +29,7 @@ Scanned (`python scripts/plugins_cc_scan.py`) the 56 plugins in this machine's `
 | `${CLAUDE_PLUGIN_ROOT}` in skill/agent/command Markdown, never substituted | 10 | V1 |
 | Command frontmatter `allowed-tools` ignored | 9 | C2 |
 | Agent `model: sonnet/opus/haiku/inherit` passed through raw | 8 | A2 |
-| Agent `tools:` allowlist ignored (child gets default toolset) | 5 | A1 |
+| Agent `tools:` comma string char-split, plugin agents spawn with zero tools | 5 (all agents affected) | A1 |
 | Manifest `skills` key ignored (extra skill dirs not scanned) | 4 | M1 |
 | Manifest `lspServers` / `.lsp.json` | 3 | X3 |
 | Manifest `hooks` key ignored (caveman, ponytail: whole hook set lost) | 2 | M1 |
@@ -50,7 +50,7 @@ workflows, `.mcpb` bundles, `git-subdir`/`npm`/`archive` sources, `strict` entri
 | PR | Fixes | Risk | Why this order |
 |---|---|---|---|
 | PR 1 manifest parser | M1-M6, V1, V2, V3 | low, pure parse + string substitution | unblocks the most real plugins, no runtime behavior change elsewhere |
-| PR 2 agent and command frontmatter | A1-A4, C1-C4 | medium, security-relevant (A1) | closes a permission-widening gap |
+| PR 2 agent and command frontmatter | A1-A4, C1-C4 | medium | plugin agents are toolless today |
 | PR 3 hook parity | H1-H6, V4 | high, touches shared hook runner | biggest behavior surface; needs PR 1's env vars |
 | PR 4 user config + dependencies + defaults | U1-U3, D1, D2, S1 | medium, needs TUI prompts | low local demand (1 plugin) |
 | PR 5 marketplace and installer | K1-K7 | medium | only matters for installs through ziro |
@@ -232,35 +232,34 @@ Create lazily on first expansion. Remove on `installer.remove` unless `keep_data
 
 ## PR 2: agent and command frontmatter
 
-### A1. Agent `tools` / `disallowedTools` (security)
+### A1. Agent `tools` / `disallowedTools`
 
 **Problem.** `AgentProfile.load_tool_policy` does `list(fm.get("tools", []))`.
 Claude Code writes `tools: Glob, Grep, Read` as a comma string, so it is split into
-characters, `registry.expand` matches nothing, and no core tools bind. Deferred
-`search_tools` / `load_tools` still reach the full registry, so feature-dev,
-plugin-dev, fpf and dotnet-diag read-only agents can load shell and write tools.
-That widens what the author granted and collides with the AGENTS.md invariant that a
-HITL-gated parent must not allow a shell- or write-capable child. See spec section 5.
+characters and nothing matches. The child is built on
+`registry.view(requested & parent_rights)` (`subagents/orchestrator.py`), so it gets
+an empty registry. Agents with no `tools:` also request nothing. Every plugin agent
+spawns toolless. No permission-widening gap exists (the view is the ceiling); keep it
+that way. See spec section 5.
 
 **Fix.**
-- `plugins/tool_map.py`: `CC_TOOL_MAP: dict[str, list[str]]` from CC tool names to ziro
+- `plugins/tool_map.py`: `CC_TOOL_MAP: dict[str, list[str]]` from CC tool names to Ziro
   qualified names/namespaces, e.g. `Read -> fs:read_file`, `Glob -> fs:glob`,
   `Grep -> fs:grep`, `LS -> fs:ls`, `Write -> fs_write:write_file`,
   `Edit/MultiEdit -> fs_write:edit_file`, `Bash/PowerShell -> shell:run_shell`,
   `WebFetch/WebSearch -> web:*`, `Task/Agent -> subagent:*`, `TodoWrite -> todo:*`,
-  `NotebookEdit -> (none)`. Confirm every ziro name against the tool registry when
-  coding (only `shell:run_shell`, `fs_write:write_file`, `subagent:*` were verified
-  while writing this list). `mcp__<server>__<tool>` maps to the namespaced plugin MCP
-  tool name.
-- Plugin agents only: parse `tools` as comma string or list. Unknown CC tools are
-  dropped (fail closed). Result becomes `core_tools`, and new
-  `ToolPolicy.restrict_to` limits deferred search and load to the same set
-  (`None` default keeps every existing agent unchanged).
-- `disallowedTools` subtracts after the allowlist.
-- `tools` absent means inherit, same as CC; that keeps today's behavior.
+  `NotebookEdit -> (none)`. Confirm every Ziro name against the tool registry when
+  coding (only `shell:run_shell`, `fs_write:write_file`, `subagent:*` were verified).
+  `mcp__<server>__<tool>` maps to the namespaced plugin MCP tool name.
+- Plugin agents only: parse `tools` as comma string or list, map, drop unknowns,
+  subtract `disallowedTools`; result is `core_tools`.
+- `tools` absent: `inherit_tools=True` on the plugin profile; `resolve_child_allowed`
+  treats it as request = parent rights.
+- Enforcement unchanged (intersection + `registry.view`).
 
-**Tests.** read-only agent gets no shell or write tool; unknown tool dropped;
-`disallowedTools` wins; absent `tools` inherits.
+**Tests.** feature-dev-shaped agent gets exactly its mapped read tools; unknown tool
+dropped; `disallowedTools` wins; absent `tools` inherits parent rights and never
+exceeds them; native `.agent.md` behavior unchanged.
 
 ### A2. Agent `model` aliases
 
