@@ -148,9 +148,9 @@ def test_console_flow_first_run(iso, monkeypatch):
     monkeypatch.setattr(prompts, "_load_console_models", lambda p: [])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-or-console")
     # Enter keeps the default "openrouter" provider; Enter skips the model
-    # prompt; "ribhu" = user id; "3" = the "research" flavour (chat,
-    # engineering, research, safe — alphabetical); "1" = first agent.
-    answers = iter(["", "", "ribhu", "3", "1"])
+    # prompt; "ribhu" = user id; "4" = the "research" flavour (chat,
+    # development, engineering, research, safe — alphabetical); "1" = first agent.
+    answers = iter(["", "", "ribhu", "4", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
@@ -285,9 +285,9 @@ def test_console_flavour_prompt_picks_by_number(iso, monkeypatch):
     from app.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    # "alice" resolves the USER step; "3" picks the "research" flavour
-    # (chat, engineering, research, safe — alphabetical); pinned agent skips the AGENT step.
-    answers = iter(["alice", "3"])
+    # "alice" resolves the USER step; "4" picks the "research" flavour
+    # (chat, development, engineering, research, safe — alphabetical); pinned agent skips the AGENT step.
+    answers = iter(["alice", "4"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)

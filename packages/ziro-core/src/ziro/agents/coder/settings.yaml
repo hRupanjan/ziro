@@ -71,6 +71,12 @@ tools:
   search_k: 5
   max_active: 25
   denylist: []
+  # Long sequential work (fix 20 modules one at a time, test each) needs ~60
+  # tool rounds; the 80-step default stopped at ~40. The hard budget withholds
+  # tools a little before the step limit so the turn ends with a real summary.
+  recursion_limit: 400
+  soft_tool_round_budget: 150
+  hard_tool_round_budget: 190
 hooks:
   version: '1'
   enabled: true
@@ -130,7 +136,9 @@ subagents:
   notify_on_completion: true
   auto_reinvoke: false
   inherit_permissions: true
-  child_recursion_count_default: 25
+  # A solver/tester child does real multi-file work; 25 steps (~12 tool rounds)
+  # cut it off mid-task.
+  child_recursion_count_default: 120
   transcript_max_chars: 20000
 shell:
   enabled: true

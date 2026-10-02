@@ -214,6 +214,31 @@ def test_shared_policies_parsed(tmp_path):
 def test_bundled_flavours_are_chat_research_safe():
     from ziro.core.agent_profiles import all_flavours
     names = {f.name for f in all_flavours()}
-    assert {"chat", "engineering", "research", "safe"} <= names
+    assert {"chat", "development", "engineering", "research", "safe"} <= names
     research = next(f for f in all_flavours() if f.name == "research")
     assert set(research.agents) == {"researcher", "analyst", "writer"}
+
+
+def test_development_flavour_opens_on_the_coder():
+    """`development` is the coding-agent workspace: same team as engineering,
+    but a bare `--flavour development` lands on the agent that can write code
+    (engineering's PM default answered a one-line bug with a bug report)."""
+    from ziro.core.agent_profiles import flavour_agents, get_flavour
+
+    fl = get_flavour("development")
+    assert fl.default_agent == "coder"
+    assert set(flavour_agents("development")) == {"coder", "architect", "product_manager"}
+
+
+def test_coder_ships_long_turn_limits():
+    """The bundled coder must outlast long sequential work: the 80-step default
+    stopped a 20-module fix at ~40 tool rounds (docs/planning/31, G1)."""
+    from ziro.core.agent_profiles import get_agent_profile
+
+    prof = get_agent_profile("coder")
+    tools = prof.load_tool_policy()
+    assert tools.recursion_limit and tools.recursion_limit >= 400
+    # The hard budget must land before the step limit (~2 steps per round), so
+    # the turn ends with a real summary instead of the cut-off notice.
+    assert tools.hard_tool_round_budget and tools.hard_tool_round_budget * 2 < tools.recursion_limit
+    assert prof.load_subagent_policy().child_recursion_count_default >= 120
