@@ -242,3 +242,14 @@ def test_coder_ships_long_turn_limits():
     # the turn ends with a real summary instead of the cut-off notice.
     assert tools.hard_tool_round_budget and tools.hard_tool_round_budget * 2 < tools.recursion_limit
     assert prof.load_subagent_policy().child_recursion_count_default >= 120
+
+
+def test_coder_has_plan_and_auto_modes():
+    """`ziro -p --mode auto` and Shift+Tab need the coder to define the modes;
+    without them --mode auto silently fell back to the default."""
+    from ziro.core.agent_profiles import get_agent_profile
+
+    modes = get_agent_profile("coder").load_modes_config()
+    assert modes.enabled
+    assert {"normal", "plan", "auto", "ask"} <= {m.name for m in modes.modes}
+    assert modes.by_name("auto").preset == "auto"
