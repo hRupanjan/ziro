@@ -1,6 +1,7 @@
-"""Models for an agent's identity config: the ``meta`` and ``persona`` sections
-of ``agents/<id>/settings.yaml`` (legacy ``meta.yaml`` / ``agent_config.yaml``)
-and the ``agents/registry.yaml`` manifest.
+"""Models for an agent's identity and tool config: the ``meta``, ``persona`` and
+``tools`` sections of ``agents/<id>/settings.yaml`` (legacy ``meta.yaml`` /
+``agent_config.yaml`` / ``tool_policy.yaml``) and the ``agents/registry.yaml``
+manifest.
 
 These replaced plain-dict reads, so the coercions below reproduce what the dict
 code did (``bool(x)``, ``x or None``, a null read as unset). Loaders validate
@@ -39,6 +40,17 @@ _Text = Annotated[str, BeforeValidator(_text)]
 _OptionalText = Annotated[str | None, BeforeValidator(_optional)]
 # ``bool(x)``, not pydantic's parse: the string "false" has always been truthy.
 _Truthy = Annotated[bool, BeforeValidator(bool)]
+
+
+def _str_list(value: object) -> object:
+    # A restrictive list given as one string means that one entry. Before the
+    # model it was iterated per character, which denied nothing.
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else value
+
+
+_StrList = Annotated[list[str], BeforeValidator(_str_list)]
 
 
 class MetaConfig(BaseModel):
@@ -80,6 +92,29 @@ class PersonaConfig(BaseModel):
     fallback_messages: list[str] | str | None = Field(
         default=None,
         description="Reply used when the model returns nothing. One is picked at random from a list.",
+    )
+
+
+class ToolPolicy(BaseModel):
+    """An agent's ``tools`` section: what is bound every turn and how discovery behaves."""
+
+    core_tools: list[str] = Field(
+        default_factory=list,
+        description="Tools bound every turn: qualified names (rag:search_rag) or a whole "
+        "namespace (rag or rag:*).",
+    )
+    search_k: int = Field(default=5, description="Results returned by search_tools.")
+    max_active: int = Field(
+        default=20, description="Most tools loaded at once; the oldest is unloaded first."
+    )
+    denylist: _StrList = Field(
+        default_factory=list, description="Qualified tool names that discovery never offers."
+    )
+    soft_tool_round_budget: int | None = Field(
+        default=None, description="Tool rounds in one turn before the agent is nudged to wrap up."
+    )
+    hard_tool_round_budget: int | None = Field(
+        default=None, description="Tool rounds in one turn after which tools are withheld."
     )
 
 
