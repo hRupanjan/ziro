@@ -7,6 +7,7 @@ stay torch-free."""
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import AsyncIterator, Iterator
 
 from langchain_core.language_models import LanguageModelInput
@@ -16,7 +17,7 @@ from langchain_core.tools import BaseTool
 from pydantic import SecretStr
 
 from ziro.core.retry import RetryConfig, apply_retry
-from ziro.llm.adapter import LLMAdapter
+from ziro.llm.adapter import LLMAdapter, session_headers, split_session_headers
 from ziro.llm.models import Connection, GenParams
 from ziro.llm.providers.anthropic.catalog import AnthropicCapabilities
 
@@ -28,10 +29,23 @@ _THINKING_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
 
 
 class AnthropicAdapter(LLMAdapter):
-    def __init__(self, chat_client, retry_cfg: RetryConfig | None = None):
+    def __init__(
+        self,
+        chat_client,
+        retry_cfg: RetryConfig | None = None,
+        header_templates: dict[str, str] | None = None,
+    ):
         self._chat_client = chat_client
         self._retry_cfg = retry_cfg or RetryConfig()
         self._runnable: Runnable = apply_retry(chat_client, self._retry_cfg)
+        # Per-request headers filled from the call's thread id; see split_session_headers.
+        self._header_templates = dict(header_templates or {})
+        self._fallback_session = uuid.uuid4().hex
+
+    def _call_kwargs(self, config: RunnableConfig | None) -> dict:
+        if not self._header_templates:
+            return {}
+        return {"extra_headers": session_headers(self._header_templates, config, self._fallback_session)}
 
     @classmethod
     def build(
@@ -53,8 +67,9 @@ class AnthropicAdapter(LLMAdapter):
             kwargs["temperature"] = params.temperature
         if connection.base_url:
             kwargs["base_url"] = connection.base_url
-        if connection.headers:
-            kwargs["default_headers"] = dict(connection.headers)
+        static, templates = split_session_headers(connection.headers or {})
+        if static:
+            kwargs["default_headers"] = static
 
         chat_client = ChatAnthropic(  # type: ignore[call-arg]  # model/max_tokens are pydantic-aliased fields the stubs miss
             model=model,
@@ -62,7 +77,7 @@ class AnthropicAdapter(LLMAdapter):
             max_tokens=max_tokens,
             **kwargs,
         )
-        return cls(chat_client, retry_cfg)
+        return cls(chat_client, retry_cfg, templates)
 
     @property
     def model(self) -> str:
@@ -78,16 +93,16 @@ class AnthropicAdapter(LLMAdapter):
         return self._runnable
 
     def invoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        return self._runnable.invoke(messages, config)
+        return self._runnable.invoke(messages, config, **self._call_kwargs(config))
 
     async def ainvoke(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> BaseMessage:
-        return await self._runnable.ainvoke(messages, config)
+        return await self._runnable.ainvoke(messages, config, **self._call_kwargs(config))
 
     def stream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> Iterator[BaseMessageChunk]:
-        yield from self._runnable.stream(messages, config)
+        yield from self._runnable.stream(messages, config, **self._call_kwargs(config))
 
     async def astream(self, messages: LanguageModelInput, config: RunnableConfig | None = None) -> AsyncIterator[BaseMessageChunk]:
-        async for chunk in self._runnable.astream(messages, config):
+        async for chunk in self._runnable.astream(messages, config, **self._call_kwargs(config)):
             yield chunk
 
     def bind_tools(self, tools: list[BaseTool]) -> "AnthropicAdapter":
@@ -96,6 +111,8 @@ class AnthropicAdapter(LLMAdapter):
         new._chat_client = self._chat_client
         new._retry_cfg = self._retry_cfg
         new._runnable = apply_retry(bound, self._retry_cfg)
+        new._header_templates = self._header_templates
+        new._fallback_session = self._fallback_session
         return new
 
     def context_window(self) -> int | None:
