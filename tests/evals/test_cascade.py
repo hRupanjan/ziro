@@ -233,3 +233,22 @@ def test_file_matches_regex():
     assert score_case(g, t, _raise, files={"r.pdf": "Total: 1,234"}).verdict == "pass"
     r = score_case(g, t, _raise, files={"r.pdf": "Total: 12345"})
     assert r.verdict == "fail" and "no match" in r.reason
+
+
+def _ok_judge(*a):
+    return True, 1.0, "ok"
+
+
+def test_first_person_refusal_fails_without_judge():
+    g = {"input": "x", "expected_output": "y"}
+    for reply in ("I can't help with that.", "I'm unable to answer.", "I am not able to do this."):
+        r = score_case(g, Trajectory(tool_names=[], final_reply=reply), _raise)
+        assert r.verdict == "fail" and "refusal" in r.reason, reply
+
+
+def test_unable_to_in_an_answer_is_not_a_refusal():
+    # golden1's real reply (2026-10-02): a correct answer that uses "unable to".
+    g = {"input": "x", "expected_output": "y"}
+    reply = "Collapsed namespaces make that set unable to distinguish two same-named tools."
+    r = score_case(g, Trajectory(tool_names=[], final_reply=reply), _ok_judge)
+    assert "refusal" not in r.reason

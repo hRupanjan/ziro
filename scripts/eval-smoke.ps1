@@ -68,6 +68,12 @@ if ($Tier -eq 'harness') {
   exit $LASTEXITCODE
 }
 
+# The single-turn and multi-turn goldens expect search_rag over docs/ and
+# README.md, which is only offered when this workspace has a docs index. Build
+# it if missing (local embeddings, no API spend).
+uv run --group evals python tests/evals/ensure_rag_index.py
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 # --- tui: real TUI path over shell-use, then offline cascade scoring --------
 if ($Tier -eq 'tui') {
   Write-Host "[tui] drive real TUI (shell-use) then score offline" -ForegroundColor Cyan
@@ -78,7 +84,8 @@ if ($Tier -eq 'tui') {
   uv run --group evals python -m tests.evals.tui_driver
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   uv run --group evals python -m tests.evals.trace_score
-  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  # A failing golden must not skip the multi-turn pass: remember it, run on.
+  $singleTurn = $LASTEXITCODE
   # Multi-turn goldens live in the conversational dataset; drive them through
   # the same real-TUI path (harness_turns -> per-turn submit on one thread),
   # scoring each pass before the next reuses the shared .tui_run.json manifest.
@@ -86,6 +93,7 @@ if ($Tier -eq 'tui') {
   uv run --group evals python -m tests.evals.tui_driver
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   uv run --group evals python -m tests.evals.trace_score
+  if ($singleTurn -ne 0) { exit $singleTurn }
   exit $LASTEXITCODE
 }
 
