@@ -36,8 +36,10 @@ section of `settings.yaml`. When they are disabled they are not in the graph at 
   </Accordion>
 
   <Accordion title="compaction">
-    Runs once per turn at a clean turn boundary, between `input_guard` and
-    `agent`. If the whole request (system prompt, running summary, bound tool
+    Runs at turn entry, between `input_guard` and `agent`, and again after any
+    tool round that pushed the request over the trigger, so one long turn can
+    compact its own earlier tool rounds (the request itself is always kept).
+    If the whole request (system prompt, running summary, bound tool
     schemas, and messages) exceeds `trigger_pct` of the usable input budget, it
     picks an orphan-safe split point, folds the dropped span into a running
     summary, and emits `RemoveMessage` for the dropped ids. That shrinks both the

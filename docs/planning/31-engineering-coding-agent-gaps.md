@@ -1,6 +1,8 @@
 # 31: Engineering flavour as a real coding agent (gap list, probe-validated)
 
-Status: findings only, no fixes yet. Branch `docs/engineering-coding-agent-gaps`.
+Status: G1, G2, G3, G4, G7 fixed and the TUI/-p parity work done on branch
+`feat/development-flavour-coding-agent` (see Resolution). Probes are now the
+live regression suite `tests/e2e/test_coding_agent.py`.
 
 What stops the `engineering` flavour (`product_manager` / `architect` / `coder`)
 from working the way Claude Code or Codex does on a real repo. Every item below
@@ -227,10 +229,47 @@ after checking it with the background-shell and timeout paths.
 - Scratch scripts via `tmp://` + `$ZIRO_SCRATCH` (P4).
 - Todo tracking with `write_todos` / `update_todo` across a multi-step task (P4, P6).
 
-## Not covered by these probes
+## Resolution
 
-Each probe ran once, headless, on one model, against small Python repos on
-Windows. Untested, so absent from the list above rather than cleared:
+| Gap | Fix | Regression test (`tests/e2e/test_coding_agent.py` unless noted) |
+|---|---|---|
+| G1 step limit | `tools.recursion_limit` per agent (coder: 400, round budgets 150/190, children 120); cut-off notice counts rounds and offers "continue"; `recursion_limited` in the JSON; `-p` exits 3 | `test_long_sequential_work_finishes_in_one_turn`, `test_cut_off_turn_resumes_with_continue`; unit: `tests/test_runner.py` |
+| G2 CRLF | `edit_file` retries a multi-line match in the file's own line endings; `write_file` keeps CRLF/BOM; `edit_file` refuses non-UTF-8 | `test_crlf_multiline_edit_keeps_line_endings`; unit: `tests/test_fs_tools.py` |
+| G3 entry point | new `development` flavour, default agent `coder` | `test_development_flavour_opens_on_coder`; unit: `tests/test_flavours.py` |
+| G4 git | git overlay on the F06 gate: destructive git asks every time, commit asks once per thread, prompt shows `git status` + `diff --stat`, `auto` mode skips | `test_rename_across_files_never_stashes_unprompted`, `test_commit_is_asked_and_auto_mode_commits`, `test_tui_commit_prompts_once_then_commits`; unit: `tests/test_git_guard.py` |
+| G7 OpenCode | custom-provider header values may hold `{thread_id}`, filled per request; opencode.ai gets `x-opencode-session` by default | every probe with `ZIRO_E2E_PROVIDERS=OpenCode`; unit: `tests/test_session_headers.py` |
+| G16 (found by the suite) compaction never ran inside a turn | compaction also runs after a tool round that pushed the request over the trigger (routed, so ordinary rounds stay 2 steps); the turn's request is pinned | `test_long_task_survives_compaction`; unit: `tests/test_compaction.py` |
+| G17 (found by the suite) `absolute_trigger_cap` dropped nothing | the target now scales with the clamped trigger | unit: `test_absolute_trigger_cap_clamps` |
+| G18 (found by the suite) coder had no modes | coder ships normal/plan/auto/ask, so `-p --mode auto` and Shift+Tab work | `test_commit_is_asked_and_auto_mode_commits`; unit: `test_coder_has_plan_and_auto_modes` |
+| G19 (found on OpenCode) `read_shell` not bound with `run_shell` | `shell:run_shell` gets `read_shell`/`kill_shell` as companions, like `spawn_subagent` | `test_long_running_command_is_handed_back_and_read`; unit: `test_run_shell_brings_read_and_kill_along` |
+| G20 (found on OpenCode) the model copied the step-limit notice and quit | the notice stays in the thread but is filtered from the model input | `test_cut_off_turn_resumes_with_continue`; unit: `test_step_limit_notice_is_kept_out_of_the_model_input` |
+| TUI/-p parity | `-p` runs as a TUI session without a human: same background semantics (detach, escalate, auto_reinvoke drain), same trusted plugins, MCP awaited before a turn in both; only `ask` differs (denied) | `test_tui_reaches_same_outcome_as_p` vs the `-p` probes; unit: `tests/test_tui_parity.py` |
+
+Previously untested areas now covered: subagent delegation
+(`test_delegates_to_tester_subagent`), compaction during a long task
+(`test_long_task_survives_compaction`), a command outliving `timeout_s`
+(`test_long_running_command_is_handed_back_and_read`), a project MCP server
+(`test_uses_a_project_mcp_tool`), resume after a cut-off, the TUI path, other
+providers (`ZIRO_E2E_PROVIDERS`) and run-to-run variance (`ZIRO_E2E_REPEAT`).
+
+Runs of the suite on this branch (one sample each):
+
+| Platform | Front-end | Provider / model | Result |
+|---|---|---|---|
+| Windows | `-p` | openrouter / deepseek-v4.1-flash | 12/12 |
+| Windows | TUI | openrouter / deepseek-v4.1-flash | 2/2 |
+| Windows | `-p` | OpenCode / minimax-m3 | 12/12 after G19, G20 (10/12 before) |
+| Linux (WSL Ubuntu) | `-p` | openrouter / deepseek-v4.1-flash | 12/12 (TUI tests need `shell-use`, not installed there) |
+
+Still open: G5 (16 KB tool-output cap), G6 (serial tool execution), G8 (thin
+`--json` beyond `recursion_limited`), G9 (persistent shell), G10-G15.
+
+## Not covered by the original probes
+
+The first probe pass ran once, headless, on one model, against small Python
+repos on Windows. The Resolution section lists which of these the regression
+suite now covers; non-Python stacks, large real repos and Linux/macOS are
+still uncovered. The original gaps:
 
 - The TUI path: approval modals, mode switching, plan mode, live rendering.
 - Resuming after a G1 cut-off ("continue" on the same thread).
