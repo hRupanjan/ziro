@@ -1,0 +1,357 @@
+# Claude Code plugin parity
+
+Design. Written 2026-10-02 on `worktree-plugins-cc-parity` (the integration
+branch for this work, see section 9). Fix-level detail lives in the companion plan
+`docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
+decisions, architecture and contracts that plan relies on.
+
+Builds on Track J (F32 to F42, PR #43) and the plugin gate (#117). Reference spec:
+`https://code.claude.com/docs/en/plugins-reference` and
+`https://code.claude.com/docs/en/plugin-marketplaces`, read 2026-10-02.
+
+## Goal
+
+A Claude Code plugin behaves in Ziro the way it behaves in Claude Code, within
+Ziro's trust model. Today Ziro reads the default plugin layout only, so plugins
+that use the manifest, path variables, Claude Code hook output, or agent tool
+restrictions load partly, load wrong, or load nothing.
+
+Success, measured with `python scripts/plugins_cc_scan.py` against the 56 plugins
+installed on the dev machine (baseline counts in the plan):
+
+- Every component a plugin declares, by default layout or by manifest, is imported or
+  shows a visible import error. Nothing is silently dropped.
+- `${CLAUDE_PLUGIN_ROOT}`, `${CLAUDE_PLUGIN_DATA}`, `${CLAUDE_PROJECT_DIR}` resolve in
+  every field the spec lists.
+- A trusted plugin hook's decision and context take effect as they do in Claude Code.
+- A plugin agent never gets a tool its `tools:` list does not grant.
+- No relaxation of trust: code-running components stay inert until trusted, and
+  force-inert under `ZIRO_STRICT_SECURITY` or headless.
+
+## Non-goals
+
+- LSP client, channels, themes, workflows, mod `types`: parsed and reported, not run.
+- Claude.ai / Cowork distribution rules, Anthropic directory listing fields.
+- `command` plugin sources (runs code before consent; refused).
+- `prompt` and `agent` hook types in the first pass (none in local use).
+- Writing Claude Code's own state files (`installed_plugins.json`, `settings.json`).
+  Ziro reads them, never writes them.
+
+## Decisions
+
+| # | Decision | Choice |
+|---|---|---|
+| D1 | Integration model | One integration branch, stacked PRs into it, one final PR to `master` (section 9). |
+| D2 | Where parsing lives | A new pure module `ziro/plugins/manifest.py` owns every spec rule (component keys, path rules, merge semantics). `import_claude_code.py` becomes a thin caller. The validator (PR 7) reuses it in strict mode. |
+| D3 | Error handling | Import never raises. Every rejected path or entry becomes a string in `Plugin.import_errors`, worded like Claude Code's messages, shown in `/plugins info`, `ziro plugin info`, and the validator. |
+| D4 | Variable substitution | One helper `ziro/plugins/vars.py::expand_plugin_vars`, applied at load time to Markdown bodies and at config-translation time to MCP and hook fields. Unknown `${...}` is left as is. Paths rendered with forward slashes. |
+| D5 | Plugin data dir | CC-installed plugin: share Claude Code's `~/.claude/plugins/data/<sanitised-id>/` (parity, one cache). Ziro-installed: `<USER_ROOT>/plugins/data/<sanitised-id>/`. Created lazily. |
+| D6 | CC tool names | One bidirectional table `ziro/plugins/tool_map.py::CC_TOOL_MAP`. Used for agent `tools:` (A1), command `allowed-tools` (C2), hook matchers and hook stdin (H3). Unknown CC tool names map to nothing (fail closed). |
+| D7 | Agent tool restriction | A plugin agent with `tools:` gets exactly the mapped set, and its deferred tool search is limited to that set. `disallowedTools` subtracts. No `tools:` inherits, as in Claude Code. |
+| D8 | Model aliases | `inherit` means no override. `sonnet`/`opus`/`haiku` resolve to a provider and model pair from the provider registry, only when the active provider has a mapping; otherwise inherit. Never set a model without its provider. |
+| D9 | Hook output | Specs with `stdin="claude_code"` parse stdout with a Claude Code translator into `HookDecision`; native specs keep today's parser. Ziro policy is the ceiling: a hook `allow` never overrides a Ziro deny. |
+| D10 | Hook context | `HookDecision` gains `context: str`; `session_start` and `pre_turn` outcomes inject it into the model context. Size capped by a config knob. Never printed. |
+| D11 | Shell blocks in commands | Keep stripping `` !`cmd` `` and ` ```! ` blocks even for trusted plugins. Revisit after this project. |
+| D12 | Sensitive `userConfig` | Stored with `keyring` when installed; otherwise refused and left unset. Never plaintext. |
+| D13 | Claude Code state | Read `enabledPlugins` and `pluginConfigs` from `~/.claude/settings.json` as defaults for CC-installed plugins. Ziro's own state wins once written. |
+| D14 | Install id | Accept both `plugin@market` (Claude Code) and `market:plugin` (current). |
+| D15 | Trust hash | Exclude `.git/` and `.mcpb-cache/`. One-time rehash migration for already-trusted plugins whose old hash still matches. |
+
+## 1. Architecture
+
+```
+~/.claude/plugins/installed_plugins.json      <proj>/.ziro/plugins, ~/.ziro/plugins
+                 \                                  /
+                  discovery.discover_plugins (unchanged entry point)
+                                  |
+                  import_claude_code(plugin_dir, source, scope)
+                                  |
+               manifest.load_manifest(plugin_dir) -> RawManifest
+               manifest.resolve_components(plugin_dir, RawManifest, entry=None)
+                    -> list[PluginComponent], import_errors
+                                  |
+                              Plugin (model, extended)
+                                  |
+     +-----------------+----------+-----------+-----------------+
+  skills roots      agents            commands          MCP / hooks
+  (owner map)   agent_profiles     prompt_macros      discovery._cc_mcp_to_server
+                 + tool_map        + vars             discovery.enabled_plugin_hook_specs
+                 + vars                               + vars, tool_map
+                                                      hooks.callables (CC translator)
+```
+
+New modules, all under `ziro/plugins/`, import-light (stdlib, pydantic, yaml), no
+graph imports:
+
+| Module | Owns |
+|---|---|
+| `manifest.py` | manifest load, component key resolution, path rules, merge semantics, marketplace-entry merge (`strict`) |
+| `vars.py` | `expand_plugin_vars`, `plugin_data_dir`, id sanitising |
+| `tool_map.py` | `CC_TOOL_MAP`, `cc_to_ziro(names)`, `ziro_to_cc(name)`, `cc_tool_input(name, args)` |
+| `user_config.py` (PR 4) | schema parse, storage, lookup |
+
+## 2. Data model (`ziro/plugins/models.py`)
+
+Additive only. Existing fields keep meaning; `id` stays the namespacing key.
+
+```python
+ComponentKind = Literal["skill", "agent", "command", "hook", "mcp_server",
+                        "lsp_server", "output_style", "monitor"]
+
+class Plugin(BaseModel):
+    ...existing...
+    display_name: str = ""
+    author: str = ""            # author.name when the manifest gives an object
+    author_email: str = ""
+    author_url: str = ""
+    license: str = ""
+    keywords: list[str] = []
+    repository: str = ""
+    default_enabled: bool = True
+    dependencies: list[PluginDependency] = []
+    user_config_schema: dict[str, UserConfigOption] = {}
+    settings: dict[str, str] = {}         # agent, subagentStatusLine only
+    has_bin: bool = False
+    import_errors: list[str] = []
+```
+
+`PluginComponent.payload` gains, by kind:
+
+| Kind | New payload keys |
+|---|---|
+| skill | `root` (the directory that holds `<name>/`, or the skill dir itself), `origin` |
+| agent | `origin` |
+| command | `argument_hint`, `model`, `allowed_tools`, `disable_model_invocation`, `origin` (`default`, `manifest-path`, `manifest-map`) |
+| hook | `hook_type`, `args` (exec form), `timeout`, `shell`, `origin` |
+| mcp_server | `origin` (file name or `plugin.json`) |
+
+`HookDecision` (in `ziro/hooks/models.py`) gains `context: str = ""`; `HookOutcome`
+gains `context_text: str = ""` (concatenated in hook order). Defaults keep every
+native hook byte-identical.
+
+## 3. Manifest resolution (`manifest.py`)
+
+### 3.1 Component keys
+
+Implements the spec table exactly:
+
+| Key | Shapes | With the default location |
+|---|---|---|
+| `skills` | path, list of paths, `"."` | adds to `skills/` |
+| `commands` | path, list of paths (file or dir), object map `name -> {source or content, description, argumentHint, model, allowedTools}` | replaces `commands/` |
+| `agents` | path, list of `.md` file paths | replaces `agents/` |
+| `hooks` | `.json` path (with `hooks` wrapper), inline event map, list of either | merges after `hooks/hooks.json` |
+| `mcpServers` | `.json` path, inline map, `.mcpb`/`.dxt` path or URL, list | merges after `.mcp.json`, later name wins |
+| `lspServers` | `.json` path, inline map, list | merges after `.lsp.json` (parsed, not run) |
+| `outputStyles` | path, list | replaces `output-styles/` (parsed, see X2) |
+| `experimental.monitors` | `.json` path or inline list | default `monitors/monitors.json` (parsed, see X4) |
+
+A default folder ignored because its replacing key is set produces the import note
+`Default <folder>/ folder is ignored because the manifest sets "<key>"`, unless the key
+points inside that folder.
+
+### 3.2 Path rules
+
+`resolve_path(plugin_dir, rel, *, key) -> Path | None`:
+
+1. Must start with `./` (exceptions: `skills: "."`, `mcpServers` https bundle URL).
+2. Must not contain a `..` segment.
+3. `(plugin_dir / rel).resolve()` must be inside `plugin_dir.resolve()` (catches symlinks).
+4. Must exist.
+
+Failure appends `<key> path escapes plugin directory: <rel>` or
+`<key> path not found: <rel>` and skips the entry.
+
+### 3.3 Tolerances kept from today
+
+- No manifest: default layout, name from the install key or directory.
+- `.mcp.json` without the `mcpServers` wrapper is accepted when every top-level
+  value is an object with `command` or `url` (playwright ships this; Claude Code
+  loads it).
+- Nested `agents/` and `commands/` subfolders: recursive scan; the relative path
+  joined with `:` is the component name. Separator confirmed against the components
+  page before coding.
+- Plugin with a root `SKILL.md`, no `skills/`, no `skills` key: one skill.
+
+### 3.4 Marketplace entry merge (PR 5)
+
+`resolve_components(plugin_dir, manifest, entry=...)` applies `strict` exactly as the
+spec states: no manifest means the entry is the manifest; `strict` true appends entry
+components and replaces hook matchers per event; `strict: false` with entry components
+is a conflict and the plugin loads with only an import error. Precedence: entry wins
+`defaultEnabled` and `displayName`, manifest wins `version`.
+
+## 4. Variables (`vars.py`)
+
+```python
+def expand_plugin_vars(text: str, *, plugin_root: Path, plugin_id: str,
+                       project_dir: Path | None, user_config: Mapping[str, str] | None = None,
+                       allow_sensitive: bool = False) -> str
+def plugin_data_dir(plugin_id: str, *, cc_installed: bool) -> Path   # D5, lazy mkdir
+```
+
+| Target | Fields expanded | Env exported |
+|---|---|---|
+| Skill, agent, command Markdown | body | n/a |
+| MCP stdio | `command`, `args`, `env` | `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA` |
+| MCP http/sse | `url`, `headers` | n/a |
+| Hook command | `command`, `args` | `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`, `CLAUDE_PROJECT_DIR`, `CLAUDE_PLUGIN_OPTION_<KEY>` |
+
+`${user_config.KEY}` (PR 4) expands in MCP config, exec-form hook `args`, and Markdown
+(non-sensitive only; sensitive becomes `<sensitive:KEY>`). It is rejected, with an
+import error, in shell-form hook commands and monitor commands.
+
+Markdown expansion runs at the single read site per kind: the skill body read for
+skills in `plugin_skill_owners()`, `_load_plugin_subagent_md` (persona body), and
+`enabled_plugin_command_specs`. Native skills and agents are never expanded.
+
+## 5. Agents and commands
+
+### 5.1 Current defect (verified while writing this spec)
+
+`AgentProfile.load_tool_policy` builds `core_tools` from
+`list(fm.get("tools", []))`. Claude Code writes `tools: Glob, Grep, Read` as a comma
+string, so `list()` splits it into characters, `registry.expand` matches nothing, and
+the agent binds no core tools. The deferred path (`search_tools` / `load_tools`) still
+reaches the full registry, so the author's restriction is not enforced: a read-only
+reviewer can load the shell tool. This conflicts with the AGENTS.md rule that a
+HITL-gated parent must not allow a shell- or write-capable child.
+
+### 5.2 Fix (D6, D7)
+
+- Plugin agents only (native `*.agent.md` unchanged): parse `tools` as comma string or
+  list, map with `cc_to_ziro`, drop unknowns, subtract `disallowedTools`.
+- The mapped set becomes `core_tools`, and a new `ToolPolicy.restrict_to: list[str] | None`
+  limits what deferred search can return and load for that agent. `None` (default)
+  keeps today's behavior for every existing agent. Enforcement at the same point the
+  registry view is built for a child, so the parent's own gate still applies on top.
+- `mcp__<server>__<tool>` names map to the plugin's namespaced MCP tool.
+- `tools:` absent: inherit, unchanged.
+
+### 5.3 Model (D8)
+
+`_load_plugin_subagent_md` stops copying `model` raw. `inherit` and unknown values
+leave `model` and `provider` both `None`. Aliases go through a provider-registry
+lookup returning a `(provider, model)` pair or `None`.
+
+### 5.4 Commands
+
+Object-map commands register like file commands. `argument-hint` feeds slash
+suggestions. `allowed-tools` is parsed, mapped, shown in `/plugins info`, and recorded
+as a `permission_widen` grant in the consent manifest; it auto-approves nothing (Ziro
+has no per-macro permission scope; out of scope here). Shell blocks stay stripped (D11).
+
+## 6. Hooks
+
+### 6.1 Translator (D9)
+
+`hooks/callables.py::_cc_decision(event, proc) -> HookDecision`, used when
+`spec.stdin == "claude_code"`:
+
+| Claude Code output | Ziro decision |
+|---|---|
+| exit 0, no JSON | allow; stdout becomes `context` for SessionStart and UserPromptSubmit |
+| exit 2 | deny with stderr; for Stop/SubagentStop: continue the turn with stderr fed back |
+| `continue: false` | interrupt with `stopReason` |
+| `decision: "block"` | deny with `reason` (event-specific meaning as above) |
+| `hookSpecificOutput.permissionDecision` | `deny` deny, `ask` interrupt into HITL, `allow` allow (never past a Ziro deny) |
+| `hookSpecificOutput.updatedInput` | modify `tool_args` |
+| `additionalContext`, `systemMessage` | `context` |
+| other exit code | `spec.on_error` (plugins: allow) |
+
+Field list re-checked against `https://code.claude.com/docs/en/hooks` at PR 3 start.
+
+### 6.2 Context injection (D10)
+
+`graph/nodes.py` currently discards the `runner.run(session_start/pre_turn)` result.
+It will read `outcome.context_text` and add it as one context message for that turn,
+through the same seam AGENTS.md content uses. Cap: `hooks.max_context_chars`
+(default 10000), truncation marked. Runs on the graph background thread, so it returns
+data only and never writes stdout or stderr.
+
+### 6.3 Matchers and stdin (D6)
+
+For Claude Code specs: the Ziro tool name maps to its CC name with `ziro_to_cc`; the
+matcher is a full-match regex (`*` or empty means all). The stdin carries the CC name,
+a CC-shaped `tool_input` (`cc_tool_input`), and the common fields `session_id`
+(thread id), `cwd`, `hook_event_name`, `permission_mode`, plus per-event fields
+(`prompt`, `source`, `stop_hook_active`). Tools with no CC equivalent keep the Ziro
+name and match only `*`.
+
+SessionStart `source` (`startup`, `resume`, `clear`, `compact`) is computed at the
+call site and matched against the entry matcher.
+
+### 6.4 Coverage
+
+Event map extended only where Ziro has a real equivalent (candidates:
+`PostToolUseFailure`, `PermissionRequest`, `SubagentStart`); others stay skipped with
+an import note. Exec form (`args`) runs argv directly with per-argument expansion.
+`http` hooks POST the stdin JSON under the same trust gate. Hook `timeout` and
+`shell: "powershell"` honored.
+
+## 7. User config, dependencies, defaults (PR 4)
+
+- `userConfig`: strict schema parse; non-sensitive values in
+  `<USER_ROOT>/plugins/config.json`, sensitive per D12; CC `pluginConfigs` read as
+  defaults (D13). Prompt on enable in TUI, REPL, and `ziro plugin config <id>`.
+  Headless never prompts; a component that needs a missing required value stays off
+  with an import note.
+- `dependencies`: resolved in `effective_active_ids` before the gate. Enabling a
+  plugin enables its deps; a missing dep keeps the dependent off. The gate still wins.
+- `defaultEnabled`: replaces the hardcoded `True` fallback in `effective_active_ids`;
+  CC `enabledPlugins` (D13) sits between Ziro global state and `defaultEnabled`.
+  Order: thread override, Ziro global state, CC `enabledPlugins`, `defaultEnabled`.
+- `settings.agent`: sets the active persona while the plugin is on, only when it names
+  a surfaced plugin agent.
+
+## 8. Marketplace and installer (PR 5)
+
+Sources: add `url`, `git-subdir`, `archive` (https, size cap, zip-slip guard), `npm`;
+refuse `command`. `ref` and `sha` on every git kind (sha uses a non-shallow fetch).
+Install ids per D14. Entry merge per section 3.4. Reserved official marketplace names
+refused on add. Trust hash per D15. Manifest `version` pins updates.
+
+## 9. Branch and PR workflow
+
+- **Integration branch:** `worktree-plugins-cc-parity`, created from `master` @
+  `542a0f1`, worktree `.claude/worktrees/plugins-cc-parity`. It carries this spec, the
+  plan, and `scripts/plugins_cc_scan.py`. It must be pushed to `origin` before the
+  first PR can target it.
+- **Each PR** branches from the integration branch tip
+  (`feat/plugins-cc-<n>-<slug>`, e.g. `feat/plugins-cc-1-manifest`) and targets the
+  integration branch, not `master`.
+- **Order** (dependencies in brackets): PR 1 manifest; PR 2 agents and commands [1];
+  PR 3 hooks [1, 2 for `tool_map`]; PR 4 user config [1, 3]; PR 5 marketplace [1];
+  PR 6 extras [1]; PR 7 validator [1]. PR 5, 6, 7 can run in parallel after PR 1.
+- **Keeping current:** rebase the integration branch on `master` between PRs (never
+  while a child PR is open without rebasing the child too).
+- **Finish:** one PR from the integration branch to `master` once PR 1 to 3 have
+  landed at minimum; PR 4 to 7 may follow as separate PRs straight to `master`.
+- **Per PR gates:** TDD; `mypy .` green; full suite serial or `-n 4`; e2e scan before
+  and after, counts in the PR body; AGENTS.md "Plugins" section updated; no em-dashes
+  in user-facing text; ASCII-only console output.
+
+## 10. Testing
+
+- Unit tests per manifest shape and path rule, built from tmp fixture plugins, never
+  the real `~/.claude` (keep the conftest empty-registry seed; pass
+  `claude_code_dir=` explicitly).
+- Golden fixtures copied in shape (not content) from real plugins: caveman (manifest
+  hooks), playwright (flat `.mcp.json`), telegram (root var in MCP args),
+  feature-dev (agent `tools:` + `model:`), desktop-commander (inline MCP, extra skills).
+- Security tests: path traversal and symlink escape rejected; read-only plugin agent
+  cannot load the shell or write tools through deferred search; hook `allow` cannot
+  override a Ziro deny; untrusted plugin still runs no hook and spawns no stdio MCP;
+  `${user_config.*}` in a shell-form hook is refused.
+- Threading: context injection test asserts nothing is written to stdout or stderr.
+
+## 11. Risks
+
+| Risk | Mitigation |
+|---|---|
+| `restrict_to` breaks agents that relied on deferred search | applies only to plugin agents that declare `tools:` |
+| Hook context bloats every turn (caveman, claude-mem inject large text) | `hooks.max_context_chars` cap; `/plugins disable` per thread |
+| Translator misreads a hook and blocks turns | plugin hooks keep `on_error="allow"`; deny only on explicit exit 2 / block fields |
+| Shared CC data dir: Ziro and Claude Code write the same cache concurrently | same as running two Claude Code sessions; plugins already handle it |
+| Trust rehash migration revokes trust unexpectedly | migrate only when the old-algorithm hash still matches |
+| Spec drift (Claude Code ships fast) | re-read the reference at each PR start; validator warns on unknown fields |

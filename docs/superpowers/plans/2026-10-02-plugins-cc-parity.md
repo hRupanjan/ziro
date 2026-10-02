@@ -6,6 +6,9 @@ trust model. Nothing here relaxes the existing gates: shell hooks and stdio MCP
 stay inert until trusted, and stay force-inert under `ZIRO_STRICT_SECURITY` or
 headless.
 
+**Design spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`
+(decisions D1 to D15, contracts, branch workflow). This plan is the fix-level detail.
+
 **Reference spec:** `https://code.claude.com/docs/en/plugins-reference` (manifest,
 components, env vars, layout) and `https://code.claude.com/docs/en/plugin-marketplaces`
 (entries, sources). Read 2026-10-02.
@@ -231,11 +234,13 @@ Create lazily on first expansion. Remove on `installer.remove` unless `keep_data
 
 ### A1. Agent `tools` / `disallowedTools` (security)
 
-**Problem.** `_load_plugin_subagent_md` ignores `tools:`. feature-dev, plugin-dev,
-fpf, dotnet-diag ship read-only agents (`tools: Glob, Grep, Read, ...`). In ziro they
-spawn with the default subagent toolset, which can include shell and write tools.
+**Problem.** `AgentProfile.load_tool_policy` does `list(fm.get("tools", []))`.
+Claude Code writes `tools: Glob, Grep, Read` as a comma string, so it is split into
+characters, `registry.expand` matches nothing, and no core tools bind. Deferred
+`search_tools` / `load_tools` still reach the full registry, so feature-dev,
+plugin-dev, fpf and dotnet-diag read-only agents can load shell and write tools.
 That widens what the author granted and collides with the AGENTS.md invariant that a
-HITL-gated parent must not allow a shell- or write-capable child.
+HITL-gated parent must not allow a shell- or write-capable child. See spec section 5.
 
 **Fix.**
 - `plugins/tool_map.py`: `CC_TOOL_MAP: dict[str, list[str]]` from CC tool names to ziro
@@ -247,9 +252,10 @@ HITL-gated parent must not allow a shell- or write-capable child.
   coding (only `shell:run_shell`, `fs_write:write_file`, `subagent:*` were verified
   while writing this list). `mcp__<server>__<tool>` maps to the namespaced plugin MCP
   tool name.
-- Parse `tools` as comma string or list. Unknown CC tools are dropped (fail closed).
-  Result sets the profile's tool allowlist (the same field native `.agent.md` uses
-  for `tools:`, see `core/agent_md.py`).
+- Plugin agents only: parse `tools` as comma string or list. Unknown CC tools are
+  dropped (fail closed). Result becomes `core_tools`, and new
+  `ToolPolicy.restrict_to` limits deferred search and load to the same set
+  (`None` default keeps every existing agent unchanged).
 - `disallowedTools` subtracts after the allowlist.
 - `tools` absent means inherit, same as CC; that keeps today's behavior.
 
@@ -535,6 +541,8 @@ reserved name, unquoted `${CLAUDE_PLUGIN_ROOT}` in shell-form hooks). Exit codes
   pass `claude_code_dir=` explicitly.
 
 ## Open decisions
+
+Resolved in the design spec as D5, D11, D8 and D12 (the recommendations below).
 
 1. V3: share CC's `~/.claude/plugins/data/<id>` for CC-installed plugins, or always
    use a ziro-owned dir? Recommend share (parity is the goal).
