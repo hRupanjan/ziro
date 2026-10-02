@@ -532,12 +532,11 @@ def load_modes_config(path: str | Path | None = None, *, data: dict | None = Non
 
     Mirrors ``load_permissions_policy()``: opt-in, not backward-compatible-on —
     a missing file yields ``ModesConfig(enabled=False)`` (no modes, no Shift+Tab,
-    no badge), and a malformed file fails safe the same way (+ a stderr warning),
+    no badge), and a malformed file fails safe the same way (+ a ``ziro.config`` warning),
     never applying a broken overlay.
     """
-    import sys
-
     from ziro.modes.models import ModesConfig
+    from ziro.schemas.lenient import logger as config_log
 
     source = "settings.yaml[modes]"
     if data is None:
@@ -548,12 +547,12 @@ def load_modes_config(path: str | Path | None = None, *, data: dict | None = Non
         try:
             data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
         except Exception as e:  # noqa: BLE001 — a broken overlay must fail safe
-            print(f"[ziro] ignoring malformed {source}: {e}", file=sys.stderr)
+            config_log.warning("ignoring malformed %s: %s", source, e)
             return ModesConfig(enabled=False)
     try:
         return ModesConfig(**data)
     except Exception as e:  # noqa: BLE001 — a broken overlay must fail safe, not apply
-        print(f"[ziro] ignoring malformed {source}: {e}", file=sys.stderr)
+        config_log.warning("ignoring malformed %s: %s", source, e)
         return ModesConfig(enabled=False)
 
 

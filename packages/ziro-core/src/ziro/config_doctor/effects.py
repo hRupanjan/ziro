@@ -1,0 +1,60 @@
+"""What Ziro does at runtime about each kind of problem. Derived from the
+loaders as of 2026-10-02 (see the spec's effect table); keep in step with them."""
+from __future__ import annotations
+
+IGNORED = "Ignored."
+DEFAULT_USED = "Ignored; the default is used."
+FAILS = "This agent's config fails to load."
+PLUGINS_OFF = "Plugins are disabled for this agent."
+MODES_OFF = "Execution modes are disabled for this agent."
+SERVER_UNUSED = "This server is not used."
+FILE_IGNORED = "File ignored."
+AGENT_YAML = (
+    "meta and persona use lower layers or defaults, plugins are disabled, "
+    "and every other section of this agent fails to load."
+)
+LAYER_YAML = "Host settings (resources, security, skills, MCP catalog) fail to load."
+RESOURCES_FAIL = "Ziro fails when it reads this resource setting."
+REGISTRY_DEFAULT = "Ignored; the default agent is 'default'."
+REGISTRY_FALLBACK = "The first enabled agent is used instead."
+FLAVOUR_YAML = "The flavour loads with defaults."
+FLAVOUR_AGENT = "Not shown in this flavour."
+OVERLAY_IGNORED = "Overlay ignored."
+OVERLAY_VALUE = "Ignored; the agent's own value applies."
+UNTRUSTED = "Ignored until this project is trusted."
+SHADOWED = "Not read: settings.yaml in the same folder defines this section."
+THEME_SKIPPED = "Theme skipped."
+THEME_COLOUR = "The built-in Ziro colour is used for this slot."
+DUPLICATE = "The earlier value is ignored."
+
+# Sections whose loaders drop an invalid value instead of raising.
+_LENIENT = frozenset({"meta", "persona", "tools", "mcp"})
+
+
+def section_effect(section: str, inner: tuple[str | int, ...], *, unknown_key: bool) -> str:
+    """Effect of a problem in an agent section. ``inner`` is the location inside it."""
+    if section == "plugins":
+        return PLUGINS_OFF  # strict, unknown keys rejected: the gate fails closed
+    if unknown_key:
+        return IGNORED
+    if section == "meta" and inner[:1] == ("retry",):
+        return FAILS  # load_retry_config still raises
+    if section in _LENIENT:
+        return DEFAULT_USED
+    if section == "modes":
+        return MODES_OFF
+    return FAILS
+
+
+def split_yaml_effect(section: str) -> str:
+    if section == "persona":
+        return "Ignored; lower layers or defaults are used."
+    if section == "plugins":
+        return PLUGINS_OFF
+    return FAILS
+
+
+def layer_effect(section: str, *, unknown_key: bool) -> str:
+    if unknown_key:
+        return IGNORED
+    return RESOURCES_FAIL if section == "resources" else DEFAULT_USED
