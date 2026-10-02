@@ -30,6 +30,7 @@ python -m app.main
 | `ziro plugin …` | Install and manage plugins and marketplaces. See [plugin CLI](/reference/plugin-cli). |
 | `ziro agents …` | Alias for `python -m app.cli.manage_agents`. See [manage agents](/reference/manage-agents). |
 | `ziro init` | Scaffold a project, optionally seeded from a flavour with `--flavour`. |
+| `ziro config doctor` | Check every config file Ziro reads (project, user and bundled layers) and list each problem with its file, line and runtime effect. Read-only. `--project <dir>` checks another project, `--json` prints JSON. Exits 1 on any error. See [Validating config](/guides/config-validation). |
 | `ziro migrate-config` | Fold an agent's legacy split `*_policy.yaml` files into a single `settings.yaml`. `--path <dir>` targets one agent dir, `--dry-run` reports what would fold without writing, `--delete` removes the `*.migrated` backups. Resolution is unchanged before and after. See [Configuration](/guides/configuration). |
 
 <Note>
