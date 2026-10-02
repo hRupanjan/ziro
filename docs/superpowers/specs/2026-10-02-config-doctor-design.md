@@ -103,9 +103,9 @@ Effect of an invalid value, by section (derived from the current loaders):
 
 - **Strict about unknown keys.** `Model.model_validate(data, extra="forbid")`
   (Pydantic 2.13 validate-time override) flags an unknown key at any depth,
-  including inside an MCP server entry. `AttachmentConfig` is a plain dataclass
-  that the override does not reach; its unknown keys are found by comparing
-  against `dataclasses.fields`.
+  including inside an MCP server entry. Validation goes through `TypeAdapter`,
+  whose `extra="forbid"` also reaches `AttachmentConfig` (a plain dataclass);
+  verified while planning.
 - **Same coercions as runtime.** The models' own `BeforeValidator`s still run,
   so whatever the loaders accept (a one-string list, a `${VAR}` token, a missing
   MCP `transport`, a guardrails backend without `type`) is not flagged.
