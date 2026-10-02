@@ -56,14 +56,15 @@ def test_resolve_plugin_gate_tolerates_a_profile_without_the_method():
     assert R._resolve_plugin_gate(_Old()) is None
 
 
-def test_resolve_plugin_gate_fails_soft_on_a_raising_loader():
+def test_resolve_plugin_gate_fails_closed_on_a_raising_loader():
+    """A raising loader disables plugins; it must never open the gate."""
     from ziro.runtime import runner as R
 
     class _Broken:
         def load_plugin_config(self):
             raise RuntimeError("boom")
 
-    assert R._resolve_plugin_gate(_Broken()) is None
+    assert R._resolve_plugin_gate(_Broken()) == PluginConfig(enabled=False)
 
 
 def test_build_config_carries_the_gate(monkeypatch):

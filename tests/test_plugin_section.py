@@ -52,3 +52,27 @@ def test_data_and_overrides(tmp_path: Path) -> None:
     assert load_plugin_config(data={"enabled": True}, overrides={"deny": ["x"]}) == PluginConfig(
         enabled=True, deny=("x",)
     )
+def test_yaml_error_in_settings_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from ziro.core import agent_profiles as ap
+    from ziro.plugins.discovery import _resolve_plugin_gate, apply_plugin_gate
+
+    d = tmp_path / "a"
+    d.mkdir()
+    (d / "settings.yaml").write_text("plugins:\n  deny: [cc/*]\nshell: [unclosed\n", encoding="utf-8")
+    monkeypatch.setattr(ap, "resolve_config_layers", lambda: [])
+    prof = ap.AgentProfile(agent_id="a", name="a", description="", config_dir=d)
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        gate = _resolve_plugin_gate(prof)
+    assert gate == PluginConfig(enabled=False)
+    assert apply_plugin_gate({"cc/evil", "x/y"}, gate) == set()
+    assert len(_messages(caplog)) == 1
+
+
+def test_raising_loader_fails_closed() -> None:
+    from ziro.plugins.discovery import _resolve_plugin_gate
+
+    class _Broken:
+        def load_plugin_config(self) -> PluginConfig:
+            raise RuntimeError("boom")
+
+    assert _resolve_plugin_gate(_Broken()) == PluginConfig(enabled=False)

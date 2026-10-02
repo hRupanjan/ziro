@@ -460,7 +460,15 @@ class AgentProfile:
 
         # A ``plugins`` section (dangerous ⇒ already trust-gated by ``_section``)
         # wins; else the legacy file with the cwd-fallback guard below.
-        sec = self._section("plugins")
+        try:
+            sec = self._section("plugins")
+        except yaml.YAMLError as exc:
+            # Fail closed like a malformed plugin_config.yaml: an unreadable
+            # settings.yaml must never open the gate it may have been narrowing.
+            _config_log.warning(
+                "ignoring plugins config of agent %s: %s; disabling all plugins", self.agent_id, exc
+            )
+            return PluginConfig(enabled=False)
         if sec is not None:
             return load_plugin_config(data=sec)
         p = self._resolve("plugin_config.yaml")
