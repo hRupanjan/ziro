@@ -54,7 +54,7 @@ class FlavourSpec(BaseModel):
     use (``prune_overlay``) and kept as written, never filled with defaults."""
 
     name: _OptionalText = Field(default=None, description="Flavour id. Defaults to the folder name.")
-    description: Annotated[str, BeforeValidator(_text)] = Field(
+    description: Annotated[str, BeforeValidator(_text, json_schema_input_type=str | None)] = Field(
         default="", description="One line shown in the flavour picker."
     )
     default_agent: _OptionalText = Field(
@@ -91,7 +91,30 @@ def prune_overlay(filename: str, patch: object, *, source: str) -> dict:
         return {}
     from ziro.schemas.sections import section_model
 
-    return prune_invalid(section_model(section), patch, source=source)
+    probe = dict(patch)
+    filled: set[str] = set()
+    if section == "guardrails" and isinstance(probe.get("backends"), dict):
+        # The loader defaults a backend's type to openai before validating, so
+        # judge the overlay the same way; the written dict stays untouched.
+        backends = {}
+        for name, cfg in probe["backends"].items():
+            if isinstance(cfg, dict) and "type" not in cfg:
+                cfg = {**cfg, "type": "openai"}
+                filled.add(name)
+            backends[name] = cfg
+        probe["backends"] = backends
+    out = prune_invalid(section_model(section), probe, source=source)
+    for name in filled:
+        cfg = out.get("backends", {}).get(name)
+        if isinstance(cfg, dict):
+            out["backends"][name] = {k: v for k, v in cfg.items() if k != "type"}
+    # Overlays replace whole top-level keys, so a list or mapping emptied by
+    # pruning would wipe the agent's own value (an emptied deny list opens it
+    # up). Drop the key instead, so the agent's own value stands.
+    return {
+        k: v for k, v in out.items()
+        if not (isinstance(v, (list, dict)) and not v and patch.get(k))
+    }
 
 
 def _clean_overlays(raw: dict, *, source: str) -> dict:
@@ -101,7 +124,7 @@ def _clean_overlays(raw: dict, *, source: str) -> dict:
 
     out: dict = {}
     for key, patch in raw.items():
-        if _overlay_file(str(key)) not in SECTION_MAP:
+        if str(key).count("/") > 1 or _overlay_file(str(key)) not in SECTION_MAP:
             logger.warning("ignoring %s.%s: unknown policy file", source, key)
         elif not isinstance(patch, dict):
             logger.warning("ignoring %s.%s: expected a mapping", source, key)

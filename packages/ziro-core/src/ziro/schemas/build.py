@@ -39,13 +39,13 @@ def _flavour_schema() -> JsonSchema:
     by_file = sorted(SECTION_MAP.items())
     raw["properties"]["shared_policies"] = {
         **{k: v for k, v in raw["properties"]["shared_policies"].items() if k in ("description", "title")},
-        "type": "object",
+        "type": ["object", "null"],
         "properties": {fname: _overlay_ref(section) for fname, section in by_file},
         "additionalProperties": False,
     }
     raw["properties"]["policies"] = {
         **{k: v for k, v in raw["properties"]["policies"].items() if k in ("description", "title")},
-        "type": "object",
+        "type": ["object", "null"],
         "patternProperties": {
             f"^([^/]+/)?{re.escape(fname)}$": _overlay_ref(section) for fname, section in by_file
         },

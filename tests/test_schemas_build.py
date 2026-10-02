@@ -269,3 +269,17 @@ def test_theme_typed() -> None:
         assert jsonschema.Draft202012Validator(s).is_valid(yaml.safe_load(f.read_text(encoding="utf-8"))), f.name
     assert not jsonschema.Draft202012Validator(s).is_valid({"name": "x", "primry": "#fff"})
     assert not jsonschema.Draft202012Validator(s).is_valid({"name": "x"})  # slots required
+
+
+def test_flavour_nulls_validate(schemas: dict[str, dict]) -> None:
+    v = _validator(schemas, "flavour")
+    assert v.is_valid({"description": None, "policies": None, "shared_policies": None})
+
+
+def test_theme_slot_not_nullable() -> None:
+    import jsonschema
+
+    from app.tui.theme import theme_schema
+
+    slots = {s: "#000000" for s in ("background", "surface", "panel", "foreground", "primary", "secondary", "muted", "error")}
+    assert not jsonschema.Draft202012Validator(theme_schema()).is_valid({**slots, "primary": None})

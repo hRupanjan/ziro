@@ -148,3 +148,36 @@ def test_flavour_loading_stays_light() -> None:
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert out.stdout.strip() == "[]", out.stdout + out.stderr
+
+
+def test_guardrails_backend_without_type_kept() -> None:
+    from ziro.core.flavours import prune_overlay
+
+    patch = {
+        "backends": {"g": {"model": "gpt-4o-mini"}},
+        "input_rules": [{"name": "r", "description": "d", "refusal_message": "no", "backend": "g"}],
+    }
+    out = prune_overlay("guardrails_policy.yaml", patch, source="s")
+    assert out["backends"] == {"g": {"model": "gpt-4o-mini"}}  # still raw: no type written in
+    assert out["input_rules"] == patch["input_rules"]
+
+
+@pytest.mark.parametrize(
+    ("filename", "patch", "expected"),
+    [
+        ("permissions.yaml", {"deny": [5], "default_action": "ask"}, {"default_action": "ask"}),
+        ("guardrails_policy.yaml", {"input_rules": [{"name": "bad"}]}, {}),
+    ],
+)
+def test_emptied_container_drops_key(filename: str, patch: dict, expected: dict) -> None:
+    # An emptied list would replace the agent's own (a dropped deny would open it up).
+    from ziro.core.flavours import prune_overlay
+
+    assert prune_overlay(filename, patch, source="s") == expected
+
+
+def test_deep_overlay_key_warned(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        m = load_flavour(_write(tmp_path, "policies:\n  a/b/shell_policy.yaml: {enabled: true}\n"))
+    assert m.policies == {}
+    assert len(_messages(caplog)) == 1

@@ -33,6 +33,9 @@
 | an overlay for an unknown filename (`shared_policies: {shel_policy.yaml: ...}`) | silently unused; `apply_flavour` wrote a junk split file | dropped at load plus a warning |
 | an invalid value inside an overlay (`shell_policy.yaml: {timeout_s: soon}`) | `ValidationError` at graph build for every member agent | that key dropped plus a warning; the rest of the overlay applies |
 | a theme slot with an unparseable colour (`primary: 12` or `primary: nope`) | theme loads, then fails to apply (Textual parse) | that slot uses the built-in Ziro colour plus a warning |
+| a theme colour Textual renders but Rich cannot (`#abc`, `#aabbcc80`, `rgba(...)`, `ansi_red`, `transparent`) | TUI fine; the plain REPL crashed at startup | that slot uses the built-in Ziro colour plus a warning |
+| an overlay value whose pruning empties a list or mapping (`permissions.yaml: {deny: [5]}`) | `ValidationError` at load | the key is dropped, so the agent's own value stands (an empty list would replace it) |
+| an overlay key with more than one `/` (`a/b/shell_policy.yaml`) | never used | dropped at load plus a warning |
 
 ## Review Focus
 

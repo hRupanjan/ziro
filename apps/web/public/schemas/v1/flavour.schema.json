@@ -54,10 +54,17 @@
       "title": "Default Agent"
     },
     "description": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
       "default": "",
       "description": "One line shown in the flavour picker.",
-      "title": "Description",
-      "type": "string"
+      "title": "Description"
     },
     "model": {
       "anyOf": [
@@ -157,7 +164,10 @@
         }
       },
       "title": "Policies",
-      "type": "object"
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "provider": {
       "anyOf": [
@@ -187,6 +197,7 @@
     },
     "shared_policies": {
       "additionalProperties": false,
+      "description": "Overlays for every member agent, keyed <file>.yaml.",
       "properties": {
         "agent_config.yaml": {
           "$ref": "https://ziro-agent.com/schemas/v1/agent-settings.schema.json#/properties/persona"
@@ -256,7 +267,10 @@
         }
       },
       "title": "Shared Policies",
-      "type": "object"
+      "type": [
+        "object",
+        "null"
+      ]
     }
   },
   "title": "Ziro flavour",

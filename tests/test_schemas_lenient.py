@@ -200,3 +200,13 @@ def test_prune_does_not_mutate_input() -> None:
     data = {"timeout_s": "soon"}
     prune_invalid(ShellConfig, data, source="s")
     assert data == {"timeout_s": "soon"}
+
+
+def test_prune_warns_when_giving_up(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from ziro.schemas.lenient import prune_invalid
+    from ziro.tools.shell_models import ShellConfig
+
+    monkeypatch.setattr(lenient, "MAX_PASSES", 1)
+    with caplog.at_level(logging.WARNING, logger="ziro.config"):
+        prune_invalid(ShellConfig, {"timeout_s": "a", "max_output_bytes": "b"}, source="s")
+    assert any("still invalid" in m for m in _messages(caplog))

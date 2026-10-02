@@ -85,20 +85,25 @@ BUILTIN_CARBON = Palette(
 
 
 def _colour(value: object) -> object:
+    from rich.color import Color as RichColor
+    from rich.color import ColorParseError as RichColorParseError
     from textual.color import Color, ColorParseError
 
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError("expected a colour such as '#C4F03C'")
+    # Both renderers read the palette (Textual for the TUI, Rich for the plain
+    # REPL), so a colour must parse in both.
     try:
-        Color.parse(value)  # rejects anything Textual cannot render
-    except ColorParseError as exc:
+        Color.parse(value)
+        RichColor.parse(value)
+    except (ColorParseError, RichColorParseError) as exc:
         raise ValueError(str(exc)) from exc
     return value
 
 
-_Colour = Annotated[str | None, BeforeValidator(_colour)]
+_Colour = Annotated[str | None, BeforeValidator(_colour, json_schema_input_type=str)]
 
 
 class PaletteModel(BaseModel):

@@ -117,6 +117,8 @@ def prune_invalid(model: type, data: Mapping, *, source: str) -> dict:
             if dropped is None:
                 return work
             logger.warning("ignoring invalid %s.%s: %s", source, _format(dropped), error["msg"])
-        except Exception:  # noqa: BLE001 - same as validate_lenient: never raise
+        except Exception as exc:  # noqa: BLE001 - same as validate_lenient: never raise
+            logger.warning("%s: could not check (%s); kept as written", source, exc)
             return work
+    logger.warning("%s: still invalid after dropping fields; kept as written", source)
     return work
