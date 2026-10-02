@@ -1,0 +1,187 @@
+"""Git overlay on the F06 gate (docs/planning/31, G4).
+
+A probe coder ran `git stash; ...; git stash pop` on the user's tree unprompted
+and committed under the user's identity without a diff. Destructive git now
+asks every time, a commit asks once per thread with a change summary, and the
+`auto` mode skips both (TUI and `-p --mode auto` alike)."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+
+import pytest
+from langchain_core.messages import AIMessage
+from langchain_core.tools import StructuredTool
+
+from ziro.permissions.git import change_summary, classify_git
+from ziro.permissions.models import PermissionPolicy
+from tests.test_permissions import _Registry
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git stash",
+        "git stash push -m wip",
+        "git stash; python -m unittest; git stash pop",
+        "git reset --hard HEAD~1",
+        "git checkout -- shop/pricing.py",
+        "git checkout .",
+        "git restore shop/pricing.py",
+        "git clean -fd",
+        "git rebase -i main",
+        "git commit --amend --no-edit",
+        "git branch -D feat/x",
+        "git push origin main",
+        "git -C sub reset --hard",
+        "cd repo && git stash",
+        'GIT_DIR=.git git reset --merge',
+        "git add -A && git commit -m x && git push",
+    ],
+)
+def test_destructive(cmd):
+    assert classify_git(cmd) == "destructive"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["git commit -m 'fix'", "git add -A && git commit -m \"Fix discount\"", "git -c user.name=x commit -qm y"],
+)
+def test_commit(cmd):
+    assert classify_git(cmd) == "commit"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git status",
+        "git log --oneline -5",
+        "git diff",
+        "git stash list",
+        "git checkout -b feat/cart",
+        "git checkout main",
+        "git restore --staged a.py",
+        "git branch -d merged",
+        "git clean -n",
+        "git reflog",
+        "python -m unittest",
+        "echo git stash",
+        "",
+    ],
+)
+def test_safe(cmd):
+    assert classify_git(cmd) is None
+
+
+def test_change_summary_lists_uncommitted_files(tmp_path):
+    def git(*a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@x", *a],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    git("add", "a.py")
+    git("commit", "-qm", "init")
+    (tmp_path / "a.py").write_text("x = 2\n")
+    (tmp_path / "new.py").write_text("y = 1\n")
+    out = change_summary(tmp_path)
+    assert "a.py" in out and "new.py" in out
+    assert change_summary(tmp_path / "missing").startswith("(no uncommitted")
+
+
+# --- node integration: the real tool node with an allow-all agent ---------- #
+
+
+def _shell_node(rec, modes_config=None):
+    from ziro.graph.nodes import make_dynamic_tool_node
+
+    def run_shell(command: str = "", **kw) -> str:
+        rec.setdefault("ran", []).append(command)
+        return "exit_code=0"
+
+    tool = StructuredTool.from_function(run_shell, name="run_shell", description="shell")
+    reg = _Registry("shell:run_shell", tool, source="local")
+    # The coder's posture: shell allowed, no per-call ask.
+    pol = PermissionPolicy(dangerous_default_deny=[], allow=["shell:*"])
+    return make_dynamic_tool_node([], [], reg, permission_policy=pol, modes_config=modes_config)
+
+
+def _call(node, command, state_extra=None, thread="t1"):
+    ai = AIMessage(content="", tool_calls=[
+        {"name": "shell:run_shell", "args": {"command": command}, "id": "1"}])
+    state = {"messages": [ai], "active_tools": ["shell:run_shell"], **(state_extra or {})}
+    out = asyncio.run(node(state, {"configurable": {
+        "user_id": "u", "agent_id": "coder", "thread_id": thread}}))
+    return out if isinstance(out, dict) else out.update
+
+
+@pytest.fixture()
+def asks(monkeypatch, tmp_path):
+    import ziro.graph.interrupts as interrupts
+    import ziro.state.threads_index as ti
+    from ziro.graph.interrupts import InterruptResponse
+
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+    log: list = []
+    answer = {"action": "allow"}
+
+    def fake(tool, args, **kw):
+        log.append({"tool": tool, "args": args, **kw})
+        return InterruptResponse(action=answer["action"], source="human")
+
+    monkeypatch.setattr(interrupts, "request_permission", fake)
+    return log, answer
+
+
+def test_plain_shell_runs_without_asking(asks):
+    log, _ = asks
+    rec: dict = {}
+    _call(_shell_node(rec), "python -m unittest")
+    assert rec["ran"] == ["python -m unittest"] and log == []
+
+
+def test_destructive_asks_every_time_and_is_never_remembered(asks):
+    log, _ = asks
+    rec: dict = {}
+    node = _shell_node(rec)
+    out = _call(node, "git stash")
+    assert len(log) == 1 and log[0]["options"] == ["allow", "deny"]
+    assert "discard" in log[0]["reason"]
+    assert "uncommitted_changes" in log[0]["args"]
+    assert "tool_permissions" not in out  # nothing remembered
+    _call(node, "git stash pop", {"tool_permissions": out.get("tool_permissions", [])})
+    assert len(log) == 2 and rec["ran"] == ["git stash", "git stash pop"]
+
+
+def test_destructive_denied_does_not_run(asks):
+    _, answer = asks
+    answer["action"] = "deny"
+    rec: dict = {}
+    out = _call(_shell_node(rec), "git reset --hard")
+    assert "ran" not in rec and out["messages"][0].status == "error"
+
+
+def test_commit_asks_once_per_thread(asks):
+    log, _ = asks
+    rec: dict = {}
+    node = _shell_node(rec)
+    out = _call(node, "git add -A && git commit -m one")
+    assert len(log) == 1 and log[0]["options"] is None  # default: allow_always offered
+    grants = out["tool_permissions"]
+    assert grants == ["shell:run_shell#git-commit"]
+    _call(node, "git commit -m two", {"tool_permissions": grants})
+    assert len(log) == 1  # remembered for the thread
+    assert rec["ran"] == ["git add -A && git commit -m one", "git commit -m two"]
+
+
+def test_auto_mode_skips_git_confirmation(asks, monkeypatch, tmp_path):
+    import ziro.state.threads_index as ti
+    from ziro.modes.models import ModeSpec, ModesConfig
+
+    log, _ = asks
+    ti.set_thread_mode("t1", "auto")
+    mc = ModesConfig(enabled=True, modes=[ModeSpec(name="auto", preset="auto")])
+    rec: dict = {}
+    _call(_shell_node(rec, mc), "git stash && git commit -m x")
+    assert log == [] and rec["ran"] == ["git stash && git commit -m x"]

@@ -3,6 +3,7 @@
 import json
 import random
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.messages import SystemMessage
@@ -721,6 +722,37 @@ def make_dynamic_tool_node(
                 decision = apply_mode(
                     _perm_policy, spec, qname, source,
                     set(state.get("tool_permissions", [])), durable_grants, tuple(mut))
+                # Git overlay: a shell that may run git may also lose work with it.
+                # Destructive git asks every time; a commit asks once per thread.
+                # `auto` mode (no confirmation) skips it in every front-end.
+                git_kind = None
+                grant_key = qname
+                ask_reason: str | None = None
+                ask_options: list[str] | None = None
+                if (decision.action != "deny" and spec.preset != "auto"
+                        and qname.endswith(":run_shell")):
+                    from ziro.permissions.git import COMMIT_GRANT_SUFFIX, classify_git
+                    from ziro.permissions.models import PermissionDecision
+
+                    git_kind = classify_git(str(args.get("command", "")))
+                    if git_kind == "commit":
+                        grant_key = qname + COMMIT_GRANT_SUFFIX
+                        granted = (
+                            set(state.get("tool_permissions", []))
+                            | set(state_update.get("tool_permissions", []))
+                            | durable_grants
+                        )
+                        if grant_key not in granted:
+                            decision = PermissionDecision(
+                                action="ask", reason="git commit", scope="thread")
+                            ask_reason = ("Approve git commit (remembered for this "
+                                          f"thread): {qname}")
+                    elif git_kind == "destructive":
+                        decision = PermissionDecision(
+                            action="ask", reason="git command can discard work", scope="once")
+                        ask_reason = ("This git command can discard or rewrite work. "
+                                      f"Approve to run it once: {qname}")
+                        ask_options = ["allow", "deny"]
                 if decision.action == "deny":
                     out_messages.append(
                         ToolMessage(
@@ -737,7 +769,16 @@ def make_dynamic_tool_node(
                     # auto-denies (fail-closed) so a single-shot run never hangs.
                     from ziro.graph.interrupts import request_permission
 
-                    resp = request_permission(qname, redact_args(args))
+                    shown = redact_args(args)
+                    if git_kind is not None:
+                        from ziro.core.paths import resolve_workspace_root
+                        from ziro.permissions.git import change_summary
+
+                        ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+                        shown = {**shown, "uncommitted_changes": change_summary(
+                            ws / str(args.get("cwd") or "."))}
+                    resp = request_permission(
+                        qname, shown, reason=ask_reason, options=ask_options)
                     approved = resp.action in ("allow", "allow_always")
                     if not approved:
                         out_messages.append(
@@ -759,15 +800,18 @@ def make_dynamic_tool_node(
                     # Persist the grant per the chosen scope. "allow_always" →
                     # durable store; otherwise honor the policy's default thread
                     # scope so the rest of the thread skips the prompt.
-                    if resp.action == "allow_always" and _perm_store is not None:
+                    # A destructive git approval is for this one call, never kept.
+                    if git_kind == "destructive":
+                        pass
+                    elif resp.action == "allow_always" and _perm_store is not None:
                         from ziro.permissions.store import save_durable_grant
 
-                        save_durable_grant(_perm_store, perm_user, perm_agent, qname)
-                        durable_grants.add(qname)
+                        save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
+                        durable_grants.add(grant_key)
                     elif decision.scope == "thread":
                         state_update.setdefault("tool_permissions", [])
-                        if qname not in state_update["tool_permissions"]:
-                            state_update["tool_permissions"].append(qname)
+                        if grant_key not in state_update["tool_permissions"]:
+                            state_update["tool_permissions"].append(grant_key)
 
             # ── pre_tool hook (deny / modify / interrupt) ──
             hook_cfg = {
