@@ -129,7 +129,7 @@ def test_load_subagent_md_profile(tmp_path):
     assert cfg.system_prompt == "Persona body."
     assert cfg.soul_prompt.strip() == "soul text"
     # tool policy = tools + namespaces (expanded later by the registry)
-    assert p.load_tool_policy()["core_tools"] == ["rag:search_skills", "memory"]
+    assert p.load_tool_policy().core_tools == ["rag:search_skills", "memory"]
 
 
 def test_disabled_subagent_excluded_from_list(tmp_path, monkeypatch):
@@ -165,7 +165,7 @@ def test_add_subagent_scaffolds_valid_profile(tmp_path, monkeypatch):
     assert p.name == "Probe"
     assert p.enabled is True
     assert p.skills == ["deep-research"]
-    pol = p.load_tool_policy()["core_tools"]
+    pol = p.load_tool_policy().core_tools
     assert "rag" in pol and "memory" in pol  # namespace tokens preserved
     assert p.load_agent_config().system_prompt.startswith("You are Probe")
 

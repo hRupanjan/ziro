@@ -46,6 +46,7 @@ def _sandbox_state_files(tmp_path, monkeypatch):
 # The REAL select_profile, captured at import BEFORE any test monkeypatches it.
 import ziro.runtime.runner as _runner_mod  # noqa: E402
 import ziro.core.agent_profiles as _ap_mod  # noqa: E402
+from ziro.core.agent_models import ToolPolicy
 
 _REAL_SELECT_PROFILE = _ap_mod.select_profile
 
@@ -88,7 +89,7 @@ class _FakeProfile:
         return {}
 
     def load_tool_policy(self):
-        return {"core_tools": []}
+        return ToolPolicy()
 
     def load_mcp_config(self):
         return {}

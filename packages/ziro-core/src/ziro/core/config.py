@@ -7,7 +7,7 @@ import yaml
 from pydantic import SecretStr
 
 if TYPE_CHECKING:
-    from ziro.core.agent_models import PersonaConfig
+    from ziro.core.agent_models import PersonaConfig, ToolPolicy
     from ziro.core.retry import RetryConfig
     from ziro.spec import PluginConfig
 
@@ -230,15 +230,17 @@ def load_mcp_config(path: str | Path | None = None, *, data: dict | None = None)
     return data
 
 
-def load_tool_policy(path: str | Path | None = None, *, data: dict | None = None) -> dict:
-    data = _load_yaml_or_data(path, "tool_policy.yaml", data) or {}
-    data.setdefault("core_tools", [])
-    data.setdefault("search_k", 5)
-    data.setdefault("max_active", 20)
-    data.setdefault("denylist", [])
-    data.setdefault("soft_tool_round_budget", None)
-    data.setdefault("hard_tool_round_budget", None)
-    return data
+def load_tool_policy(
+    path: str | Path | None = None, *, data: dict | None = None
+) -> "ToolPolicy":
+    """``tool_policy.yaml`` or a ``settings.yaml`` ``tools`` section. An invalid
+    value falls back to its default with a ``ziro.config`` warning; a YAML syntax
+    error still raises (skipping a broken layer could drop its ``denylist``)."""
+    from ziro.core.agent_models import ToolPolicy
+    from ziro.schemas.lenient import validate_lenient
+
+    raw = _load_yaml_or_data(path, "tool_policy.yaml", data)
+    return validate_lenient(ToolPolicy, raw, source="settings.yaml[tools]")
 
 
 def load_compaction_config(path: str | Path | None = None, *, data: dict | None = None):

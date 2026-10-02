@@ -22,6 +22,7 @@ from __future__ import annotations
 import types
 
 import pytest
+from ziro.core.agent_models import ToolPolicy
 
 
 # ---------------------------------------------------------------------------
@@ -340,7 +341,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
             return CompactionConfig()
 
         def load_tool_policy(self):
-            return {"core_tools": []}
+            return ToolPolicy()
 
         def load_retry_config(self):
             from ziro.core.retry import RetryConfig

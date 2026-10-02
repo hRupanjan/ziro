@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Union
 
 if TYPE_CHECKING:
-    from ziro.core.agent_models import PersonaConfig
+    from ziro.core.agent_models import PersonaConfig, ToolPolicy
     from ziro.compaction.models import CompactionConfig
     from ziro.core.agent_profiles import AgentProfile
     from ziro.guardrails.models import PolicyConfig
@@ -74,7 +74,7 @@ class _FolderProfile:
 
         return load_agent_config(self._path("agent_config.yaml"))
 
-    def load_tool_policy(self) -> dict:
+    def load_tool_policy(self) -> "ToolPolicy":
         from ziro.core.config import load_tool_policy
 
         return load_tool_policy(self._path("tool_policy.yaml"))
@@ -174,10 +174,10 @@ def from_profile(profile: _AnyProfile) -> "AgentSpec":
         intro=cfg.intro or None,
         fallback_messages=tuple(cfg.fallback_messages or []),
         tools=ToolConfig(
-            core=tuple(pol.get("core_tools", [])),
-            search_k=int(pol.get("search_k", 5)),
-            max_active=int(pol.get("max_active", 20)),
-            denylist=tuple(pol.get("denylist", []) or []),
+            core=tuple(pol.core_tools),
+            search_k=pol.search_k,
+            max_active=pol.max_active,
+            denylist=tuple(pol.denylist),
         ),
         guardrail_policy=profile.load_policies(),
         compaction=profile.load_compaction_config(),

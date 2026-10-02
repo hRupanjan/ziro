@@ -4,6 +4,7 @@ import asyncio
 import pytest
 
 from ziro.spec import PluginConfig
+from ziro.core.agent_models import ToolPolicy
 
 
 class _FakeProfile:
@@ -522,7 +523,7 @@ def test_rebuild_for_agent_forwards_the_new_profiles_gate_to_mcp_merge(monkeypat
     new_profile = _FakeProfile(new_gate)
     new_profile.agent_id = "researcher"
     new_profile.load_mcp_config = lambda: {}
-    new_profile.load_tool_policy = lambda: {"core_tools": []}
+    new_profile.load_tool_policy = lambda: ToolPolicy()
     new_profile.load_attachment_config = lambda: None
 
     monkeypatch.setattr("ziro.core.agent_profiles.get_agent_profile", lambda aid: new_profile)

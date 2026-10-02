@@ -61,8 +61,8 @@ def test_agent_config_from_spec_fields():
 def test_tool_policy_qualifies_tool_objects_into_core():
     p = _sp(AgentSpec(tools=ToolConfig(core=("rag:search_rag", echo), deferred=(echo,))))
     pol = p.load_tool_policy()
-    assert pol["core_tools"] == ["rag:search_rag", "custom:echo"]
-    assert (pol["search_k"], pol["max_active"], pol["denylist"]) == (5, 20, [])
+    assert pol.core_tools == ["rag:search_rag", "custom:echo"]
+    assert (pol.search_k, pol.max_active, pol.denylist) == (5, 20, [])
     entries = p.extra_tool_entries()
     assert entries == [(echo, "custom"), (echo, "custom")]
 
@@ -72,8 +72,8 @@ def test_defaults_never_read_project_yaml(tmp_path, monkeypatch):
     (tmp_path / "tool_policy.yaml").write_text("core_tools: [shell:run_shell]\nsearch_k: 99\n")
     monkeypatch.chdir(tmp_path)
     pol = _sp(AgentSpec()).load_tool_policy()
-    assert pol["core_tools"] == []
-    assert pol["search_k"] == 5
+    assert pol.core_tools == []
+    assert pol.search_k == 5
 
 
 def test_config_object_passthrough():

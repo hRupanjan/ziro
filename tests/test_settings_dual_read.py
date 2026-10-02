@@ -45,7 +45,7 @@ def test_tool_policy_data_applies_setdefaults(tmp_path):
     f = tmp_path / "tool_policy.yaml"
     _wr(f, cfg)
     assert C.load_tool_policy(f) == C.load_tool_policy(data=cfg)
-    assert C.load_tool_policy(data=cfg)["search_k"] == 5
+    assert C.load_tool_policy(data=cfg).search_k == 5
 
 
 def test_mcp_data_interpolates_like_file(tmp_path, monkeypatch):

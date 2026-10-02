@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ziro.core.agent_models import PersonaConfig
+from ziro.core.agent_models import PersonaConfig, ToolPolicy
 from ziro.spec import AgentSpec
 
 if TYPE_CHECKING:
@@ -84,18 +84,15 @@ class SpecProfile:
             fallback_messages=list(s.fallback_messages) or None,
         )
 
-    def load_tool_policy(self) -> dict:
+    def load_tool_policy(self) -> ToolPolicy:
         t = self.spec.tools
         core = [
             entry if isinstance(entry, str) else f"{CUSTOM_NAMESPACE}:{entry.name}"
             for entry in t.core
         ]
-        return {
-            "core_tools": core,
-            "search_k": t.search_k,
-            "max_active": t.max_active,
-            "denylist": list(t.denylist),
-        }
+        return ToolPolicy(
+            core_tools=core, search_k=t.search_k, max_active=t.max_active, denylist=list(t.denylist)
+        )
 
     def extra_tool_entries(self) -> "list[tuple[BaseTool, str]]":
         t = self.spec.tools

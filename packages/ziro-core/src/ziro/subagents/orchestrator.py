@@ -44,6 +44,8 @@ from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRun
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
+
+    from ziro.core.agent_models import ToolPolicy
     from langgraph.store.base import BaseStore
 
     from ziro.hooks import HookRunner
@@ -128,7 +130,7 @@ def resolve_parent_rights(
 
 def resolve_child_allowed(
     registry: "ToolRegistry",
-    child_policy: dict,
+    child_policy: "ToolPolicy",
     parent_rights: set[str],
 ) -> set[str]:
     """Intersection of the child profile's tool policy and the parent's rights.
@@ -138,7 +140,7 @@ def resolve_child_allowed(
     wider than what the parent currently holds. Namespace tokens (``rag`` / ``rag:*``)
     in the child's policy are expanded against the full registry first.
     """
-    child_requested = set(registry.expand(list(child_policy.get("core_tools", []) or [])))
+    child_requested = set(registry.expand(list(child_policy.core_tools)))
     return {q for q in child_requested if q in parent_rights}
 
 

@@ -21,6 +21,7 @@ from langchain_core.tools import BaseTool
 from langgraph.errors import GraphRecursionError
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
+from ziro.core.agent_models import ToolPolicy
 
 
 # ---------------------------------------------------------------------------
@@ -95,7 +96,7 @@ def _fake_profile(agent_id: str):
         {
             "agent_id": agent_id, "name": agent_id, "description": "", "model": None,
             "enabled": True, "skills": [],
-            "load_tool_policy": lambda self: {"core_tools": []},
+            "load_tool_policy": lambda self: ToolPolicy(),
             "load_compaction_config": lambda self: CompactionConfig(),
             "load_retry_config": lambda self: RetryConfig(),
         },
@@ -224,7 +225,7 @@ def test_registry_view_intersects_parent_rights_and_child_policy():
     reg = _registry_with("rag:search_rag", "rag:search_skills", "playwright:browser")
     # parent currently holds search_rag + browser; child policy wants search_rag + search_skills.
     parent_rights = {"rag:search_rag", "playwright:browser"}
-    child_policy = {"core_tools": ["rag:search_rag", "rag:search_skills"]}
+    child_policy = ToolPolicy(core_tools=["rag:search_rag", "rag:search_skills"])
     allowed = resolve_child_allowed(reg, child_policy, parent_rights)
     # intersection: only search_rag is in BOTH parent rights and child policy.
     assert allowed == {"rag:search_rag"}
@@ -236,7 +237,7 @@ def test_registry_view_child_cannot_widen_beyond_parent():
 
     reg = _registry_with("rag:search_rag", "playwright:browser")
     parent_rights = {"rag:search_rag"}  # parent does NOT hold playwright:browser
-    child_policy = {"core_tools": ["rag:search_rag", "playwright:browser"]}
+    child_policy = ToolPolicy(core_tools=["rag:search_rag", "playwright:browser"])
     allowed = resolve_child_allowed(reg, child_policy, parent_rights)
     assert "playwright:browser" not in allowed
     assert allowed == {"rag:search_rag"}

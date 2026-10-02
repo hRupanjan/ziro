@@ -366,7 +366,7 @@ def build_graph(
     # Resolve core tools from policy (always bound to LLM every turn). Namespace
     # tokens (``rag`` / ``rag:*``) declared in a subagent ``*.agent.md`` expand to
     # the concrete tools present in this registry/view before binding.
-    _core_names = list(policy["core_tools"])
+    _core_names = list(policy.core_tools)
     if modes_config is not None and modes_config.enabled and modes_config.has_plan_gate():
         # exit_plan_mode is the ONLY escape hatch out of a plan-gate mode (all
         # mutating tools are denied there) — it must be core (always bound), not
@@ -394,9 +394,9 @@ def build_graph(
     # Meta-tools: the discovery surface — always bound.
     meta_tools = make_meta_tools(
         registry,
-        search_k=policy["search_k"],
-        max_active=policy["max_active"],
-        denylist=policy.get("denylist", []),
+        search_k=policy.search_k,
+        max_active=policy.max_active,
+        denylist=policy.denylist,
     )
 
     # The tool-output ingestion cap is a compaction concern but applies even when
@@ -420,8 +420,8 @@ def build_graph(
     agent_node = make_agent_node(
         llm, registry, core_tools, meta_tools, store, profile, runner=runner,
         modes_config=modes_config,
-        soft_budget=policy.get("soft_tool_round_budget"),
-        hard_budget=policy.get("hard_tool_round_budget"),
+        soft_budget=policy.soft_tool_round_budget,
+        hard_budget=policy.hard_tool_round_budget,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the

@@ -12,6 +12,7 @@ from app.commands.builtins import register_builtins
 from app.commands.registry import Command, CommandRegistry, CommandResult
 from app.commands.session import ChatSession
 from ziro.core.paths import resolve_workspace_root
+from ziro.core.agent_models import ToolPolicy
 
 
 # --------------------------------------------------------------------------- #
@@ -763,7 +764,7 @@ def test_rebuild_for_agent_reassigns_objects(monkeypatch):
     new_profile = FakeProfile(agent_id="default", model=None, enabled=True)
     new_profile.load_attachment_config = lambda: "ATTACH"  # type: ignore[attr-defined]
     new_profile.load_mcp_config = lambda: {}  # type: ignore[attr-defined]
-    new_profile.load_tool_policy = lambda: {"core_tools": ["a"]}  # type: ignore[attr-defined]
+    new_profile.load_tool_policy = lambda: ToolPolicy(core_tools=["a"])  # type: ignore[attr-defined]
 
     monkeypatch.setattr(
         "ziro.core.agent_profiles.get_agent_profile", lambda aid: new_profile
@@ -849,7 +850,7 @@ def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
 
     s = make_session(llm="OLD", tool_registry="REG", graph="OLD_G")
     s.profile.load_compaction_config = lambda: object()  # type: ignore[attr-defined]
-    s.profile.load_tool_policy = lambda: {"core_tools": []}  # type: ignore[attr-defined]
+    s.profile.load_tool_policy = lambda: ToolPolicy()  # type: ignore[attr-defined]
 
     monkeypatch.setattr(
         "ziro.compaction.window.resolve_output_budget", lambda m, c, p=None: 1024

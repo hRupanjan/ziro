@@ -322,7 +322,7 @@ class ChatSession:
         spawn_ctx = SpawnContext(
             llm=self.llm, store=self.store, checkpointer=self.checkpointer,
             registry=self.tool_registry,
-            parent_core=list(self.profile.load_tool_policy().get("core_tools", [])),
+            parent_core=list(self.profile.load_tool_policy().core_tools),
         )
         register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
         self.graph = build_graph(

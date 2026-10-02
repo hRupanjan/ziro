@@ -230,7 +230,7 @@ def test_clarify_tool_is_core_for_all_shipped_agents():
 
     for agent_id in ("default", "researcher", "analyst"):
         policy = get_agent_profile(agent_id).load_tool_policy()
-        assert "clarify:ask_user_question" in policy["core_tools"], agent_id
+        assert "clarify:ask_user_question" in policy.core_tools, agent_id
 
 
 def test_clarify_tool_excluded_from_subagents_by_rights_intersection():
