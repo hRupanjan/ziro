@@ -51,7 +51,7 @@ operations with no human in the loop** (P4, P5).
   rounds. P7 stopped at round 39 with modules m12..m19 untouched.
 - `coder` sets no `soft_/hard_tool_round_budget`, so the recursion limit is
   the only governor, and it's a hard crash rather than a graceful wrap-up.
-- The cut-off reply says *"I likely repeating approach wasn't working"*, which
+- The cut-off reply says *"I was likely repeating an approach that wasn't working"*, which
   is false: the agent was making steady progress (one module per 3 rounds).
   The user is told to change approach when the right move is "continue".
 - `ziro -p` exits **0** and the `--json` contract has no `recursion_limited`
@@ -226,6 +226,21 @@ after checking it with the background-shell and timeout paths.
 - Honest reporting: P4 correctly identified two failures as pre-existing.
 - Scratch scripts via `tmp://` + `$ZIRO_SCRATCH` (P4).
 - Todo tracking with `write_todos` / `update_todo` across a multi-step task (P4, P6).
+
+## Not covered by these probes
+
+Each probe ran once, headless, on one model, against small Python repos on
+Windows. Untested, so absent from the list above rather than cleared:
+
+- The TUI path: approval modals, mode switching, plan mode, live rendering.
+- Resuming after a G1 cut-off ("continue" on the same thread).
+- Subagent delegation: the coder never spawned one, so the 25-step child
+  limit and the HITL-boundary rules were not exercised.
+- Compaction: no probe came near the context window.
+- Long-running commands (`timeout_s: 120`), background shells, MCP tools.
+- Other models (including the user's default provider once G7 is fixed),
+  non-Python stacks, large real repos, Linux/macOS.
+- Run-to-run variance (one sample per probe).
 
 ## Suggested order
 
