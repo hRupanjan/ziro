@@ -14,6 +14,10 @@ _SUBAGENT_FOLLOWUPS = ("subagent:read_subagent", "subagent:kill_subagent")
 COMPANIONS: dict[str, tuple[str, ...]] = {
     "subagent:spawn_subagent": _SUBAGENT_FOLLOWUPS,
     "subagent:dispatch_subagents": _SUBAGENT_FOLLOWUPS,
+    # A run past timeout_s comes back as "still running as 'bg_1'; poll it with
+    # read_shell". A coder with only run_shell bound improvised `sleep` loops
+    # instead and never read the result.
+    "shell:run_shell": ("shell:read_shell", "shell:kill_shell"),
 }
 
 
