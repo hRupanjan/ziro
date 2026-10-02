@@ -1,0 +1,545 @@
+# Claude Code plugin parity: fix list
+
+**Goal:** a Claude Code plugin installed under `~/.claude/plugins` (or into a ziro
+plugin root) behaves in ziro the way it behaves in Claude Code, within ziro's
+trust model. Nothing here relaxes the existing gates: shell hooks and stdio MCP
+stay inert until trusted, and stay force-inert under `ZIRO_STRICT_SECURITY` or
+headless.
+
+**Reference spec:** `https://code.claude.com/docs/en/plugins-reference` (manifest,
+components, env vars, layout) and `https://code.claude.com/docs/en/plugin-marketplaces`
+(entries, sources). Read 2026-10-02.
+
+**Baseline:** master @ `542a0f1`. Code: `packages/ziro-core/src/ziro/plugins/`
+(`adapters/import_claude_code.py`, `discovery.py`, `marketplace.py`, `installer.py`,
+`models.py`), `ziro/hooks/callables.py`, `ziro/core/agent_profiles.py`,
+`app/commands/prompt_macros.py`.
+
+## Impact evidence
+
+Scanned (`python scripts/plugins_cc_scan.py`) the 56 plugins in this machine's `~/.claude/plugins/installed_plugins.json`
+(2026-10-02). Counts are plugins affected; the fix IDs are below.
+
+| Finding | Plugins | Fix |
+|---|---:|---|
+| `author` is an object, imported as a dict repr string | 43 | M2 |
+| `${CLAUDE_PLUGIN_ROOT}` in skill/agent/command Markdown, never substituted | 10 | V1 |
+| Command frontmatter `allowed-tools` ignored | 9 | C2 |
+| Agent `model: sonnet/opus/haiku/inherit` passed through raw | 8 | A2 |
+| Agent `tools:` allowlist ignored (child gets default toolset) | 5 | A1 |
+| Manifest `skills` key ignored (extra skill dirs not scanned) | 4 | M1 |
+| Manifest `lspServers` / `.lsp.json` | 3 | X3 |
+| Manifest `hooks` key ignored (caveman, ponytail: whole hook set lost) | 2 | M1 |
+| `${CLAUDE_PLUGIN_ROOT}` in `.mcp.json` stdio args (telegram, fakechat) | 2 | V2 |
+| `.mcp.json` as a flat server map, no `mcpServers` wrapper (playwright) | 1 | M3 |
+| Manifest `mcpServers` inline (desktop-commander) | 1 | M1 |
+| Manifest `userConfig` (langfuse-observability) | 1 | U1 |
+| Hook matchers naming CC tools (`Bash`, `Read`, `Edit\|Write\|...`) | 6 entries | H3 |
+| Hook events used: Stop 6, SessionStart 6, UserPromptSubmit 5, PostToolUse 5, PreToolUse 3, SessionEnd 3, SubagentStop 1, Setup 1 | | H1, H4 |
+| Hook types used: `command` only (38) | | H5 is spec-only |
+
+Not seen locally but in the spec (ship later, or on demand): `bin/`, `settings.json`,
+`dependencies`, `defaultEnabled`, `outputStyles`, monitors, channels, themes,
+workflows, `.mcpb` bundles, `git-subdir`/`npm`/`archive` sources, `strict` entries.
+
+## PR plan
+
+| PR | Fixes | Risk | Why this order |
+|---|---|---|---|
+| PR 1 manifest parser | M1-M6, V1, V2, V3 | low, pure parse + string substitution | unblocks the most real plugins, no runtime behavior change elsewhere |
+| PR 2 agent and command frontmatter | A1-A4, C1-C4 | medium, security-relevant (A1) | closes a permission-widening gap |
+| PR 3 hook parity | H1-H6, V4 | high, touches shared hook runner | biggest behavior surface; needs PR 1's env vars |
+| PR 4 user config + dependencies + defaults | U1-U3, D1, D2, S1 | medium, needs TUI prompts | low local demand (1 plugin) |
+| PR 5 marketplace and installer | K1-K7 | medium | only matters for installs through ziro |
+| PR 6 extras, on demand | X1-X7 | varies | spec completeness |
+| PR 7 validator | L1 | low | rides on PR 1's parser |
+
+Each PR: TDD, `mypy .` green, full suite serial or `-n 4` (never `-n auto`), e2e
+check against the real installed set, ASCII-only console output, no em-dashes in
+user-facing text, AGENTS.md "Plugins" section updated.
+
+---
+
+## PR 1: manifest parser (`import_claude_code.py`, `discovery.py`)
+
+### M1. Honor manifest component keys
+
+**Problem.** `import_claude_code()` scans only the default locations
+(`skills/*/SKILL.md`, `agents/*.md`, `commands/*.md`, `hooks/hooks.json`,
+`.mcp.json`). The manifest keys `skills`, `commands`, `agents`, `hooks`,
+`mcpServers` are never read.
+
+**Spec semantics (must match exactly):**
+
+| Key | Accepts | Combines with default |
+|---|---|---|
+| `skills` | path or array of paths; each a dir of `<name>/SKILL.md` folders or a dir holding `SKILL.md`; `"."`/`"./"` = root | **adds** to `skills/` |
+| `commands` | path, array of paths (flat `.md` files or dirs), or object map `name -> {source\|content, description, argumentHint, model, allowedTools}` | **replaces** `commands/` |
+| `agents` | path or array of `.md` file paths (dirs rejected) | **replaces** `agents/` |
+| `hooks` | `.json` path (file has `{"hooks": {...}}` wrapper), inline event map (no wrapper), or array of either | **merges** with `hooks/hooks.json` (default first) |
+| `mcpServers` | `.json` path (a `mcpServers` map), inline map, `.mcpb`/`.dxt` path or URL, or array | **merges** with `.mcp.json`, later name replaces earlier |
+
+**Fix.**
+- Add `_as_list(value) -> list[str | dict]` and `_resolve_component_path(plugin_dir, rel) -> Path | None`
+  (see M5 for containment).
+- `_skills(plugin_dir, manifest)`: default `skills/` plus every declared dir; a dir
+  that holds `SKILL.md` directly is one skill named after the dir (or frontmatter `name`).
+- `_commands(plugin_dir, manifest)`: if `commands` set, use only it. Path entries:
+  file or dir (dir scanned recursively, see M4). Object-map entries: `source` reads
+  the file, `content` is the body; carry `description`, `argumentHint`, `model`,
+  `allowedTools` into `payload`. An entry with both or neither of `source`/`content`
+  is skipped (recorded as an import error, see M6).
+- `_agents(plugin_dir, manifest)`: if `agents` set, use only those files.
+- `_hooks(plugin_dir, manifest)`: load `hooks/hooks.json`, then each declared shape in
+  order; a `.json` file without the `hooks` wrapper is rejected (spec), inline map is
+  used as-is. Component `path` = the file it came from, or `"plugin.json"` for inline.
+- `_mcp_servers(plugin_dir, manifest)`: load `.mcp.json`, then each declared shape;
+  build a `dict[name, cfg]` so later wins, then emit components. `.mcpb`/`.dxt`
+  entries: record import error "MCP bundles not supported" (X6), do not crash.
+- `PluginComponent.payload["origin"]` notes `default` vs `manifest` (for `/plugins info`
+  and the validator).
+
+**Also fix the surfacing side, which hardcodes `skills/`:**
+`discovery.enabled_plugin_skill_roots()` and `plugin_skill_owners()` look only at
+`base / "skills"`. Change both to derive roots from the skill components
+(`Path(comp.path).parent.parent` for `<root>/<name>/SKILL.md`, or a root-level single
+skill). Single-skill dirs need the skill loader to accept a root that is itself a
+skill dir; check `ziro/skills/loader.py` and add that mode if absent.
+
+**Tests** (`tests/test_plugin_import_manifest.py`, new): one fixture plugin per row
+of the table above, plus: `commands` set means `commands/` ignored; `skills` set means
+`skills/` still scanned; hooks file without wrapper rejected; mcp later-name-wins;
+caveman-shaped manifest (`"hooks": "./hooks/..."`) yields its hooks.
+
+**Acceptance.** caveman, ponytail hooks import; langchain-skills, mattpocock-skills,
+ui-ux-pro-max, desktop-commander skills surface in `/skills`; desktop-commander inline
+MCP server appears in `merge_plugin_mcp_servers` output (gated, stdio).
+
+### M2. Full manifest metadata
+
+**Problem.** `author` is `{name, email, url}` in 43 of 56 plugins; `str(dict)` stores
+`"{'name': ...}"`. `displayName`, `license`, `keywords`, `repository` are dropped.
+
+**Fix.** `models.Plugin`: add `display_name: str = ""`, `license: str = ""`,
+`keywords: list[str]`, `repository: str = ""`, `author_email: str = ""`,
+`author_url: str = ""`. `author` keeps the name string (object -> `name`, string -> as is).
+Show `display_name or name` in `PluginPanel` and `ziro plugin list|info`. Keep
+namespacing on `id` (unchanged rule: never namespace by manifest `name`).
+
+**Tests.** author object, author string, author missing; displayName shown in panel
+row (non-snapshot unit test on the row builder).
+
+### M3. `.mcp.json` without the `mcpServers` wrapper
+
+**Problem.** playwright ships `{"playwright": {"command": "npx", ...}}`; `_mcp_servers`
+requires `data["mcpServers"]` and imports nothing.
+
+**Fix.** If `mcpServers` absent and every value is a dict containing `command` or
+`url`, treat the top-level object as the server map. Same rule for manifest-referenced
+`.json` files.
+
+**Test.** flat map imports; a non-server top-level object (e.g. `{"version": 1}`) does not.
+
+### M4. Nested `agents/` and `commands/` subfolders
+
+**Problem.** `glob("*.md")` misses subfolders; CC makes the subfolder part of the
+name (`agents/review/security.md` -> `review:security`, per the components page).
+
+**Fix.** `rglob("*.md")`; name = posix relative path without suffix, `/` -> `:`.
+Namespaced id becomes `<plugin>:<sub>:<name>`. Verify the exact separator against
+`https://code.claude.com/docs/en/plugins/components#agents` before coding.
+
+**Test.** nested agent and nested command ids.
+
+### M5. Path rules (containment, `./` prefix, existence)
+
+**Problem.** Manifest paths are not read today, so no containment exists. Once M1
+lands, a manifest can name `../../somewhere`.
+
+**Fix.** `_resolve_component_path` resolves against the plugin root, rejects anything
+that does not start with `./` (except `skills: "."` and https bundle URLs), rejects
+`..`, rejects a resolved path outside the root (`Path.resolve()` + `is_relative_to`,
+handles symlinks), rejects missing paths. Rejections become import errors (M6),
+never exceptions.
+
+**Tests.** traversal, symlink escape (skip on Windows without symlink privilege),
+missing path, bare `commands/foo.md` without `./`.
+
+### M6. Import errors are visible, not silent
+
+**Problem.** Every malformed piece returns `[]` silently; users cannot see why a
+plugin is empty.
+
+**Fix.** `Plugin.import_errors: list[str]`. Each rejected path/entry appends a short
+ASCII message mirroring CC wording (`commands path escapes plugin directory: <p>`,
+`agents path not found: <p>`, `Default commands/ folder is ignored because the
+manifest sets "commands"`). Surface in `/plugins info <id>` and `ziro plugin info`.
+Stays non-fatal.
+
+**Test.** each error message appears for its trigger.
+
+### V1. Substitute path variables in Markdown content
+
+**Problem.** 10 plugins (sadd, sdd, fpf, customaize-agent, ...) reference
+`${CLAUDE_PLUGIN_ROOT}` in skill, agent or command bodies so the model can call
+bundled scripts or read bundled files. ziro hands the literal string to the model.
+
+**Fix.** One helper `plugins/vars.py::expand_plugin_vars(text, *, plugin_root,
+plugin_data, project_dir, user_config=None)` replacing `${CLAUDE_PLUGIN_ROOT}`,
+`${CLAUDE_PLUGIN_DATA}`, `${CLAUDE_PROJECT_DIR}` (and `${user_config.KEY}` once PR 4
+lands, non-sensitive only, sensitive -> placeholder). Paths rendered with forward
+slashes on Windows (spec). Apply at:
+- skill body load for plugin-owned skills (find the read site in `ziro/skills/`; the
+  owner map from `plugin_skill_owners()` says which skills are plugin skills),
+- `_load_plugin_subagent_md` system prompt,
+- `enabled_plugin_command_specs` template.
+
+Unknown `${...}` left untouched.
+
+**Tests.** each var substituted; Windows path forward-slashed; unknown var untouched;
+native (non-plugin) skills never substituted.
+
+### V2. Substitute path variables in MCP server config
+
+**Problem.** telegram and fakechat run `bun run --cwd ${CLAUDE_PLUGIN_ROOT} ...`.
+`_cc_mcp_to_server` copies args verbatim, so even a trusted server fails to start.
+
+**Fix.** In `_cc_mcp_to_server(cfg, *, plugin_root, plugin_data)`: expand vars in
+`command`, `args`, `env` (stdio) and `url`, `headers` (http/sse). Export
+`CLAUDE_PLUGIN_ROOT` and `CLAUDE_PLUGIN_DATA` into the stdio env. Also carry
+`headers` through for http/sse (dropped today), and treat `type: "ws"` explicitly
+(unsupported -> skip with import error rather than mis-typing it as streamable_http).
+
+**Tests.** telegram-shaped config resolves; headers carried; ws skipped.
+
+### V3. `${CLAUDE_PLUGIN_DATA}` directory
+
+**Problem.** Not provided anywhere. Plugins use it for `node_modules` and caches.
+
+**Fix.** `plugins/vars.py::plugin_data_dir(plugin_id) -> Path`: CC uses
+`~/.claude/plugins/data/<id>/` with non `[A-Za-z0-9_-]` chars replaced by `-`.
+Decision needed: for CC-installed plugins reuse CC's dir (state shared with CC, which
+is the point of parity); for ziro-installed plugins use `<USER_ROOT>/plugins/data/<id>/`.
+Create lazily on first expansion. Remove on `installer.remove` unless `keep_data=True`
+(mirrors `--keep-data`).
+
+**Tests.** id sanitising; lazy creation; removal on uninstall; kept with keep_data.
+
+---
+
+## PR 2: agent and command frontmatter
+
+### A1. Agent `tools` / `disallowedTools` (security)
+
+**Problem.** `_load_plugin_subagent_md` ignores `tools:`. feature-dev, plugin-dev,
+fpf, dotnet-diag ship read-only agents (`tools: Glob, Grep, Read, ...`). In ziro they
+spawn with the default subagent toolset, which can include shell and write tools.
+That widens what the author granted and collides with the AGENTS.md invariant that a
+HITL-gated parent must not allow a shell- or write-capable child.
+
+**Fix.**
+- `plugins/tool_map.py`: `CC_TOOL_MAP: dict[str, list[str]]` from CC tool names to ziro
+  qualified names/namespaces, e.g. `Read -> fs:read_file`, `Glob -> fs:glob`,
+  `Grep -> fs:grep`, `LS -> fs:ls`, `Write -> fs_write:write_file`,
+  `Edit/MultiEdit -> fs_write:edit_file`, `Bash/PowerShell -> shell:run_shell`,
+  `WebFetch/WebSearch -> web:*`, `Task/Agent -> subagent:*`, `TodoWrite -> todo:*`,
+  `NotebookEdit -> (none)`. Confirm every ziro name against the tool registry when
+  coding (only `shell:run_shell`, `fs_write:write_file`, `subagent:*` were verified
+  while writing this list). `mcp__<server>__<tool>` maps to the namespaced plugin MCP
+  tool name.
+- Parse `tools` as comma string or list. Unknown CC tools are dropped (fail closed).
+  Result sets the profile's tool allowlist (the same field native `.agent.md` uses
+  for `tools:`, see `core/agent_md.py`).
+- `disallowedTools` subtracts after the allowlist.
+- `tools` absent means inherit, same as CC; that keeps today's behavior.
+
+**Tests.** read-only agent gets no shell or write tool; unknown tool dropped;
+`disallowedTools` wins; absent `tools` inherits.
+
+### A2. Agent `model` aliases
+
+**Problem.** `model: sonnet|opus|haiku|inherit` (8 plugins) is stored as a ziro model
+id. It is resolved without a provider, breaking the "provider and model resolve as
+one pair" invariant.
+
+**Fix.** `inherit` -> `model=None` (parent's pair). `sonnet|opus|haiku` -> look up a
+pair in a small alias table keyed by the active provider (anthropic: latest Sonnet,
+Opus, Haiku ids; other providers: no mapping, so `None`/inherit). Never set `model`
+without `provider`. Full ids (`claude-...`) set the anthropic pair only when the
+anthropic provider is configured, else inherit.
+
+**Tests.** each alias; non-anthropic provider inherits; full id handling.
+
+### A3. Other agent frontmatter
+
+Map or explicitly ignore, with one test each: `color` (TUI badge, optional),
+`skills` (already read), `permissionMode`, `maxTurns`, `isolation`, `memory`,
+`hooks`, `mcpServers` in agent frontmatter. Fetch the current list from
+`https://code.claude.com/docs/en/sub-agents` first. Anything security-relevant
+(`permissionMode: bypassPermissions`) must be ignored for plugin agents, never honored.
+
+### A4. `${CLAUDE_PLUGIN_ROOT}` in agent prompts
+
+Covered by V1; add an agent-specific test here.
+
+### C1. Commands from the manifest object map
+
+Consumes M1's payload: `content` commands and `source` commands register the same way
+as file commands in `register_plugin_prompt_commands`.
+
+### C2. `allowed-tools` / `allowedTools`
+
+**Problem.** 9 plugins set it. ziro ignores it.
+
+**Fix.** CC semantics: tools the command may use without prompting. ziro has no
+per-macro permission scope today. Minimal parity: parse, map through `CC_TOOL_MAP`,
+show in `/plugins info`. Do not auto-approve anything (a third-party file widening
+permissions is a `permission_widen` grant, so record it as one in the consent
+manifest). Real per-turn scoping is a separate design.
+
+### C3. `argument-hint`, `description`, `model`, `disable-model-invocation`
+
+`argument-hint`: show in slash suggestions. `model`: per-turn model override, same
+pair rule as A2 (skip if ziro cannot override per turn, note it in `/plugins info`).
+`disable-model-invocation`: relevant once commands double as skills; parse and store.
+
+### C4. Shell-exec commands
+
+Today any `!`cmd`` command is stripped and its grant is `shell_exec`. With trust in
+place, a trusted plugin could run them like CC does. Decide: keep stripped (current,
+safe) or execute under trust through `shell:run_shell` with the normal HITL gate.
+Recommend: keep stripped in PR 2, revisit.
+
+---
+
+## PR 3: hook parity (`ziro/hooks/callables.py`, `discovery.py`)
+
+### H1. Claude Code hook output schema
+
+**Problem.** `_run_shell` reads stdout as `HookDecision(**json)` (ziro's
+`verb/reason/payload`). CC hooks print CC's schema, which raises inside the try and
+falls back to `allow`. Every decision a plugin hook makes is lost.
+
+**Fix.** When `spec.stdin == "claude_code"`, parse stdout with a CC translator:
+- exit 2: block. stderr is the reason (already done). For `Stop`/`SubagentStop`,
+  exit 2 means "keep going" with stderr fed back, not deny.
+- JSON `continue: false` -> `interrupt` with `stopReason`.
+- `decision: "block"` + `reason` -> deny (PreToolUse, PostToolUse feedback,
+  UserPromptSubmit blocks the prompt, Stop forces continuation).
+- `hookSpecificOutput.permissionDecision: allow|deny|ask` (PreToolUse):
+  `deny` -> deny; `ask` -> interrupt into the HITL flow; `allow` -> allow, but never
+  bypass a ziro deny policy (ziro policy is the ceiling).
+- `hookSpecificOutput.updatedInput` -> `modify` with `tool_args`.
+- `hookSpecificOutput.additionalContext` and `systemMessage` -> context injection (H2).
+- `suppressOutput` -> ignore.
+Fetch exact field list from `https://code.claude.com/docs/en/hooks` before coding.
+
+**Tests.** one per field, both exit-code and JSON paths.
+
+### H2. Context injection for SessionStart and UserPromptSubmit
+
+**Problem.** For these events CC adds plain stdout (exit 0) and `additionalContext`
+to the model context. caveman, ponytail, remember, claude-mem all depend on it.
+`HookDecision` has nowhere to carry it.
+
+**Fix.** Add `HookDecision.context: str = ""` and accumulate in `HookOutcome`. At
+`session_start` and `pre_turn` call sites, append as a system/user-context message
+(find the existing injection seam used for `AGENTS.md`). Cap size (CC caps
+additionalContext; use a config knob, default 10k chars) to protect the context window.
+
+**Threading constraint.** Hooks run on the graph background thread: never print the
+output, only return it (AGENTS.md: no stdout/stderr from the bg thread).
+
+**Tests.** stdout text injected on session_start; JSON additionalContext on pre_turn;
+size cap.
+
+### H3. Tool-name matcher translation
+
+**Problem.** Matchers are CC tool names / regex (`Bash`, `Edit|Write|MultiEdit`);
+ziro matches with fnmatch over ziro names (`shell:run_shell`), so tool hooks never
+fire. The stdin `tool_name` is also the ziro name, so scripts that branch on
+`"Bash"` misbehave even when they run.
+
+**Fix.** For `stdin == "claude_code"` specs: translate the ziro tool name to its CC
+name with the reverse of `CC_TOOL_MAP` (PR 2), then match the CC matcher as a regex
+(CC semantics: `*` or empty = all, else regex full match). Send the CC name and a
+CC-shaped `tool_input` (`command` for Bash, `file_path`/`content` for Write, ...) on
+stdin. Tools without a CC equivalent: send the ziro name, match only `*`.
+
+**Tests.** `Bash` matches shell tool; `Edit|Write` regex; MCP tool as
+`mcp__<server>__<tool>`; unknown tool only matches `*`.
+
+### H4. Event coverage and non-tool matchers
+
+**Problem.** `Setup` and newer CC events are skipped. SessionStart matchers
+(`startup|resume|clear|compact`) are ignored because ziro matches only tool events.
+
+**Fix.** Map SessionStart source: ziro session start -> `startup`, resumed thread
+-> `resume`, `/clear` -> `clear`, post-compaction -> `compact`; pass `source` on stdin
+and filter on it. Fetch the current event list from the hooks reference and add a row
+per event to `_CC_TO_ZIRO_EVENT` that has a real ziro equivalent; the rest stay
+skipped with an import note (M6). Candidates: `PostToolUseFailure`,
+`PermissionRequest` (HITL raise), `SubagentStart`.
+
+### H5. Non-`command` hook types and exec form
+
+**Problem.** `type: "prompt" | "agent" | "http"` and exec form (`args` list) import with
+an empty command and are skipped silently.
+
+**Fix.** Exec form: run argv directly (no bash), expand vars per argument; this is the
+spec's recommended safe form. `http`: POST the CC stdin JSON, same output parsing,
+same trust gate (network grant). `prompt`/`agent`: run through the model; defer,
+record import note. Local usage is `command` only, so H5 is low priority.
+
+### H6. Hook stdin completeness
+
+Add the CC common fields: `session_id` (thread id), `transcript_path` (if ziro has a
+transcript file, else omit), `permission_mode`, `prompt` (UserPromptSubmit),
+`stop_hook_active`, `source` (SessionStart), `agent_type` where relevant.
+
+### V4. Hook env vars
+
+Export `CLAUDE_PLUGIN_ROOT` (done), `CLAUDE_PLUGIN_DATA`, `CLAUDE_PROJECT_DIR`, and
+`CLAUDE_PLUGIN_OPTION_<KEY>` (after PR 4). Expand `${...}` inside the command string
+too (spec: "anywhere in command and args"), since non-bash hosts do not expand it.
+Honor hook `timeout` (seconds) and `shell: "powershell"`.
+
+---
+
+## PR 4: user config, dependencies, defaults
+
+### U1. `userConfig`
+
+**Problem.** langfuse-observability declares it; nothing prompts, nothing stores,
+references stay literal.
+
+**Fix.**
+- Parse into `Plugin.user_config_schema` (strict: unknown option key -> import error).
+- Storage: non-sensitive in `<USER_ROOT>/plugins/config.json` keyed by plugin id;
+  sensitive via `keyring` if installed, else refuse to store and leave unset (never
+  plaintext). For CC-installed plugins, optionally read CC's `pluginConfigs` from
+  `~/.claude/settings.json` (read-only) so values configured in CC carry over.
+- Prompt: on enable (TUI modal, REPL prompt, `ziro plugin config <id>` CLI). Headless:
+  no prompt, missing required -> components needing them stay off.
+- Substitution: `${user_config.KEY}` in MCP config, exec-form hook args, skill/agent
+  content (non-sensitive only); `CLAUDE_PLUGIN_OPTION_<KEY>` env for hooks.
+  Reject `${user_config.*}` in shell-form hook commands (spec).
+- Types: string (options, multiple), number (min/max), boolean, directory, file.
+
+### U2. `channels`
+
+Parse and record; ziro has no channel surface. Import note only.
+
+### U3. `/plugins config` row view
+
+List options per plugin in `/plugins info` and allow edit (non-sensitive).
+
+### D1. `dependencies`
+
+Entries: `"name"`, `"name@market"`, `{name, marketplace, version}`. Bare name resolves
+against the plugin's own marketplace. Enabling a plugin enables its deps in the same
+scope; a missing dep -> plugin stays inert with an import note. Apply in
+`effective_active_ids` before the gate (the gate still wins: a denied dep keeps the
+dependent off).
+
+### D2. `defaultEnabled`
+
+`effective_active_ids` falls back to `plugin.default_enabled` instead of hardcoded
+`True` when neither thread override nor global state is set. Marketplace entry value
+overrides the manifest (K3).
+
+### S1. Plugin `settings.json` / `settings`
+
+Only `agent` and `subagentStatusLine` apply in CC. `agent` = default main agent while
+the plugin is on. Map to ziro's active persona if it resolves to a plugin agent; else
+ignore with a note. Root `settings.json` beats the manifest key.
+
+---
+
+## PR 5: marketplace and installer
+
+### K1. Plugin source types
+Add `url` (any git host), `git-subdir` (`url` + `path`, sparse or full clone then
+copy subdir), `archive` (https zip, size cap, zip-slip guard), `npm` (`npm pack`,
+needs npm on PATH, else error). `command` source: refuse (runs arbitrary code before
+consent). Support `ref` and `sha` on every git kind; `sha` needs a non-shallow fetch
+(known gap in memory: shallow clone breaks sha pinning).
+
+### K2. Install id format
+Accept `plugin@market` (CC) alongside `market:plugin`. Keep both forever (scripts).
+
+### K3. Marketplace entry as manifest (`strict`)
+No `plugin.json`: entry is the manifest. `plugin.json` + `strict` unset/true: append
+entry `commands/agents/skills/outputStyles/themes`, entry hook matchers replace the
+manifest's per event. `strict: false` + entry components: conflict, plugin fails with
+`Plugin <name> has conflicting manifests`. Precedence: entry `defaultEnabled` and
+`displayName` win; manifest `version` wins; `enabledPlugins` key uses entry name,
+namespacing uses manifest name.
+
+### K4. Marketplace metadata
+Parse `owner`, `metadata`, top-level `description`; reserved official names refused
+on `marketplace add` (`claude-plugins-official`, etc.).
+
+### K5. Content hash excludes `.git`
+`trust.plugin_content_hash` hashes `.git/`, so every `update` re-consents. Skip VCS
+dirs and `.mcpb-cache/`. Changes every stored hash once: migrate by re-hashing
+trusted plugins whose old hash still matches on first load.
+
+### K6. Version pinning and update semantics
+Manifest `version` set: `update` is a no-op until the version string changes (CC
+semantics). Unset: track the ref head.
+
+### K7. Read CC `enabledPlugins` (optional)
+For CC-installed plugins, seed the global default from `~/.claude/settings.json`
+`enabledPlugins` so a plugin disabled in CC is not silently on in ziro. ziro state
+still wins once written.
+
+---
+
+## PR 6: extras (on demand)
+
+- **X1 `bin/`**: prepend the plugin's `bin/` to PATH for `shell:run_shell` while the
+  plugin is active for the thread. Dangerous (`shell_exec` grant), trust-gated.
+  Watch: the shell tool resolves bash once; PATH must be per-call env.
+- **X2 output styles**: map `output-styles/*.md` to ziro flavours if the shapes fit,
+  else skip.
+- **X3 LSP servers**: ziro has no LSP client. Parse + strict-validate + import note.
+- **X4 monitors**: background process per monitor, interactive only, trust-gated;
+  could reuse durable background shells. Output must go through the UI store, never
+  stdout (bg thread rule).
+- **X5 themes / workflows**: skip with note.
+- **X6 `.mcpb`/`.dxt` bundles**: extract to `<plugin>/.mcpb-cache/`, read manifest.
+- **X7 root `SKILL.md`**: plugin with only a root `SKILL.md` and no `skills/` loads
+  as one skill (folds into M1 if cheap).
+
+## PR 7: validator
+
+### L1. `ziro plugin validate <dir>`
+Reuse the PR 1 parser in a strict mode that collects `import_errors` plus spec
+warnings (unknown top-level field, non-kebab name, missing version/description/author,
+reserved name, unquoted `${CLAUDE_PLUGIN_ROOT}` in shell-form hooks). Exit codes:
+0 pass, 1 errors, `--strict` turns warnings into failures. Optionally wire a
+`plugins` check into `ziro config doctor`.
+
+---
+
+## Cross-cutting rules for every PR
+
+- Never raise out of import/discovery; record `import_errors` instead.
+- Trust gate unchanged: anything that runs code (hooks, stdio MCP, `bin/`, monitors,
+  exec commands) stays inert until `trust.plugin_dangerous_allowed`.
+- New substitution/parsing helpers live in `ziro/plugins/`, not in callers.
+- Re-run the impact scan (`python scripts/plugins_cc_scan.py`) after each PR and record the before/after
+  counts in the PR body.
+- Tests must not scan the real `~/.claude`: keep the conftest empty-registry seed;
+  pass `claude_code_dir=` explicitly.
+
+## Open decisions
+
+1. V3: share CC's `~/.claude/plugins/data/<id>` for CC-installed plugins, or always
+   use a ziro-owned dir? Recommend share (parity is the goal).
+2. C4: execute `!`cmd`` in trusted plugin commands? Recommend no for now.
+3. A2: alias table location: hardcode in `plugins/` or put in the provider registry?
+   Recommend provider registry, since it already owns model ids.
+4. U1: hard dependency on `keyring` for sensitive values, or optional with refusal?
+   Recommend optional with refusal.
