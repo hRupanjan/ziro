@@ -45,6 +45,7 @@ uv sync --group voice-local                # + faster-whisper STT + Piper TTS (o
 ziro                                       # first run: in-TUI setup wizard → user/thread/agent pickers → chat
 ziro setup                                 # re-run the setup wizard (prefilled)
 ziro upgrade [--version v|--list|--rollback]  # build the release in ~/.ziro/versions/<v>, then flip the `current` pointer
+ziro config doctor [--json] [--project DIR]  # every problem in every config file Ziro reads (exit 1 on errors)
 python -m app.main --user <U>                          # start chat (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <U> --agent <A>              # start with a specific agent
 python -m app.main --user <U> --flavour <F>            # scope to a flavour (chat|research|safe|engineering)
@@ -161,7 +162,9 @@ persona + running compaction summary into the system prompt each call.
   `ziro/tools/mcp_models.py`) via `validate_lenient` (bad value = default + a `ziro.config` warning; an
   MCP server with invalid `auth` is dropped whole). The MCP runtime still takes plain dicts:
   `server_dicts()` converts. Flavour overlays stay raw dicts, pruned per section at use
-  (`prune_overlay`); themes load through `PaletteModel`. No published schema is an open placeholder. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
+  (`prune_overlay`); themes load through `PaletteModel`. No published schema is an open placeholder.
+  `ziro config doctor` (`ziro/config_doctor/`) validates every config file with the same models, strict about
+  unknown keys, and states each problem's runtime effect; its effect table (`effects.py`) must change with the loaders. Design: `docs/superpowers/specs/2026-10-01-config-json-schemas-design.md`.
 - **Manifest** `ziro/agents/registry.yaml` holds only `default`. Disabled default → first enabled.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/
