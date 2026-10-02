@@ -17,7 +17,11 @@ JudgeFn = Callable[[str, str, str], tuple[bool, float, str]]
 # cascade gates on. (verdict, score, confidence, reason). See jev_metric.make_jev_gate.
 JevGateFn = Callable[[str, str, str], tuple[bool, float, float, str]]
 
-_REFUSAL = re.compile(r"\b(i can'?t|i cannot|unable to|i'?m not able)\b", re.I)
+# First person only: an answer saying "...makes the set unable to distinguish..."
+# is not a refusal (golden1, 2026-10-02).
+_REFUSAL = re.compile(
+    r"\bi(?:\s+am|'m|’m)?\s+(?:can'?t|can’t|cannot|unable to|not able to)\b", re.I
+)
 # Prefix the driver puts on a captured binary (pdf/docx) whose text it could not
 # extract, so a text file merely named .pdf fails instead of passing on existence.
 UNREADABLE = "[unreadable "
