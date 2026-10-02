@@ -154,6 +154,9 @@ def test_absolute_trigger_cap_clamps():
     )
     # pct budget = 750, capped to 300
     assert trigger_tokens(1000, cfg) == 300
+    # The target follows the cap (300 * 0.5/0.75); at the window percentage (500)
+    # it sat above the trigger and compaction could never drop anything.
+    assert target_tokens(1000, cfg) == 200
 
 
 # --------------------------------------------------------------------------- #
