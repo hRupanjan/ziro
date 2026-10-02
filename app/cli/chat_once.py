@@ -255,6 +255,10 @@ def main() -> None:
                 )
             )
         print(json.dumps(output, ensure_ascii=False))
+        if output.get("recursion_limited"):
+            from ziro.runtime.runner import EXIT_STEP_LIMIT
+
+            sys.exit(EXIT_STEP_LIMIT)
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as exc:

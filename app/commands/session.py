@@ -259,7 +259,7 @@ class ChatSession:
 
         cfg: RunnableConfig = {
             # F27: bound the foreground graph so a stuck loop can't run forever.
-            "recursion_limit": _foreground_recursion_limit(),
+            "recursion_limit": _foreground_recursion_limit(self.profile),
             "configurable": {
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,

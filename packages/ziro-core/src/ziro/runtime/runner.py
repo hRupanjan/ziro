@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
+    from ziro.core.agent_profiles import AgentProfile
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.modes.models import ModesConfig
@@ -77,6 +78,10 @@ EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
 # set theirs). Env override keeps ops flexible without a code change.
 _DEFAULT_FOREGROUND_RECURSION_LIMIT = 80
 
+# Headless exit code for a turn that stopped unfinished at the step limit (the
+# reply is still printed; 1 stays "error"). Resume with the same --thread.
+EXIT_STEP_LIMIT = 3
+
 
 def _activate_flavour(flavour: str | None) -> None:
     """flavour-core (Phase B): resolve ``flavour`` to its manifest and make it
@@ -119,7 +124,10 @@ def _maybe_clear_scratch_on_resume(thread_id: str, workspace, clear: bool) -> No
         clear_thread_scratch(thread_id, workspace)
 
 
-def _foreground_recursion_limit() -> int:
+def _foreground_recursion_limit(profile: "AgentProfile | None" = None) -> int:
+    """Super-step bound for one foreground turn: ``ZIRO_RECURSION_LIMIT``, else
+    the agent's ``tools.recursion_limit``, else the default. A coding agent
+    needs far more than the default (a 20-module fix took ~60 steps)."""
     import os
 
     raw = os.environ.get("ZIRO_RECURSION_LIMIT")
@@ -128,6 +136,13 @@ def _foreground_recursion_limit() -> int:
             return max(1, int(raw))
         except ValueError:
             pass
+    if profile is not None:
+        try:
+            limit = profile.load_tool_policy().recursion_limit
+        except Exception:  # noqa: BLE001 — a test double or broken config: use the default
+            limit = None
+        if limit:
+            return limit
     return _DEFAULT_FOREGROUND_RECURSION_LIMIT
 
 
@@ -145,9 +160,11 @@ class TurnResult:
     interrupted: bool = False
     interrupts: list[dict] = field(default_factory=list)
     raw: dict = field(default_factory=dict)  # final graph result (TUI reads todos/tools)
+    # The turn hit its step limit and stopped unfinished (resumable by "continue").
+    recursion_limited: bool = False
 
     def to_json(self) -> dict:
-        """The EXACT chat_once contract (same keys, same order). Back-compat."""
+        """The chat_once contract. Keys are append-only so consumers keep working."""
         return {
             "thread_id": self.thread_id,
             "agent_id": self.agent_id,
@@ -157,6 +174,7 @@ class TurnResult:
             "guardrail_category": self.guardrail_category,
             "interrupted": self.interrupted,
             "interrupts": self.interrupts,
+            "recursion_limited": self.recursion_limited,
         }
 
 
@@ -313,7 +331,7 @@ class TurnRunner:
             # worker and subagents already set their own). Without this a runaway
             # tool loop runs until a human kills it (Langfuse session test-92).
             # Override with ZIRO_RECURSION_LIMIT.
-            "recursion_limit": _foreground_recursion_limit(),
+            "recursion_limit": _foreground_recursion_limit(getattr(self, "profile", None)),
             "configurable": {
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
@@ -1076,6 +1094,7 @@ class TurnRunner:
             interrupted=bool(interrupt_log),
             interrupts=interrupt_log,
             raw=result,
+            recursion_limited=bool(result.get("recursion_limited")),
         )
 
     async def _recursion_limited_result(self) -> dict:
@@ -1096,12 +1115,20 @@ class TurnRunner:
             messages = list((snap.values or {}).get("messages", []))
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("could not read partial state after recursion limit: {}", exc)
+        # Count this turn's tool rounds (AI messages with tool calls since the last
+        # human message). The old notice blamed a repeated approach, which was
+        # false for steady long work (a 20-module fix was cut at module 12).
+        rounds = 0
+        for m in reversed(messages):
+            if getattr(m, "type", None) == "human":
+                break
+            if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
+                rounds += 1
         notice = AIMessage(
             content=(
-                "I stopped because I hit the step limit for a single turn without "
-                "finishing. I was likely repeating an approach that wasn't working. "
-                "Here's where I got to; tell me if you'd like me to continue with a "
-                "different approach."
+                f"I stopped at the step limit for one turn after {rounds} tool rounds, "
+                "before finishing. The work above is saved in this thread. Say "
+                "\"continue\" and I'll pick up from here."
             )
         )
         # Record the notice in the thread, as the agent's message. Returned only,

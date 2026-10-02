@@ -280,6 +280,7 @@ def test_to_json_exact_keys_and_order():
         "guardrail_category",
         "interrupted",
         "interrupts",
+        "recursion_limited",
     ]
 
 
@@ -609,3 +610,59 @@ async def test_recursion_limit_notice_is_persisted(monkeypatch):
     assert "step limit" in res.reply
     [(values, as_node)] = r.graph.updates
     assert as_node == "agent" and "step limit" in values["messages"][0].content
+
+
+async def test_recursion_limit_notice_is_truthful_and_flagged(monkeypatch):
+    """The cut-off reply counts the turn's tool rounds and offers "continue";
+    it no longer claims the agent was repeating itself (it was cut mid-progress
+    in the 20-module probe), and the result is flagged for headless callers."""
+    from langchain_core.messages import HumanMessage, ToolMessage
+    from langgraph.errors import GraphRecursionError
+
+    def _round(i):
+        return [AIMessage(content="", tool_calls=[{"name": "edit_file", "args": {}, "id": f"c{i}"}]),
+                ToolMessage("ok", tool_call_id=f"c{i}")]
+
+    history = [HumanMessage("old"), *_round(0), AIMessage("done"),
+               HumanMessage("fix all"), *_round(1), *_round(2), *_round(3)]
+
+    class _LimitGraph:
+        async def ainvoke(self, invoke_input, config=None):
+            raise GraphRecursionError("limit")
+
+        async def aget_state(self, config):
+            return types.SimpleNamespace(values={"messages": history})
+
+        async def aupdate_state(self, config, values, as_node=None):
+            pass
+
+    r = _make_runner(monkeypatch)
+    r.graph = _LimitGraph()
+    res = await r.run_turn(_FakeHuman("fix all"), renderer=lambda req: None)
+    assert "after 3 tool rounds" in res.reply
+    assert "continue" in res.reply
+    assert "repeating" not in res.reply
+    assert res.recursion_limited is True
+    assert res.to_json()["recursion_limited"] is True
+
+
+def test_recursion_limit_precedence(monkeypatch):
+    """ZIRO_RECURSION_LIMIT > the agent's tools.recursion_limit > the default."""
+    from ziro.runtime.runner import (
+        _DEFAULT_FOREGROUND_RECURSION_LIMIT,
+        _foreground_recursion_limit,
+    )
+
+    class _P:
+        def __init__(self, limit):
+            self._limit = limit
+
+        def load_tool_policy(self):
+            return ToolPolicy(recursion_limit=self._limit)
+
+    monkeypatch.delenv("ZIRO_RECURSION_LIMIT", raising=False)
+    assert _foreground_recursion_limit() == _DEFAULT_FOREGROUND_RECURSION_LIMIT
+    assert _foreground_recursion_limit(_P(None)) == _DEFAULT_FOREGROUND_RECURSION_LIMIT
+    assert _foreground_recursion_limit(_P(400)) == 400
+    monkeypatch.setenv("ZIRO_RECURSION_LIMIT", "33")
+    assert _foreground_recursion_limit(_P(400)) == 33

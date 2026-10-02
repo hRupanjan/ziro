@@ -834,7 +834,7 @@ def main() -> None:
 
     # 1) HEADLESS — the -p path (back-compat with chat_once's JSON contract).
     if args.print_msg is not None:
-        from ziro.runtime.runner import print_once
+        from ziro.runtime.runner import EXIT_STEP_LIMIT, print_once
         from ziro.state.env_store import load_env_layers
         from ziro.state.users import last_user
 
@@ -868,6 +868,10 @@ def main() -> None:
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
             sys.exit(1)
         print(json.dumps(out, ensure_ascii=False) if args.json else out["reply"])
+        if out.get("recursion_limited"):
+            # Stopped unfinished at the step limit: scripts and CI must be able to
+            # tell that from a finished turn (resume with the same --thread).
+            sys.exit(EXIT_STEP_LIMIT)
         return
 
     # Interactive only: offer to trust a project .ziro/ before building the engine.

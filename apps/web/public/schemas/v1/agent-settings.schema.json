@@ -2911,6 +2911,20 @@
           "title": "Max Active",
           "type": "integer"
         },
+        "recursion_limit": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Graph steps one turn may take, about two per tool round. Unset means 80. The ZIRO_RECURSION_LIMIT environment variable overrides it.",
+          "title": "Recursion Limit"
+        },
         "search_k": {
           "default": 5,
           "description": "Results returned by search_tools.",
