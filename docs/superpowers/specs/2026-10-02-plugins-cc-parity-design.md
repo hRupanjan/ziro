@@ -1,7 +1,7 @@
 # Claude Code plugin parity
 
-Design. Written 2026-10-02 on `worktree-plugins-cc-parity` (the integration
-branch for this work, see section 9). Fix-level detail lives in the companion plan
+Design. Written 2026-10-02 on `feat/plugins-cc-parity` (the integration branch for
+this work, see section 9). Decisions D1 to D20 agreed with the user 2026-10-02. Fix-level detail lives in the companion plan
 `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
 decisions, architecture and contracts that plan relies on.
 
@@ -28,12 +28,13 @@ installed on the dev machine (baseline counts in the plan):
   capped by the parent's rights), or inherits the parent's rights when `tools:` is absent.
 - No relaxation of trust: code-running components stay inert until trusted, and
   force-inert under `ZIRO_STRICT_SECURITY` or headless.
+- Plugin LSP servers run and feed diagnostics into the session (pyright, typescript,
+  csharp plugins installed locally).
 
 ## Non-goals
 
-- LSP client, channels, themes, workflows, mod `types`: parsed and reported, not run.
+- Channels and mod `types`: parsed and reported, not run.
 - Claude.ai / Cowork distribution rules, Anthropic directory listing fields.
-- `command` plugin sources (runs code before consent; refused).
 - `prompt` and `agent` hook types in the first pass (none in local use).
 - Writing Claude Code's own state files (`installed_plugins.json`, `settings.json`).
   Ziro reads them, never writes them.
@@ -42,21 +43,26 @@ installed on the dev machine (baseline counts in the plan):
 
 | # | Decision | Choice |
 |---|---|---|
-| D1 | Integration model | One integration branch, stacked PRs into it, one final PR to `master` (section 9). |
+| D1 | Integration model | One integration branch `feat/plugins-cc-parity`. Every PR targets it and is squash-merged. Exactly one PR lands on `master`: the final one, after all PRs are merged into the branch. The branch is not synced with `master` until then; conflicts are resolved once, in the final PR (section 9). |
 | D2 | Where parsing lives | A new pure module `ziro/plugins/manifest.py` owns every spec rule (component keys, path rules, merge semantics). `import_claude_code.py` becomes a thin caller. The validator (PR 7) reuses it in strict mode. |
 | D3 | Error handling | Import never raises. Every rejected path or entry becomes a string in `Plugin.import_errors`, worded like Claude Code's messages, shown in `/plugins info`, `ziro plugin info`, and the validator. |
 | D4 | Variable substitution | One helper `ziro/plugins/vars.py::expand_plugin_vars`, applied at load time to Markdown bodies and at config-translation time to MCP and hook fields. Unknown `${...}` is left as is. Paths rendered with forward slashes. |
-| D5 | Plugin data dir | CC-installed plugin: share Claude Code's `~/.claude/plugins/data/<sanitised-id>/` (parity, one cache). Ziro-installed: `<USER_ROOT>/plugins/data/<sanitised-id>/`. Created lazily. |
+| D5 | Plugin data dir | Always Ziro-owned: `<USER_ROOT>/plugins/data/<sanitised-id>/`, for CC-installed and Ziro-installed plugins alike. Never Claude Code's folder, so the two tools never write the same files. Created lazily, removed on uninstall unless `keep_data`. |
 | D6 | CC tool names | One bidirectional table `ziro/plugins/tool_map.py::CC_TOOL_MAP`. Used for agent `tools:` (A1), command `allowed-tools` (C2), hook matchers and hook stdin (H3). Unknown CC tool names map to nothing (fail closed). |
-| D7 | Agent tools | Plugin agent `tools:` (comma string or list) maps through `CC_TOOL_MAP` into `core_tools`; `disallowedTools` subtracts. No `tools:` inherits the parent's rights, as in Claude Code. The existing child ceiling (`resolve_child_allowed`: request intersected with parent rights, then `registry.view`) stays the enforcement point, unchanged. |
-| D8 | Model aliases | `inherit` means no override. `sonnet`/`opus`/`haiku` resolve to a provider and model pair from the provider registry, only when the active provider has a mapping; otherwise inherit. Never set a model without its provider. |
+| D7 | Agent tools | Plugin agent `tools:` (comma string or list) maps through `CC_TOOL_MAP` into `core_tools`; `disallowedTools` subtracts. No `tools:` inherits the parent's rights, as in Claude Code. **Tools are handed over only when the plugin is trusted** (`trust.plugin_dangerous_allowed`); an untrusted plugin's agent spawns with no tools (prompt-only, today's behavior). The existing child ceiling (`resolve_child_allowed`: request intersected with parent rights, then `registry.view`) stays the enforcement point, unchanged. |
+| D8 | Model aliases | Map to Ziro's model tiers on the active provider: `opus` -> `planning`, `sonnet` -> `execution`, `haiku` -> `fast_execution`, via the existing tier tokens (`${PLANNING_MODEL}` etc., `ziro/llm/model_tiers.py::resolve_model_token`). `inherit`, a missing value, or an unknown value means no override. A full model id (`claude-...`) maps to the tier of its family. Provider always comes from the active provider, so the pair rule holds. Applies to agent and command `model`. |
 | D9 | Hook output | Specs with `stdin="claude_code"` parse stdout with a Claude Code translator into `HookDecision`; native specs keep today's parser. Ziro policy is the ceiling: a hook `allow` never overrides a Ziro deny. |
-| D10 | Hook context | `HookDecision` gains `context: str`; `session_start` and `pre_turn` outcomes inject it into the model context. Size capped by a config knob. Never printed. |
-| D11 | Shell blocks in commands | Keep stripping `` !`cmd` `` and ` ```! ` blocks even for trusted plugins. Revisit after this project. |
-| D12 | Sensitive `userConfig` | Stored with `keyring` when installed; otherwise refused and left unset. Never plaintext. |
+| D10 | Hook context | `HookDecision` gains `context: str`; `session_start` and `pre_turn` outcomes inject it into the model context. Cap is **per hook**; the default is set in PR 3 from measured output of real trusted plugin hooks, not guessed. Never printed. |
+| D11 | Shell blocks in commands | Trusted plugin: `` !`cmd` `` and ` ```! ` blocks run during expansion through `shell:run_shell` and the normal shell approval prompt, labelled with a `plugin command` chip. Untrusted plugin: stripped, as today. |
+| D12 | Sensitive `userConfig` | `keyring` becomes a hard dependency of `ziro-core`; sensitive values live in the OS credential store only. A missing backend (headless Linux) refuses to store and leaves the value unset. Never plaintext. |
 | D13 | Claude Code state | Read `enabledPlugins` and `pluginConfigs` from `~/.claude/settings.json` as defaults for CC-installed plugins. Ziro's own state wins once written. |
 | D14 | Install id | Accept both `plugin@market` (Claude Code) and `market:plugin` (current). |
-| D15 | Trust hash | Exclude `.git/` and `.mcpb-cache/`. One-time rehash migration for already-trusted plugins whose old hash still matches. |
+| D15 | Trust hash | Exclude `.git/` and `.mcpb-cache/`. Silent one-time migration: a trusted plugin whose old-algorithm hash still matches is re-recorded with the new hash; a mismatch revokes as usual. |
+| D16 | Extras in scope | `bin/`, monitors, output styles, `.mcpb`/`.dxt` bundles, themes and LSP servers are all built in this project (PR 6, PR 8). |
+| D17 | LSP | Ziro gains an LSP client (section 8b, PR 8). Plugin LSP servers are `process_spawn`, trust-gated. |
+| D18 | `command` plugin source | Ask first: show the exact command, require a yes, then the normal consent manifest. Always refused when headless or under `ZIRO_STRICT_SECURITY`. |
+| D19 | Validator | Standalone `ziro plugin validate` only; no `ziro config doctor` integration. |
+| D20 | Hook cap granularity | Per hook (see D10). |
 
 ## 1. Architecture
 
@@ -188,7 +194,7 @@ is a conflict and the plugin loads with only an import error. Precedence: entry 
 def expand_plugin_vars(text: str, *, plugin_root: Path, plugin_id: str,
                        project_dir: Path | None, user_config: Mapping[str, str] | None = None,
                        allow_sensitive: bool = False) -> str
-def plugin_data_dir(plugin_id: str, *, cc_installed: bool) -> Path   # D5, lazy mkdir
+def plugin_data_dir(plugin_id: str) -> Path   # D5, <USER_ROOT>/plugins/data/<id>, lazy mkdir
 ```
 
 | Target | Fields expanded | Env exported |
@@ -231,21 +237,46 @@ against it. The fix must keep it that way.
   plugin profile (`inherit_tools=True`) that `resolve_child_allowed` treats as
   "request = parent_rights". Native agents never set it.
 - `mcp__<server>__<tool>` names map to the plugin's namespaced MCP tool.
+- Trust gate: when the owning plugin is not trusted, the plugin profile requests no
+  tools at all (today's toolless behavior), whatever `tools:` says.
 - Enforcement unchanged: `resolve_child_allowed` intersection plus `registry.view`.
   A HITL-gated parent still cannot hand a child more than it holds.
 
 ### 5.3 Model (D8)
 
-`_load_plugin_subagent_md` stops copying `model` raw. `inherit` and unknown values
-leave `model` and `provider` both `None`. Aliases go through a provider-registry
-lookup returning a `(provider, model)` pair or `None`.
+`_load_plugin_subagent_md` stops copying `model` raw. It rewrites the value to a tier
+token, and the existing subagent model path resolves the token against the active
+provider:
+
+| Claude Code `model` | Written as | Resolves to |
+|---|---|---|
+| `opus`, `claude-opus-*` | `${PLANNING_MODEL}` | `<PROVIDER>_PLANNING_MODEL`, else `<PROVIDER>_MODEL` |
+| `sonnet`, `claude-sonnet-*` | `${EXECUTION_MODEL}` | `<PROVIDER>_EXECUTION_MODEL`, else `<PROVIDER>_MODEL` |
+| `haiku`, `claude-haiku-*` | `${FAST_EXECUTION_MODEL}` | `<PROVIDER>_FAST_EXECUTION_MODEL`, else `<PROVIDER>_MODEL` |
+| `inherit`, missing, anything else | `None` | parent's pair |
+
+`provider` stays `None` (active provider), so model and provider resolve as one pair.
+The alias table lives in `ziro/plugins/model_map.py`, keyed by `MODEL_TIERS` names so a
+renamed tier fails at import.
 
 ### 5.4 Commands
 
 Object-map commands register like file commands. `argument-hint` feeds slash
 suggestions. `allowed-tools` is parsed, mapped, shown in `/plugins info`, and recorded
 as a `permission_widen` grant in the consent manifest; it auto-approves nothing (Ziro
-has no per-macro permission scope; out of scope here). Shell blocks stay stripped (D11).
+has no per-macro permission scope; out of scope here). `model` uses the D8 table.
+
+### 5.5 Shell blocks (D11)
+
+- Untrusted plugin: blocks stripped as today (`discovery._strip_shell_blocks`).
+- Trusted plugin: at expansion time, each block runs in order through
+  `shell:run_shell` with the same HITL approval as a model-issued shell call. The
+  approval prompt shows a `plugin command` chip plus the plugin id. Output replaces
+  the block in the expanded prompt (Claude Code semantics). A denied or failed block
+  aborts the macro with a visible message; the turn does not start.
+- `$ARGUMENTS` inside a block is shell-quoted before substitution.
+- Expansion runs on the UI side before the turn starts, so the approval prompt is a
+  normal modal, not a graph-thread interrupt.
 
 ## 6. Hooks
 
@@ -271,8 +302,11 @@ Field list re-checked against `https://code.claude.com/docs/en/hooks` at PR 3 st
 
 `graph/nodes.py` currently discards the `runner.run(session_start/pre_turn)` result.
 It will read `outcome.context_text` and add it as one context message for that turn,
-through the same seam AGENTS.md content uses. Cap: `hooks.max_context_chars`
-(default 10000), truncation marked. Runs on the graph background thread, so it returns
+through the same seam AGENTS.md content uses. Cap: per hook (D20), truncation
+marked. PR 3 first measures every trusted local plugin hook's output per event (seen
+in this session: caveman about 2 KB, ponytail about 4 KB, claude-mem about 8 KB,
+remember about 10 KB, which Claude Code itself truncated) and sets the default from
+that; the knob is `hooks.max_context_chars_per_hook`. Runs on the graph background thread, so it returns
 data only and never writes stdout or stderr.
 
 ### 6.3 Matchers and stdin (D6)
@@ -298,7 +332,8 @@ an import note. Exec form (`args`) runs argv directly with per-argument expansio
 ## 7. User config, dependencies, defaults (PR 4)
 
 - `userConfig`: strict schema parse; non-sensitive values in
-  `<USER_ROOT>/plugins/config.json`, sensitive per D12; CC `pluginConfigs` read as
+  `<USER_ROOT>/plugins/config.json`, sensitive in the OS credential store via
+  `keyring` (D12, hard dependency); CC `pluginConfigs` read as
   defaults (D13). Prompt on enable in TUI, REPL, and `ziro plugin config <id>`.
   Headless never prompts; a component that needs a missing required value stays off
   with an import note.
@@ -312,27 +347,73 @@ an import note. Exec form (`args`) runs argv directly with per-argument expansio
 
 ## 8. Marketplace and installer (PR 5)
 
-Sources: add `url`, `git-subdir`, `archive` (https, size cap, zip-slip guard), `npm`;
-refuse `command`. `ref` and `sha` on every git kind (sha uses a non-shallow fetch).
+Sources: add `url`, `git-subdir`, `archive` (https, size cap, zip-slip guard), `npm`,
+and `command` per D18 (ask first: exact command shown, explicit yes, then consent;
+refused headless or strict). `ref` and `sha` on every git kind (sha uses a non-shallow fetch).
 Install ids per D14. Entry merge per section 3.4. Reserved official marketplace names
 refused on add. Trust hash per D15. Manifest `version` pins updates.
 
+## 8a. Extras (PR 6)
+
+All trust-gated where they run code; all inert when untrusted or strict.
+
+- **`bin/`**: while the plugin is active for the thread and trusted, its `bin/` is
+  prepended to `PATH` in the per-call env of `shell:run_shell` (not process-wide).
+- **Monitors**: each entry runs as a durable background shell (reuse the background
+  execution machinery), interactive sessions only. Output lines become notifications
+  through the UI store, never stdout. `when: on-skill-invoke:<skill>` starts it on the
+  first `load_skill_ref` of that plugin skill.
+- **Output styles**: `output-styles/*.md` (frontmatter + body) surface as selectable
+  styles; the body is appended to the persona prompt while selected. Mapping onto
+  flavours or a separate `/output-style` command is decided at PR 6 start.
+- **`.mcpb`/`.dxt` bundles**: extracted to `<plugin>/.mcpb-cache/` (zip-slip guard,
+  size cap), bundle manifest translated to a server config, then handled like any
+  plugin MCP server. A URL bundle downloads once; its hash joins the trust hash.
+- **Themes**: CC theme JSON translated into Ziro `PaletteModel` where the keys map;
+  unmapped keys reported as import notes.
+- **Workflows**: open (see section 12).
+
+## 8b. LSP client (PR 8)
+
+New subsystem `ziro/lsp/`. Plugin `lspServers` / `.lsp.json` configs (strict schema,
+section 3.1) become servers; each is `process_spawn`, so it runs only for trusted,
+active plugins.
+
+- **Lifecycle**: lazy start on the first file touched whose extension is in
+  `extensionToLanguage`; `initialize` with `initializationOptions`, then
+  `workspace/didChangeConfiguration` with `settings`; `startupTimeout`,
+  `shutdownTimeout`, `restartOnCrash`, `maxRestarts` honored. Stdio transport only
+  (Claude Code runs `socket` as stdio too). One server per (plugin, server, workspace).
+- **Document sync**: after a successful write/edit tool call (`post_tool`), send
+  `didOpen`/`didChange` for the file, wait for `publishDiagnostics` with a short bound.
+- **Diagnostics into context** (`diagnostics: true`, default): errors and warnings for
+  the edited file are appended to that tool result, capped, so the model sees them on
+  the next round. No stdout from the graph thread.
+- **Threading**: servers live on a dedicated asyncio loop thread (like MCP), never the
+  TUI thread.
+- **UI**: `/lsp` lists servers, state, restart count; TUI side pane shows a badge.
+- **Dependencies**: decide at PR 8 start between `lsprotocol` types + a small
+  JSON-RPC client, or `pygls`'s client; recorded in the PR 8 plan.
+
 ## 9. Branch and PR workflow
 
-- **Integration branch:** `worktree-plugins-cc-parity`, created from `master` @
-  `542a0f1`, worktree `.claude/worktrees/plugins-cc-parity`. It carries this spec, the
-  plan, and `scripts/plugins_cc_scan.py`. It must be pushed to `origin` before the
-  first PR can target it.
+- **Integration branch:** `feat/plugins-cc-parity` (pushed to `origin`), created
+  from `master` @ `542a0f1`, worktree `.claude/worktrees/plugins-cc-parity`. It
+  carries this spec, the plan, and `scripts/plugins_cc_scan.py`.
 - **Each PR** branches from the integration branch tip
   (`feat/plugins-cc-<n>-<slug>`, e.g. `feat/plugins-cc-1-manifest`) and targets the
   integration branch, not `master`.
 - **Order** (dependencies in brackets): PR 1 manifest; PR 2 agents and commands [1];
   PR 3 hooks [1, 2 for `tool_map`]; PR 4 user config [1, 3]; PR 5 marketplace [1];
-  PR 6 extras [1]; PR 7 validator [1]. PR 5, 6, 7 can run in parallel after PR 1.
-- **Keeping current:** rebase the integration branch on `master` between PRs (never
-  while a child PR is open without rebasing the child too).
-- **Finish:** one PR from the integration branch to `master` once PR 1 to 3 have
-  landed at minimum; PR 4 to 7 may follow as separate PRs straight to `master`.
+  PR 6 extras [1, 2 for D11 shell runs]; PR 7 validator [1]; PR 8 LSP [1]. PR 5, 6, 7,
+  8 can run in parallel after PR 1.
+- **Merging into the branch:** squash-merge every child PR.
+- **No sync with `master`** during the project: the branch is never rebased on or
+  merged with `master` until the end. Child PRs rebase on the integration branch tip
+  only.
+- **Finish:** exactly one PR from `feat/plugins-cc-parity` to `master`, opened after
+  PR 1 to 8 are all merged into the branch. Conflicts with `master` are resolved once,
+  in that PR. Nothing else from this project lands on `master`.
 - **Per PR gates:** TDD; `mypy .` green; full suite serial or `-n 4`; e2e scan before
   and after, counts in the PR body; AGENTS.md "Plugins" section updated; no em-dashes
   in user-facing text; ASCII-only console output.
@@ -356,8 +437,19 @@ refused on add. Trust hash per D15. Manifest `version` pins updates.
 | Risk | Mitigation |
 |---|---|
 | Inheriting parent rights gives plugin agents more tools than today (today: none) | capped by parent rights, same ceiling as native agents; spawn still gated per thread |
-| Hook context bloats every turn (caveman, claude-mem inject large text) | `hooks.max_context_chars` cap; `/plugins disable` per thread |
+| Hook context bloats every turn (caveman, claude-mem inject large text) | per-hook cap from measured data (D10); `/plugins disable` per thread |
 | Translator misreads a hook and blocks turns | plugin hooks keep `on_error="allow"`; deny only on explicit exit 2 / block fields |
-| Shared CC data dir: Ziro and Claude Code write the same cache concurrently | same as running two Claude Code sessions; plugins already handle it |
+| Separate data dir: a plugin installed in both tools installs its dependencies twice and keeps separate state | accepted (D5); isolation preferred over sharing |
+| One large conflict resolution at the end (no master sync) | accepted (D1); keep changes inside `ziro/plugins/`, `hooks/`, new `lsp/` to shrink the surface |
+| LSP servers are long-lived processes per workspace | trust-gated, lazy start, `shutdownTimeout`, shut down with the session |
 | Trust rehash migration revokes trust unexpectedly | migrate only when the old-algorithm hash still matches |
 | Spec drift (Claude Code ships fast) | re-read the reference at each PR start; validator warns on unknown fields |
+
+## 12. Open items
+
+- **Workflows** (`workflows/*.js`): Claude Code runs them in its own JS workflow
+  runtime. Ziro has no JS runtime. Options: skip with an import note, or a separate
+  project. Pending user decision.
+- **Output style surface** (flavour vs `/output-style`): decided at PR 6 start.
+- **LSP client library**: decided at PR 8 start.
+- **Hook context cap default**: measured in PR 3.
