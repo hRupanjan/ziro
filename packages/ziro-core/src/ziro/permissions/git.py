@@ -65,6 +65,17 @@ _UNKNOWN = "\x00unknown"
 _WIN_BACKSLASH = re.compile(r"\\(?=[\w.-])")
 # A git command word inside an argument of some other command.
 _GIT_WORD = re.compile(r"(?<![\w.-])git(?:\.exe)?(?![\w.-])", re.IGNORECASE)
+# Commands that treat a `git` word as data, not as something to run: text
+# tools, navigation, and package managers (`pip install git+https://...`).
+# Their arguments are still scanned for `git <subcommand>` (`uv run git stash`),
+# but a bare mention does not ask.
+_DATA_COMMANDS = {
+    "echo", "printf", "write-host", "write-output", "grep", "egrep", "fgrep", "rg",
+    "ag", "ack", "select-string", "cat", "type", "less", "more", "head", "tail", "wc",
+    "ls", "dir", "tree", "stat", "file", "which", "where", "cd", "pushd", "popd",
+    "mkdir", "touch", "pip", "pip3", "uv", "pipx", "poetry", "npm", "pnpm", "yarn",
+    "bun", "cargo", "go", "gem", "brew", "apt", "apt-get", "choco", "winget", "scoop",
+}
 # Commands that only print their arguments.
 _PRINTERS = {"echo", "printf", "write-host", "write-output"}
 # Recursion bound for nested inline code (a token re-split into tokens).
@@ -276,13 +287,46 @@ def _scan_other(words: list[str], command: str, depth: int) -> set[GitKind]:
                 kind = _classify_argv(argv)
                 if kind is not None:
                     kinds.add(kind)
-        elif _GIT_WORD.search(tok):
+        elif _GIT_WORD.search(tok) and any(c in tok for c in " '\";\n"):
+            # Only a multi-word token is inline code worth reading; a single
+            # word (`git+https://...` for pip) is data.
             if depth >= _MAX_DEPTH:
                 # Too deeply nested to read reliably: a git mention asks.
                 kinds.add("destructive")
             else:
                 kinds |= _script_kinds(tok, depth + 1)
     return kinds
+
+
+def _unexplained_git(words: list[str]) -> bool:
+    """Whether a non-git command mentions git in a way nothing above parsed.
+    A data command (grep, echo, pip ...) may mention git freely unless the
+    segment also substitutes a command, whose contents run."""
+    text = " ".join(words)
+    if not _GIT_WORD.search(text):
+        return False
+    stripped = _strip_wrappers(words)
+    head = Path(stripped[0].strip("\"'")).name.lower() if stripped else ""
+    for ext in (".exe", ".cmd", ".bat"):
+        head = head.removesuffix(ext)
+    substitutes = any(m in text for m in ("$(", "<(", ">(", "`"))
+    if substitutes:
+        return True
+    if head in _DATA_COMMANDS:
+        return False
+    # A git word followed by a real subcommand was classified by _scan_other
+    # (`watch git status` is a parsed, safe invocation).
+    # Every mention must be a parsed invocation; look inside inline code too
+    # (`bash -c "git status"`). One unexplained mention asks.
+    flat = " ".join(stripped).split()
+    parsed = 0
+    for i, w in enumerate(flat):
+        if Path(w.strip("\"'")).name.lower() in {"git", "git.exe"}:
+            argv = _git_argv(flat[i:])
+            if not (argv and (argv[0] in _SAFE_SUBCOMMANDS or argv[0] in _RISKY_SUBCOMMANDS)):
+                return True
+            parsed += 1
+    return parsed < len(_GIT_WORD.findall(text))
 
 
 def classify_git(
@@ -337,7 +381,13 @@ def classify_git(
                 # Scoped to interpreters: `echo "git stash"` stays safe.
                 kinds |= _script_kinds(" ".join(_strip_wrappers(words)[1:]), _depth + 1)
             if argv is None:
-                kinds |= _scan_other(words, command, _depth)
+                seg_kinds = _scan_other(words, command, _depth)
+                kinds |= seg_kinds
+                if not seg_kinds and _unexplained_git(words):
+                    # Fail closed: the line mentions git in a way this module
+                    # did not account for (an unmodeled runner, nested
+                    # substitution, a split-off subcommand). Ask.
+                    kinds.add("destructive")
             if read_script is not None:
                 for w in words:
                     if Path(w.strip("\"'")).suffix.lower() in _SCRIPT_SUFFIXES:

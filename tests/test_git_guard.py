@@ -181,7 +181,8 @@ def test_change_summary_clean_repo_says_so(tmp_path):
         ('pwsh -Command "git stash"', "destructive"),
         ('powershell.exe -Command "git push origin main"', "destructive"),
         ("python -c \"import os; os.system('git stash')\"", "destructive"),
-        ('python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-m\', \'x\'])"', "commit"),
+        # Code the classifier cannot parse exactly fails closed: asks every time.
+        ('python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-m\', \'x\'])"', "destructive"),
         ('bash -c "git status"', None),
         ('echo "git stash; ok"', None),  # not an interpreter: stays safe
         # U2: other forced removals.
@@ -238,7 +239,8 @@ def test_generic_git_detection_closes_runner_and_alias_gaps(cmd):
     "cmd",
     [
         "grep -rn git README.md", 'rg -n "git" docs', "cat .gitignore", "ls git/",
-        "pip install gitpython", "watch git status", "python -c \"print('use git stash')\"",
+        "pip install gitpython", "watch git status", 'bash -c "git status"',
+        "pip install git+https://github.com/x/y",
         "git fetch", "git pull", "git --version", "git -c user.name=x status", "git rm a.py",
     ],
 )
@@ -274,6 +276,21 @@ def test_recursion_bound_fails_closed():
     """Nesting deeper than the bound must ask, not read as safe."""
     deep = 'bash -c "' + "bash -c " * 6 + 'git stash"'
     assert classify_git(deep) == "destructive"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Fail closed: a git mention nothing parsed (third security pass on PR #124).
+        "parallel git ::: stash", "foo git stash", "unknownrunner --flag git reset --hard",
+        "diff <(cd x && (git stash)) y", "cat <(echo $(git stash))", "watch -n1 git st",
+        'bash -c "git status; foo git x"',
+        # Known over-ask, accepted: git inside code we cannot parse exactly.
+        "python -c \"print('use git stash')\"",
+    ],
+)
+def test_unexplained_git_mentions_fail_closed(cmd):
+    assert classify_git(cmd) == "destructive"
 
 
 def test_quoted_commit_with_escaped_quotes_is_a_commit():
