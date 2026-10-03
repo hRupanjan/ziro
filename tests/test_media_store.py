@@ -53,6 +53,7 @@ def test_thread_ids_with_colons_are_sanitized():
 def test_get_rejects_traversal_and_missing():
     assert media_store.get("../../etc/passwd") is None
     assert media_store.get("t1/" + "0" * 64 + ".png") is None
+    assert media_store.get("../" + "0" * 64 + ".png") is None
 
 
 def test_clear_thread_removes_only_that_thread():
@@ -74,3 +75,12 @@ def test_describe_and_stub_text():
     pdf = {"type": "file", "ziro_media": "t/y.pdf", "ziro_name": "r.pdf", "ziro_bytes": 10}
     assert stub_text(pdf, "model has no file input").endswith("Use the pdf skill to read it.]")
     assert "—" not in stub_text(pdf, "x")
+
+
+def test_clear_thread_rejects_dot_only_segments():
+    k2 = media_store.put(b"b", ".png", "t2")
+    media_store.clear_thread("..")
+    assert media_store.get(k2) == b"b"
+    media_store.clear_thread(".")
+    assert media_store.get(k2) == b"b"
+    assert media_store.media_root().parent.exists()

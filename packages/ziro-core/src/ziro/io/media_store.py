@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ziro.core.paths import DATA_DIR
 
-_KEY = re.compile(r"^[A-Za-z0-9_.-]+/[0-9a-f]{64}\.[a-z0-9]+$")
+_KEY = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*/[0-9a-f]{64}\.[a-z0-9]+$")
 
 
 def media_root() -> Path:
@@ -21,7 +21,8 @@ def media_root() -> Path:
 
 
 def _dir_name(thread_id: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id) or "_"
+    sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id) or "_"
+    return "_" if re.match(r"^\.+$", sanitized) else sanitized
 
 
 def put(data: bytes, ext: str, thread_id: str) -> str:
