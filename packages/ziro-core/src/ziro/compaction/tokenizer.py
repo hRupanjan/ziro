@@ -14,6 +14,7 @@ and is meaningless immediately after a compaction. Use it for telemetry only.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
@@ -21,6 +22,7 @@ from typing import Any
 from langchain_core.messages import BaseMessage
 
 from ziro.graph.state import extract_text
+from ziro.io.media import is_media_block
 
 # Heuristic when no real tokenizer is available: ~4 chars per token (cl100k-ish).
 _CHARS_PER_TOKEN = 4
@@ -37,6 +39,33 @@ def _message_text(m: BaseMessage) -> str:
     if tool_calls:
         parts.append(str(tool_calls))
     return "\n".join(p for p in parts if p)
+
+
+def _media_tokens(m: BaseMessage) -> int:
+    """Rough per-block cost so the context badge and compaction trigger see media.
+    ponytail: flat audio/video guesses; switch to duration-based if a provider
+    reports real usage we can calibrate against."""
+    content = getattr(m, "content", None)
+    if not isinstance(content, list):
+        return 0
+    n = 0
+    for b in content:
+        if not is_media_block(b):
+            continue
+        kind = b.get("type")
+        if kind == "image":
+            dims = b.get("ziro_dims")
+            if dims and isinstance(dims, list) and len(dims) >= 2:
+                n += min(1600, math.ceil(int(dims[0]) * int(dims[1]) / 750))
+            else:
+                n += 1000
+        elif kind == "audio":
+            n += 1500
+        elif kind == "video":
+            n += 5000
+        else:  # file (pdf)
+            n += math.ceil(int(b.get("ziro_bytes", 0)) / 50)
+    return n
 
 
 # langchain_openai only implements the chat message formula for these families;
@@ -94,10 +123,10 @@ def count_tokens(messages: Sequence[BaseMessage] | str, model: str) -> int:
         return 0
     if model.startswith(_OPENAI_MESSAGE_FORMULA):
         try:
-            return int(_openai_counter(model).get_num_tokens_from_messages(msg_list))
+            return int(_openai_counter(model).get_num_tokens_from_messages(msg_list)) + sum(_media_tokens(m) for m in msg_list)
         except Exception:
             pass
-    return sum(_heuristic_count(_message_text(m)) for m in msg_list)
+    return sum(_heuristic_count(_message_text(m)) + _media_tokens(m) for m in msg_list)
 
 
 def count_request_tokens(
