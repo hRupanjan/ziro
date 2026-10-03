@@ -1,7 +1,9 @@
 # tests/test_path_index.py
 from __future__ import annotations
 
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -67,3 +69,27 @@ def test_rank_empty_query_lists_top_level():
 def test_cap(plain, monkeypatch):
     monkeypatch.setattr(path_index, "CAP", 3)
     assert len(path_index.list_project_paths(plain, FsConfig())) == 3
+
+
+def test_git_files_disables_fsmonitor(tmp_path, monkeypatch):
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kw):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout=b"a.py\0")
+
+    monkeypatch.setattr(path_index.subprocess, "run", fake_run)
+    assert path_index._git_files(tmp_path) == ["a.py"]
+    argv = calls[0]
+    i = argv.index("core.fsmonitor=false")
+    assert argv[i - 1] == "-c" and i < argv.index("ls-files")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_repo_fsmonitor_command_is_not_executed(plain, monkeypatch):
+    marker = plain / "pwned.marker"
+    cmd = f"'{Path(sys.executable).as_posix()}' -c \"open('{marker.as_posix()}', 'w')\""
+    subprocess.run(["git", "init", "-q"], cwd=plain, check=True)
+    subprocess.run(["git", "config", "core.fsmonitor", cmd], cwd=plain, check=True)
+    assert "src/main.py" in path_index.list_project_paths(plain, FsConfig())
+    assert not marker.exists()

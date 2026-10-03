@@ -25,7 +25,8 @@ TTL_S = 5.0
 def _git_files(root: Path) -> list[str] | None:
     try:
         res = subprocess.run(
-            ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            ["git", "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others",
+             "--exclude-standard", "-z"],
             cwd=root, capture_output=True, timeout=10, check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
