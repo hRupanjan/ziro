@@ -220,8 +220,8 @@ In `agent_node`'s invoke loop: if the call raises a provider bad-request
 (HTTP 400/422 from openai / anthropic / httpx) AND the outgoing messages
 contained any hydrated media block, retry once with every media block
 stubbed, record `(provider, model, kinds)` as rejected in a process-level
-session map consulted by `input_modalities`, and add to `turn_notices`
-`model rejected media; sent as text`. Any other error, or a request with no
+session map consulted by `input_modalities`, and add the notice
+`model rejected media; sent as text` to `turn_notices`. Any other error, or a request with no
 media, follows the existing retry path unchanged.
 
 ## 5. `read_file` and `glob_files` changes
