@@ -36,6 +36,9 @@ First, because this file is size-capped at ingestion and these are the expensive
 - **MCP**: per-call invocation timeout in `mcp_client.py` (slow remote once froze turns);
   `_PrintCapture.fileno()==-1` + mcp import-time errlog default once killed stdio spawns under Textual.
 - **Strong typing** — replace declared `Any` with the concrete inferred type; keep `mypy .` green.
+- **Synthetic user-role messages** (`reprompt_nudge`, `budget_nudge`, `ziro_media_followup`, `ziro_ref_inline`) are
+  not the user. Any scan for the latest user message or a turn boundary must use `is_synthetic_human`
+  (`ziro/graph/state.py`).
 
 ## Commands
 
@@ -474,6 +477,11 @@ per-agent `deny`, optional allowlist, optional `confine` cwd. **Backstop, not a 
 on escape (`FsConfig.confine`). Core tools for all shipped agents. `write_file`/`edit_file` (F27, separate
 `fs_write` ns so F06 can `ask` on writes while reads stay `allow`), byte-capped `max_write_bytes` (512KB),
 gated by `allow_write`. Modules `ziro/fs/{models,tools}.py`.
+`read_file` on media (image/audio/video/PDF) returns the media as an artifact that the tool node re-attaches
+after the tool results; bytes live in the per-thread media store `<data>/media/<thread>/`, deleted with the
+thread. On Office/binary files it returns a stub naming the skill to use. `grep` does not follow symlinks into
+denied, gitignored, or out-of-root files. Git invoked by Ziro runs with `-c core.fsmonitor=false` (and
+`--no-ext-diff --no-textconv` for diffs) so repo-local git config cannot execute commands.
 
 ## Hooks (F01, `ziro/hooks/`, `hooks.yaml`)
 
@@ -520,8 +528,12 @@ re-registers tools through existing seams — **no graph-topology or `AgentState
 - **Web fetch/search** (`ziro/webfetch/`, `ziro/websearch/`) — deferred tools, `enabled` master flag ⇒ off
   = never registered = invisible to discovery. Web-fetch SSRF guard re-checks final URL after redirects.
   Web-search: no auto-fallback (searxng down → readable error).
-- **Multimodal (F02)** `ziro/io/attachments.py` — `/img <path>` or `--attach`; `build_human_message(...)`
-  checks `supports_multimodal`, vision→base64 blocks, text-only→notice. `attachment_policy.yaml`.
+- **`@` file references + media (F02)** `ziro/io/references.py` parses `@path` / `@"path with spaces"` in the
+  user text (refuses out-of-project, `deny_paths`, gitignored; `max_refs_per_turn`); `ziro/graph/refs_node.py` pre-reads
+  text via `read_file` and folders via `glob_files` as a synthetic tool round before the first model step;
+  `ziro/io/media_filter.py` strips media the model can't take (text stub instead, retry on 400/422 when capability
+  is unknown). `--attach <path>` may point outside the project (media only). `/img` is removed.
+  `attachment_policy.yaml`. Docs: `apps/docs/interfaces/file-references.mdx`.
 - **Self-improving memory (F03)** `memory_policy.yaml` governs fact extraction/reflection into the store;
   `ziro/memory/{store,node,reflection}.py`.
 - **AGENTS.md ingestion (F31)** `ziro/agents_md.py` walks `fallback: ["AGENTS.md", "CLAUDE.md"]` and takes
@@ -610,6 +622,7 @@ list plus the files whose location surprises people.
 | `ziro/spec.py` / `ziro/agent.py` | Frozen `AgentSpec` tree / the `create_agent` code-first entry |
 | `ziro/state/` | `env_store` (env layers), `threads_index`, `projects_index`, `users` |
 | `app/cli/` | `chat_once`, `manage_agents`, `plugin`, `startup`, `show_graph`, `guard_check`, `upgrade`, `init` |
+| `ziro/io/{references,media_filter}.py`, `ziro/graph/refs_node.py`, `app/tui/path_index.py` | `@` references, send-time media filter, ref pre-read node, picker file index |
 | `app/tui/` | Textual front-end (`app`/`store`/`messages`/`turn_stream`/`widgets`/`theme`/`demo`, `screens/`) |
 | `app/onboarding/` | F28 flow, torch-free + config-free |
 | `skills/` | SKILL.md files at repo root, read by path, never imported |

@@ -189,7 +189,7 @@ Typed into a running session and dispatched before the LLM.
 | `/scratch` | Show the per-thread scratchpad |
 | `/tasks` | List the thread's running background shells and subagents |
 | `/voice [on\|off]` | Toggle push-to-talk voice I/O |
-| `/img <path> [text]` | Attach an image to this turn |
+| `@path` | Reference a file, folder, or image inline, e.g. `explain @src/app.py and @docs/shot.png` |
 | `/mcp [server]` | Show MCP servers (TUI: control panel, Ctrl+O) |
 | `/capability [list\|add\|remove]` | Manage optional capabilities and their models |
 | `/skills` | Show reachable skills, tagged `bundled` / `workspace` / `plugin` |

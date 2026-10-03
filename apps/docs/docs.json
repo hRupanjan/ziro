@@ -69,7 +69,8 @@
             "pages": [
               "interfaces/tui",
               "interfaces/commands",
-              "interfaces/headless"
+              "interfaces/headless",
+              "interfaces/file-references"
             ]
           },
           {

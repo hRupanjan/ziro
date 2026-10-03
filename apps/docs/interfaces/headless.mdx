@@ -31,6 +31,11 @@ means an error). Run the same `--thread` again with `continue` to resume.
 Unattended [background jobs](/guides/background-jobs) stay stricter: their
 children always block and dangerous plugin parts stay inert.
 
+Reference files with `@path` in the message, or add media from outside the project
+with the repeatable `--attach <path>`. Anything skipped or downgraded is printed to
+stderr as `[ziro] <notice>`, and `--json` adds a `notices` array to its output. See
+[File references](/interfaces/file-references).
+
 <Note>
 This page is in progress. See the [chat-once reference](/reference/chat-once) for
 the flag list and [CLI reference](/reference/cli) for the dispatch rule.

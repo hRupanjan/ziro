@@ -658,7 +658,7 @@ class CommandSuggestions(Static):
         cmd_name, _, rest = body.partition(" ")
         provider = self._arg_providers.get(cmd_name.lower())
         if provider is None:
-            return []  # free-form arg (/img path, /thread id, /save path) → no list
+            return []  # free-form arg (/thread id, /save path) → no list
         needle = rest.strip().lower()
         results: list[tuple[str, str]] = []
         for item in provider():

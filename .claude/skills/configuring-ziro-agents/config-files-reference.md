@@ -488,17 +488,20 @@ inherit_from_parent: true      # a worktree also reads its main repo's memory
 
 ---
 
-## attachment_policy.yaml — image attachments  (default ON)
+## attachment_policy.yaml: @ file references and media  (default ON)
 
 ```yaml
 enabled: true
-max_image_bytes: 4000000       # raw-byte cap BEFORE base64 (~5.3MB encoded)
-allowed_image_types: [.png, .jpg, .jpeg, .gif, .webp]
-vision_unsupported_notice: "[image attached but this model can't see images]"
-oversize_notice: "[image '{name}' skipped: {size} bytes exceeds cap of {cap} bytes]"
-unreadable_notice: "[image '{name}' skipped: {reason}]"
+max_refs_per_turn: 20          # @refs expanded per message; extras stay text + notice
+max_bytes:                     # raw-byte cap per kind, BEFORE base64; partial maps merge over defaults
+  image: 4000000
+  audio: 10000000
+  video: 20000000
+  file: 20000000
+# legacy max_image_bytes still works (sets the image cap)
 ```
-Vision-capable models get image blocks; text-only models get the notice instead.
+`@path` / `@"path with spaces"` in the user text pre-reads files and lists folders; `--attach <path>` may point
+outside the project (media only). Media goes native only if the model accepts that kind, else a text stub.
 
 ---
 
@@ -695,10 +698,12 @@ pointed at your endpoint:
     "style": "openai",
     "base_url": "https://api.mylab.example/v1",
     "headers": { "X-Org": "acme" },
-    "models": ["mylab-large", "mylab-fast"]
+    "models": ["mylab-large", "mylab-fast"],
+    "input_modalities": ["text", "image"]
   }
 }
 ```
+- `input_modalities` (optional): media kinds the model accepts (`text`, `image`, `audio`, `video`, `file`); default text only.
 - `style`: `openai` or `anthropic` (the wire format).
 - `models`: fallback list used when the endpoint's live `/models` can't be fetched.
 - Add `MYLAB_API_KEY` to `.env`. Label can't be a built-in name. Malformed →

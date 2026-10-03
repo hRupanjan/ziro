@@ -83,8 +83,9 @@ With `-p`, emit the `chat_once` JSON line instead of plain text.
 </ParamField>
 
 <ParamField path="--attach" type="path">
-Path to an image to attach to the **first** message. Repeatable. A text-only model
-receives a graceful notice instead of the image.
+Path of a file to attach to the **first** message. Repeatable. May point outside the
+project (media only there). A model that cannot take that kind of media receives a text
+stub naming the file instead. See [File references](/interfaces/file-references).
 </ParamField>
 
 <ParamField path="--theme" type="string">
