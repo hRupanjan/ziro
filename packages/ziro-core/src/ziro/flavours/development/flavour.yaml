@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://ziro-agent.com/schemas/v1/flavour.schema.json
+# Development workspace: a coding agent first. Same team as `engineering`, but
+# the session opens on the Coder, so "fix this", "add that", "run the tests"
+# just happen; the Architect and Product Manager are a /agent switch away for
+# design or scoping work. One shared memory across all three.
+name: development
+description: Coding-agent workspace. Opens on the coder; architect and product manager on call.
+default_agent: coder
+agents: [coder, architect, product_manager]
+shared_policies:
+  webfetch_policy.yaml:
+    enabled: true
+  websearch_policy.yaml:
+    enabled: true
+# Same containment as `engineering`: the coder runs autonomous shell + writes,
+# so it must not also ingest untrusted web content (the "lethal trifecta").
+# The read-only architect/PM keep web and hand vetted material over via the
+# shared memory.
+policies:
+  coder/webfetch_policy.yaml:
+    enabled: false
+  coder/websearch_policy.yaml:
+    enabled: false

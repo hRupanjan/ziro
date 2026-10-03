@@ -477,9 +477,11 @@ async def run_subagents(
 # --------------------------------------------------------------------------- #
 # The registry every spawned child lands in at birth, detached or not (mirrors
 # ``_BG`` in tools/shell.py). A detached entry survives across turns only while
-# the event loop lives, which is true interactively and false headless
-# (``asyncio.run`` closes the loop at turn end), so ``spawn_subagent`` forces
-# ``detached=False`` headless (see tool.py). An inline (non-detached) entry is
+# the event loop lives, which is true interactively and for a TUI-parity -p run
+# (its loop lives until print_once has drained the run), and false for an
+# unattended queue job (``asyncio.run`` closes the loop at turn end), so
+# ``spawn_subagent`` forces ``detached=False`` there (see tool.py, keyed on
+# ``configurable["interactive"]``). An inline (non-detached) entry is
 # also registered here for the duration of the wait, which is what makes
 # read/kill/timeout-escalation work on a foreground run too. Reaped at thread
 # teardown by ``close_subagent_bg`` beside ``close_bash_session`` (see

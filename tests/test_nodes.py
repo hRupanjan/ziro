@@ -309,3 +309,23 @@ def test_agent_node_fallback_message_shapes(monkeypatch, tmp_path, configured, e
     out = node({"messages": [HumanMessage(content="hello")], "active_tools": []}, _make_config())
 
     assert out["messages"][-1].content == expected
+
+
+def test_step_limit_notice_is_kept_out_of_the_model_input(monkeypatch, tmp_path):
+    """The runner persists its step-limit notice as an AI message; a model that saw
+    those in its own voice ended the next "continue" turn by writing another one
+    (docs/planning/31). The notice stays in the thread but never reaches the LLM."""
+    from langchain_core.messages import AIMessage
+
+    monkeypatch.chdir(tmp_path)
+    import ziro.graph.nodes as nodes_mod
+
+    node, fake_llm = _make_node(nodes_mod, tmp_path)
+    notice = AIMessage(content="I stopped at the step limit for one turn after 14 tool rounds",
+                       id=f"{nodes_mod.STEP_LIMIT_NOTICE_PREFIX}abc")
+    state = {"messages": [HumanMessage(content="fix all", id="h1"), notice,
+                          HumanMessage(content="continue", id="h2")], "active_tools": []}
+    node(state, _make_config())
+    sent = fake_llm.invoke.call_args[0][0]
+    assert not any("step limit" in str(m.content) for m in sent if not isinstance(m, SystemMessage))
+    assert [m.content for m in sent if isinstance(m, HumanMessage)] == ["fix all", "continue"]

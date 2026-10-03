@@ -179,6 +179,10 @@ OAuthPromptModal, PluginPanel, PluginInfoModal {
 
 #detail {
     color: $secondary;
+    /* A git approval carries `git status` + `diff --stat`; cap it so the modal
+       never outgrows the screen (the payload is also capped at 600 chars). */
+    max-height: 16;
+    overflow-y: auto;
 }
 
 #modal Input { margin-top: 1; }

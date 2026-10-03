@@ -108,9 +108,14 @@ def su(*args: str, check: bool = True,
     workspace) and env (isolated_env) so the child confines writes/shell there. encoding is
     pinned to UTF-8 with replace: the `text` screen dump carries box-drawing/ANSI bytes that
     the Windows default (cp1252) can't decode, which crashes the reader thread."""
+    # The process timeout must outlast a `wait ... --timeout <ms>` it carries, or
+    # a long approval/turn wait dies here at 180s with TimeoutExpired.
+    wait_s = 0
+    if "--timeout" in args:
+        wait_s = int(args[args.index("--timeout") + 1]) // 1000
     cp = subprocess.run(
         ["shell-use", "--session", SES, *args],
-        capture_output=True, encoding="utf-8", errors="replace", timeout=180,
+        capture_output=True, encoding="utf-8", errors="replace", timeout=max(180, wait_s + 30),
         env=env if env is not None else CHILD_ENV, cwd=cwd)
     if check and cp.returncode != 0:
         raise AssertionError(f"shell-use {args} -> {cp.returncode}\n{cp.stdout}\n{cp.stderr}")

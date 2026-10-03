@@ -126,6 +126,12 @@ class ToolPolicy(BaseModel):
     hard_tool_round_budget: int | None = Field(
         default=None, description="Tool rounds in one turn after which tools are withheld."
     )
+    recursion_limit: int | None = Field(
+        default=None,
+        ge=1,
+        description="Graph steps one turn may take, about two per tool round. Unset means 80. "
+        "The ZIRO_RECURSION_LIMIT environment variable overrides it.",
+    )
 
 
 class RegistrySpec(BaseModel):

@@ -170,15 +170,22 @@ def raise_interrupt(req: InterruptRequest) -> InterruptResponse:
 # ---- Convenience builders (plan 06 / 07 call these, never interrupt() directly) ----
 
 def request_permission(
-    tool_name: str, args: dict[str, Any], *, default: str = "deny"
+    tool_name: str,
+    args: dict[str, Any],
+    *,
+    default: str = "deny",
+    reason: str | None = None,
+    options: list[str] | None = None,
 ) -> InterruptResponse:
-    """Plan 06 entry point. Returns the operator's allow/deny/allow_always decision."""
+    """Plan 06 entry point. Returns the operator's allow/deny/allow_always decision.
+    ``reason``/``options`` let an overlay (the git guard) explain the ask and drop
+    ``allow_always`` for an action that must be confirmed every time."""
     return raise_interrupt(
         InterruptRequest(
             kind=InterruptKind.TOOL_PERMISSION,
-            reason=f"Approve tool call: {tool_name}",
+            reason=reason or f"Approve tool call: {tool_name}",
             payload={"tool": tool_name, "args": args},
-            options=["allow", "deny", "allow_always"],
+            options=options or ["allow", "deny", "allow_always"],
             default_action=default,
         )
     )

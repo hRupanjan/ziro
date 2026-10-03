@@ -47,6 +47,36 @@ def dedupe_stream_metadata(message: BaseMessage) -> BaseMessage:
     return message
 
 
+_SESSION_PLACEHOLDERS = ("{thread_id}", "{session_id}")
+
+
+def split_session_headers(headers: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    """Split connection headers into (static, per-request templates). A value
+    holding ``{thread_id}`` (alias ``{session_id}``) is a template, filled per
+    call by ``session_headers``; everything else is a plain default header."""
+    static: dict[str, str] = {}
+    templates: dict[str, str] = {}
+    for key, value in headers.items():
+        target = templates if any(p in value for p in _SESSION_PLACEHOLDERS) else static
+        target[key] = value
+    return static, templates
+
+
+def session_headers(
+    templates: dict[str, str], config: RunnableConfig | None, fallback_id: str
+) -> dict[str, str]:
+    """Fill header templates from the call's thread id. Calls made outside a
+    graph turn (thread titles, compaction summaries) carry no thread id and get
+    ``fallback_id``, one stable id per adapter, so a gateway that requires the
+    header never sees a request without it."""
+    configurable = (config or {}).get("configurable") or {}
+    sid = str(configurable.get("thread_id") or fallback_id)
+    return {
+        key: value.replace("{thread_id}", sid).replace("{session_id}", sid)
+        for key, value in templates.items()
+    }
+
+
 class LLMAdapter(ABC):
     """Provider-agnostic chat-model interface."""
 

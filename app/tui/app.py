@@ -613,11 +613,9 @@ class ZiroTUI(App):
             return
         if not getattr(policy, "notify_on_completion", True):
             return  # poll-only: the model already holds the handle in its history
-        notice = (
-            f"Background subagent '{msg.agent_id}' finished ({msg.status}) — "
-            f"run_id {msg.run_id}. Read its result with read_subagent or "
-            f"get_subagent_transcript."
-        )
+        from ziro.runtime.runner import subagent_done_notice
+
+        notice = subagent_done_notice(msg.run_id, msg.agent_id, msg.status)
         try:
             self.query_one(TranscriptLog).write(f"[dim]⤷ {notice}[/dim]")
         except Exception:  # noqa: BLE001 — transcript not mounted

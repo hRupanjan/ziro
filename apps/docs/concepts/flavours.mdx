@@ -18,6 +18,7 @@ session sees engineering agents, engineering threads, and one engineering memory
 | Flavour | Agents | Default agent | Character |
 |---|---|---|---|
 | `chat` | `default` | `default` | Everyday copilot. |
+| `development` | `coder`, `architect`, `product_manager` | `coder` | A coding agent first: opens on the coder (shell, file writes, git), with the architect and product manager a `/agent` switch away. Same web containment as `engineering`. |
 | `engineering` | `product_manager`, `architect`, `coder` | `product_manager` | A software team sharing one memory: web on for all, writes and shell only for the coder. |
 | `research` | `researcher`, `analyst`, `writer` | `researcher` | Lighter guardrails, web and shell on. |
 | `safe` | `default` | `default` | Guardrails forced on. |
@@ -148,6 +149,7 @@ Four personas ship:
 | Flavour | Voice |
 |---|---|
 | `chat` | Warm, concise, everyday. |
+| `development` | A senior engineer pairing with you: read first, smallest change, prove it by running it. |
 | `engineering` | A shared software-team voice for PM, architect, and coder. |
 | `research` | Rigorous, cites sources, separates fact from inference. |
 | `safe` | Measured, privacy-first, flags uncertainty. |

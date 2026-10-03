@@ -504,7 +504,17 @@ def build_graph(
         _make_agent_router(policies.enable_output_guard, reply_end=reply_end),
         agent_paths,
     )
-    graph.add_edge("tools", "agent")
+    # After a tool round, re-check the window before the next model call: a long
+    # single turn (a coder fixing 20 modules) otherwise never compacts. Routed
+    # only when over the trigger, so ordinary rounds stay two graph steps.
+    needs = getattr(compaction_node, "needs_compaction", None)
+    if needs is not None:
+        graph.add_conditional_edges(
+            "tools", lambda s: "compaction" if needs(s) else "agent",
+            {"compaction": "compaction", "agent": "agent"},
+        )
+    else:
+        graph.add_edge("tools", "agent")
 
     if policies.enable_output_guard:
         graph.add_node("output_guard", make_output_guard_node(evaluator))

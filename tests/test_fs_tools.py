@@ -489,3 +489,57 @@ def test_read_missing_file_unlistable_dir_stays_plain(monkeypatch, tmp_path):
     read_file = _tools(monkeypatch, tmp_path)["read_file"]
     monkeypatch.setattr(Path, "iterdir", boom)
     assert read_file.invoke({"path": "d/x.txt"}) == "[error: no such file: d/x.txt]"
+
+
+# --- line endings (G2, docs/planning/31): the model reads LF, files may be CRLF ---
+
+
+def test_edit_file_multiline_old_matches_crlf_file(monkeypatch, tmp_path):
+    """read_file shows a CRLF file with LF breaks, so the model's multi-line
+    `old` carries LF. It must still match, and the file must stay CRLF."""
+    (tmp_path / "m.py").write_bytes(b"def f():\r\n    return 1\r\n\r\nx = 2\r\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "m.py", "old": "def f():\n    return 1",
+                            "new": "def f():\n    # two\n    return 2"})
+    assert "edited" in out
+    assert (tmp_path / "m.py").read_bytes() == (
+        b"def f():\r\n    # two\r\n    return 2\r\n\r\nx = 2\r\n")
+
+
+def test_edit_file_exact_crlf_old_still_matches(monkeypatch, tmp_path):
+    (tmp_path / "m.py").write_bytes(b"a\r\nb\r\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    assert "edited" in edit_file.invoke({"path": "m.py", "old": "a\r\nb", "new": "a\r\nc"})
+    assert (tmp_path / "m.py").read_bytes() == b"a\r\nc\r\n"
+
+
+def test_edit_file_lf_file_untouched_by_crlf_logic(monkeypatch, tmp_path):
+    (tmp_path / "m.py").write_bytes(b"a\nb\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    assert "edited" in edit_file.invoke({"path": "m.py", "old": "a\nb", "new": "a\nc"})
+    assert (tmp_path / "m.py").read_bytes() == b"a\nc\n"
+
+
+def test_edit_file_refuses_non_utf8(monkeypatch, tmp_path):
+    """A lossy decode would turn every bad byte into U+FFFD on write-back."""
+    (tmp_path / "latin.txt").write_bytes(b"caf\xe9 = 1\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "latin.txt", "old": "= 1", "new": "= 2"})
+    assert "not valid UTF-8" in out
+    assert (tmp_path / "latin.txt").read_bytes() == b"caf\xe9 = 1\n"
+
+
+def test_write_file_keeps_existing_crlf_and_bom(monkeypatch, tmp_path):
+    (tmp_path / "w.py").write_bytes(b"\xef\xbb\xbfold\r\nlines\r\n")
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    write_file.invoke({"path": "w.py", "content": "new\ntext\n"})
+    assert (tmp_path / "w.py").read_bytes() == b"\xef\xbb\xbfnew\r\ntext\r\n"
+
+
+def test_write_file_new_and_lf_files_written_verbatim(monkeypatch, tmp_path):
+    (tmp_path / "lf.py").write_bytes(b"old\n")
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    write_file.invoke({"path": "lf.py", "content": "new\n"})
+    write_file.invoke({"path": "fresh.py", "content": "a\nb\n"})
+    assert (tmp_path / "lf.py").read_bytes() == b"new\n"
+    assert (tmp_path / "fresh.py").read_bytes() == b"a\nb\n"

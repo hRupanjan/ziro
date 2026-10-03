@@ -33,6 +33,7 @@ if TYPE_CHECKING:
     from langgraph.graph.state import CompiledStateGraph
     from langgraph.store.base import BaseStore
 
+    from ziro.core.agent_profiles import AgentProfile
     from ziro.core.flavour_apply import ApplyFlavourResult
     from ziro.core.flavours import FlavourManifest
     from ziro.modes.models import ModesConfig
@@ -77,6 +78,10 @@ EventSink = Callable[[dict], None]  # TUI-only: incremental stream/state events
 # set theirs). Env override keeps ops flexible without a code change.
 _DEFAULT_FOREGROUND_RECURSION_LIMIT = 80
 
+# Headless exit code for a turn that stopped unfinished at the step limit (the
+# reply is still printed; 1 stays "error"). Resume with the same --thread.
+EXIT_STEP_LIMIT = 3
+
 
 def _activate_flavour(flavour: str | None) -> None:
     """flavour-core (Phase B): resolve ``flavour`` to its manifest and make it
@@ -119,7 +124,10 @@ def _maybe_clear_scratch_on_resume(thread_id: str, workspace, clear: bool) -> No
         clear_thread_scratch(thread_id, workspace)
 
 
-def _foreground_recursion_limit() -> int:
+def _foreground_recursion_limit(profile: "AgentProfile | None" = None) -> int:
+    """Super-step bound for one foreground turn: ``ZIRO_RECURSION_LIMIT``, else
+    the agent's ``tools.recursion_limit``, else the default. A coding agent
+    needs far more than the default (a 20-module fix took ~60 steps)."""
     import os
 
     raw = os.environ.get("ZIRO_RECURSION_LIMIT")
@@ -128,6 +136,13 @@ def _foreground_recursion_limit() -> int:
             return max(1, int(raw))
         except ValueError:
             pass
+    if profile is not None:
+        try:
+            limit = profile.load_tool_policy().recursion_limit
+        except Exception:  # noqa: BLE001 — a test double or broken config: use the default
+            limit = None
+        if limit:
+            return limit
     return _DEFAULT_FOREGROUND_RECURSION_LIMIT
 
 
@@ -145,9 +160,11 @@ class TurnResult:
     interrupted: bool = False
     interrupts: list[dict] = field(default_factory=list)
     raw: dict = field(default_factory=dict)  # final graph result (TUI reads todos/tools)
+    # The turn hit its step limit and stopped unfinished (resumable by "continue").
+    recursion_limited: bool = False
 
     def to_json(self) -> dict:
-        """The EXACT chat_once contract (same keys, same order). Back-compat."""
+        """The chat_once contract. Keys are append-only so consumers keep working."""
         return {
             "thread_id": self.thread_id,
             "agent_id": self.agent_id,
@@ -157,6 +174,7 @@ class TurnResult:
             "guardrail_category": self.guardrail_category,
             "interrupted": self.interrupted,
             "interrupts": self.interrupts,
+            "recursion_limited": self.recursion_limited,
         }
 
 
@@ -181,9 +199,16 @@ class TurnRunner:
         store: "BaseStore | None" = None,
         checkpointer: "BaseCheckpointSaver | None" = None,
         callbacks: "list[BaseCallbackHandler] | None" = None,
+        tui_parity: bool = False,
     ):
         self.user_id = user_id
         self.interactive = interactive
+        # A headless run (-p / chat_once) that must behave like the TUI: trusted
+        # plugins stay active, background subagents/shells detach and escalate
+        # exactly as in the TUI (this process's loop lives until the run ends,
+        # and print_once drains finished subagents the TUI way). Only who
+        # answers an `ask` differs: there is no human, so it is denied.
+        self.tui_parity = tui_parity
         # Observability seam: extra LangChain callback handlers folded into every
         # RunnableConfig this runner builds (eval harnesses — e.g. DeepEval's
         # CallbackHandler — inject tracing here; langfuse rides the same slot).
@@ -313,7 +338,7 @@ class TurnRunner:
             # worker and subagents already set their own). Without this a runaway
             # tool loop runs until a human kills it (Langfuse session test-92).
             # Override with ZIRO_RECURSION_LIMIT.
-            "recursion_limit": _foreground_recursion_limit(),
+            "recursion_limit": _foreground_recursion_limit(getattr(self, "profile", None)),
             "configurable": {
                 "thread_id": self.thread_id,
                 "user_id": self.user_id,
@@ -332,7 +357,7 @@ class TurnRunner:
                 # spawn tool reads this to fall back to blocking there. getattr keeps
                 # config-only stubs (object.__new__ in tests) working, like the
                 # `mode` gate below.
-                "interactive": getattr(self, "interactive", True),
+                "interactive": getattr(self, "interactive", True) or getattr(self, "tui_parity", False),
                 # Subagents inherit the session's live provider (they never pin one).
                 "provider": self.active_provider,
                 # plugin-config: the policy ceiling every surfacing seam filters
@@ -510,7 +535,7 @@ class TurnRunner:
         from ziro.tools.mcp_catalog import resolve_agent_mcp
 
         mcp_cfg = merge_plugin_mcp_servers(
-            resolve_agent_mcp(self.profile), headless=not self.interactive,
+            resolve_agent_mcp(self.profile), headless=self._plugins_headless(),
             active_ids=effective_active_ids(self.thread_id, gate=self.plugin_gate))
         self.mcp_manager = McpManager(registry, mcp_cfg)
         self._registry = registry
@@ -539,6 +564,23 @@ class TurnRunner:
             try:
                 await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001 — best-effort
+                pass
+
+    def _plugins_headless(self) -> bool:
+        """Whether trusted plugins' dangerous parts stay inert. Unattended runs
+        (queue jobs) keep them inert; a TUI-parity run honors the trust a human
+        already recorded, like the TUI (ZIRO_STRICT_SECURITY still forces inert)."""
+        return not (getattr(self, "interactive", True) or getattr(self, "tui_parity", False))
+
+    async def _await_mcp(self) -> None:
+        """Defer, don't degrade: a turn waits for the in-flight MCP connect, so
+        the TUI's first turn sees the same tool surface a -p run does (which
+        awaits the connect before its only turn)."""
+        task = getattr(self, "_mcp_task", None)
+        if task is not None and not task.done():
+            try:
+                await asyncio.shield(task)
+            except Exception:  # noqa: BLE001 — a failed connect is reported by the panel
                 pass
 
     def startup_status(self) -> dict:
@@ -620,7 +662,7 @@ class TurnRunner:
             llm, self._store, self._checkpointer,
             registry=self._registry, profile=self.profile,
             model=self.active_model, provider=self.active_provider,
-            headless=not self.interactive,  # F33.5: -p runs keep plugin hooks inert
+            headless=self._plugins_headless(),  # F33.5: unattended runs keep plugin hooks inert
         )
         self._config = self._build_config()
 
@@ -828,7 +870,7 @@ class TurnRunner:
         )
         from ziro.tools.mcp_catalog import resolve_agent_mcp
 
-        headless = not getattr(self, "interactive", True)
+        headless = self._plugins_headless()
         active = effective_active_ids(self.thread_id, gate=getattr(self, "plugin_gate", None))
         merged = merge_plugin_mcp_servers(
             resolve_agent_mcp(prof), headless=headless, active_ids=active)
@@ -1008,6 +1050,7 @@ class TurnRunner:
         invoke_input: "dict | Command" = {"messages": [human]}
         interrupt_log: list[dict] = []
         result: dict = {}
+        await self._await_mcp()
         for _ in range(MAX_INTERRUPT_ROUNDS):
             try:
                 result = await self._invoke(invoke_input, on_event)
@@ -1076,6 +1119,7 @@ class TurnRunner:
             interrupted=bool(interrupt_log),
             interrupts=interrupt_log,
             raw=result,
+            recursion_limited=bool(result.get("recursion_limited")),
         )
 
     async def _recursion_limited_result(self) -> dict:
@@ -1096,13 +1140,27 @@ class TurnRunner:
             messages = list((snap.values or {}).get("messages", []))
         except Exception as exc:  # pragma: no cover - defensive
             logger.warning("could not read partial state after recursion limit: {}", exc)
+        # Count this turn's tool rounds (AI messages with tool calls since the last
+        # human message). The old notice blamed a repeated approach, which was
+        # false for steady long work (a 20-module fix was cut at module 12).
+        rounds = 0
+        for m in reversed(messages):
+            if getattr(m, "type", None) == "human":
+                break
+            if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
+                rounds += 1
+        import uuid
+
+        from ziro.graph.nodes import STEP_LIMIT_NOTICE_PREFIX
+
         notice = AIMessage(
             content=(
-                "I stopped because I hit the step limit for a single turn without "
-                "finishing. I was likely repeating an approach that wasn't working. "
-                "Here's where I got to; tell me if you'd like me to continue with a "
-                "different approach."
-            )
+                f"I stopped at the step limit for one turn after {rounds} tool rounds, "
+                "before finishing. The work above is saved in this thread. Say "
+                "\"continue\" and I'll pick up from here."
+            ),
+            # The prefix keeps it out of the model's input on later turns.
+            id=f"{STEP_LIMIT_NOTICE_PREFIX}{uuid.uuid4().hex}",
         )
         # Record the notice in the thread, as the agent's message. Returned only,
         # it showed on screen but the next turn's model never saw it and the
@@ -1188,8 +1246,69 @@ async def print_once(
     runner = TurnRunner(
         user_id, agent=agent, thread_id=thread_id, interactive=False, model=model,
         reasoning_effort=reasoning_effort, mode=resolved_mode, flavour=flavour,
+        tui_parity=True,
     )
     async with runner.session():
+        done: list[tuple[str, str, str]] = []
+        runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))
         human, _ = runner.make_human(message, attach)
         res = await runner.run_turn(human, renderer=render_non_interactive)
-    return res.to_json()
+        turns = [res, *await _drain_background(runner, done)]
+    # One -p call may run follow-up turns; the JSON describes all of them, so a
+    # cut-off or a denied ask in the first turn is not hidden by a later one.
+    out = turns[-1].to_json()
+    out["reply"] = "\n\n".join(t.reply for t in turns if t.reply)
+    out["recursion_limited"] = any(t.recursion_limited for t in turns)
+    out["interrupted"] = any(t.interrupted for t in turns)
+    out["interrupts"] = [i for t in turns for i in t.interrupts]
+    return out
+
+
+def subagent_done_notice(run_id: str, agent_id: str, status: str) -> str:
+    """The notice a finished background subagent produces, shown in the TUI
+    transcript and fed back as the event-driven turn (TUI and -p share it)."""
+    return (
+        f"Background subagent '{agent_id}' finished ({status}), run_id {run_id}. "
+        f"Read its result with read_subagent or get_subagent_transcript."
+    )
+
+
+async def _drain_background(
+    runner: "TurnRunner", done: list[tuple[str, str, str]]
+) -> list["TurnResult"]:
+    """After a -p turn, do what the TUI does when a background subagent finishes:
+    with ``notify_on_completion`` and ``auto_reinvoke`` on, wait for the thread's
+    detached children and run the same event-driven turn the TUI injects for each.
+    Without auto_reinvoke the TUI only shows a notice and the model reads the
+    handle on the user's next turn, so a one-shot run has nothing to wait for.
+    Waits at most the policy's ``timeout_s`` per round; leftovers are reaped by
+    session teardown, as when the TUI quits."""
+    from ziro.subagents.orchestrator import _SUB_BG
+
+    try:
+        policy = runner.profile.load_subagent_policy()
+    except Exception:  # noqa: BLE001 — no policy: nothing was spawned in the background
+        return []
+    if not (getattr(policy, "notify_on_completion", True) and getattr(policy, "auto_reinvoke", False)):
+        return []
+    follow_ups: list[TurnResult] = []
+    for _ in range(MAX_INTERRUPT_ROUNDS):
+        if not done:
+            pending = [
+                asyncio.ensure_future(bg.wait())
+                for bg in _SUB_BG.get(runner.thread_id, {}).values()
+                if bg.detached and bg.status in ("running", "queued")
+            ]
+            if not pending:
+                break
+            await asyncio.wait(pending, timeout=policy.timeout_s,
+                               return_when=asyncio.FIRST_COMPLETED)
+            for fut in pending:
+                fut.cancel()
+            await asyncio.sleep(0)  # let the done-callbacks post to the sink
+            if not done:
+                break  # timed out: leave the rest to teardown
+        rid, aid, status = done.pop(0)
+        human, _ = runner.make_human(subagent_done_notice(rid, aid, status), None)
+        follow_ups.append(await runner.run_turn(human, renderer=render_non_interactive))
+    return follow_ups

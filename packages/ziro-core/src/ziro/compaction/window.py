@@ -141,8 +141,16 @@ def target_tokens(
     model: str | None = None,
     provider: str | None = None,
 ) -> int:
-    """Low-water mark: drop oldest messages until the retained request is under this."""
-    return int(usable_input_budget(window, cfg, model, provider) * cfg.target_pct)
+    """Low-water mark: drop oldest messages until the retained request is under this.
+
+    When ``absolute_trigger_cap`` clamps the trigger, the target scales with it
+    (same target/trigger ratio). Left at the window percentage it sat far above
+    a small cap, so compaction fired every turn and dropped nothing."""
+    pct_target = int(usable_input_budget(window, cfg, model, provider) * cfg.target_pct)
+    if cfg.absolute_trigger_cap:
+        trig = trigger_tokens(window, cfg, model, provider)
+        return min(pct_target, int(trig * cfg.target_pct / cfg.trigger_pct))
+    return pct_target
 
 
 # --- F16 Context Progress Bar: a read-only budget snapshot for the TUI meter. ---

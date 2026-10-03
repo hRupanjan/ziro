@@ -1,8 +1,10 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
+import asyncio
 import json
 import random
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
 from langchain_core.messages import SystemMessage
@@ -12,7 +14,8 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 from ziro.agents_md import load_agents_md
-from ziro.graph.state import AgentState
+# STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
+from ziro.graph.state import STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice  # noqa: F401
 from ziro.memory.store import load_memories
 from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
@@ -34,6 +37,7 @@ _HARD_BUDGET_NUDGE = (
 # Pause before each re-call after a *returned* model failure. An immediate retry
 # was seen failing the same way 4s later, so give the provider time to recover.
 _RETURNED_FAILURE_BACKOFF_S = (2.0, 5.0)
+
 
 
 def _schema_bytes(tools: list) -> int:
@@ -154,6 +158,16 @@ def _strip_malformed_thinking(messages: list) -> list:
                 m = m.model_copy(update={"content": kept})
         out.append(m)
     return out
+
+
+def _in_persistent_shell(config: RunnableConfig, args: dict) -> bool:
+    """Whether this run_shell call lands in the thread's persistent bash session
+    without an explicit cwd, i.e. in whatever directory an earlier call left."""
+    if args.get("cwd") or args.get("background"):
+        return False
+    from ziro.tools.shell import _SESSIONS
+
+    return (config.get("configurable") or {}).get("thread_id") in _SESSIONS
 
 
 def _pair_tool_calls(messages: list) -> list:
@@ -433,6 +447,10 @@ def make_agent_node(
 
         # Strip malformed empty AI messages (persisted from prior API errors) so they
         # don't corrupt the conversation history sent to the provider.
+        # Step-limit notices (runner._recursion_limited_result) stay in the thread
+        # for the user and evals but never reach the model: a model that saw two
+        # of them in its own voice ended the next turn by writing a third, stopping
+        # work it had steps left for.
         clean_messages = [
             m
             for m in state["messages"]
@@ -441,6 +459,7 @@ def make_agent_node(
                 and not getattr(m, "content", None)
                 and not getattr(m, "tool_calls", None)
             )
+            and not is_step_limit_notice(m)
         ]
         # Native Anthropic STRICTLY requires every tool_use block to be answered by a
         # tool_result immediately after. An orphaned tool_call — an interrupted or
@@ -721,6 +740,56 @@ def make_dynamic_tool_node(
                 decision = apply_mode(
                     _perm_policy, spec, qname, source,
                     set(state.get("tool_permissions", [])), durable_grants, tuple(mut))
+                # Git overlay: a shell that may run git may also lose work with it.
+                # Destructive git asks every time; a commit asks once per thread.
+                # `auto` mode (no confirmation) skips it in every front-end.
+                git_kind = None
+                grant_key = qname
+                ask_reason: str | None = None
+                ask_options: list[str] | None = None
+                if (decision.action != "deny" and spec.preset != "auto"
+                        and qname.endswith(":run_shell")):
+                    from ziro.core.paths import resolve_workspace_root
+                    from ziro.permissions.git import (
+                        COMMIT_GRANT_SUFFIX,
+                        branch_checker,
+                        classify_git,
+                        script_reader,
+                    )
+                    from ziro.permissions.models import PermissionDecision
+
+                    git_cwd = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+                    if args.get("cwd"):
+                        git_cwd = git_cwd / str(args["cwd"])
+                    # Script reads and the branch lookup are blocking I/O: keep
+                    # them off the event loop the TUI shares.
+                    git_kind = await asyncio.to_thread(
+                        classify_git,
+                        str(args.get("command", "")),
+                        script_reader(config, args.get("cwd")),
+                        # A persistent bash session keeps its own cwd (an
+                        # earlier `cd` elsewhere), so the branch would be
+                        # looked up in the wrong repo: no exemption there.
+                        None if _in_persistent_shell(config, args) else branch_checker(git_cwd),
+                    )
+                    if git_kind == "commit":
+                        grant_key = qname + COMMIT_GRANT_SUFFIX
+                        granted = (
+                            set(state.get("tool_permissions", []))
+                            | set(state_update.get("tool_permissions", []))
+                            | durable_grants
+                        )
+                        if grant_key not in granted:
+                            decision = PermissionDecision(
+                                action="ask", reason="git commit", scope="thread")
+                            ask_reason = ("Approve git commit (remembered for this "
+                                          f"thread): {qname}")
+                    elif git_kind == "destructive":
+                        decision = PermissionDecision(
+                            action="ask", reason="git command can discard work", scope="once")
+                        ask_reason = ("This git command can discard or rewrite work. "
+                                      f"Approve to run it once: {qname}")
+                        ask_options = ["allow", "deny"]
                 if decision.action == "deny":
                     out_messages.append(
                         ToolMessage(
@@ -737,7 +806,19 @@ def make_dynamic_tool_node(
                     # auto-denies (fail-closed) so a single-shot run never hangs.
                     from ziro.graph.interrupts import request_permission
 
-                    resp = request_permission(qname, redact_args(args))
+                    shown = redact_args(args)
+                    if git_kind is not None:
+                        from ziro.core.paths import resolve_workspace_root
+                        from ziro.permissions.git import change_summary
+
+                        ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+                        # Two git subprocesses: off the event loop, so a stuck
+                        # git can't stall the turn (or the TUI's loop).
+                        summary = await asyncio.to_thread(
+                            change_summary, ws / str(args.get("cwd") or "."))
+                        shown = {**shown, "uncommitted_changes": summary}
+                    resp = request_permission(
+                        qname, shown, reason=ask_reason, options=ask_options)
                     approved = resp.action in ("allow", "allow_always")
                     if not approved:
                         out_messages.append(
@@ -759,15 +840,18 @@ def make_dynamic_tool_node(
                     # Persist the grant per the chosen scope. "allow_always" →
                     # durable store; otherwise honor the policy's default thread
                     # scope so the rest of the thread skips the prompt.
-                    if resp.action == "allow_always" and _perm_store is not None:
+                    # A destructive git approval is for this one call, never kept.
+                    if git_kind == "destructive":
+                        pass
+                    elif resp.action == "allow_always" and _perm_store is not None:
                         from ziro.permissions.store import save_durable_grant
 
-                        save_durable_grant(_perm_store, perm_user, perm_agent, qname)
-                        durable_grants.add(qname)
+                        save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
+                        durable_grants.add(grant_key)
                     elif decision.scope == "thread":
                         state_update.setdefault("tool_permissions", [])
-                        if qname not in state_update["tool_permissions"]:
-                            state_update["tool_permissions"].append(qname)
+                        if grant_key not in state_update["tool_permissions"]:
+                            state_update["tool_permissions"].append(grant_key)
 
             # ── pre_tool hook (deny / modify / interrupt) ──
             hook_cfg = {

@@ -48,11 +48,11 @@ ziro upgrade [--version v|--list|--rollback]  # build the release in ~/.ziro/ver
 ziro config doctor [--json] [--project DIR]  # every problem in every config file Ziro reads (exit 1 on errors)
 python -m app.main --user <U>                          # start chat (Textual TUI on a TTY; rich REPL otherwise)
 python -m app.main --user <U> --agent <A>              # start with a specific agent
-python -m app.main --user <U> --flavour <F>            # scope to a flavour (chat|research|safe|engineering)
+python -m app.main --user <U> --flavour <F>            # scope to a flavour (chat|development|engineering|research|safe)
 python -m app.main --user <U> --thread <T>             # resume session
 python -m app.main --user <U> --no-tui                 # force plain rich REPL (F12)
 python -m app.main --user <U> --voice                  # push-to-talk voice I/O (F11; needs voice_policy.yaml)
-python -m app.main --user <U> -p "<MSG>" [--json]      # F12 headless: one turn → reply (bare -p reads stdin)
+python -m app.main --user <U> -p "<MSG>" [--json]      # F12 headless: one turn → reply (bare -p reads stdin); exit 3 = step limit
 python -m app.cli.chat_once --user <U> --message <MSG> [--agent <A>] [--json]   # single-shot
 python -m app.cli.chat_once --user <U> --agent <A> --message <MSG> --submit     # F13: enqueue bg job
 python -m app.cli.chat_once --user <U> --status <JOB_ID|all>                     # F13: poll / list jobs
@@ -70,6 +70,7 @@ python -m app.cli.show_graph               # visualize graph (ASCII; --format me
 python -m app.tui.demo                     # scripted TUI demo (torch-free); textual serve for live browser demo
 mypy .                                     # type check
 uv run pytest tests/e2e -m e2e             # local-only PTY e2e (shell-use + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
+uv run pytest tests/e2e/test_coding_agent.py -m e2e -n 4   # coding-agent regressions (-p + TUI); ZIRO_E2E_PROVIDERS=openrouter,OpenCode, ZIRO_E2E_REPEAT=N
 ZIRO_E2E_BIN=installed uv run pytest tests/e2e -m e2e   # same, against the installed `ziro` on PATH (default: this checkout via uv run)
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
 docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optional SearXNG; F10 sandbox image
@@ -169,7 +170,10 @@ persona + running compaction summary into the system prompt each call.
 - **Shipped agents**: `default` (autonomous Generalist; `web_search`+`fs_write` core, HITL-gated
   writes/shell), `researcher` (host shell + web, autonomous). Flavour teams: **engineering** `product_manager`/
   `architect` (read-only: `permissions.yaml` denies `fs_write:*`+`shell:*`) + `coder` (full autonomous
-  build); **research** `analyst` (autonomous host shell) + `writer` (shell denied, writes allowed).
+  build); **development** = the same team opening on `coder` (the coding-agent flavour; engineering opens
+  on the PM, who cannot write); **research** `analyst` (autonomous host shell) + `writer` (shell denied,
+  writes allowed). `coder` ships `tools.recursion_limit: 400` (the per-turn step bound; unset = 80,
+  `ZIRO_RECURSION_LIMIT` overrides) with round budgets 150/190 and `child_recursion_count_default: 120`.
 - **Gotcha — `agents/solver/` and `agents/tester/` are NOT agents.** They are `enabled: false` config-only
   folders that exist so the same-named *subagents* resolve a `permissions.yaml` through the layer walk
   (subagent profiles have `config_dir=None`, but per-file resolution still checks `agents/<id>/<file>`).
@@ -239,6 +243,13 @@ Background execution is one tool per surface, not a foreground/background pair.
 birth, then either return a handle or await it up to `timeout_s`. Read and stop
 any run with `read_shell` / `kill_shell` and `read_subagent` / `kill_subagent`,
 whether or not it was started in the background.
+
+**`-p` behaves like the TUI** (`TurnRunner(tui_parity=True)` from `print_once`): it sets
+`configurable["interactive"]`, so runs detach and escalate exactly as in the TUI, and after the
+turn `_drain_background` runs the same `auto_reinvoke` follow-up turn the TUI injects. Trusted
+plugins stay active and a turn awaits the in-flight MCP connect in both front-ends. Only an `ask`
+differs (no human, so denied; `--mode auto` is the no-confirmation analog). The "headless" rules
+below now apply to **unattended queue jobs** (`WorkerPool`, `interactive=False`, no parity).
 
 Routing is config-first. `shell_policy.background` and
 `subagent_policy.background` take `auto | always | never`: `auto` honors the
@@ -317,6 +328,9 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
 - **Custom providers** (`ziro/llm/custom.py`): user labels in `~/.ziro/custom_providers.json`
   (`{style: openai|anthropic, base_url, headers, models}`), each minted as a first-class `ProviderSpec`
   reusing the native adapter named by `style`. Tolerant — bad entry/collision skipped, never fatal.
+  A header value may hold `{thread_id}` (`{session_id}`): the OpenAI/Anthropic adapters fill it per
+  request from the call's thread id (`adapter.split_session_headers`/`session_headers`). opencode.ai
+  endpoints get `x-opencode-session` by default (else 400 MissingSessionID).
 - **`ziro/core/config.py`** stays a thin wrapper: `get_llm()`/`get_agent_llm()`/`get_summary_llm()`/
   `get_reflection_llm()` resolve env precedence + `profile.provider`, then delegate to `build_adapter`.
   Global default `ZIRO_LLM_PROVIDER` (unknown→openrouter). Cross-provider knobs `ZIRO_*`
@@ -329,7 +343,9 @@ Graph is provider-agnostic. Top level = cross-provider infra only; each provider
 
 ## Context compaction (`ziro/compaction/`, `compaction_policy.yaml`)
 
-`compaction` node runs once/turn at a clean boundary (between input_guard and agent). If the whole request
+`compaction` node runs at turn entry (between input_guard and agent) AND after any tool round that pushed
+the request over the trigger (`tools` routes to it via `needs_compaction`; the latest human message is
+pinned, so a long single turn compacts its own earlier rounds). If the whole request
 (system+summary+tool schemas+messages) exceeds `trigger_pct` of the usable input budget, it picks an
 orphan-safe split, folds the dropped span into a **running summary** (rides in the system prompt via
 `AgentState.running_summary`, survives trim + `--thread` resume), emits `RemoveMessage`. `keep_recent_min`
@@ -473,7 +489,15 @@ thrash detection across textually-different commands). No-hook registry = zero p
 Gates every tool call, wired as a `pre_tool` hook. `permissions.yaml`: `enabled`, `default_action`
 (allow|deny|ask), `deny`/`ask`/`allow` globs over qualified names, `dangerous_default_deny=["shell:*"]`,
 `remember_default_scope`. `deny`→error ToolMessage; `ask`→HITL interrupt (TUI `ApprovalModal` / REPL /
-`chat_once` auto-deny). Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
+`chat_once` auto-deny). **Git overlay** (`permissions/git.py`, applied in `nodes.py` after `apply_mode`):
+a `*:run_shell` command is classified; destructive git (stash, reset --hard, checkout/restore of
+paths, clean, rebase, commit --amend, branch -D, push) asks EVERY time, never remembered; a plain
+commit asks once per thread under grant key `shell:run_shell#git-commit`. Splitting is quote-aware
+(both POSIX and Windows tokenizing, riskier wins); script files named in the command and inline
+`bash -c`/`python -c` code, `$(...)`, eval and wrappers are classified too; subcommands are an
+ALLOWLIST (unknown = an alias = asks); a `git <subcommand>` word inside any other command asks;
+`checkout <existing local branch>` is safe via `branch_checker` only as a lone command (TOCTOU). Classification runs in `asyncio.to_thread`. The prompt carries `git status` +
+`diff --stat` (or says it is unavailable). `auto` mode skips it. A backstop, not exhaustive. Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
 `redact_args`), `hook.py`, `store.py` (durable grants), `mode.py` (execution-mode overlay), `validate.py`.
 
 ## HITL interrupts (F06/F07/clarify) — one shared module
@@ -545,8 +569,8 @@ explicitly trusted** — the security spine.
   (`merge_plugin_mcp_servers`; http/sse safe, stdio inert unless trusted), hooks (CC→ziro event map, gated
   at fold time in `graph.py::_fold_plugin_hooks`).
 - **Trust** `ziro/core/trust.py` — keyed `plugin_id + content-hash` (file edit → hash drift → auto-revoke).
-  Gate `plugin_dangerous_allowed(...)` **force-inert under `ZIRO_STRICT_SECURITY` or headless**
-  (fail-closed). `consent.py` manifest.
+  Gate `plugin_dangerous_allowed(...)` **force-inert under `ZIRO_STRICT_SECURITY` or an unattended
+  queue job** (fail-closed); a `-p` run honors recorded trust like the TUI (`TurnRunner._plugins_headless`). `consent.py` manifest.
 - **Installer** `installer.py` `stage()`→`commit(decision)` (`install`/`safe_only`/`cancel`); ledger
   `<USER_ROOT>/plugins/installed.json`. Never raises. `/plugins install <src> [ref]` is staged→confirm
   (`/plugins confirm [safe]`/`cancel`), then live hot-load (skills reindex + `McpManager.sync_servers()` +
