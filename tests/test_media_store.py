@@ -84,3 +84,15 @@ def test_clear_thread_rejects_dot_only_segments():
     media_store.clear_thread(".")
     assert media_store.get(k2) == b"b"
     assert media_store.media_root().parent.exists()
+
+
+async def test_delete_thread_removes_media(monkeypatch):
+    from ziro.memory import checkpointer
+    key = media_store.put(b"x", ".png", "gone")
+    monkeypatch.setattr("ziro.state.threads_index.delete_entry", lambda tid: True)
+
+    class _Saver:
+        async def adelete_thread(self, tid): return None
+
+    assert await checkpointer.delete_thread("gone", checkpointer=_Saver()) is True
+    assert media_store.get(key) is None

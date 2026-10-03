@@ -47,6 +47,10 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
     except Exception:  # noqa: BLE001 — best-effort purge, never fatal
         pass
 
+    from ziro.io.media_store import clear_thread
+
+    clear_thread(thread_id)  # @ref / read_file media for this thread
+
     from ziro.state.threads_index import delete_entry
 
     return delete_entry(thread_id)
