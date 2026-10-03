@@ -83,3 +83,26 @@ async def test_followup_after_all_tool_messages(tools):
     follow = msgs[2]
     assert follow.additional_kwargs[MEDIA_FOLLOWUP] is True
     assert [b["ziro_name"] for b in follow.content[1:]] == ["a.png", "b.png"]
+
+
+def _root():
+    return make_fs_tools.__globals__["WORKSPACE_ROOT"]
+
+
+def test_gitignored_image_refused_without_artifact(tools):
+    root = _root()
+    (root / ".gitignore").write_text("secret_shots/\n")
+    (root / "secret_shots").mkdir()
+    (root / "secret_shots" / "a.png").write_bytes(_PNG)
+    fresh = {t.name: t for t in make_fs_tools(FsConfig())}
+    msg = _call(fresh["read_file"], {"path": "secret_shots/a.png"})
+    assert "refused" in msg.content and msg.artifact is None
+
+
+def test_deny_listed_image_refused_without_artifact(tools):
+    root = _root()
+    (root / "private").mkdir()
+    (root / "private" / "a.png").write_bytes(_PNG)
+    fresh = {t.name: t for t in make_fs_tools(FsConfig(deny_paths=["private"]))}
+    msg = _call(fresh["read_file"], {"path": "private/a.png"})
+    assert "refused" in msg.content and msg.artifact is None
