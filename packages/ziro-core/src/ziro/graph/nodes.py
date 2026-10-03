@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from langgraph.errors import GraphBubbleUp
@@ -15,7 +15,8 @@ from langgraph.store.base import BaseStore
 
 from ziro.agents_md import load_agents_md
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.state import REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.io.media import is_media_block
 from ziro.io.media_filter import prepare_for_model
 from ziro.llm.capabilities import mark_rejected
 from ziro.memory.store import load_memories
@@ -719,6 +720,7 @@ def make_dynamic_tool_node(
             return {"messages": []}
 
         out_messages: list = []
+        media_artifacts: list[dict[str, object]] = []
         state_update: dict = {}
 
         # F06: fetch durable allow-always grants once per turn (one store.search),
@@ -1019,6 +1021,20 @@ def make_dynamic_tool_node(
                         tool_call_id=call_id,
                     )
                 )
+                art = getattr(result, "artifact", None)
+                if isinstance(art, dict) and is_media_block(art):
+                    media_artifacts.append(art)
+
+        if media_artifacts:
+            # One user-role message AFTER every ToolMessage of the round: OpenAI
+            # needs tool results contiguous after the tool-calling message, and
+            # tool-result media is not portable across providers.
+            out_messages.append(
+                HumanMessage(
+                    content=[{"type": "text", "text": "Media returned by read_file:"}, *media_artifacts],
+                    additional_kwargs={MEDIA_FOLLOWUP: True},
+                )
+            )
 
         if state_update:
             return Command(update={**state_update, "messages": out_messages})

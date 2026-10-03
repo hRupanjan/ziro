@@ -90,7 +90,9 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     if fcfg.enabled:
         from ziro.fs.tools import make_fs_tools
 
-        for t in make_fs_tools(fcfg):
+        for t in make_fs_tools(
+            fcfg, profile.load_attachment_config() if profile is not None else None
+        ):
             registry.register(t, "fs")
         # F27: mutating file tools under a SEPARATE "fs_write" namespace so the F06
         # permission gate can `ask` (HITL) on writes while reads stay `allow`.

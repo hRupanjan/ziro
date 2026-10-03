@@ -26,7 +26,7 @@ import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import pathspec
 from langchain_core.runnables import RunnableConfig
@@ -34,6 +34,10 @@ from langchain_core.tools import InjectedToolArg, tool
 
 from ziro.core.paths import WORKSPACE_ROOT
 from ziro.fs.models import FsConfig
+from ziro.io.media import MEDIA_KINDS, classify, describe, format_size, skill_hint
+
+if TYPE_CHECKING:
+    from ziro.io.attachments import AttachmentConfig
 
 
 class _GitignoreOracle:
@@ -206,23 +210,18 @@ def _match_eol(existing: str, incoming: str) -> str:
     return incoming
 
 
-def make_fs_tools(cfg: FsConfig) -> list:
+def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> list:
     """Build the cross-platform fs tools (read_file, grep, glob_files) bound to ``cfg``."""
+    from ziro.io.attachments import AttachmentConfig, media_block
+
+    acfg = attach_cfg or AttachmentConfig()
 
     def _gitignore() -> _GitignoreOracle | None:
         return _GitignoreOracle(WORKSPACE_ROOT.resolve()) if cfg.respect_gitignore else None
 
-    @tool
-    def read_file(
-        path: str,
-        offset: int | None = None,
-        limit: int | None = None,
-        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    def _read_text(
+        path: str, offset: int | None, limit: int | None, config: RunnableConfig | None
     ) -> str:
-        """Read a UTF-8 text file from the project and return numbered lines
-        (``lineno\\tline``). ``offset`` is the 1-based first line (default 1);
-        ``limit`` caps the number of lines returned. Use to inspect source,
-        configs, or docs by path relative to the project root."""
         tid, ws = _turn_ctx(config)
         target, reason = _resolve(path, cfg, tid, ws)
         if target is None:
@@ -234,7 +233,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
             return f"[refused: gitignored file (listable, not readable): {path}]"
         raw = target.read_bytes()[: cfg.max_read_bytes]
         if _looks_binary(raw[:1024]):
-            return f"[binary file not shown: {path}]"
+            return f"[binary file: {path}]"
         text = raw.decode("utf-8", "replace")
         lines = text.splitlines()
         start = max(1, offset or 1)
@@ -250,6 +249,41 @@ def make_fs_tools(cfg: FsConfig) -> list:
         if not numbered:
             return f"[empty file: {path}]"
         return numbered
+
+    @tool(response_format="content_and_artifact")
+    def read_file(
+        path: str,
+        offset: int | None = None,
+        limit: int | None = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    ) -> tuple[str, dict[str, object] | None]:
+        """Read a file from the project. Text files return numbered lines
+        (``lineno\tline``); ``offset`` is the 1-based first line (default 1),
+        ``limit`` caps the lines returned. Images, audio, video and PDFs are
+        attached for you to see when your model accepts them. Paths are relative
+        to the project root."""
+        tid, ws = _turn_ctx(config)
+        target, _reason = _resolve(path, cfg, tid, ws)
+        if target is None or not target.is_file():
+            return _read_text(path, offset, limit, config), None
+        gi = _gitignore()
+        if gi is not None and gi.ignored(target):
+            return _read_text(path, offset, limit, config), None
+        kind = classify(target)
+        if kind in MEDIA_KINDS:
+            if not tid:
+                return f"[{kind} file: {path}; media needs a thread context]", None
+            root = WORKSPACE_ROOT.resolve()
+            name = target.relative_to(root).as_posix() if target.is_relative_to(root) else path
+            block, note = media_block(target, name, kind, tid, acfg)
+            if block is None:
+                return f"[{note}]", None
+            return f"[{describe(block)}, attached below]", block
+        if kind == "binary":
+            hint = skill_hint(target.name)
+            tail = f" Use the {hint} skill to read it." if hint else ""
+            return f"[binary file: {path}, {format_size(target.stat().st_size)}.{tail}]", None
+        return _read_text(path, offset, limit, config), None
 
     @tool
     def grep(
@@ -373,6 +407,8 @@ def make_fs_tools(cfg: FsConfig) -> list:
         # anything resolving outside the project root is dropped.
         matches: list[tuple[Path, float]] = []
         for rel in _glob.glob(pattern, root_dir=base, recursive=True, include_hidden=True):
+            if any(part in cfg.ignore_dirs for part in Path(rel).parts[:-1]):
+                continue  # same pruning grep does: no .venv / node_modules noise
             p = base / rel
             try:
                 real = p.resolve()
