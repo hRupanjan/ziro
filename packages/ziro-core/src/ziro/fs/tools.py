@@ -333,9 +333,15 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
                     if glob and not fnmatch.fnmatch(fn, glob):
                         continue
                     fp = Path(dirpath) / fn
-                    if _denied_component(fp, cfg) is not None:
+                    try:
+                        real = fp.resolve()  # read_bytes follows symlinks: check the target too
+                    except OSError:
+                        continue
+                    if cfg.confine and not real.is_relative_to(root):
+                        continue
+                    if _denied_component(fp, cfg) is not None or _denied_component(real, cfg) is not None:
                         continue  # never read secrets / policy / git
-                    if gi is not None and gi.ignored(fp):
+                    if gi is not None and (gi.ignored(fp) or gi.ignored(real)):
                         continue  # gitignored → skipped by grep (never read)
                     yield fp
 
@@ -350,7 +356,8 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
                 continue
             if _looks_binary(data[:1024]):
                 continue
-            rel = fp.resolve().relative_to(root).as_posix()
+            real = fp.resolve()
+            rel = (real.relative_to(root) if real.is_relative_to(root) else real).as_posix()
             n = 0
             for i, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
                 if rx.search(line):
