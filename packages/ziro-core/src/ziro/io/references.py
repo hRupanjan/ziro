@@ -33,14 +33,21 @@ def _to_ref(raw: str, fs_cfg: FsConfig) -> tuple[Ref | None, str]:
 
     if is_scratch_uri(raw):
         return None, ""
-    target, reason = resolve_project_path(raw, fs_cfg)
-    if target is None:
-        return None, reason
-    if not target.exists():
+    try:
+        target, reason = resolve_project_path(raw, fs_cfg)
+        if target is None:
+            # Only a path the user really wrote (it exists) earns a refusal;
+            # anything else stays literal prose, no notice.
+            p = Path(raw)
+            return None, reason if (p if p.is_absolute() else WORKSPACE_ROOT / p).exists() else ""
+        if not target.exists():
+            return None, ""
+        if is_gitignored(target, fs_cfg):
+            return None, f"[refused: gitignored path: {raw}]"
+        root = WORKSPACE_ROOT.resolve()
+        rel = (target.relative_to(root) if target.is_relative_to(root) else target).as_posix() or "."
+    except (OSError, ValueError):  # NUL bytes, invalid Windows chars, odd tokens
         return None, ""
-    if is_gitignored(target, fs_cfg):
-        return None, f"[refused: gitignored path: {raw}]"
-    rel = target.relative_to(WORKSPACE_ROOT.resolve()).as_posix() or "."
     return Ref(rel=rel, path=target, kind=classify(target)), ""
 
 

@@ -118,3 +118,18 @@ def test_attach_refuses_gitignored_inside_project(ws):
 def test_attach_missing(ws):
     refs, notes = references.resolve_attach(["nope.png"], FsConfig())
     assert refs == [] and notes == ["--attach nope.png: file not found"]
+
+
+def test_confine_off_absolute_outside_root_does_not_raise(ws, tmp_path):
+    out = tmp_path / "outside.txt"
+    out.write_text("x")
+    refs, _ = references.parse_refs(f"look at @{out.as_posix()}", 20, FsConfig(confine=False))
+    assert [r.rel for r in refs] == [out.resolve().as_posix()]
+
+
+def test_nul_byte_token_returns_nothing(ws):
+    assert _parse("@a\x00b") == ([], [])
+
+
+def test_nonexistent_escape_tokens_stay_literal(ws):
+    assert _parse("ping @/team and @../nope") == ([], [])
