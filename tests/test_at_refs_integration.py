@@ -6,7 +6,7 @@ import base64
 from unittest.mock import MagicMock
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 
@@ -69,4 +69,5 @@ async def test_image_on_text_only_model_is_stubbed():
     blocks = [b for m in sent if isinstance(m.content, list) for b in m.content]
     assert any(b.get("type") == "text" and "not sent: model has no image input" in b.get("text", "")
                for b in blocks)
-    assert not any("base64" in b for b in blocks)
+    assert not any("base64" in str(b) for b in blocks)
+    assert not any(b.get("type") in ("image", "image_url", "video_url", "file", "audio") for b in blocks)
