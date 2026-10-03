@@ -879,7 +879,7 @@ class ZiroTUI(App):
                     log.add_user(extract_text(m.content))
                     names = [r["rel"] for r in m.additional_kwargs.get("ziro_refs") or []]
                     if isinstance(m.content, list):
-                        names += [str(b["ziro_name"]) for b in m.content if is_media_block(b)]
+                        names += [str(b["ziro_name"]) for b in m.content if isinstance(b, dict) and is_media_block(b)]
                     if names:
                         log.write(f"[dim]attached: {markup_escape(', '.join(names))}[/dim]")
             elif isinstance(m, AIMessage):
