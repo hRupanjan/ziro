@@ -85,6 +85,7 @@ def extract_text(content) -> str:
 
 MEDIA_FOLLOWUP = "ziro_media_followup"  # media a tool returned, re-attached user-side
 REF_INLINE = "ziro_ref_inline"  # @refs inlined for an agent without fs tools
+REF_EXPAND = "ziro_ref_expand"  # AI tool-call message that reads @refs before the first agent turn
 _SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE)
 
 
@@ -95,6 +96,20 @@ def is_synthetic_human(m: object) -> bool:
         return False
     ak = getattr(m, "additional_kwargs", None) or {}
     return any(ak.get(t) for t in _SYNTHETIC_HUMAN_TAGS)
+
+
+def is_turn_start(messages: list[BaseMessage]) -> bool:
+    """True when no real AI reply exists since the last real user message.
+
+    AIMessages tagged REF_EXPAND (the @ref pre-read) do not count, so pre_turn
+    still fires on turns that begin with a ref expansion."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.type == "human" and not is_synthetic_human(m):
+            return not any(
+                x.type == "ai" and not x.additional_kwargs.get(REF_EXPAND) for x in messages[i + 1 :]
+            )
+    return False
 
 
 def collect_turn_reply(messages: list[BaseMessage]) -> str:

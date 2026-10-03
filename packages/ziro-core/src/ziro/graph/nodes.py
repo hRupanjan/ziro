@@ -15,7 +15,7 @@ from langgraph.store.base import BaseStore
 
 from ziro.agents_md import load_agents_md
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.state import STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human  # noqa: F401
+from ziro.graph.state import STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.memory.store import load_memories
 from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
@@ -280,7 +280,7 @@ def make_agent_node(
         if not any(getattr(m, "type", None) == "ai" for m in msgs):
             runner.run(HookEvent.session_start, _hook_ctx(HookEvent.session_start))
         # pre_turn: this agent entry directly follows a human message (not a tool re-entry).
-        if msgs and getattr(msgs[-1], "type", None) == "human" and not is_synthetic_human(msgs[-1]):
+        if is_turn_start(msgs):
             runner.run(HookEvent.pre_turn, _hook_ctx(HookEvent.pre_turn))
 
         active = registry.get(state.get("active_tools", []))
