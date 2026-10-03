@@ -1,0 +1,33 @@
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+from ziro.graph.nodes import tool_round_count
+from ziro.graph.state import MEDIA_FOLLOWUP, collect_turn_reply, is_synthetic_human
+
+
+def test_tags_are_synthetic():
+    for tag in ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, "ziro_ref_inline"):
+        assert is_synthetic_human(HumanMessage(content="x", additional_kwargs={tag: True}))
+    assert not is_synthetic_human(HumanMessage(content="real"))
+    assert not is_synthetic_human(AIMessage(content="x"))
+
+
+def test_collect_turn_reply_spans_media_followup():
+    msgs = [
+        HumanMessage(content="look at it"),
+        AIMessage(content="Reading the image.", tool_calls=[{"name": "read_file", "args": {}, "id": "1"}]),
+        ToolMessage("[image a.png ... attached below]", tool_call_id="1"),
+        HumanMessage(content=[{"type": "text", "text": "media"}], additional_kwargs={MEDIA_FOLLOWUP: True}),
+        AIMessage(content="It is a cat."),
+    ]
+    assert collect_turn_reply(msgs) == "Reading the image.\n\nIt is a cat."
+
+
+def test_tool_round_count_skips_followup():
+    msgs = [
+        HumanMessage(content="go"),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {}, "id": "1"}]),
+        ToolMessage("x", tool_call_id="1"),
+        HumanMessage(content="m", additional_kwargs={MEDIA_FOLLOWUP: True}),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {}, "id": "2"}]),
+    ]
+    assert tool_round_count(msgs) == 2

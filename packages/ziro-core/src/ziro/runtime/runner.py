@@ -1139,9 +1139,11 @@ class TurnRunner:
         # Count this turn's tool rounds (AI messages with tool calls since the last
         # human message). The old notice blamed a repeated approach, which was
         # false for steady long work (a 20-module fix was cut at module 12).
+        from ziro.graph.state import is_synthetic_human
+
         rounds = 0
         for m in reversed(messages):
-            if getattr(m, "type", None) == "human":
+            if getattr(m, "type", None) == "human" and not is_synthetic_human(m):
                 break
             if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
                 rounds += 1

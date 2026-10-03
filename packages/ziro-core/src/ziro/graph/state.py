@@ -83,6 +83,20 @@ def extract_text(content) -> str:
     return str(content)
 
 
+MEDIA_FOLLOWUP = "ziro_media_followup"  # media a tool returned, re-attached user-side
+REF_INLINE = "ziro_ref_inline"  # @refs inlined for an agent without fs tools
+_SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE)
+
+
+def is_synthetic_human(m: object) -> bool:
+    """A user-role message the graph injected, not something the user typed.
+    Every "latest real user message" scan must skip these."""
+    if getattr(m, "type", None) != "human":
+        return False
+    ak = getattr(m, "additional_kwargs", None) or {}
+    return any(ak.get(t) for t in _SYNTHETIC_HUMAN_TAGS)
+
+
 def collect_turn_reply(messages: list[BaseMessage]) -> str:
     """Assemble the user-visible reply from *all* assistant text produced this turn.
 
@@ -101,7 +115,7 @@ def collect_turn_reply(messages: list[BaseMessage]) -> str:
     """
     start = 0
     for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], HumanMessage):
+        if isinstance(messages[i], HumanMessage) and not is_synthetic_human(messages[i]):
             start = i + 1
             break
     parts: list[str] = []

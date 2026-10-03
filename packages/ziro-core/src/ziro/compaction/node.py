@@ -28,7 +28,7 @@ from ziro.compaction.models import CompactionConfig
 from ziro.compaction.summarizer import SummarizeFn
 from ziro.compaction.tokenizer import count_request_tokens, count_tokens
 from ziro.compaction.window import target_tokens, trigger_tokens
-from ziro.graph.state import AgentState
+from ziro.graph.state import AgentState, is_synthetic_human
 
 if TYPE_CHECKING:
     from ziro.hooks.runner import HookRunner
@@ -72,7 +72,7 @@ def _snap_boundary(msgs: Sequence[BaseMessage], split: int) -> int:
 def last_human_index(msgs: Sequence[BaseMessage]) -> int:
     """Index of the latest human message (the request being worked on), or -1."""
     for i in range(len(msgs) - 1, -1, -1):
-        if getattr(msgs[i], "type", None) == "human":
+        if getattr(msgs[i], "type", None) == "human" and not is_synthetic_human(msgs[i]):
             return i
     return -1
 

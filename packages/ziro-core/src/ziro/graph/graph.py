@@ -10,7 +10,7 @@ from langgraph.store.base import BaseStore
 from loguru import logger
 
 from ziro.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
-from ziro.graph.state import AgentState, extract_text
+from ziro.graph.state import AgentState, extract_text, is_synthetic_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -189,7 +189,7 @@ def _empty_reply_streak(msgs) -> int:
                 continue
             break
         # Skip the synthetic nudges we injected between empty replies.
-        if (getattr(m, "additional_kwargs", None) or {}).get("reprompt_nudge"):
+        if is_synthetic_human(m):
             continue
         break
     return streak
