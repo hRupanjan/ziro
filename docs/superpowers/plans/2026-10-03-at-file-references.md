@@ -230,7 +230,7 @@ def image_dims(path: Path) -> tuple[int, int] | None:
 
         with Image.open(path) as im:
             return im.size
-    except Exception:  # noqa: BLE001 — dims are a nicety, never fatal
+    except Exception:  # noqa: BLE001: dims are a nicety, never fatal
         return None
 
 
