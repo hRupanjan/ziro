@@ -129,6 +129,26 @@ def _resolve(
     return target, ""
 
 
+def resolve_project_path(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
+    """Public, thread-free ``_resolve`` for user-initiated references: project
+    confinement, deny rules, symlink resolution. ``tmp://`` is not accepted."""
+    return _resolve(path, cfg)
+
+
+def is_denied(target: Path, cfg: FsConfig) -> bool:
+    return _denied_component(target, cfg) is not None
+
+
+def is_gitignored(target: Path, cfg: FsConfig) -> bool:
+    """True when ``target`` (file or directory) is gitignored. A directory is
+    tested through a child path so dir-only patterns (``build/``) match."""
+    if not cfg.respect_gitignore:
+        return False
+    oracle = _GitignoreOracle(WORKSPACE_ROOT.resolve())
+    probe = target / "_" if target.is_dir() else target
+    return oracle.ignored(probe)
+
+
 def _missing_file(path: str, target: Path, cfg: FsConfig) -> str:
     """The no-such-file error, plus near-named siblings. A bare miss left the
     agent guessing (a live eval reached for the shell to `ls` the folder)."""
