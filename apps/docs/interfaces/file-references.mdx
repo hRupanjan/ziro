@@ -125,4 +125,4 @@ Anything Ziro skips, refuses, or downgrades produces a notice:
 | `max_refs_per_turn` | `20` | References expanded per message |
 | `max_bytes` | image `4000000`, audio `10000000`, video `20000000`, file `20000000` | Raw byte cap per kind. A partial map merges over the defaults |
 
-The legacy `max_image_bytes` field still works and sets the image cap.
+The legacy `max_image_bytes` field is still read at runtime and sets the image cap, but `ziro config doctor` flags it as an unexpected key. Migrate to `max_bytes.image`.
