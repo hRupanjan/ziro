@@ -3589,7 +3589,20 @@ async def test_path_rebuild_failure_does_not_crash(monkeypatch):
             raise OSError("walk failed")
 
         app._path_index = type("I", (), {"paths": [], "stale": lambda s: True, "rebuild": staticmethod(boom)})()
-        app._path_rebuild_running = True
-        app.run_worker(app._rebuild_paths, thread=True, exit_on_error=False)
+        app._project_paths()  # app's own trigger (real run_worker settings)
+        assert app._path_rebuild_running is True
         await pilot.pause(0.5)
         assert app._path_rebuild_running is False
+        assert app.is_running
+
+
+async def test_path_rebuild_tolerates_index_reset_before_worker_runs():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._path_index = None
+        app._path_rebuild_running = True
+        app.run_worker(app._rebuild_paths, thread=True, exit_on_error=True)
+        await pilot.pause(0.5)
+        assert app._path_rebuild_running is False
+        assert app.is_running

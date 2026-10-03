@@ -1240,23 +1240,34 @@ class ZiroTUI(App):
             idx = self._path_index = PathIndex(WORKSPACE_ROOT.resolve(), fs_cfg)
         if idx.stale() and not self._path_rebuild_running:
             self._path_rebuild_running = True
-            self.run_worker(self._rebuild_paths, thread=True, exclusive=False, group="paths")
+            self.run_worker(
+                self._rebuild_paths, thread=True, exclusive=False, group="paths",
+                exit_on_error=False,
+            )
         return idx.paths
 
     def _rebuild_paths(self) -> None:
         # Worker thread: no stdout/stderr here (subprocess output is captured).
-        assert self._path_index is not None
+        idx = self._path_index  # may have been reset (agent switch) since queueing
         try:
-            self._path_index.rebuild()
+            if idx is not None:
+                idx.rebuild()
         except Exception as exc:  # noqa: BLE001 - never crash the TUI from a worker
             from loguru import logger
 
             logger.debug("path index rebuild failed: {}", exc)
-        self.call_from_thread(self._paths_ready)
+        finally:
+            try:
+                self.call_from_thread(self._paths_ready)
+            except RuntimeError:
+                pass  # app already exited
 
     def _paths_ready(self) -> None:
         self._path_rebuild_running = False
-        self.query_one(CommandSuggestions).update_for(self._text_before_cursor())
+        try:
+            self.query_one(CommandSuggestions).update_for(self._text_before_cursor())
+        except Exception:  # noqa: BLE001 - popup not mounted
+            pass
 
     def _apply_suggestion(self, insert: str) -> None:
         """Replace only the @token before the cursor (keeps text before and after)."""
