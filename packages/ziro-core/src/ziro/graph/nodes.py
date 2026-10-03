@@ -14,7 +14,8 @@ from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
 from ziro.agents_md import load_agents_md
-from ziro.graph.state import AgentState
+# STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
+from ziro.graph.state import STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice  # noqa: F401
 from ziro.memory.store import load_memories
 from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
@@ -37,9 +38,6 @@ _HARD_BUDGET_NUDGE = (
 # was seen failing the same way 4s later, so give the provider time to recover.
 _RETURNED_FAILURE_BACKOFF_S = (2.0, 5.0)
 
-# Message-id prefix of the runner's step-limit notice; the agent node leaves
-# these out of the model's input (see the clean_messages filter).
-STEP_LIMIT_NOTICE_PREFIX = "ziro-step-limit-"
 
 
 def _schema_bytes(tools: list) -> int:
@@ -451,7 +449,7 @@ def make_agent_node(
                 and not getattr(m, "content", None)
                 and not getattr(m, "tool_calls", None)
             )
-            and not str(getattr(m, "id", "") or "").startswith(STEP_LIMIT_NOTICE_PREFIX)
+            and not is_step_limit_notice(m)
         ]
         # Native Anthropic STRICTLY requires every tool_use block to be answered by a
         # tool_result immediately after. An orphaned tool_call — an interrupted or
@@ -741,13 +739,26 @@ def make_dynamic_tool_node(
                 ask_options: list[str] | None = None
                 if (decision.action != "deny" and spec.preset != "auto"
                         and qname.endswith(":run_shell")):
-                    from ziro.permissions.git import COMMIT_GRANT_SUFFIX, classify_git
+                    from ziro.core.paths import resolve_workspace_root
+                    from ziro.permissions.git import (
+                        COMMIT_GRANT_SUFFIX,
+                        branch_checker,
+                        classify_git,
+                        script_reader,
+                    )
                     from ziro.permissions.models import PermissionDecision
 
-                    from ziro.permissions.git import script_reader
-
-                    git_kind = classify_git(
-                        str(args.get("command", "")), script_reader(config, args.get("cwd")))
+                    git_cwd = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+                    if args.get("cwd"):
+                        git_cwd = git_cwd / str(args["cwd"])
+                    # Script reads and the branch lookup are blocking I/O: keep
+                    # them off the event loop the TUI shares.
+                    git_kind = await asyncio.to_thread(
+                        classify_git,
+                        str(args.get("command", "")),
+                        script_reader(config, args.get("cwd")),
+                        branch_checker(git_cwd),
+                    )
                     if git_kind == "commit":
                         grant_key = qname + COMMIT_GRANT_SUFFIX
                         granted = (

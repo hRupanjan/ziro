@@ -130,3 +130,48 @@ def test_drain_is_a_no_op_without_auto_reinvoke():
 
     follow, turns = asyncio.run(go())
     assert follow == [] and turns == []
+
+
+def test_print_once_json_describes_every_turn_it_ran(monkeypatch):
+    """Review S4 on PR #124: a cut-off first turn followed by an auto_reinvoke
+    turn must still report recursion_limited (and exit 3), and keep the
+    interrupts of both turns."""
+    import ziro.runtime.runner as R
+
+    first = TurnResult(thread_id="t", agent_id="coder", reply="cut", recursion_limited=True,
+                       interrupted=True, interrupts=[{"kind": "tool_permission", "action": "deny"}])
+    second = TurnResult(thread_id="t", agent_id="coder", reply="follow")
+
+    class _Runner:
+        def __init__(self, *a, **k):
+            self.thread_id = "t"
+            self._subagent_done_sink = None
+
+        def session(self):
+            runner = self
+
+            class _Ctx:
+                async def __aenter__(self):
+                    return runner
+
+                async def __aexit__(self, *exc):
+                    return False
+
+            return _Ctx()
+
+        def make_human(self, text, attach):
+            return text, []
+
+        async def run_turn(self, human, renderer):
+            return first
+
+    async def drain(runner, done):
+        return [second]
+
+    monkeypatch.setattr(R, "TurnRunner", _Runner)
+    monkeypatch.setattr(R, "_drain_background", drain)
+    monkeypatch.setattr(R, "_resolve_headless_mode", lambda a, m: None)
+    out = asyncio.run(R.print_once(user_id="u", message="go", thread_id="t", agent="coder", attach=None))
+    assert out["recursion_limited"] is True and out["interrupted"] is True
+    assert out["interrupts"] == [{"kind": "tool_permission", "action": "deny"}]
+    assert out["reply"] == "cut\n\nfollow"

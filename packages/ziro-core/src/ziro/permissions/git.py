@@ -40,6 +40,12 @@ _SCRIPT_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd"}
 _QUOTED_GIT = re.compile(r"""["'](git\s[^"'\n]+)["']""")
 _GIT_LIST = re.compile(r"""\[\s*["']git["']\s*,([^\]]*)\]""")
 _QUOTED = re.compile(r"""["']([^"']*)["']""")
+# Interpreters whose inline code (`bash -c "..."`, `pwsh -Command "..."`,
+# `python -c "..."`) is classified like a script body.
+_INTERPRETERS = {
+    "bash", "sh", "zsh", "dash", "fish", "pwsh", "powershell", "cmd",
+    "python", "python3", "py", "node", "perl", "ruby",
+}
 
 
 def _segments(command: str, *, posix: bool) -> list[list[str]]:
@@ -77,7 +83,9 @@ def _git_argv(words: list[str]) -> list[str] | None:
     return rest
 
 
-def _classify_argv(argv: list[str]) -> GitKind | None:
+def _classify_argv(
+    argv: list[str], is_branch: "Callable[[str], bool] | None" = None
+) -> GitKind | None:
     if not argv:
         return None
     sub, args = argv[0], argv[1:]
@@ -88,11 +96,14 @@ def _classify_argv(argv: list[str]) -> GitKind | None:
     if sub == "reset":
         return "destructive" if flags & {"--hard", "--merge", "--keep"} else None
     if sub == "checkout":
-        # Creating a branch or detaching is safe. Any other positional may be a
-        # path (`git checkout file.py` restores it from the index, discarding
-        # edits) and a branch name cannot be told apart from a path here, so it
-        # asks: over-asking on a plain branch switch is the safe direction.
+        # Creating a branch or detaching is safe, and so is switching to an
+        # existing local branch (git refuses to clobber local edits). Any other
+        # positional may be a path (`git checkout file.py` restores it from the
+        # index, discarding edits), so it asks.
         if flags & {"-b", "-B", "--orphan", "--detach"} or args == ["-"]:
+            return None
+        if (len(args) == 1 and not args[0].startswith("-")
+                and is_branch is not None and is_branch(args[0])):
             return None
         if flags & {"-f", "--force", "-p", "--patch"} or any(not a.startswith("-") for a in args):
             return "destructive"
@@ -100,9 +111,20 @@ def _classify_argv(argv: list[str]) -> GitKind | None:
     if sub == "restore":
         # `restore --staged` only unstages; restoring the worktree discards edits.
         return None if flags & {"--staged", "-S"} and not flags & {"--worktree", "-W"} else "destructive"
+    if sub == "switch":
+        # Unlike checkout, switch never takes paths and refuses to clobber local
+        # edits unless forced.
+        return "destructive" if flags & {"-f", "--force", "--discard-changes"} else None
+    if sub == "worktree":
+        return "destructive" if args[:1] == ["remove"] and flags & {"-f", "--force"} else None
+    if sub == "submodule":
+        return "destructive" if args[:1] == ["deinit"] and flags & {"-f", "--force"} else None
     if sub == "clean":
         return "destructive" if any(a.startswith("-") and "n" not in a.lstrip("-") and a != "--dry-run" for a in args) else None
-    if sub in {"rebase", "filter-branch", "filter-repo", "update-ref"}:
+    if sub == "rebase":
+        # Abandoning a rebase restores the pre-rebase state, like merge --abort.
+        return None if flags & {"--abort", "--quit"} else "destructive"
+    if sub in {"filter-branch", "filter-repo", "update-ref"}:
         return "destructive"
     if sub == "reflog":
         return "destructive" if args[:1] in (["expire"], ["delete"]) else None
@@ -112,7 +134,7 @@ def _classify_argv(argv: list[str]) -> GitKind | None:
     if sub == "tag":
         return "destructive" if flags & {"-d", "--delete", "-f", "--force"} else None
     if sub == "push":
-        return "destructive"
+        return None if flags & {"--dry-run", "-n"} else "destructive"
     if sub == "commit":
         return "destructive" if "--amend" in flags else "commit"
     return None
@@ -140,14 +162,24 @@ def _script_kinds(text: str) -> set[GitKind]:
     return kinds
 
 
+def _interpreter(words: list[str]) -> bool:
+    name = Path(words[0].strip("\"'")).name.lower() if words else ""
+    for ext in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(ext)
+    return name in _INTERPRETERS or bool(re.fullmatch(r"python3(\.\d+)?", name))
+
+
 def classify_git(
-    command: str, read_script: "Callable[[str], str | None] | None" = None
+    command: str,
+    read_script: "Callable[[str], str | None] | None" = None,
+    is_branch: "Callable[[str], bool] | None" = None,
 ) -> GitKind | None:
     """The riskiest git kind in ``command`` (destructive > commit), or None.
 
     ``read_script`` maps a word of the command to a script file's text (or
     None); every word ending in a script suffix is looked up, and git inside
-    the script counts as if typed on the command line. A backstop, not a
+    the script counts as if typed on the command line. ``is_branch`` tells a
+    local branch from a path for ``git checkout <name>``. A backstop, not a
     boundary: git reached some other way (an alias, a binary) is not seen.
     """
     kinds: set[GitKind] = set()
@@ -164,8 +196,11 @@ def classify_git(
             continue
         for words in segments:
             argv = _git_argv(words)
-            if argv is not None and (kind := _classify_argv(argv)) is not None:
+            if argv is not None and (kind := _classify_argv(argv, is_branch)) is not None:
                 kinds.add(kind)
+            if _interpreter(words):
+                # Scoped to interpreters: `echo "git stash"` stays safe.
+                kinds |= _script_kinds(" ".join(words[1:]))
             if read_script is not None:
                 for w in words:
                     if Path(w.strip("\"'")).suffix.lower() in _SCRIPT_SUFFIXES:
@@ -207,23 +242,40 @@ def script_reader(config: "Mapping[str, Any] | None", cwd: object = None) -> Cal
     return read
 
 
+def _git(cwd: Path, *args: str) -> str | None:
+    """stdout of ``git <args>`` in ``cwd``, or None when git failed (missing
+    git, not a repo, a held index lock, a timeout)."""
+    try:
+        cp = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return cp.stdout.strip() if cp.returncode == 0 else None
+
+
+def branch_checker(cwd: Path) -> Callable[[str], bool]:
+    """An ``is_branch`` for :func:`classify_git`: whether ``name`` is a local
+    branch of the repo at ``cwd``. Any failure reads as "not a branch", so the
+    checkout still asks."""
+    def is_branch(name: str) -> bool:
+        if name.startswith("-"):
+            return False
+        return _git(cwd, "rev-parse", "--verify", "--quiet", f"refs/heads/{name}") is not None
+
+    return is_branch
+
+
 def change_summary(cwd: Path, *, max_chars: int = 600) -> str:
     """``git status --short`` plus ``git diff --stat HEAD`` for the approval
-    prompt, so the user sees what a commit or discard would touch. Best effort:
-    any failure yields a short note instead of raising."""
-    def _run(*args: str) -> str:
-        try:
-            cp = subprocess.run(
-                ["git", *args], cwd=cwd, capture_output=True, text=True,
-                encoding="utf-8", errors="replace", timeout=10,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        return cp.stdout.strip() if cp.returncode == 0 else ""
-
-    status = _run("status", "--short")
-    stat = _run("diff", "--stat", "HEAD")
-    text = "\n".join(p for p in (status, stat) if p) or "(no uncommitted changes found)"
+    prompt, so the user sees what a commit or discard would touch. A failed
+    ``git status`` says so instead of looking like a clean tree."""
+    status = _git(cwd, "status", "--short")
+    if status is None:
+        return "(git status unavailable: not a repository, git missing, or the index is locked)"
+    stat = _git(cwd, "diff", "--stat", "HEAD") or ""
+    text = "\n".join(p for p in (status, stat) if p) or "(no uncommitted changes)"
     if len(text) > max_chars:
         text = text[:max_chars] + "\n[...truncated]"
     return text

@@ -510,3 +510,16 @@ def test_pick_split_counts_the_pinned_message():
     # pinned request also kept, only the last 1 (=10) fits.
     assert pick_split(msgs, cfg, target=60, model="m") == 5
     assert pick_split(msgs, cfg, target=60, model="m", pinned=0) == 10
+
+
+def test_summary_never_carries_the_step_limit_notice():
+    """Review S3 on PR #124: the notice is kept out of the model input, and the
+    compaction summary is the other route into the prompt."""
+    from ziro.compaction.summarizer import _render_transcript
+    from ziro.graph.state import STEP_LIMIT_NOTICE_PREFIX
+
+    msgs = [HumanMessage(content="fix all", id="h"),
+            AIMessage(content="I stopped at the step limit for one turn", id=f"{STEP_LIMIT_NOTICE_PREFIX}1"),
+            HumanMessage(content="continue", id="h2")]
+    out = _render_transcript(msgs)
+    assert "step limit" not in out and "fix all" in out and "continue" in out

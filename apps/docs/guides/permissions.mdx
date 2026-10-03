@@ -29,14 +29,26 @@ every `run_shell` command, even for an agent whose policy allows the shell
 without asking:
 
 - **Commands that can lose work** ask every time, and the approval is never
-  remembered: `git stash`, `reset --hard`, `checkout -- <path>`, `restore`,
-  `clean -f`, `rebase`, `commit --amend`, `branch -D`, `push`, and similar.
+  remembered: `git stash`, `reset --hard`, `checkout <path>`, `restore`,
+  `switch --force`/`--discard-changes`, `clean -f`, `rebase`, `commit --amend`,
+  `branch -D`, `push`, `worktree remove --force`, `submodule deinit -f`, and
+  similar. Switching to an existing local branch with `checkout` or `switch`
+  does not ask.
 - **A plain `git commit`** asks once per thread (or for good, with
   `allow_always`).
 
-The prompt shows `git status` and `git diff --stat`, so you see what the
-command would touch. The `auto` execution mode skips both, in the TUI and in
-`ziro -p --mode auto` alike.
+The check also looks inside scripts the command runs (`bash commit.sh`,
+`python fix.py`) and inline code (`bash -c "..."`, `python -c "..."`). The
+prompt shows `git status` and `git diff --stat`, so you see what the command
+would touch, or says plainly when that could not be read. The `auto`
+execution mode skips both, in the TUI and in `ziro -p --mode auto` alike.
+
+<Warning>
+  This is a backstop, not a sandbox. It recognizes common git commands, but git
+  reached another way (an alias, a wrapper binary, code assembled at run time)
+  is not seen. If an agent must never touch your history, deny `shell:*` for it
+  or run it in a sandbox.
+</Warning>
 
 <Note>
   This page is in progress. The shipped `permissions` section for each agent is

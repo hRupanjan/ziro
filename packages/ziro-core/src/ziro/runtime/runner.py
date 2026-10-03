@@ -1253,12 +1253,14 @@ async def print_once(
         runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))
         human, _ = runner.make_human(message, attach)
         res = await runner.run_turn(human, renderer=render_non_interactive)
-        replies = [res.reply]
-        for follow in await _drain_background(runner, done):
-            replies.append(follow.reply)
-            res = follow
-    out = res.to_json()
-    out["reply"] = "\n\n".join(r for r in replies if r)
+        turns = [res, *await _drain_background(runner, done)]
+    # One -p call may run follow-up turns; the JSON describes all of them, so a
+    # cut-off or a denied ask in the first turn is not hidden by a later one.
+    out = turns[-1].to_json()
+    out["reply"] = "\n\n".join(t.reply for t in turns if t.reply)
+    out["recursion_limited"] = any(t.recursion_limited for t in turns)
+    out["interrupted"] = any(t.interrupted for t in turns)
+    out["interrupts"] = [i for t in turns for i in t.interrupts]
     return out
 
 

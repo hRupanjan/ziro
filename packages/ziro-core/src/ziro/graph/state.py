@@ -10,6 +10,16 @@ from typing_extensions import TypedDict
 from ziro.tasks.models import Todo
 from ziro.tasks.reducer import _merge_todos
 
+# Message-id prefix of the runner's step-limit notice. The agent node leaves
+# these out of the model's input and the compaction summarizer leaves them out
+# of the running summary: a model that sees one in its own voice copies it and
+# stops early.
+STEP_LIMIT_NOTICE_PREFIX = "ziro-step-limit-"
+
+
+def is_step_limit_notice(message: object) -> bool:
+    return str(getattr(message, "id", "") or "").startswith(STEP_LIMIT_NOTICE_PREFIX)
+
 
 @dataclass
 class ReplaceActiveTools:

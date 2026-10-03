@@ -154,7 +154,70 @@ def test_change_summary_lists_uncommitted_files(tmp_path):
         (tmp_path / f"f{i:03d}.py").write_text("z = 1\n")
     big = change_summary(tmp_path)
     assert len(big) <= 600 + len("\n[...truncated]") and big.endswith("[...truncated]")
-    assert change_summary(tmp_path / "missing").startswith("(no uncommitted")
+    # Review U3: a failed `git status` must not read like a clean tree.
+    assert change_summary(tmp_path / "missing").startswith("(git status unavailable")
+
+
+def test_change_summary_clean_repo_says_so(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    assert change_summary(tmp_path) == "(no uncommitted changes)"
+
+
+# --- second review on PR #124 ---------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("cmd", "kind"),
+    [
+        # S1: switch is the modern branch command; only forcing forms lose work.
+        ("git switch -f main", "destructive"),
+        ("git switch --force main", "destructive"),
+        ("git switch --discard-changes main", "destructive"),
+        ("git switch main", None),
+        ("git switch -c feat/x", None),
+        # S2: inline interpreter code is classified like a script body.
+        ('bash -c "git stash"', "destructive"),
+        ('bash -lc "cd sub && git reset --hard"', "destructive"),
+        ('pwsh -Command "git stash"', "destructive"),
+        ('powershell.exe -Command "git push origin main"', "destructive"),
+        ("python -c \"import os; os.system('git stash')\"", "destructive"),
+        ('python3 -c "import subprocess; subprocess.run([\'git\', \'commit\', \'-m\', \'x\'])"', "commit"),
+        ('bash -c "git status"', None),
+        ('echo "git stash; ok"', None),  # not an interpreter: stays safe
+        # U2: other forced removals.
+        ("git worktree remove --force ../wt", "destructive"),
+        ("git worktree remove ../wt", None),
+        ("git submodule deinit -f libs/x", "destructive"),
+        # U4: abandoning a rebase and a dry-run push are safe.
+        ("git rebase --abort", None),
+        ("git rebase --quit", None),
+        ("git push --dry-run origin main", None),
+        ("git push -n", None),
+    ],
+)
+def test_second_review_classification(cmd, kind):
+    assert classify_git(cmd) == kind
+
+
+def test_checkout_of_an_existing_local_branch_is_safe(tmp_path):
+    """Review U1: a branch switch no longer asks every time; a path still does."""
+    from ziro.permissions.git import branch_checker
+
+    def git(*a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@x", *a],
+                       cwd=tmp_path, check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    git("add", "a.py")
+    git("commit", "-qm", "init")
+    git("branch", "feature")
+    is_branch = branch_checker(tmp_path)
+    assert classify_git("git checkout feature", is_branch=is_branch) is None
+    assert classify_git("git checkout a.py", is_branch=is_branch) == "destructive"
+    assert classify_git("git checkout nope", is_branch=is_branch) == "destructive"
+    assert classify_git("git checkout feature -- a.py", is_branch=is_branch) == "destructive"
+    assert classify_git("git checkout feature", is_branch=branch_checker(tmp_path / "x")) == "destructive"
 
 
 # --- node integration: the real tool node with an allow-all agent ---------- #
