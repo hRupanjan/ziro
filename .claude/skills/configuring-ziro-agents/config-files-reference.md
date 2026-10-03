@@ -491,7 +491,7 @@ inherit_from_parent: true      # a worktree also reads its main repo's memory
 ## attachment_policy.yaml: @ file references and media  (default ON)
 
 ```yaml
-enabled: true
+enabled: true                  # false gates MEDIA only (image/audio/video/PDF refused + notice); text files/folders still pre-read
 max_refs_per_turn: 20          # @refs expanded per message; extras stay text + notice
 max_bytes:                     # raw-byte cap per kind, BEFORE base64; partial maps merge over defaults
   image: 4000000

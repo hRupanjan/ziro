@@ -121,7 +121,7 @@ Anything Ziro skips, refuses, or downgrades produces a notice:
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | Master switch for `@` references and `--attach` |
+| `enabled` | `true` | When false, media (image, audio, video, PDF) is not attached, whether referenced with `@`, `--attach`, or read by the agent. Text files and folders still work |
 | `max_refs_per_turn` | `20` | References expanded per message |
 | `max_bytes` | image `4000000`, audio `10000000`, video `20000000`, file `20000000` | Raw byte cap per kind. A partial map merges over the defaults |
 

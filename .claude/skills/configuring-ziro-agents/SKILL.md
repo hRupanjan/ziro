@@ -160,7 +160,7 @@ split file (still dual-read) — the section key is that name minus its suffix.
 | Let it spawn subagents | `subagents` | `subagent_policy.yaml` | `enabled`, `allowed_children`, `max_depth` |
 | Run subagents in the background | `subagents` | `subagent_policy.yaml` | `background`, `timeout_s`, `notify_on_completion`, `auto_reinvoke` |
 | Operating modes w/ per-mode permissions | `modes` | `modes_policy.yaml` | `default`, `mutating_globs`, `modes:` (preset + per-mode `deny`/`ask`/`allow`, `plan_gate`) |
-| Attach images | `attachments` | `attachment_policy.yaml` | `enabled`, `max_refs_per_turn`, `max_bytes` |
+| `@` file references and media input | `attachments` | `attachment_policy.yaml` | `enabled` (gates media only), `max_refs_per_turn`, `max_bytes` |
 | Voice (speech in/out) | `voice` | `voice_policy.yaml` | `enabled`, `tts_backend`, `tts_model` |
 | Handoff / clarifying-question tools | `handoff` / `clarify` | `handoff_policy.yaml` / `clarify_policy.yaml` | `enabled` |
 | How facts are remembered | `memory` | `memory_policy.yaml` | extraction / reflection; project-memory |
