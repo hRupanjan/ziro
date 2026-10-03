@@ -29,7 +29,7 @@ def _mods(monkeypatch, mods):
 
 def test_accepted_is_hydrated_without_ziro_keys(monkeypatch):
     _mods(monkeypatch, frozenset({"text", "image"}))
-    out, sent = prepare_for_model([_msg()], "m", "anthropic")
+    out, sent, _ = prepare_for_model([_msg()], "m", "anthropic")
     block = out[0].content[1]
     assert block == {"type": "image", "mime_type": "image/png", "base64": "QllURVM="}
     assert sent == {"image"}
@@ -38,7 +38,7 @@ def test_accepted_is_hydrated_without_ziro_keys(monkeypatch):
 def test_text_only_model_gets_stub_and_state_unchanged(monkeypatch):
     _mods(monkeypatch, frozenset({"text"}))
     original = _msg()
-    out, sent = prepare_for_model([original], "m", "openai")
+    out, sent, _ = prepare_for_model([original], "m", "openai")
     assert out[0].content[1] == {"type": "text",
                                  "text": "[image a.png: png, 5 B, not sent: model has no image input.]"}
     assert sent == set()
@@ -47,26 +47,26 @@ def test_text_only_model_gets_stub_and_state_unchanged(monkeypatch):
 
 def test_unknown_capability_is_permissive(monkeypatch):
     _mods(monkeypatch, None)
-    out, sent = prepare_for_model([_msg()], "m", "openrouter")
+    out, sent, _ = prepare_for_model([_msg()], "m", "openrouter")
     assert out[0].content[1]["base64"] and sent == {"image"}
 
 
 def test_missing_blob_stub(monkeypatch):
     _mods(monkeypatch, None)
-    out, _ = prepare_for_model([_msg(key="t/" + "0" * 64 + ".png")], "m", "openai")
+    out, _, _ = prepare_for_model([_msg(key="t/" + "0" * 64 + ".png")], "m", "openai")
     assert out[0].content[1]["text"] == "[image a.png: png, 5 B, no longer available]"
 
 
 def test_openrouter_video_becomes_video_url(monkeypatch):
     _mods(monkeypatch, frozenset({"text", "video"}))
-    out, _ = prepare_for_model([_msg(kind="video", name="clip.mp4")], "m", "openrouter")
+    out, _, _ = prepare_for_model([_msg(kind="video", name="clip.mp4")], "m", "openrouter")
     assert out[0].content[1]["type"] == "video_url"
     assert out[0].content[1]["video_url"]["url"].startswith("data:image/png;base64,")
 
 
 def test_video_elsewhere_is_stubbed(monkeypatch):
     _mods(monkeypatch, None)
-    out, sent = prepare_for_model([_msg(kind="video", name="clip.mp4")], "m", "openai")
+    out, sent, _ = prepare_for_model([_msg(kind="video", name="clip.mp4")], "m", "openai")
     assert "not sent: this provider has no video input" in out[0].content[1]["text"]
     assert sent == set()
 
@@ -74,7 +74,7 @@ def test_video_elsewhere_is_stubbed(monkeypatch):
 def test_plain_messages_pass_through_identically(monkeypatch):
     _mods(monkeypatch, None)
     m = HumanMessage(content="hi")
-    out, _ = prepare_for_model([m], "m", None)
+    out, _, _ = prepare_for_model([m], "m", None)
     assert out[0] is m
 
 
@@ -136,7 +136,7 @@ def test_summarizer_transcript_mentions_media():
 
 def test_force_stub_ignores_capability(monkeypatch):
     _mods(monkeypatch, None)
-    out, sent = prepare_for_model([_msg()], "m", "openai", force_stub=True)
+    out, sent, _ = prepare_for_model([_msg()], "m", "openai", force_stub=True)
     assert out[0].content[1]["text"] == "[image a.png: png, 5 B, not sent: model rejected media.]"
     assert sent == set()
 
@@ -144,7 +144,7 @@ def test_force_stub_ignores_capability(monkeypatch):
 def test_file_block_gets_basename_filename(monkeypatch):
     _mods(monkeypatch, None)
     m = _msg(kind="file", name="docs/doc.pdf")
-    out, _ = prepare_for_model([m], "m", "openai")
+    out, _, _ = prepare_for_model([m], "m", "openai")
     assert out[0].content[1]["filename"] == "doc.pdf"
     assert not any(k.startswith("ziro_") for k in out[0].content[1])
 
@@ -178,3 +178,60 @@ def test_context_overflow_is_not_a_media_rejection(monkeypatch):
     with pytest.raises(_Overflow):
         _node(llm)({"messages": [_msg()], "turn_notices": []}, {"configurable": {"thread_id": "t"}})
     assert llm.invoke.call_count == 1
+
+
+def _ai_ok():
+    from unittest.mock import MagicMock
+    from langchain_core.messages import AIMessage
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.with_retry.return_value = llm
+    llm.invoke.return_value = AIMessage(content="ok")
+    return llm
+
+
+def test_current_turn_stub_notice_once_across_steps(monkeypatch):
+    from langchain_core.messages import AIMessage
+    _mods(monkeypatch, frozenset({"text"}))
+    node = _node(_ai_ok())
+    cfg = {"configurable": {"thread_id": "t"}}
+    msgs = [_msg(name="shot.png")]
+    out1 = node({"messages": msgs, "turn_notices": []}, cfg)
+    assert out1["turn_notices"] == ["shot.png not sent: model has no image input"]
+    out2 = node({"messages": msgs + [AIMessage(content="x")], "turn_notices": out1["turn_notices"]}, cfg)
+    assert "turn_notices" not in out2
+
+
+def test_history_image_stub_has_no_notice(monkeypatch):
+    from langchain_core.messages import AIMessage
+    _mods(monkeypatch, frozenset({"text"}))
+    msgs = [_msg(name="old.png"), AIMessage(content="seen"), HumanMessage(content="next")]
+    out = _node(_ai_ok())({"messages": msgs, "turn_notices": []}, {"configurable": {"thread_id": "t"}})
+    assert "turn_notices" not in out
+
+
+_LEGACY = {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}
+
+
+def _legacy_msg():
+    return HumanMessage(content=[{"type": "text", "text": "x"}, dict(_LEGACY)])
+
+
+def test_legacy_image_stubbed_on_text_only(monkeypatch):
+    _mods(monkeypatch, frozenset({"text"}))
+    out, sent, notes = prepare_for_model([_legacy_msg()], "m", "openai")
+    assert out[0].content[1] == {"type": "text", "text": "[image (earlier attachment) not sent: model has no image input.]"}
+    assert sent == set() and [i for i, _ in notes] == [0]
+
+
+@pytest.mark.parametrize("mods", [frozenset({"text", "image"}), None])
+def test_legacy_image_passes_through_and_counts_as_sent(monkeypatch, mods):
+    _mods(monkeypatch, mods)
+    out, sent, notes = prepare_for_model([_legacy_msg()], "m", "openai")
+    assert out[0].content[1] == _LEGACY and sent == {"image"} and notes == []
+
+
+def test_legacy_image_force_stub(monkeypatch):
+    _mods(monkeypatch, None)
+    out, sent, notes = prepare_for_model([_legacy_msg()], "m", "openai", force_stub=True)
+    assert out[0].content[1]["type"] == "text" and sent == set() and notes == []

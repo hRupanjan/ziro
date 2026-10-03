@@ -50,6 +50,11 @@ def _media_tokens(m: BaseMessage) -> int:
         return 0
     n = 0
     for b in content:
+        if isinstance(b, dict) and b.get("type") == "image_url" and not is_media_block(b):
+            url = b.get("image_url")
+            if isinstance(url, dict) and str(url.get("url", "")).startswith("data:image/"):
+                n += 1000  # legacy /img block
+            continue
         if not is_media_block(b):
             continue
         kind = b.get("type")

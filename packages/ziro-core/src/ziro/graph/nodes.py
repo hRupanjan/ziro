@@ -488,8 +488,21 @@ def make_agent_node(
         clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
         raw_messages = clean_messages
-        clean_messages, sent_kinds = prepare_for_model(raw_messages, model, provider)
+        clean_messages, sent_kinds, stubbed = prepare_for_model(raw_messages, model, provider)
         media_notices: list[str] = []
+        if stubbed:
+            # Tell the user about stubs in the current turn only (history from
+            # earlier turns stays quiet), once per block across agent steps.
+            turn_from = next(
+                (i for i in range(len(raw_messages) - 1, -1, -1)
+                 if raw_messages[i].type == "human" and not is_synthetic_human(raw_messages[i])),
+                0,
+            )
+            seen = set(state.get("turn_notices") or [])
+            for idx, note in stubbed:
+                if idx >= turn_from and note not in seen:
+                    seen.add(note)
+                    media_notices.append(note)
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
         # retried beneath this call, so this loop never re-runs a raise. It covers
@@ -514,7 +527,7 @@ def make_agent_node(
                 logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
                 if model:
                     mark_rejected(model, provider, sent_kinds)
-                clean_messages, sent_kinds = prepare_for_model(
+                clean_messages, sent_kinds, _ = prepare_for_model(
                     raw_messages, model, provider, force_stub=True
                 )
                 media_notices.append("model rejected media; sent as text")
