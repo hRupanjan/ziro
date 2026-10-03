@@ -96,3 +96,23 @@ async def test_delete_thread_removes_media(monkeypatch):
 
     assert await checkpointer.delete_thread("gone", checkpointer=_Saver()) is True
     assert media_store.get(key) is None
+
+
+@pytest.mark.parametrize("thread", [".x", "-y", "..", "ok"])
+def test_round_trip_for_odd_thread_ids(thread):
+    key = media_store.put(b"abc", ".png", thread)
+    assert media_store.get(key) == b"abc"
+
+
+def test_put_tolerates_lost_replace_race(monkeypatch):
+    real = Path.replace
+
+    def racing(self, target):
+        Path(target).write_bytes(b"abc")  # the other writer finished first
+        raise PermissionError("target busy")
+
+    monkeypatch.setattr(Path, "replace", racing)
+    key = media_store.put(b"abc", ".png", "t")
+    monkeypatch.setattr(Path, "replace", real)
+    assert media_store.get(key) == b"abc"
+    assert not list((media_store.media_root() / "t").glob("*.tmp"))

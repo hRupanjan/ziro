@@ -7,8 +7,10 @@ the bytes back right before an LLM call."""
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
+import uuid
 from pathlib import Path
 
 from ziro.core.paths import DATA_DIR
@@ -22,7 +24,10 @@ def media_root() -> Path:
 
 def _dir_name(thread_id: str) -> str:
     sanitized = re.sub(r"[^A-Za-z0-9_.-]", "_", thread_id) or "_"
-    return "_" if re.match(r"^\.+$", sanitized) else sanitized
+    if re.match(r"^\.+$", sanitized):
+        return "_"
+    # _KEY rejects a leading "." or "-", so those threads' blobs would read back missing
+    return sanitized if re.match(r"[A-Za-z0-9_]", sanitized) else "_" + sanitized
 
 
 def put(data: bytes, ext: str, thread_id: str) -> str:
@@ -31,9 +36,14 @@ def put(data: bytes, ext: str, thread_id: str) -> str:
     target = media_root() / key
     if not target.is_file():
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_name(target.name + ".tmp")
+        tmp = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp")
         tmp.write_bytes(data)
-        tmp.replace(target)
+        try:
+            tmp.replace(target)
+        except OSError:  # a concurrent writer won the race (Windows PermissionError et al.)
+            tmp.unlink(missing_ok=True)
+            if not target.is_file():
+                raise
     return key
 
 
