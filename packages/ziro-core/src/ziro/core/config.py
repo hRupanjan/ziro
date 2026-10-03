@@ -264,12 +264,23 @@ def load_attachment_config(path: str | Path | None = None, *, data: dict | None 
     """Load ``attachment_policy.yaml`` → ``AttachmentConfig``.
 
     Mirrors ``load_tool_policy`` / ``load_compaction_config``: a missing file yields
-    library defaults (feature on, 4MB raw-image cap).
+    library defaults (feature on, per-kind caps).
     """
     from ziro.io.attachments import AttachmentConfig
 
     data = _load_yaml_or_data(path, "attachment_policy.yaml", data)
-    return AttachmentConfig() if data is None else AttachmentConfig(**data)
+    if data is None:
+        return AttachmentConfig()
+    data = dict(data)
+    # Pre-@ keys: fold the image cap into max_bytes, drop the retired notices.
+    legacy_cap = data.pop("max_image_bytes", None)
+    for retired in ("allowed_image_types", "vision_unsupported_notice",
+                    "oversize_notice", "unreadable_notice"):
+        data.pop(retired, None)
+    cfg = AttachmentConfig(**data)
+    if legacy_cap is not None:
+        cfg.max_bytes = {**cfg.max_bytes, "image": int(legacy_cap)}
+    return cfg
 
 
 def load_handoff_config(path: str | Path | None = None, *, data: dict | None = None):

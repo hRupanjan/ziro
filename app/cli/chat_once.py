@@ -181,7 +181,7 @@ def main() -> None:
         "--attach",
         action="append",
         default=None,
-        help="Path to an image to attach to the message (repeatable).",
+        help="Path to a media file to attach (repeatable; may be outside the project).",
     )
     # F13 Chat Queue (level b) — background worker queue surface.
     parser.add_argument(

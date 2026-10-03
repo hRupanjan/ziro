@@ -47,7 +47,7 @@ from ziro.graph.interrupts import (
     render_non_interactive,
 )
 from ziro.graph.state import collect_turn_reply, extract_text
-from ziro.io.attachments import build_human_message, parse_attachments
+from ziro.io.attachments import build_turn
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
 from ziro.core.paths import resolve_workspace_root
@@ -1030,13 +1030,9 @@ class TurnRunner:
         self.switch_user(user_id)
 
     def make_human(self, raw_text: str, attach: list[str] | None):
-        """F04 multimodal turn — the same parse/build both front-ends used."""
-        clean_text, inline_paths = parse_attachments(raw_text)
-        paths = (attach or []) + inline_paths
-        human = build_human_message(
-            clean_text, paths, self.active_model, self.attach_cfg, self.active_provider
-        )
-        return human, paths
+        """The turn's HumanMessage: ``@path`` refs plus ``--attach`` paths."""
+        assert self.attach_cfg is not None  # set by rebuild_for_agent
+        return build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id)
 
     async def run_turn(
         self,

@@ -107,7 +107,7 @@ async def chat(
     from ziro.core.config import get_langfuse_handler
     from ziro.graph.interrupts import InterruptRequest, render_interactive
     from ziro.graph.state import collect_turn_reply, extract_text
-    from ziro.io.attachments import build_human_message, parse_attachments
+    from ziro.io.attachments import build_turn
     from ziro.memory.checkpointer import get_checkpointer
     from ziro.memory.store import get_store
     from ziro.queue.inflight import InflightBuffer
@@ -191,11 +191,6 @@ async def chat(
                 effort=session.reasoning_effort,
                 name=session.profile.name,
             ))
-            if session.attach_cfg and session.attach_cfg.enabled:
-                console.print(
-                    "[meta]Images: /img <path> <question>  "
-                    "(e.g. /img C:\\screenshot.png what's this?)[/meta]"
-                )
             console.print("[meta]Type /help for commands, /quit to exit.[/meta]\n")
             # A3: the launch flow resolved a thread to RESUME (not a fresh one) —
             # show its prior chat history so resuming isn't indistinguishable from
@@ -269,7 +264,7 @@ async def chat(
                         except ValueError as exc:
                             console.print(f"[red]{exc}[/red]")
                         return False
-                    # /img queued a turn to send; fall through to invoke it.
+                    # a prompt macro queued a turn to send; fall through to invoke it.
                     if session.pending_human is None:
                         return False
                     human = session.pending_human
@@ -281,25 +276,14 @@ async def chat(
                             f"[yellow]Unknown command: /{name}. Type /help.[/yellow]"
                         )
                         return False
-                    # F04: build the (possibly multimodal) human turn from text + attach.
-                    clean_text, inline_paths = parse_attachments(user_input)
-                    paths = (attach or []) + inline_paths
-                    attach = None  # one-shot --attach applies to the first turn only
-                    if not clean_text and not paths:
+                    if not user_input.strip() and not attach:
                         return False
                     assert session.attach_cfg is not None  # set by rebuild_for_agent
-                    human = build_human_message(
-                        clean_text, paths, session.active_model, session.attach_cfg
+                    human, _refs = build_turn(
+                        user_input, attach, session.attach_cfg,
+                        session.profile.load_fs_config(), session.thread_id,
                     )
-
-                # Show which images were actually attached for user confirmation.
-                if isinstance(human.content, list):
-                    img_count = sum(
-                        1 for b in human.content
-                        if isinstance(b, dict) and b.get("type") == "image_url"
-                    )
-                    if img_count:
-                        console.print(f"[dim]  ↳ {img_count} image(s) attached[/dim]")
+                    attach = None  # one-shot --attach applies to the first turn only
 
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
@@ -721,7 +705,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--attach",
         action="append",
         default=None,
-        help="Path to an image to attach to the FIRST message (repeatable).",
+        help="Path to a media file to attach (repeatable; may be outside the project).",
     )
     parser.add_argument(
         "--voice",

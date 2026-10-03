@@ -665,29 +665,12 @@ def test_model_queues_pending_coro():
     s.pending_coro.close()
 
 
-def test_img_no_path_warns():
+def test_img_is_removed_notice():
     s = make_session()
     con = FakeConsole()
-    s.commands.get("img").handler(s, "", con)
+    s.commands.get("img").handler(s, "x.png what is this", con)
     assert s.pending_human is None
-    assert "Usage" in con.text
-
-
-def test_img_with_temp_png_queues_pending_human(tmp_path):
-    import base64
-
-    from ziro.io.attachments import AttachmentConfig
-
-    # 1x1 transparent PNG
-    png = base64.b64decode(
-        b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
-    img = tmp_path / "x.png"
-    img.write_bytes(png)
-    s = make_session(active_model=None, attach_cfg=AttachmentConfig())
-    s.commands.get("img").handler(s, f"{img} what is this", FakeConsole())
-    assert s.pending_human is not None
-    assert isinstance(s.pending_human.content, list)
+    assert "removed" in con.text and "@path" in con.text
 
 
 def test_save_writes_transcript(tmp_path):

@@ -84,31 +84,6 @@ def test_switch_thread_restores_stored_pair(monkeypatch):
     assert (r.active_provider, r.active_model) == ("anthropic", "claude-sonnet-5")
 
 
-def test_make_human_uses_active_provider_not_profile_provider(monkeypatch):
-    """Regression: make_human used to thread self.profile.provider (the
-    UNRESOLVED per-agent pin) into build_human_message instead of
-    self.active_provider (resolved live by _resolve_provider_model on every
-    build/switch). An explicit anthropic model choice on an agent that pins no
-    provider (profile.provider is None) makes the two diverge — active_provider
-    is "anthropic", profile.provider is still None/openrouter-default — and the
-    multimodal gate must consult the RESOLVED provider's catalog, not the pin."""
-    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
-    r = _runner(monkeypatch, model="claude-opus-4-8")
-    assert r.profile.provider is None
-    assert r.active_provider == "anthropic"  # resolved via provider_of_model, not profile.provider
-
-    captured: dict = {}
-
-    def fake_build_human_message(text, paths, model, cfg, provider=None):
-        captured["provider"] = provider
-        from langchain_core.messages import HumanMessage
-        return HumanMessage(content=text)
-
-    monkeypatch.setattr("ziro.runtime.runner.build_human_message", fake_build_human_message)
-    r.make_human("hi", None)
-    assert captured["provider"] == r.active_provider == "anthropic"
-
-
 def test_switch_agent_keeps_explicit_model_override(monkeypatch):
     """The load-bearing "thread choice overrides pin" invariant across an
     in-thread /agent switch: an explicit /model choice on the thread must

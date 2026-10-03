@@ -1327,8 +1327,7 @@ class ZiroTUI(App):
 
     async def _handle_command(self, text: str) -> bool:
         """Execute a slash/hash command in the TUI. Returns True if handled (no
-        model turn). Returns False to fall through to a normal turn (e.g. /img, or
-        an unknown '#…' line that is really a message)."""
+        model turn). Returns False to fall through to a normal turn (e.g. an unknown '#…' line that is really a message)."""
         trigger = text[0]
         name, _, arg = text[1:].partition(" ")
         name = name.strip().lower()
@@ -1350,8 +1349,6 @@ class ZiroTUI(App):
         # Past here every command touches the engine; _handle_command is only reached
         # via _dispatch_line when build_ready, so the runner is set.
         assert self.runner is not None
-        if name == "img":
-            return False  # fall through — make_human extracts the /img attachment
         # Track J: `/plugins` (or `/plugin`) with no subcommand — or `list` — opens the
         # scrollable plugin panel instead of printing into the transcript. Every other
         # subcommand (install/confirm/enable/marketplace/…) falls through to the shared
