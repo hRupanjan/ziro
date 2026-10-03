@@ -271,6 +271,8 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
             return _read_text(path, offset, limit, config), None
         kind = classify(target)
         if kind in MEDIA_KINDS:
+            if not acfg.enabled:
+                return f"[{kind} file: {path}; attachments are disabled for this agent]", None
             if not tid:
                 return f"[{kind} file: {path}; media needs a thread context]", None
             root = WORKSPACE_ROOT.resolve()

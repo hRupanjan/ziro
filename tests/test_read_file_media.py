@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from ziro.fs.models import FsConfig
 from ziro.fs.tools import make_fs_tools
+from ziro.io.attachments import AttachmentConfig
 from ziro.io import media_store
 
 _PNG = base64.b64decode(
@@ -47,6 +48,13 @@ def test_image_returns_stub_and_artifact(tools):
     msg = _call(tools["read_file"], {"path": "a.png"})
     assert msg.content == "[image a.png: png 1x1, 70 B, attached below]"
     assert msg.artifact["type"] == "image" and msg.artifact["ziro_name"] == "a.png"
+
+
+def test_media_disabled_returns_stub(tools):
+    disabled = {t.name: t for t in make_fs_tools(FsConfig(), AttachmentConfig(enabled=False))}
+    msg = _call(disabled["read_file"], {"path": "a.png"})
+    assert msg.content == "[image file: a.png; attachments are disabled for this agent]"
+    assert msg.artifact is None
 
 
 def test_binary_stub_names_skill(tools):

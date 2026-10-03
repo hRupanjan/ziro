@@ -71,10 +71,11 @@ def parse_refs(text: str, max_refs: int, fs_cfg: FsConfig) -> tuple[list[Ref], l
 
 
 def resolve_attach(paths: list[str], fs_cfg: FsConfig) -> tuple[list[Ref], list[str]]:
-    """``--attach``: may point outside the project (explicit CLI consent), but
-    deny rules still apply and only media is accepted out there (``read_file``
-    is confined to the project, so a text file outside it cannot be read)."""
-    from ziro.fs.tools import is_denied
+    """``--attach``: may point outside the project (explicit CLI consent).
+    Deny rules always apply; inside the project gitignore applies too; outside
+    the project only media is accepted (``read_file`` is confined to the
+    project, so a text file outside it cannot be read)."""
+    from ziro.fs.tools import is_denied, is_gitignored
 
     refs: list[Ref] = []
     notices: list[str] = []
@@ -87,8 +88,11 @@ def resolve_attach(paths: list[str], fs_cfg: FsConfig) -> tuple[list[Ref], list[
         if is_denied(target, fs_cfg):
             notices.append(f"[refused: sensitive path: {raw}]")
             continue
-        kind = classify(target)
         inside = target.is_relative_to(root)
+        if inside and is_gitignored(target, fs_cfg):
+            notices.append(f"[refused: gitignored path: {raw}]")
+            continue
+        kind = classify(target)
         if not inside and kind not in MEDIA_KINDS:
             notices.append(
                 f"--attach {raw}: outside the project, --attach takes media files only; "

@@ -110,6 +110,11 @@ def test_attach_respects_deny(ws, tmp_path):
     assert refs == [] and "sensitive path" in notes[0]
 
 
+def test_attach_refuses_gitignored_inside_project(ws):
+    refs, notes = references.resolve_attach([str(ws / "build" / "out.png")], FsConfig())
+    assert refs == [] and "gitignored" in notes[0]
+
+
 def test_attach_missing(ws):
     refs, notes = references.resolve_attach(["nope.png"], FsConfig())
     assert refs == [] and notes == ["--attach nope.png: file not found"]
