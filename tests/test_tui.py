@@ -3606,3 +3606,27 @@ async def test_path_rebuild_tolerates_index_reset_before_worker_runs():
         await pilot.pause(0.5)
         assert app._path_rebuild_running is False
         assert app.is_running
+
+
+async def test_replay_shows_attached_line_and_skips_synthetic():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.tui.widgets import TranscriptLog
+
+    real = HumanMessage(
+        content=[{"type": "text", "text": "look @a.png @b.py"},
+                 {"type": "image", "ziro_media": "k", "ziro_name": "a.png"}],
+        additional_kwargs={"ziro_refs": [{"rel": "b.py", "kind": "text"}]})
+    followup = HumanMessage(content="MEDIA FOLLOWUP BODY",
+                            additional_kwargs={"ziro_media_followup": True})
+    runner = _HistoryRunner(history=[real, followup, AIMessage(content="done")])
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._replay_history()
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "look @a.png @b.py" in text
+        assert "attached: b.py, a.png" in text
+        assert "done" in text
+        assert "MEDIA FOLLOWUP BODY" not in text

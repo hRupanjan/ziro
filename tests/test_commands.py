@@ -1370,6 +1370,33 @@ def test_repl_resume_renders_plugin_chip(monkeypatch):
     assert "BIG TEMPLATE" not in con.text
 
 
+def test_repl_resume_attached_line_and_skips_synthetic():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.commands.builtins import _print_resume_history
+
+    s = make_session()
+    real = HumanMessage(
+        content=[{"type": "text", "text": "look @a.png @b.py"},
+                 {"type": "image", "ziro_media": "k", "ziro_name": "a.png"}],
+        additional_kwargs={"ziro_refs": [{"rel": "b.py", "kind": "text"}]})
+    followup = HumanMessage(content="MEDIA FOLLOWUP BODY",
+                            additional_kwargs={"ziro_media_followup": True})
+    expand = AIMessage(content="", tool_calls=[{"name": "read_file", "args": {}, "id": "1"}],
+                       additional_kwargs={"ziro_ref_expand": True})
+
+    async def _fake_msgs():
+        return [real, expand, followup, AIMessage(content="done")]
+
+    s.get_state_messages = _fake_msgs  # type: ignore[method-assign]
+    con = FakeConsole()
+    asyncio.run(_print_resume_history(s, con))
+    assert "look @a.png @b.py" in con.text
+    assert "attached: b.py, a.png" in con.text
+    assert "done" in con.text
+    assert "MEDIA FOLLOWUP BODY" not in con.text
+
+
 def test_new_command_starts_fresh_thread():
     # /new is the dedicated spelling of /thread new (2026-07-15 design).
     s = make_session()

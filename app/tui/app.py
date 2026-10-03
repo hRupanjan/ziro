@@ -842,7 +842,8 @@ class ZiroTUI(App):
             return
         from langchain_core.messages import AIMessage, HumanMessage
 
-        from ziro.graph.state import extract_text
+        from ziro.graph.state import extract_text, is_synthetic_human
+        from ziro.io.media import is_media_block
 
         try:
             msgs = await self._submit(self.runner.get_state_messages())
@@ -867,6 +868,8 @@ class ZiroTUI(App):
 
         for m in capped:
             if isinstance(m, HumanMessage):
+                if is_synthetic_human(m):
+                    continue
                 pname = m.additional_kwargs.get("ziro_plugin_command")
                 if pname:
                     log.write(
@@ -874,6 +877,11 @@ class ZiroTUI(App):
                     )
                 else:
                     log.add_user(extract_text(m.content))
+                    names = [r["rel"] for r in m.additional_kwargs.get("ziro_refs") or []]
+                    if isinstance(m.content, list):
+                        names += [str(b["ziro_name"]) for b in m.content if is_media_block(b)]
+                    if names:
+                        log.write(f"[dim]attached: {markup_escape(', '.join(names))}[/dim]")
             elif isinstance(m, AIMessage):
                 text = extract_text(m.content)
                 if text:  # skip tool-call-only AIMessages (no text)

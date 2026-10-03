@@ -367,12 +367,18 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
     ``ZiroTUI._replay_history``. A silent no-op on an empty/new thread."""
     from langchain_core.messages import AIMessage, HumanMessage
 
+    from rich.markup import escape
+
     from app.commands.prompt_macros import plugin_command_label
+    from ziro.graph.state import is_synthetic_human
+    from ziro.io.media import is_media_block
 
     msgs = await session.get_state_messages()
     lines: list[tuple[str, str]] = []
     for m in msgs:
         if isinstance(m, HumanMessage):
+            if is_synthetic_human(m):
+                continue
             pname = m.additional_kwargs.get("ziro_plugin_command")
             if pname:
                 lines.append(("plugin", plugin_command_label(
@@ -386,6 +392,12 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
         text = extract_text(m.content)
         if text:
             lines.append((role, text))
+            if role == "You":
+                names = [r["rel"] for r in m.additional_kwargs.get("ziro_refs") or []]
+                if isinstance(m.content, list):
+                    names += [str(b["ziro_name"]) for b in m.content if is_media_block(b)]
+                if names:
+                    lines.append(("plugin", f"attached: {escape(', '.join(names))}"))
     if not lines:
         return
     tail = lines[-10:]
