@@ -83,6 +83,60 @@ def test_safe(cmd):
     assert classify_git(cmd) is None
 
 
+def test_quoted_separators_and_spaced_config_do_not_hide_a_commit():
+    """A live coder ran `git -c user.name="Ziro Coder" commit -m "<multi-line>"`.
+    Splitting on newlines before honoring quotes made `Coder"` the subcommand,
+    and the commit ran unasked."""
+    cmd = 'git checkout -b feat/fix && git -c user.name="Ziro Coder" commit -m "Fix\n\n- a; b && c"'
+    assert classify_git(cmd) == "commit"
+    assert classify_git("git status\ngit stash") == "destructive"
+    assert classify_git('echo "git stash; ok"') is None
+
+
+def test_unbalanced_quotes_with_git_ask():
+    assert classify_git('git commit -m "unterminated') == "destructive"
+    assert classify_git('echo "unterminated') is None
+
+
+def test_git_inside_a_script_is_classified():
+    """The same coder, in the TUI, moved its git steps into tmp://commit.sh and
+    ran `bash "$ZIRO_SCRATCH/commit.sh"`, which the command alone never shows."""
+    scripts = {
+        "commit.sh": "git checkout -b feat/fix\ngit add -A\ngit commit -m done\n",
+        "wipe.py": 'import subprocess\nsubprocess.run(["git", "reset", "--hard"])\n',
+        "shellout.py": 'import os\nos.system("git stash")\n',
+        "plain.py": "print('hello')\n",
+    }
+
+    def read(word):
+        return scripts.get(word.rsplit("/", 1)[-1])
+
+    assert classify_git('bash "$ZIRO_SCRATCH/commit.sh"', read) == "commit"
+    assert classify_git("python wipe.py", read) == "destructive"
+    assert classify_git("python shellout.py && echo ok", read) == "destructive"
+    assert classify_git("python plain.py", read) is None
+    assert classify_git("python missing.py", read) is None
+
+
+def test_script_reader_resolves_scratch_and_cwd(tmp_path, monkeypatch):
+    import ziro.core.paths as paths
+    from ziro.permissions.git import script_reader
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "c.sh").write_text("git stash\n")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "d.sh").write_text("git push\n")
+    monkeypatch.setattr(paths, "resolve_scratch_dir", lambda tid, ws=None: scratch)
+    cfg = {"configurable": {"workspace": str(tmp_path), "thread_id": "t"}}
+    read = script_reader(cfg)
+    assert read("$ZIRO_SCRATCH/c.sh") == "git stash\n"
+    assert read("tmp://c.sh") == "git stash\n"
+    assert read("sub/d.sh") == "git push\n"
+    assert script_reader(cfg, "sub")("d.sh") == "git push\n"
+    assert read("nope.sh") is None
+
+
 def test_change_summary_lists_uncommitted_files(tmp_path):
     def git(*a):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@x", *a],

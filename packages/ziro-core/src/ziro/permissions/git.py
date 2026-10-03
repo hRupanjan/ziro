@@ -21,8 +21,9 @@ from __future__ import annotations
 import re
 import shlex
 import subprocess
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 GitKind = Literal["destructive", "commit"]
 
@@ -30,18 +31,39 @@ GitKind = Literal["destructive", "commit"]
 # qualified name so approving one commit never approves arbitrary shell.
 COMMIT_GRANT_SUFFIX = "#git-commit"
 
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
+_SEPARATORS = ";&|\n"
 # Options git takes before the subcommand (`git -C dir status`, `git -c k=v ...`).
 _GLOBAL_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+# Script files a command may run; their contents are classified too, since git
+# moved into `bash "$ZIRO_SCRATCH/commit.sh"` is otherwise invisible here.
+_SCRIPT_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd"}
+_QUOTED_GIT = re.compile(r"""["'](git\s[^"'\n]+)["']""")
+_GIT_LIST = re.compile(r"""\[\s*["']git["']\s*,([^\]]*)\]""")
+_QUOTED = re.compile(r"""["']([^"']*)["']""")
 
 
-def _git_argv(segment: str, *, posix: bool) -> list[str] | None:
-    """The argv after ``git`` and its global options, or None if the segment
-    is not a git invocation. ``posix`` picks the tokenizer (see classify_git)."""
-    try:
-        words = shlex.split(segment, posix=posix)
-    except ValueError:
-        words = segment.split()
+def _segments(command: str, *, posix: bool) -> list[list[str]]:
+    """Split ``command`` into the word lists of its simple commands, honoring
+    quotes: separators (``;`` ``&&`` ``||`` ``|`` newline) inside a quoted
+    commit message do not split it. Raises ValueError on unbalanced quotes."""
+    lex = shlex.shlex(command, posix=posix, punctuation_chars=_SEPARATORS)
+    lex.whitespace = " \t\r"
+    lex.whitespace_split = True
+    out: list[list[str]] = []
+    cur: list[str] = []
+    for tok in lex:
+        if tok and set(tok) <= set(_SEPARATORS):
+            out.append(cur)
+            cur = []
+        else:
+            cur.append(tok)
+    out.append(cur)
+    return [s for s in out if s]
+
+
+def _git_argv(words: list[str]) -> list[str] | None:
+    """The argv after ``git`` and its global options, or None if ``words`` is
+    not a git invocation."""
     # Skip env assignments and wrappers (`GIT_X=1 git ...`, `command git ...`).
     while words and ("=" in words[0] and not words[0].startswith("-") or words[0] in {"command", "env", "sudo"}):
         words = words[1:]
@@ -96,20 +118,93 @@ def _classify_argv(argv: list[str]) -> GitKind | None:
     return None
 
 
-def classify_git(command: str) -> GitKind | None:
-    """The riskiest git kind in ``command`` (destructive > commit), or None."""
-    kinds = set()
-    for segment in _SEGMENT_SPLIT.split(command or ""):
-        # Tokenize both ways and keep the riskier verdict: bash (the coder's
-        # interpreter) treats a backslash as an escape, a Windows shell keeps it
-        # as a path separator (`git checkout src\new\file.py`).
-        for posix in (True, False):
-            argv = _git_argv(segment.strip(), posix=posix)
-            if argv is not None and (kind := _classify_argv(argv)) is not None:
-                kinds.add(kind)
+def _riskiest(kinds: set[GitKind]) -> GitKind | None:
     if "destructive" in kinds:
         return "destructive"
     return "commit" if "commit" in kinds else None
+
+
+def _script_kinds(text: str) -> set[GitKind]:
+    """Git kinds inside a script body: shell lines, quoted ``"git ..."``
+    strings (``subprocess.run("git stash", shell=True)``) and argv lists
+    (``["git", "commit", "-m", msg]``)."""
+    kinds: set[GitKind] = set()
+    if (k := classify_git(text)) is not None:
+        kinds.add(k)
+    for s in _QUOTED_GIT.findall(text):
+        if (k := classify_git(s)) is not None:
+            kinds.add(k)
+    for body in _GIT_LIST.findall(text):
+        if (k := _classify_argv(_QUOTED.findall(body))) is not None:
+            kinds.add(k)
+    return kinds
+
+
+def classify_git(
+    command: str, read_script: "Callable[[str], str | None] | None" = None
+) -> GitKind | None:
+    """The riskiest git kind in ``command`` (destructive > commit), or None.
+
+    ``read_script`` maps a word of the command to a script file's text (or
+    None); every word ending in a script suffix is looked up, and git inside
+    the script counts as if typed on the command line. A backstop, not a
+    boundary: git reached some other way (an alias, a binary) is not seen.
+    """
+    kinds: set[GitKind] = set()
+    # Tokenize both ways and keep the riskier verdict: bash (the coder's
+    # interpreter) treats a backslash as an escape, a Windows shell keeps it as
+    # a path separator (`git checkout src\new\file.py`).
+    for posix in (True, False):
+        try:
+            segments = _segments(command or "", posix=posix)
+        except ValueError:
+            # Unbalanced quotes: no reliable argv. Asking is the safe answer.
+            if re.search(r"\bgit\b", command or ""):
+                return "destructive"
+            continue
+        for words in segments:
+            argv = _git_argv(words)
+            if argv is not None and (kind := _classify_argv(argv)) is not None:
+                kinds.add(kind)
+            if read_script is not None:
+                for w in words:
+                    if Path(w.strip("\"'")).suffix.lower() in _SCRIPT_SUFFIXES:
+                        text = read_script(w.strip("\"'"))
+                        if text:
+                            kinds |= _script_kinds(text)
+    return _riskiest(kinds)
+
+
+_SCRIPT_MAX_BYTES = 256_000
+
+
+def script_reader(config: "Mapping[str, Any] | None", cwd: object = None) -> Callable[[str], str | None]:
+    """A ``read_script`` for :func:`classify_git` bound to one tool call: resolves
+    a word against the call's cwd (the workspace by default), and ``tmp://`` /
+    ``$ZIRO_SCRATCH`` against the thread's scratch dir. Unreadable, missing or
+    oversized files read as None."""
+    from ziro.core.paths import resolve_scratch_dir, resolve_workspace_root
+
+    conf = (config or {}).get("configurable", {}) or {}
+    ws = Path(conf.get("workspace") or resolve_workspace_root())
+    base = ws / str(cwd) if cwd else ws
+    scratch = resolve_scratch_dir(str(conf.get("thread_id") or "_default"), ws)
+
+    def read(word: str) -> str | None:
+        for var in ("${ZIRO_SCRATCH}", "$ZIRO_SCRATCH"):
+            word = word.replace(var, str(scratch))
+        if word.startswith("tmp://"):
+            word = str(scratch / word[len("tmp://"):])
+        path = Path(word)
+        path = path if path.is_absolute() else base / path
+        try:
+            if path.stat().st_size > _SCRIPT_MAX_BYTES:
+                return None
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
+    return read
 
 
 def change_summary(cwd: Path, *, max_chars: int = 600) -> str:

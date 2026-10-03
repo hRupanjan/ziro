@@ -744,7 +744,10 @@ def make_dynamic_tool_node(
                     from ziro.permissions.git import COMMIT_GRANT_SUFFIX, classify_git
                     from ziro.permissions.models import PermissionDecision
 
-                    git_kind = classify_git(str(args.get("command", "")))
+                    from ziro.permissions.git import script_reader
+
+                    git_kind = classify_git(
+                        str(args.get("command", "")), script_reader(config, args.get("cwd")))
                     if git_kind == "commit":
                         grant_key = qname + COMMIT_GRANT_SUFFIX
                         granted = (
