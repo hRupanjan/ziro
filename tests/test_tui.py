@@ -3534,3 +3534,35 @@ async def test_at_completion_replaces_only_token():
         await pilot.press("tab")
         assert prompt.text == "compare @src/ui/shot.png  with x"
         assert app.query_one(CommandSuggestions).display is False
+
+
+async def test_project_paths_uses_runner_fs_cfg_and_resets_on_attach(monkeypatch):
+    from app.tui.path_index import PathIndex
+    from ziro.core.config import load_fs_config
+
+    cfg = load_fs_config()
+    runner = _FakeRunner()
+    runner.fs_cfg = cfg
+    monkeypatch.setattr(PathIndex, "stale", lambda self: False)
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._project_paths()
+        assert app._path_index is not None and app._path_index.fs_cfg is runner.fs_cfg
+        app.attach_runner(runner)
+        assert app._path_index is None
+
+
+async def test_path_rebuild_failure_does_not_crash(monkeypatch):
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        def boom():
+            raise OSError("walk failed")
+
+        app._path_index = type("I", (), {"paths": [], "stale": lambda s: True, "rebuild": staticmethod(boom)})()
+        app._path_rebuild_running = True
+        app.run_worker(app._rebuild_paths, thread=True, exit_on_error=False)
+        await pilot.pause(0.5)
+        assert app._path_rebuild_running is False

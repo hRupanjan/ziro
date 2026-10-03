@@ -279,6 +279,7 @@ class ZiroTUI(App):
         group so it never blocks the attach itself. An empty/new thread's replay
         is a no-op (nothing is written)."""
         self.runner = runner
+        self._path_index = None  # @ picker: rebuild under this runner's fs policy
         # Phase 2: receive background-subagent completions. The detached run's
         # done-callback runs on THIS event loop, so a direct post_message is
         # correct (and thread-safe); no call_from_thread needed.
@@ -1235,7 +1236,8 @@ class ZiroTUI(App):
             from ziro.core.config import load_fs_config
             from ziro.core.paths import WORKSPACE_ROOT
 
-            idx = self._path_index = PathIndex(WORKSPACE_ROOT.resolve(), load_fs_config())
+            fs_cfg = getattr(self.runner, "fs_cfg", None) or load_fs_config()
+            idx = self._path_index = PathIndex(WORKSPACE_ROOT.resolve(), fs_cfg)
         if idx.stale() and not self._path_rebuild_running:
             self._path_rebuild_running = True
             self.run_worker(self._rebuild_paths, thread=True, exclusive=False, group="paths")
@@ -1244,7 +1246,12 @@ class ZiroTUI(App):
     def _rebuild_paths(self) -> None:
         # Worker thread: no stdout/stderr here (subprocess output is captured).
         assert self._path_index is not None
-        self._path_index.rebuild()
+        try:
+            self._path_index.rebuild()
+        except Exception as exc:  # noqa: BLE001 - never crash the TUI from a worker
+            from loguru import logger
+
+            logger.debug("path index rebuild failed: {}", exc)
         self.call_from_thread(self._paths_ready)
 
     def _paths_ready(self) -> None:
@@ -2176,6 +2183,7 @@ class ZiroTUI(App):
         log = self.query_one(TranscriptLog)
         try:
             await self._submit(coro)
+            self._path_index = None  # agent may have changed: re-read fs policy
             if clear:
                 log.clear()
             self._refresh_footer()
