@@ -160,6 +160,16 @@ def _strip_malformed_thinking(messages: list) -> list:
     return out
 
 
+def _in_persistent_shell(config: RunnableConfig, args: dict) -> bool:
+    """Whether this run_shell call lands in the thread's persistent bash session
+    without an explicit cwd, i.e. in whatever directory an earlier call left."""
+    if args.get("cwd") or args.get("background"):
+        return False
+    from ziro.tools.shell import _SESSIONS
+
+    return (config.get("configurable") or {}).get("thread_id") in _SESSIONS
+
+
 def _pair_tool_calls(messages: list) -> list:
     """Ensure every AIMessage ``tool_call`` is immediately followed by a
     ``ToolMessage`` answering it — native Anthropic rejects any history with an
@@ -757,7 +767,10 @@ def make_dynamic_tool_node(
                         classify_git,
                         str(args.get("command", "")),
                         script_reader(config, args.get("cwd")),
-                        branch_checker(git_cwd),
+                        # A persistent bash session keeps its own cwd (an
+                        # earlier `cd` elsewhere), so the branch would be
+                        # looked up in the wrong repo: no exemption there.
+                        None if _in_persistent_shell(config, args) else branch_checker(git_cwd),
                     )
                     if git_kind == "commit":
                         grant_key = qname + COMMIT_GRANT_SUFFIX

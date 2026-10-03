@@ -442,3 +442,45 @@ def test_auto_mode_skips_git_confirmation(asks, monkeypatch, tmp_path):
     rec: dict = {}
     _call(_shell_node(rec, mc), "git stash && git commit -m x")
     assert log == [] and rec["ran"] == ["git stash && git commit -m x"]
+
+
+# --- fourth security pass on PR #124: config that runs commands later ------- #
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'git config core.fsmonitor "rm -rf ."', "git config core.hooksPath /tmp/h",
+        'git config alias.st "!git stash"', "git config --unset core.hooksPath", "git config -e",
+        'git -c core.fsmonitor="git stash" status', 'git -c core.pager="sh -c x" log',
+        "git -c diff.external=x diff", "git -c core.sshCommand=x fetch",
+        "git remote remove origin", "git remote set-url origin x", "git notes remove HEAD",
+        "GIT_SSH_COMMAND=x git fetch",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0=x git log",
+    ],
+)
+def test_config_that_can_run_commands_asks(cmd):
+    assert classify_git(cmd) == "destructive"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "git config --global user.name x", "git config user.email", "git config --get user.name",
+        "git config --list", "git config core.autocrlf false", "git config --unset user.name",
+        "git -c color.ui=never log", "git remote -v", "git remote add upstream x",
+    ],
+)
+def test_benign_config_stays_safe(cmd):
+    assert classify_git(cmd) is None
+
+
+def test_no_branch_exemption_inside_a_persistent_shell(monkeypatch):
+    import ziro.tools.shell as shell
+    from ziro.graph.nodes import _in_persistent_shell
+
+    monkeypatch.setitem(shell._SESSIONS, "t-persist", object())
+    cfg = {"configurable": {"thread_id": "t-persist"}}
+    assert _in_persistent_shell(cfg, {"command": "git checkout main"}) is True
+    assert _in_persistent_shell(cfg, {"command": "git checkout main", "cwd": "."}) is False
+    assert _in_persistent_shell({"configurable": {"thread_id": "other"}}, {}) is False

@@ -45,8 +45,8 @@ _QUOTED = re.compile(r"""["']([^"']*)["']""")
 _SAFE_SUBCOMMANDS = {
     "status", "log", "show", "diff", "add", "mv", "fetch", "pull", "merge",
     "cherry-pick", "revert", "am", "apply", "blame", "grep", "ls-files", "ls-tree",
-    "ls-remote", "rev-parse", "rev-list", "describe", "shortlog", "config", "remote",
-    "init", "clone", "notes", "bisect", "format-patch", "archive", "help", "version",
+    "ls-remote", "rev-parse", "rev-list", "describe", "shortlog", 
+    "init", "clone", "bisect", "format-patch", "archive", "help", "version",
     "cat-file", "hash-object", "check-ignore", "check-attr", 
     "mergetool", "difftool", "var", "whatchanged", "count-objects", "fsck",
     "for-each-ref", "symbolic-ref", "name-rev", "merge-base", "range-diff", "show-ref",
@@ -57,9 +57,31 @@ _SAFE_SUBCOMMANDS = {
 _RISKY_SUBCOMMANDS = {
     "stash", "reset", "checkout", "restore", "switch", "worktree", "submodule",
     "clean", "rebase", "filter-branch", "filter-repo", "update-ref", "reflog",
-    "branch", "tag", "push", "commit", "rm", "gc", "prune",
+    "branch", "tag", "push", "commit", "rm", "gc", "prune", "config", "remote", "notes",
+    "fetch", "pull", "mv",
 }
 _UNKNOWN = "\x00unknown"
+# Config keys that cannot make git run a command or rewrite data. Any other key
+# set with `git config` or `git -c` asks: core.hooksPath, core.fsmonitor,
+# core.pager, core.sshCommand, diff.external, alias.* and friends turn a later
+# "safe" `git status` into arbitrary command execution.
+_BENIGN_CONFIG = re.compile(
+    r"(user\.(name|email|signingkey)|author\.(name|email)|committer\.(name|email)"
+    r"|color\..*|advice\..*|init\.defaultbranch|core\.(autocrlf|safecrlf|quotepath|eol"
+    r"|ignorecase|filemode)|commit\.gpgsign|tag\.gpgsign|pull\.(rebase|ff)"
+    r"|push\.(default|autosetupremote)|fetch\.prune|merge\.conflictstyle"
+    r"|log\..*|format\.pretty|i18n\..*|safe\.directory)",
+    re.IGNORECASE,
+)
+# Environment variables that point git at other config, commands or repos.
+_RISKY_GIT_ENV = re.compile(
+    r"\bGIT_(CONFIG\w*|SSH\w*|PAGER|EXTERNAL_DIFF|EXEC_PATH|EDITOR|SEQUENCE_EDITOR"
+    r"|ASKPASS|PROXY_COMMAND|DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|TEMPLATE_DIR)\b"
+)
+_CONFIG_READ_FLAGS = {
+    "--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list",
+    "--show-origin", "--show-scope", "--name-only", "-e", "--edit",
+}
 # A backslash used as a Windows path separator (followed by a path character),
 # as opposed to an escape of a quote, `$`, a backtick or another backslash.
 _WIN_BACKSLASH = re.compile(r"\\(?=[\w.-])")
@@ -154,9 +176,12 @@ def _git_argv(words: list[str]) -> list[str] | None:
         value = opt.split("=", 1)[1] if "=" in opt else ""
         if opt in _GLOBAL_OPTS_WITH_VALUE and rest:
             value = rest.pop(0)
-        if opt.startswith(("-c", "--config-env")) and value.lower().startswith("alias."):
-            # An alias defined right here can expand to anything.
-            return [_UNKNOWN]
+        if opt.startswith(("-c", "--config-env")):
+            key = value.split("=", 1)[0]
+            if not _BENIGN_CONFIG.fullmatch(key):
+                # A config set right here (an alias, core.pager, core.fsmonitor,
+                # core.sshCommand, ...) can make this git run anything.
+                return [_UNKNOWN]
     return rest
 
 
@@ -216,6 +241,27 @@ def _classify_argv(
         return "destructive" if "--amend" in flags else "commit"
     if sub == "rm":
         return "destructive" if flags & {"-f", "--force"} else None
+    if sub == "config":
+        # Reads are safe; setting or unsetting a key that can run commands
+        # (hooksPath, fsmonitor, pager, aliases ...) asks.
+        if flags & {"-e", "--edit"}:
+            return "destructive"
+        if flags & _CONFIG_READ_FLAGS:
+            return None
+        positional = [a for a in args if not a.startswith("-")]
+        writes = len(positional) >= 2 or flags & {
+            "--unset", "--unset-all", "--add", "--replace-all", "--rename-section",
+            "--remove-section"}
+        if not writes:
+            return None
+        key = positional[0] if positional else ""
+        return None if _BENIGN_CONFIG.fullmatch(key) else "destructive"
+    if sub == "remote":
+        return "destructive" if args[:1] in (
+            ["remove"], ["rm"], ["set-url"], ["rename"], ["prune"], ["set-head"]) else None
+    if sub == "notes":
+        return "destructive" if args[:1] in (["remove"], ["prune"], ["edit"], ["add"]) and (
+            args[:1] != ["add"] or flags & {"-f", "--force"}) else None
     if sub == "mv":
         # -f overwrites an existing destination file.
         return "destructive" if flags & {"-f", "--force"} else None
@@ -345,6 +391,8 @@ def classify_git(
     boundary: git reached some other way (an alias, a binary) is not seen.
     """
     kinds: set[GitKind] = set()
+    if _RISKY_GIT_ENV.search(command or "") and _GIT_WORD.search(command or ""):
+        return "destructive"
     if _depth > _MAX_DEPTH:
         return "destructive" if _GIT_WORD.search(command or "") else None
     for a, b in _SUBSTITUTION.findall(command or ""):
