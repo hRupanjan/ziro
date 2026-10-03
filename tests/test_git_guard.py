@@ -199,6 +199,46 @@ def test_second_review_classification(cmd, kind):
     assert classify_git(cmd) == kind
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Wrappers that run the rest of the line, including ones with valued options.
+        "nohup git stash", "xargs git stash", "time git push", "exec git stash",
+        "timeout 10 git stash", "timeout -s KILL 10 git stash",
+        "sudo -u bob git reset --hard", "nice -n 5 git push",
+        'env bash -c "git stash"', 'env -u X bash -c "git stash"',
+        # Command substitution and eval run their contents.
+        "echo $(git stash)", "echo `git stash`", 'eval "git stash"',
+    ],
+)
+def test_wrappers_substitution_and_eval_are_seen(cmd):
+    assert classify_git(cmd) == "destructive"
+
+
+@pytest.mark.parametrize("cmd", ["sudo ls", "env FOO=1 python x.py", "echo $(date)", "xargs -0 rm"])
+def test_wrappers_without_git_stay_safe(cmd):
+    assert classify_git(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # The branch was checked before the command ran: anything that can change
+        # what the name means (or which repo git acts on) voids the exemption.
+        "git branch -m feature x && git checkout feature",
+        "cd ../other && git checkout main",
+        "git -C ../other checkout main",
+        "git --work-tree=../o checkout main",
+        "GIT_DIR=../o/.git git checkout main",
+        "nohup git checkout main",
+    ],
+)
+def test_branch_exemption_only_for_a_lone_checkout(cmd):
+    is_branch = {"main", "feature"}.__contains__
+    assert classify_git(cmd, is_branch=is_branch) == "destructive"
+    assert classify_git("git checkout main", is_branch=is_branch) is None
+
+
 def test_checkout_of_an_existing_local_branch_is_safe(tmp_path):
     """Review U1: a branch switch no longer asks every time; a path still does."""
     from ziro.permissions.git import branch_checker

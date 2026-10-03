@@ -40,6 +40,13 @@ _SCRIPT_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd"}
 _QUOTED_GIT = re.compile(r"""["'](git\s[^"'\n]+)["']""")
 _GIT_LIST = re.compile(r"""\[\s*["']git["']\s*,([^\]]*)\]""")
 _QUOTED = re.compile(r"""["']([^"']*)["']""")
+# Words that run the rest of the command line (stripped before classifying).
+_WRAPPERS = {
+    "command", "env", "sudo", "doas", "nohup", "time", "exec", "nice", "ionice",
+    "xargs", "stdbuf", "timeout", "builtin", "chronic", "unbuffer",
+}
+# `$(...)` and backtick command substitutions run their contents.
+_SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
 # Interpreters whose inline code (`bash -c "..."`, `pwsh -Command "..."`,
 # `python -c "..."`) is classified like a script body.
 _INTERPRETERS = {
@@ -67,12 +74,38 @@ def _segments(command: str, *, posix: bool) -> list[list[str]]:
     return [s for s in out if s]
 
 
+def _runs_code(word: str) -> bool:
+    name = Path(word.strip("\"'")).name.lower()
+    for ext in (".exe", ".cmd", ".bat"):
+        name = name.removesuffix(ext)
+    return (name in {"git", "eval"} or name in _INTERPRETERS or name in _WRAPPERS
+            or bool(re.fullmatch(r"python3(\.\d+)?", name)))
+
+
+def _strip_wrappers(words: list[str]) -> list[str]:
+    """Drop leading env assignments and command wrappers (``GIT_X=1``, ``env``,
+    ``sudo -u x``, ``nohup``, ``timeout 10``, ``xargs -0``...) with their
+    options, so the command they run is what gets classified."""
+    while words:
+        head = words[0]
+        if "=" in head and not head.startswith("-"):
+            words = words[1:]
+        elif Path(head).name.lower() in _WRAPPERS:
+            # A wrapper's options may take values (`sudo -u bob`, `nice -n 5`),
+            # so jump to the next word that runs something we classify. Over-
+            # matching (`xargs echo git stash`) only over-asks.
+            rest = words[1:]
+            nxt = next((i for i, w in enumerate(rest) if _runs_code(w)), None)
+            words = rest[nxt:] if nxt is not None else []
+        else:
+            break
+    return words
+
+
 def _git_argv(words: list[str]) -> list[str] | None:
     """The argv after ``git`` and its global options, or None if ``words`` is
     not a git invocation."""
-    # Skip env assignments and wrappers (`GIT_X=1 git ...`, `command git ...`).
-    while words and ("=" in words[0] and not words[0].startswith("-") or words[0] in {"command", "env", "sudo"}):
-        words = words[1:]
+    words = _strip_wrappers(words)
     if not words or Path(words[0]).name.lower() not in {"git", "git.exe"}:
         return None
     rest = words[1:]
@@ -163,7 +196,10 @@ def _script_kinds(text: str) -> set[GitKind]:
 
 
 def _interpreter(words: list[str]) -> bool:
+    words = _strip_wrappers(words)
     name = Path(words[0].strip("\"'")).name.lower() if words else ""
+    if name == "eval":
+        return True
     for ext in (".exe", ".cmd", ".bat"):
         name = name.removesuffix(ext)
     return name in _INTERPRETERS or bool(re.fullmatch(r"python3(\.\d+)?", name))
@@ -183,6 +219,9 @@ def classify_git(
     boundary: git reached some other way (an alias, a binary) is not seen.
     """
     kinds: set[GitKind] = set()
+    for a, b in _SUBSTITUTION.findall(command or ""):
+        if (k := classify_git(a or b, read_script)) is not None:
+            kinds.add(k)
     # Tokenize both ways and keep the riskier verdict: bash (the coder's
     # interpreter) treats a backslash as an escape, a Windows shell keeps it as
     # a path separator (`git checkout src\new\file.py`).
@@ -194,13 +233,23 @@ def classify_git(
             if re.search(r"\bgit\b", command or ""):
                 return "destructive"
             continue
+        # The branch exemption (`git checkout <branch>` is safe) holds only for a
+        # command that is exactly `git checkout <name>`: anything before it (a
+        # `cd`, `git branch -m`, a wrapper) or a repo-redirecting option or env
+        # var (`-C`, `--git-dir`, `GIT_DIR=`) can change what `<name>` means by
+        # the time git runs, so there the checkout asks.
+        lone = len(segments) == 1 and len(segments[0]) >= 2 and (
+            Path(segments[0][0]).name.lower() in {"git", "git.exe"}
+            and segments[0][1] == "checkout")
         for words in segments:
             argv = _git_argv(words)
-            if argv is not None and (kind := _classify_argv(argv, is_branch)) is not None:
+            if argv is not None and (
+                kind := _classify_argv(argv, is_branch if lone else None)
+            ) is not None:
                 kinds.add(kind)
             if _interpreter(words):
                 # Scoped to interpreters: `echo "git stash"` stays safe.
-                kinds |= _script_kinds(" ".join(words[1:]))
+                kinds |= _script_kinds(" ".join(_strip_wrappers(words)[1:]))
             if read_script is not None:
                 for w in words:
                     if Path(w.strip("\"'")).suffix.lower() in _SCRIPT_SUFFIXES:
