@@ -3,7 +3,7 @@
 All offline — no LLM call, no network. Covers:
 - parse_attachments (inline /img directive extraction)
 - to_image_block (read → cap → base64 data-uri; failure notices)
-- supports_multimodal (capability gate, permissive on unknown)
+- input_modalities (capability gate, permissive on unknown)
 - build_human_message (vision / text-only / all-fail / disabled / no-paths)
 - extract_text compatibility with multimodal content
 - config loaders (defaults + overrides + per-agent resolution)
@@ -126,17 +126,17 @@ def test_to_image_block_exactly_at_cap_ok(png_file: Path):
 
 
 # ----------------------------------------------------------------------------
-# supports_multimodal
+# input_modalities
 # ----------------------------------------------------------------------------
 
-def test_supports_multimodal_unknown_is_none(monkeypatch):
+def test_input_modalities_unknown_is_none(monkeypatch):
     from ziro.llm.providers.openrouter import catalog as model_specs
 
     monkeypatch.setattr(model_specs, "get_model_spec", lambda m: None)
-    assert model_specs.supports_multimodal("whatever") is None
+    assert model_specs.input_modalities("whatever") is None
 
 
-def test_supports_multimodal_true_via_param(monkeypatch):
+def test_input_modalities_true_via_param(monkeypatch):
     from ziro.llm.providers.openrouter import catalog as model_specs
     from ziro.llm.providers.openrouter.catalog import ModelSpec
 
@@ -148,10 +148,10 @@ def test_supports_multimodal_true_via_param(monkeypatch):
         input_modalities=frozenset({"text"}),
     )
     monkeypatch.setattr(model_specs, "get_model_spec", lambda m: spec)
-    assert model_specs.supports_multimodal("m") is True
+    assert "image" in model_specs.input_modalities("m")
 
 
-def test_supports_multimodal_true_via_modality(monkeypatch):
+def test_input_modalities_true_via_modality(monkeypatch):
     from ziro.llm.providers.openrouter import catalog as model_specs
     from ziro.llm.providers.openrouter.catalog import ModelSpec
 
@@ -163,10 +163,10 @@ def test_supports_multimodal_true_via_modality(monkeypatch):
         input_modalities=frozenset({"text", "image"}),
     )
     monkeypatch.setattr(model_specs, "get_model_spec", lambda m: spec)
-    assert model_specs.supports_multimodal("m") is True
+    assert "image" in model_specs.input_modalities("m")
 
 
-def test_supports_multimodal_false_for_text_only(monkeypatch):
+def test_input_modalities_false_for_text_only(monkeypatch):
     from ziro.llm.providers.openrouter import catalog as model_specs
     from ziro.llm.providers.openrouter.catalog import ModelSpec
 
@@ -178,10 +178,10 @@ def test_supports_multimodal_false_for_text_only(monkeypatch):
         input_modalities=frozenset({"text"}),
     )
     monkeypatch.setattr(model_specs, "get_model_spec", lambda m: spec)
-    assert model_specs.supports_multimodal("m") is False
+    assert "image" not in model_specs.input_modalities("m")
 
 
-def test_supports_multimodal_unknown_when_no_signal(monkeypatch):
+def test_input_modalities_unknown_when_no_signal(monkeypatch):
     from ziro.llm.providers.openrouter import catalog as model_specs
     from ziro.llm.providers.openrouter.catalog import ModelSpec
 
@@ -193,7 +193,7 @@ def test_supports_multimodal_unknown_when_no_signal(monkeypatch):
         input_modalities=frozenset(),
     )
     monkeypatch.setattr(model_specs, "get_model_spec", lambda m: spec)
-    assert model_specs.supports_multimodal("m") is None
+    assert model_specs.input_modalities("m") is None
 
 
 # ----------------------------------------------------------------------------
@@ -201,7 +201,7 @@ def test_supports_multimodal_unknown_when_no_signal(monkeypatch):
 # ----------------------------------------------------------------------------
 
 def test_build_vision_model_list_content(monkeypatch, png_file: Path):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: True)
+    monkeypatch.setattr("ziro.io.attachments.input_modalities", lambda m, provider=None: frozenset({"text", "image"}))
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "vision-model", cfg)
     assert isinstance(hm, HumanMessage)
@@ -216,7 +216,7 @@ def test_build_vision_model_list_content(monkeypatch, png_file: Path):
 
 
 def test_build_text_only_model_drops_image(monkeypatch, png_file: Path):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: False)
+    monkeypatch.setattr("ziro.io.attachments.input_modalities", lambda m, provider=None: frozenset({"text"}))
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "text-model", cfg)
     assert isinstance(hm.content, str)
@@ -225,7 +225,7 @@ def test_build_text_only_model_drops_image(monkeypatch, png_file: Path):
 
 
 def test_build_all_attachments_fail_text_plus_notes(monkeypatch):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: True)
+    monkeypatch.setattr("ziro.io.attachments.input_modalities", lambda m, provider=None: frozenset({"text", "image"}))
     cfg = AttachmentConfig()
     hm = build_human_message("describe", ["nope.png"], "vision-model", cfg)
     assert isinstance(hm.content, str)
@@ -248,7 +248,7 @@ def test_build_disabled_plain_string(monkeypatch, png_file: Path):
 
 def test_build_unknown_model_permissive(monkeypatch, png_file: Path):
     # None (unknown) → permissive: build the multimodal message
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: None)
+    monkeypatch.setattr("ziro.io.attachments.input_modalities", lambda m, provider=None: None)
     cfg = AttachmentConfig()
     hm = build_human_message("describe", [str(png_file)], "mystery", cfg)
     assert isinstance(hm.content, list)
@@ -259,7 +259,7 @@ def test_build_unknown_model_permissive(monkeypatch, png_file: Path):
 # ----------------------------------------------------------------------------
 
 def test_extract_text_skips_image_blocks(monkeypatch, png_file: Path):
-    monkeypatch.setattr("ziro.io.attachments.supports_multimodal", lambda m, provider=None: True)
+    monkeypatch.setattr("ziro.io.attachments.input_modalities", lambda m, provider=None: frozenset({"text", "image"}))
     cfg = AttachmentConfig()
     hm = build_human_message("just the text", [str(png_file)], "vision-model", cfg)
     assert extract_text(hm.content) == "just the text"

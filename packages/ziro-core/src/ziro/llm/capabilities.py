@@ -68,7 +68,27 @@ def supports_parameter(
     return _caps(provider).supports_parameter(model, parameter)
 
 
-def supports_multimodal(model: str | None, provider: str | None = None) -> bool | None:
+_ALL_KINDS = frozenset({"text", "image", "audio", "video", "file"})
+# (provider, model, kind) the provider rejected this session (400/422 with media).
+_REJECTED: set[tuple[str | None, str, str]] = set()
+
+
+def mark_rejected(model: str, provider: str | None, kinds: set[str]) -> None:
+    for k in kinds:
+        _REJECTED.add((provider, model, k))
+
+
+def reset_rejections() -> None:
+    _REJECTED.clear()
+
+
+def input_modalities(model: str | None, provider: str | None = None) -> frozenset[str] | None:
+    """Input kinds ``model`` accepts, or ``None`` when unknown (callers stay
+    permissive). Kinds the provider rejected this session are subtracted."""
     if not model:
         return None
-    return _caps(provider).supports_multimodal(model)
+    mods = _caps(provider).input_modalities(model)
+    rejected = {k for (p, m, k) in _REJECTED if p == provider and m == model}
+    if rejected:
+        return (mods if mods is not None else _ALL_KINDS) - rejected
+    return mods

@@ -20,7 +20,7 @@ from pathlib import Path
 from langchain_core.messages import HumanMessage
 from loguru import logger
 
-from ziro.llm.capabilities import supports_multimodal
+from ziro.llm.capabilities import input_modalities
 
 # Inline directive: "/img path/to/file.png" (quoted paths with spaces supported).
 _IMG_DIRECTIVE = re.compile(r'/img\s+("[^"]+"|\S+)')
@@ -117,7 +117,7 @@ def build_human_message(
 
     ``model`` is the active model id (``profile.model or OPENROUTER_MODEL``), the
     same precedence ``get_agent_llm`` uses. Capability gating is permissive on an
-    unknown model (``supports_multimodal`` -> ``None``) so an offline catalog never
+    unknown model (``input_modalities`` -> ``None``) so an offline catalog never
     blocks a turn.
     """
     notices: list[str] = []
@@ -125,7 +125,8 @@ def build_human_message(
     if not paths or not cfg.enabled:
         return HumanMessage(content=text)
 
-    vision = supports_multimodal(model, provider)  # True / False / None(unknown)
+    mods = input_modalities(model, provider)
+    vision = None if mods is None else "image" in mods  # True / False / None(unknown)
     if vision is False:
         # Text-only model: keep the turn, drop the images, tell the user once.
         logger.info(

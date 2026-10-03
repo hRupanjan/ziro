@@ -32,13 +32,13 @@ def test_supports_parameter():
     assert capabilities.supports_parameter("m", "reasoning") is False  # provider defaults to None
 
 
-def test_supports_multimodal():
-    assert capabilities.supports_multimodal("m") is True
+def test_input_modalities():
+    assert "image" in capabilities.input_modalities("m")
 
 
 def test_none_model_returns_none():
     assert capabilities.get_context_length(None) is None
-    assert capabilities.supports_multimodal(None) is None
+    assert capabilities.input_modalities(None) is None
 
 
 def test_list_models_dispatches_to_provider_source():

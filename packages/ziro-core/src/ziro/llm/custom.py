@@ -124,7 +124,9 @@ class CustomCapabilities:
     falls back to the user-entered model list whenever the endpoint can't be
     reached (no key, no ``base_url``, no ``/models`` endpoint, network error).
     The remaining capabilities stay permissive: the user's own endpoint decides
-    what it accepts, so params are sent as-is."""
+    what it accepts, so params are sent as-is. ``input_modalities`` (optional
+    list in the custom-providers file) declares what the endpoint accepts;
+    default text only."""
 
     def __init__(
         self,
@@ -134,7 +136,9 @@ class CustomCapabilities:
         base_url: str,
         headers: dict[str, str],
         models: list[str],
+        input_modalities: list[str] | None = None,
     ) -> None:
+        self._modalities = frozenset(input_modalities or ["text"])
         self._key_env = provider_env(label)["key"]
         self._style = style
         self._base_url = (base_url or "").rstrip("/")
@@ -208,8 +212,8 @@ class CustomCapabilities:
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
         return True  # permissive: user's own endpoint, params sent as-is
 
-    def supports_multimodal(self, model: str) -> bool | None:
-        return False
+    def input_modalities(self, model: str) -> frozenset[str] | None:
+        return self._modalities
 
 
 def gateway_session_headers(base_url: str) -> dict[str, str]:
@@ -276,6 +280,7 @@ def register_custom_providers(providers: dict[str, ProviderSpec]) -> None:
                     base_url=cfg.get("base_url", ""),
                     headers=cfg.get("headers", {}),
                     models=cfg.get("models", []),
+                    input_modalities=cfg.get("input_modalities") or None,
                 ),
                 connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
                 stub=False,
