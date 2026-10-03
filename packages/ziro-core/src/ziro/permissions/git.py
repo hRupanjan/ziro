@@ -40,6 +40,35 @@ _SCRIPT_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".ps1", ".bat", ".cmd"}
 _QUOTED_GIT = re.compile(r"""["'](git\s[^"'\n]+)["']""")
 _GIT_LIST = re.compile(r"""\[\s*["']git["']\s*,([^\]]*)\]""")
 _QUOTED = re.compile(r"""["']([^"']*)["']""")
+# Subcommands with no destructive form handled above. Anything else (an alias
+# from the user's .gitconfig, gc/prune, an unlisted plumbing command) asks.
+_SAFE_SUBCOMMANDS = {
+    "status", "log", "show", "diff", "add", "mv", "fetch", "pull", "merge",
+    "cherry-pick", "revert", "am", "apply", "blame", "grep", "ls-files", "ls-tree",
+    "ls-remote", "rev-parse", "rev-list", "describe", "shortlog", "config", "remote",
+    "init", "clone", "notes", "bisect", "format-patch", "archive", "help", "version",
+    "cat-file", "hash-object", "check-ignore", "check-attr", "sparse-checkout", "lfs",
+    "mergetool", "difftool", "var", "whatchanged", "count-objects", "fsck",
+    "for-each-ref", "symbolic-ref", "name-rev", "merge-base", "range-diff", "show-ref",
+    "show-branch", "stage", "annotate", "verify-commit", "verify-tag", "request-pull",
+    "send-email", "instaweb", "maintenance", "credential", "bundle",
+}
+# Subcommands with a destructive form (classified above, or always asking).
+_RISKY_SUBCOMMANDS = {
+    "stash", "reset", "checkout", "restore", "switch", "worktree", "submodule",
+    "clean", "rebase", "filter-branch", "filter-repo", "update-ref", "reflog",
+    "branch", "tag", "push", "commit", "rm", "gc", "prune",
+}
+_UNKNOWN = "\x00unknown"
+# A backslash used as a Windows path separator (followed by a path character),
+# as opposed to an escape of a quote, `$`, a backtick or another backslash.
+_WIN_BACKSLASH = re.compile(r"\\(?=[\w.-])")
+# A git command word inside an argument of some other command.
+_GIT_WORD = re.compile(r"(?<![\w.-])git(?:\.exe)?(?![\w.-])", re.IGNORECASE)
+# Commands that only print their arguments.
+_PRINTERS = {"echo", "printf", "write-host", "write-output"}
+# Recursion bound for nested inline code (a token re-split into tokens).
+_MAX_DEPTH = 3
 # Words that run the rest of the command line (stripped before classifying).
 _WRAPPERS = {
     "command", "env", "sudo", "doas", "nohup", "time", "exec", "nice", "ionice",
@@ -111,8 +140,12 @@ def _git_argv(words: list[str]) -> list[str] | None:
     rest = words[1:]
     while rest and rest[0].startswith("-"):
         opt = rest.pop(0)
+        value = opt.split("=", 1)[1] if "=" in opt else ""
         if opt in _GLOBAL_OPTS_WITH_VALUE and rest:
-            rest.pop(0)
+            value = rest.pop(0)
+        if opt.startswith(("-c", "--config-env")) and value.lower().startswith("alias."):
+            # An alias defined right here can expand to anything.
+            return [_UNKNOWN]
     return rest
 
 
@@ -170,7 +203,11 @@ def _classify_argv(
         return None if flags & {"--dry-run", "-n"} else "destructive"
     if sub == "commit":
         return "destructive" if "--amend" in flags else "commit"
-    return None
+    if sub == "rm":
+        return "destructive" if flags & {"-f", "--force"} else None
+    if sub in _SAFE_SUBCOMMANDS or sub.startswith("-"):
+        return None  # `git --version`, `git -h`
+    return "destructive"
 
 
 def _riskiest(kinds: set[GitKind]) -> GitKind | None:
@@ -179,15 +216,15 @@ def _riskiest(kinds: set[GitKind]) -> GitKind | None:
     return "commit" if "commit" in kinds else None
 
 
-def _script_kinds(text: str) -> set[GitKind]:
+def _script_kinds(text: str, _depth: int = 0) -> set[GitKind]:
     """Git kinds inside a script body: shell lines, quoted ``"git ..."``
     strings (``subprocess.run("git stash", shell=True)``) and argv lists
     (``["git", "commit", "-m", msg]``)."""
     kinds: set[GitKind] = set()
-    if (k := classify_git(text)) is not None:
+    if (k := classify_git(text, _depth=_depth)) is not None:
         kinds.add(k)
     for s in _QUOTED_GIT.findall(text):
-        if (k := classify_git(s)) is not None:
+        if (k := classify_git(s, _depth=_depth)) is not None:
             kinds.add(k)
     for body in _GIT_LIST.findall(text):
         if (k := _classify_argv(_QUOTED.findall(body))) is not None:
@@ -205,10 +242,41 @@ def _interpreter(words: list[str]) -> bool:
     return name in _INTERPRETERS or bool(re.fullmatch(r"python3(\.\d+)?", name))
 
 
+def _scan_other(words: list[str], command: str, depth: int) -> set[GitKind]:
+    """Git reached through a command this module does not model (``watch``,
+    ``find -exec``, ``strace``, ``ksh -c "..."``, ``$G stash``). Rather than
+    list every runner, any ``git`` word in such a command is classified from
+    where it appears; a variable used as the command asks if git is mentioned."""
+    words = _strip_wrappers(words)
+    if not words:
+        return set()
+    head = words[0].strip("\"'")
+    if head.startswith("$") or head.startswith("${"):
+        return {"destructive"} if _GIT_WORD.search(command) else set()
+    if Path(head).name.lower() in _PRINTERS:
+        return set()
+    kinds: set[GitKind] = set()
+    for i, tok in enumerate(words[1:], 1):
+        if Path(tok.strip("\"'")).name.lower() in {"git", "git.exe"}:
+            argv = _git_argv(words[i:])
+            # Only a real subcommand counts here: `grep -rn git README.md`
+            # searches for the word, it does not run git. (An alias run through
+            # another command is not caught; a direct `git <alias>` is.)
+            if argv and (argv[0] in _RISKY_SUBCOMMANDS or argv[0] == _UNKNOWN):
+                kind = _classify_argv(argv)
+                if kind is not None:
+                    kinds.add(kind)
+        elif _GIT_WORD.search(tok) and depth < _MAX_DEPTH:
+            kinds |= _script_kinds(tok, depth + 1)
+    return kinds
+
+
 def classify_git(
     command: str,
     read_script: "Callable[[str], str | None] | None" = None,
     is_branch: "Callable[[str], bool] | None" = None,
+    *,
+    _depth: int = 0,
 ) -> GitKind | None:
     """The riskiest git kind in ``command`` (destructive > commit), or None.
 
@@ -220,14 +288,16 @@ def classify_git(
     """
     kinds: set[GitKind] = set()
     for a, b in _SUBSTITUTION.findall(command or ""):
-        if (k := classify_git(a or b, read_script)) is not None:
+        if (k := classify_git(a or b, read_script, _depth=_depth + 1)) is not None:
             kinds.add(k)
-    # Tokenize both ways and keep the riskier verdict: bash (the coder's
+    # Tokenize twice and keep the riskier verdict: bash (the coder's
     # interpreter) treats a backslash as an escape, a Windows shell keeps it as
-    # a path separator (`git checkout src\new\file.py`).
-    for posix in (True, False):
+    # a path separator (`git checkout src\new\file.py`). The second pass keeps
+    # path-style backslashes literal but still honors quotes (a full non-POSIX
+    # split mis-read `-c user.name="Ziro Coder"` and over-asked).
+    for text in (command or "", _WIN_BACKSLASH.sub(r"\\\\", command or "")):
         try:
-            segments = _segments(command or "", posix=posix)
+            segments = _segments(text, posix=True)
         except ValueError:
             # Unbalanced quotes: no reliable argv. Asking is the safe answer.
             if re.search(r"\bgit\b", command or ""):
@@ -249,13 +319,15 @@ def classify_git(
                 kinds.add(kind)
             if _interpreter(words):
                 # Scoped to interpreters: `echo "git stash"` stays safe.
-                kinds |= _script_kinds(" ".join(_strip_wrappers(words)[1:]))
+                kinds |= _script_kinds(" ".join(_strip_wrappers(words)[1:]), _depth + 1)
+            if argv is None:
+                kinds |= _scan_other(words, command, _depth)
             if read_script is not None:
                 for w in words:
                     if Path(w.strip("\"'")).suffix.lower() in _SCRIPT_SUFFIXES:
-                        text = read_script(w.strip("\"'"))
-                        if text:
-                            kinds |= _script_kinds(text)
+                        body = read_script(w.strip("\"'"))
+                        if body:
+                            kinds |= _script_kinds(body, _depth + 1)
     return _riskiest(kinds)
 
 

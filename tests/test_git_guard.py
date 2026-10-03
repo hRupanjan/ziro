@@ -215,6 +215,46 @@ def test_wrappers_substitution_and_eval_are_seen(cmd):
     assert classify_git(cmd) == "destructive"
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Runners the module does not model: a `git <subcommand>` word anywhere asks.
+        "watch git stash", r"find . -exec git stash \;", "strace -f git push",
+        'ksh -c "git stash"', 'busybox sh -c "git stash"',
+        "deno eval \"Deno.run(['git','stash'])\"",
+        # A variable as the command, when git is mentioned.
+        "G=git; $G stash", "${GIT} reset --hard",
+        # Aliases: defined inline, or an unknown subcommand (a .gitconfig alias).
+        "git -c alias.s=stash s", 'git -c alias.s="!git stash" s', "git st",
+        # Destructive maintenance and forced removal.
+        "git gc --prune=now", "git prune", "git rm -f a.py",
+    ],
+)
+def test_generic_git_detection_closes_runner_and_alias_gaps(cmd):
+    assert classify_git(cmd) == "destructive"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "grep -rn git README.md", 'rg -n "git" docs', "cat .gitignore", "ls git/",
+        "pip install gitpython", "watch git status", "python -c \"print('use git stash')\"",
+        "git fetch", "git pull", "git --version", "git -c user.name=x status", "git rm a.py",
+    ],
+)
+def test_generic_detection_does_not_over_ask(cmd):
+    assert classify_git(cmd) is None
+
+
+def test_quoted_commit_with_escaped_quotes_is_a_commit():
+    assert classify_git('git commit -m "fix \\"x\\""') == "commit"
+
+
+def test_self_referential_inline_code_terminates():
+    """A token re-split into the same token must not recurse forever."""
+    assert classify_git('python -c "print(\\"git stash\\")"') in (None, "destructive")
+
+
 @pytest.mark.parametrize("cmd", ["sudo ls", "env FOO=1 python x.py", "echo $(date)", "xargs -0 rm"])
 def test_wrappers_without_git_stay_safe(cmd):
     assert classify_git(cmd) is None

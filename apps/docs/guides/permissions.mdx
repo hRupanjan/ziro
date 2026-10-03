@@ -37,8 +37,11 @@ without asking:
 - **A plain `git commit`** asks once per thread (or for good, with
   `allow_always`).
 
-The check also looks inside scripts the command runs (`bash commit.sh`,
-`python fix.py`) and inline code (`bash -c "..."`, `python -c "..."`). The
+An unrecognized git subcommand (such as an alias from your `.gitconfig`) also
+asks, since it could expand to anything. The check also looks inside scripts the
+command runs (`bash commit.sh`, `python fix.py`), inline code (`bash -c "..."`,
+`python -c "..."`), command substitution, and git run through another program
+(`watch git stash`, `find -exec git ...`). The
 prompt shows `git status` and `git diff --stat`, so you see what the command
 would touch, or says plainly when that could not be read. The `auto`
 execution mode skips both, in the TUI and in `ziro -p --mode auto` alike.

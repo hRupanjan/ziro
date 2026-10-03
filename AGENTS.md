@@ -494,8 +494,9 @@ a `*:run_shell` command is classified; destructive git (stash, reset --hard, che
 paths, clean, rebase, commit --amend, branch -D, push) asks EVERY time, never remembered; a plain
 commit asks once per thread under grant key `shell:run_shell#git-commit`. Splitting is quote-aware
 (both POSIX and Windows tokenizing, riskier wins); script files named in the command and inline
-`bash -c`/`python -c` code are classified too; `checkout <existing local branch>` is safe via
-`branch_checker`. Classification runs in `asyncio.to_thread`. The prompt carries `git status` +
+`bash -c`/`python -c` code, `$(...)`, eval and wrappers are classified too; subcommands are an
+ALLOWLIST (unknown = an alias = asks); a `git <subcommand>` word inside any other command asks;
+`checkout <existing local branch>` is safe via `branch_checker` only as a lone command (TOCTOU). Classification runs in `asyncio.to_thread`. The prompt carries `git status` +
 `diff --stat` (or says it is unavailable). `auto` mode skips it. A backstop, not exhaustive. Modules: `models.py`, `policy.py` (`evaluate`), `gate.py` (`check_permission`/
 `redact_args`), `hook.py`, `store.py` (durable grants), `mode.py` (execution-mode overlay), `validate.py`.
 
