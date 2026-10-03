@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from ziro.runtime.runner import TurnResult, TurnRunner
     from app.commands.registry import Command, CommandRegistry
+    from app.tui.path_index import PathIndex
     from app.onboarding.flow import FlowState
     from ziro.voice.pipeline import Recorder, VoiceSession
 
@@ -70,6 +71,7 @@ from app.tui.widgets import (
     StatusFooter,
     TranscriptLog,
     WorkingIndicator,
+    at_token,
     read_total_tokens,
 )
 
@@ -197,6 +199,9 @@ class ZiroTUI(App):
         # background thread; the built runner arrives via attach_runner(). Input typed
         # before then is queued and replayed, in order, once the engine is ready.
         self._pending_input: list[str] = []
+        # @ path picker: lazy index + single-flight background rebuild.
+        self._path_index: "PathIndex | None" = None
+        self._path_rebuild_running = False
         # Phase 2 (background subagents): completion events that arrived mid-turn,
         # drained at the turn boundary (sibling of _pending_input).
         self._pending_subagent_events: list = []
@@ -466,7 +471,7 @@ class ZiroTUI(App):
                 # Above the chatbox: suggestions (when typing '/') and the loader.
                 yield CommandSuggestions(
                     self.commands.all() if self.commands else [],
-                    arg_providers, id="suggestions",
+                    arg_providers, paths_provider=self._project_paths, id="suggestions",
                 )
                 yield WorkingIndicator(id="working")
                 yield ChatInput(
@@ -1209,13 +1214,65 @@ class ZiroTUI(App):
         insert = suggestions.selected_insert
         if insert is None:
             return
+        if suggestions.mode == "at":
+            self._apply_suggestion(insert)
+            return
         prompt = self.query_one(ChatInput)
         prompt.value = insert  # the value setter moves the cursor to the end
         suggestions.update_for(insert)  # may switch to arg-mode (e.g. "/agent ")
 
+    def _text_before_cursor(self) -> str:
+        ta = self.query_one(ChatInput)
+        return ta.get_text_range((0, 0), ta.cursor_location)
+
+    def _project_paths(self) -> list[str]:
+        """Paths for the @ picker. Returns the current (possibly stale) list and
+        kicks a background rebuild when it is old; the popup refreshes itself
+        when the rebuild lands."""
+        idx = self._path_index
+        if idx is None:
+            from app.tui.path_index import PathIndex
+            from ziro.core.config import load_fs_config
+            from ziro.core.paths import WORKSPACE_ROOT
+
+            idx = self._path_index = PathIndex(WORKSPACE_ROOT.resolve(), load_fs_config())
+        if idx.stale() and not self._path_rebuild_running:
+            self._path_rebuild_running = True
+            self.run_worker(self._rebuild_paths, thread=True, exclusive=False, group="paths")
+        return idx.paths
+
+    def _rebuild_paths(self) -> None:
+        # Worker thread: no stdout/stderr here (subprocess output is captured).
+        assert self._path_index is not None
+        self._path_index.rebuild()
+        self.call_from_thread(self._paths_ready)
+
+    def _paths_ready(self) -> None:
+        self._path_rebuild_running = False
+        self.query_one(CommandSuggestions).update_for(self._text_before_cursor())
+
+    def _apply_suggestion(self, insert: str) -> None:
+        """Replace only the @token before the cursor (keeps text before and after)."""
+        prompt = self.query_one(ChatInput)
+        sug = self.query_one(CommandSuggestions)
+        before = self._text_before_cursor()
+        after = prompt.text[len(before):]
+        new_before = before[: len(before) - sug.at_token_len] + insert
+        prompt.value = new_before + after
+        row = new_before.count("\n")
+        prompt.cursor_location = (row, len(new_before) - (new_before.rfind("\n") + 1))
+        sug.update_for(new_before)
+
     def on_text_area_changed(self, event: ChatInput.Changed) -> None:
         """Live-update the suggestion list as the user types."""
-        self.query_one(CommandSuggestions).update_for(event.text_area.text)
+        self.query_one(CommandSuggestions).update_for(self._text_before_cursor())
+
+    def on_text_area_selection_changed(self, event: ChatInput.SelectionChanged) -> None:
+        """Keep the @ popup following the caret."""
+        sug = self.query_one(CommandSuggestions)
+        before = self._text_before_cursor()
+        if sug.mode == "at" or at_token(before) is not None:
+            sug.update_for(before)
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         sug = self.query_one(CommandSuggestions)
@@ -1238,6 +1295,9 @@ class ZiroTUI(App):
         # fall through and submit on this first Enter (fixes the two-Enter quirk).
         if sug.display and sug.selected_insert is not None:
             insert = sug.selected_insert
+            if sug.mode == "at":
+                self._apply_suggestion(insert)
+                return  # Enter picks a path; it never submits
             if insert.rstrip() != raw.strip():
                 event.input.value = insert  # setter moves the cursor to the end
                 if insert.endswith(" "):

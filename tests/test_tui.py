@@ -3518,3 +3518,19 @@ def test_on_event_cross_noop_before_ui_loop():
     app = ZiroTUI(_FakeRunner())
     app._ui_loop = None
     app._on_event_cross({"type": "token", "chunk": "x"})  # must not raise
+
+
+async def test_at_completion_replaces_only_token():
+    from app.tui.widgets import ChatInput, CommandSuggestions
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._path_index = type("I", (), {"paths": ["src/ui/shot.png"], "stale": lambda s: False})()
+        prompt = app.query_one(ChatInput)
+        prompt.value = "compare  with x"
+        prompt.cursor_location = (0, len("compare "))
+        await pilot.press("@", "s", "h", "o")
+        await pilot.press("tab")
+        assert prompt.text == "compare @src/ui/shot.png  with x"
+        assert app.query_one(CommandSuggestions).display is False

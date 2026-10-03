@@ -13,7 +13,8 @@ already produced:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+import re
+from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from rich.markdown import Markdown
 from rich.text import Text
@@ -528,6 +529,26 @@ class WorkingIndicator(Static):
         self.update(f"[{amber}]{self.FRAMES[self._i]}[/{amber}] [dim]{self._label}[/dim]")
 
 
+_AT_TOKEN = re.compile(r'(?<!\S)@("[^"]*|[^\s"]*)$')
+
+
+def at_token(before_cursor: str) -> str | None:
+    """The partial ``@`` reference ending at the cursor, without the ``@``."""
+    if before_cursor[:1] in ("/", "#"):
+        return None
+    m = _AT_TOKEN.search(before_cursor)
+    return m.group(1) if m else None
+
+
+def at_insert(path: str) -> str:
+    """Text replacing the ``@token``. A folder stays open (no closing quote or
+    space) so the picker keeps drilling down."""
+    is_dir = path.endswith("/")
+    if " " in path:
+        return f'@"{path}' if is_dir else f'@"{path}" '
+    return f"@{path}" if is_dir else f"@{path} "
+
+
 class CommandSuggestions(Static):
     """An arrow-navigable, context-aware dropdown of slash-command suggestions.
 
@@ -539,6 +560,9 @@ class CommandSuggestions(Static):
     - **argument** (``/agent re``, ``/model anthropic``) — once a command name is
       complete and a space typed, match *argument values* from a per-command
       provider (e.g. the agent list, the OpenRouter model catalog).
+
+    - **@**: when the text before the cursor ends in an ``@token``, rank project
+      paths (see ``app/tui/path_index.py``).
 
     Up/Down move the highlighted row; the app reads :attr:`selected_insert` to
     complete the input. Hidden when nothing matches."""
@@ -554,12 +578,16 @@ class CommandSuggestions(Static):
         self,
         commands: "list[Command]",
         arg_providers: "dict[str, Any] | None" = None,
+        paths_provider: "Callable[[], list[str]] | None" = None,
         *args: Any,
         **kwargs: Any,
     ) -> None:
         super().__init__("", *args, **kwargs)
         self._commands = commands
         self._arg_providers = arg_providers or {}
+        self._paths_provider = paths_provider
+        self.mode: Literal["", "cmd", "plugin", "at"] = ""
+        self.at_token_len: int = 0
         # The FULL match list (not truncated). Each item is (display, insert).
         # `selected` ranges over all of it; `_win_start` is the top of the rendered
         # window. `matches` keeps the insert texts for the app + tests.
@@ -594,13 +622,25 @@ class CommandSuggestions(Static):
         return self.matches
 
     def _compute(self, value: str) -> list[tuple[str, str]]:
+        token = at_token(value)
+        if token is not None and self._paths_provider is not None:
+            self._grouped = False
+            self.mode = "at"
+            self.at_token_len = len(token) + 1
+            from app.tui.path_index import rank
+
+            query = token.lstrip('"')
+            return [(p, at_insert(p)) for p in rank(self._paths_provider(), query)]
         if not value or value[0] not in ("/", "#"):
             self._grouped = False
+            self.mode = ""
             return []
         if value[0] == "#":
             self._grouped = True
+            self.mode = "plugin"
             return self._compute_plugin(value[1:])
         self._grouped = False
+        self.mode = "cmd"
         body = value[1:]
         if " " not in body:
             # command-name mode — CORE commands only ('/' never lists plugins).
@@ -742,6 +782,8 @@ class CommandSuggestions(Static):
         self.selected = 0
         self._win_start = 0
         self._grouped = False
+        self.mode = ""
+        self.at_token_len = 0
         self.last_text = ""
         self.display = False
         return []
