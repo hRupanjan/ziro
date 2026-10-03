@@ -37,7 +37,7 @@ def media_block(
     path: Path, name: str, kind: str, thread_id: str, cfg: AttachmentConfig
 ) -> tuple[dict[str, object] | None, str | None]:
     """Store one media file and return its content block, or a notice."""
-    cap = cfg.max_bytes.get(kind, 0)
+    cap = cfg.max_bytes.get(kind, _default_caps().get(kind, 0))
     try:
         size = path.stat().st_size
         if size > cap:
@@ -84,7 +84,9 @@ def build_human_message(
         kwargs["ziro_notices"] = notes
     if not blocks:
         return HumanMessage(content=text, additional_kwargs=kwargs)
-    content: list[str | dict[str, object]] = [{"type": "text", "text": text}, *blocks]
+    content: list[str | dict[str, object]] = [*blocks]
+    if text.strip():  # native Anthropic rejects empty text blocks
+        content.insert(0, {"type": "text", "text": text})
     return HumanMessage(content=content, additional_kwargs=kwargs)
 
 

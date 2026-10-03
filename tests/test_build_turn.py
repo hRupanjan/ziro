@@ -74,3 +74,13 @@ def test_legacy_config_keys_map(tmp_path):
     cfg = load_attachment_config(data={"max_image_bytes": 123, "allowed_image_types": [".png"],
                                        "vision_unsupported_notice": "x"})
     assert cfg.max_bytes["image"] == 123 and cfg.max_bytes["video"] == 20_000_000
+
+
+def test_partial_max_bytes_keeps_other_defaults():
+    cfg = load_attachment_config(data={"max_bytes": {"image": 123}})
+    assert cfg.max_bytes["image"] == 123 and cfg.max_bytes["video"] == 20_000_000
+
+
+def test_media_only_turn_has_no_empty_text_block(ws):
+    human, _ = _turn("", attach=[str(ws / "shot.png")])
+    assert [b["type"] for b in human.content] == ["image"]
