@@ -480,6 +480,17 @@ def build_graph(
         graph.add_node("compaction", compaction_node)
         graph.add_edge("compaction", "agent")
 
+    # @refs: expand non-media references into a read_file/glob_files pair before
+    # the first model call. A no-op on ordinary turns (no ziro_refs tag).
+    from ziro.graph.refs_node import make_expand_refs_node
+
+    graph.add_node(
+        "expand_refs",
+        make_expand_refs_node(registry, profile.load_fs_config(), permission_policy),
+    )
+    graph.add_edge("expand_refs", entry_target)
+    entry_target = "expand_refs"
+
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))
         graph.add_edge(START, "input_guard")

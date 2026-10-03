@@ -15,7 +15,7 @@ from langgraph.store.base import BaseStore
 
 from ziro.agents_md import load_agents_md
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.state import STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.graph.state import REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.memory.store import load_memories
 from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
@@ -224,7 +224,11 @@ def tool_round_count(msgs) -> int:
             if is_synthetic_human(m):
                 continue
             break
-        if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
+        if (
+            getattr(m, "type", None) == "ai"
+            and getattr(m, "tool_calls", None)
+            and not m.additional_kwargs.get(REF_EXPAND)
+        ):
             n += 1
     return n
 

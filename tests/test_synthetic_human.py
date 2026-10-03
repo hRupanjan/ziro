@@ -49,3 +49,16 @@ def test_is_turn_start():
     assert not is_turn_start([q, _tc(), tm])
     assert not is_turn_start([q, AIMessage(""), HumanMessage("n", additional_kwargs={"reprompt_nudge": True})])
     assert not is_turn_start([])
+
+
+def test_tool_round_count_skips_ref_expand():
+    from ziro.graph.state import REF_EXPAND
+
+    call = [{"name": "read_file", "args": {}, "id": "1"}]
+    msgs = [
+        HumanMessage(content="q"),
+        AIMessage(content="", tool_calls=call, additional_kwargs={REF_EXPAND: True}),
+        ToolMessage("x", tool_call_id="1"),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {}, "id": "2"}]),
+    ]
+    assert tool_round_count(msgs) == 1
