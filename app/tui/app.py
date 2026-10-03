@@ -2410,6 +2410,9 @@ class ZiroTUI(App):
         scrollback order matches the true reasoning ↔ tool ↔ answer interleave."""
         live = self.query_one(LiveTurn)
         log = self.query_one(TranscriptLog)
+        if se.kind == "notice":
+            log.write(f"[dim]{markup_escape(se.text)}[/dim]")
+            return
         if se.kind == "reasoning":
             if self._reasoning_t0 is None:
                 self._reasoning_t0 = time.monotonic()

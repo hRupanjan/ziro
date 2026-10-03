@@ -281,6 +281,7 @@ def test_to_json_exact_keys_and_order():
         "interrupted",
         "interrupts",
         "recursion_limited",
+        "notices",
     ]
 
 

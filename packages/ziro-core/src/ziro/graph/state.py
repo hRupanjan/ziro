@@ -184,3 +184,8 @@ class AgentState(TypedDict):
     # never populates it unless it spawns grandchildren (bounded by max_depth). Refs
     # are tiny + JSON-serializable, so checkpoints stay small and survive resume.
     subagent_runs: Annotated[list[dict], _append_runs]
+    # @refs / media: user-visible notices for THIS turn (attached files, refusals,
+    # stubs, media retries). Reset by each turn's invoke input; writers append by
+    # returning the old list plus theirs. The TUI renders new entries from
+    # `values` snapshots; -p prints them to stderr.
+    turn_notices: list[str]

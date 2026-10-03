@@ -48,6 +48,7 @@ class QueuedJob(BaseModel):
     result: str | None = None  # the agent reply (extract_text of the tail)
     error: str | None = None
     interrupts: list[dict] = Field(default_factory=list)  # auto-resolved (chat_once parity)
+    notices: list[str] = Field(default_factory=list)  # @ref / media notices for the turn
 
     def to_value(self) -> dict:
         """``store.put`` payload (mirrors ``MemoryRecord.to_value``)."""

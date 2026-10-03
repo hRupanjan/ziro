@@ -79,7 +79,7 @@ async def run_scenario(graph, langfuse_handler, scenario_path: str, session_id: 
             }
 
         result = await graph.ainvoke(
-            {"messages": [HumanMessage(content=user_text)]}, config=config
+            {"messages": [HumanMessage(content=user_text)], "turn_notices": []}, config=config
         )
         blocked = result.get("guardrail_blocked", False)
         reply = (

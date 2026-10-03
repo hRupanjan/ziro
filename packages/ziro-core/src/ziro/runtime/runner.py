@@ -162,6 +162,7 @@ class TurnResult:
     raw: dict = field(default_factory=dict)  # final graph result (TUI reads todos/tools)
     # The turn hit its step limit and stopped unfinished (resumable by "continue").
     recursion_limited: bool = False
+    notices: list[str] = field(default_factory=list)  # @ref / media notices for the turn
 
     def to_json(self) -> dict:
         """The chat_once contract. Keys are append-only so consumers keep working."""
@@ -175,6 +176,7 @@ class TurnResult:
             "interrupted": self.interrupted,
             "interrupts": self.interrupts,
             "recursion_limited": self.recursion_limited,
+            "notices": self.notices,
         }
 
 
@@ -1043,7 +1045,7 @@ class TurnRunner:
     ) -> TurnResult:
         """THE single copy of the interrupt-aware resume loop. Bounded for safety
         (it was unbounded in main.py — the TUI inherits the chat_once bound)."""
-        invoke_input: "dict | Command" = {"messages": [human]}
+        invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
         interrupt_log: list[dict] = []
         result: dict = {}
         await self._await_mcp()
@@ -1116,6 +1118,7 @@ class TurnRunner:
             interrupts=interrupt_log,
             raw=result,
             recursion_limited=bool(result.get("recursion_limited")),
+            notices=list(result.get("turn_notices") or []),
         )
 
     async def _recursion_limited_result(self) -> dict:
@@ -1254,8 +1257,12 @@ async def print_once(
         turns = [res, *await _drain_background(runner, done)]
     # One -p call may run follow-up turns; the JSON describes all of them, so a
     # cut-off or a denied ask in the first turn is not hidden by a later one.
+    for t in turns:
+        for n in t.notices:
+            print(f"[ziro] {n}", file=sys.stderr)
     out = turns[-1].to_json()
     out["reply"] = "\n\n".join(t.reply for t in turns if t.reply)
+    out["notices"] = [n for t in turns for n in t.notices]
     out["recursion_limited"] = any(t.recursion_limited for t in turns)
     out["interrupted"] = any(t.interrupted for t in turns)
     out["interrupts"] = [i for t in turns for i in t.interrupts]

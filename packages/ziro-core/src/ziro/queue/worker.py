@@ -260,7 +260,7 @@ class WorkerPool:
             )
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.
-            invoke_input: "dict | Command" = {"messages": [human]}
+            invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
             log: list[dict] = []
             result: dict = {}
             for _ in range(MAX_INTERRUPT_ROUNDS):
@@ -281,6 +281,7 @@ class WorkerPool:
                 JobStatus.DONE,
                 result=collect_turn_reply(result["messages"]),
                 interrupts=log,
+                notices=list(result.get("turn_notices") or []),
             )
         except Exception as exc:  # noqa: BLE001 — never crash a worker
             logger.exception("job {} failed", job.job_id)

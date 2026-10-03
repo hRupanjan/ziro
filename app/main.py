@@ -288,7 +288,7 @@ async def chat(
                 # F02: interrupt-aware resume loop — a node may call interrupt() and
                 # pause the graph (HITL — plan 06/07). Catch __interrupt__ BEFORE
                 # rendering the tail, render each request, and resume the SAME thread.
-                invoke_input: "dict | Command" = {"messages": [human]}
+                invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
                 assert session.graph is not None  # built by rebuild_for_agent at startup
                 while True:
                     try:
@@ -359,6 +359,8 @@ async def chat(
                     pass
 
                 console.print("\n[agent]Agent:[/agent]")
+                for n in result.get("turn_notices") or []:
+                    console.print(n, style="dim", markup=False)
                 console.print(Markdown(reply_text))
                 console.print()
 
