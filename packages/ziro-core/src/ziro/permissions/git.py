@@ -35,11 +35,11 @@ _SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
 _GLOBAL_OPTS_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 
 
-def _git_argv(segment: str) -> list[str] | None:
+def _git_argv(segment: str, *, posix: bool) -> list[str] | None:
     """The argv after ``git`` and its global options, or None if the segment
-    is not a git invocation."""
+    is not a git invocation. ``posix`` picks the tokenizer (see classify_git)."""
     try:
-        words = shlex.split(segment, posix=True)
+        words = shlex.split(segment, posix=posix)
     except ValueError:
         words = segment.split()
     # Skip env assignments and wrappers (`GIT_X=1 git ...`, `command git ...`).
@@ -66,9 +66,13 @@ def _classify_argv(argv: list[str]) -> GitKind | None:
     if sub == "reset":
         return "destructive" if flags & {"--hard", "--merge", "--keep"} else None
     if sub == "checkout":
-        # `checkout -- <paths>`, `checkout .`, `checkout -f` discard changes;
-        # switching or creating a branch does not.
-        if "--" in args or "." in args or flags & {"-f", "--force", "-p", "--patch"}:
+        # Creating a branch or detaching is safe. Any other positional may be a
+        # path (`git checkout file.py` restores it from the index, discarding
+        # edits) and a branch name cannot be told apart from a path here, so it
+        # asks: over-asking on a plain branch switch is the safe direction.
+        if flags & {"-b", "-B", "--orphan", "--detach"} or args == ["-"]:
+            return None
+        if flags & {"-f", "--force", "-p", "--patch"} or any(not a.startswith("-") for a in args):
             return "destructive"
         return None
     if sub == "restore":
@@ -96,15 +100,19 @@ def classify_git(command: str) -> GitKind | None:
     """The riskiest git kind in ``command`` (destructive > commit), or None."""
     kinds = set()
     for segment in _SEGMENT_SPLIT.split(command or ""):
-        argv = _git_argv(segment.strip())
-        if argv is not None and (kind := _classify_argv(argv)) is not None:
-            kinds.add(kind)
+        # Tokenize both ways and keep the riskier verdict: bash (the coder's
+        # interpreter) treats a backslash as an escape, a Windows shell keeps it
+        # as a path separator (`git checkout src\new\file.py`).
+        for posix in (True, False):
+            argv = _git_argv(segment.strip(), posix=posix)
+            if argv is not None and (kind := _classify_argv(argv)) is not None:
+                kinds.add(kind)
     if "destructive" in kinds:
         return "destructive"
     return "commit" if "commit" in kinds else None
 
 
-def change_summary(cwd: Path, *, max_chars: int = 2000) -> str:
+def change_summary(cwd: Path, *, max_chars: int = 600) -> str:
     """``git status --short`` plus ``git diff --stat HEAD`` for the approval
     prompt, so the user sees what a commit or discard would touch. Best effort:
     any failure yields a short note instead of raising."""

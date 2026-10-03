@@ -28,6 +28,12 @@ from tests.test_permissions import _Registry
         "git reset --hard HEAD~1",
         "git checkout -- shop/pricing.py",
         "git checkout .",
+        # Review on PR #124: a bare path restores the file from the index, and a
+        # Windows path must not lose its backslashes on the way to that check.
+        "git checkout shop/pricing.py",
+        r"git checkout src\new\file.py",
+        "git checkout main",  # indistinguishable from a path: asks (safe direction)
+        "git checkout HEAD~1 -- a.py",
         "git restore shop/pricing.py",
         "git clean -fd",
         "git rebase -i main",
@@ -60,7 +66,10 @@ def test_commit(cmd):
         "git diff",
         "git stash list",
         "git checkout -b feat/cart",
-        "git checkout main",
+        "git checkout -B feat/cart origin/main",
+        "git checkout --detach",
+        "git checkout -",
+        "git checkout",
         "git restore --staged a.py",
         "git branch -d merged",
         "git clean -n",
@@ -87,6 +96,10 @@ def test_change_summary_lists_uncommitted_files(tmp_path):
     (tmp_path / "new.py").write_text("y = 1\n")
     out = change_summary(tmp_path)
     assert "a.py" in out and "new.py" in out
+    for i in range(200):  # a busy tree: the modal payload stays bounded
+        (tmp_path / f"f{i:03d}.py").write_text("z = 1\n")
+    big = change_summary(tmp_path)
+    assert len(big) <= 600 + len("\n[...truncated]") and big.endswith("[...truncated]")
     assert change_summary(tmp_path / "missing").startswith("(no uncommitted")
 
 

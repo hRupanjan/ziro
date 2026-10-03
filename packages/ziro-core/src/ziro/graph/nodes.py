@@ -1,5 +1,6 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
+import asyncio
 import json
 import random
 import time
@@ -784,8 +785,11 @@ def make_dynamic_tool_node(
                         from ziro.permissions.git import change_summary
 
                         ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
-                        shown = {**shown, "uncommitted_changes": change_summary(
-                            ws / str(args.get("cwd") or "."))}
+                        # Two git subprocesses: off the event loop, so a stuck
+                        # git can't stall the turn (or the TUI's loop).
+                        summary = await asyncio.to_thread(
+                            change_summary, ws / str(args.get("cwd") or "."))
+                        shown = {**shown, "uncommitted_changes": summary}
                     resp = request_permission(
                         qname, shown, reason=ask_reason, options=ask_options)
                     approved = resp.action in ("allow", "allow_always")
