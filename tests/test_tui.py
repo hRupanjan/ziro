@@ -3553,6 +3553,33 @@ async def test_project_paths_uses_runner_fs_cfg_and_resets_on_attach(monkeypatch
         assert app._path_index is None
 
 
+async def test_picker_paths_exclude_denied_dir(tmp_path, monkeypatch):
+    import subprocess
+
+    from app.tui import app as appmod
+    from app.tui.path_index import PathIndex
+    from ziro.core.config import load_fs_config
+
+    (tmp_path / "secret_dir").mkdir()
+    (tmp_path / "secret_dir" / "x.txt").write_text("s")
+    (tmp_path / "ok.txt").write_text("o")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    cfg = load_fs_config()
+    cfg = cfg.model_copy(update={"deny_paths": [*cfg.deny_paths, "secret_dir"]})
+    monkeypatch.setattr("ziro.core.paths.WORKSPACE_ROOT", tmp_path)
+    monkeypatch.setattr(PathIndex, "stale", lambda self: False)
+    runner = _FakeRunner()
+    runner.fs_cfg = cfg
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._project_paths()
+        assert app._path_index is not None
+        app._path_index.rebuild()
+        assert "ok.txt" in app._path_index.paths
+        assert not any(p.startswith("secret_dir") for p in app._path_index.paths)
+
+
 async def test_path_rebuild_failure_does_not_crash(monkeypatch):
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

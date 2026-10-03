@@ -786,6 +786,7 @@ class TurnRunner:
         # profile). The pin is only the default for a fresh thread.
         self._persist_thread_llm()
         self.attach_cfg = profile.load_attachment_config()
+        self.fs_cfg = profile.load_fs_config()  # new agent's fs policy (@ refs, picker)
         self.plugin_gate = _resolve_plugin_gate(self.profile)
         # Modes (Spec B): a different agent has a different modes_policy.yaml (or
         # none) — reload it and reset the thread's stored mode if the new agent
