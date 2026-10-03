@@ -403,13 +403,14 @@ def build_graph(
     # compaction's master flag is off (it bounds a single oversized ToolMessage
     # regardless). When enabled, tighten it to the model's window via
     # ``resolve_tool_message_cap`` so a big tool dump scales per-model.
+    from ziro.core.config import get_default_model
+
+    _prov = provider or profile.provider
+    _model = model or profile.model or get_default_model(_prov)
     _compaction_cfg = profile.load_compaction_config()
     if _compaction_cfg.enabled:
         from ziro.compaction.window import resolve_context_window, resolve_tool_message_cap
-        from ziro.core.config import get_default_model
 
-        _prov = provider or profile.provider
-        _model = model or profile.model or get_default_model(_prov)
         _window = resolve_context_window(_model, _compaction_cfg, _prov)
         _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model, _prov)
     else:
@@ -422,7 +423,7 @@ def build_graph(
         modes_config=modes_config,
         soft_budget=policy.soft_tool_round_budget,
         hard_budget=policy.hard_tool_round_budget,
-        model=model, provider=provider,
+        model=_model, provider=_prov,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the

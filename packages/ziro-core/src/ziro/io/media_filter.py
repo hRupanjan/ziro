@@ -23,8 +23,10 @@ def _provider_name(provider: str | None) -> str:
 
 
 def _prepare(block: dict[str, object], mods: frozenset[str] | None, openrouter: bool,
-             sent: set[str]) -> dict[str, object]:
+             sent: set[str], force_stub: bool = False) -> dict[str, object]:
     kind = str(block["type"])
+    if force_stub:
+        return {"type": "text", "text": stub_text(block, "model rejected media")}
     if mods is not None and kind not in mods:
         return {"type": "text", "text": stub_text(block, f"model has no {kind} input")}
     if kind == "video" and not openrouter:
@@ -38,11 +40,14 @@ def _prepare(block: dict[str, object], mods: frozenset[str] | None, openrouter: 
         return {"type": "video_url", "video_url": {"url": f"data:{block['mime_type']};base64,{b64}"}}
     out = {k: v for k, v in block.items() if not k.startswith("ziro_")}
     out["base64"] = b64
+    if kind == "file":  # else langchain warns and autogenerates a filename
+        out["filename"] = str(block.get("ziro_name", "file")).replace("\\", "/").rsplit("/", 1)[-1]
     return out
 
 
 def prepare_for_model(
-    messages: list[BaseMessage], model: str | None, provider: str | None
+    messages: list[BaseMessage], model: str | None, provider: str | None,
+    force_stub: bool = False,
 ) -> tuple[list[BaseMessage], set[str]]:
     sent: set[str] = set()
     if not any(isinstance(m.content, list) and any(is_media_block(b) for b in m.content)
@@ -55,7 +60,7 @@ def prepare_for_model(
         if not (isinstance(m.content, list) and any(is_media_block(b) for b in m.content)):
             out.append(m)
             continue
-        content = [_prepare(b, mods, openrouter, sent) if isinstance(b, dict) and is_media_block(b) else b
+        content = [_prepare(b, mods, openrouter, sent, force_stub) if isinstance(b, dict) and is_media_block(b) else b
                    for b in m.content if isinstance(b, (str, dict))]
         out.append(m.model_copy(update={"content": content}))
     return out, sent

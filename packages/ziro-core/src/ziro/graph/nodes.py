@@ -506,11 +506,16 @@ def make_agent_node(
             except Exception as exc:
                 # Unknown capability was permissive; the provider said no. Remember
                 # it for the session and resend the same turn with media stubbed.
-                if not (sent_kinds and _is_bad_request(exc)):
-                    raise
+                from langchain_core.exceptions import ContextOverflowError
+
+                if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
+                    raise  # overflow is a size problem, not a media rejection
                 logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
-                mark_rejected(model or "", provider, sent_kinds)
-                clean_messages, sent_kinds = prepare_for_model(raw_messages, model, provider)
+                if model:
+                    mark_rejected(model, provider, sent_kinds)
+                clean_messages, sent_kinds = prepare_for_model(
+                    raw_messages, model, provider, force_stub=True
+                )
                 media_notices.append("model rejected media; sent as text")
                 response = llm_with_tools.invoke([system] + clean_messages, config)
             runner.run(
