@@ -422,6 +422,7 @@ def build_graph(
         modes_config=modes_config,
         soft_budget=policy.soft_tool_round_budget,
         hard_budget=policy.hard_tool_round_budget,
+        model=model, provider=provider,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the

@@ -16,6 +16,8 @@ from langgraph.store.base import BaseStore
 from ziro.agents_md import load_agents_md
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.state import REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.io.media_filter import prepare_for_model
+from ziro.llm.capabilities import mark_rejected
 from ziro.memory.store import load_memories
 from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
@@ -233,6 +235,14 @@ def tool_round_count(msgs) -> int:
     return n
 
 
+def _is_bad_request(exc: Exception) -> bool:
+    """HTTP 400/422 from the openai / anthropic SDKs or raw httpx."""
+    code = getattr(exc, "status_code", None)
+    if code is None:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+    return code in (400, 422)
+
+
 def make_agent_node(
     llm,
     registry: ToolRegistry,
@@ -244,6 +254,8 @@ def make_agent_node(
     modes_config=None,
     soft_budget: int | None = None,
     hard_budget: int | None = None,
+    model: str | None = None,
+    provider: str | None = None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
@@ -474,6 +486,9 @@ def make_agent_node(
         # this runs each turn, it also repairs an already-poisoned thread.
         clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
+        raw_messages = clean_messages
+        clean_messages, sent_kinds = prepare_for_model(raw_messages, model, provider)
+        media_notices: list[str] = []
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
         # retried beneath this call, so this loop never re-runs a raise. It covers
@@ -486,7 +501,18 @@ def make_agent_node(
             if attempt:
                 time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
             runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
-            response = llm_with_tools.invoke([system] + clean_messages, config)
+            try:
+                response = llm_with_tools.invoke([system] + clean_messages, config)
+            except Exception as exc:
+                # Unknown capability was permissive; the provider said no. Remember
+                # it for the session and resend the same turn with media stubbed.
+                if not (sent_kinds and _is_bad_request(exc)):
+                    raise
+                logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
+                mark_rejected(model or "", provider, sent_kinds)
+                clean_messages, sent_kinds = prepare_for_model(raw_messages, model, provider)
+                media_notices.append("model rejected media; sent as text")
+                response = llm_with_tools.invoke([system] + clean_messages, config)
             runner.run(
                 HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
             )
@@ -531,7 +557,12 @@ def make_agent_node(
                 for k in ("finish_reason", "native_finish_reason", "error")
                 if resp_md.get(k)
             }
-            return {"messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]}
+            fb: dict[str, object] = {
+                "messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]
+            }
+            if media_notices:
+                fb["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+            return fb
 
         # post_turn: a final reply (no tool calls) ends the turn.
         if not getattr(response, "tool_calls", None):
@@ -539,7 +570,10 @@ def make_agent_node(
                 HookEvent.post_turn, _hook_ctx(HookEvent.post_turn, tool_result=response)
             )
 
-        return {"messages": [response]}
+        update: dict[str, object] = {"messages": [response]}
+        if media_notices:
+            update["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+        return update
 
     return agent_node
 

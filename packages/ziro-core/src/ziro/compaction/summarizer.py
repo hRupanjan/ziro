@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from langchain_core.messages import BaseMessage
 
 from ziro.compaction.models import CompactionConfig
+from ziro.io.media_filter import media_description
 from ziro.graph.state import extract_text, is_step_limit_notice
 
 SUMMARY_PROMPT = """\
@@ -44,6 +45,8 @@ def _render_transcript(messages: Sequence[BaseMessage]) -> str:
             continue  # never reaches the model, by either route
         role = _ROLE.get(getattr(m, "type", ""), getattr(m, "type", "msg").title())
         text = extract_text(m.content)
+        if media := media_description(m.content):
+            text = f"{text}\n{media}" if text else media
         tool_calls = getattr(m, "tool_calls", None)
         if tool_calls:
             calls = "; ".join(
