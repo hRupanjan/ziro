@@ -47,11 +47,11 @@ _SAFE_SUBCOMMANDS = {
     "cherry-pick", "revert", "am", "apply", "blame", "grep", "ls-files", "ls-tree",
     "ls-remote", "rev-parse", "rev-list", "describe", "shortlog", "config", "remote",
     "init", "clone", "notes", "bisect", "format-patch", "archive", "help", "version",
-    "cat-file", "hash-object", "check-ignore", "check-attr", "sparse-checkout", "lfs",
+    "cat-file", "hash-object", "check-ignore", "check-attr", 
     "mergetool", "difftool", "var", "whatchanged", "count-objects", "fsck",
     "for-each-ref", "symbolic-ref", "name-rev", "merge-base", "range-diff", "show-ref",
     "show-branch", "stage", "annotate", "verify-commit", "verify-tag", "request-pull",
-    "send-email", "instaweb", "maintenance", "credential", "bundle",
+    "credential", "bundle",
 }
 # Subcommands with a destructive form (classified above, or always asking).
 _RISKY_SUBCOMMANDS = {
@@ -74,8 +74,8 @@ _WRAPPERS = {
     "command", "env", "sudo", "doas", "nohup", "time", "exec", "nice", "ionice",
     "xargs", "stdbuf", "timeout", "builtin", "chronic", "unbuffer",
 }
-# `$(...)` and backtick command substitutions run their contents.
-_SUBSTITUTION = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+# `$(...)`, `<(...)`, `>(...)` and backticks run their contents.
+_SUBSTITUTION = re.compile(r"[$<>]\(([^()]*)\)|`([^`]*)`")
 # Interpreters whose inline code (`bash -c "..."`, `pwsh -Command "..."`,
 # `python -c "..."`) is classified like a script body.
 _INTERPRETERS = {
@@ -205,6 +205,16 @@ def _classify_argv(
         return "destructive" if "--amend" in flags else "commit"
     if sub == "rm":
         return "destructive" if flags & {"-f", "--force"} else None
+    if sub == "mv":
+        # -f overwrites an existing destination file.
+        return "destructive" if flags & {"-f", "--force"} else None
+    if sub in {"fetch", "pull"}:
+        # A refspec with a destination (`+main:main`, `HEAD~5:main`) or a
+        # forced fetch rewrites local branches; a plain fetch/pull does not.
+        positional = [a for a in args if not a.startswith("-")]
+        if flags & {"-f", "--force"} or any(":" in a or a.startswith("+") for a in positional[1:]):
+            return "destructive"
+        return None
     if sub in _SAFE_SUBCOMMANDS or sub.startswith("-"):
         return None  # `git --version`, `git -h`
     return "destructive"
@@ -266,8 +276,12 @@ def _scan_other(words: list[str], command: str, depth: int) -> set[GitKind]:
                 kind = _classify_argv(argv)
                 if kind is not None:
                     kinds.add(kind)
-        elif _GIT_WORD.search(tok) and depth < _MAX_DEPTH:
-            kinds |= _script_kinds(tok, depth + 1)
+        elif _GIT_WORD.search(tok):
+            if depth >= _MAX_DEPTH:
+                # Too deeply nested to read reliably: a git mention asks.
+                kinds.add("destructive")
+            else:
+                kinds |= _script_kinds(tok, depth + 1)
     return kinds
 
 
@@ -287,6 +301,8 @@ def classify_git(
     boundary: git reached some other way (an alias, a binary) is not seen.
     """
     kinds: set[GitKind] = set()
+    if _depth > _MAX_DEPTH:
+        return "destructive" if _GIT_WORD.search(command or "") else None
     for a, b in _SUBSTITUTION.findall(command or ""):
         if (k := classify_git(a or b, read_script, _depth=_depth + 1)) is not None:
             kinds.add(k)

@@ -246,6 +246,36 @@ def test_generic_detection_does_not_over_ask(cmd):
     assert classify_git(cmd) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # Allowlisted subcommands with a destructive form.
+        "git fetch origin +main:main", "git fetch . HEAD~5:main", "git pull origin main:main",
+        "git fetch -f origin", "git mv -f a b",
+        # Dropped from the allowlist: rewrite/delete or send data out.
+        "git lfs prune", "git lfs migrate import", "git sparse-checkout set x",
+        "git maintenance run --task=gc", "git send-email x.patch",
+        # Process substitution runs its contents.
+        "cat <(git stash)", "diff <(git stash) x",
+    ],
+)
+def test_allowlist_escapes_and_process_substitution(cmd):
+    assert classify_git(cmd) == "destructive"
+
+
+@pytest.mark.parametrize(
+    "cmd", ["git fetch", "git fetch origin main", "git pull origin main", "git pull --rebase", "git mv a b"],
+)
+def test_ordinary_sync_and_move_stay_safe(cmd):
+    assert classify_git(cmd) is None
+
+
+def test_recursion_bound_fails_closed():
+    """Nesting deeper than the bound must ask, not read as safe."""
+    deep = 'bash -c "' + "bash -c " * 6 + 'git stash"'
+    assert classify_git(deep) == "destructive"
+
+
 def test_quoted_commit_with_escaped_quotes_is_a_commit():
     assert classify_git('git commit -m "fix \\"x\\""') == "commit"
 
