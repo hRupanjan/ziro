@@ -27,6 +27,10 @@ def _sandbox(tmp_path, monkeypatch):
     (ws / "shot.png").write_bytes(_PNG)
     monkeypatch.setenv("ZIRO_WORKSPACE", str(ws))
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    # Graph build constructs a real compaction summary client for the provider;
+    # it needs a key to exist but never calls out (CI has no provider keys).
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     import ziro.fs.tools as fst
     from ziro.io import media_store, references
     monkeypatch.setattr(fst, "WORKSPACE_ROOT", ws)
