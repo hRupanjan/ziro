@@ -29,7 +29,8 @@ def strict_problems(model: type, data: object) -> list[Problem]:
         out: list[Problem] = []
         for err in exc.errors():
             loc = tuple(err["loc"])
-            if err["type"] == "extra_forbidden":
+            # A dataclass (AttachmentConfig) reports an unknown key this way.
+            if err["type"] in ("extra_forbidden", "unexpected_keyword_argument"):
                 out.append(Problem(loc, True, "unknown key"))
                 continue
             inp = err.get("input")

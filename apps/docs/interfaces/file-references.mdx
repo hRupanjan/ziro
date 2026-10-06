@@ -15,7 +15,8 @@ Example: `explain @src/app.py and @docs/shot.png`.
 - The `@` must be at the start of the input or after whitespace, so an email
   address or `user@host` stays plain text.
 - A path that does not exist stays literal text. Nothing is attached and nothing
-  is reported.
+  is reported. The exception is a quoted path with no closing quote (the picker
+  leaves `@"my dir/` open while you drill down): it stays text with a notice.
 - Several references per message are fine, up to `max_refs_per_turn` (default
   20). Extra references stay as text and a notice says so.
 - Paths outside the project, `deny_paths` entries (secrets, policy files,
@@ -125,4 +126,4 @@ Anything Ziro skips, refuses, or downgrades produces a notice:
 | `max_refs_per_turn` | `20` | References expanded per message |
 | `max_bytes` | image `4000000`, audio `10000000`, video `20000000`, file `20000000` | Raw byte cap per kind. A partial map merges over the defaults |
 
-The legacy `max_image_bytes` field is still read at runtime and sets the image cap, but `ziro config doctor` flags it as an unexpected key. Migrate to `max_bytes.image`.
+The legacy `max_image_bytes` field is still read at runtime and sets the image cap; `ziro config doctor` flags it and asks you to move it to `max_bytes.image`. The other pre-`@` fields (`allowed_image_types` and the `*_notice` texts) are ignored. `allowed_image_types` no longer narrows anything: every image type Ziro recognises can be attached. Any other unknown key is ignored with a warning.

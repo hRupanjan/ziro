@@ -11,15 +11,7 @@ from langchain_core.messages import BaseMessage
 
 from ziro.io import media_store
 from ziro.io.media import describe, is_media_block, stub_text
-from ziro.llm.capabilities import input_modalities
-
-
-def _provider_name(provider: str | None) -> str:
-    if provider:
-        return provider
-    from ziro.llm.registry import get_provider
-
-    return get_provider(None).name
+from ziro.llm.capabilities import input_modalities, provider_name
 
 
 def _legacy_image(b: object) -> bool:
@@ -70,7 +62,7 @@ def _prepare(block: dict[str, object], mods: frozenset[str] | None, openrouter: 
 
 def prepare_for_model(
     messages: list[BaseMessage], model: str | None, provider: str | None,
-    force_stub: bool = False,
+    force_stub: bool = False, thread: str | None = None,
 ) -> tuple[list[BaseMessage], set[str], list[tuple[int, str]]]:
     """Returns (messages, sent kinds, stub notices as (message index, text))."""
     sent: set[str] = set()
@@ -78,8 +70,8 @@ def prepare_for_model(
     if not any(isinstance(m.content, list) and any(_is_media(b) for b in m.content)
                for m in messages):
         return messages, sent, notices
-    mods = input_modalities(model, provider)
-    openrouter = _provider_name(provider) == "openrouter"
+    mods = input_modalities(model, provider, thread)
+    openrouter = provider_name(provider) == "openrouter"
     out: list[BaseMessage] = []
     for i, m in enumerate(messages):
         if not (isinstance(m.content, list) and any(_is_media(b) for b in m.content)):

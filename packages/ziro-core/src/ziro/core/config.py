@@ -266,6 +266,9 @@ def load_attachment_config(path: str | Path | None = None, *, data: dict | None 
     Mirrors ``load_tool_policy`` / ``load_compaction_config``: a missing file yields
     library defaults (feature on, per-kind caps).
     """
+    import logging
+    from dataclasses import fields
+
     from ziro.io.attachments import AttachmentConfig, _default_caps
 
     data = _load_yaml_or_data(path, "attachment_policy.yaml", data)
@@ -277,6 +280,10 @@ def load_attachment_config(path: str | Path | None = None, *, data: dict | None 
     for retired in ("allowed_image_types", "vision_unsupported_notice",
                     "oversize_notice", "unreadable_notice"):
         data.pop(retired, None)
+    known = {f.name for f in fields(AttachmentConfig)}
+    for key in [k for k in data if k not in known]:
+        logging.getLogger("ziro.config").warning("ignoring unknown attachments.%s", key)
+        del data[key]
     cfg = AttachmentConfig(**data)
     # A partial max_bytes mapping overrides per kind; the rest keep their defaults.
     cfg.max_bytes = {**_default_caps(), **cfg.max_bytes}

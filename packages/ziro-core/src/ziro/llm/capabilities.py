@@ -68,27 +68,43 @@ def supports_parameter(
     return _caps(provider).supports_parameter(model, parameter)
 
 
+def provider_name(provider: str | None) -> str:
+    """``provider`` with ``None`` resolved to the default provider's name."""
+    if provider:
+        return provider
+    from ziro.llm.registry import get_provider
+
+    return get_provider(None).name
+
+
 _ALL_KINDS = frozenset({"text", "image", "audio", "video", "file"})
-# (provider, model, kind) the provider rejected this session (400/422 with media).
-_REJECTED: set[tuple[str | None, str, str]] = set()
+# (thread, provider, model, kind) the provider rejected (400/422 with media).
+# Per thread: one bad file must not disable media for every later thread of a
+# long-lived process (queue WorkerPool, run_scenarios).
+_REJECTED: set[tuple[str | None, str, str, str]] = set()
 
 
-def mark_rejected(model: str, provider: str | None, kinds: set[str]) -> None:
-    for k in kinds:
-        _REJECTED.add((provider, model, k))
+def mark_rejected(
+    model: str, provider: str | None, kinds: set[str], thread: str | None = None
+) -> None:
+    p = provider_name(provider)
+    _REJECTED.update((thread, p, model, k) for k in kinds)
 
 
 def reset_rejections() -> None:
     _REJECTED.clear()
 
 
-def input_modalities(model: str | None, provider: str | None = None) -> frozenset[str] | None:
+def input_modalities(
+    model: str | None, provider: str | None = None, thread: str | None = None
+) -> frozenset[str] | None:
     """Input kinds ``model`` accepts, or ``None`` when unknown (callers stay
-    permissive). Kinds the provider rejected this session are subtracted."""
+    permissive). Kinds the provider rejected on ``thread`` are subtracted."""
     if not model:
         return None
     mods = _caps(provider).input_modalities(model)
-    rejected = {k for (p, m, k) in _REJECTED if p == provider and m == model}
+    key = (thread, provider_name(provider), model) if _REJECTED else None
+    rejected = {k for (t, p, m, k) in _REJECTED if (t, p, m) == key}
     if rejected:
         return (mods if mods is not None else _ALL_KINDS) - rejected
     return mods

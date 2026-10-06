@@ -488,8 +488,12 @@ def make_agent_node(
         clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
         raw_messages = clean_messages
-        clean_messages, sent_kinds, stubbed = prepare_for_model(raw_messages, model, provider)
+        thread_id = (config.get("configurable") or {}).get("thread_id")
+        clean_messages, sent_kinds, stubbed = prepare_for_model(
+            raw_messages, model, provider, thread=thread_id
+        )
         media_notices: list[str] = []
+        seen = set(state.get("turn_notices") or [])
         if stubbed:
             # Tell the user about stubs in the current turn only (history from
             # earlier turns stays quiet), once per block across agent steps.
@@ -498,7 +502,6 @@ def make_agent_node(
                  if raw_messages[i].type == "human" and not is_synthetic_human(raw_messages[i])),
                 0,
             )
-            seen = set(state.get("turn_notices") or [])
             for idx, note in stubbed:
                 if idx >= turn_from and note not in seen:
                     seen.add(note)
@@ -519,18 +522,23 @@ def make_agent_node(
                 response = llm_with_tools.invoke([system] + clean_messages, config)
             except Exception as exc:
                 # Unknown capability was permissive; the provider said no. Remember
-                # it for the session and resend the same turn with media stubbed.
+                # it for this thread and resend the same turn with media stubbed.
+                # The resend is part of the same model round: pre_model fired
+                # once above and post_model fires once below, on its response.
                 from langchain_core.exceptions import ContextOverflowError
 
                 if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
                     raise  # overflow is a size problem, not a media rejection
                 logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
                 if model:
-                    mark_rejected(model, provider, sent_kinds)
+                    mark_rejected(model, provider, sent_kinds, thread_id)
                 clean_messages, sent_kinds, _ = prepare_for_model(
-                    raw_messages, model, provider, force_stub=True
+                    raw_messages, model, provider, force_stub=True, thread=thread_id
                 )
-                media_notices.append("model rejected media; sent as text")
+                rejected_note = "model rejected media; sent as text"
+                if rejected_note not in seen:
+                    seen.add(rejected_note)
+                    media_notices.append(rejected_note)
                 response = llm_with_tools.invoke([system] + clean_messages, config)
             runner.run(
                 HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)

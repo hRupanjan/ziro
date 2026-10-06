@@ -11,11 +11,6 @@ from ziro.graph.refs_node import make_expand_refs_node
 from ziro.graph.state import REF_EXPAND, REF_INLINE
 
 
-class _Reg:
-    def __init__(self, names): self._names = set(names)
-    def get(self, names): return [object() for n in names if n in self._names]
-
-
 @pytest.fixture
 def ws(tmp_path, monkeypatch) -> Path:
     root = tmp_path / "proj"
@@ -33,12 +28,13 @@ def _human(refs, notices=None, content="see @src/a.py @src"):
     return HumanMessage(content=content, additional_kwargs=ak, id="h1")
 
 
-async def _run(node, msgs):
-    return await node({"messages": msgs, "turn_notices": []}, {"configurable": {"thread_id": "t1"}})
+async def _run(node, msgs, active=()):
+    return await node({"messages": msgs, "turn_notices": [], "active_tools": list(active)},
+                      {"configurable": {"thread_id": "t1"}})
 
 
 async def test_text_and_dir_become_one_tool_call_pair(ws):
-    node = make_expand_refs_node(_Reg({"fs:read_file", "fs:glob_files"}), FsConfig(), None)
+    node = make_expand_refs_node({"fs:read_file", "fs:glob_files"}, FsConfig(), None)
     out = await _run(node, [_human([{"rel": "src/a.py", "kind": "text"}, {"rel": "src", "kind": "dir"}])])
     marked, ai, t1, t2 = out["messages"]
     assert marked.id == "h1" and marked.additional_kwargs["ziro_refs_expanded"] is True
@@ -51,19 +47,19 @@ async def test_text_and_dir_become_one_tool_call_pair(ws):
 
 
 async def test_idempotent(ws):
-    node = make_expand_refs_node(_Reg({"fs:read_file"}), FsConfig(), None)
+    node = make_expand_refs_node({"fs:read_file"}, FsConfig(), None)
     h = _human([{"rel": "src/a.py", "kind": "text"}])
     h.additional_kwargs["ziro_refs_expanded"] = True
     assert await _run(node, [h]) == {}
 
 
 async def test_plain_turn_is_noop(ws):
-    node = make_expand_refs_node(_Reg({"fs:read_file"}), FsConfig(), None)
+    node = make_expand_refs_node({"fs:read_file"}, FsConfig(), None)
     assert await _run(node, [HumanMessage(content="hi")]) == {}
 
 
 async def test_no_fs_tools_inlines(ws):
-    node = make_expand_refs_node(_Reg(set()), FsConfig(), None)
+    node = make_expand_refs_node(set(), FsConfig(), None)
     out = await _run(node, [_human([{"rel": "src/a.py", "kind": "text"}])])
     _marked, inline = out["messages"]
     assert inline.additional_kwargs[REF_INLINE] is True
@@ -73,17 +69,37 @@ async def test_no_fs_tools_inlines(ws):
 async def test_denied_permission_refuses(ws):
     from ziro.permissions.models import PermissionPolicy
     policy = PermissionPolicy(enabled=True, deny=["fs:read_file"])
-    node = make_expand_refs_node(_Reg({"fs:read_file"}), FsConfig(), policy)
+    node = make_expand_refs_node({"fs:read_file"}, FsConfig(), policy)
     out = await _run(node, [_human([{"rel": "src/a.py", "kind": "text"}])])
     assert len(out["messages"]) == 1
     assert out["turn_notices"] == ["src/a.py not read: read_file is denied for this agent"]
 
 
 async def test_media_names_and_parse_notices_reported(ws):
-    node = make_expand_refs_node(_Reg({"fs:read_file"}), FsConfig(), None)
+    node = make_expand_refs_node({"fs:read_file"}, FsConfig(), None)
     h = HumanMessage(
         content=[{"type": "text", "text": "x"},
                  {"type": "image", "ziro_media": "t/k.png", "ziro_name": "shot.png"}],
         additional_kwargs={"ziro_notices": ["[refused: gitignored path: build/x]"]}, id="h1")
     out = await _run(node, [h])
     assert out["turn_notices"] == ["attached: shot.png", "[refused: gitignored path: build/x]"]
+
+
+async def test_deferred_fs_tools_inline(ws):
+    # Registered but not bound (deferred behind load_tools): no synthetic call.
+    node = make_expand_refs_node(set(), FsConfig(), None)
+    out = await _run(node, [_human([{"rel": "src/a.py", "kind": "text"}])])
+    assert out["messages"][1].additional_kwargs[REF_INLINE] is True
+
+
+async def test_loaded_fs_tools_take_the_tool_path(ws):
+    node = make_expand_refs_node(set(), FsConfig(), None)
+    out = await _run(node, [_human([{"rel": "src/a.py", "kind": "text"}])], active=["fs:read_file"])
+    assert out["messages"][1].additional_kwargs[REF_EXPAND] is True
+
+
+async def test_partially_bound_inlines(ws):
+    # read_file bound, glob_files not: one unbound name is enough to inline.
+    node = make_expand_refs_node({"fs:read_file"}, FsConfig(), None)
+    out = await _run(node, [_human([{"rel": "src/a.py", "kind": "text"}, {"rel": "src", "kind": "dir"}])])
+    assert out["messages"][1].additional_kwargs[REF_INLINE] is True

@@ -81,3 +81,15 @@ def test_error_line() -> None:
     with pytest.raises(yaml.YAMLError) as exc:
         parse("a: 1\nb: [x\n")
     assert error_line(exc.value) == 3
+
+
+def test_attachment_legacy_and_unknown_key_effects() -> None:
+    from ziro.config_doctor import effects as E
+    from ziro.io.attachments import AttachmentConfig
+
+    probs = {p.loc: p for p in strict_problems(
+        AttachmentConfig, {"max_image_bytes": 1, "allowed_image_types": [".png"], "max_ref_per_turn": 2})}
+    assert all(p.unknown_key for p in probs.values())
+    eff = {loc: E.section_effect("attachments", loc, unknown_key=True) for loc in probs}
+    assert eff[("max_image_bytes",)] == E.LEGACY_IMAGE_CAP
+    assert eff[("allowed_image_types",)] == eff[("max_ref_per_turn",)] == E.IGNORED

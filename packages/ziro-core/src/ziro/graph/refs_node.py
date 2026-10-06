@@ -11,7 +11,7 @@ tagged user-role message (a tool call to an unbound tool breaks Anthropic)."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Collection
 from typing import Protocol, TypedDict
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
@@ -20,9 +20,9 @@ from langchain_core.tools import BaseTool
 
 from ziro.fs.models import FsConfig
 from ziro.graph.state import REF_EXPAND, REF_INLINE, AgentState, is_synthetic_human
+from ziro.io.attachments import AttachmentConfig
 from ziro.io.media import is_media_block
 from ziro.permissions.models import PermissionPolicy
-from ziro.tools.registry import ToolRegistry
 
 class ExpandRefsNode(Protocol):
     # Named params: LangGraph's add_node overloads match on `state` / `config`.
@@ -51,12 +51,18 @@ def _tool_args(ref: dict[str, str]) -> tuple[str, dict[str, str]]:
 
 
 def make_expand_refs_node(
-    registry: ToolRegistry, fs_cfg: FsConfig, permission_policy: PermissionPolicy | None
+    core_tools: Collection[str],
+    fs_cfg: FsConfig,
+    permission_policy: PermissionPolicy | None,
+    attach_cfg: AttachmentConfig | None = None,
 ) -> ExpandRefsNode:
+    """``core_tools``: qualified names the agent node always binds. With the
+    thread's ``active_tools`` they decide whether the model was given the tools
+    a synthetic call would name."""
     from ziro.fs.tools import make_fs_tools
 
-    fs_tools: dict[str, BaseTool] = {t.name: t for t in make_fs_tools(fs_cfg)}
-    bound = bool(registry.get(["fs:read_file"]))
+    fs_tools: dict[str, BaseTool] = {t.name: t for t in make_fs_tools(fs_cfg, attach_cfg)}
+    core = frozenset(core_tools)
 
     async def expand_refs(state: AgentState, config: RunnableConfig) -> dict[str, object]:
         human = next(
@@ -96,7 +102,8 @@ def make_expand_refs_node(
         for call in calls:
             res = await fs_tools[call["name"]].ainvoke(dict(call), config)
             results.append(str(res.content if isinstance(res, ToolMessage) else res))
-        if calls and bound:
+        bound = core | set(state.get("active_tools") or [])
+        if calls and all(f"fs:{c['name']}" in bound for c in calls):
             out.append(AIMessage(content="", tool_calls=[dict(c) for c in calls],
                          additional_kwargs={REF_EXPAND: True}))
             out += [ToolMessage(r, tool_call_id=c["id"], name=c["name"])

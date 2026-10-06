@@ -24,7 +24,7 @@ def _msg(kind="image", key=None, name="a.png"):
 
 
 def _mods(monkeypatch, mods):
-    monkeypatch.setattr("ziro.io.media_filter.input_modalities", lambda m, p: mods)
+    monkeypatch.setattr("ziro.io.media_filter.input_modalities", lambda m, p, t=None: mods)
 
 
 def test_accepted_is_hydrated_without_ziro_keys(monkeypatch):
@@ -115,7 +115,23 @@ def test_agent_node_retries_stubbed_on_400(monkeypatch):
     second = llm.invoke.call_args_list[1].args[0][-1].content[1]
     assert second["type"] == "text" and "not sent" in second["text"]
     assert out["turn_notices"] == ["model rejected media; sent as text"]
-    assert caps.input_modalities("m", "openai") == frozenset({"text", "audio", "video", "file"})
+    assert caps.input_modalities("m", "openai", "t") == frozenset({"text", "audio", "video", "file"})
+    # Remembered for this thread only: another thread still tries media.
+    assert caps.input_modalities("m", "openai", "other") is None
+
+
+def test_rejection_notice_not_repeated_within_a_turn(monkeypatch):
+    from unittest.mock import MagicMock
+    from langchain_core.messages import AIMessage
+    monkeypatch.setattr(caps, "_caps", lambda p: _UnknownCaps())
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.with_retry.return_value = llm
+    llm.invoke.side_effect = [_BadRequest("no images"), AIMessage(content="ok")]
+    # model=None: nothing is remembered, so a later step of the turn rejects again.
+    state = {"messages": [_msg()], "turn_notices": ["model rejected media; sent as text"]}
+    out = _node(llm, model=None)(state, {"configurable": {"thread_id": "t"}})
+    assert "turn_notices" not in out  # nothing new to add
 
 
 def test_agent_node_400_without_media_raises(monkeypatch):

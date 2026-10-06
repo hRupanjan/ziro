@@ -71,3 +71,14 @@ def test_rejection_on_unknown_model_yields_everything_but_rejected(monkeypatch):
 
 def test_no_model_is_unknown():
     assert caps.input_modalities(None) is None
+
+
+def test_rejection_normalizes_default_provider(monkeypatch):
+    # Marked with provider=None, looked up by the default provider's name (and back).
+    from ziro.llm.registry import get_provider
+    name = get_provider(None).name
+    caps.mark_rejected("m-x", None, {"image"})
+    assert "image" not in caps.input_modalities("m-x", name)
+    caps.reset_rejections()
+    caps.mark_rejected("m-x", name, {"image"})
+    assert "image" not in caps.input_modalities("m-x", None)

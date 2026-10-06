@@ -133,3 +133,9 @@ def test_nul_byte_token_returns_nothing(ws):
 
 def test_nonexistent_escape_tokens_stay_literal(ws):
     assert _parse("ping @/team and @../nope") == ([], [])
+
+
+def test_unclosed_quote_left_as_text_with_notice(ws):
+    # What the picker leaves behind for a folder with a space, if submitted as is.
+    refs, notes = _parse('look at @"my dir/')
+    assert refs == [] and notes == ['"my: no closing quote, left as text']

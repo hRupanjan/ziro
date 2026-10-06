@@ -499,6 +499,7 @@ max_bytes:                     # raw-byte cap per kind, BEFORE base64; partial m
   video: 20000000
   file: 20000000
 # legacy max_image_bytes is still read at runtime but `ziro config doctor` flags it; migrate to max_bytes.image
+# allowed_image_types and the *_notice keys are ignored; other unknown keys are ignored with a warning
 ```
 `@path` / `@"path with spaces"` in the user text pre-reads files and lists folders; `--attach <path>` may point
 outside the project (media only). Media goes native only if the model accepts that kind, else a text stub.

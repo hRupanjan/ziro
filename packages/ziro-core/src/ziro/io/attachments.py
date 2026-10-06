@@ -40,9 +40,12 @@ def media_block(
     cap = cfg.max_bytes.get(kind, _default_caps().get(kind, 0))
     try:
         size = path.stat().st_size
+        if size <= cap:
+            with path.open("rb") as f:
+                data = f.read(cap + 1)  # the file may grow after the stat
+            size = len(data)
         if size > cap:
             return None, f"{kind} {name} not attached: {size} bytes exceeds the {cap}-byte cap"
-        data = path.read_bytes()
     except OSError as exc:
         return None, f"{name} not attached: {exc.strerror or exc}"
     block: dict[str, object] = {

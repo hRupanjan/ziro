@@ -84,3 +84,22 @@ def test_partial_max_bytes_keeps_other_defaults():
 def test_media_only_turn_has_no_empty_text_block(ws):
     human, _ = _turn("", attach=[str(ws / "shot.png")])
     assert [b["type"] for b in human.content] == ["image"]
+
+
+def test_unknown_attachment_key_ignored_with_warning(caplog):
+    with caplog.at_level("WARNING", logger="ziro.config"):
+        cfg = load_attachment_config(data={"max_ref_per_turn": 3, "enabled": False})
+    assert cfg.enabled is False and cfg.max_refs_per_turn == 20
+    assert "attachments.max_ref_per_turn" in caplog.text
+
+
+def test_media_cap_counts_bytes_actually_read(ws, monkeypatch):
+    # A file that grows between the stat and the read is still capped.
+    from pathlib import Path
+    from ziro.io.attachments import AttachmentConfig, media_block
+    real_stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **kw: type("S", (), {"st_size": 1})()
+                        if self.name == "shot.png" else real_stat(self, **kw))
+    block, note = media_block(ws / "shot.png", "shot.png", "image", "t",
+                              AttachmentConfig(max_bytes={"image": 4}))
+    assert block is None and "exceeds the 4-byte cap" in (note or "")

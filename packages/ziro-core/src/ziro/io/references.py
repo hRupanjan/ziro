@@ -63,6 +63,10 @@ def parse_refs(text: str, max_refs: int, fs_cfg: FsConfig) -> tuple[list[Ref], l
             stripped = raw.rstrip(_TRAIL)
             if stripped and stripped != raw:
                 ref, reason = _to_ref(stripped, fs_cfg)
+        if ref is None and not reason and raw.startswith('"'):
+            # The picker leaves a quoted folder open (@"my dir/) to keep drilling;
+            # submitting it there would otherwise drop the reference silently.
+            reason = f'{raw}: no closing quote, left as text'
         if reason:
             notices.append(reason)
         if ref is None or ref.path in seen:

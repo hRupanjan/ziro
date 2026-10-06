@@ -488,7 +488,11 @@ def build_graph(
 
     graph.add_node(
         "expand_refs",
-        make_expand_refs_node(registry, profile.load_fs_config(), permission_policy),
+        make_expand_refs_node(
+            [q for q in registry.expand(_core_names) if registry.get([q])],
+            profile.load_fs_config(), permission_policy,
+            profile.load_attachment_config(),
+        ),
     )
     graph.add_edge("expand_refs", entry_target)
     entry_target = "expand_refs"

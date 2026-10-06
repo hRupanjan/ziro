@@ -129,3 +129,23 @@ def test_build_config_carries_active_provider(monkeypatch):
     r = _runner(monkeypatch)  # the file's helper; default agent, no override
     cfg = r._build_config()
     assert cfg["configurable"]["provider"] == r.active_provider
+
+
+def test_wire_graph_passes_resolved_pair_not_profile_pin(monkeypatch):
+    """The media gate in the agent node must see the RESOLVED provider/model
+    (here an explicit /model choice), not the profile's pin."""
+    monkeypatch.setattr("ziro.core.config.get_default_provider", lambda: "openrouter")
+    r = _runner(monkeypatch, model="claude-opus-4-8")
+    r._resolve_provider_model()
+    r._store, r._checkpointer, r._registry = object(), object(), object()
+    r._build_config = lambda: {}
+    r.profile.load_hooks_config = lambda: None
+    r.profile.load_tool_policy = lambda: type("P", (), {"core_tools": []})()
+    monkeypatch.setattr("ziro.hooks.HookRegistry.from_config", lambda cfg: None)
+    monkeypatch.setattr("ziro.hooks.HookRunner", lambda reg: None)
+    monkeypatch.setattr("ziro.tools.bootstrap.register_subagent_tools", lambda *a: None)
+    seen: dict = {}
+    monkeypatch.setattr("ziro.runtime.runner.build_graph",
+                        lambda *a, **kw: seen.update(kw))
+    r._wire_graph(object())
+    assert (seen["provider"], seen["model"]) == ("anthropic", "claude-opus-4-8")
