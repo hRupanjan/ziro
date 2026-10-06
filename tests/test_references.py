@@ -138,4 +138,4 @@ def test_nonexistent_escape_tokens_stay_literal(ws):
 def test_unclosed_quote_left_as_text_with_notice(ws):
     # What the picker leaves behind for a folder with a space, if submitted as is.
     refs, notes = _parse('look at @"my dir/')
-    assert refs == [] and notes == ['"my: no closing quote, left as text']
+    assert refs == [] and notes == ['@"my dir/: no closing quote, left as text']

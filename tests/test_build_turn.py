@@ -103,3 +103,10 @@ def test_media_cap_counts_bytes_actually_read(ws, monkeypatch):
     block, note = media_block(ws / "shot.png", "shot.png", "image", "t",
                               AttachmentConfig(max_bytes={"image": 4}))
     assert block is None and "exceeds the 4-byte cap" in (note or "")
+
+
+def test_malformed_legacy_image_cap_ignored_with_warning(caplog):
+    with caplog.at_level("WARNING", logger="ziro.config"):
+        cfg = load_attachment_config(data={"max_image_bytes": "big"})
+    assert cfg.max_bytes["image"] == 4_000_000
+    assert "max_image_bytes" in caplog.text

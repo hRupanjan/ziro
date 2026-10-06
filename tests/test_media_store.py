@@ -88,7 +88,9 @@ def test_clear_thread_rejects_dot_only_segments():
 
 async def test_delete_thread_removes_media(monkeypatch):
     from ziro.memory import checkpointer
+    from ziro.llm import capabilities as caps
     key = media_store.put(b"x", ".png", "gone")
+    caps.mark_rejected("m", "anthropic", {"image"}, "gone")
     monkeypatch.setattr("ziro.state.threads_index.delete_entry", lambda tid: True)
 
     class _Saver:
@@ -96,6 +98,7 @@ async def test_delete_thread_removes_media(monkeypatch):
 
     assert await checkpointer.delete_thread("gone", checkpointer=_Saver()) is True
     assert media_store.get(key) is None
+    assert not any(r[0] == "gone" for r in caps._REJECTED)  # its rejections go too
 
 
 @pytest.mark.parametrize("thread", [".x", "-y", "..", "ok"])

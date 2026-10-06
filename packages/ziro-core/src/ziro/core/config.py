@@ -288,7 +288,11 @@ def load_attachment_config(path: str | Path | None = None, *, data: dict | None 
     # A partial max_bytes mapping overrides per kind; the rest keep their defaults.
     cfg.max_bytes = {**_default_caps(), **cfg.max_bytes}
     if legacy_cap is not None:
-        cfg.max_bytes["image"] = int(legacy_cap)
+        try:
+            cfg.max_bytes["image"] = int(legacy_cap)
+        except (TypeError, ValueError):
+            logging.getLogger("ziro.config").warning(
+                "ignoring invalid attachments.max_image_bytes: %r", legacy_cap)
     return cfg
 
 

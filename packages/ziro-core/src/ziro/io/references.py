@@ -66,7 +66,8 @@ def parse_refs(text: str, max_refs: int, fs_cfg: FsConfig) -> tuple[list[Ref], l
         if ref is None and not reason and raw.startswith('"'):
             # The picker leaves a quoted folder open (@"my dir/) to keep drilling;
             # submitting it there would otherwise drop the reference silently.
-            reason = f'{raw}: no closing quote, left as text'
+            typed = text[m.start():].splitlines()[0].rstrip()
+            reason = f"{typed}: no closing quote, left as text"
         if reason:
             notices.append(reason)
         if ref is None or ref.path in seen:

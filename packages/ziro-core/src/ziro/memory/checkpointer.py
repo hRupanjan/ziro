@@ -51,6 +51,10 @@ async def delete_thread(thread_id: str, *, checkpointer=None) -> bool:
 
     clear_thread(thread_id)  # @ref / read_file media for this thread
 
+    from ziro.llm.capabilities import reset_rejections
+
+    reset_rejections(thread_id)
+
     from ziro.state.threads_index import delete_entry
 
     return delete_entry(thread_id)

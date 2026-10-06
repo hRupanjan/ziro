@@ -91,8 +91,12 @@ def mark_rejected(
     _REJECTED.update((thread, p, model, k) for k in kinds)
 
 
-def reset_rejections() -> None:
-    _REJECTED.clear()
+def reset_rejections(thread: str | None = None) -> None:
+    """Forget rejections for ``thread``, or all of them when ``None``."""
+    if thread is None:
+        _REJECTED.clear()
+    else:
+        _REJECTED.difference_update({r for r in _REJECTED if r[0] == thread})
 
 
 def input_modalities(

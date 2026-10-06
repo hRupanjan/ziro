@@ -82,3 +82,11 @@ def test_rejection_normalizes_default_provider(monkeypatch):
     caps.reset_rejections()
     caps.mark_rejected("m-x", name, {"image"})
     assert "image" not in caps.input_modalities("m-x", None)
+
+
+def test_reset_rejections_for_one_thread():
+    caps.mark_rejected("m-y", "anthropic", {"image"}, "t1")
+    caps.mark_rejected("m-y", "anthropic", {"image"}, "t2")
+    caps.reset_rejections("t1")
+    assert caps.input_modalities("m-y", "anthropic", "t1") == frozenset({"text", "image", "file"})
+    assert "image" not in caps.input_modalities("m-y", "anthropic", "t2")
