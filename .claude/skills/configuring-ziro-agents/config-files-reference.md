@@ -460,6 +460,8 @@ hooks:
     callable: "ziro.tools.shell_audit.log_intent"   # python dotted path OR shell command
     on_error: allow            # allow | deny
 ```
+A `post_tool` hook that rewrites a `read_file` result returns text only: the media
+artifact (image/audio/video/PDF) is dropped, so the model no longer sees that file.
 Powers the F06 permission gate, shell audit, and loop guards
 (`ziro.hooks.guards.shell_loop_guard`, `verification_loop_guard`). Advanced —
 copy an existing agent's `hooks.yaml` rather than writing from scratch.

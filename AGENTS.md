@@ -491,6 +491,7 @@ Declarative lifecycle interception. Events: `session_start`, `pre/post_turn`, `p
 Modules: `models.py`, `registry.py`, `runner.py` (short-circuit on deny/interrupt, fold `modify`),
 `callables.py`, `guards.py` (`shell_loop_guard` + `verification_loop_guard` = same-failure-signature
 thrash detection across textually-different commands). No-hook registry = zero per-turn cost.
+A `post_tool` `modify` on `read_file` drops its media artifact (known gap, PR #125).
 
 ## Tool permissions (F06, `ziro/permissions/`, `permissions.yaml`)
 

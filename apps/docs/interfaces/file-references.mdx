@@ -75,7 +75,15 @@ and deleted with the thread.
 When the capability is unknown, Ziro sends the media anyway. If the provider
 rejects it (HTTP 400 or 422 that is not a context overflow), the turn is retried
 with the media as text, with the notice `model rejected media; sent as text`. That
-model and kind is remembered for the rest of the session.
+model and kind is remembered for the rest of the thread.
+
+<Warning>
+Not yet verified on providers that strictly validate tool-call history, such as
+Gemini 3 models that require a thought signature on every tool call. The
+synthetic `read_file` round for a text or folder reference carries no
+signature, so such a provider may reject the whole request with HTTP 400. If
+that happens, reference media only, or paste the text into the message.
+</Warning>
 
 To declare what a custom provider accepts, set `input_modalities` in
 `~/.ziro/custom_providers.json`:
