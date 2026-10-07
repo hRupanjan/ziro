@@ -41,6 +41,9 @@ Usage: ziro upgrade [options]
   --help          this message
 """
 
+# The only distributions we publish; everything else must come from prod PyPI.
+OWN_DISTS = (DIST, "ziro-core")
+
 
 # ---------------------------------------------------------------- index / build
 
@@ -49,10 +52,14 @@ def _index_args() -> list[str]:
     """Extra pip/uv arguments for the release index the update check watches."""
     if "test.pypi" not in PYPI_HOST:
         return []
-    # TestPyPI does not mirror third-party deps; resolve those from prod PyPI.
+    # TestPyPI does not mirror third-party deps, so prod PyPI stays the only
+    # index and TestPyPI contributes just our own project pages. Adding it as a
+    # full index instead would let anyone who squats a dependency name there
+    # (TestPyPI uploads are unreviewed) win the resolve with a higher version.
     return [
-        "--index-url", "https://test.pypi.org/simple/",
-        "--extra-index-url", "https://pypi.org/simple/",
+        "--index-url", "https://pypi.org/simple/",
+        *(arg for dist in OWN_DISTS
+          for arg in ("--find-links", f"https://test.pypi.org/simple/{dist}/")),
     ]
 
 

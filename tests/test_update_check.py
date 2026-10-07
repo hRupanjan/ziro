@@ -85,8 +85,16 @@ def test_upgrade_argv_targets_shared_index(monkeypatch):
     argv = upgrade.upgrade_argv()
     assert argv[:5] == [__import__("sys").executable, "-m", "pip", "install", "--upgrade"]
     assert argv[-1] == "ziro"
-    # test.pypi host → must add the prod extra-index for third-party deps.
+    # test.pypi host → prod PyPI is the ONLY index; TestPyPI may serve just our
+    # own project pages, so a squatted dependency there can never be resolved.
     monkeypatch.setattr(upgrade, "PYPI_HOST", "test.pypi.org")
-    assert "--extra-index-url" in upgrade.upgrade_argv()
+    argv = upgrade.upgrade_argv()
+    assert "--extra-index-url" not in argv
+    assert argv[argv.index("--index-url") + 1] == "https://pypi.org/simple/"
+    links = [argv[i + 1] for i, a in enumerate(argv) if a == "--find-links"]
+    assert links == [
+        "https://test.pypi.org/simple/ziro/",
+        "https://test.pypi.org/simple/ziro-core/",
+    ]
     monkeypatch.setattr(upgrade, "PYPI_HOST", "pypi.org")
-    assert "--extra-index-url" not in upgrade.upgrade_argv()
+    assert "--find-links" not in upgrade.upgrade_argv()

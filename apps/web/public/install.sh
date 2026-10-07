@@ -22,8 +22,8 @@
 #   ZIRO_HOME         install root            (default ~/.ziro)
 #   ZIRO_BIN_DIR      where the shim goes     (default ~/.local/bin)
 #   ZIRO_VERSION      pin a version           (default: latest)
-#   ZIRO_INDEX_URL    package index           (default https://test.pypi.org/simple/)
-#   ZIRO_EXTRA_INDEX  dependency index        (default https://pypi.org/simple/)
+#   ZIRO_INDEX_URL    serves ziro + ziro-core (default https://test.pypi.org/simple/)
+#   ZIRO_EXTRA_INDEX  serves every dependency (default https://pypi.org/simple/)
 #   ZIRO_PYTHON       force a specific python interpreter
 #
 # Flags: --uninstall, --version <v>, --help
@@ -216,11 +216,16 @@ main() {
   "$spy" -m pip install --upgrade --quiet --disable-pip-version-check pip \
     || warn "could not upgrade pip in the environment; continuing"
 
-  # TestPyPI does not mirror third-party dependencies, so those resolve from
-  # prod PyPI. This matches what `ziro upgrade` does (app/cli/upgrade.py).
+  # TestPyPI does not mirror third-party dependencies, so prod PyPI is the only
+  # index and TestPyPI contributes just our two project pages. Adding it as a
+  # full index would let anyone who squats a dependency name there (TestPyPI
+  # uploads are unreviewed) win the resolve with a higher version. This matches
+  # what `ziro upgrade` does (app/cli/upgrade.py).
+  local own="${ZIRO_INDEX_URL%/}"
+  local index_args=(--index-url "$ZIRO_EXTRA_INDEX"
+                    --find-links "$own/ziro/" --find-links "$own/ziro-core/")
   if ! "$spy" -m pip install --disable-pip-version-check \
-      --index-url "$ZIRO_INDEX_URL" \
-      --extra-index-url "$ZIRO_EXTRA_INDEX" \
+      "${index_args[@]}" \
       "$spec"; then
     rm -rf "$STAGING_DIR"
     die "pip could not install $spec"
@@ -245,7 +250,7 @@ main() {
   # leaves the dependencies we already installed in place, so only the small ziro
   # wheel is refetched.
   "$tpy" -m pip install --force-reinstall --no-deps --quiet --disable-pip-version-check \
-      --index-url "$ZIRO_INDEX_URL" --extra-index-url "$ZIRO_EXTRA_INDEX" "ziro==$installed" \
+      "${index_args[@]}" "ziro==$installed" \
       || die "could not finalize the install in $target"
 
   venv_exe "$tbin" ziro >/dev/null || die "the install left no ziro entry point in $target"
