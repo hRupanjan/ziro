@@ -52,7 +52,7 @@ dev = [
 ]
 evals = [
     "chromadb>=1.5.9",
-    "deepeval>=3.0",
+    "deepeval>=4.0",
     "typesafe-sdk>=0.7,<0.8",
 ]
 # uv dev mirror of the PyPI extras above, so a `uv sync` dev checkout still gets
@@ -64,7 +64,7 @@ guardrails-local = [
 ]
 voice-local = [
     "faster-whisper~=1.2.1",
-    "piper-tts>=1.4.2,<1.8.0",
+    "piper-tts>=1.4.2,<1.9.0",
     "sounddevice~=0.5.5",
 ]
 
