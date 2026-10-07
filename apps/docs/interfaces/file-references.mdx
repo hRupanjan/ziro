@@ -48,7 +48,16 @@ While the picker is open, `Enter` selects instead of sending. The plain REPL and
 
 Dropping a file onto the terminal window inserts it as an `@` reference
 (project-relative inside the project, the full path outside it). Pasted text
-that is not a list of existing file paths is inserted as is.
+that is not a list of existing file paths is inserted as is. Paths that VS Code
+formats for PowerShell (`& 'C:\...'`), Git Bash (`/c/...`) or WSL (`/mnt/c/...`)
+are recognized too.
+
+To paste a screenshot straight from the clipboard, press **Ctrl+V** (or
+**Alt+V**, if your terminal keeps Ctrl+V for itself). The image is saved as a
+PNG in a private `ziro-paste` folder (your temp directory on Windows, `~/.cache` on Linux and macOS) and inserted as an
+`@` reference; files copied in Explorer or Finder are inserted as their paths.
+Saved images older than a day are removed on the next paste. On Linux this
+needs `wl-paste` (Wayland) or `xclip` (X11).
 
 ## What the model gets
 
