@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+import os
+
 from app.tui.widgets import CommandSuggestions, at_insert, at_token
 
 
@@ -113,3 +115,33 @@ def test_paste_of_link_to_network_is_untouched(files, no_unc_probe, fake_links):
 def test_paste_of_network_path_is_untouched_and_not_probed(files, no_unc_probe, text):
     root, _ = files
     assert paste_as_refs(text, root) is None
+
+
+# VS Code's terminal formats a dropped path for the shell it thinks is running.
+
+def test_paste_vscode_powershell_call_operator(files):
+    root, outside = files
+    p = outside / "My Pics" / "a.png"
+    assert paste_as_refs(f"& '{p}'", root, posix=False) == f'@"{p}" '
+
+
+def test_paste_powershell_doubled_single_quote(files):
+    root, outside = files
+    p = outside / "My Pics" / "it's.png"
+    p.write_bytes(b"x")
+    escaped = str(p).replace("'", "''")
+    assert paste_as_refs(f"& '{escaped}'", root, posix=False) == f'@"{p}" '
+
+
+def test_ampersand_alone_is_prose(files):
+    root, _ = files
+    assert paste_as_refs("& something", root, posix=False) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="drive-letter paths exist only on Windows")
+def test_paste_git_bash_and_wsl_drive_forms_on_windows(files):
+    root, outside = files
+    p = outside / "b.png"
+    drive, rest = str(p)[0].lower(), str(p)[3:].replace("\\", "/")
+    assert paste_as_refs(f"'/{drive}/{rest}'", root, posix=False) == f"@{p} "
+    assert paste_as_refs(f"'/mnt/{drive}/{rest}'", root, posix=False) == f"@{p} "

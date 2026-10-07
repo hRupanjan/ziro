@@ -566,8 +566,12 @@ def at_insert(path: str) -> str:
     return f"@{path}" if is_dir else f"@{path} "
 
 
-_PASTE_TOKEN = re.compile(r'"([^"]+)"|\'([^\']+)\'|((?:\\.|\S)+)')
+_PASTE_TOKEN = re.compile(r'"([^"]+)"|\'((?:[^\']|\'\')+)\'|((?:\\.|\S)+)')
 _POSIX_ESCAPE = re.compile(r"\\([^\w\\/])")  # "\ " "\(" "\'" but not "\U" in C:\Users
+# VS Code formats a drop for its shell: PowerShell "& 'C:\a b.png'" (call
+# operator, '' escapes '), Git Bash '/c/a b.png', WSL '/mnt/c/a b.png'.
+_PS_CALL = re.compile(r"^&\s+(?=')")
+_POSIX_DRIVE = re.compile(r"^/(?:mnt/)?([A-Za-z])(?:/|$)")
 
 
 def paste_as_refs(text: str, root: Path, *, posix: bool = os.name != "nt") -> str | None:
@@ -579,10 +583,17 @@ def paste_as_refs(text: str, root: Path, *, posix: bool = os.name != "nt") -> st
     from ziro.fs.tools import is_network_path, links_to_network
 
     refs: list[str] = []
-    for m in _PASTE_TOKEN.finditer(text.strip()):
+    text = text.strip()
+    if not posix:
+        text = _PS_CALL.sub("", text)
+    for m in _PASTE_TOKEN.finditer(text):
         raw = m.group(1) or m.group(2) or m.group(3)
         if m.group(3) and posix:
             raw = _POSIX_ESCAPE.sub(r"\1", raw)
+        if m.group(2) and not posix:
+            raw = raw.replace("''", "'")  # PowerShell quoting
+        if not posix and (d := _POSIX_DRIVE.match(raw)):
+            raw = f"{d.group(1).upper()}:\\" + raw[d.end():].replace("/", "\\")
         if raw.startswith("file://"):
             url = urlparse(raw)
             if url.netloc not in ("", "localhost"):
