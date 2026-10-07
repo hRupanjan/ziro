@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
-import glob as _glob  # aliased: grep's `glob` parameter would shadow the module
 import os
 import re
 from collections.abc import Iterator
@@ -142,6 +141,48 @@ def links_to_network(path: Path, _depth: int = 0) -> bool:
     return False
 
 
+def entry_links_to_network(entry: Path) -> bool:
+    """For an entry a directory walk found (its parents already checked): it is
+    a link whose chain ends on a share. One ``readlink`` for a plain entry."""
+    if not _WINDOWS:
+        return False
+    try:
+        os.readlink(entry)
+    except (OSError, ValueError):
+        return False  # not a link
+    return links_to_network(entry)
+
+
+def _glob_regex(pattern: str) -> "re.Pattern[str]":
+    """``glob``-style pattern over ``/``-separated relative paths: ``*`` and
+    ``?`` stay within one segment, ``**`` spans any number of segments,
+    ``[...]`` is a character class, and dotfiles match (``include_hidden``)."""
+    out: list[str] = []
+    segs = pattern.replace("\\", "/").split("/")
+    for i, seg in enumerate(segs):
+        last = i == len(segs) - 1
+        if seg == "**":
+            out.append(".*" if last else "(?:[^/]*/)*")
+            continue
+        j = 0
+        while j < len(seg):
+            c = seg[j]
+            if c == "*":
+                out.append("[^/]*")
+            elif c == "?":
+                out.append("[^/]")
+            elif c == "[" and (k := seg.find("]", j + 2)) != -1:
+                body = seg[j + 1:k]
+                out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
+                j = k
+            else:
+                out.append(re.escape(c))
+            j += 1
+        if not last:
+            out.append("/")
+    return re.compile("".join(out) + r"\Z", re.DOTALL)
+
+
 def _denied_component(target: Path, cfg: FsConfig) -> str | None:
     """Return the deny glob that a component of ``target`` (a parent dir name or
     the filename) matches, or None. Security backstop: refuses secrets, the
@@ -223,7 +264,7 @@ def _missing_file(path: str, target: Path, cfg: FsConfig) -> str:
     try:
         names = sorted(
             c.name for c in parent.iterdir()
-            if c.is_file() and _denied_component(c, cfg) is None
+            if not entry_links_to_network(c) and c.is_file() and _denied_component(c, cfg) is None
         )
     except OSError:  # unreadable dir or entry (e.g. WinError 1920): plain miss
         return msg
@@ -386,15 +427,19 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
                     yield base
                 return
             for dirpath, dirnames, filenames in os.walk(base):
+                # os.walk descends junctions on Windows; never into a share.
                 dirnames[:] = [
                     d
                     for d in dirnames
                     if d not in cfg.ignore_dirs and d not in _deny
+                    and not entry_links_to_network(Path(dirpath) / d)
                 ]
                 for fn in filenames:
                     if glob and not fnmatch.fnmatch(fn, glob):
                         continue
                     fp = Path(dirpath) / fn
+                    if entry_links_to_network(fp):
+                        continue  # resolve() would contact the share
                     try:
                         real = fp.resolve()  # read_bytes follows symlinks: check the target too
                     except OSError:
@@ -467,27 +512,46 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
         root = WORKSPACE_ROOT.resolve()
         # Gitignored files remain listable here (by design); only the sensitive
         # denylist (secrets / policy / git internals) is hidden from listings.
-        # stdlib glob, not Path.glob: on 3.11 Path.glob only survives
-        # PermissionError, so one unreadable entry (a WSL symlink such as
-        # .venv-linux/lib64 on Windows raises WinError 1920) aborted the whole
-        # search. glob's scanner skips any OSError. include_hidden keeps the
-        # dotfile listing Path.glob gave. Unlike 3.11 Path.glob, glob's ``**``
-        # follows symlinked dirs, and an absolute pattern ignores root_dir, so
-        # anything resolving outside the project root is dropped.
-        matches: list[tuple[Path, float]] = []
-        for rel in _glob.glob(pattern, root_dir=base, recursive=True, include_hidden=True):
-            if any(part in cfg.ignore_dirs for part in Path(rel).parts[:-1]):
-                continue  # same pruning grep does: no .venv / node_modules noise
-            p = base / rel
+        # Our own walk, not stdlib glob or Path.glob: neither can be stopped
+        # from descending a junction or symlink to a share (on Windows that
+        # contacts the host), and 3.11 Path.glob aborted on one unreadable entry
+        # (WinError 1920 on a WSL symlink). os.walk skips OSError entries.
+        # Symlinked dirs are followed like glob's ``**`` did, but only while
+        # they stay inside the project root, and each real dir once.
+        if Path(pattern).is_absolute():
             try:
-                real = p.resolve()
-                if not p.is_file() or not real.is_relative_to(root):
+                pattern = Path(pattern).relative_to(base).as_posix()
+            except ValueError:
+                return f"[no files matching {pattern!r}]"
+        rx = _glob_regex(pattern)
+        matches: list[tuple[Path, float]] = []
+        seen: set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=True):
+            here = Path(dirpath)
+            keep = []
+            for d in dirnames:
+                sub = here / d
+                if d in cfg.ignore_dirs or entry_links_to_network(sub):
+                    continue  # same pruning grep does; never into a share
+                real_dir = os.path.realpath(sub)
+                if real_dir in seen or not Path(real_dir).is_relative_to(root):
+                    continue  # link cycle, or a link out of the project
+                seen.add(real_dir)
+                keep.append(d)
+            dirnames[:] = keep
+            for fn in filenames:
+                p = here / fn
+                if not rx.match(p.relative_to(base).as_posix()) or entry_links_to_network(p):
                     continue
-                mtime = p.stat().st_mtime
-            except OSError:
-                continue
-            if _denied_component(p, cfg) is None and _denied_component(real, cfg) is None:
-                matches.append((real, mtime))
+                try:
+                    real = p.resolve()
+                    if not p.is_file() or not real.is_relative_to(root):
+                        continue
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    continue
+                if _denied_component(p, cfg) is None and _denied_component(real, cfg) is None:
+                    matches.append((real, mtime))
         matches.sort(key=lambda m: m[1], reverse=True)
         rels = [
             real.relative_to(root).as_posix()

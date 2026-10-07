@@ -578,7 +578,8 @@ def test_scratch_uri_to_network_path_refused(monkeypatch, tmp_path, no_unc_probe
 def test_local_junction_in_extended_form_still_reads(monkeypatch, tmp_path, no_unc_probe, fake_links):
     # CPython's readlink returns \\?\D:\... for a local junction (pnpm node_modules).
     monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
-    fake_links({tmp_path / "pkg": "\\\\?\\" + str(tmp_path / "real")})
+    # A fixed drive-letter target, so the test reads the same on Linux CI.
+    fake_links({tmp_path / "pkg": r"\\?\D:\pnpm\turbo"})
     assert not fs_tools.links_to_network(tmp_path / "pkg" / "package.json")
     target, reason = fs_tools._resolve("pkg/package.json", FsConfig())
     assert target is not None and reason == ""
@@ -629,3 +630,58 @@ def test_device_namespace_forms_are_network(monkeypatch, path):
 def test_local_drive_forms_are_not_network(monkeypatch, path):
     monkeypatch.setattr(fs_tools, "_WINDOWS", True)
     assert not fs_tools.is_network_path(path)
+
+
+# --- walkers never descend or read through a link to a share ---
+
+_SHARE = "\\\\" + "evil.example\share"  # \evil.example\share
+
+
+def _linked_tree(tmp_path):
+    (tmp_path / "own.py").write_text("needle\n")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "inner.py").write_text("needle\n")
+    (tmp_path / "leak.py").write_text("needle\n")
+    return {tmp_path / "pkg": _SHARE, tmp_path / "leak.py": _SHARE + "\leak.py"}
+
+
+def test_grep_skips_entries_linked_to_a_share(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    links = _linked_tree(tmp_path)
+    grep = _tools(monkeypatch, tmp_path)["grep"]
+    fake_links(links)
+    out = grep.invoke({"pattern": "needle", "output_mode": "files"})
+    assert "own.py" in out and "inner.py" not in out and "leak.py" not in out
+
+
+def test_glob_skips_entries_linked_to_a_share(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    links = _linked_tree(tmp_path)
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    fake_links(links)
+    out = glob_files.invoke({"pattern": "**/*.py"})
+    assert "own.py" in out and "inner.py" not in out and "leak.py" not in out
+
+
+def test_missing_file_never_suggests_a_share_link(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    (tmp_path / "config.ini").write_text("x")
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path / "config.ini": _SHARE + "\config.ini"})
+    assert "did you mean" not in read_file.invoke({"path": "config.yaml"})
+
+
+@pytest.mark.parametrize("pattern,expected", [
+    ("**/*.py", {"a.py", "src/b.py", "src/deep/c.py"}),
+    ("*.py", {"a.py"}),
+    ("src/*.py", {"src/b.py"}),
+    ("src/**", {"src/b.py", "src/deep/c.py", "src/notes.md"}),
+    ("**/c.py", {"src/deep/c.py"}),
+    ("src/[bc].py", {"src/b.py"}),
+    ("?.py", {"a.py"}),
+    ("**/.hidden", {".hidden"}),
+])
+def test_glob_pattern_semantics(monkeypatch, tmp_path, pattern, expected):
+    for rel in ["a.py", "src/b.py", "src/deep/c.py", "src/notes.md", ".hidden"]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x")
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    out = glob_files.invoke({"pattern": pattern})
+    assert set(out.splitlines()) == expected
