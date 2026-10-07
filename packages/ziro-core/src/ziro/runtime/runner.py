@@ -47,7 +47,7 @@ from ziro.graph.interrupts import (
     render_non_interactive,
 )
 from ziro.graph.state import collect_turn_reply, extract_text
-from ziro.io.attachments import build_human_message, parse_attachments
+from ziro.io.attachments import build_turn
 from ziro.core.agent_profiles import select_profile
 from ziro.core.config import get_agent_llm, get_langfuse_handler
 from ziro.core.paths import resolve_workspace_root
@@ -162,6 +162,7 @@ class TurnResult:
     raw: dict = field(default_factory=dict)  # final graph result (TUI reads todos/tools)
     # The turn hit its step limit and stopped unfinished (resumable by "continue").
     recursion_limited: bool = False
+    notices: list[str] = field(default_factory=list)  # @ref / media notices for the turn
 
     def to_json(self) -> dict:
         """The chat_once contract. Keys are append-only so consumers keep working."""
@@ -175,6 +176,7 @@ class TurnResult:
             "interrupted": self.interrupted,
             "interrupts": self.interrupts,
             "recursion_limited": self.recursion_limited,
+            "notices": self.notices,
         }
 
 
@@ -784,6 +786,7 @@ class TurnRunner:
         # profile). The pin is only the default for a fresh thread.
         self._persist_thread_llm()
         self.attach_cfg = profile.load_attachment_config()
+        self.fs_cfg = profile.load_fs_config()  # new agent's fs policy (@ refs, picker)
         self.plugin_gate = _resolve_plugin_gate(self.profile)
         # Modes (Spec B): a different agent has a different modes_policy.yaml (or
         # none) — reload it and reset the thread's stored mode if the new agent
@@ -1030,13 +1033,9 @@ class TurnRunner:
         self.switch_user(user_id)
 
     def make_human(self, raw_text: str, attach: list[str] | None):
-        """F04 multimodal turn — the same parse/build both front-ends used."""
-        clean_text, inline_paths = parse_attachments(raw_text)
-        paths = (attach or []) + inline_paths
-        human = build_human_message(
-            clean_text, paths, self.active_model, self.attach_cfg, self.active_provider
-        )
-        return human, paths
+        """The turn's HumanMessage: ``@path`` refs plus ``--attach`` paths."""
+        assert self.attach_cfg is not None  # set by rebuild_for_agent
+        return build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id)
 
     async def run_turn(
         self,
@@ -1047,7 +1046,7 @@ class TurnRunner:
     ) -> TurnResult:
         """THE single copy of the interrupt-aware resume loop. Bounded for safety
         (it was unbounded in main.py — the TUI inherits the chat_once bound)."""
-        invoke_input: "dict | Command" = {"messages": [human]}
+        invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
         interrupt_log: list[dict] = []
         result: dict = {}
         await self._await_mcp()
@@ -1120,6 +1119,7 @@ class TurnRunner:
             interrupts=interrupt_log,
             raw=result,
             recursion_limited=bool(result.get("recursion_limited")),
+            notices=list(result.get("turn_notices") or []),
         )
 
     async def _recursion_limited_result(self) -> dict:
@@ -1143,12 +1143,9 @@ class TurnRunner:
         # Count this turn's tool rounds (AI messages with tool calls since the last
         # human message). The old notice blamed a repeated approach, which was
         # false for steady long work (a 20-module fix was cut at module 12).
-        rounds = 0
-        for m in reversed(messages):
-            if getattr(m, "type", None) == "human":
-                break
-            if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
-                rounds += 1
+        from ziro.graph.nodes import tool_round_count
+
+        rounds = tool_round_count(messages)
         import uuid
 
         from ziro.graph.nodes import STEP_LIMIT_NOTICE_PREFIX
@@ -1256,8 +1253,12 @@ async def print_once(
         turns = [res, *await _drain_background(runner, done)]
     # One -p call may run follow-up turns; the JSON describes all of them, so a
     # cut-off or a denied ask in the first turn is not hidden by a later one.
+    for t in turns:
+        for n in t.notices:
+            print(f"[ziro] {n}", file=sys.stderr)
     out = turns[-1].to_json()
     out["reply"] = "\n\n".join(t.reply for t in turns if t.reply)
+    out["notices"] = [n for t in turns for n in t.notices]
     out["recursion_limited"] = any(t.recursion_limited for t in turns)
     out["interrupted"] = any(t.interrupted for t in turns)
     out["interrupts"] = [i for t in turns for i in t.interrupts]

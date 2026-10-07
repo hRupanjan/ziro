@@ -389,7 +389,8 @@ class Agent:
         assert r._store is not None  # open() ran session(), which sets the store
         gate = _resolve_plugin_gate(r.profile)
         graph = build_graph(
-            r._build_llm(), r._store, None, registry=r._registry, profile=r.profile
+            r._build_llm(), r._store, None, registry=r._registry, profile=r.profile,
+            model=r.active_model, provider=r.active_provider,
         )
         return graph.with_config({"configurable": {"plugin_gate": gate}})
 

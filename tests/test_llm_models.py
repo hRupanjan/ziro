@@ -28,7 +28,7 @@ class _Caps:
     def context_length(self, model): return 1
     def max_completion_tokens(self, model): return 2
     def supports_parameter(self, model, parameter): return True
-    def supports_multimodal(self, model): return False
+    def input_modalities(self, model): return frozenset({"text"})
 
 
 class _Conn:

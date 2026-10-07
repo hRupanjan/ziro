@@ -299,17 +299,12 @@ compaction:
   extract_facts: false
 attachments:
   enabled: true
-  max_image_bytes: 4000000
-  allowed_image_types:
-  - .png
-  - .jpg
-  - .jpeg
-  - .gif
-  - .webp
-  vision_unsupported_notice: '[note: this model can''t read images; your attachment was ignored and only
-    your text was processed.]'
-  oversize_notice: '[image ''{name}'' skipped: {size} bytes exceeds cap of {cap} bytes]'
-  unreadable_notice: '[image ''{name}'' skipped: {reason}]'
+  max_refs_per_turn: 20
+  max_bytes:
+    image: 4000000
+    audio: 10000000
+    video: 20000000
+    file: 20000000
 hooks:
   version: '1'
   enabled: true

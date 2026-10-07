@@ -161,7 +161,7 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
     import ziro.io.attachments as attach_mod
     import ziro.tools.bootstrap as bootstrap_mod
     import ziro.tools.mcp_manager as mcp_mod
-    from langchain_core.messages import AIMessage
+    from langchain_core.messages import AIMessage, HumanMessage
 
     from ziro.core.flavour_runtime import active_flavour
 
@@ -177,6 +177,9 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
             return McpSelector()
 
         def load_attachment_config(self):
+            return object()
+
+        def load_fs_config(self):
             return object()
 
     class _FakeMcp:
@@ -208,9 +211,8 @@ async def test_worker_pool_serializes_flavour_build_window(monkeypatch):
                         lambda store, profile=None: object())
     monkeypatch.setattr(mcp_mod, "McpManager", _FakeMcp)
     monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
-    monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
-    monkeypatch.setattr(attach_mod, "build_human_message",
-                        lambda clean, paths, model, cfg, provider=None: AIMessage(content=clean))
+    monkeypatch.setattr(attach_mod, "build_turn",
+                        lambda m, a, c, f, t: (HumanMessage(content=m), []))
 
     store = FakeStore()
     reg = JobRegistry(store)
@@ -238,7 +240,7 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
     import ziro.io.attachments as attach_mod
     import ziro.tools.bootstrap as bootstrap_mod
     import ziro.tools.mcp_manager as mcp_mod
-    from langchain_core.messages import AIMessage
+    from langchain_core.messages import AIMessage, HumanMessage
 
     in_window = {"count": 0, "max": 0}
 
@@ -252,6 +254,9 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
             return McpSelector()
 
         def load_attachment_config(self):
+            return object()
+
+        def load_fs_config(self):
             return object()
 
     class _FakeMcp:
@@ -278,9 +283,8 @@ async def test_worker_pool_build_lock_serializes_the_window(monkeypatch):
     monkeypatch.setattr(mcp_mod, "McpManager", _FakeMcp)
     monkeypatch.setattr(graph_mod, "build_graph",
                         lambda llm, store, cp, *, registry, profile, **kw: _FakeGraph())
-    monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
-    monkeypatch.setattr(attach_mod, "build_human_message",
-                        lambda clean, paths, model, cfg, provider=None: AIMessage(content=clean))
+    monkeypatch.setattr(attach_mod, "build_turn",
+                        lambda m, a, c, f, t: (HumanMessage(content=m), []))
 
     store = FakeStore()
     reg = JobRegistry(store)
@@ -525,7 +529,7 @@ def _patch_run_one_pipeline(monkeypatch, profile_factory, *, sleep: float = 0.0)
     import ziro.io.attachments as attach_mod
     import ziro.tools.bootstrap as bootstrap_mod
     import ziro.tools.mcp_manager as mcp_mod
-    from langchain_core.messages import AIMessage
+    from langchain_core.messages import AIMessage, HumanMessage
 
     captured: dict[str, dict] = {}
 
@@ -557,9 +561,8 @@ def _patch_run_one_pipeline(monkeypatch, profile_factory, *, sleep: float = 0.0)
                         lambda store, profile=None: object())
     monkeypatch.setattr(mcp_mod, "McpManager", _FakeMcp)
     monkeypatch.setattr(graph_mod, "build_graph", fake_build_graph)
-    monkeypatch.setattr(attach_mod, "parse_attachments", lambda m: (m, []))
-    monkeypatch.setattr(attach_mod, "build_human_message",
-                        lambda clean, paths, model, cfg, provider=None: AIMessage(content=clean))
+    monkeypatch.setattr(attach_mod, "build_turn",
+                        lambda m, a, c, f, t: (HumanMessage(content=m), []))
     return captured
 
 
@@ -591,6 +594,9 @@ class _GateProfile:
         return McpSelector()
 
     def load_attachment_config(self):
+        return object()
+
+    def load_fs_config(self):
         return object()
 
     def load_plugin_config(self):

@@ -31,6 +31,11 @@ class _FakeProfile:
         # policy to load, so any sentinel value that isn't a real config works.
         return None
 
+    fs_cfg: object = None
+
+    def load_fs_config(self):
+        return self.fs_cfg
+
 
 def test_runner_resolves_the_gate_once_at_build(monkeypatch):
     from ziro.runtime import runner as R
@@ -127,6 +132,30 @@ def test_switch_agent_reresolves_the_gate(monkeypatch):
     assert r.profile is new_profile
     assert r.plugin_gate == new_gate
     assert r.plugin_gate != old_gate
+
+
+def test_switch_agent_reloads_fs_policy(monkeypatch):
+    from ziro.runtime.runner import TurnRunner
+
+    gate = PluginConfig(enabled=False)
+    old_profile, new_profile = _FakeProfile(gate), _FakeProfile(gate)
+    old_profile.agent_id, new_profile.agent_id = "old-agent", "new-agent"
+    old_fs, new_fs = object(), object()
+    old_profile.fs_cfg, new_profile.fs_cfg = old_fs, new_fs
+    monkeypatch.setattr(
+        "ziro.core.agent_profiles.get_agent_profile", lambda agent_id: new_profile
+    )
+    r = object.__new__(TurnRunner)
+    r.profile, r.plugin_gate, r.flavour, r.fs_cfg = old_profile, gate, None, old_fs
+    r.thread_id, r.model_override, r.provider_override = "t1", None, None
+    r.active_provider, r.active_model = "openrouter", "some-model"
+
+    async def _no_rebuild() -> None:
+        return None
+
+    r._rebuild = _no_rebuild  # type: ignore[method-assign]
+    asyncio.run(r.switch_agent("new-agent"))
+    assert r.fs_cfg is new_fs
 
 
 def test_hooks_fold_honors_the_gate(monkeypatch):

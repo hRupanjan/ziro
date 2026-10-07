@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 
     from ziro.runtime.runner import TurnResult, TurnRunner
     from app.commands.registry import Command, CommandRegistry
+    from app.tui.path_index import PathIndex
     from app.onboarding.flow import FlowState
     from ziro.voice.pipeline import Recorder, VoiceSession
 
@@ -70,6 +71,7 @@ from app.tui.widgets import (
     StatusFooter,
     TranscriptLog,
     WorkingIndicator,
+    at_token,
     read_total_tokens,
 )
 
@@ -197,6 +199,9 @@ class ZiroTUI(App):
         # background thread; the built runner arrives via attach_runner(). Input typed
         # before then is queued and replayed, in order, once the engine is ready.
         self._pending_input: list[str] = []
+        # @ path picker: lazy index + single-flight background rebuild.
+        self._path_index: "PathIndex | None" = None
+        self._path_rebuild_running = False
         # Phase 2 (background subagents): completion events that arrived mid-turn,
         # drained at the turn boundary (sibling of _pending_input).
         self._pending_subagent_events: list = []
@@ -274,6 +279,7 @@ class ZiroTUI(App):
         group so it never blocks the attach itself. An empty/new thread's replay
         is a no-op (nothing is written)."""
         self.runner = runner
+        self._path_index = None  # @ picker: rebuild under this runner's fs policy
         # Phase 2: receive background-subagent completions. The detached run's
         # done-callback runs on THIS event loop, so a direct post_message is
         # correct (and thread-safe); no call_from_thread needed.
@@ -466,7 +472,7 @@ class ZiroTUI(App):
                 # Above the chatbox: suggestions (when typing '/') and the loader.
                 yield CommandSuggestions(
                     self.commands.all() if self.commands else [],
-                    arg_providers, id="suggestions",
+                    arg_providers, paths_provider=self._project_paths, id="suggestions",
                 )
                 yield WorkingIndicator(id="working")
                 yield ChatInput(
@@ -836,7 +842,8 @@ class ZiroTUI(App):
             return
         from langchain_core.messages import AIMessage, HumanMessage
 
-        from ziro.graph.state import extract_text
+        from ziro.graph.state import extract_text, is_synthetic_human
+        from ziro.io.media import is_media_block
 
         try:
             msgs = await self._submit(self.runner.get_state_messages())
@@ -861,6 +868,8 @@ class ZiroTUI(App):
 
         for m in capped:
             if isinstance(m, HumanMessage):
+                if is_synthetic_human(m):
+                    continue
                 pname = m.additional_kwargs.get("ziro_plugin_command")
                 if pname:
                     log.write(
@@ -868,6 +877,11 @@ class ZiroTUI(App):
                     )
                 else:
                     log.add_user(extract_text(m.content))
+                    names = [r["rel"] for r in m.additional_kwargs.get("ziro_refs") or []]
+                    if isinstance(m.content, list):
+                        names += [str(b["ziro_name"]) for b in m.content if isinstance(b, dict) and is_media_block(b)]
+                    if names:
+                        log.write(f"[dim]attached: {markup_escape(', '.join(names))}[/dim]")
             elif isinstance(m, AIMessage):
                 text = extract_text(m.content)
                 if text:  # skip tool-call-only AIMessages (no text)
@@ -1209,13 +1223,82 @@ class ZiroTUI(App):
         insert = suggestions.selected_insert
         if insert is None:
             return
+        if suggestions.mode == "at":
+            self._apply_suggestion(insert)
+            return
         prompt = self.query_one(ChatInput)
         prompt.value = insert  # the value setter moves the cursor to the end
         suggestions.update_for(insert)  # may switch to arg-mode (e.g. "/agent ")
 
+    def _text_before_cursor(self) -> str:
+        ta = self.query_one(ChatInput)
+        return ta.get_text_range((0, 0), ta.cursor_location)
+
+    def _project_paths(self) -> list[str]:
+        """Paths for the @ picker. Returns the current (possibly stale) list and
+        kicks a background rebuild when it is old; the popup refreshes itself
+        when the rebuild lands."""
+        idx = self._path_index
+        if idx is None:
+            from app.tui.path_index import PathIndex
+            from ziro.core.config import load_fs_config
+            from ziro.core.paths import WORKSPACE_ROOT
+
+            fs_cfg = getattr(self.runner, "fs_cfg", None) or load_fs_config()
+            idx = self._path_index = PathIndex(WORKSPACE_ROOT.resolve(), fs_cfg)
+        if idx.stale() and not self._path_rebuild_running:
+            self._path_rebuild_running = True
+            self.run_worker(
+                self._rebuild_paths, thread=True, exclusive=False, group="paths",
+                exit_on_error=False,
+            )
+        return idx.paths
+
+    def _rebuild_paths(self) -> None:
+        # Worker thread: no stdout/stderr here (subprocess output is captured).
+        idx = self._path_index  # may have been reset (agent switch) since queueing
+        try:
+            if idx is not None:
+                idx.rebuild()
+        except Exception as exc:  # noqa: BLE001 - never crash the TUI from a worker
+            from loguru import logger
+
+            logger.debug("path index rebuild failed: {}", exc)
+        finally:
+            try:
+                self.call_from_thread(self._paths_ready)
+            except RuntimeError:
+                pass  # app already exited
+
+    def _paths_ready(self) -> None:
+        self._path_rebuild_running = False
+        try:
+            self.query_one(CommandSuggestions).update_for(self._text_before_cursor())
+        except Exception:  # noqa: BLE001 - popup not mounted
+            pass
+
+    def _apply_suggestion(self, insert: str) -> None:
+        """Replace only the @token before the cursor (keeps text before and after)."""
+        prompt = self.query_one(ChatInput)
+        sug = self.query_one(CommandSuggestions)
+        before = self._text_before_cursor()
+        after = prompt.text[len(before):]
+        new_before = before[: len(before) - sug.at_token_len] + insert
+        prompt.value = new_before + after
+        row = new_before.count("\n")
+        prompt.cursor_location = (row, len(new_before) - (new_before.rfind("\n") + 1))
+        sug.update_for(new_before)
+
     def on_text_area_changed(self, event: ChatInput.Changed) -> None:
         """Live-update the suggestion list as the user types."""
-        self.query_one(CommandSuggestions).update_for(event.text_area.text)
+        self.query_one(CommandSuggestions).update_for(self._text_before_cursor())
+
+    def on_text_area_selection_changed(self, event: ChatInput.SelectionChanged) -> None:
+        """Keep the @ popup following the caret."""
+        sug = self.query_one(CommandSuggestions)
+        before = self._text_before_cursor()
+        if sug.mode == "at" or at_token(before) is not None:
+            sug.update_for(before)
 
     async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         sug = self.query_one(CommandSuggestions)
@@ -1238,6 +1321,9 @@ class ZiroTUI(App):
         # fall through and submit on this first Enter (fixes the two-Enter quirk).
         if sug.display and sug.selected_insert is not None:
             insert = sug.selected_insert
+            if sug.mode == "at":
+                self._apply_suggestion(insert)
+                return  # Enter picks a path; it never submits
             if insert.rstrip() != raw.strip():
                 event.input.value = insert  # setter moves the cursor to the end
                 if insert.endswith(" "):
@@ -1327,8 +1413,7 @@ class ZiroTUI(App):
 
     async def _handle_command(self, text: str) -> bool:
         """Execute a slash/hash command in the TUI. Returns True if handled (no
-        model turn). Returns False to fall through to a normal turn (e.g. /img, or
-        an unknown '#…' line that is really a message)."""
+        model turn). Returns False to fall through to a normal turn (e.g. an unknown '#…' line that is really a message)."""
         trigger = text[0]
         name, _, arg = text[1:].partition(" ")
         name = name.strip().lower()
@@ -1350,8 +1435,6 @@ class ZiroTUI(App):
         # Past here every command touches the engine; _handle_command is only reached
         # via _dispatch_line when build_ready, so the runner is set.
         assert self.runner is not None
-        if name == "img":
-            return False  # fall through — make_human extracts the /img attachment
         # Track J: `/plugins` (or `/plugin`) with no subcommand — or `list` — opens the
         # scrollable plugin panel instead of printing into the transcript. Every other
         # subcommand (install/confirm/enable/marketplace/…) falls through to the shared
@@ -2119,6 +2202,7 @@ class ZiroTUI(App):
         log = self.query_one(TranscriptLog)
         try:
             await self._submit(coro)
+            self._path_index = None  # agent may have changed: re-read fs policy
             if clear:
                 log.clear()
             self._refresh_footer()
@@ -2413,6 +2497,9 @@ class ZiroTUI(App):
         scrollback order matches the true reasoning ↔ tool ↔ answer interleave."""
         live = self.query_one(LiveTurn)
         log = self.query_one(TranscriptLog)
+        if se.kind == "notice":
+            log.write(f"[dim]{markup_escape(se.text)}[/dim]")
+            return
         if se.kind == "reasoning":
             if self._reasoning_t0 is None:
                 self._reasoning_t0 = time.monotonic()

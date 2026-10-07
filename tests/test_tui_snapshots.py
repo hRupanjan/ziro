@@ -255,6 +255,26 @@ def test_live_stream_completed(snap_compare):
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
 
 
+def test_at_picker(snap_compare):
+    from app.tui.widgets import ChatInput
+
+    class _Idx:
+        paths = ["src/", "src/ui/shot.png", "scripts/run.sh"]
+
+        def stale(self) -> bool:
+            return False
+
+    async def run_before(pilot):
+        await pilot.pause()
+        pilot.app._path_index = _Idx()
+        pilot.app.query_one(ChatInput).focus()
+        await pilot.press(*"look @sr")
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
+                        run_before=run_before)
+
+
 def test_demo_app_builds_torch_free():
     """Building the demo app must not pull torch — it serves the torch-free shell.
     Run in a fresh subprocess so torch already imported by this test session can't

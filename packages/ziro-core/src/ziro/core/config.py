@@ -264,12 +264,36 @@ def load_attachment_config(path: str | Path | None = None, *, data: dict | None 
     """Load ``attachment_policy.yaml`` → ``AttachmentConfig``.
 
     Mirrors ``load_tool_policy`` / ``load_compaction_config``: a missing file yields
-    library defaults (feature on, 4MB raw-image cap).
+    library defaults (feature on, per-kind caps).
     """
-    from ziro.io.attachments import AttachmentConfig
+    import logging
+    from dataclasses import fields
+
+    from ziro.io.attachments import AttachmentConfig, _default_caps
 
     data = _load_yaml_or_data(path, "attachment_policy.yaml", data)
-    return AttachmentConfig() if data is None else AttachmentConfig(**data)
+    if data is None:
+        return AttachmentConfig()
+    data = dict(data)
+    # Pre-@ keys: fold the image cap into max_bytes, drop the retired notices.
+    legacy_cap = data.pop("max_image_bytes", None)
+    for retired in ("allowed_image_types", "vision_unsupported_notice",
+                    "oversize_notice", "unreadable_notice"):
+        data.pop(retired, None)
+    known = {f.name for f in fields(AttachmentConfig)}
+    for key in [k for k in data if k not in known]:
+        logging.getLogger("ziro.config").warning("ignoring unknown attachments.%s", key)
+        del data[key]
+    cfg = AttachmentConfig(**data)
+    # A partial max_bytes mapping overrides per kind; the rest keep their defaults.
+    cfg.max_bytes = {**_default_caps(), **cfg.max_bytes}
+    if legacy_cap is not None:
+        try:
+            cfg.max_bytes["image"] = int(legacy_cap)
+        except (TypeError, ValueError):
+            logging.getLogger("ziro.config").warning(
+                "ignoring invalid attachments.max_image_bytes: %r", legacy_cap)
+    return cfg
 
 
 def load_handoff_config(path: str | Path | None = None, *, data: dict | None = None):

@@ -190,7 +190,7 @@ class WorkerPool:
             render_non_interactive,
         )
         from ziro.graph.state import collect_turn_reply
-        from ziro.io.attachments import build_human_message, parse_attachments
+        from ziro.io.attachments import build_turn
         from ziro.tools.bootstrap import build_local_registry
         from ziro.tools.mcp_manager import McpManager
 
@@ -254,13 +254,13 @@ class WorkerPool:
                     headless=True,  # F33.5: background jobs keep plugin shell hooks inert
                 )
 
-            clean, paths = parse_attachments(job.message)
-            human = build_human_message(
-                clean, paths, profile.model, profile.load_attachment_config(), profile.provider
+            human, _ = build_turn(
+                job.message, None, profile.load_attachment_config(),
+                profile.load_fs_config(), job.thread_id,
             )
 
             # Headless interrupt resume — fail-closed, exactly like chat_once.run.
-            invoke_input: "dict | Command" = {"messages": [human]}
+            invoke_input: "dict | Command" = {"messages": [human], "turn_notices": []}
             log: list[dict] = []
             result: dict = {}
             for _ in range(MAX_INTERRUPT_ROUNDS):
@@ -281,6 +281,7 @@ class WorkerPool:
                 JobStatus.DONE,
                 result=collect_turn_reply(result["messages"]),
                 interrupts=log,
+                notices=list(result.get("turn_notices") or []),
             )
         except Exception as exc:  # noqa: BLE001 — never crash a worker
             logger.exception("job {} failed", job.job_id)

@@ -7,7 +7,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated
 
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import InjectedToolArg, tool
 from langgraph.errors import GraphBubbleUp
@@ -15,7 +15,10 @@ from langgraph.store.base import BaseStore
 
 from ziro.agents_md import load_agents_md
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
-from ziro.graph.state import STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice  # noqa: F401
+from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.io.media import is_media_block
+from ziro.io.media_filter import prepare_for_model
+from ziro.llm.capabilities import mark_rejected
 from ziro.memory.store import load_memories
 from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
@@ -221,13 +224,24 @@ def tool_round_count(msgs) -> int:
     n = 0
     for m in reversed(msgs):
         if getattr(m, "type", None) == "human":
-            ak = getattr(m, "additional_kwargs", None) or {}
-            if ak.get("reprompt_nudge") or ak.get("budget_nudge"):
+            if is_synthetic_human(m):
                 continue
             break
-        if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
+        if (
+            getattr(m, "type", None) == "ai"
+            and getattr(m, "tool_calls", None)
+            and not m.additional_kwargs.get(REF_EXPAND)
+        ):
             n += 1
     return n
+
+
+def _is_bad_request(exc: Exception) -> bool:
+    """HTTP 400/422 from the openai / anthropic SDKs or raw httpx."""
+    code = getattr(exc, "status_code", None)
+    if code is None:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+    return code in (400, 422)
 
 
 def make_agent_node(
@@ -241,6 +255,8 @@ def make_agent_node(
     modes_config=None,
     soft_budget: int | None = None,
     hard_budget: int | None = None,
+    model: str | None = None,
+    provider: str | None = None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
@@ -281,7 +297,7 @@ def make_agent_node(
         if not any(getattr(m, "type", None) == "ai" for m in msgs):
             runner.run(HookEvent.session_start, _hook_ctx(HookEvent.session_start))
         # pre_turn: this agent entry directly follows a human message (not a tool re-entry).
-        if msgs and getattr(msgs[-1], "type", None) == "human":
+        if is_turn_start(msgs):
             runner.run(HookEvent.pre_turn, _hook_ctx(HookEvent.pre_turn))
 
         active = registry.get(state.get("active_tools", []))
@@ -471,6 +487,25 @@ def make_agent_node(
         # this runs each turn, it also repairs an already-poisoned thread.
         clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
+        raw_messages = clean_messages
+        thread_id = (config.get("configurable") or {}).get("thread_id")
+        clean_messages, sent_kinds, stubbed = prepare_for_model(
+            raw_messages, model, provider, thread=thread_id
+        )
+        media_notices: list[str] = []
+        seen = set(state.get("turn_notices") or [])
+        if stubbed:
+            # Tell the user about stubs in the current turn only (history from
+            # earlier turns stays quiet), once per block across agent steps.
+            turn_from = next(
+                (i for i in range(len(raw_messages) - 1, -1, -1)
+                 if raw_messages[i].type == "human" and not is_synthetic_human(raw_messages[i])),
+                0,
+            )
+            for idx, note in stubbed:
+                if idx >= turn_from and note not in seen:
+                    seen.add(note)
+                    media_notices.append(note)
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
         # retried beneath this call, so this loop never re-runs a raise. It covers
@@ -483,7 +518,28 @@ def make_agent_node(
             if attempt:
                 time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
             runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
-            response = llm_with_tools.invoke([system] + clean_messages, config)
+            try:
+                response = llm_with_tools.invoke([system] + clean_messages, config)
+            except Exception as exc:
+                # Unknown capability was permissive; the provider said no. Remember
+                # it for this thread and resend the same turn with media stubbed.
+                # The resend is part of the same model round: pre_model fired
+                # once above and post_model fires once below, on its response.
+                from langchain_core.exceptions import ContextOverflowError
+
+                if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
+                    raise  # overflow is a size problem, not a media rejection
+                logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
+                if model:
+                    mark_rejected(model, provider, sent_kinds, thread_id)
+                clean_messages, sent_kinds, _ = prepare_for_model(
+                    raw_messages, model, provider, force_stub=True, thread=thread_id
+                )
+                rejected_note = "model rejected media; sent as text"
+                if rejected_note not in seen:
+                    seen.add(rejected_note)
+                    media_notices.append(rejected_note)
+                response = llm_with_tools.invoke([system] + clean_messages, config)
             runner.run(
                 HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
             )
@@ -528,7 +584,12 @@ def make_agent_node(
                 for k in ("finish_reason", "native_finish_reason", "error")
                 if resp_md.get(k)
             }
-            return {"messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]}
+            fb: dict[str, object] = {
+                "messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]
+            }
+            if media_notices:
+                fb["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+            return fb
 
         # post_turn: a final reply (no tool calls) ends the turn.
         if not getattr(response, "tool_calls", None):
@@ -536,7 +597,10 @@ def make_agent_node(
                 HookEvent.post_turn, _hook_ctx(HookEvent.post_turn, tool_result=response)
             )
 
-        return {"messages": [response]}
+        update: dict[str, object] = {"messages": [response]}
+        if media_notices:
+            update["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+        return update
 
     return agent_node
 
@@ -677,6 +741,7 @@ def make_dynamic_tool_node(
             return {"messages": []}
 
         out_messages: list = []
+        media_artifacts: list[dict[str, object]] = []
         state_update: dict = {}
 
         # F06: fetch durable allow-always grants once per turn (one store.search),
@@ -977,6 +1042,20 @@ def make_dynamic_tool_node(
                         tool_call_id=call_id,
                     )
                 )
+                art = getattr(result, "artifact", None)
+                if isinstance(art, dict) and is_media_block(art):
+                    media_artifacts.append(art)
+
+        if media_artifacts:
+            # One user-role message AFTER every ToolMessage of the round: OpenAI
+            # needs tool results contiguous after the tool-calling message, and
+            # tool-result media is not portable across providers.
+            out_messages.append(
+                HumanMessage(
+                    content=[{"type": "text", "text": "Media returned by read_file:"}, *media_artifacts],
+                    additional_kwargs={MEDIA_FOLLOWUP: True},
+                )
+            )
 
         if state_update:
             return Command(update={**state_update, "messages": out_messages})

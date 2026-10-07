@@ -102,5 +102,5 @@ class AnthropicCapabilities:
             return True
         return None
 
-    def supports_multimodal(self, model: str) -> bool | None:
-        return True
+    def input_modalities(self, model: str) -> frozenset[str] | None:
+        return frozenset({"text", "image", "file"})

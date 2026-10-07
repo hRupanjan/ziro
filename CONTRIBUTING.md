@@ -243,7 +243,7 @@ switchable mid-chat**; relaunch to change.
 | `websearch_policy.yaml` | `enabled`, backend (`duckduckgo` or `searxng`), result caps |
 | `handoff_policy.yaml` | `enabled`, operator prompt, timeout and fallback, `inject_as` |
 | `clarify_policy.yaml` | `enabled`, `max_questions`, `max_options` |
-| `attachment_policy.yaml` | `enabled`, `max_image_bytes`, `allowed_image_types` |
+| `attachment_policy.yaml` | `enabled`, `max_refs_per_turn`, `max_bytes` |
 | `memory_policy.yaml` | Fact extraction and reflection; `project_memory_enabled` |
 | `voice_policy.yaml` | `enabled`, STT and TTS backend plus model |
 | `queue_policy.yaml` | In-flight buffer (always on) and background worker (default off) |

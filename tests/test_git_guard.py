@@ -484,3 +484,23 @@ def test_no_branch_exemption_inside_a_persistent_shell(monkeypatch):
     assert _in_persistent_shell(cfg, {"command": "git checkout main"}) is True
     assert _in_persistent_shell(cfg, {"command": "git checkout main", "cwd": "."}) is False
     assert _in_persistent_shell({"configurable": {"thread_id": "other"}}, {}) is False
+
+
+def test_git_helper_disables_fsmonitor_and_external_diff(tmp_path, monkeypatch):
+    import ziro.permissions.git as pg
+
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kw):
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="")
+
+    monkeypatch.setattr(pg.subprocess, "run", fake_run)
+    pg.change_summary(tmp_path)
+    pg.branch_checker(tmp_path)("main")
+    assert len(calls) == 3  # status, diff, rev-parse
+    for argv in calls:
+        i = argv.index("core.fsmonitor=false")
+        assert argv[i - 1] == "-c" and i == 2
+    diff = next(a for a in calls if "diff" in a)
+    assert "--no-ext-diff" in diff and "--no-textconv" in diff

@@ -3518,3 +3518,115 @@ def test_on_event_cross_noop_before_ui_loop():
     app = ZiroTUI(_FakeRunner())
     app._ui_loop = None
     app._on_event_cross({"type": "token", "chunk": "x"})  # must not raise
+
+
+async def test_at_completion_replaces_only_token():
+    from app.tui.widgets import ChatInput, CommandSuggestions
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._path_index = type("I", (), {"paths": ["src/ui/shot.png"], "stale": lambda s: False})()
+        prompt = app.query_one(ChatInput)
+        prompt.value = "compare  with x"
+        prompt.cursor_location = (0, len("compare "))
+        await pilot.press("@", "s", "h", "o")
+        await pilot.press("tab")
+        assert prompt.text == "compare @src/ui/shot.png  with x"
+        assert app.query_one(CommandSuggestions).display is False
+
+
+async def test_project_paths_uses_runner_fs_cfg_and_resets_on_attach(monkeypatch):
+    from app.tui.path_index import PathIndex
+    from ziro.core.config import load_fs_config
+
+    cfg = load_fs_config()
+    runner = _FakeRunner()
+    runner.fs_cfg = cfg
+    monkeypatch.setattr(PathIndex, "stale", lambda self: False)
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._project_paths()
+        assert app._path_index is not None and app._path_index.fs_cfg is runner.fs_cfg
+        app.attach_runner(runner)
+        assert app._path_index is None
+
+
+async def test_picker_paths_exclude_denied_dir(tmp_path, monkeypatch):
+    import subprocess
+
+    from app.tui import app as appmod
+    from app.tui.path_index import PathIndex
+    from ziro.core.config import load_fs_config
+
+    (tmp_path / "secret_dir").mkdir()
+    (tmp_path / "secret_dir" / "x.txt").write_text("s")
+    (tmp_path / "ok.txt").write_text("o")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    cfg = load_fs_config()
+    cfg = cfg.model_copy(update={"deny_paths": [*cfg.deny_paths, "secret_dir"]})
+    monkeypatch.setattr("ziro.core.paths.WORKSPACE_ROOT", tmp_path)
+    monkeypatch.setattr(PathIndex, "stale", lambda self: False)
+    runner = _FakeRunner()
+    runner.fs_cfg = cfg
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._project_paths()
+        assert app._path_index is not None
+        app._path_index.rebuild()
+        assert "ok.txt" in app._path_index.paths
+        assert not any(p.startswith("secret_dir") for p in app._path_index.paths)
+
+
+async def test_path_rebuild_failure_does_not_crash(monkeypatch):
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        def boom():
+            raise OSError("walk failed")
+
+        app._path_index = type("I", (), {"paths": [], "stale": lambda s: True, "rebuild": staticmethod(boom)})()
+        app._project_paths()  # app's own trigger (real run_worker settings)
+        assert app._path_rebuild_running is True
+        await pilot.pause(0.5)
+        assert app._path_rebuild_running is False
+        assert app.is_running
+
+
+async def test_path_rebuild_tolerates_index_reset_before_worker_runs():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._path_index = None
+        app._path_rebuild_running = True
+        app.run_worker(app._rebuild_paths, thread=True, exit_on_error=True)
+        await pilot.pause(0.5)
+        assert app._path_rebuild_running is False
+        assert app.is_running
+
+
+async def test_replay_shows_attached_line_and_skips_synthetic():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from app.tui.widgets import TranscriptLog
+
+    real = HumanMessage(
+        content=[{"type": "text", "text": "look @a.png @b.py"},
+                 {"type": "image", "ziro_media": "k", "ziro_name": "a.png"}],
+        additional_kwargs={"ziro_refs": [{"rel": "b.py", "kind": "text"}]})
+    followup = HumanMessage(content="MEDIA FOLLOWUP BODY",
+                            additional_kwargs={"ziro_media_followup": True})
+    runner = _HistoryRunner(history=[real, followup, AIMessage(content="done")])
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._replay_history()
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "look @a.png @b.py" in text
+        assert "attached: b.py, a.png" in text
+        assert "done" in text
+        assert "MEDIA FOLLOWUP BODY" not in text

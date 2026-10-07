@@ -27,6 +27,8 @@ THEME_SKIPPED = "Theme skipped."
 THEME_COLOUR = "The built-in Ziro colour is used for this slot."
 DUPLICATE = "The earlier value is ignored."
 
+LEGACY_IMAGE_CAP = "Read as max_bytes.image; move it there."
+
 # Sections whose loaders drop an invalid value instead of raising.
 _LENIENT = frozenset({"meta", "persona", "tools", "mcp"})
 
@@ -35,6 +37,8 @@ def section_effect(section: str, inner: tuple[str | int, ...], *, unknown_key: b
     """Effect of a problem in an agent section. ``inner`` is the location inside it."""
     if section == "plugins":
         return PLUGINS_OFF  # strict, unknown keys rejected: the gate fails closed
+    if section == "attachments" and inner == ("max_image_bytes",):
+        return LEGACY_IMAGE_CAP  # pre-@ key load_attachment_config still honours
     if unknown_key:
         return IGNORED
     if section == "meta" and inner[:1] == ("retry",):

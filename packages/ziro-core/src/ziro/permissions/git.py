@@ -482,7 +482,7 @@ def _git(cwd: Path, *args: str) -> str | None:
     git, not a repo, a held index lock, a timeout)."""
     try:
         cp = subprocess.run(
-            ["git", *args], cwd=cwd, capture_output=True, text=True,
+            ["git", "-c", "core.fsmonitor=false", *args], cwd=cwd, capture_output=True, text=True,
             encoding="utf-8", errors="replace", timeout=10,
         )
     except (OSError, subprocess.SubprocessError):
@@ -509,7 +509,7 @@ def change_summary(cwd: Path, *, max_chars: int = 600) -> str:
     status = _git(cwd, "status", "--short")
     if status is None:
         return "(git status unavailable: not a repository, git missing, or the index is locked)"
-    stat = _git(cwd, "diff", "--stat", "HEAD") or ""
+    stat = _git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD") or ""
     text = "\n".join(p for p in (status, stat) if p) or "(no uncommitted changes)"
     if len(text) > max_chars:
         text = text[:max_chars] + "\n[...truncated]"

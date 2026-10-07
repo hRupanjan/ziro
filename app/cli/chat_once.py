@@ -60,7 +60,8 @@ async def run(
     # F14: share the SAME command registry the interactive loop uses so the two
     # entry points cannot drift. Single-shot honours the session-control prefixes
     # (`/agent`, `/model`, `/thread`) that map to flags; interactive-only commands
-    # (`/help`, `/img`, `/clear`, `/save`, `/quit`) are reported as unsupported.
+    # (`/help`, `/clear`, `/save`, `/quit`) are reported as unsupported. Images and other
+    # media are attached inline with `@path` references (or `--attach`); `/img` is gone.
     from app.commands.builtins import register_builtins
     from app.commands.registry import CommandRegistry
 
@@ -181,7 +182,7 @@ def main() -> None:
         "--attach",
         action="append",
         default=None,
-        help="Path to an image to attach to the message (repeatable).",
+        help="Path to a media file to attach (repeatable; may be outside the project).",
     )
     # F13 Chat Queue (level b) — background worker queue surface.
     parser.add_argument(

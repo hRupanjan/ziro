@@ -10,7 +10,7 @@ from langgraph.store.base import BaseStore
 from loguru import logger
 
 from ziro.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
-from ziro.graph.state import AgentState, extract_text
+from ziro.graph.state import AgentState, extract_text, is_synthetic_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -189,7 +189,7 @@ def _empty_reply_streak(msgs) -> int:
                 continue
             break
         # Skip the synthetic nudges we injected between empty replies.
-        if (getattr(m, "additional_kwargs", None) or {}).get("reprompt_nudge"):
+        if is_synthetic_human(m):
             continue
         break
     return streak
@@ -403,13 +403,14 @@ def build_graph(
     # compaction's master flag is off (it bounds a single oversized ToolMessage
     # regardless). When enabled, tighten it to the model's window via
     # ``resolve_tool_message_cap`` so a big tool dump scales per-model.
+    from ziro.core.config import get_default_model
+
+    _prov = provider or profile.provider
+    _model = model or profile.model or get_default_model(_prov)
     _compaction_cfg = profile.load_compaction_config()
     if _compaction_cfg.enabled:
         from ziro.compaction.window import resolve_context_window, resolve_tool_message_cap
-        from ziro.core.config import get_default_model
 
-        _prov = provider or profile.provider
-        _model = model or profile.model or get_default_model(_prov)
         _window = resolve_context_window(_model, _compaction_cfg, _prov)
         _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model, _prov)
     else:
@@ -422,6 +423,7 @@ def build_graph(
         modes_config=modes_config,
         soft_budget=policy.soft_tool_round_budget,
         hard_budget=policy.hard_tool_round_budget,
+        model=_model, provider=_prov,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the
@@ -479,6 +481,21 @@ def build_graph(
     if compaction_node is not None:
         graph.add_node("compaction", compaction_node)
         graph.add_edge("compaction", "agent")
+
+    # @refs: expand non-media references into a read_file/glob_files pair before
+    # the first model call. A no-op on ordinary turns (no ziro_refs tag).
+    from ziro.graph.refs_node import make_expand_refs_node
+
+    graph.add_node(
+        "expand_refs",
+        make_expand_refs_node(
+            [q for q in registry.expand(_core_names) if registry.get([q])],
+            profile.load_fs_config(), permission_policy,
+            profile.load_attachment_config(),
+        ),
+    )
+    graph.add_edge("expand_refs", entry_target)
+    entry_target = "expand_refs"
 
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))

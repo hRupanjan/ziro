@@ -2,8 +2,7 @@
 
 Each handler is a small function over `(session, arg, console)`. Session-control
 handlers (`/agent`, `/model`) queue an awaitable on `session.pending_coro` for the
-loop to await (rebuilds are async); `/img` queues a built turn on
-`session.pending_human`. Utility handlers print or write directly.
+loop to await (rebuilds are async). Utility handlers print or write directly.
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ from app.commands.registry import Command, CommandRegistry, CommandResult
 from app.commands.session import ChatSession
 from ziro.core.agent_profiles import list_agent_profiles
 from ziro.graph.state import extract_text
-from ziro.io.attachments import build_human_message, parse_attachments
 
 
 # ----- non-mutating utilities -----
@@ -49,21 +47,9 @@ def _help(session: ChatSession, arg: str, console: Console) -> CommandResult:
     return CommandResult()
 
 
-def _img(session: ChatSession, arg: str, console: Console) -> CommandResult:
-    """/img <path> [text]: build the multimodal turn and hand it to the loop.
-
-    Reuses the F2 builder. Queues the turn on `session.pending_human`; the loop
-    invokes the graph with it (this is the one built-in that costs a model call —
-    it IS the turn)."""
-    clean_text, paths = parse_attachments(f"/img {arg}")
-    if not paths:
-        console.print("[yellow]Usage: /img <path> [your question][/yellow]")
-        return CommandResult()
-    assert session.attach_cfg is not None  # set by rebuild_for_agent before any turn
-    human = build_human_message(
-        clean_text, paths, session.active_model, session.attach_cfg
-    )
-    session.pending_human = human
+def _img_removed(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/img was replaced by inline @path references."""
+    console.print("[yellow]/img was removed: reference files inline with @path[/yellow]")
     return CommandResult()
 
 
@@ -381,12 +367,18 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
     ``ZiroTUI._replay_history``. A silent no-op on an empty/new thread."""
     from langchain_core.messages import AIMessage, HumanMessage
 
+    from rich.markup import escape
+
     from app.commands.prompt_macros import plugin_command_label
+    from ziro.graph.state import is_synthetic_human
+    from ziro.io.media import is_media_block
 
     msgs = await session.get_state_messages()
     lines: list[tuple[str, str]] = []
     for m in msgs:
         if isinstance(m, HumanMessage):
+            if is_synthetic_human(m):
+                continue
             pname = m.additional_kwargs.get("ziro_plugin_command")
             if pname:
                 lines.append(("plugin", plugin_command_label(
@@ -400,6 +392,12 @@ async def _print_resume_history(session: ChatSession, console: Console) -> None:
         text = extract_text(m.content)
         if text:
             lines.append((role, text))
+            if role == "You":
+                names = [r["rel"] for r in m.additional_kwargs.get("ziro_refs") or []]
+                if isinstance(m.content, list):
+                    names += [str(b["ziro_name"]) for b in m.content if is_media_block(b)]
+                if names:
+                    lines.append(("plugin", f"attached: {escape(', '.join(names))}"))
     if not lines:
         return
     tail = lines[-10:]
@@ -1292,8 +1290,8 @@ def register_builtins(registry: CommandRegistry) -> None:
                 usage="/voice [on|off]", interactive_only=True, category="tools")
     )
     registry.register(
-        Command("img", "Attach an image to this turn.", _img,
-                usage="/img <path> [text]", interactive_only=True, category="tools")
+        Command("img", "Removed: reference files inline with @path.", _img_removed,
+                usage="/img", interactive_only=True, category="tools")
     )
     registry.register(
         Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,

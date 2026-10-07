@@ -116,7 +116,8 @@ class ChatSession:
     mode: str = "normal"
 
     # loop-coordination fields: a handler may queue an awaitable for the loop to
-    # await (rebuilds are async), or a turn for the loop to invoke (/img).
+    # await (rebuilds are async), or a turn for the loop to invoke (e.g. a handler-built
+    # human message). `@path` references are expanded in the graph, not here.
     pending_coro: "Awaitable[None] | None" = None
     pending_human: "HumanMessage | None" = None
     # F34.3: a staged (fetched, not-yet-committed) plugin install awaiting a

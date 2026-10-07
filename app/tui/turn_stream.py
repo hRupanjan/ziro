@@ -27,7 +27,7 @@ _AGENT_NODE = "agent"
 @dataclass
 class StreamEvent:
     """One high-level display event. `kind` selects which fields are meaningful."""
-    kind: str  # "reasoning" | "answer" | "tool_start" | "tool_end"
+    kind: str  # "reasoning" | "answer" | "tool_start" | "tool_end" | "notice"
     text: str = ""      # reasoning/answer delta
     id: str = ""        # tool_call_id (tool_start/tool_end)
     name: str = ""      # tool name
@@ -44,6 +44,7 @@ class TurnStream:
         self._seen: set[str] = {_key(m) for m in (baseline or [])}
         self._answer_streamed = False  # any answer delta seen this turn (state fallback guard)
         self._in_think = False  # inside an inline <think>...</think> block (streaming)
+        self._notices_seen = 0  # turn_notices already emitted (values snapshots repeat them)
         self._think_carry = ""  # buffered tail that may be a partial <think>/</think> tag
 
     def on_token(self, chunk: Any) -> list[StreamEvent]:
@@ -118,6 +119,10 @@ class TurnStream:
         if not isinstance(messages, list):
             return []
         out: list[StreamEvent] = []
+        notices = values.get("turn_notices") or []
+        if len(notices) > self._notices_seen:
+            out = [StreamEvent(kind="notice", text=n) for n in notices[self._notices_seen:]]
+            self._notices_seen = len(notices)
         for m in messages:
             key = _key(m)
             if key in self._seen:

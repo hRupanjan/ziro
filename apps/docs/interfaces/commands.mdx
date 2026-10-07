@@ -94,7 +94,7 @@ header shows the current effort, and Ctrl+T cycles it.
 | Command | Aliases | What it does |
 | --- | --- | --- |
 | `/voice [on\|off]` | None | Toggle push-to-talk voice I/O. Requires the `voice` section enabled. |
-| `/img <path> [text]` | None | Attach an image to this turn. |
+| `@path` | None | Not a command: reference a file, folder, or image inline in your message. See [File references](/interfaces/file-references). |
 | `/mcp [server]` | None | Show MCP server status. In the TUI this opens the control panel. |
 | `/capability [list\|add <id>\|remove <id>]` | `/cap` | List, add, or remove a capability. |
 | `/skills` | None | Show the skills the agent can reach, tagged by source. |
@@ -194,7 +194,7 @@ around.
 | Rich REPL | All except TUI-only popups | Interactive commands render as numbered prompts. |
 | `chat_once` | Recognition plus the `/agent`, `/model`, and `/thread` prefixes | Shares the same registry. |
 
-Commands marked interactive-only (`/new`, `/voice`, `/img`, `/mcp`, `/skills`,
+Commands marked interactive-only (`/new`, `/voice`, `/mcp`, `/skills`,
 `/memory`, `/scratch`, `/sidebar`) are not available in a headless run, because
 there is no session to mutate.
 

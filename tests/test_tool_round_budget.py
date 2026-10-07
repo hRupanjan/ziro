@@ -136,6 +136,7 @@ def test_at_hard_binds_empty_tools(tmp_path, monkeypatch):
 
 def test_both_none_is_noop(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("ziro.graph.nodes.load_agents_md", lambda cfg: "")  # repo AGENTS.md mentions budgets
     node, llm = _make_node(soft=None, hard=None)
     node(_turn_with_rounds(50), {"configurable": {"user_id": "u"}})
     bound = llm.bind_tools.call_args[0][0]

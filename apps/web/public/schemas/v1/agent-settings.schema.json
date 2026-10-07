@@ -31,37 +31,22 @@
     "AttachmentConfig": {
       "additionalProperties": false,
       "properties": {
-        "allowed_image_types": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Allowed Image Types",
-          "type": "array"
-        },
         "enabled": {
           "default": true,
           "title": "Enabled",
           "type": "boolean"
         },
-        "max_image_bytes": {
-          "default": 4000000,
-          "title": "Max Image Bytes",
+        "max_bytes": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Max Bytes",
+          "type": "object"
+        },
+        "max_refs_per_turn": {
+          "default": 20,
+          "title": "Max Refs Per Turn",
           "type": "integer"
-        },
-        "oversize_notice": {
-          "default": "[image '{name}' skipped: {size} bytes exceeds cap of {cap} bytes]",
-          "title": "Oversize Notice",
-          "type": "string"
-        },
-        "unreadable_notice": {
-          "default": "[image '{name}' skipped: {reason}]",
-          "title": "Unreadable Notice",
-          "type": "string"
-        },
-        "vision_unsupported_notice": {
-          "default": "[note: this model can't read images; your attachment was ignored and only your text was processed.]",
-          "title": "Vision Unsupported Notice",
-          "type": "string"
         }
       },
       "title": "AttachmentConfig",
