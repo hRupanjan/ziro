@@ -576,13 +576,20 @@ def paste_as_refs(text: str, root: Path, *, posix: bool = os.name != "nt") -> st
     from urllib.parse import unquote, urlparse
     from urllib.request import url2pathname
 
+    from ziro.fs.tools import is_network_path
+
     refs: list[str] = []
     for m in _PASTE_TOKEN.finditer(text.strip()):
         raw = m.group(1) or m.group(2) or m.group(3)
         if m.group(3) and posix:
             raw = _POSIX_ESCAPE.sub(r"\1", raw)
         if raw.startswith("file://"):
-            raw = url2pathname(unquote(urlparse(raw).path))
+            url = urlparse(raw)
+            if url.netloc not in ("", "localhost"):
+                return None  # file://host/share is a network path
+            raw = url2pathname(unquote(url.path))
+        if is_network_path(raw):
+            return None  # never stat it: that alone contacts the host
         p = Path(raw).expanduser()
         if not (p.is_absolute() and p.exists()) or '"' in raw:
             return None

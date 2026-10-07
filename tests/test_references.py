@@ -278,3 +278,15 @@ def test_build_turn_defaults_to_project_only(ws, tmp_path):
     img.write_bytes(_PNG)
     human, rels = build_turn(f"@{img}", None, AttachmentConfig(), FsConfig(), "t")
     assert rels == [] and "escapes project root" in human.additional_kwargs["ziro_notices"][0]
+
+
+def test_network_ref_refused_without_probing(ws, no_unc_probe):
+    refs, notes = _parse_out(r"see @\\evil.example\share\shot.png and @//evil.example/s/x.png")
+    assert refs == []
+    assert notes == [r"[refused: network path: \\evil.example\share\shot.png]",
+                     "[refused: network path: //evil.example/s/x.png]"]
+
+
+def test_network_attach_refused_without_probing(ws, no_unc_probe):
+    refs, notes = references.resolve_attach([r"\\evil.example\share\shot.png"], FsConfig())
+    assert refs == [] and notes == [r"[refused: network path: \\evil.example\share\shot.png]"]
