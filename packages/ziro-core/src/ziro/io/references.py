@@ -67,7 +67,7 @@ def _outside_ref(raw: str, typed: Path, fs_cfg: FsConfig) -> tuple[Ref | None, s
 
 def _to_ref(raw: str, fs_cfg: FsConfig, outside_media: bool = False) -> tuple[Ref | None, str]:
     from ziro.fs.scratch import is_scratch_uri
-    from ziro.fs.tools import is_gitignored, is_network_path, resolve_project_path
+    from ziro.fs.tools import is_gitignored, is_network_path, links_to_network, resolve_project_path
 
     if is_scratch_uri(raw):
         return None, ""
@@ -75,6 +75,8 @@ def _to_ref(raw: str, fs_cfg: FsConfig, outside_media: bool = False) -> tuple[Re
         return None, f"[refused: network path: {raw}]"
     try:
         expanded = os.path.expanduser(raw)
+        if links_to_network(WORKSPACE_ROOT / expanded):  # an absolute path replaces the root
+            return None, f"[refused: network path: {raw}]"
         if outside_media and fs_cfg.confine and (outside := _outside_path(expanded)) is not None:
             return _outside_ref(raw, outside, fs_cfg)
         target, reason = resolve_project_path(expanded, fs_cfg)
@@ -132,13 +134,13 @@ def resolve_attach(paths: list[str], fs_cfg: FsConfig) -> tuple[list[Ref], list[
     Deny rules always apply; inside the project gitignore applies too; outside
     the project only media is accepted (``read_file`` is confined to the
     project, so a text file outside it cannot be read)."""
-    from ziro.fs.tools import is_denied, is_gitignored, is_network_path
+    from ziro.fs.tools import is_denied, is_gitignored, is_network_path, links_to_network
 
     refs: list[Ref] = []
     notices: list[str] = []
     root = WORKSPACE_ROOT.resolve()
     for raw in paths:
-        if is_network_path(raw):
+        if is_network_path(raw) or links_to_network(Path(raw).expanduser()):
             notices.append(f"[refused: network path: {raw}]")
             continue
         target = Path(raw).expanduser().resolve()

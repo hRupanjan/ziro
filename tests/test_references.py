@@ -287,6 +287,18 @@ def test_network_ref_refused_without_probing(ws, no_unc_probe):
                      "[refused: network path: //evil.example/s/x.png]"]
 
 
+def test_outside_link_to_network_refused_without_probing(ws, tmp_path, no_unc_probe, fake_links):
+    fake_links({tmp_path / "shot.png": r"\\evil.example\share\x.png"})
+    refs, notes = _parse_out(f"@{tmp_path / 'shot.png'}")
+    assert refs == [] and "network path" in notes[0]
+
+
+def test_attach_link_to_network_refused_without_probing(ws, tmp_path, no_unc_probe, fake_links):
+    fake_links({tmp_path / "shot.png": r"\\evil.example\share\x.png"})
+    refs, notes = references.resolve_attach([str(tmp_path / "shot.png")], FsConfig())
+    assert refs == [] and "network path" in notes[0]
+
+
 def test_network_attach_refused_without_probing(ws, no_unc_probe):
     refs, notes = references.resolve_attach([r"\\evil.example\share\shot.png"], FsConfig())
     assert refs == [] and notes == [r"[refused: network path: \\evil.example\share\shot.png]"]

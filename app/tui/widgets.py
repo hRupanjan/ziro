@@ -576,7 +576,7 @@ def paste_as_refs(text: str, root: Path, *, posix: bool = os.name != "nt") -> st
     from urllib.parse import unquote, urlparse
     from urllib.request import url2pathname
 
-    from ziro.fs.tools import is_network_path
+    from ziro.fs.tools import is_network_path, links_to_network
 
     refs: list[str] = []
     for m in _PASTE_TOKEN.finditer(text.strip()):
@@ -591,7 +591,7 @@ def paste_as_refs(text: str, root: Path, *, posix: bool = os.name != "nt") -> st
         if is_network_path(raw):
             return None  # never stat it: that alone contacts the host
         p = Path(raw).expanduser()
-        if not (p.is_absolute() and p.exists()) or '"' in raw:
+        if not p.is_absolute() or links_to_network(p) or not p.exists() or '"' in raw:
             return None
         resolved, base = p.resolve(), root.resolve()
         shown = resolved.relative_to(base).as_posix() if resolved.is_relative_to(base) else raw

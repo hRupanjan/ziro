@@ -102,6 +102,12 @@ def test_paste_with_missing_file_is_untouched(files):
     assert paste_as_refs(f'"{outside / "b.png"}" "{outside / "nope.png"}"', root) is None
 
 
+def test_paste_of_link_to_network_is_untouched(files, no_unc_probe, fake_links):
+    root, outside = files
+    fake_links({outside / "b.png": r"\\evil.example\share\x.png"})
+    assert paste_as_refs(str(outside / "b.png"), root) is None
+
+
 @pytest.mark.parametrize("text", [r"\\evil.example\share\a.png", r'"\\evil.example\s\My Pics\a.png"',
                                   "file://evil.example/share/a.png"])
 def test_paste_of_network_path_is_untouched_and_not_probed(files, no_unc_probe, text):
