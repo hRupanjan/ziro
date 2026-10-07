@@ -86,6 +86,18 @@ class _GitignoreOracle:
         return bool(include)
 
 
+_WINDOWS = os.name == "nt"
+
+
+def is_network_path(path: str) -> bool:
+    r"""A UNC path (``\\host\share``,``//host/share``, ``\\?\UNC\...``). On Windows,
+    even a stat of one opens an SMB session to that host and can leak the
+    user's NTLM hash, so every caller refuses it before touching the
+    filesystem. A mapped drive letter is the user's own choice and is not
+    refused."""
+    return _WINDOWS and path.replace("/", "\\").startswith("\\\\")
+
+
 def _denied_component(target: Path, cfg: FsConfig) -> str | None:
     """Return the deny glob that a component of ``target`` (a parent dir name or
     the filename) matches, or None. Security backstop: refuses secrets, the
@@ -119,6 +131,8 @@ def _resolve(
             return None, "[refused: tmp:// needs a thread context]"
         return resolve_scratch_path(path, thread_id, workspace)
 
+    if is_network_path(path):
+        return None, f"[refused: network path: {path}]"
     root = WORKSPACE_ROOT.resolve()
     candidate = Path(path)
     target = candidate if candidate.is_absolute() else root / candidate

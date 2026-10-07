@@ -543,3 +543,17 @@ def test_write_file_new_and_lf_files_written_verbatim(monkeypatch, tmp_path):
     write_file.invoke({"path": "fresh.py", "content": "a\nb\n"})
     assert (tmp_path / "lf.py").read_bytes() == b"new\n"
     assert (tmp_path / "fresh.py").read_bytes() == b"a\nb\n"
+
+
+@pytest.mark.parametrize("path", [r"\\evil.example\share\x.txt", "//evil.example/share/x.txt",
+                                  r"\\?\UNC\evil.example\share\x.txt"])
+def test_read_file_refuses_network_path_without_probing(monkeypatch, tmp_path, no_unc_probe, path):
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    out = read_file.invoke({"path": path})
+    assert "refused: network path" in out
+
+
+def test_network_path_refused_even_with_confine_off(monkeypatch, tmp_path, no_unc_probe):
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
+    target, reason = fs_tools.resolve_project_path(r"\\evil.example\s\x", FsConfig(confine=False))
+    assert target is None and "network path" in reason

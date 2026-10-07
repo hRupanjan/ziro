@@ -159,3 +159,26 @@ def _reset_plugin_registry():
     _discovery._REGISTRY = PluginRegistry()
     yield
     _discovery._REGISTRY = None
+
+
+@pytest.fixture
+def no_unc_probe(monkeypatch):
+    """Fail if code stats or resolves a UNC path: on Windows that opens an SMB
+    session to the named host and can leak the user's NTLM hash. Also treats
+    the host as Windows so the refusal is exercised on every OS."""
+    import os
+
+    import ziro.fs.tools as fs_tools
+
+    def _guard(real):
+        def wrapped(path, *a, **kw):
+            s = os.fspath(path) if not isinstance(path, int) else ""
+            if isinstance(s, str) and s.replace("/", "\\").startswith("\\\\"):
+                raise AssertionError(f"filesystem probe of network path {s!r}")
+            return real(path, *a, **kw)
+        return wrapped
+
+    monkeypatch.setattr(os, "stat", _guard(os.stat))
+    monkeypatch.setattr(os, "lstat", _guard(os.lstat))
+    monkeypatch.setattr(os.path, "realpath", _guard(os.path.realpath))
+    monkeypatch.setattr(fs_tools, "_WINDOWS", True)
