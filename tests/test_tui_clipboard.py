@@ -76,3 +76,58 @@ def test_paste_dir_is_not_deny_listed():
     from ziro.fs.tools import is_denied
 
     assert not is_denied(clipboard.paste_dir() / "a.png", FsConfig())
+
+
+def _symlink_or_skip(link, target):
+    try:
+        link.symlink_to(target, target_is_directory=target.is_dir())
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable on this host")
+
+
+def test_posix_paste_dir_is_per_user_cache(monkeypatch, tmp_path):
+    # Not the shared /tmp, where another local user could pre-create the folder.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    assert clipboard.paste_dir(posix=True) == tmp_path / "cache" / "ziro-paste"
+
+
+def test_symlinked_paste_dir_is_refused(monkeypatch, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    d = tmp_path / "paste"
+    _symlink_or_skip(d, elsewhere)
+    monkeypatch.setattr(clipboard, "paste_dir", lambda: d)
+    _grab(monkeypatch, Image.new("RGB", (1, 1)))
+    paths, note = clipboard.clipboard_paths()
+    assert paths == [] and note is not None
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_planted_symlink_at_target_name_is_not_followed(monkeypatch, paste_dir, tmp_path):
+    img = Image.new("RGB", (2, 1), (1, 2, 3))
+    _grab(monkeypatch, img)
+    first, _ = clipboard.clipboard_paths()  # learn the content-hashed name
+    first[0].unlink()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep me")
+    _symlink_or_skip(first[0], victim)
+    paths, _ = clipboard.clipboard_paths()
+    assert victim.read_text() == "keep me"
+    assert not paths[0].is_symlink() and paths[0].read_bytes()[:4] == b"\x89PNG"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_posix_dir_and_files_are_owner_only(monkeypatch, paste_dir):
+    _grab(monkeypatch, Image.new("RGB", (1, 1)))
+    paths, _ = clipboard.clipboard_paths()
+    assert paste_dir.stat().st_mode & 0o077 == 0
+    assert paths[0].stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_posix_group_writable_dir_is_tightened(monkeypatch, paste_dir):
+    paste_dir.mkdir(mode=0o777)
+    os.chmod(paste_dir, 0o777)
+    _grab(monkeypatch, Image.new("RGB", (1, 1)))
+    paths, note = clipboard.clipboard_paths()
+    assert note is None and paste_dir.stat().st_mode & 0o077 == 0
