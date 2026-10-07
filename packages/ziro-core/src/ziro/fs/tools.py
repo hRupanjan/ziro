@@ -90,15 +90,24 @@ _WINDOWS = os.name == "nt"
 
 
 def is_network_path(path: str) -> bool:
-    r"""A UNC path (``\\host\share``,``//host/share``, ``\\?\UNC\...``). On Windows,
+    r"""A UNC or device-namespace path (``\\host\share``, ``//host/share``,
+    ``\\?\UNC\...``, ``\\?\GLOBALROOT\...``; only ``\\?\C:\``-style local
+    drives pass). On Windows,
     even a stat of one opens an SMB session to that host and can leak the
     user's NTLM hash, so every caller refuses it before touching the
     filesystem. A mapped drive letter is the user's own choice and is not
     refused."""
     if not _WINDOWS:
         return False
-    p = path.replace("/", "\\")
-    return p.startswith("\\\\") or p.upper().startswith("\\??\\UNC\\")  # NT form readlink returns
+    p = path.replace("/", "\\").upper()
+    # Device namespace (\\?\, \\.\, \??\, \Device\): allow only a plain local
+    # drive letter. An allowlist, so a form Windows reads but this check does
+    # not (GLOBALROOT\Device\Mup, Volume{...}) is refused, never let through.
+    for prefix in ("\\\\?\\", "\\\\.\\", "\\??\\"):
+        if p.startswith(prefix):
+            rest = p[len(prefix):]
+            return not (len(rest) >= 3 and rest[0].isalpha() and rest[1:3] == ":\\")
+    return p.startswith("\\\\") or p.startswith("\\DEVICE\\")
 
 
 def links_to_network(path: Path, _depth: int = 0) -> bool:

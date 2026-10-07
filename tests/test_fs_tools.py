@@ -579,3 +579,25 @@ def test_network_path_refused_even_with_confine_off(monkeypatch, tmp_path, no_un
     monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
     target, reason = fs_tools.resolve_project_path(r"\\evil.example\s\x", FsConfig(confine=False))
     assert target is None and "network path" in reason
+
+
+@pytest.mark.parametrize("path", [
+    r"\\?\GLOBALROOT\Device\Mup\evil.example\share\x",
+    r"\??\GLOBALROOT\Device\Mup\evil.example\share\x",
+    r"\??\unc\evil.example\share\x",
+    r"\\.\UNC\evil.example\share\x",
+    r"/\evil.example\share\x",
+    r"\Device\Mup\evil.example\share\x",
+    r"\??\Volume{00000000-0000-0000-0000-000000000000}\x",
+])
+def test_device_namespace_forms_are_network(monkeypatch, path):
+    # Anything in the device namespace that is not a plain local drive letter
+    # is refused: the check must never parse a path more loosely than Windows.
+    monkeypatch.setattr(fs_tools, "_WINDOWS", True)
+    assert fs_tools.is_network_path(path)
+
+
+@pytest.mark.parametrize("path", [r"\\?\C:\x\a.png", r"\??\D:\x", r"C:\x", "x/y.png", "../a.png", r"\x\y"])
+def test_local_drive_forms_are_not_network(monkeypatch, path):
+    monkeypatch.setattr(fs_tools, "_WINDOWS", True)
+    assert not fs_tools.is_network_path(path)
