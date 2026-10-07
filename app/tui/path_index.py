@@ -37,13 +37,15 @@ def _git_files(root: Path) -> list[str] | None:
 
 
 def _walk_files(root: Path, fs_cfg: FsConfig, keep: Callable[[str], bool]) -> list[str]:
-    from ziro.fs.tools import is_gitignored
+    from ziro.fs.tools import entry_links_to_network, is_gitignored
 
     out: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         here = Path(dirpath)
+        # os.walk descends junctions on Windows; never into a share.
         dirnames[:] = [d for d in dirnames
-                       if d not in fs_cfg.ignore_dirs and not is_gitignored(here / d, fs_cfg)]
+                       if d not in fs_cfg.ignore_dirs and not entry_links_to_network(here / d)
+                       and not is_gitignored(here / d, fs_cfg)]
         for fn in filenames:
             p = here / fn
             rel = p.relative_to(root).as_posix()

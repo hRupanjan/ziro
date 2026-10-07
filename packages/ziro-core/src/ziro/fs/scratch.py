@@ -27,8 +27,13 @@ def resolve_scratch_path(
 ) -> tuple[Path | None, str]:
     """Map ``tmp://<rel>`` to a real path confined to this thread's scratch dir.
     Returns ``(path, "")`` or ``(None, reason)`` on escape."""
+    from ziro.fs.tools import is_network_path, links_to_network
+
     rel = uri[len(SCRATCH_PREFIX):] if is_scratch_uri(uri) else uri
     base = resolve_scratch_dir(thread_id, workspace).resolve()
+    # An absolute rel replaces base in the join; never resolve a share.
+    if is_network_path(rel) or links_to_network(base / rel):
+        return None, f"[refused: network path: {uri}]"
     target = (base / rel).resolve()
     try:
         target.relative_to(base)

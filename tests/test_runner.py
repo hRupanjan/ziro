@@ -336,8 +336,9 @@ async def test_print_once_reads_stdin(monkeypatch):
     monkeypatch.setattr(runner_mod, "select_profile", lambda agent, interactive: _FakeProfile())
     monkeypatch.setattr(sys, "stdin", types.SimpleNamespace(read=lambda: "  piped message  "))
 
-    def _capture_human(self, raw_text, attach):
+    def _capture_human(self, raw_text, attach, *, outside_media=False):
         captured["text"] = raw_text
+        captured["outside_media"] = outside_media
         return _FakeHuman(raw_text), []
 
     monkeypatch.setattr(runner_mod.TurnRunner, "make_human", _capture_human)
@@ -347,6 +348,7 @@ async def test_print_once_reads_stdin(monkeypatch):
     )
 
     assert captured["text"] == "piped message"
+    assert captured["outside_media"] is False  # piped text is not typed by the user
     assert out["reply"] == "echo"
     assert list(out.keys())[0] == "thread_id"
 

@@ -159,3 +159,54 @@ def _reset_plugin_registry():
     _discovery._REGISTRY = PluginRegistry()
     yield
     _discovery._REGISTRY = None
+
+
+@pytest.fixture
+def no_unc_probe(monkeypatch):
+    """Fail if code stats or resolves a UNC path: on Windows that opens an SMB
+    session to the named host and can leak the user's NTLM hash. Also treats
+    the host as Windows so the refusal is exercised on every OS."""
+    import os
+
+    import ziro.fs.tools as fs_tools
+
+    import re
+
+    # Independent of the code under test: \\anything is remote unless it is a
+    # device path to a local drive letter (\\?\C:\, \\.\C:\).
+    local_device = re.compile(r"^\\\\[?.]\\[A-Za-z]:\\")
+
+    def _guard(real):
+        def wrapped(path, *a, **kw):
+            s = os.fspath(path) if not isinstance(path, int) else ""
+            if isinstance(s, str):
+                p = s.replace("/", "\\")
+                if p.startswith("\\\\") and not local_device.match(p):
+                    raise AssertionError(f"filesystem probe of network path {s!r}")
+            return real(path, *a, **kw)
+        return wrapped
+
+    monkeypatch.setattr(os, "stat", _guard(os.stat))
+    monkeypatch.setattr(os, "lstat", _guard(os.lstat))
+    monkeypatch.setattr(os, "readlink", _guard(os.readlink))  # opens SMB like a stat
+    monkeypatch.setattr(os.path, "realpath", _guard(os.path.realpath))
+    monkeypatch.setattr(fs_tools, "_WINDOWS", True)
+
+
+@pytest.fixture
+def fake_links(monkeypatch):
+    """Install an os.readlink for a fixed {path: target} map (real symlinks
+    need privilege on Windows)."""
+    import os
+
+    def install(links):
+        real = os.readlink  # the no_unc_probe-guarded one when that fixture runs first
+
+        def readlink(p, *a, **kw):
+            key = os.path.normcase(os.fspath(p))
+            for src, dst in links.items():
+                if os.path.normcase(str(src)) == key:
+                    return dst
+            return real(p, *a, **kw)
+        monkeypatch.setattr(os, "readlink", readlink)
+    return install

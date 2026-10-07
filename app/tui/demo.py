@@ -77,7 +77,9 @@ class ScriptedRunner:
                 "mcp_connected": 0, "mcp_error": 0,
                 "mcp_total": 0, "mcp_done": True, "ready": True}
 
-    def make_human(self, text: str, attach: list[str] | None) -> tuple[_DemoHuman, list[str]]:
+    def make_human(
+        self, text: str, attach: list[str] | None, *, outside_media: bool = False
+    ) -> tuple[_DemoHuman, list[str]]:
         return _DemoHuman(text), []
 
     async def run_turn(self, human: _DemoHuman, *, renderer: object,

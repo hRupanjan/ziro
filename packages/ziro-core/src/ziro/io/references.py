@@ -1,13 +1,21 @@
 """``@path`` references in user input, and ``--attach`` paths.
 
 A token counts only at the start of the input or after whitespace, and only
-when it resolves to an existing project path, so prose like ``me@x.com`` or
-``@team`` is left alone. Resolution reuses ``read_file``'s confinement and
-deny rules, and also refuses gitignored paths (media never passes through
-``read_file``, so the check has to live here too)."""
+when it resolves to an existing path, so prose like ``me@x.com`` or ``@team``
+is left alone. Resolution reuses ``read_file``'s confinement and deny rules,
+and also refuses gitignored paths (media never passes through ``read_file``,
+so the check has to live here too).
+
+With ``outside_media``, a path typed as outside the project (absolute, ``~``
+or ``..``) may name a media file, like ``--attach``: the user wrote that
+location themselves. Text outside stays unreadable (``read_file`` is
+confined), so it gets a notice. Only front ends where the local user types
+the message turn it on; the SDK and queue jobs may carry text from elsewhere
+and stay confined."""
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,18 +35,55 @@ class Ref:
     kind: Kind
 
 
-def _to_ref(raw: str, fs_cfg: FsConfig) -> tuple[Ref | None, str]:
+def _outside_path(expanded: str) -> Path | None:
+    """The typed path, made absolute against the project root without
+    following symlinks, when it points outside the project; else ``None``.
+    A project path that only resolves outside through a symlink does not
+    count (the user did not ask for an outside file), and neither does a path
+    typed through an alias of the project root (macOS ``/tmp`` vs
+    ``/private/tmp``)."""
+    root = WORKSPACE_ROOT.resolve()
+    p = Path(expanded)
+    lexical = Path(os.path.abspath(p if p.is_absolute() else root / p))
+    if lexical.is_relative_to(root) or lexical.is_relative_to(os.path.abspath(WORKSPACE_ROOT)):
+        return None
+    return None if lexical.resolve().is_relative_to(root) else lexical
+
+
+def _outside_ref(raw: str, typed: Path, fs_cfg: FsConfig) -> tuple[Ref | None, str]:
+    from ziro.fs.tools import is_denied
+
+    target = typed.resolve()
+    if not target.exists():
+        return None, ""  # prose like @/team
+    if is_denied(typed, fs_cfg) or is_denied(target, fs_cfg):
+        return None, f"[refused: sensitive path: {raw}]"
+    kind = classify(target)
+    if kind not in MEDIA_KINDS:
+        return None, (f"@{raw}: outside the project, only media files "
+                      "(image, audio, video, PDF) can be referenced from there")
+    return Ref(rel=raw, path=target, kind=kind), ""
+
+
+def _to_ref(raw: str, fs_cfg: FsConfig, outside_media: bool = False) -> tuple[Ref | None, str]:
     from ziro.fs.scratch import is_scratch_uri
-    from ziro.fs.tools import is_gitignored, resolve_project_path
+    from ziro.fs.tools import is_gitignored, is_network_path, links_to_network, resolve_project_path
 
     if is_scratch_uri(raw):
         return None, ""
+    if is_network_path(raw):
+        return None, f"[refused: network path: {raw}]"
     try:
-        target, reason = resolve_project_path(raw, fs_cfg)
+        expanded = os.path.expanduser(raw)
+        if links_to_network(WORKSPACE_ROOT / expanded):  # an absolute path replaces the root
+            return None, f"[refused: network path: {raw}]"
+        if outside_media and fs_cfg.confine and (outside := _outside_path(expanded)) is not None:
+            return _outside_ref(raw, outside, fs_cfg)
+        target, reason = resolve_project_path(expanded, fs_cfg)
         if target is None:
             # Only a path the user really wrote (it exists) earns a refusal;
             # anything else stays literal prose, no notice.
-            p = Path(raw)
+            p = Path(expanded)
             return None, reason if (p if p.is_absolute() else WORKSPACE_ROOT / p).exists() else ""
         if not target.exists():
             return None, ""
@@ -51,18 +96,20 @@ def _to_ref(raw: str, fs_cfg: FsConfig) -> tuple[Ref | None, str]:
     return Ref(rel=rel, path=target, kind=classify(target)), ""
 
 
-def parse_refs(text: str, max_refs: int, fs_cfg: FsConfig) -> tuple[list[Ref], list[str]]:
+def parse_refs(
+    text: str, max_refs: int, fs_cfg: FsConfig, *, outside_media: bool = False
+) -> tuple[list[Ref], list[str]]:
     refs: list[Ref] = []
     notices: list[str] = []
     seen: set[Path] = set()
     extra = 0
     for m in _REF.finditer(text):
         raw = m.group(1) or m.group(2)
-        ref, reason = _to_ref(raw, fs_cfg)
+        ref, reason = _to_ref(raw, fs_cfg, outside_media)
         if ref is None and not reason and m.group(2):
             stripped = raw.rstrip(_TRAIL)
             if stripped and stripped != raw:
-                ref, reason = _to_ref(stripped, fs_cfg)
+                ref, reason = _to_ref(stripped, fs_cfg, outside_media)
         if ref is None and not reason and raw.startswith('"'):
             # The picker leaves a quoted folder open (@"my dir/) to keep drilling;
             # submitting it there would otherwise drop the reference silently.
@@ -87,12 +134,15 @@ def resolve_attach(paths: list[str], fs_cfg: FsConfig) -> tuple[list[Ref], list[
     Deny rules always apply; inside the project gitignore applies too; outside
     the project only media is accepted (``read_file`` is confined to the
     project, so a text file outside it cannot be read)."""
-    from ziro.fs.tools import is_denied, is_gitignored
+    from ziro.fs.tools import is_denied, is_gitignored, is_network_path, links_to_network
 
     refs: list[Ref] = []
     notices: list[str] = []
     root = WORKSPACE_ROOT.resolve()
     for raw in paths:
+        if is_network_path(raw) or links_to_network(Path(raw).expanduser()):
+            notices.append(f"[refused: network path: {raw}]")
+            continue
         target = Path(raw).expanduser().resolve()
         if not target.is_file():
             notices.append(f"--attach {raw}: file not found")

@@ -93,3 +93,10 @@ def test_repo_fsmonitor_command_is_not_executed(plain, monkeypatch):
     subprocess.run(["git", "config", "core.fsmonitor", cmd], cwd=plain, check=True)
     assert "src/main.py" in path_index.list_project_paths(plain, FsConfig())
     assert not marker.exists()
+
+
+def test_walk_skips_dirs_linked_to_a_share(plain, monkeypatch, no_unc_probe, fake_links):
+    monkeypatch.setattr(path_index, "_git_files", lambda root: None)
+    fake_links({plain / "src": "\\\\" + "evil.example\share"})
+    paths = path_index.list_project_paths(plain, FsConfig())
+    assert not any(p.startswith("src") for p in paths)
