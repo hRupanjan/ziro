@@ -504,7 +504,8 @@ max_bytes:                     # raw-byte cap per kind, BEFORE base64; partial m
 # allowed_image_types and the *_notice keys are ignored; other unknown keys are ignored with a warning
 ```
 `@path` / `@"path with spaces"` in the user text pre-reads files and lists folders; `@` and `--attach` may point
-outside the project for media files only (absolute, `~`, `..`); outside text/folders are refused with a notice. Media goes native only if the model accepts that kind, else a text stub.
+outside the project for media files only (absolute, `~`, `..`); outside text/folders are refused with a notice.
+Outside `@` works only where the user types the message (TUI, REPL, `-p "msg"`); piped `-p`, queue jobs and the SDK stay project-only. Media goes native only if the model accepts that kind, else a text stub.
 
 ---
 

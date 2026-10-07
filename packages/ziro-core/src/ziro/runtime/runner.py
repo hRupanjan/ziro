@@ -1032,10 +1032,12 @@ class TurnRunner:
         """ChatSession-duck-typed delegate (shared /user handler)."""
         self.switch_user(user_id)
 
-    def make_human(self, raw_text: str, attach: list[str] | None):
-        """The turn's HumanMessage: ``@path`` refs plus ``--attach`` paths."""
+    def make_human(self, raw_text: str, attach: list[str] | None, *, outside_media: bool = False):
+        """The turn's HumanMessage: ``@path`` refs plus ``--attach`` paths.
+        ``outside_media`` only where the local user typed ``raw_text``."""
         assert self.attach_cfg is not None  # set by rebuild_for_agent
-        return build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id)
+        return build_turn(raw_text, attach, self.attach_cfg, self.fs_cfg, self.thread_id,
+                          outside_media=outside_media)
 
     async def run_turn(
         self,
@@ -1237,6 +1239,9 @@ async def print_once(
     it reaches ``TurnRunner``. ``flavour`` (flavour-core) is resolved by the caller
     (main.py / chat_once.py) — ``--flavour`` > the user's last_flavour > the sole
     configured flavour."""
+    # Outside-project @ media only for a message typed on the command line;
+    # piped stdin can carry text from anywhere (curl ... | ziro -p).
+    typed = message is not None
     if message is None:
         message = sys.stdin.read().strip()
     resolved_mode = _resolve_headless_mode(agent, mode)
@@ -1248,7 +1253,7 @@ async def print_once(
     async with runner.session():
         done: list[tuple[str, str, str]] = []
         runner._subagent_done_sink = lambda rid, aid, st: done.append((rid, aid, st))
-        human, _ = runner.make_human(message, attach)
+        human, _ = runner.make_human(message, attach, outside_media=typed)
         res = await runner.run_turn(human, renderer=render_non_interactive)
         turns = [res, *await _drain_background(runner, done)]
     # One -p call may run follow-up turns; the JSON describes all of them, so a

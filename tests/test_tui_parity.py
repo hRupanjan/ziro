@@ -159,7 +159,7 @@ def test_print_once_json_describes_every_turn_it_ran(monkeypatch):
 
             return _Ctx()
 
-        def make_human(self, text, attach):
+        def make_human(self, text, attach, *, outside_media=False):
             return text, []
 
         async def run_turn(self, human, renderer):

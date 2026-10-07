@@ -25,7 +25,10 @@ Example: `explain @src/app.py and @docs/shot.png`.
   files: `@~/Pictures/shot.png`, `@C:\Users\me\Desktop\shot.png`. Text files and
   folders outside the project are refused with a notice, because the agent can
   only read inside the project. A project file that is a symlink to somewhere
-  outside is refused too.
+  outside is refused too. This works where you type the message yourself: the
+  TUI, the plain REPL, and `-p "<message>"`. Piped `-p` input, queued jobs and
+  the Python SDK stay limited to the project, because their text may come from
+  someone else.
 
 ## Picker
 

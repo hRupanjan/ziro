@@ -1384,7 +1384,7 @@ class ZiroTUI(App):
             return  # command consumed it; no model turn
         if self.runner is None:  # safety — only reached when build_ready (runner set)
             return
-        human, _paths = self.runner.make_human(text, attach=None)
+        human, _paths = self.runner.make_human(text, attach=None, outside_media=True)
         self.query_one(TranscriptLog).add_user(text)
         if await_turn:
             await self._drive(human)
@@ -2162,7 +2162,7 @@ class ZiroTUI(App):
             log.write(f"[dim]You (voice):[/dim] {text}")
             log.add_user(text)
             assert self.runner is not None  # voice only enabled post-build (build_ready)
-            human, _paths = self.runner.make_human(text, attach=None)
+            human, _paths = self.runner.make_human(text, attach=None, outside_media=True)
             self.query_one(WorkingIndicator).start()  # switch to "Agent working…"
             await self._drive(human)
 

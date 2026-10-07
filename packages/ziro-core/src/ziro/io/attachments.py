@@ -99,10 +99,13 @@ def build_turn(
     cfg: AttachmentConfig,
     fs_cfg: FsConfig,
     thread_id: str,
+    *,
+    outside_media: bool = False,
 ) -> tuple[HumanMessage, list[str]]:
     """The one entry point every front-end uses. Returns the message and the
-    referenced paths (for display)."""
-    refs, notes = parse_refs(text, cfg.max_refs_per_turn, fs_cfg)
+    referenced paths (for display). ``outside_media``: the local user typed
+    ``text``, so ``@`` may name media outside the project (see ``references``)."""
+    refs, notes = parse_refs(text, cfg.max_refs_per_turn, fs_cfg, outside_media=outside_media)
     arefs, anotes = resolve_attach(attach or [], fs_cfg)
     seen = {r.path for r in refs}
     refs += [r for r in arefs if r.path not in seen]

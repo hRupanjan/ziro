@@ -164,7 +164,8 @@ class _FakeRunner:
             return True
         return False
 
-    def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
+    def make_human(self, text: str, attach: Any, *, outside_media: bool = False) -> tuple[_FakeHuman, list]:
+        self.outside_media = outside_media
         return _FakeHuman(text), []
 
     async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
@@ -399,6 +400,7 @@ async def test_submitting_input_runs_turn_and_paints_reply():
 
         # the turn ran once
         assert len(runner.runs) == 1
+        assert runner.outside_media is True  # typed by the local user
         # the state event updated the side pane
         side = app.query_one(SidePane)
         assert "do X" in side.last_text

@@ -282,6 +282,7 @@ async def chat(
                     human, _refs = build_turn(
                         user_input, attach, session.attach_cfg,
                         session.profile.load_fs_config(), session.thread_id,
+                        outside_media=True,
                     )
                     attach = None  # one-shot --attach applies to the first turn only
 

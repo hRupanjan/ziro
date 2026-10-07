@@ -6,9 +6,12 @@ is left alone. Resolution reuses ``read_file``'s confinement and deny rules,
 and also refuses gitignored paths (media never passes through ``read_file``,
 so the check has to live here too).
 
-A path typed as outside the project (absolute, ``~`` or ``..``) may name a
-media file, like ``--attach``: the user wrote that location themselves. Text
-outside stays unreadable (``read_file`` is confined), so it gets a notice."""
+With ``outside_media``, a path typed as outside the project (absolute, ``~``
+or ``..``) may name a media file, like ``--attach``: the user wrote that
+location themselves. Text outside stays unreadable (``read_file`` is
+confined), so it gets a notice. Only front ends where the local user types
+the message turn it on; the SDK and queue jobs may carry text from elsewhere
+and stay confined."""
 
 from __future__ import annotations
 
@@ -62,7 +65,7 @@ def _outside_ref(raw: str, typed: Path, fs_cfg: FsConfig) -> tuple[Ref | None, s
     return Ref(rel=raw, path=target, kind=kind), ""
 
 
-def _to_ref(raw: str, fs_cfg: FsConfig) -> tuple[Ref | None, str]:
+def _to_ref(raw: str, fs_cfg: FsConfig, outside_media: bool = False) -> tuple[Ref | None, str]:
     from ziro.fs.scratch import is_scratch_uri
     from ziro.fs.tools import is_gitignored, resolve_project_path
 
@@ -70,7 +73,7 @@ def _to_ref(raw: str, fs_cfg: FsConfig) -> tuple[Ref | None, str]:
         return None, ""
     try:
         expanded = os.path.expanduser(raw)
-        if fs_cfg.confine and (outside := _outside_path(expanded)) is not None:
+        if outside_media and fs_cfg.confine and (outside := _outside_path(expanded)) is not None:
             return _outside_ref(raw, outside, fs_cfg)
         target, reason = resolve_project_path(expanded, fs_cfg)
         if target is None:
@@ -89,18 +92,20 @@ def _to_ref(raw: str, fs_cfg: FsConfig) -> tuple[Ref | None, str]:
     return Ref(rel=rel, path=target, kind=classify(target)), ""
 
 
-def parse_refs(text: str, max_refs: int, fs_cfg: FsConfig) -> tuple[list[Ref], list[str]]:
+def parse_refs(
+    text: str, max_refs: int, fs_cfg: FsConfig, *, outside_media: bool = False
+) -> tuple[list[Ref], list[str]]:
     refs: list[Ref] = []
     notices: list[str] = []
     seen: set[Path] = set()
     extra = 0
     for m in _REF.finditer(text):
         raw = m.group(1) or m.group(2)
-        ref, reason = _to_ref(raw, fs_cfg)
+        ref, reason = _to_ref(raw, fs_cfg, outside_media)
         if ref is None and not reason and m.group(2):
             stripped = raw.rstrip(_TRAIL)
             if stripped and stripped != raw:
-                ref, reason = _to_ref(stripped, fs_cfg)
+                ref, reason = _to_ref(stripped, fs_cfg, outside_media)
         if ref is None and not reason and raw.startswith('"'):
             # The picker leaves a quoted folder open (@"my dir/) to keep drilling;
             # submitting it there would otherwise drop the reference silently.
