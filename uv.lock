@@ -6235,7 +6235,7 @@ dev = [
 ]
 evals = [
     { name = "chromadb", specifier = ">=1.5.9" },
-    { name = "deepeval", specifier = ">=3.0" },
+    { name = "deepeval", specifier = ">=4.0" },
     { name = "typesafe-sdk", specifier = ">=0.7,<0.8" },
 ]
 guardrails-local = [

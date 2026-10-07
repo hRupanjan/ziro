@@ -17,7 +17,7 @@ from deepeval.metrics import (
     ToolCorrectnessMetric,
     TurnRelevancyMetric,
 )
-from deepeval.test_case import LLMTestCaseParams
+from deepeval.test_case import SingleTurnParams
 
 if os.getenv("ZIRO_EVAL_JUDGE", "claude").lower() == "openrouter":
     from judge import make_judge
@@ -43,9 +43,9 @@ SINGLE_TURN_TRACE_METRICS = [
             "detail or different phrasing."
         ),
         evaluation_params=[
-            LLMTestCaseParams.INPUT,
-            LLMTestCaseParams.ACTUAL_OUTPUT,
-            LLMTestCaseParams.EXPECTED_OUTPUT,
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.EXPECTED_OUTPUT,
         ],
         model=_judge,
     ),

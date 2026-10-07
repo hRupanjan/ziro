@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 
 from deepeval.metrics import GEval
-from deepeval.test_case import LLMTestCase, LLMTestCaseParams
+from deepeval.test_case import LLMTestCase, SingleTurnParams
 
 # Run both as `python tests/evals/rescore.py` and `python -m tests.evals.rescore`;
 # the flat sibling imports below need tests/evals on sys.path either way.
@@ -71,9 +71,9 @@ def main() -> None:
             "different phrasing."
         ),
         evaluation_params=[
-            LLMTestCaseParams.INPUT,
-            LLMTestCaseParams.ACTUAL_OUTPUT,
-            LLMTestCaseParams.EXPECTED_OUTPUT,
+            SingleTurnParams.INPUT,
+            SingleTurnParams.ACTUAL_OUTPUT,
+            SingleTurnParams.EXPECTED_OUTPUT,
         ],
         model=make_claude_judge(),
     )
