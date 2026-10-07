@@ -95,7 +95,31 @@ def is_network_path(path: str) -> bool:
     user's NTLM hash, so every caller refuses it before touching the
     filesystem. A mapped drive letter is the user's own choice and is not
     refused."""
-    return _WINDOWS and path.replace("/", "\\").startswith("\\\\")
+    if not _WINDOWS:
+        return False
+    p = path.replace("/", "\\")
+    return p.startswith("\\\\") or p.upper().startswith("\\??\\UNC\\")  # NT form readlink returns
+
+
+def links_to_network(path: Path, _depth: int = 0) -> bool:
+    """A symlink or junction on the way to ``path`` points at a network path.
+    ``Path.resolve()`` would follow it and contact that host, so check each
+    component with ``readlink`` (which never follows) first. Local links are
+    followed here too, to catch a chain that ends on a share."""
+    if not _WINDOWS or _depth > 40:
+        return _depth > 40
+    parts = Path(os.path.abspath(path)).parts
+    for i in range(1, len(parts) + 1):
+        prefix = Path(*parts[:i])
+        try:
+            link = os.readlink(prefix)
+        except (OSError, ValueError):
+            continue  # not a link, or missing
+        if is_network_path(link):
+            return True
+        nxt = Path(link) if Path(link).is_absolute() else prefix.parent / link
+        return links_to_network(nxt.joinpath(*parts[i:]), _depth + 1)
+    return False
 
 
 def _denied_component(target: Path, cfg: FsConfig) -> str | None:
@@ -136,6 +160,8 @@ def _resolve(
     root = WORKSPACE_ROOT.resolve()
     candidate = Path(path)
     target = candidate if candidate.is_absolute() else root / candidate
+    if links_to_network(target):
+        return None, f"[refused: network path: {path}]"
     target = target.resolve()
     if cfg.confine:
         try:

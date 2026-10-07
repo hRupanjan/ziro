@@ -553,6 +553,28 @@ def test_read_file_refuses_network_path_without_probing(monkeypatch, tmp_path, n
     assert "refused: network path" in out
 
 
+def test_symlink_to_network_path_refused_without_probing(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path / "logo.png": r"\\evil.example\share\x.png"})
+    out = read_file.invoke({"path": "logo.png"})
+    assert "refused: network path" in out
+
+
+def test_link_chain_to_network_path_refused(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    (tmp_path / "docs").mkdir()
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path / "docs": str(tmp_path / "real"),
+                              tmp_path / "real": r"\??\UNC\evil.example\share"})
+    out = read_file.invoke({"path": "docs/a.md"})
+    assert "refused: network path" in out
+
+
+def test_scratch_uri_to_network_path_refused(monkeypatch, tmp_path, no_unc_probe):
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
+    target, reason = fs_tools._resolve(r"tmp://\\evil.example\share\x", FsConfig(), thread_id="t")
+    assert target is None and "network path" in reason
+
+
 def test_network_path_refused_even_with_confine_off(monkeypatch, tmp_path, no_unc_probe):
     monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
     target, reason = fs_tools.resolve_project_path(r"\\evil.example\s\x", FsConfig(confine=False))

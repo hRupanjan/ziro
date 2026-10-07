@@ -182,3 +182,20 @@ def no_unc_probe(monkeypatch):
     monkeypatch.setattr(os, "lstat", _guard(os.lstat))
     monkeypatch.setattr(os.path, "realpath", _guard(os.path.realpath))
     monkeypatch.setattr(fs_tools, "_WINDOWS", True)
+
+
+@pytest.fixture
+def fake_links(monkeypatch):
+    """Install an os.readlink for a fixed {path: target} map (real symlinks
+    need privilege on Windows)."""
+    import os
+
+    def install(links):
+        def readlink(p, *a, **kw):
+            key = os.path.normcase(os.fspath(p))
+            for src, dst in links.items():
+                if os.path.normcase(str(src)) == key:
+                    return dst
+            raise OSError(22, "not a link")
+        monkeypatch.setattr(os, "readlink", readlink)
+    return install
