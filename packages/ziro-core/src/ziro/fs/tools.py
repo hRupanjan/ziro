@@ -106,7 +106,10 @@ def is_network_path(path: str) -> bool:
     for prefix in ("\\\\?\\", "\\\\.\\", "\\??\\"):
         if p.startswith(prefix):
             rest = p[len(prefix):]
-            return not (len(rest) >= 3 and rest[0].isalpha() and rest[1:3] == ":\\")
+            local = len(rest) >= 3 and "A" <= rest[0] <= "Z" and rest[1:3] == ":\\"
+            # \\.\ paths are normalized, so ``..`` could climb past the drive
+            # (\\.\C:\..\UNC\host); refuse it in every device form.
+            return not local or ".." in rest.split("\\")
     return p.startswith("\\\\") or p.startswith("\\DEVICE\\")
 
 
@@ -114,11 +117,19 @@ def links_to_network(path: Path, _depth: int = 0) -> bool:
     """A symlink or junction on the way to ``path`` points at a network path.
     ``Path.resolve()`` would follow it and contact that host, so check each
     component with ``readlink`` (which never follows) first. Local links are
-    followed here too, to catch a chain that ends on a share."""
+    followed here too, to catch a chain that ends on a share. Components that
+    make up the project root are skipped: the user chose to run there, even if
+    it is a link to a share."""
     if not _WINDOWS or _depth > 40:
         return _depth > 40
+    if is_network_path(str(path)):
+        return True  # never readlink a share: that contacts it like a stat
     parts = Path(os.path.abspath(path)).parts
-    for i in range(1, len(parts) + 1):
+    root = Path(os.path.abspath(WORKSPACE_ROOT)).parts
+    start = len(root) + 1 if parts[:len(root)] == root else 1
+    # ponytail: one readlink per component below the root on every fs call
+    # (tens of microseconds each); cache per path if it ever shows in profiles.
+    for i in range(start, len(parts) + 1):
         prefix = Path(*parts[:i])
         try:
             link = os.readlink(prefix)

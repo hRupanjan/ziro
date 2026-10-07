@@ -575,6 +575,30 @@ def test_scratch_uri_to_network_path_refused(monkeypatch, tmp_path, no_unc_probe
     assert target is None and "network path" in reason
 
 
+def test_local_junction_in_extended_form_still_reads(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    # CPython's readlink returns \\?\D:\... for a local junction (pnpm node_modules).
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
+    fake_links({tmp_path / "pkg": "\\\\?\\" + str(tmp_path / "real")})
+    assert not fs_tools.links_to_network(tmp_path / "pkg" / "package.json")
+    target, reason = fs_tools._resolve("pkg/package.json", FsConfig())
+    assert target is not None and reason == ""
+
+
+def test_links_to_network_never_readlinks_a_share(monkeypatch, no_unc_probe):
+    # A caller that skips is_network_path must still not probe the share.
+    assert fs_tools.links_to_network(fs_tools.Path(r"\\evil.example\share\x"))
+
+
+def test_project_root_behind_a_share_link_still_reads(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    # The user chose to run in a folder that is a link to a share: relative
+    # reads inside it work (only links below the root are checked).
+    (tmp_path / "a.txt").write_text("hello\n")
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path: r"\\nas.example\work"})
+    out = read_file.invoke({"path": "a.txt"})
+    assert "1\thello" in out
+
+
 def test_network_path_refused_even_with_confine_off(monkeypatch, tmp_path, no_unc_probe):
     monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
     target, reason = fs_tools.resolve_project_path(r"\\evil.example\s\x", FsConfig(confine=False))
@@ -589,6 +613,10 @@ def test_network_path_refused_even_with_confine_off(monkeypatch, tmp_path, no_un
     r"/\evil.example\share\x",
     r"\Device\Mup\evil.example\share\x",
     r"\??\Volume{00000000-0000-0000-0000-000000000000}\x",
+    # \\.\ paths are normalized by Windows, so .. can climb past the drive.
+    r"\\.\C:\..\UNC\evil.example\share\x",
+    r"\\?\C:\..\UNC\evil.example\share\x",
+    r"\??\C:\x\..\..\UNC\evil.example\share",
 ])
 def test_device_namespace_forms_are_network(monkeypatch, path):
     # Anything in the device namespace that is not a plain local drive letter
