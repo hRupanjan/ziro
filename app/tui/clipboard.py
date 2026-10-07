@@ -74,7 +74,8 @@ def _prune(d: Path) -> None:
     cutoff = time.time() - _KEEP_S
     for f in d.glob("*.png"):
         try:
-            if f.stat().st_mtime < cutoff:
+            # lstat: a planted link is aged and removed as itself, never followed.
+            if f.lstat().st_mtime < cutoff:
                 f.unlink()
         except OSError:
             pass
@@ -90,7 +91,12 @@ def clipboard_paths() -> tuple[list[Path], str | None]:
     except (NotImplementedError, OSError) as exc:  # Linux without wl-paste / xclip
         return [], f"clipboard image paste unavailable: {exc}"
     if isinstance(data, list):
-        return [p for p in map(Path, data) if p.exists()], None
+        from ziro.fs.tools import is_network_path, links_to_network
+
+        # A copied-file list can name any path; never stat a share (that alone
+        # contacts the host), nor a link that leads to one.
+        return [p for p in map(Path, data)
+                if not is_network_path(str(p)) and not links_to_network(p) and p.exists()], None
     if not isinstance(data, Image.Image):
         return [], None
     buf = io.BytesIO()

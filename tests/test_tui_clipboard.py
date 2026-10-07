@@ -131,3 +131,38 @@ def test_posix_group_writable_dir_is_tightened(monkeypatch, paste_dir):
     _grab(monkeypatch, Image.new("RGB", (1, 1)))
     paths, note = clipboard.clipboard_paths()
     assert note is None and paste_dir.stat().st_mode & 0o077 == 0
+
+
+def test_copied_network_paths_are_dropped_without_probing(monkeypatch, paste_dir, tmp_path, no_unc_probe):
+    # A clipboard file list (CF_HDROP) can carry any path, e.g. from a
+    # clipboard-poisoning app; a stat of a share alone contacts the host.
+    f = tmp_path / "ok.png"
+    f.write_bytes(b"x")
+    _grab(monkeypatch, [r"\\evil.example\share\pwn.png", "//evil.example/s/x.png", str(f)])
+    paths, _ = clipboard.clipboard_paths()
+    assert paths == [f]
+
+
+def test_copied_link_to_a_share_is_dropped(monkeypatch, paste_dir, tmp_path, no_unc_probe, fake_links):
+    f = tmp_path / "pic.png"
+    f.write_bytes(b"x")  # exists locally; readlink says it is a link to a share
+    fake_links({f: r"\\evil.example\share\pic.png"})
+    _grab(monkeypatch, [str(f)])
+    assert clipboard.clipboard_paths() == ([], None)
+
+
+def test_prune_never_follows_a_planted_link(monkeypatch, paste_dir, no_unc_probe, fake_links):
+    paste_dir.mkdir(parents=True)
+    planted = paste_dir / "x.png"
+    planted.write_bytes(b"x")
+    fake_links({planted: r"\\evil.example\share\x"})
+    real_stat = clipboard.Path.stat
+
+    def stat(self, *, follow_symlinks=True):  # Path.lstat is stat(follow_symlinks=False)
+        if self == planted and follow_symlinks:
+            raise AssertionError(f"followed {self}")
+        return real_stat(self, follow_symlinks=follow_symlinks)
+    monkeypatch.setattr(clipboard.Path, "stat", stat)
+    _grab(monkeypatch, Image.new("RGB", (1, 1)))
+    paths, note = clipboard.clipboard_paths()
+    assert note is None and len(paths) == 1
