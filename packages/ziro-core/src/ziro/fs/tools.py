@@ -153,34 +153,26 @@ def entry_links_to_network(entry: Path) -> bool:
     return links_to_network(entry)
 
 
-def _glob_regex(pattern: str) -> "re.Pattern[str]":
-    """``glob``-style pattern over ``/``-separated relative paths: ``*`` and
-    ``?`` stay within one segment, ``**`` spans any number of segments,
-    ``[...]`` is a character class, and dotfiles match (``include_hidden``)."""
-    out: list[str] = []
+def _glob_match(pattern: str, rel: str) -> bool:
+    """``glob``-style match of a ``/``-separated relative path: ``*``, ``?`` and
+    ``[...]`` stay within one segment (``fnmatch``, case-insensitive on Windows
+    like ``glob``), ``**`` spans zero or more segments, dotfiles match
+    (``include_hidden``). The pattern comes from the model, so no hand-built
+    regex: ``fnmatch``'s own translation does not backtrack catastrophically,
+    and ``**`` is a dynamic-programming table, O(segments x segments)."""
     segs = pattern.replace("\\", "/").split("/")
-    for i, seg in enumerate(segs):
-        last = i == len(segs) - 1
+    pat = [s for i, s in enumerate(segs) if not (s == "**" and i and segs[i - 1] == "**")]
+    path = rel.split("/")
+    # ok[j]: pat[:i] matches path[:j], for the current i.
+    ok = [True] + [False] * len(path)
+    for seg in pat:
         if seg == "**":
-            out.append(".*" if last else "(?:[^/]*/)*")
-            continue
-        j = 0
-        while j < len(seg):
-            c = seg[j]
-            if c == "*":
-                out.append("[^/]*")
-            elif c == "?":
-                out.append("[^/]")
-            elif c == "[" and (k := seg.find("]", j + 2)) != -1:
-                body = seg[j + 1:k]
-                out.append("[" + ("^" + body[1:] if body.startswith("!") else body).replace("\\", "\\\\") + "]")
-                j = k
-            else:
-                out.append(re.escape(c))
-            j += 1
-        if not last:
-            out.append("/")
-    return re.compile("".join(out) + r"\Z", re.DOTALL)
+            for j in range(1, len(path) + 1):
+                ok[j] = ok[j] or ok[j - 1]
+        else:
+            ok = [False] + [ok[j - 1] and fnmatch.fnmatch(path[j - 1], seg)
+                            for j in range(1, len(path) + 1)]
+    return ok[-1]
 
 
 def _denied_component(target: Path, cfg: FsConfig) -> str | None:
@@ -523,7 +515,6 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
                 pattern = Path(pattern).relative_to(base).as_posix()
             except ValueError:
                 return f"[no files matching {pattern!r}]"
-        rx = _glob_regex(pattern)
         matches: list[tuple[Path, float]] = []
         seen: set[str] = set()
         for dirpath, dirnames, filenames in os.walk(base, followlinks=True):
@@ -541,7 +532,7 @@ def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> 
             dirnames[:] = keep
             for fn in filenames:
                 p = here / fn
-                if not rx.match(p.relative_to(base).as_posix()) or entry_links_to_network(p):
+                if not _glob_match(pattern, p.relative_to(base).as_posix()) or entry_links_to_network(p):
                     continue
                 try:
                     real = p.resolve()

@@ -668,6 +668,20 @@ def test_missing_file_never_suggests_a_share_link(monkeypatch, tmp_path, no_unc_
     assert "did you mean" not in read_file.invoke({"path": "config.yaml"})
 
 
+@pytest.mark.parametrize("pattern", ["*a" * 15 + "b", "/".join(["**"] * 12) + "/zz"])
+def test_glob_pattern_cannot_backtrack_exponentially(monkeypatch, tmp_path, pattern):
+    # The pattern is model-controlled: a pathological one must stay fast.
+    import time
+
+    deep = tmp_path.joinpath(*["d"] * 20)
+    deep.mkdir(parents=True)
+    (deep / ("a" * 60)).write_text("x")
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    t0 = time.monotonic()
+    glob_files.invoke({"pattern": pattern})
+    assert time.monotonic() - t0 < 2.0
+
+
 @pytest.mark.parametrize("pattern,expected", [
     ("**/*.py", {"a.py", "src/b.py", "src/deep/c.py"}),
     ("*.py", {"a.py"}),
