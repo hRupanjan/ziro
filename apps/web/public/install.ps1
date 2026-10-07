@@ -34,6 +34,11 @@
   option also reads an environment variable: ZIRO_VERSION, ZIRO_UNINSTALL,
   ZIRO_NO_MODIFY_PATH, ZIRO_HOME, ZIRO_BIN_DIR, ZIRO_INDEX_URL,
   ZIRO_EXTRA_INDEX, ZIRO_PYTHON.
+
+  ZIRO_INDEX_URL (default https://test.pypi.org/simple/) serves only ziro and
+  ziro-core: its /ziro/ and /ziro-core/ pages are passed as --find-links.
+  ZIRO_EXTRA_INDEX (default https://pypi.org/simple/) is the sole index, so
+  every dependency comes from it. A private mirror must be set as both.
 #>
 
 param(
@@ -203,15 +208,22 @@ $StagingPy = Join-Path $StagingDir 'Scripts\python.exe'
 if (-not (Test-Path $StagingPy)) { Stop-With "the environment looks broken: no interpreter at $StagingPy" }
 
 Write-Step "Installing ziro"
-$spec = if ($Version) { "ziro==$Version" } else { 'ziro' }
+# A pinned version pins ziro-core too: the ziro wheel requires it unversioned,
+# so the resolver would otherwise pair it with the newest one on either index.
+$spec = if ($Version) { @("ziro==$Version", "ziro-core==$Version") } else { @('ziro') }
 
 & $StagingPy -m pip install --upgrade --quiet --disable-pip-version-check pip
 if ($LASTEXITCODE -ne 0) { Write-Warn "could not upgrade pip in the environment; continuing" }
 
-# TestPyPI does not mirror third-party dependencies, so those resolve from prod
-# PyPI. This matches what `ziro upgrade` does (app/cli/upgrade.py).
-& $StagingPy -m pip install --disable-pip-version-check `
-    --index-url $IndexUrl --extra-index-url $ExtraIndex $spec
+# TestPyPI does not mirror third-party dependencies, so prod PyPI is the only
+# index and TestPyPI contributes just our two project pages. Adding it as a full
+# index would let anyone who squats a dependency name there (TestPyPI uploads
+# are unreviewed) win the resolve with a higher version. This matches what
+# `ziro upgrade` does (app/cli/upgrade.py).
+$own = $IndexUrl.TrimEnd('/')
+$IndexArgs = @('--index-url', $ExtraIndex,
+               '--find-links', "$own/ziro/", '--find-links', "$own/ziro-core/")
+& $StagingPy -m pip install --disable-pip-version-check @IndexArgs $spec
 if ($LASTEXITCODE -ne 0) {
     Remove-Item $StagingDir -Recurse -Force -ErrorAction SilentlyContinue
     Stop-With "pip could not install $spec"
@@ -244,7 +256,7 @@ Move-Item $StagingDir $TargetDir
 # installed untouched, so this refetches only the small ziro wheel.
 $TargetPy = Join-Path $TargetDir 'Scripts\python.exe'
 & $TargetPy -m pip install --force-reinstall --no-deps --quiet --disable-pip-version-check `
-    --index-url $IndexUrl --extra-index-url $ExtraIndex "ziro==$installed"
+    @IndexArgs "ziro==$installed"
 if ($LASTEXITCODE -ne 0) { Stop-With "could not finalize the install in $TargetDir" }
 
 if (-not (Test-Path (Join-Path $TargetDir 'Scripts\ziro.exe'))) {

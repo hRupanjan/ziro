@@ -60,13 +60,15 @@ keywords: ["install", "uv", "docker", "postgres", "pgvector", "sqlite", "faiss"]
     environments works. Point it at the release index:
 
     ```bash
-    pipx install --index-url https://test.pypi.org/simple/ \
-      --pip-args="--extra-index-url https://pypi.org/simple/" ziro
+    pipx install --pip-args="--find-links https://test.pypi.org/simple/ziro/ \
+      --find-links https://test.pypi.org/simple/ziro-core/" ziro
     ```
 
-    The two indexes are needed because Ziro publishes to TestPyPI today while its
-    third-party dependencies resolve from prod PyPI. This is the same pair
-    `ziro upgrade` uses.
+    Ziro publishes to TestPyPI today while its third-party dependencies resolve
+    from prod PyPI. Only the `ziro` and `ziro-core` project pages are taken from
+    TestPyPI: adding the whole of TestPyPI as an index would let anyone who
+    uploads a same-named dependency there replace a real one. This is the same
+    setup `ziro upgrade` uses.
   </Tab>
 </Tabs>
 
