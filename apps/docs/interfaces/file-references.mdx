@@ -19,8 +19,13 @@ Example: `explain @src/app.py and @docs/shot.png`.
   leaves `@"my dir/` open while you drill down): it stays text with a notice.
 - Several references per message are fine, up to `max_refs_per_turn` (default
   20). Extra references stay as text and a notice says so.
-- Paths outside the project, `deny_paths` entries (secrets, policy files,
-  `.git`), and gitignored paths are refused with a notice.
+- `deny_paths` entries (secrets, policy files, `.git`) and gitignored paths are
+  refused with a notice.
+- A path outside the project (absolute, `~/...` or `../...`) works for media
+  files: `@~/Pictures/shot.png`, `@C:\Users\me\Desktop\shot.png`. Text files and
+  folders outside the project are refused with a notice, because the agent can
+  only read inside the project. A project file that is a symlink to somewhere
+  outside is refused too.
 
 ## Picker
 
@@ -101,9 +106,12 @@ To declare what a custom provider accepts, set `input_modalities` in
 
 ## Files outside the project
 
-`@` refuses paths outside the project. Use `--attach <path>` for those, in an
-interactive session or with `-p`. It is repeatable and applies to the first
-message.
+Reference outside media directly with `@`, as above, at any point in the
+conversation. You can also drag a file onto the terminal window: the TUI turns
+the dropped path into an `@` reference.
+
+`--attach <path>` does the same from the command line, in an interactive session
+or with `-p`. It is repeatable and applies to the first message.
 
 ```bash
 ziro --attach ~/Downloads/diagram.png
