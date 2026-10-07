@@ -3655,3 +3655,47 @@ async def test_dropped_file_path_becomes_at_reference(tmp_path, monkeypatch):
         app.post_message(events.Paste("plain words"))
         await pilot.pause()
         assert inp.value == "plain words"
+
+
+async def test_ctrl_v_with_clipboard_image_inserts_at_reference(tmp_path, monkeypatch):
+    from textual import events
+
+    from app.tui import clipboard
+    from app.tui.widgets import ChatInput
+
+    img = tmp_path / "clip.png"
+    img.write_bytes(b"x")
+    monkeypatch.setattr(clipboard, "clipboard_paths", lambda: ([img], None))
+    app = ZiroTUI(_FakeRunner(reply="ok"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.focus()
+        inp.value = "what is this"
+        await pilot.press("ctrl+v")
+        await pilot.pause()
+        assert inp.value == f"what is this @{img} "
+        inp.value = ""
+        await pilot.press("alt+v")  # for terminals that keep ctrl+v for themselves
+        await pilot.pause()
+        assert inp.value == f"@{img} "
+        inp.value = ""
+        app.post_message(events.Paste(""))  # VS Code: Ctrl+V with no text
+        await pilot.pause()
+        assert inp.value == f"@{img} "
+
+
+async def test_ctrl_v_without_image_pastes_app_clipboard(monkeypatch):
+    from app.tui import clipboard
+    from app.tui.widgets import ChatInput
+
+    monkeypatch.setattr(clipboard, "clipboard_paths", lambda: ([], None))
+    app = ZiroTUI(_FakeRunner(reply="ok"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.focus()
+        app.copy_to_clipboard("copied text")
+        await pilot.press("ctrl+v")
+        await pilot.pause()
+        assert inp.value == "copied text"

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal
 from rich.markdown import Markdown
 from rich.text import Text
 from textual import events
+from textual.binding import Binding
 from textual.markup import escape as markup_escape
 from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
@@ -84,6 +85,10 @@ class ChatInput(TextArea):
     Enter) inserts a newline. Exposes a ``value`` property + a ``Submitted`` message
     so it stays a drop-in for the single-line ``Input`` the TUI used before."""
 
+    # Alt+V too: some terminals keep Ctrl+V for their own paste (Claude Code
+    # uses the same pair).
+    BINDINGS = [Binding("alt+v", "paste", "Paste", show=False)]
+
     class Submitted(Message):
         """Posted on Enter. Mirrors ``Input.Submitted`` (``.input`` + ``.value``)."""
 
@@ -130,12 +135,41 @@ class ChatInput(TextArea):
         # Dropping a file on the terminal pastes its path; make it an @ reference
         # (the parser decides what is allowed). Any other paste is untouched:
         # Textual then runs TextArea._on_paste itself (it dispatches per MRO
-        # class unless prevent_default), so no super() call here.
-        refs = None if self.read_only else paste_as_refs(event.text, WORKSPACE_ROOT)
+        # class unless prevent_default), so no super() call here. An empty
+        # paste is what VS Code sends for Ctrl+V with an image on the clipboard.
+        if self.read_only:
+            return
+        refs = self._clipboard_refs() if not event.text else paste_as_refs(event.text, WORKSPACE_ROOT)
         if refs is None:
             return
         event.stop()
         event.prevent_default()
+        self._insert_refs(refs)
+
+    def action_paste(self) -> None:
+        """Ctrl+V / Alt+V: an image (or files) on the OS clipboard becomes an
+        ``@`` reference; otherwise Textual's own paste of text copied in-app."""
+        if self.read_only:
+            return
+        refs = self._clipboard_refs()
+        if refs is None:
+            super().action_paste()
+        else:
+            self._insert_refs(refs)
+
+    def _clipboard_refs(self) -> str | None:
+        from app.tui import clipboard
+
+        # ponytail: reads the clipboard on the UI thread (milliseconds locally);
+        # move to a worker if a slow clipboard owner ever stalls typing.
+        paths, note = clipboard.clipboard_paths()
+        if note:
+            self.notify(note, severity="warning")
+        if not paths:
+            return None
+        return paste_as_refs(" ".join(f'"{p}"' for p in paths), WORKSPACE_ROOT)
+
+    def _insert_refs(self, refs: str) -> None:
         row, col = self.cursor_location
         before = self.document.get_line(row)[:col]
         self.insert(refs if not before or before[-1].isspace() else " " + refs)
