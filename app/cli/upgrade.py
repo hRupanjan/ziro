@@ -50,16 +50,17 @@ OWN_DISTS = (DIST, "ziro-core")
 
 def _index_args() -> list[str]:
     """Extra pip/uv arguments for the release index the update check watches."""
-    if "test.pypi" not in PYPI_HOST:
+    if PYPI_HOST == "pypi.org":
         return []
-    # TestPyPI does not mirror third-party deps, so prod PyPI stays the only
-    # index and TestPyPI contributes just our own project pages. Adding it as a
-    # full index instead would let anyone who squats a dependency name there
-    # (TestPyPI uploads are unreviewed) win the resolve with a higher version.
+    # A non-prod host (TestPyPI by default) does not mirror third-party deps,
+    # so prod PyPI stays the only index and the release host contributes just
+    # our own project pages. Adding it as a full index instead would let anyone
+    # who squats a dependency name there (TestPyPI uploads are unreviewed) win
+    # the resolve with a higher version.
     return [
         "--index-url", "https://pypi.org/simple/",
         *(arg for dist in OWN_DISTS
-          for arg in ("--find-links", f"https://test.pypi.org/simple/{dist}/")),
+          for arg in ("--find-links", f"https://{PYPI_HOST}/simple/{dist}/")),
     ]
 
 
@@ -108,24 +109,27 @@ def _build(version: str) -> Path:
     env.parent.mkdir(parents=True, exist_ok=True)
 
     uv = _find_uv()
-    spec = f"{DIST}=={version}"
+    # Pin both: the ziro wheel requires ziro-core unversioned, so pinning ziro
+    # alone lets the resolver pair it with whatever ziro-core is newest on
+    # either source, which is not the build released alongside it.
+    specs = [f"{dist}=={version}" for dist in OWN_DISTS]
     try:
         if uv:
             subprocess.run([uv, "venv", str(env), "--python", _base_python()], check=True)
             subprocess.run(
                 [uv, "pip", "install", "--python", str(layout.python_exe(env)),
-                 *_index_args(), spec],
+                 *_index_args(), *specs],
                 check=True,
             )
         else:
             subprocess.run([_base_python(), "-m", "venv", str(env)], check=True)
             subprocess.run(
                 [str(layout.python_exe(env)), "-m", "pip", "install",
-                 "--disable-pip-version-check", *_index_args(), spec],
+                 "--disable-pip-version-check", *_index_args(), *specs],
                 check=True,
             )
         if not layout.is_usable(version):
-            raise RuntimeError(f"{spec} installed but left no ziro entry point")
+            raise RuntimeError(f"{specs[0]} installed but left no ziro entry point")
     except BaseException:
         # Includes KeyboardInterrupt: a half-built environment must never be
         # left where a later run could mistake it for a complete one.

@@ -77,7 +77,9 @@ git push origin v0.2.0
 **Smoke-test from TestPyPI.** TestPyPI has no torch/langchain, so deps resolve
 from real PyPI. Take only our two project pages from TestPyPI (`--find-links`),
 never the whole index: TestPyPI uploads are unreviewed, and with it as an index
-anyone squatting a dependency name there wins the resolve.
+anyone squatting a dependency name there wins the resolve. Pin `ziro-core` along
+with `ziro`: the `ziro` wheel requires it unversioned, so pinning `ziro` alone can
+pair it with a newer `ziro-core` from prod PyPI.
 
 ```bash
 # managed install (from the install script): builds beside the live version
@@ -86,7 +88,7 @@ ziro upgrade --rollback            # back to the previous version
 
 # or side by side with a stable install, as `ziro-beta`
 pipx install --suffix=-beta --pip-args="--find-links https://test.pypi.org/simple/ziro/ \
-  --find-links https://test.pypi.org/simple/ziro-core/" ziro==0.2.0
+  --find-links https://test.pypi.org/simple/ziro-core/" ziro==0.2.0 ziro-core==0.2.0
 ziro-beta --help
 pipx uninstall ziro-beta
 ```

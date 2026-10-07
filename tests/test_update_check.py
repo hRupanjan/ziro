@@ -96,5 +96,8 @@ def test_upgrade_argv_targets_shared_index(monkeypatch):
         "https://test.pypi.org/simple/ziro/",
         "https://test.pypi.org/simple/ziro-core/",
     ]
+    # A custom release host serves our pages from that host, not TestPyPI.
+    monkeypatch.setattr(upgrade, "PYPI_HOST", "pypi.example.com")
+    assert "https://pypi.example.com/simple/ziro/" in upgrade.upgrade_argv()
     monkeypatch.setattr(upgrade, "PYPI_HOST", "pypi.org")
     assert "--find-links" not in upgrade.upgrade_argv()

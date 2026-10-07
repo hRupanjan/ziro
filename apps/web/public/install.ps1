@@ -34,6 +34,11 @@
   option also reads an environment variable: ZIRO_VERSION, ZIRO_UNINSTALL,
   ZIRO_NO_MODIFY_PATH, ZIRO_HOME, ZIRO_BIN_DIR, ZIRO_INDEX_URL,
   ZIRO_EXTRA_INDEX, ZIRO_PYTHON.
+
+  ZIRO_INDEX_URL (default https://test.pypi.org/simple/) serves only ziro and
+  ziro-core: its /ziro/ and /ziro-core/ pages are passed as --find-links.
+  ZIRO_EXTRA_INDEX (default https://pypi.org/simple/) is the sole index, so
+  every dependency comes from it. A private mirror must be set as both.
 #>
 
 param(
@@ -203,7 +208,9 @@ $StagingPy = Join-Path $StagingDir 'Scripts\python.exe'
 if (-not (Test-Path $StagingPy)) { Stop-With "the environment looks broken: no interpreter at $StagingPy" }
 
 Write-Step "Installing ziro"
-$spec = if ($Version) { "ziro==$Version" } else { 'ziro' }
+# A pinned version pins ziro-core too: the ziro wheel requires it unversioned,
+# so the resolver would otherwise pair it with the newest one on either index.
+$spec = if ($Version) { @("ziro==$Version", "ziro-core==$Version") } else { @('ziro') }
 
 & $StagingPy -m pip install --upgrade --quiet --disable-pip-version-check pip
 if ($LASTEXITCODE -ne 0) { Write-Warn "could not upgrade pip in the environment; continuing" }
