@@ -3630,3 +3630,26 @@ async def test_replay_shows_attached_line_and_skips_synthetic():
         assert "attached: b.py, a.png" in text
         assert "done" in text
         assert "MEDIA FOLLOWUP BODY" not in text
+
+
+async def test_dropped_file_path_becomes_at_reference(tmp_path, monkeypatch):
+    from textual import events
+
+    from app.tui import widgets
+    from app.tui.widgets import ChatInput
+
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"x")
+    monkeypatch.setattr(widgets, "WORKSPACE_ROOT", tmp_path / "proj")
+    app = ZiroTUI(_FakeRunner(reply="ok"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "what is in"
+        app.post_message(events.Paste(str(img)))
+        await pilot.pause()
+        assert inp.value == f"what is in @{img} "
+        inp.value = ""
+        app.post_message(events.Paste("plain words"))
+        await pilot.pause()
+        assert inp.value == "plain words"

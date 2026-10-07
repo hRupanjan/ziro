@@ -13,7 +13,9 @@ already produced:
 
 from __future__ import annotations
 
+import os
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal
 
 from rich.markdown import Markdown
@@ -24,6 +26,7 @@ from textual.message import Message
 from textual.widgets import RichLog, Static, TextArea
 
 from app.tui.theme import active
+from ziro.core.paths import WORKSPACE_ROOT
 from ziro.core.ui_prefs import get_show_thread_in_footer
 
 if TYPE_CHECKING:
@@ -122,6 +125,20 @@ class ChatInput(TextArea):
             self.insert("\n")
             return
         await super()._on_key(event)
+
+    async def _on_paste(self, event: events.Paste) -> None:
+        # Dropping a file on the terminal pastes its path; make it an @ reference
+        # (the parser decides what is allowed). Any other paste is untouched:
+        # Textual then runs TextArea._on_paste itself (it dispatches per MRO
+        # class unless prevent_default), so no super() call here.
+        refs = None if self.read_only else paste_as_refs(event.text, WORKSPACE_ROOT)
+        if refs is None:
+            return
+        event.stop()
+        event.prevent_default()
+        row, col = self.cursor_location
+        before = self.document.get_line(row)[:col]
+        self.insert(refs if not before or before[-1].isspace() else " " + refs)
 
 
 class HeaderWorkspace(Static):
@@ -547,6 +564,32 @@ def at_insert(path: str) -> str:
     if " " in path:
         return f'@"{path}' if is_dir else f'@"{path}" '
     return f"@{path}" if is_dir else f"@{path} "
+
+
+_PASTE_TOKEN = re.compile(r'"([^"]+)"|\'([^\']+)\'|((?:\\.|\S)+)')
+_POSIX_ESCAPE = re.compile(r"\\([^\w\\/])")  # "\ " "\(" "\'" but not "\U" in C:\Users
+
+
+def paste_as_refs(text: str, root: Path, *, posix: bool = os.name != "nt") -> str | None:
+    """What a terminal pastes when a file is dropped on it, as ``@`` references.
+    ``None`` (insert the paste as is) unless every token is an existing path."""
+    from urllib.parse import unquote, urlparse
+    from urllib.request import url2pathname
+
+    refs: list[str] = []
+    for m in _PASTE_TOKEN.finditer(text.strip()):
+        raw = m.group(1) or m.group(2) or m.group(3)
+        if m.group(3) and posix:
+            raw = _POSIX_ESCAPE.sub(r"\1", raw)
+        if raw.startswith("file://"):
+            raw = url2pathname(unquote(urlparse(raw).path))
+        p = Path(raw).expanduser()
+        if not (p.is_absolute() and p.exists()) or '"' in raw:
+            return None
+        resolved, base = p.resolve(), root.resolve()
+        shown = resolved.relative_to(base).as_posix() if resolved.is_relative_to(base) else raw
+        refs.append(f'@"{shown}"' if " " in shown else f"@{shown}")
+    return " ".join(refs) + " " if refs else None
 
 
 class CommandSuggestions(Static):

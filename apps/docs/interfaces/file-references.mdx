@@ -42,6 +42,10 @@ never lists gitignored or denied entries.
 While the picker is open, `Enter` selects instead of sending. The plain REPL and
 `-p` parse `@` references but have no picker.
 
+Dropping a file onto the terminal window inserts it as an `@` reference
+(project-relative inside the project, the full path outside it). Pasted text
+that is not a list of existing file paths is inserted as is.
+
 ## What the model gets
 
 | Reference | Delivered as |

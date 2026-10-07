@@ -29,3 +29,74 @@ def test_compute_at_mode_ranks_paths():
     items = sug._compute("look @shot")
     assert items[0][1] == "@src/ui/shot.png "
     assert sug.mode == "at" and sug.at_token_len == len("@shot")
+
+
+from pathlib import Path
+
+from app.tui.widgets import paste_as_refs
+
+
+@pytest.fixture
+def files(tmp_path):
+    root = tmp_path / "proj"
+    (root / "src").mkdir(parents=True)
+    (root / "src" / "a.py").write_text("x")
+    out = tmp_path / "My Pics"
+    out.mkdir()
+    (out / "a.png").write_bytes(b"x")
+    (tmp_path / "b.png").write_bytes(b"x")
+    return root, tmp_path
+
+
+def test_paste_outside_file_becomes_absolute_ref(files):
+    root, outside = files
+    p = outside / "b.png"
+    assert paste_as_refs(str(p), root) == f"@{p} "
+
+
+def test_paste_inside_file_becomes_relative_ref(files):
+    root, _ = files
+    assert paste_as_refs(str(root / "src" / "a.py"), root) == "@src/a.py "
+
+
+def test_paste_double_quoted_with_space(files):  # Windows Terminal
+    root, outside = files
+    p = outside / "My Pics" / "a.png"
+    assert paste_as_refs(f'"{p}"', root) == f'@"{p}" '
+
+
+def test_paste_single_quoted_with_trailing_space(files):  # GNOME Terminal
+    root, outside = files
+    p = outside / "My Pics" / "a.png"
+    assert paste_as_refs(f"'{p}' ", root, posix=True) == f'@"{p}" '
+
+
+def test_paste_backslash_escaped_space_posix(files):  # macOS Terminal, iTerm2
+    root, outside = files
+    p = outside / "My Pics" / "a.png"
+    escaped = str(p).replace(" ", "\\ ")
+    assert paste_as_refs(escaped, root, posix=True) == f'@"{p}" '
+
+
+def test_paste_file_uri(files):  # some Linux file managers
+    root, outside = files
+    p = outside / "My Pics" / "a.png"
+    assert paste_as_refs(p.as_uri(), root) == f'@"{p}" '
+
+
+def test_paste_several_files(files):
+    root, outside = files
+    a, b = root / "src" / "a.py", outside / "b.png"
+    assert paste_as_refs(f'"{a}" "{b}"', root) == f"@src/a.py @{b} "
+
+
+def test_paste_of_prose_is_untouched(files):
+    root, outside = files
+    assert paste_as_refs(f"see {outside} and fix it", root) is None
+    assert paste_as_refs("hello world", root) is None
+    assert paste_as_refs("", root) is None
+
+
+def test_paste_with_missing_file_is_untouched(files):
+    root, outside = files
+    assert paste_as_refs(f'"{outside / "b.png"}" "{outside / "nope.png"}"', root) is None
