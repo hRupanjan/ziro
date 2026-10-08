@@ -12,6 +12,13 @@ feature ids like F09 and F27 index those.
 
 ## Development setup
 
+For a Linux environment that matches CI (Python 3.12, uv, Node 20), open the repo
+in the devcontainer (`.devcontainer/`). On Windows, prefer "Dev Containers: Clone
+Repository in Container Volume" over reopening the `D:\` folder: a bind mount is
+slow there. The Linux venv lives in a volume at `/home/vscode/.venv`, so a host
+`.venv` is never touched. Clipboard paste and drag-and-drop need a desktop, so
+test those on the host.
+
 ```bash
 # 1. Install dependencies, including the local guardrail backends
 #    (Presidio PII + Llama Guard content safety).
@@ -175,8 +182,11 @@ time to rediscover:
   TUI once, on an `/agent` switch.
 - **UI snapshots are Linux-only.** SVG rendering is platform-specific and the
   committed baselines are Linux artifacts, so an autouse fixture skips them
-  elsewhere. Regenerate on Linux or WSL with
-  `pytest tests/test_*_snapshots.py --snapshot-update`. Related: regenerate
+  elsewhere. Regenerate on Linux, WSL, or the devcontainer with
+  `pytest tests/test_*_snapshots.py --snapshot-update`. In WSL on the Windows
+  checkout, export `PYTHONPYCACHEPREFIX=$HOME/.cache/ziro-pycache` first: the
+  shared `__pycache__` holds Windows-compiled files whose `D:\` paths make every
+  snapshot test fail with `'str' object has no attribute 'parent'`. Related: regenerate
   `.vscode/launch.json` with an empty `ZIRO_HOME` to match CI's clean-home order.
 - **`RunnableConfig` injects only when annotated exactly `RunnableConfig`.**
   Writing `| None` silently disables injection. Tests pass config as the second

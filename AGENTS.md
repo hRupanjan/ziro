@@ -431,8 +431,10 @@ instant shell. `ziro setup` re-opens the wizard.
   `apps/web/app/globals.css`) + `nord`/`gruvbox` in `app/tui/themes/`. Three-root discovery (bundled /
   `./themes/` / `~/.ziro/themes/`); persisted via `ziro/core/ui_prefs.py`.
 - **UI snapshots are Linux-only** — SVG render is platform-specific; committed baselines are Linux
-  artifacts, `_snapshots_linux_only` autouse fixture skips off-Linux. Regenerate on Linux/WSL:
-  `pytest tests/test_*_snapshots.py --snapshot-update`. (Related: regen `.vscode/launch.json` with empty
+  artifacts, `_snapshots_linux_only` autouse fixture skips off-Linux. Regenerate on Linux/WSL/`.devcontainer`:
+  `pytest tests/test_*_snapshots.py --snapshot-update`. WSL on the Windows checkout: set
+  `PYTHONPYCACHEPREFIX` to a Linux dir, or Windows-compiled pyc (`D:\` paths) fail every test with
+  `'str' object has no attribute 'parent'`. (Related: regen `.vscode/launch.json` with empty
   `ZIRO_HOME` to match CI's clean-home order.)
 - **UI peek**: `app/tui/demo.py` (`ScriptedRunner` torch-free fake + `build_demo_app()`);
   `python -m app.tui.demo` / `textual serve "..."` / `--real`. Docs: `docs/tui-peek.md`.
