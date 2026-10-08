@@ -9,6 +9,6 @@
     "check": "mint broken-links"
   },
   "devDependencies": {
-    "mint": "^4.2.61"
+    "mint": "^4.2.992"
   }
 }
