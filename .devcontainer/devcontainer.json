@@ -22,7 +22,7 @@
     "source=ziro-venv,target=/home/vscode/.venv,type=volume",
     "source=ziro-uv-cache,target=/home/vscode/.cache/uv,type=volume"
   ],
-  "postCreateCommand": "sudo chown vscode /home/vscode/.venv /home/vscode/.cache/uv && git config --global --add safe.directory ${containerWorkspaceFolder} && uv sync --all-packages && corepack enable",
+  "postCreateCommand": "sudo chown vscode /home/vscode/.cache /home/vscode/.venv /home/vscode/.cache/uv && git config --global --add safe.directory ${containerWorkspaceFolder} && uv sync --all-packages && corepack enable",
   "customizations": {
     "vscode": {
       "extensions": ["ms-python.python"],

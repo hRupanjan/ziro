@@ -13,12 +13,20 @@ RUN rm -f /etc/apt/sources.list.d/yarn.list \
 
 # e2e tests drive the TUI through `shell-use`, now published as microsoft/tui-test.
 # Pinned to 0.1.0-beta.1: 0.1.0 renamed `press` and dropped `wait text`, which
-# tests/e2e/harness.py uses. The release is not immutable, so the tarball hash is
-# pinned too. x86_64 only: on an arm64 host the e2e suite cannot run.
+# tests/e2e/harness.py uses. The release is not immutable, so each arch's tarball
+# hash is pinned too.
+ARG TARGETARCH
 ARG TUI_TEST_VERSION=0.1.0-beta.1
-ARG TUI_TEST_SHA256=33f8b34a37438e96a58d685d24b51be258d144973c81e5b1132f25ac01fec89e
-RUN curl -fsSL -o /tmp/tui-test.tar.gz "https://github.com/microsoft/tui-test/releases/download/${TUI_TEST_VERSION}/tui-test-x86_64-unknown-linux-gnu.tar.gz" \
-    && echo "${TUI_TEST_SHA256}  /tmp/tui-test.tar.gz" | sha256sum -c - \
-    && tar -xzf /tmp/tui-test.tar.gz -C /usr/local/bin tui-test \
+ARG TUI_TEST_SHA256_AMD64=33f8b34a37438e96a58d685d24b51be258d144973c81e5b1132f25ac01fec89e
+ARG TUI_TEST_SHA256_ARM64=aefa56083780151140623bf53b3ae7aeef5b0cc45e753236dec36bc83cbb5cb2
+RUN case "${TARGETARCH}" in \
+        amd64) arch=x86_64; sha="${TUI_TEST_SHA256_AMD64}" ;; \
+        arm64) arch=aarch64; sha="${TUI_TEST_SHA256_ARM64}" ;; \
+        *) echo "no tui-test build for ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/tui-test.tar.gz "https://github.com/microsoft/tui-test/releases/download/${TUI_TEST_VERSION}/tui-test-${arch}-unknown-linux-gnu.tar.gz" \
+    && echo "${sha}  /tmp/tui-test.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/tui-test.tar.gz --no-same-owner -C /usr/local/bin tui-test \
     && mv /usr/local/bin/tui-test /usr/local/bin/shell-use \
-    && rm /tmp/tui-test.tar.gz
+    && rm /tmp/tui-test.tar.gz \
+    && shell-use --version

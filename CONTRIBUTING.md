@@ -14,19 +14,20 @@ feature ids like F09 and F27 index those.
 
 For a Linux environment that matches CI (Python 3.12, uv), plus Node 20 for the
 pnpm workspace, open the repo in the devcontainer (`.devcontainer/`). On Windows,
-prefer "Dev Containers: Clone Repository in Container Volume" over reopening the
-`D:\` folder: a bind mount is slow there. The Linux venv lives in a volume at `/home/vscode/.venv`, so a host
-`.venv` is never touched. Clipboard paste and drag-and-drop need a desktop, so
-test those on the host.
+prefer "Dev Containers: Clone Repository in Container Volume" over reopening your
+Windows checkout folder: a bind mount is slow there. The Linux venv lives in a
+volume at `/home/vscode/.venv`, so a host `.venv` is never touched; run tools
+through `uv run` (a bare `pytest` is the base image's copy, not the venv's).
+Clipboard paste and drag-and-drop need a desktop, so test those on the host.
 
-The image ships `shell-use` for the PTY e2e suite (`pytest tests/e2e -m e2e`).
-The tests in `test_multistep_conversations.py` and `test_multiturn_agent_movement.py`
-launch ziro against your real home, so in a fresh container they stop at the
+The image ships `shell-use` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
+The suite reads API keys from `.env` and makes live model calls. A bind mount
+shares your host `.env`; a container volume clone does not, so copy it in first
+(`docker cp .env <container>:/workspaces/<repo>/`). The tests in
+`test_multistep_conversations.py` and `test_multiturn_agent_movement.py` launch
+ziro against your real home, so in a fresh container they stop at the
 "Who is chatting?" picker and error. Run `uv run ziro` once and pick a user and
-flavour first. The suite reads API keys from `.env` and makes live model calls.
-A bind mount shares your host `.env`; a container volume clone does not, so copy
-it in (`docker cp .env <container>:/workspaces/<repo>/`). The image is x86_64
-only, so the e2e suite does not run on an arm64 host.
+flavour first.
 
 ```bash
 # 1. Install dependencies, including the local guardrail backends
