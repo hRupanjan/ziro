@@ -19,6 +19,12 @@ slow there. The Linux venv lives in a volume at `/home/vscode/.venv`, so a host
 `.venv` is never touched. Clipboard paste and drag-and-drop need a desktop, so
 test those on the host.
 
+The image ships `shell-use` for the PTY e2e suite (`pytest tests/e2e -m e2e`).
+The TUI flows launch ziro against your real home, so a fresh container stops at the
+"Who is chatting?" picker and every one of them errors. Run `uv run ziro` once and
+pick a user and flavour first. With the repo bind-mounted, your `.env` is visible
+and these tests make live model calls.
+
 ```bash
 # 1. Install dependencies, including the local guardrail backends
 #    (Presidio PII + Llama Guard content safety).
