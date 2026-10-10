@@ -60,7 +60,7 @@ apps/docs/                     # @ziro/docs - Mintlify docs (docs.ziro-agent.com
 apps/web/                      # @ziro/web  - Next.js landing (ziro-agent.com)
 packages/ziro-core/src/ziro/   # the Python engine (import package `ziro`), incl. bundled skills/
 packages/ziro-cli/src/ziro_cli/  # the CLI front-end (main.py, tui/, commands/, onboarding/, cli/)
-pyproject.toml                 # the `ziro` meta-package: no code, depends on both, owns the console scripts
+pyproject.toml                 # virtual workspace root: dev groups and tool config, publishes nothing
 tests/                         # pytest suite + tests/evals/ (opt-in DeepEval)
 docker/                        # sandbox images
 ```
@@ -69,10 +69,11 @@ docker/                        # sandbox images
 `ziro_cli/<x>` means `packages/ziro-cli/src/ziro_cli/<x>`.
 
 `ziro-core` never imports `ziro_cli`; a front-end depends on the engine, not the
-other way round. The root `ziro` distribution is a code-free meta-package: it
-depends on `ziro-core` and `ziro-cli` and declares the `ziro`, `ziro-once` and
-`manage-agents` console scripts (pipx only links scripts of the distribution you
-name). A future front-end is one more `packages/*` member.
+other way round. Both are workspace members with their own `pyproject.toml`;
+`packages/ziro-cli` publishes as `ziro`, depends on `ziro-core`, and declares
+the `ziro`, `ziro-once` and `manage-agents` console scripts. The repo root is a
+virtual workspace that publishes nothing. A future front-end that must not pull
+in the TUI is one more `packages/*` member depending on `ziro-core` alone.
 
 Install scripts live only in `apps/web/public/install.{sh,ps1}` and are served as
 `text/plain` (`apps/web/next.config.ts`) so `curl … | bash` works. They are not in

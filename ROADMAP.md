@@ -2136,15 +2136,15 @@ client-delegation half of ACP that moves a security boundary and so waits.
 ### F48 — Workspace Restructure (`ziro-cli` split + meta-dist root)  *(Track H · post-F20 · **SHIPPED**)*
 
 > **Shipped 2026-10-10** on `refactor/f48-workspace-restructure`. Deviations from
-> the card below: the hatch-vcs root for `ziro-cli` is `../..` (same depth as
-> `ziro-core`, not one deeper); root deps are `ziro-core` + `ziro-cli` only, since
-> `ziro-acp` arrives with F49; `skills/` became the importable `ziro.skills`
-> subpackage (`python -m ziro.skills.loader`), because the engine already
-> imported its loader; `app.<pkg>:fn` dotted paths in existing `hooks.yaml` files
-> keep resolving via a prefix map in `ziro/hooks/callables.py`; `ziro upgrade` and
-> the install scripts pin and find `ziro-cli` too, so a `ziro-cli` pending
-> publisher is needed on PyPI and TestPyPI before the next tag
-> ([docs/RELEASING.md](docs/RELEASING.md)). Built wheels carry the same 464 files.
+> the card below: **no separate `ziro-cli` distribution and no meta-dist.**
+> `packages/ziro-cli` is a member like `ziro-core` but publishes under the existing
+> name `ziro`, and the repo root is a virtual workspace, so no new PyPI project,
+> publisher, or upgrade pin is needed. F49's `ziro-acp` still
+> only needs `ziro-core`, which is what the split was for. `skills/` became the
+> importable `ziro.skills` subpackage (`python -m ziro.skills.loader`), because the
+> engine already imported its loader. `app.<pkg>:fn` dotted paths in existing
+> `hooks.yaml` files keep resolving via a prefix map in `ziro/hooks/callables.py`.
+> Built wheels carry the same 464 files.
 
 - **Goal:** Move the frontend out of the repo-root `app/` package into a real
   workspace member `packages/ziro-cli` (import package `ziro_cli`), turn the root
@@ -2457,7 +2457,7 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
 > | 14 | F45 Per-Subagent HITL + Middleware + Compiled | D | 14 | F9, F2, F6 (shipped) | L |
 > | 14 | F47 Async Subagent Steering (+ Agent-Protocol) | D | 14 | F9 (shipped) | L/XL |
 > | — | F46 Dynamic Subagents via Code Interpreter | D | backlog | F9; sandbox spike | XL |
-> | 15 | F48 Workspace Restructure (`ziro-cli` split + meta-dist) **SHIPPED** | H | 15 | F20, F19c (shipped) | L |
+> | 15 | F48 Workspace Restructure (`ziro_cli` split) **SHIPPED** | H | 15 | F20, F19c (shipped) | L |
 > | 16 | F49 ACP Front-End (`ziro-acp`) | J | 16 | F48 | L |
 > | — | F50 ACP Client Delegation (`fs/*` + `terminal/*`) | J | backlog | F49; security review | L |
 > | 14 | F51 ActionClassifier (gating + routing, shadow-first) | D/LLM | 14 | F6, F9 (shipped) | L |

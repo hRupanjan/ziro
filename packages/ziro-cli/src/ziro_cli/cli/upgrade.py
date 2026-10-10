@@ -42,7 +42,7 @@ Usage: ziro upgrade [options]
 """
 
 # The only distributions we publish; everything else must come from prod PyPI.
-OWN_DISTS = (DIST, "ziro-core", "ziro-cli")
+OWN_DISTS = (DIST, "ziro-core")
 
 
 # ---------------------------------------------------------------- index / build
@@ -109,8 +109,8 @@ def _build(version: str) -> Path:
     env.parent.mkdir(parents=True, exist_ok=True)
 
     uv = _find_uv()
-    # Pin every dist: the ziro wheel requires its members unversioned, so pinning
-    # ziro alone lets the resolver pair it with whatever member is newest on
+    # Pin both: the ziro wheel requires ziro-core unversioned, so pinning ziro
+    # alone lets the resolver pair it with whatever ziro-core is newest on
     # either source, which is not the build released alongside it.
     specs = [f"{dist}=={version}" for dist in OWN_DISTS]
     try:

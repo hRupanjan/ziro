@@ -95,13 +95,15 @@ apps/web/                      # @ziro/web — Next.js landing (ziro-agent.com)
 packages/ziro-core/src/ziro/   # the Python engine (import pkg `ziro`; uv workspace member, own pyproject/wheel)
 packages/ziro-core/src/ziro/skills/  # bundled SKILL.md files (read by path) + the skills index loader
 packages/ziro-cli/src/ziro_cli/      # the CLI front-end (main.py, tui/, commands/, onboarding/, cli/)
-pyproject.toml                 # `ziro` meta-dist: no code, depends on ziro-core + ziro-cli, owns console scripts
+pyproject.toml                 # virtual workspace root: publishes nothing; dev groups + tool config
 ```
 
-- **Root `ziro` is a code-free meta-dist.** Console scripts stay declared on it (pipx only links the
-  named distribution's scripts) but point at `ziro_cli.*`. A new front-end is a new `packages/*`
-  member; `uv build --all-packages` picks it up, and `ziro upgrade` + the install scripts pin every
-  member (`OWN_DISTS` in `ziro_cli/cli/upgrade.py`). Each front-end's `__init__` must call
+- **Two dists, both `packages/*` members: `ziro` (`packages/ziro-cli`) and `ziro-core`.** The root is a
+  virtual workspace. `packages/ziro-cli/README.md` is a copy of the repo README (hatchling can't read
+  outside the member); `tests/test_cli_readme_sync.py` enforces it. `ziro-core` never imports
+  `ziro_cli`, so a new front-end (e.g. F49 `ziro-acp`) can be a `packages/*` member depending on
+  `ziro-core` alone, without the TUI stack. If it publishes as its own dist, add it to `OWN_DISTS`
+  in `ziro_cli/cli/upgrade.py` and the install scripts. Each front-end's `__init__` must call
   `configure_hf_offline()` before anything imports HF (the flag freezes at first import).
 - **Install scripts** live ONLY in `apps/web/public/install.{sh,ps1}`, served as `text/plain`
   (`apps/web/next.config.ts`) so `curl … | bash` works. Not in docs (Mintlify blocks `.sh`) or `scripts/`.

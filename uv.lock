@@ -18,10 +18,40 @@ resolution-markers = [
 [manifest]
 members = [
     "ziro",
-    "ziro-cli",
     "ziro-core",
 ]
 overrides = [{ name = "rich", specifier = "~=15.0.0" }]
+
+[manifest.dependency-groups]
+dev = [
+    { name = "grandalf", specifier = "~=0.8.0" },
+    { name = "jsonschema", specifier = ">=4.23,<5" },
+    { name = "mypy", specifier = ">=2.1,<2.5" },
+    { name = "pytest", specifier = ">=9.0.3,<9.2.0" },
+    { name = "pytest-cov", specifier = ">=7.0,<7.2" },
+    { name = "pytest-textual-snapshot", specifier = "~=1.0.0" },
+    { name = "pytest-xdist", specifier = ">=3.8,<4" },
+    { name = "textual-dev", specifier = "~=1.8.0" },
+    { name = "types-jsonschema", specifier = ">=4.23,<5" },
+    { name = "types-psutil", specifier = ">=7.0,<7.3" },
+    { name = "types-pyyaml", specifier = "~=6.0.12" },
+    { name = "ziro", editable = "packages/ziro-cli" },
+]
+evals = [
+    { name = "chromadb", specifier = ">=1.5.9" },
+    { name = "deepeval", specifier = ">=4.0" },
+    { name = "typesafe-sdk", specifier = ">=0.7,<0.8" },
+]
+guardrails-local = [
+    { name = "en-core-web-lg", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" },
+    { name = "llama-cpp-python", specifier = "~=0.3.29" },
+    { name = "presidio-analyzer", specifier = "~=2.2.362" },
+]
+voice-local = [
+    { name = "faster-whisper", specifier = "~=1.2.1" },
+    { name = "piper-tts", specifier = ">=1.4.2,<1.9.0" },
+    { name = "sounddevice", specifier = "~=0.5.5" },
+]
 
 [[package]]
 name = "aiohappyeyeballs"
@@ -6130,9 +6160,13 @@ wheels = [
 
 [[package]]
 name = "ziro"
-source = { editable = "." }
+source = { editable = "packages/ziro-cli" }
 dependencies = [
-    { name = "ziro-cli" },
+    { name = "httpx" },
+    { name = "loguru" },
+    { name = "python-dotenv" },
+    { name = "rich" },
+    { name = "textual" },
     { name = "ziro-core" },
 ]
 
@@ -6147,88 +6181,6 @@ voice-local = [
     { name = "ziro-core", extra = ["voice-local"] },
 ]
 
-[package.dev-dependencies]
-dev = [
-    { name = "grandalf" },
-    { name = "jsonschema" },
-    { name = "mypy" },
-    { name = "pytest" },
-    { name = "pytest-cov" },
-    { name = "pytest-textual-snapshot" },
-    { name = "pytest-xdist" },
-    { name = "textual-dev" },
-    { name = "types-jsonschema" },
-    { name = "types-psutil" },
-    { name = "types-pyyaml" },
-]
-evals = [
-    { name = "chromadb" },
-    { name = "deepeval" },
-    { name = "typesafe-sdk" },
-]
-guardrails-local = [
-    { name = "en-core-web-lg" },
-    { name = "llama-cpp-python" },
-    { name = "presidio-analyzer" },
-]
-voice-local = [
-    { name = "faster-whisper" },
-    { name = "piper-tts" },
-    { name = "sounddevice" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "ziro-cli", editable = "packages/ziro-cli" },
-    { name = "ziro-core", editable = "packages/ziro-core" },
-    { name = "ziro-core", extras = ["all"], marker = "extra == 'all'", editable = "packages/ziro-core" },
-    { name = "ziro-core", extras = ["guardrails-local"], marker = "extra == 'guardrails-local'", editable = "packages/ziro-core" },
-    { name = "ziro-core", extras = ["voice-local"], marker = "extra == 'voice-local'", editable = "packages/ziro-core" },
-]
-provides-extras = ["all", "guardrails-local", "voice-local"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "grandalf", specifier = "~=0.8.0" },
-    { name = "jsonschema", specifier = ">=4.23,<5" },
-    { name = "mypy", specifier = ">=2.1,<2.5" },
-    { name = "pytest", specifier = ">=9.0.3,<9.2.0" },
-    { name = "pytest-cov", specifier = ">=7.0,<7.2" },
-    { name = "pytest-textual-snapshot", specifier = "~=1.0.0" },
-    { name = "pytest-xdist", specifier = ">=3.8,<4" },
-    { name = "textual-dev", specifier = "~=1.8.0" },
-    { name = "types-jsonschema", specifier = ">=4.23,<5" },
-    { name = "types-psutil", specifier = ">=7.0,<7.3" },
-    { name = "types-pyyaml", specifier = "~=6.0.12" },
-]
-evals = [
-    { name = "chromadb", specifier = ">=1.5.9" },
-    { name = "deepeval", specifier = ">=4.0" },
-    { name = "typesafe-sdk", specifier = ">=0.7,<0.8" },
-]
-guardrails-local = [
-    { name = "en-core-web-lg", url = "https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl" },
-    { name = "llama-cpp-python", specifier = "~=0.3.29" },
-    { name = "presidio-analyzer", specifier = "~=2.2.362" },
-]
-voice-local = [
-    { name = "faster-whisper", specifier = "~=1.2.1" },
-    { name = "piper-tts", specifier = ">=1.4.2,<1.9.0" },
-    { name = "sounddevice", specifier = "~=0.5.5" },
-]
-
-[[package]]
-name = "ziro-cli"
-source = { editable = "packages/ziro-cli" }
-dependencies = [
-    { name = "httpx" },
-    { name = "loguru" },
-    { name = "python-dotenv" },
-    { name = "rich" },
-    { name = "textual" },
-    { name = "ziro-core" },
-]
-
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = "~=0.28.1" },
@@ -6237,7 +6189,11 @@ requires-dist = [
     { name = "rich", specifier = "~=15.0.0" },
     { name = "textual", specifier = "~=8.2.7" },
     { name = "ziro-core", editable = "packages/ziro-core" },
+    { name = "ziro-core", extras = ["all"], marker = "extra == 'all'", editable = "packages/ziro-core" },
+    { name = "ziro-core", extras = ["guardrails-local"], marker = "extra == 'guardrails-local'", editable = "packages/ziro-core" },
+    { name = "ziro-core", extras = ["voice-local"], marker = "extra == 'voice-local'", editable = "packages/ziro-core" },
 ]
+provides-extras = ["all", "guardrails-local", "voice-local"]
 
 [[package]]
 name = "ziro-core"

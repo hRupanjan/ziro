@@ -49,7 +49,7 @@ jobs:
             exit 1
           fi
       - name: Build
-        run: uv build --all-packages   # -> dist/: ziro + ziro-core + ziro-cli, sdist + wheel each
+        run: uv build --all-packages   # -> dist/: ziro + ziro-core, sdist + wheel each
       - name: Show version
         run: ls -l dist/
       - uses: actions/upload-artifact@v7

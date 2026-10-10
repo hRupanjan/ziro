@@ -1,12 +1,16 @@
+# The `ziro` distribution: the CLI front-end (import package `ziro_cli`: TUI,
+# slash commands, onboarding, entry points). The engine (import package `ziro`)
+# is the sibling ziro-core member. The console SCRIPT `ziro` (this dist) and the
+# import PACKAGE `ziro` (ziro-core) share a name by design.
 [project]
-name = "ziro-cli"
-dynamic = ["version"]
-description = "Ziro CLI front-end: the TUI, slash commands, onboarding, and console entry points"
-readme = "README.md"
+name = "ziro"
+dynamic = ["version"]  # version derived from the git tag by hatch-vcs (see [tool.hatch.version])
+description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and Langfuse"
+readme = "README.md"  # copy of the repo README (PyPI page); tests/test_cli_readme_sync.py keeps it in sync
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
-keywords = ["agent", "llm", "tui", "cli"]
+keywords = ["agent", "llm", "langgraph", "rag", "memory", "tui", "cli"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
@@ -25,9 +29,26 @@ dependencies = [
     "httpx~=0.28.1",
 ]
 
+# F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
+# install is the text core (LangChain/LangGraph + FAISS/sqlite + rich/textual);
+# the RAG/embedding stack (onnxruntime models: embeddings, reranker, injection
+# classifier; no torch) comes in transitively via the ziro-core dependency. Heavy
+# / native guardrail + voice backends are opt-in. These extra NAMES are the F21
+# capability-install targets, keep them stable. Engine deps (and thus these
+# extras' actual contents) live on ziro-core; this just forwards.
+[project.optional-dependencies]
+guardrails-local = ["ziro-core[guardrails-local]"]
+voice-local = ["ziro-core[voice-local]"]
+all = ["ziro-core[all]"]
+
 [project.urls]
 Repository = "https://github.com/hRupanjan/ziro"
 Issues = "https://github.com/hRupanjan/ziro/issues"
+
+[project.scripts]
+ziro      = "ziro_cli.main:main"
+ziro-once = "ziro_cli.cli.chat_once:main"
+manage-agents  = "ziro_cli.cli.manage_agents:main"
 
 [tool.uv.sources]
 ziro-core = { workspace = true }
@@ -36,7 +57,8 @@ ziro-core = { workspace = true }
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
-# Lockstep version from the ROOT repo's git tag.
+# Lockstep version from the ROOT repo's git tag (`git tag v0.2.0` -> 0.2.0; an
+# untagged tree builds a dev version like 0.2.0.dev3+g<sha>).
 [tool.hatch.version]
 source = "vcs"
 raw-options = { root = "../.." }
