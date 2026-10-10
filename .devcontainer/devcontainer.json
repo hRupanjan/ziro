@@ -1,0 +1,32 @@
+{
+  "name": "ziro",
+  "build": { "dockerfile": "Dockerfile" },
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "20" },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+  "containerEnv": {
+    // Keep the Linux venv out of the workspace so a bind-mounted Windows
+    // checkout's .venv is never touched. Named volume survives rebuilds.
+    "UV_PROJECT_ENVIRONMENT": "/home/vscode/.venv",
+    "UV_LINK_MODE": "copy",
+    "UV_PYTHON": "3.12",
+    // A bind-mounted Windows checkout shares __pycache__; pyc files compiled
+    // there carry D:\ paths that break pytest-textual-snapshot.
+    "PYTHONPYCACHEPREFIX": "/home/vscode/.cache/pycache",
+    // llama-cpp-python has no Linux wheel and compiles from source; one job per
+    // CPU (32 here) exhausted an 8 GB Docker VM and crashed the engine.
+    "CMAKE_BUILD_PARALLEL_LEVEL": "4"
+  },
+  "mounts": [
+    "source=ziro-venv,target=/home/vscode/.venv,type=volume",
+    "source=ziro-uv-cache,target=/home/vscode/.cache/uv,type=volume"
+  ],
+  "postCreateCommand": "sudo chown vscode /home/vscode/.cache /home/vscode/.venv /home/vscode/.cache/uv && git config --global --add safe.directory ${containerWorkspaceFolder} && uv sync --all-packages && corepack enable",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python"],
+      "settings": { "python.defaultInterpreterPath": "/home/vscode/.venv/bin/python" }
+    }
+  }
+}

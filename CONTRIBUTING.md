@@ -12,6 +12,23 @@ feature ids like F09 and F27 index those.
 
 ## Development setup
 
+For a Linux environment that matches CI (Python 3.12, uv), plus Node 20 for the
+pnpm workspace, open the repo in the devcontainer (`.devcontainer/`). On Windows,
+prefer "Dev Containers: Clone Repository in Container Volume" over reopening your
+Windows checkout folder: a bind mount is slow there. The Linux venv lives in a
+volume at `/home/vscode/.venv`, so a host `.venv` is never touched; run tools
+through `uv run` (a bare `pytest` is the base image's copy, not the venv's).
+Clipboard paste and drag-and-drop need a desktop, so test those on the host.
+
+The image ships `shell-use` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
+The suite reads API keys from `.env` and makes live model calls. A bind mount
+shares your host `.env`; a container volume clone does not, so copy it in first
+(`docker cp .env <container>:/workspaces/<repo>/`). The tests in
+`test_multistep_conversations.py` and `test_multiturn_agent_movement.py` launch
+ziro against your real home, so in a fresh container they stop at the
+"Who is chatting?" picker and error. Run `uv run ziro` once and pick a user and
+flavour first.
+
 ```bash
 # 1. Install dependencies, including the local guardrail backends
 #    (Presidio PII + Llama Guard content safety).
@@ -175,8 +192,11 @@ time to rediscover:
   TUI once, on an `/agent` switch.
 - **UI snapshots are Linux-only.** SVG rendering is platform-specific and the
   committed baselines are Linux artifacts, so an autouse fixture skips them
-  elsewhere. Regenerate on Linux or WSL with
-  `pytest tests/test_*_snapshots.py --snapshot-update`. Related: regenerate
+  elsewhere. Regenerate on Linux, WSL, or the devcontainer with
+  `pytest tests/test_*_snapshots.py --snapshot-update`. In WSL on the Windows
+  checkout, export `PYTHONPYCACHEPREFIX=$HOME/.cache/ziro-pycache` first: the
+  shared `__pycache__` holds Windows-compiled files whose `D:\` paths make every
+  snapshot test fail with `'str' object has no attribute 'parent'`. Related: regenerate
   `.vscode/launch.json` with an empty `ZIRO_HOME` to match CI's clean-home order.
 - **`RunnableConfig` injects only when annotated exactly `RunnableConfig`.**
   Writing `| None` silently disables injection. Tests pass config as the second
