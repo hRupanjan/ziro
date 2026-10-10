@@ -163,11 +163,11 @@ fallback_messages:
 
 ### Option A — CLI (source checkout / when `manage_agents` is available)
 ```bash
-python -m app.cli.manage_agents add my-agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
 #   → scaffolds packages/ziro-core/src/ziro/agents/my-agent/ seeded from `default`
 #   → --template <id> to seed from another agent; --no-copy for meta-only
-python -m app.cli.manage_agents set-model my-agent <model>
-python -m app.cli.manage_agents set-default my-agent    # optional
+python -m ziro_cli.cli.manage_agents set-model my-agent <model>
+python -m ziro_cli.cli.manage_agents set-default my-agent    # optional
 ```
 Then edit `agent_config.yaml` (persona) and any policy files you want to differ
 from the seed. Delete a policy file to fall back to library defaults.
@@ -264,10 +264,10 @@ OpenAI by default — you don't re-declare the provider in the child.
 
 **Scaffold one:**
 ```bash
-python -m app.cli.manage_agents add-subagent my-scout \
+python -m ziro_cli.cli.manage_agents add-subagent my-scout \
   --tools rag:search_rag --namespaces rag --skills deep-research
 #   → writes agents/.subagents/my-scout.agent.md (edit the body + frontmatter)
-python -m app.cli.manage_agents remove-subagent my-scout
+python -m ziro_cli.cli.manage_agents remove-subagent my-scout
 ```
 
 **Let a parent use it:** add the child id to the parent's
@@ -393,15 +393,15 @@ instead of hardcoding a vendor id.
 
 1. **Structural:** list the agents — it must appear with the expected model +
    on/off. Missing ⇒ broken YAML (indentation) or `enabled: false`.
-   - source checkout: `python -m app.cli.manage_agents list`
+   - source checkout: `python -m ziro_cli.cli.manage_agents list`
    - installed Ziro: `ziro agents list` (or `manage-agents list`)
 2. **Live turn:** run one turn — a bad key/provider/model shows as an error inside
    the JSON, not a crash.
-   - source checkout: `python -m app.cli.chat_once --user test --agent <id> --message "hi"`
+   - source checkout: `python -m ziro_cli.cli.chat_once --user test --agent <id> --message "hi"`
    - installed Ziro: `ziro-once --user test --agent <id> --message "hi"`
 3. **Interactive check for HITL features:** shell and file-write are `ask`-gated;
    `chat_once`/`ziro-once` auto-deny every `ask`, so test those in a real session
-   (source: `python -m app.main --user test --agent <id>`; installed:
+   (source: `python -m ziro_cli.main --user test --agent <id>`; installed:
    `ziro --user test --agent <id>`) where the approval prompt appears. Remember
    `run_shell`/`write_file` are *deferred* — prompt the agent with a task that
    needs them so it discovers and loads them.

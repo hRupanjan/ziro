@@ -6,10 +6,8 @@ import ziro.fs.scratch as sc
 
 
 def test_scratch_command_text(tmp_path: Path):
-    # Deviation from the brief (mirrors Task 9's precedent for /memory): commands
-    # haven't moved out of app/ yet (monorepo phase 4), so the real module is
-    # app.commands.builtins, not ziro.commands.builtins.
-    from app.commands.builtins import _scratch_command_text
+    # Commands are a front-end concern: they live in ziro_cli, not ziro.
+    from ziro_cli.commands.builtins import _scratch_command_text
 
     ws = tmp_path / "proj"
     ws.mkdir()
@@ -33,11 +31,11 @@ def test_scratch_command_text(tmp_path: Path):
 
 def test_scratch_is_interactive_only_in_chat_once():
     """Mirrors the /memory regression test: /scratch must be interactive_only
-    so chat_once (app/cli/chat_once.py) rejects it cleanly instead of running
+    so chat_once (ziro_cli/cli/chat_once.py) rejects it cleanly instead of running
     a real LLM turn with "/scratch" as the literal prompt text."""
     import asyncio
 
-    from app.cli import chat_once
+    from ziro_cli.cli import chat_once
 
     result = asyncio.run(chat_once.run("u1", "/scratch", "EXISTING_T"))
     assert result == {

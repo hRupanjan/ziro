@@ -59,14 +59,14 @@ PACKAGE_ROOT = _REPO_ROOT if _REPO_ROOT is not None else ZIRO_PKG_DIR.parent
 # Back-compat alias — many importers still reference PROJECT_ROOT.
 PROJECT_ROOT = PACKAGE_ROOT
 
-# Back-compat alias: the bundled data root (was the app/ dir; data moved into
+# Back-compat alias: the bundled data root (was the old app/ dir; data moved into
 # the ziro package itself).
 APP_DIR = ZIRO_PKG_DIR
 
 # Bundled defaults.
 AGENTS_DIR = ZIRO_PKG_DIR / "agents"
 BUNDLED_AGENTS_DIR = AGENTS_DIR
-BUNDLED_SKILLS_DIR = PACKAGE_ROOT / "skills"
+BUNDLED_SKILLS_DIR = ZIRO_PKG_DIR / "skills"
 SKILLS_DIR = BUNDLED_SKILLS_DIR
 BUNDLED_FLAVOURS_DIR = ZIRO_PKG_DIR / "flavours"
 
@@ -233,7 +233,7 @@ def skill_roots() -> list[Path]:
     """
     roots: list[Path] = []
     for layer in resolve_config_layers():
-        r = layer / "skills"
+        r = BUNDLED_SKILLS_DIR if layer == PACKAGE_ROOT else layer / "skills"
         if r.is_dir():
             roots.append(r)
     if not roots:

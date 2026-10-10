@@ -2,7 +2,7 @@
 
 A flavour is selected once at session start (and re-selected via ``/flavour``,
 Phase C) and held here as a single process-global — mirroring the active-theme
-singleton (``app/tui/theme.py``). Reading it never touches disk; ``FlavourManifest``
+singleton (``ziro_cli/tui/theme.py``). Reading it never touches disk; ``FlavourManifest``
 itself is the already-parsed, in-memory object (stdlib + yaml dataclass).
 
 Config-free, torch-free: only ``FlavourManifest`` is imported, and only under

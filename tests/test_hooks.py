@@ -598,3 +598,26 @@ def test_new_hook_events_exist_and_are_non_tool():
         member = HookEvent(name)  # value == name
         assert member.value == name
         assert member not in TOOL_EVENTS  # non-tool: matcher ignored
+
+
+def test_legacy_app_dotted_path_resolves_to_ziro():
+    # hooks.yaml from before F48 still says `app.tools.shell_audit:...`.
+    from ziro.hooks.callables import _load_python
+    from ziro.tools import shell_audit
+
+    assert _load_python("app.tools.shell_audit:log_intent") is shell_audit.log_intent
+
+
+def test_legacy_app_dotted_path_falls_back_to_ziro_cli():
+    # A pre-F48 front-end module (app.cli.*) has no ziro.* twin; it lives in ziro_cli.
+    from ziro.hooks.callables import _load_python
+    from ziro_cli.cli import upgrade
+
+    assert _load_python("app.cli.upgrade:upgrade_argv") is upgrade.upgrade_argv
+
+
+def test_legacy_app_dotted_path_missing_everywhere_raises():
+    from ziro.hooks.callables import _load_python
+
+    with pytest.raises(ModuleNotFoundError):
+        _load_python("app.no_such_pkg.mod:fn")

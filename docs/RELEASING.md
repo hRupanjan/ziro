@@ -67,7 +67,7 @@ uv sync && pytest tests/ && mypy .
 
 # 1. verify the build resolves the version you expect
 git tag v0.2.0
-uv build            # -> dist/ziro-0.2.0.tar.gz + ziro-0.2.0-...whl
+uv build --all-packages   # -> dist/: ziro + ziro-core 0.2.0, sdist + wheel each
 #    (delete + retag if the version is wrong: git tag -d v0.2.0)
 
 # 2. push the tag  -> CI builds + publishes to TestPyPI

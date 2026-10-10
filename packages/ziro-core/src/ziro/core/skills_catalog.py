@@ -4,7 +4,7 @@ A skill is a directory under ``skills/`` containing a ``SKILL.md`` whose YAML
 frontmatter carries ``name`` + ``description`` (the same convention the indexer
 and the harness use). This module only *reads* that on-disk metadata — it never
 touches the vector index — so ``/skills`` shows the real library the agent can
-reach via ``search_skills`` regardless of whether ``python -m skills.loader`` has
+reach via ``search_skills`` regardless of whether ``python -m ziro.skills.loader`` has
 been run yet.
 
 Pure stdlib + ``yaml``; safe to import from the torch-free TUI shell.

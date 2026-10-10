@@ -216,7 +216,7 @@ def test_startup_status_counts_connected_and_errored(monkeypatch):
 # Phase 2 — StatusFooter.set_startup() render
 # --------------------------------------------------------------------------- #
 def test_footer_set_startup_shows_warming_and_connecting():
-    from app.tui.widgets import StatusFooter
+    from ziro_cli.tui.widgets import StatusFooter
 
     f = StatusFooter()
     f._session_line = "agent: x | thread: t | model: m"
@@ -228,7 +228,7 @@ def test_footer_set_startup_shows_warming_and_connecting():
 
 
 def test_footer_set_startup_clears_on_ready():
-    from app.tui.widgets import StatusFooter
+    from ziro_cli.tui.widgets import StatusFooter
 
     f = StatusFooter()
     f._session_line = "agent: x | thread: t | model: m"
@@ -237,7 +237,7 @@ def test_footer_set_startup_clears_on_ready():
 
 
 def test_footer_set_startup_only_mcp_when_model_ready():
-    from app.tui.widgets import StatusFooter
+    from ziro_cli.tui.widgets import StatusFooter
 
     f = StatusFooter()
     f._session_line = "agent: x"
@@ -248,7 +248,7 @@ def test_footer_set_startup_only_mcp_when_model_ready():
 
 
 def test_footer_shows_mcp_counts_and_failures():
-    from app.tui.widgets import StatusFooter
+    from ziro_cli.tui.widgets import StatusFooter
 
     f = StatusFooter()
     f._session_line = "agent: x"
@@ -266,7 +266,7 @@ def test_escape_markup_escapes_every_open_bracket():
     """The crux of the crash: rich/textual escape helpers leave a lone/uppercase '['
     (e.g. '[Context:') alone, but Textual's visualize parser still chokes on it.
     escape_markup escapes EVERY '[' so no data can ever open a tag."""
-    from app.tui.widgets import escape_markup
+    from ziro_cli.tui.widgets import escape_markup
 
     assert escape_markup("[Context: hi") == r"\[Context: hi"   # rich.escape leaves this AS-IS
     assert escape_markup("plain") == "plain"
@@ -279,8 +279,8 @@ def test_footer_survives_unclosed_bracket_title_full_render_path(monkeypatch):
     Drive the exact failing path: set_session → set_startup. (The prior
     rich.markup.escape "fix" did NOT prevent this.) The thread segment is gated by the
     footer pref, so opt in to exercise the title-bearing render path."""
-    from app.tui import widgets as W
-    from app.tui.widgets import StatusFooter
+    from ziro_cli.tui import widgets as W
+    from ziro_cli.tui.widgets import StatusFooter
 
     monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True)
     f = StatusFooter()
@@ -295,7 +295,7 @@ def test_footer_survives_unclosed_bracket_title_full_render_path(monkeypatch):
 
 
 def test_header_survives_unclosed_bracket_in_agent():
-    from app.tui.widgets import HeaderBar
+    from ziro_cli.tui.widgets import HeaderBar
 
     h = HeaderBar()
     h.set_session(agent="[Context: weird agent", model="m",

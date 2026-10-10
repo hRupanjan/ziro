@@ -1,7 +1,7 @@
 """Tests for TUI chrome cleanup: ContextBadge widget + version helper (F-TUI-1)."""
 
 from ziro.compaction.models import CompactionConfig
-from app.tui.widgets import ContextBadge, HeaderBar, HeaderWorkspace, _ziro_version
+from ziro_cli.tui.widgets import ContextBadge, HeaderBar, HeaderWorkspace, _ziro_version
 
 
 def test_header_workspace_middle_truncates_keeping_ends():
@@ -32,7 +32,7 @@ def test_header_identity_carries_flavour_and_agent_not_version():
 
 
 def test_header_brand_carries_wordmark_and_version():
-    from app.tui.widgets import HeaderBrand
+    from ziro_cli.tui.widgets import HeaderBrand
 
     b = HeaderBrand()
     b.on_mount()  # renders once (version is fixed for the process)
@@ -58,13 +58,13 @@ def test_context_badge_hidden_until_usage():
 
 
 def test_resume_flag_aliases_thread():
-    from app.main import _build_parser  # extract the parser (see Step 3)
+    from ziro_cli.main import _build_parser  # extract the parser (see Step 3)
     args = _build_parser().parse_args(["--resume", "abc123"])
     assert args.thread == "abc123"
 
 
 def test_resume_and_thread_agree():
-    from app.main import _build_parser
+    from ziro_cli.main import _build_parser
     args = _build_parser().parse_args(["--thread", "x", "--resume", "x"])
     assert args.thread == "x"
 
@@ -108,7 +108,7 @@ def test_new_thread_id_is_pure_uuid():
 
 
 def test_terminal_title_from_thread(monkeypatch):
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from ziro.state import threads_index as ti
 
     # Create a minimal mock that looks like ZiroTUI without Textual infrastructure
@@ -130,7 +130,7 @@ def test_terminal_title_from_thread(monkeypatch):
 
 
 def test_footer_hides_thread_by_default(monkeypatch):
-    from app.tui import widgets as W
+    from ziro_cli.tui import widgets as W
     monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: False, raising=False)
     f = W.StatusFooter()
     f.set_session(agent="A", thread="abc123", model="m")
@@ -139,7 +139,7 @@ def test_footer_hides_thread_by_default(monkeypatch):
 
 
 def test_footer_shows_thread_when_pref_on(monkeypatch):
-    from app.tui import widgets as W
+    from ziro_cli.tui import widgets as W
     monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
     f = W.StatusFooter()
     f.set_session(agent="A", thread="abc123", model="m")
@@ -158,7 +158,7 @@ async def test_sidebar_toggle_default_off():
     """#side starts hidden (session-only, no persistence); Ctrl+G's action and
     /sidebar both flip it."""
     from tests.test_tui import _FakeRunner
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
@@ -175,7 +175,7 @@ async def test_sidebar_toggle_default_off():
 
 async def test_sidebar_command_toggles_via_handle_command():
     from tests.test_tui import _FakeRunner
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
@@ -189,7 +189,7 @@ async def test_sidebar_command_toggles_via_handle_command():
 
 
 def test_sidebar_is_safe_while_busy():
-    from app.commands.builtins import is_safe_while_busy
+    from ziro_cli.commands.builtins import is_safe_while_busy
 
     assert is_safe_while_busy("/sidebar") is True
 
@@ -199,9 +199,9 @@ async def test_header_workspace_recolors_on_live_theme_switch():
     HeaderBar bakes primary/secondary). A live /settings theme switch must
     re-run set_path so the path doesn't keep the old palette's color until
     relaunch. Mirrors test_settings_theme_edit_posts_theme_changed in test_tui.py."""
-    import app.tui.theme as theme_mod
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.wizard import SettingsResult
+    import ziro_cli.tui.theme as theme_mod
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.wizard import SettingsResult
     from tests.test_tui import _FakeRunner
 
     runner = _FakeRunner()
@@ -225,7 +225,7 @@ async def test_header_workspace_recolors_on_live_theme_switch():
 
 
 def test_terminal_title_defaults_to_ziro(monkeypatch):
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from ziro.state import threads_index as ti
 
     # Create a minimal mock that looks like ZiroTUI without Textual infrastructure
@@ -248,7 +248,7 @@ async def test_terminal_title_osc_written_to_driver(monkeypatch):
     """Textual never writes the OS terminal title itself, so we emit OSC 0 through
     the driver. Assert the escape actually reaches it."""
     from tests.test_tui import _FakeRunner
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:

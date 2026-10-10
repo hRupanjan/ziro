@@ -21,21 +21,21 @@ def test_tui_app_import_is_torch_free():
     """Importing the TUI must NOT pull in torch — that 5.7s import belongs on the
     background build thread, not before the shell paints. Run in a fresh subprocess
     so a torch already imported by this test session can't mask a regression."""
-    code = "import app.tui.app, sys; sys.exit(1 if 'torch' in sys.modules else 0)"
+    code = "import ziro_cli.tui.app, sys; sys.exit(1 if 'torch' in sys.modules else 0)"
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, (
-        f"`import app.tui.app` pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
+        f"`import ziro_cli.tui.app` pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
     )
 
 
 def test_main_import_is_torch_free():
-    """`python -m app.main` must reach the TUI launch torch-free; the heavy imports
+    """`python -m ziro_cli.main` must reach the TUI launch torch-free; the heavy imports
     (used only by the REPL ``chat``) load lazily, and TurnRunner builds on the bg
     thread. Guards the whole-program paint win."""
-    code = "import app.main, sys; sys.exit(1 if 'torch' in sys.modules else 0)"
+    code = "import ziro_cli.main, sys; sys.exit(1 if 'torch' in sys.modules else 0)"
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, (
-        f"`import app.main` pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
+        f"`import ziro_cli.main` pulled in torch (rc={proc.returncode}).\n{proc.stderr[:800]}"
     )
 
 
@@ -43,7 +43,7 @@ def test_import_prewarm_is_torch_free():
     """The picker-time prewarm imports the graph stack + langchain_openai +
     langfuse: it must load them and stay torch-free."""
     code = (
-        "import sys, app.main as M; M._start_import_prewarm().join(); "
+        "import sys, ziro_cli.main as M; M._start_import_prewarm().join(); "
         "assert 'ziro.runtime.runner' in sys.modules and 'langchain_openai' in sys.modules; "
         "assert 'torch' not in sys.modules, 'prewarm pulled torch'"
     )
@@ -75,8 +75,8 @@ def test_silence_console_logging_does_not_import_transformers():
     trigger the transformers import — that package init costs seconds and blocked the
     shell from painting."""
     code = (
-        "import app.main, sys\n"
-        "app.main._silence_console_logging()\n"
+        "import ziro_cli.main, sys\n"
+        "ziro_cli.main._silence_console_logging()\n"
         "sys.exit(1 if 'transformers' in sys.modules else 0)\n"
     )
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
@@ -124,8 +124,8 @@ class _BootRunner(_FakeRunner):
 
 
 async def test_tui_boots_without_a_runner():
-    from app.tui.app import ZiroTUI
-    from app.tui.widgets import StatusFooter
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.widgets import StatusFooter
 
     app = ZiroTUI()  # boot mode — no runner
     async with app.run_test() as pilot:
@@ -139,8 +139,8 @@ async def test_tui_boots_without_a_runner():
 
 
 async def test_input_while_booting_is_queued_not_run():
-    from app.tui.widgets import ChatInput
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.widgets import ChatInput
+    from ziro_cli.tui.app import ZiroTUI
 
     app = ZiroTUI()
     async with app.run_test() as pilot:
@@ -154,7 +154,7 @@ async def test_input_while_booting_is_queued_not_run():
 
 
 def test_try_local_command_quit():
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
 
     app = ZiroTUI()
     exited = {"n": 0}
@@ -165,8 +165,8 @@ def test_try_local_command_quit():
 
 
 async def test_attach_runner_drains_queue_in_order():
-    from app.tui.widgets import ChatInput
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.widgets import ChatInput
+    from ziro_cli.tui.app import ZiroTUI
 
     app = ZiroTUI()
     runner = _BootRunner(reply="ok")

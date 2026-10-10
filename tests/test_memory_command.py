@@ -12,7 +12,7 @@ def _home(monkeypatch, tmp_path: Path):
 
 
 def test_memory_list_and_forget(tmp_path: Path):
-    from app.commands.builtins import _memory_command_text  # pure text helper
+    from ziro_cli.commands.builtins import _memory_command_text  # pure text helper
 
     ws = tmp_path / "proj"
     ws.mkdir()
@@ -26,13 +26,13 @@ def test_memory_list_and_forget(tmp_path: Path):
 
 def test_memory_is_interactive_only_in_chat_once():
     """Without interactive_only=True, chat_once's recognized-command branch
-    (app/cli/chat_once.py) never matches "/memory" and falls through to
+    (ziro_cli/cli/chat_once.py) never matches "/memory" and falls through to
     ``message = rest.strip()`` — i.e. a real LLM turn with the literal text
     "/memory" as the prompt, instead of the clean interactive-only rejection
     every other UI-only command (/mcp, /skills, /img, ...) gets."""
     import asyncio
 
-    from app.cli import chat_once
+    from ziro_cli.cli import chat_once
 
     result = asyncio.run(chat_once.run("u1", "/memory", "EXISTING_T"))
     assert result == {

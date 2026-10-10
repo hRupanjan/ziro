@@ -4,7 +4,7 @@
 import time**, and it is imported very early (via
 ``langchain_core.language_models.base`` → ``transformers``). Setting the env var any
 later has no effect (verified during implementation). The only chokepoint that runs
-before that import is ``app/__init__.py``, which calls :func:`configure_hf_offline`
+before that import is ``ziro_cli/__init__.py``, which calls :func:`configure_hf_offline`
 here.
 
 Going offline removes ~9 s of HuggingFace Hub revision/etag checks per launch (a

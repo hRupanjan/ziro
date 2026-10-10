@@ -1,8 +1,8 @@
 import types
 
-import app.tui.app as app_mod
-from app.tui.messages import PluginsChanged
-from app.tui.widgets import TranscriptLog, WorkingIndicator
+import ziro_cli.tui.app as app_mod
+from ziro_cli.tui.messages import PluginsChanged
+from ziro_cli.tui.widgets import TranscriptLog, WorkingIndicator
 
 
 class _FakeLog:
@@ -84,7 +84,7 @@ def test_run_registry_command_refreshes_sidebar_on_text_plugins_command():
     and assert it now calls ``_refresh_plugin_sidebar``."""
     import types
 
-    from app.commands.registry import Command, CommandResult
+    from ziro_cli.commands.registry import Command, CommandResult
 
     tui = object.__new__(app_mod.ZiroTUI)
     tui.runner = types.SimpleNamespace(
@@ -143,7 +143,7 @@ def test_run_registry_command_skips_sidebar_refresh_for_unrelated_command():
     plugins/plugin/reload-plugins only."""
     import types
 
-    from app.commands.registry import Command, CommandResult
+    from ziro_cli.commands.registry import Command, CommandResult
 
     tui = object.__new__(app_mod.ZiroTUI)
     tui.runner = types.SimpleNamespace(

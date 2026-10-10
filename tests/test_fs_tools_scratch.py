@@ -66,14 +66,6 @@ def test_scratch_over_cap_refused(tmp_path: Path):
 def _reimport(*names: str):
     """Force a truly fresh re-exec of ``names`` (dependency-first order) so a
     changed env var is picked up in the recomputed module-level constants.
-
-    Plain ``importlib.reload()`` is not reliable here: ``app/__init__.py``'s
-    ``_ZiroAliasFinder`` (any ``import app.<moved>`` elsewhere in the same test
-    process, e.g. ``tests/test_app_alias.py``) rebinds the *same* shared
-    ``ziro.<moved>`` module object's ``__spec__``/``__loader__`` to its own
-    no-op ``exec_module``; once that has happened, ``reload()`` on the ``ziro.*``
-    name silently does nothing. Dropping the module from ``sys.modules`` and
-    re-importing goes through the normal loader instead, sidestepping that.
     """
     for name in names:
         sys.modules.pop(name, None)

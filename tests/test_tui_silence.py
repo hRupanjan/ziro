@@ -16,7 +16,7 @@ from __future__ import annotations
 import io
 import os
 
-from app.main import _ResilientTextIO, _make_console_encoding_safe, _silence_ml_output
+from ziro_cli.main import _ResilientTextIO, _make_console_encoding_safe, _silence_ml_output
 from ziro.guardrails.backends import _silence_llama_cpp_logging
 
 

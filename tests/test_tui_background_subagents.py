@@ -3,9 +3,9 @@ docs/superpowers/plans/2026-07-24-background-subagents.md (Tasks 7-8)."""
 
 from __future__ import annotations
 
-from app.tui.app import ZiroTUI
-from app.tui.messages import SubagentDone
-from app.tui.widgets import TranscriptLog
+from ziro_cli.tui.app import ZiroTUI
+from ziro_cli.tui.messages import SubagentDone
+from ziro_cli.tui.widgets import TranscriptLog
 from ziro.subagents.models import SpawnPolicy
 
 from tests.test_tui import _FakeRunner

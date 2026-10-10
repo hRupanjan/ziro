@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from app.cli import upgrade
+from ziro_cli.cli import upgrade
 from ziro.core import install_layout as layout
 
 

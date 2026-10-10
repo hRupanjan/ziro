@@ -13,8 +13,8 @@ from textual.binding import Binding
 
 from ziro.modes.models import ModesConfig
 
-from app.tui.app import ZiroTUI
-from app.tui.widgets import StatusFooter
+from ziro_cli.tui.app import ZiroTUI
+from ziro_cli.tui.widgets import StatusFooter
 
 from tests.test_tui import _FakeRunner
 from tests.test_tui_snapshots import _SnapRunner, snap_app_factory  # deterministic fake runner
@@ -22,7 +22,7 @@ from tests.test_tui_snapshots import _SnapRunner, snap_app_factory  # determinis
 
 async def test_plan_approval_modal_shows_plan_and_approve_returns_action():
     from ziro.graph.interrupts import InterruptKind, InterruptRequest
-    from app.tui.modals import PlanApprovalModal
+    from ziro_cli.tui.modals import PlanApprovalModal
 
     app = snap_app_factory(_SnapRunner())
     async with app.run_test(size=(100, 30)) as pilot:
@@ -51,7 +51,7 @@ async def test_plan_approval_modal_shows_plan_and_approve_returns_action():
 
 async def test_plan_approval_modal_reject_button():
     from ziro.graph.interrupts import InterruptKind, InterruptRequest
-    from app.tui.modals import PlanApprovalModal
+    from ziro_cli.tui.modals import PlanApprovalModal
 
     app = snap_app_factory(_SnapRunner())
     async with app.run_test(size=(100, 30)) as pilot:
@@ -144,7 +144,7 @@ async def test_exit_plan_mode_tool_end_repaints_badge():
     ``ModeChanged`` — so without this fix the badge stays stale on ``[PLAN]``
     through the whole execution phase. The tool's ``tool_end`` stream event (on
     the UI thread, after the mode was persisted) must re-sync + repaint."""
-    from app.tui.turn_stream import StreamEvent
+    from ziro.io.turn_stream import StreamEvent
 
     runner = _FakeRunner()
     runner.mode = "plan"
@@ -177,7 +177,7 @@ async def test_tool_end_self_heals_stale_mode_badge():
     transitioned it but its own tool_end repaint was missed — the next tool's
     tool_end re-syncs and repaints. ``sync_mode_from_thread`` self-gates, so a
     tool_end with NO drift is a no-op (see ``test_tool_end_no_drift_is_noop``)."""
-    from app.tui.turn_stream import StreamEvent
+    from ziro.io.turn_stream import StreamEvent
 
     runner = _FakeRunner()
     runner.mode = "plan"
@@ -202,7 +202,7 @@ async def test_tool_end_no_drift_is_noop():
     """A tool_end with the badge already matching the thread's mode must not
     repaint — ``sync_mode_from_thread`` returns False (no drift), so no
     ``ModeChanged`` fires and the badge is left exactly as it was."""
-    from app.tui.turn_stream import StreamEvent
+    from ziro.io.turn_stream import StreamEvent
 
     runner = _FakeRunner()
     runner.mode = "ask"

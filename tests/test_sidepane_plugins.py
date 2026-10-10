@@ -1,4 +1,4 @@
-from app.tui.widgets import SidePane
+from ziro_cli.tui.widgets import SidePane
 
 
 def test_update_state_renders_active_plugins():

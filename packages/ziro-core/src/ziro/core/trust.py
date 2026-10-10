@@ -15,7 +15,7 @@ are ignored (they fall through to the user / bundled layers). Safe overrides
 default to **untrusted** (never prompt, never widen).
 
 This module is pure state (read/record/hash); the interactive prompt lives in
-the driver loop (``app/main.py``), which calls :func:`ensure_trust_decision`.
+the driver loop (``ziro_cli/main.py``), which calls :func:`ensure_trust_decision`.
 """
 from __future__ import annotations
 

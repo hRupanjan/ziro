@@ -223,7 +223,7 @@ main() {
   # index and TestPyPI contributes just our two project pages. Adding it as a
   # full index would let anyone who squats a dependency name there (TestPyPI
   # uploads are unreviewed) win the resolve with a higher version. This matches
-  # what `ziro upgrade` does (app/cli/upgrade.py).
+  # what `ziro upgrade` does (ziro_cli/cli/upgrade.py).
   local own="${ZIRO_INDEX_URL%/}"
   local index_args=(--index-url "$ZIRO_EXTRA_INDEX"
                     --find-links "$own/ziro/" --find-links "$own/ziro-core/")

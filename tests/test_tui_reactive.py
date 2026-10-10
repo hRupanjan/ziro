@@ -1,9 +1,9 @@
 """Pilot tests: posting a message mutates the store AND repaints the bound widget."""
 from __future__ import annotations
 
-from app.tui.app import ZiroTUI
-from app.tui.messages import SessionSwitched, StateChanged
-from app.tui.widgets import HeaderBar, SidePane, StatusFooter
+from ziro_cli.tui.app import ZiroTUI
+from ziro_cli.tui.messages import SessionSwitched, StateChanged
+from ziro_cli.tui.widgets import HeaderBar, SidePane, StatusFooter
 # Reuse the fake runner from the main TUI test module.
 from tests.test_tui import _FakeRunner
 
@@ -27,7 +27,7 @@ async def test_state_changed_message_updates_sidepane_via_store():
 async def test_session_switched_message_updates_footer_via_store(monkeypatch):
     # The footer's thread segment is gated by the show_thread_in_footer pref
     # (default OFF); opt in so this test still verifies thread → footer propagation.
-    monkeypatch.setattr("app.tui.widgets.get_show_thread_in_footer", lambda: True)
+    monkeypatch.setattr("ziro_cli.tui.widgets.get_show_thread_in_footer", lambda: True)
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()

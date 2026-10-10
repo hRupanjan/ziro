@@ -327,7 +327,7 @@ def test_profile_reasoning_effort_absent_is_none(tmp_path):
 
 def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model"):
     """A ChatSession with the rebuild dependencies stubbed."""
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
 
     class _Prof:
         agent_id = "a"
@@ -358,7 +358,7 @@ def _make_session(monkeypatch, *, active_model=None, profile_model="prof/model")
     calls: dict = {"get_llm": [], "get_agent_llm": [], "build_graph": 0,
                    "register": 0}
 
-    import app.commands.session as sess_mod
+    import ziro_cli.commands.session as sess_mod
     import ziro.core.config as config
     import ziro.tools.bootstrap as bootstrap
     import ziro.compaction.window as window
@@ -454,7 +454,7 @@ class _ThinkSession:
 
 
 def test_think_bare_prints_current(monkeypatch):
-    from app.commands.builtins import _think
+    from ziro_cli.commands.builtins import _think
 
     sess = _ThinkSession()
     console = _FakeConsole()
@@ -468,7 +468,7 @@ def test_think_valid_queues_coro(monkeypatch):
     import ziro.llm.providers.openrouter.catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: True)
-    from app.commands.builtins import _think
+    from ziro_cli.commands.builtins import _think
 
     sess = _ThinkSession()
     console = _FakeConsole()
@@ -479,7 +479,7 @@ def test_think_valid_queues_coro(monkeypatch):
 
 
 def test_think_invalid_does_not_queue(monkeypatch):
-    from app.commands.builtins import _think
+    from ziro_cli.commands.builtins import _think
 
     sess = _ThinkSession()
     console = _FakeConsole()
@@ -493,7 +493,7 @@ def test_think_unsupported_model_warns_but_queues(monkeypatch):
     import ziro.llm.providers.openrouter.catalog as ms
 
     monkeypatch.setattr(ms, "supports_parameter", lambda model, param: False)
-    from app.commands.builtins import _think
+    from ziro_cli.commands.builtins import _think
 
     sess = _ThinkSession()
     console = _FakeConsole()
@@ -505,8 +505,8 @@ def test_think_unsupported_model_warns_but_queues(monkeypatch):
 
 
 def test_think_registered():
-    from app.commands.builtins import register_builtins
-    from app.commands.registry import CommandRegistry
+    from ziro_cli.commands.builtins import register_builtins
+    from ziro_cli.commands.registry import CommandRegistry
 
     reg = CommandRegistry()
     register_builtins(reg)
@@ -694,7 +694,7 @@ def _make_runner_with_effort(monkeypatch, effort):
 
 
 async def test_footer_renders_effort():
-    from app.tui.widgets import StatusFooter
+    from ziro_cli.tui.widgets import StatusFooter
 
     async def body():
         from textual.app import App, ComposeResult
@@ -713,7 +713,7 @@ async def test_footer_renders_effort():
 
 
 def test_banner_includes_effort():
-    from app.main import render_banner
+    from ziro_cli.main import render_banner
 
     out = render_banner("agent1", "model1", "user1", "thread1", effort="high")
     text = "".join(seg.text if hasattr(seg, "text") else str(seg)
@@ -722,7 +722,7 @@ def test_banner_includes_effort():
 
 
 def test_banner_omits_effort_when_none():
-    from app.main import render_banner
+    from ziro_cli.main import render_banner
 
     out = render_banner("agent1", "model1", "user1", "thread1")
     text = "".join(seg.text if hasattr(seg, "text") else str(seg)
@@ -737,7 +737,7 @@ def test_banner_omits_effort_when_none():
 
 def _tui_app():
     from tests.test_tui import _FakeRunner
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
 
     return ZiroTUI(_FakeRunner())
 

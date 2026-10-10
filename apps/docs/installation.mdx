@@ -128,7 +128,7 @@ service.
     ```
 
     Voice is off by default and must also be enabled in the agent's `voice`
-    section of `settings.yaml`. Launch with `python -m app.main --user <USER_ID> --voice`, or
+    section of `settings.yaml`. Launch with `python -m ziro_cli.main --user <USER_ID> --voice`, or
     toggle it in-session with `/voice`. See [Voice](/guides/voice).
   </Tab>
   <Tab title="Dev extras">
@@ -137,7 +137,7 @@ service.
 
     ```bash
     uv sync --group dev
-    python -m app.cli.show_graph
+    python -m ziro_cli.cli.show_graph
     ```
 
     `show_graph` also emits Mermaid and PNG via `--format mermaid` or `--format png`
@@ -148,7 +148,7 @@ service.
 ## Pre-cache the local models
 
 ```bash
-python -m app.cli.startup
+python -m ziro_cli.cli.startup
 ```
 
 This downloads only what is missing:
@@ -311,20 +311,14 @@ Two indexers extend what the agent can retrieve:
 
 ```bash
 python -m ziro.rag.indexer ./my-docs/   # index a directory, a .txt, or a .pdf
-python -m skills.loader                 # index every SKILL.md under ./skills/
+python -m ziro.skills.loader            # index every SKILL.md in the skill roots
 python -m ziro.tools.indexer            # re-index tool descriptions
 ```
-
-<Note>
-Use `python -m ziro.<module>` for the indexers. The `app.*` import alias redirects
-normal imports to their `ziro.*` equivalents, but `python -m` needs the real module
-path.
-</Note>
 
 ## Verify the install
 
 ```bash
-python -m app.cli.manage_agents list
+python -m ziro_cli.cli.manage_agents list
 ```
 
 This lists every agent with its on/off state and does not need a model call. It is a quick

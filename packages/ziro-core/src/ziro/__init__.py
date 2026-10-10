@@ -1,7 +1,8 @@
 """Ziro — the public, semver'd Python SDK.
 
-``import ziro`` is the ONLY supported, documented surface. Everything under
-``app.*`` is internal and may change without a major-version bump. The SDK is a
+``import ziro`` is the ONLY supported, documented surface. Everything else (the
+engine subpackages such as ``ziro.graph``, and the CLI's ``ziro_cli.*``) is
+internal and may change without a major-version bump. The SDK is a
 thin facade over the F12 ``TurnRunner`` shared turn core: it resolves a profile,
 builds the graph, and drives turns through the one resume loop the CLI also uses.
 

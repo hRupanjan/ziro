@@ -1,4 +1,4 @@
-"""Tests for the portable theme system (``app/tui/theme.py``)."""
+"""Tests for the portable theme system (``ziro_cli/tui/theme.py``)."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.tui.theme import (
+from ziro_cli.tui.theme import (
     AMBER,
     BUILTIN_CARBON,
     BUILTIN_ZIRO,
@@ -70,7 +70,7 @@ def test_builtin_ziro_ramp_is_actually_distinguishable():
 def test_bundled_ziro_yaml_matches_the_builtin():
     """The YAML copy exists so the shipped default is authorable like any other
     theme — it must not disagree with the in-code fallback."""
-    from app.tui.theme import BUNDLED_THEMES
+    from ziro_cli.tui.theme import BUNDLED_THEMES
 
     assert load_palette(BUNDLED_THEMES / "ziro.yaml") == BUILTIN_ZIRO
 
@@ -129,7 +129,7 @@ def test_load_palette_rejects_missing_slot(tmp_path: Path):
 
 
 def test_bundled_theme_files_load():
-    from app.tui.theme import BUNDLED_THEMES
+    from ziro_cli.tui.theme import BUNDLED_THEMES
 
     for name in ("carbon", "nord", "gruvbox"):
         p = load_palette(BUNDLED_THEMES / f"{name}.yaml")
@@ -142,7 +142,7 @@ def test_bundled_theme_files_load():
 
 
 def test_discover_includes_bundled_and_skips_malformed(tmp_path, monkeypatch):
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     (tmp_path / "themes").mkdir()
     (tmp_path / "themes" / "mine.yaml").write_text(
@@ -161,7 +161,7 @@ def test_discover_includes_bundled_and_skips_malformed(tmp_path, monkeypatch):
 
 
 def test_project_theme_overrides_bundled_by_name(tmp_path, monkeypatch):
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     (tmp_path / "themes").mkdir()
     (tmp_path / "themes" / "carbon.yaml").write_text(
@@ -176,7 +176,7 @@ def test_project_theme_overrides_bundled_by_name(tmp_path, monkeypatch):
 
 
 def test_set_active_switches_and_unknown_raises():
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     theme_mod.set_active("nord")
     assert theme_mod.active().name == "nord"
@@ -187,7 +187,7 @@ def test_set_active_switches_and_unknown_raises():
 
 
 def test_apply_theme_backcompat_registers_carbon():
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     class _StubApp:
         def __init__(self):
@@ -205,7 +205,7 @@ def test_apply_theme_backcompat_registers_carbon():
 
 
 def test_apply_theme_named_switches_active():
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     class _StubApp:
         def __init__(self):
@@ -227,8 +227,8 @@ def test_apply_theme_named_switches_active():
 
 
 def test_sidepane_recolors_on_theme_switch():
-    import app.tui.theme as theme_mod
-    from app.tui.widgets import SidePane
+    import ziro_cli.tui.theme as theme_mod
+    from ziro_cli.tui.widgets import SidePane
 
     theme_mod.set_active("nord")
     try:
@@ -248,7 +248,7 @@ def test_sidepane_recolors_on_theme_switch():
 
 def test_resolve_initial_theme_precedence(monkeypatch):
     import ziro.core.ui_prefs as ui_prefs
-    from app.main import _resolve_initial_theme
+    from ziro_cli.main import _resolve_initial_theme
 
     monkeypatch.setattr(ui_prefs, "get_theme_pref", lambda: "nord")
     assert _resolve_initial_theme("gruvbox") == "gruvbox"  # flag wins

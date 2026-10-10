@@ -347,7 +347,7 @@ def make_rag_tools() -> list:
         config: Annotated[RunnableConfig, InjectedToolArg],
     ) -> str:
         """Search the skills library for task-specific instructions and capabilities."""
-        from skills.loader import skills_index
+        from ziro.skills.loader import skills_index
 
         index = skills_index()
         if not len(index):

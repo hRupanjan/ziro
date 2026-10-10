@@ -186,7 +186,7 @@ app/compaction/
   tokenizer.py     # count_tokens(messages, model) + count_request_tokens(system, schemas, messages) — tokenizer w/ heuristic fallback
   summarizer.py    # make_summarizer(summary_llm, cfg) -> running-summary runnable (clean, tool-free LLM)
   node.py          # make_compaction_node(...); pick_split(); boundary helpers
-app/agents/<agent_id>/compaction_policy.yaml   # enabled flag, trigger_pct/target_pct, headroom, window override, keep_recent, summary model, strategy
+ziro/agents/<agent_id>/compaction_policy.yaml   # enabled flag, trigger_pct/target_pct, headroom, window override, keep_recent, summary model, strategy
 app/graph/state.py     # + running_summary, last_compaction_index
 app/graph/nodes.py     # agent_node injects running_summary into system prompt
 app/graph/graph.py     # add compaction node + edges (input_guard|START → compaction → agent); route allowed branch to compaction
@@ -353,7 +353,7 @@ if summary:
 
 Identical mechanism to memory injection — the summary rides in the system prompt, outside the trimmable `messages` window.
 
-## Config — `app/agents/<agent_id>/compaction_policy.yaml`
+## Config — `ziro/agents/<agent_id>/compaction_policy.yaml`
 
 ```yaml
 enabled: true               # master flag — false fully bypasses compaction

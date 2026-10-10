@@ -141,7 +141,7 @@ def test_tool_use_carries_across_turns(ziro, tmp_path):
 @requires_shelluse
 @requires_langfuse
 def test_no_think_tag_leak_across_turns(ziro):
-    """Dedicated guard for the minimax-m3 think-tag leak (app/tui/turn_stream.py): the
+    """Dedicated guard for the minimax-m3 think-tag leak (packages/ziro-core/src/ziro/io/turn_stream.py): the
     model reasons before answering, and the raw <mm:think>/</mm:think> delimiters must
     NEVER reach the visible transcript across multiple turns. Correct answers confirm
     the reasoning was stripped to the reasoning pane, not that the reply was swallowed."""

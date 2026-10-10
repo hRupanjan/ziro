@@ -1,7 +1,7 @@
 """Unit tests for UIStore — reactive defaults + assignment, no App mount needed."""
 from __future__ import annotations
 
-from app.tui.store import UIStore
+from ziro_cli.tui.store import UIStore
 
 
 def test_store_defaults():
@@ -49,10 +49,10 @@ def test_all_message_types_are_posted_in_app():
     from pathlib import Path
 
     messages_src = (
-        Path(__file__).parent.parent / "app" / "tui" / "messages.py"
+        Path(__file__).parent.parent / "packages" / "ziro-cli" / "src" / "ziro_cli" / "tui" / "messages.py"
     ).read_text(encoding="utf-8")
     app_src = (
-        Path(__file__).parent.parent / "app" / "tui" / "app.py"
+        Path(__file__).parent.parent / "packages" / "ziro-cli" / "src" / "ziro_cli" / "tui" / "app.py"
     ).read_text(encoding="utf-8")
 
     # Find all class names that subclass Message in messages.py
@@ -67,7 +67,7 @@ def test_all_message_types_are_posted_in_app():
 
 
 def test_messages_carry_payload():
-    from app.tui.messages import (
+    from ziro_cli.tui.messages import (
         BusyChanged, SessionSwitched, StartupTicked, StateChanged,
         ThemeChanged, UsageChanged,
     )

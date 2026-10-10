@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.cli.init import init_project
+from ziro_cli.cli.init import init_project
 
 
 def test_init_scaffolds_tree(tmp_path: Path) -> None:

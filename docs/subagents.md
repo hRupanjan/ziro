@@ -14,7 +14,7 @@ The codebase already contains every primitive a subagent needs; we are **composi
 |------|----------------|------------|
 | An agent loop | `agent/graph.py::build_graph`, `make_agent_node`, `make_dynamic_tool_node` | A subagent **is** this loop, parametrized with a different prompt + tool slice. |
 | A tool catalog with search + lazy activation | `ToolRegistry`, `make_meta_tools` | Subagents get a **filtered view** of the same registry (allowlist). |
-| A skills library behind semantic search | `skills/loader.py`, `rag/retriever.py` (`search_skills`, `load_skill_ref`) | Subagents include these as core tools; skills work unchanged inside a child. |
+| A skills library behind semantic search | `ziro/skills/loader.py`, `rag/retriever.py` (`search_skills`, `load_skill_ref`) | Subagents include these as core tools; skills work unchanged inside a child. |
 | Persistent long-term memory | `memory/store.py` (`BaseStore`) | **Shared** across parent + children (user-scoped). |
 | Thread-level checkpointing | `memory/checkpointer.py` | Each subagent run gets a **child thread id**; transcripts persist + resume. |
 | Lazy "load only when needed" discovery | the `search_tools → load_tools` loop | Replicated one level up: `search_subagents → dispatch_subagent`. |
@@ -187,7 +187,7 @@ The body is a normal system prompt. The runner appends a small **wrapper suffix*
 
 Two-level laziness, deliberately matching the tool layer:
 
-1. **Startup (cheap):** `subagents/loader.py` walks `subagents/*.agent.md`, parses **frontmatter only**, builds `SubagentDescriptor`s, and embeds `name + description` into a new `"subagents"` vector collection (reusing `rag.indexer.index_raw_documents`, exactly as `skills/loader.py` and `ToolRegistry.index_descriptions` do). Bodies are **not** read.
+1. **Startup (cheap):** `subagents/loader.py` walks `subagents/*.agent.md`, parses **frontmatter only**, builds `SubagentDescriptor`s, and embeds `name + description` into a new `"subagents"` vector collection (reusing `rag.indexer.index_raw_documents`, exactly as `ziro/skills/loader.py` and `ToolRegistry.index_descriptions` do). Bodies are **not** read.
 2. **Dispatch (on demand):** `SubagentRegistry.get_definition(name)` reads the body from `source_path`, expands `tools` globs against the live registry, and compiles the subgraph — **cached** by name so repeat dispatches are free.
 
 Parent-visible surface:
@@ -291,7 +291,7 @@ class AgentState(TypedDict):
 ```
 subagents/
   __init__.py
-  loader.py          # walk *.agent.md, parse frontmatter, index "subagents" collection (mirrors skills/loader.py)
+  loader.py          # walk *.agent.md, parse frontmatter, index "subagents" collection (mirrors ziro/skills/loader.py)
   models.py          # SubagentDescriptor, SubagentDefinition, SubagentRunResult, SubagentRunRef
   registry.py        # SubagentRegistry: descriptors, search(), get_definition() + compile cache
   runner.py          # build_subagent_graph(), run_subagent(), parallel gather, transcript persist/extract

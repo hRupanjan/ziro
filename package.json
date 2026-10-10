@@ -2,7 +2,7 @@
   "name": "ziro",
   "version": "0.0.0",
   "private": true,
-  "description": "Ziro monorepo — JS/TS applications. The Python engine lives in packages/ziro-core and app/ under the uv workspace.",
+  "description": "Ziro monorepo — JS/TS applications. The Python engine lives in packages/ziro-core and the CLI in packages/ziro-cli under the uv workspace.",
   "packageManager": "pnpm@10.34.1",
   "engines": {
     "node": ">=20"

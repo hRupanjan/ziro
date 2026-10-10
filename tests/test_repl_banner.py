@@ -1,10 +1,10 @@
-"""Smoke tests for the themed REPL banner (``app/main.py``)."""
+"""Smoke tests for the themed REPL banner (``ziro_cli/main.py``)."""
 
 from __future__ import annotations
 
 from rich.console import Console
 
-from app.main import REPL_THEME, render_banner
+from ziro_cli.main import REPL_THEME, render_banner
 
 
 def test_repl_theme_centralizes_the_palette():

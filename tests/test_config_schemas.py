@@ -1,7 +1,7 @@
 """The committed config schemas match the models (drift guard)."""
 from __future__ import annotations
 
-from app.cli import schema as schema_cli
+from ziro_cli.cli import schema as schema_cli
 
 
 def test_published_schemas_match_models() -> None:

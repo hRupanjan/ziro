@@ -1,6 +1,6 @@
 import types
 
-import app.commands.builtins as b
+import ziro_cli.commands.builtins as b
 import ziro.plugins.discovery as disc
 import ziro.state.threads_index as ti
 

@@ -5,7 +5,7 @@ icon: "book-open"
 keywords: ["chat_once", "json", "jobs", "queue", "automation"]
 ---
 
-This page will document `python -m app.cli.chat_once`, the single-shot entry point
+This page will document `python -m ziro_cli.cli.chat_once`, the single-shot entry point
 built for programmatic callers. It covers `--user`, `--thread`, `--message`,
 `--agent`, `--flavour`, and the repeatable `--attach`, along with the JSON object
 printed on stdout. It also covers the two background-queue flags: `--submit`
@@ -25,7 +25,7 @@ JSON contract and [background jobs](/guides/background-jobs) for the worker queu
 
 <Columns cols={2}>
   <Card title="Headless runs" icon="cpu" href="/interfaces/headless">
-    The same contract from `python -m app.main -p --json`.
+    The same contract from `python -m ziro_cli.main -p --json`.
   </Card>
   <Card title="Background jobs" icon="list-checks" href="/guides/background-jobs">
     The `queue` section and the `resources.jobs` worker pool.

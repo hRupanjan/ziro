@@ -28,7 +28,7 @@ def iso(tmp_path, monkeypatch):
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
     (tmp_path / "ws").mkdir()
-    # Dev-checkout `.env` discovery walks up from the CWD (app/onboarding/env_store.py
+    # Dev-checkout `.env` discovery walks up from the CWD (ziro_cli/onboarding/env_store.py
     # load_env_layers -> find_dotenv(usecwd=True)) — chdir so it never picks up the
     # repo's real .env, keeping the wizard's key-present section deterministic.
     monkeypatch.chdir(tmp_path)
@@ -38,44 +38,44 @@ def iso(tmp_path, monkeypatch):
     monkeypatch.setattr("getpass.getuser", lambda: "you")
     # Pin the palette (as tests/test_tui_snapshots.py does via initial_theme) so
     # these stay LAYOUT baselines — changing the shipped default must not churn them.
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     monkeypatch.setattr(theme_mod, "_ACTIVE", theme_mod.BUILTIN_CARBON)
 
 
 def test_wizard_snapshot(snap_compare):
-    from app.tui.screens.wizard import WizardScreen
+    from ziro_cli.tui.screens.wizard import WizardScreen
 
     assert snap_compare(_ScreenApp(WizardScreen), terminal_size=(100, 32))
 
 
 def test_thread_picker_snapshot(snap_compare):
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     assert snap_compare(_ScreenApp(lambda: ThreadPickerScreen(_ROWS)),
                         terminal_size=(100, 32))
 
 
 def test_user_picker_snapshot(snap_compare):
-    from app.tui.screens.pickers import UserPickerScreen
+    from ziro_cli.tui.screens.pickers import UserPickerScreen
 
     assert snap_compare(_ScreenApp(UserPickerScreen), terminal_size=(100, 32))
 
 
 def test_agent_picker_snapshot(snap_compare):
-    from app.tui.screens.pickers import AgentPickerScreen
+    from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
     assert snap_compare(_ScreenApp(AgentPickerScreen), terminal_size=(100, 32))
 
 
 def test_flavour_picker_snapshot(snap_compare):
-    from app.tui.screens.pickers import FlavourPickerScreen
+    from ziro_cli.tui.screens.pickers import FlavourPickerScreen
 
     assert snap_compare(_ScreenApp(FlavourPickerScreen), terminal_size=(100, 32))
 
 
 def test_voice_setup_snapshot(snap_compare):
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     # A fixed, deterministic missing-list — real callers pass whatever the F21
     # capability manager's describe_missing() currently reports.

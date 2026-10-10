@@ -38,7 +38,7 @@ class _P:
 
 
 def _seed(tid="u_default_aaaa0001"):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn(tid, "u", "default", "please help me plan my product launch week")
     return tid
@@ -46,7 +46,7 @@ def _seed(tid="u_default_aaaa0001"):
 
 def test_titles_a_fallback_thread(ws, monkeypatch):
     from ziro.core import thread_titles as tt
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     fake = _FakeAdapter(' "Product Launch Planning" ')
     monkeypatch.setattr(tt, "get_summary_llm", lambda cfg, model=None: fake)
@@ -59,7 +59,7 @@ def test_titles_a_fallback_thread(ws, monkeypatch):
 
 def test_skips_llm_titled_and_missing(ws, monkeypatch):
     from ziro.core import thread_titles as tt
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     fake = _FakeAdapter("New Name")
     monkeypatch.setattr(tt, "get_summary_llm", lambda cfg, model=None: fake)
@@ -73,7 +73,7 @@ def test_skips_llm_titled_and_missing(ws, monkeypatch):
 
 def test_llm_failure_keeps_fallback(ws, monkeypatch):
     from ziro.core import thread_titles as tt
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     monkeypatch.setattr(tt, "get_summary_llm",
                         lambda cfg, model=None: _FakeAdapter(RuntimeError("boom")))

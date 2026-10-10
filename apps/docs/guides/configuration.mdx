@@ -229,10 +229,10 @@ docker compose up -d   # PostgreSQL + pgvector for prod mode
 
 ```bash
 ziro config doctor                                      # every problem in every config file
-python -m app.cli.manage_agents list                    # agents + on/off state
-python -m app.cli.manage_agents add my_agent --name "My Agent"
-python -m app.cli.manage_agents set-model my_agent anthropic/claude-sonnet-4
-python -m app.cli.manage_agents disable my_agent
+python -m ziro_cli.cli.manage_agents list                    # agents + on/off state
+python -m ziro_cli.cli.manage_agents add my_agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents set-model my_agent anthropic/claude-sonnet-4
+python -m ziro_cli.cli.manage_agents disable my_agent
 ziro setup                                              # re-run the setup wizard
 ```
 

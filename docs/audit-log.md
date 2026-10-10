@@ -5,16 +5,16 @@ agent's `hooks.yaml` — no graph change, they ride the `pre_tool` / `post_tool`
 points that already wrap every tool call.
 
 ```yaml
-# app/agents/<id>/hooks.yaml
+# ziro/agents/<id>/hooks.yaml
 hooks:
   - name: shell-audit-intent
     event: pre_tool
     matcher: "*run_shell"   # model calls it unqualified; suffix-glob also catches shell:run_shell
-    python: app.tools.shell_audit:log_intent
+    python: ziro.tools.shell_audit:log_intent
   - name: shell-audit-outcome
     event: post_tool
     matcher: "*run_shell"
-    python: app.tools.shell_audit:log_outcome
+    python: ziro.tools.shell_audit:log_outcome
 ```
 
 Both callables return `None` (allow) — they record, they never gate. The gate is
@@ -81,7 +81,7 @@ To run an agent's `run_shell` inside a Docker container instead of on the host:
    at `/work`, so relative paths like `tmp/doc.txt` resolve inside the container and
    files written there land back on the host.
 3. Run it like any agent:
-   `python -m app.cli.chat_once --user u --agent <id> --message "summarize tmp/<file>.pdf into a summary PDF"`.
+   `python -m ziro_cli.cli.chat_once --user u --agent <id> --message "summarize tmp/<file>.pdf into a summary PDF"`.
 
 Verified: identical map-reduce summary output to the host agent, executed in a
 Debian container (proven via `cat /etc/os-release` / `hostname`).

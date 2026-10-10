@@ -178,7 +178,7 @@ def test_init_flavour_seeds_and_overrides(monkeypatch, tmp_path) -> None:
     )
     monkeypatch.setenv("ZIRO_HOME", str(home))
     monkeypatch.setenv("ZIRO_PROJECT", str(proj))
-    from app.cli.init import init_project
+    from ziro_cli.cli.init import init_project
     import yaml
 
     target = tmp_path / "target"

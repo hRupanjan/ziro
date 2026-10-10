@@ -59,7 +59,7 @@ def test_load_env_layers_user_layer_never_overrides(user_home, monkeypatch):
 
 
 def test_api_key_present(user_home, monkeypatch):
-    from app.onboarding import env_store
+    from ziro_cli.onboarding import env_store
 
     assert env_store.api_key_present() is False
     env_store.persist_env({"OPENROUTER_API_KEY": "sk-x"})

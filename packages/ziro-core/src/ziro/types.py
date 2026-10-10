@@ -1,5 +1,5 @@
 """Public types for the ``ziro`` SDK. Consumers import these from ``ziro`` (or
-``ziro.types``), never from ``app.*``.
+``ziro.types``), never from the internal subpackages.
 
 ``StreamEvent`` is a pure alias (torch-free). ``TurnResult`` is the private core
 object re-exported lazily so ``import ziro.types`` stays cheap until it is touched.
