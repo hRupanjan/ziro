@@ -872,7 +872,7 @@ def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandR
     ``asyncio.to_thread`` while the summary prints back on the loop thread."""
     async def _do() -> None:
         console.print("[dim]reindexing skills...[/dim]")
-        from skills.loader import reindex_skills
+        from ziro.skills.loader import reindex_skills
 
         try:
             res = await asyncio.to_thread(reindex_skills, force=True)
@@ -900,7 +900,7 @@ def _plugin_hotload_coro(session: ChatSession, console: Console):
     the command list if a new macro must appear now."""
     async def _do() -> None:
         try:
-            from skills.loader import reindex_skills
+            from ziro.skills.loader import reindex_skills
 
             await asyncio.to_thread(reindex_skills, force=True)
         except Exception:  # noqa: BLE001 — a reindex must never wedge the loop

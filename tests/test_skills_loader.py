@@ -16,7 +16,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def _fresh_index(monkeypatch):
     """Each test starts with no cached index (module-level cache)."""
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "_built", None)
 
@@ -29,7 +29,7 @@ def _make_skill(root: Path, skill_id: str, body: str) -> None:
 
 
 def test_collect_merges_roots_and_dedupes_by_id(tmp_path: Path):
-    from skills.loader import collect_skill_documents
+    from ziro.skills.loader import collect_skill_documents
 
     proj = tmp_path / "proj"
     bundled = tmp_path / "bundled"
@@ -50,7 +50,7 @@ def test_collect_does_not_read_references(tmp_path: Path, monkeypatch):
     """References are loaded on demand by load_skill_ref, never by the index build."""
     import builtins
 
-    from skills.loader import collect_skill_documents
+    from ziro.skills.loader import collect_skill_documents
 
     root = tmp_path / "r"
     _make_skill(root, "s", "body")
@@ -73,7 +73,7 @@ def test_collect_does_not_read_references(tmp_path: Path, monkeypatch):
 
 
 def test_collect_skips_missing_roots(tmp_path: Path):
-    from skills.loader import collect_skill_documents
+    from ziro.skills.loader import collect_skill_documents
 
     real = tmp_path / "real"
     _make_skill(real, "a", "x")
@@ -84,7 +84,7 @@ def test_collect_skips_missing_roots(tmp_path: Path):
 # --- F40: staleness fingerprint --------------------------------------------
 
 def test_fingerprint_stable_and_nonempty(tmp_path: Path):
-    from skills.loader import skills_fingerprint
+    from ziro.skills.loader import skills_fingerprint
 
     root = tmp_path / "r"
     _make_skill(root, "a", "hello")
@@ -94,7 +94,7 @@ def test_fingerprint_stable_and_nonempty(tmp_path: Path):
 
 
 def test_fingerprint_changes_when_a_skill_is_edited(tmp_path: Path):
-    from skills.loader import skills_fingerprint
+    from ziro.skills.loader import skills_fingerprint
 
     root = tmp_path / "r"
     _make_skill(root, "a", "hello")
@@ -107,7 +107,7 @@ def test_fingerprint_changes_when_a_skill_is_edited(tmp_path: Path):
 
 
 def test_fingerprint_changes_when_a_skill_is_added_or_removed(tmp_path: Path):
-    from skills.loader import skills_fingerprint
+    from ziro.skills.loader import skills_fingerprint
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")
@@ -120,7 +120,7 @@ def test_fingerprint_changes_when_a_skill_is_added_or_removed(tmp_path: Path):
 def test_fingerprint_ignores_shadowed_bundled_skill(tmp_path: Path):
     """Editing a bundled skill that a project skill shadows must NOT flip the
     fingerprint — it is not what gets indexed (Option A dedupe at collect time)."""
-    from skills.loader import skills_fingerprint
+    from ziro.skills.loader import skills_fingerprint
 
     proj = tmp_path / "proj"
     bundled = tmp_path / "bundled"
@@ -136,7 +136,7 @@ def test_fingerprint_ignores_shadowed_bundled_skill(tmp_path: Path):
 
 def test_fingerprint_ignores_reference_edits(tmp_path: Path):
     """References are not indexed, so editing one must not force a rebuild."""
-    from skills.loader import skills_fingerprint
+    from ziro.skills.loader import skills_fingerprint
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")
@@ -151,7 +151,7 @@ def test_fingerprint_ignores_reference_edits(tmp_path: Path):
 # --- F40: fingerprint-cached keyword index ----------------------------------
 
 def test_skills_index_finds_skill_by_keyword(tmp_path: Path):
-    from skills.loader import skills_index
+    from ziro.skills.loader import skills_index
 
     root = tmp_path / "r"
     _make_skill(root, "pdf-report", "Build a PDF report with reportlab tables.")
@@ -161,7 +161,7 @@ def test_skills_index_finds_skill_by_keyword(tmp_path: Path):
 
 
 def test_skills_index_is_cached_until_the_library_changes(tmp_path: Path):
-    from skills.loader import skills_index
+    from ziro.skills.loader import skills_index
 
     root = tmp_path / "r"
     _make_skill(root, "a", "alpha")
@@ -175,7 +175,7 @@ def test_skills_index_is_cached_until_the_library_changes(tmp_path: Path):
 
 def test_collect_is_silent_when_not_verbose(tmp_path: Path, capsys):
     """The search path runs on the TUI's graph thread, which must not print."""
-    from skills.loader import collect_skill_documents
+    from ziro.skills.loader import collect_skill_documents
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")
@@ -184,7 +184,7 @@ def test_collect_is_silent_when_not_verbose(tmp_path: Path, capsys):
 
 
 def test_reindex_skips_when_fingerprint_matches(tmp_path: Path):
-    from skills.loader import reindex_skills
+    from ziro.skills.loader import reindex_skills
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")
@@ -197,7 +197,7 @@ def test_reindex_skips_when_fingerprint_matches(tmp_path: Path):
 def test_reindex_default_roots_use_combined_skill_roots(tmp_path: Path, monkeypatch):
     """F33.1: with roots=None, reindex pulls native + plugin roots via
     discovery.combined_skill_roots() (so /reload-skills surfaces plugin skills)."""
-    from skills import loader
+    from ziro.skills import loader
     from ziro.plugins import discovery
 
     sentinel = [tmp_path / "root_a", tmp_path / "root_b"]
@@ -207,7 +207,7 @@ def test_reindex_default_roots_use_combined_skill_roots(tmp_path: Path, monkeypa
 
 
 def test_reindex_force_rebuilds_even_when_unchanged(tmp_path: Path):
-    from skills.loader import reindex_skills, skills_index
+    from ziro.skills.loader import reindex_skills, skills_index
 
     root = tmp_path / "r"
     _make_skill(root, "a", "x")

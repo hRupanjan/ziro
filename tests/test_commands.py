@@ -137,7 +137,7 @@ def test_dispatch_parses_name_and_arg():
 def test_reload_skills_queues_forced_reindex(monkeypatch):
     """F40: /reload-skills queues a background force-reindex on pending_coro and,
     once drained, reports the counts. No LLM, no torch (reindex is faked)."""
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     calls: dict[str, object] = {}
 
@@ -158,7 +158,7 @@ def test_reload_skills_queues_forced_reindex(monkeypatch):
 
 
 def test_reload_skills_reports_unchanged_on_skip(monkeypatch):
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(
         loader, "reindex_skills",

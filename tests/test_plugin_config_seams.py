@@ -650,7 +650,7 @@ def test_plugin_hotload_coro_forwards_the_repl_sessions_gate(monkeypatch):
     import types
 
     import app.commands.builtins as b
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
 
@@ -692,7 +692,7 @@ def test_plugin_hotload_coro_forwards_the_tui_runners_gate(monkeypatch):
     import types
 
     import app.commands.builtins as b
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
 
@@ -1003,7 +1003,7 @@ def test_plugin_hotload_coro_keeps_catalog_servers(monkeypatch):
     import types
 
     import app.commands.builtins as b
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
     monkeypatch.setattr("ziro.plugins.discovery.effective_active_ids", lambda tid, *, gate=None: set())

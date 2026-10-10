@@ -67,7 +67,7 @@ ziro plugin list|install|update|remove|enable|disable|info ...   # Track J plugi
 ziro plugin marketplace add|list|remove|search ...              # F35 marketplace registry
 python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, or .pdf)
-python -m skills.loader                    # build + count the skills keyword index (optional; searches self-build)
+python -m ziro.skills.loader               # build + count the skills keyword index (optional; searches self-build)
 python -m app.cli.startup                  # F24: pre-cache embeddings + spaCy + Llama Guard (launches go HF-offline)
 python -m app.cli.show_graph               # visualize graph (ASCII; --format mermaid|png)
 python -m app.tui.demo                     # scripted TUI demo (torch-free); textual serve for live browser demo
@@ -367,7 +367,7 @@ returns a degraded result — it *waits* for the real model.
 
 - **Tool + skill search are keyword (BM25), not embeddings** (`ziro/rag/lexical.py`). `search_tools`
   ranks the allowed descriptors per call (name counted twice; exact-name query pinned first).
-  `search_skills` uses `skills/loader.py:skills_index()`: SKILL.md chunks (1000/200), built in memory on
+  `search_skills` uses `ziro/skills/loader.py:skills_index()`: SKILL.md chunks (1000/200), built in memory on
   first search (~0.5s) and cached by `skills_fingerprint` (stat sweep, ~40ms per call), so an edited
   skill is live on the next search with no reindex step. On the model's real queries BM25 matched the
   old embedding index's quality; the embedding reindex took ~135s cold and blocked `search_tools`.

@@ -103,7 +103,7 @@ python -m app.cli.run_scenarios            # replay scenario files in tmp/
 python -m app.cli.show_graph               # visualize the graph (--format mermaid|png)
 python -m app.tui.demo                     # scripted TUI demo (torch-free)
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, .pdf, .md)
-python -m skills.loader                    # build + count the skills keyword index (optional)
+python -m ziro.skills.loader               # build + count the skills keyword index (optional)
 mypy .                                     # type check
 pytest                                     # test suite
 ziro schema --write                        # regenerate config JSON Schemas after changing a config model

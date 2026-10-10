@@ -27,7 +27,7 @@ class _FakeVS:
 
 
 class _FakeIndex:
-    """Stands in for the skills BM25 index (``skills.loader.skills_index``)."""
+    """Stands in for the skills BM25 index (``ziro.skills.loader.skills_index``)."""
 
     def __init__(self, docs):
         self._docs = docs
@@ -40,7 +40,7 @@ class _FakeIndex:
 
 
 def _skills(monkeypatch, docs):
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "skills_index", lambda roots=None: _FakeIndex(docs))
 
@@ -103,7 +103,7 @@ def test_search_skills_no_hits(monkeypatch):
         def search(self, query, k):
             return []
 
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "skills_index", lambda roots=None: _NoHits([_Doc("x")]))
     out = _tools()["search_skills"].func("q", config=None)

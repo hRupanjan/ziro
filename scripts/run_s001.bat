@@ -2,7 +2,7 @@
 REM Launcher: re-index skills (picks up SKILL.md edits), then replay S001 only.
 cd /d "%~dp0.."
 echo === Re-indexing skills ===
-".venv\Scripts\python.exe" -m skills.loader
+".venv\Scripts\python.exe" -m ziro.skills.loader
 echo.
 echo === Running S001 ===
 ".venv\Scripts\python.exe" -m app.cli.run_scenarios --only S001 --prefix bot-test --start 21

@@ -167,7 +167,7 @@ python -m app.main --user alice --attach diagram.png --attach chart.png
 | `python -m app.cli.startup` | Pre-cache the embeddings model, spaCy, and the Llama Guard models so later launches can run Hugging Face offline. |
 | `python -m ziro.rag.indexer <path>` | Index documents into the `docs` collection. Accepts a directory, a `.txt`, or a `.pdf`. |
 | `python -m ziro.tools.indexer` | Re-index tool descriptions into the `tools` collection. |
-| `python -m skills.loader` | Index every `SKILL.md` under `skills/` into the `skills` collection. |
+| `python -m ziro.skills.loader` | Index every `SKILL.md` under `skills/` into the `skills` collection. |
 | `python -m app.tui.demo` | Scripted TUI demo on a torch-free fake runner. `textual serve "python -m app.tui.demo"` serves it in a browser. |
 
 <Warning>

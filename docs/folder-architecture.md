@@ -94,7 +94,7 @@ python -m app.cli.chat_once --user <id> --agent <agent> --message "<msg>"
 python -m app.cli.manage_agents list
 python -m app.rag.indexer <path>
 python -m app.tools.indexer
-python -m skills.loader            # skills/ stays at the repo root
+python -m ziro.skills.loader       # bundled skills ship inside ziro-core
 ```
 
 Optionally declare `console_scripts` in `pyproject.toml`

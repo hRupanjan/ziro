@@ -102,10 +102,11 @@ def test_pkg_dir_is_the_ziro_package():
 def test_dev_checkout_roots_collapse_to_repo_root():
     from ziro.core import paths
 
-    # Dev invariant: PACKAGE_ROOT is the workspace repo root (holds skills/).
+    # Dev invariant: PACKAGE_ROOT is the workspace repo root; bundled skills ship
+    # inside the ziro package (F48), so an engine-only install still has them.
     assert (paths.PACKAGE_ROOT / "pyproject.toml").is_file()
-    assert (paths.PACKAGE_ROOT / "skills").is_dir()
-    assert paths.BUNDLED_SKILLS_DIR == paths.PACKAGE_ROOT / "skills"
+    assert paths.BUNDLED_SKILLS_DIR == paths.ZIRO_PKG_DIR / "skills"
+    assert paths.BUNDLED_SKILLS_DIR.is_dir()
 
 
 def test_bundled_data_lives_inside_the_package():
@@ -146,7 +147,7 @@ def test_skill_roots_layers_project_user_bundled(monkeypatch, tmp_path: Path):
     roots = paths.skill_roots()
     assert roots[0] == (proj / ".ziro" / "skills").resolve()
     assert roots[1] == (home / "skills").resolve()
-    assert roots[-1] == paths.PACKAGE_ROOT / "skills"  # bundled always last
+    assert roots[-1] == paths.BUNDLED_SKILLS_DIR  # bundled always last
 
 
 def test_skill_roots_global_only_when_no_project(monkeypatch, tmp_path: Path):
@@ -162,7 +163,7 @@ def test_skill_roots_global_only_when_no_project(monkeypatch, tmp_path: Path):
     roots = paths.skill_roots()
     assert (proj / ".ziro" / "skills").resolve() not in roots
     assert roots[0] == (home / "skills").resolve()
-    assert roots[-1] == paths.PACKAGE_ROOT / "skills"
+    assert roots[-1] == paths.BUNDLED_SKILLS_DIR
 
 
 def test_skill_roots_drops_layers_without_a_skills_dir(monkeypatch, tmp_path: Path):
@@ -176,4 +177,4 @@ def test_skill_roots_drops_layers_without_a_skills_dir(monkeypatch, tmp_path: Pa
 
     roots = paths.skill_roots()
     # Only the bundled root survives (the one dir that actually holds skills).
-    assert roots == [paths.PACKAGE_ROOT / "skills"]
+    assert roots == [paths.BUNDLED_SKILLS_DIR]

@@ -66,7 +66,7 @@ APP_DIR = ZIRO_PKG_DIR
 # Bundled defaults.
 AGENTS_DIR = ZIRO_PKG_DIR / "agents"
 BUNDLED_AGENTS_DIR = AGENTS_DIR
-BUNDLED_SKILLS_DIR = PACKAGE_ROOT / "skills"
+BUNDLED_SKILLS_DIR = ZIRO_PKG_DIR / "skills"
 SKILLS_DIR = BUNDLED_SKILLS_DIR
 BUNDLED_FLAVOURS_DIR = ZIRO_PKG_DIR / "flavours"
 
@@ -233,7 +233,7 @@ def skill_roots() -> list[Path]:
     """
     roots: list[Path] = []
     for layer in resolve_config_layers():
-        r = layer / "skills"
+        r = BUNDLED_SKILLS_DIR if layer == PACKAGE_ROOT else layer / "skills"
         if r.is_dir():
             roots.append(r)
     if not roots:

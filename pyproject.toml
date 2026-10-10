@@ -99,7 +99,7 @@ allow-direct-references = true
 # dir. No force-include is needed for this hatchling version. The console
 # SCRIPT `ziro` (root package) and the import PACKAGE `ziro` (ziro-core)
 # coexist under the same distribution name by design.
-packages = ["app", "skills"]
+packages = ["app"]
 
 [tool.coverage.run]
 branch = true
@@ -139,7 +139,7 @@ explicit_package_bases = true
 # xlsx, pdf) are third-party code run by the agent in a subprocess, importing
 # untyped libs (lxml, defusedxml, openpyxl) and each other as script siblings.
 # The first-party pdf-report skill IS checked. tmp/ is local scratch.
-exclude = ['^skills/(docx|pptx|xlsx|pdf)/scripts/', '^tmp/']
+exclude = ['^packages/ziro-core/src/ziro/skills/(docx|pptx|xlsx|pdf)/scripts/', '^tmp/']
 
 [[tool.mypy.overrides]]
 # reportlab ships no type information; pdf-report's template imports it.

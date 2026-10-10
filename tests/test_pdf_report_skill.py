@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 
 _ROOT = Path(__file__).resolve().parents[1]
-_SKILL = _ROOT / "skills" / "pdf-report"
+_SKILLS = _ROOT / "packages" / "ziro-core" / "src" / "ziro" / "skills"
+_SKILL = _SKILLS / "pdf-report"
 _TEMPLATE = _SKILL / "scripts" / "report_template.py"
 
 
@@ -31,7 +32,7 @@ def test_pdf_report_skill_is_first_party():
 
 def test_vendored_pdf_skill_untouched():
     """The steering plan forbids editing the proprietary pdf skill; it stays."""
-    pdf_skill = _ROOT / "skills" / "pdf" / "SKILL.md"
+    pdf_skill = _SKILLS / "pdf" / "SKILL.md"
     text = pdf_skill.read_text(encoding="utf-8")
     assert "license: Proprietary" in text
 
