@@ -422,7 +422,7 @@ instant shell. `ziro setup` re-opens the wizard.
   **`app/tui/messages.py`** = the ONLY vocabulary that mutates it (`SessionSwitched`/`BusyChanged`/
   `StartupTicked`/`StateChanged`/`UsageChanged`/`ThemeChanged`/`PluginsChanged`); widgets bind read-only
   via `_bind_store`.
-- **Live streaming** `app/tui/turn_stream.py` (`TurnStream`, pure): runner `token`/`state` events →
+- **Live streaming** `packages/ziro-core/src/ziro/io/turn_stream.py` (`TurnStream`, pure): runner `token`/`state` events →
   reasoning/answer deltas + `tool_start`/`tool_end`. `app.py::_on_event` streams into `LiveTurn`; finished
   spans commit into `TranscriptLog`. `_finalize_turn` reconciles with `res.reply`. TUI-only.
 - **`ContextMeter`** (F16, `widgets.py`) reveals at ≥50% of usable input budget, shades toward the

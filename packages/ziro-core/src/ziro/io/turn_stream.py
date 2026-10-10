@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-# The graph node whose LLM tokens are the user-facing turn (app/graph/graph.py
+# The graph node whose LLM tokens are the user-facing turn (ziro/graph/graph.py
 # registers it as "agent"). The compaction summarizer streams under "compaction";
 # subagents run in a separate nested graph and never appear in this astream — so
 # filtering to "agent" is exact.
@@ -298,7 +298,7 @@ def _deep_redact(value: Any) -> Any:
     """Recursively mask secret-looking keys at every nesting level. redact_args
     only masks top-level string values, so a nested {"config": {"api_key": ...}}
     would otherwise reach the transcript verbatim."""
-    # Function-local import keeps `import app.tui.turn_stream` torch/config-free.
+    # Function-local import keeps `import ziro.io.turn_stream` torch/config-free.
     from ziro.permissions.gate import redact_args
     if isinstance(value, dict):
         return {k: _deep_redact(v) for k, v in redact_args(value).items()}

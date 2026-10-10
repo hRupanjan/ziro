@@ -203,7 +203,7 @@ _AGENT_META = {"langgraph_node": "agent"}
 
 
 def _seed_stream(app):
-    from app.tui.turn_stream import TurnStream
+    from ziro.io.turn_stream import TurnStream
     app._stream = TurnStream()
     app._reasoning_t0 = None
     app._answer_committed = False

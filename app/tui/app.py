@@ -58,7 +58,7 @@ from app.tui.messages import (
 from app.tui.modals import ApprovalModal, PlanApprovalModal, QuestionModal
 from app.tui.store import UIStore
 from app.tui.theme import apply_theme
-from app.tui.turn_stream import StreamEvent, TurnStream  # torch/config-free
+from ziro.io.turn_stream import StreamEvent, TurnStream  # torch/config-free
 from app.tui.widgets import (
     ChatInput,
     CommandSuggestions,

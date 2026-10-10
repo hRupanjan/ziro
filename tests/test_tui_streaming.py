@@ -29,7 +29,7 @@ _AGENT = {"langgraph_node": "agent"}
 
 @pytest.mark.asyncio
 async def test_reasoning_then_answer_commits_summary_and_streams():
-    from app.tui.turn_stream import TurnStream
+    from ziro.io.turn_stream import TurnStream
     async with _app().run_test() as pilot:
         app = pilot.app
         app._stream = TurnStream()
@@ -48,7 +48,7 @@ async def test_reasoning_then_answer_commits_summary_and_streams():
 
 @pytest.mark.asyncio
 async def test_tool_events_commit_inline_feed():
-    from app.tui.turn_stream import TurnStream
+    from ziro.io.turn_stream import TurnStream
     async with _app().run_test() as pilot:
         app = pilot.app
         app._stream = TurnStream()
@@ -70,7 +70,7 @@ async def test_tool_events_commit_inline_feed():
 @pytest.mark.asyncio
 async def test_finalize_commits_streamed_answer_once():
     from ziro.runtime.runner import TurnResult
-    from app.tui.turn_stream import TurnStream
+    from ziro.io.turn_stream import TurnStream
     async with _app().run_test() as pilot:
         app = pilot.app
         app._stream = TurnStream()
@@ -90,7 +90,7 @@ async def test_finalize_commits_streamed_answer_once():
 @pytest.mark.asyncio
 async def test_finalize_falls_back_to_reply_when_nothing_streamed():
     from ziro.runtime.runner import TurnResult
-    from app.tui.turn_stream import TurnStream
+    from ziro.io.turn_stream import TurnStream
     async with _app().run_test() as pilot:
         app = pilot.app
         app._stream = TurnStream()

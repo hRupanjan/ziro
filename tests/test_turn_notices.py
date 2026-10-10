@@ -1,4 +1,4 @@
-from app.tui.turn_stream import TurnStream
+from ziro.io.turn_stream import TurnStream
 from ziro.runtime.runner import TurnResult
 
 

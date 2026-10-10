@@ -46,7 +46,7 @@ SES = "ziro-e2e"                      # shell-use PTY handle (NOT the ziro threa
 TURN_MS = "90000"                     # per-turn timeout (cold model warm is slow)
 EXPECT_NODES = {"input_guard", "agent"}   # stable movement nodes (route naming varies)
 # Raw think-tag spellings that must never reach the visible transcript (the
-# minimax-m3 leak fixed in app/tui/turn_stream.py). Checked case-insensitively.
+# minimax-m3 leak fixed in packages/ziro-core/src/ziro/io/turn_stream.py). Checked case-insensitively.
 THINK_TAG_MARKERS = ("<think>", "</think>", "mm:think")
 _REPO = Path(__file__).resolve().parents[2]
 
