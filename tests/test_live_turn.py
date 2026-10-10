@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from textual.app import App, ComposeResult
 
-from app.tui.widgets import LiveTurn, TranscriptLog
+from ziro_cli.tui.widgets import LiveTurn, TranscriptLog
 
 
 class _Harness(App):

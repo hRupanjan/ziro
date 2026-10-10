@@ -1,4 +1,4 @@
-from app.tui.plugin_panel import PluginPanel
+from ziro_cli.tui.plugin_panel import PluginPanel
 
 
 def test_panel_accepts_is_active_callable():

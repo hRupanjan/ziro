@@ -4,7 +4,7 @@ import pytest
 
 import os
 
-from app.tui.widgets import CommandSuggestions, at_insert, at_token
+from ziro_cli.tui.widgets import CommandSuggestions, at_insert, at_token
 
 
 @pytest.mark.parametrize("before,expected", [
@@ -35,7 +35,7 @@ def test_compute_at_mode_ranks_paths():
 
 from pathlib import Path
 
-from app.tui.widgets import paste_as_refs
+from ziro_cli.tui.widgets import paste_as_refs
 
 
 @pytest.fixture

@@ -5,7 +5,7 @@ echo === Re-indexing skills ===
 ".venv\Scripts\python.exe" -m ziro.skills.loader
 echo.
 echo === Running all S* scenarios ===
-".venv\Scripts\python.exe" -m app.cli.run_scenarios --pattern "tmp/S*.json" --prefix bot-test --start 30
+".venv\Scripts\python.exe" -m ziro_cli.cli.run_scenarios --pattern "tmp/S*.json" --prefix bot-test --start 30
 echo.
 echo ==== FINISHED (exit code %errorlevel%) ====
 pause

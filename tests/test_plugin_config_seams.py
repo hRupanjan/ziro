@@ -215,7 +215,7 @@ def test_hooks_fold_never_raises(monkeypatch):
 
 
 def test_session_gate_reads_the_runner(monkeypatch):
-    from app.commands.prompt_macros import _session_gate
+    from ziro_cli.commands.prompt_macros import _session_gate
 
     gate = PluginConfig(enabled=True, allow=("cc/x",))
 
@@ -228,7 +228,7 @@ def test_session_gate_reads_the_runner(monkeypatch):
 
 
 def test_session_gate_prefers_a_direct_attribute():
-    from app.commands.prompt_macros import _session_gate
+    from ziro_cli.commands.prompt_macros import _session_gate
 
     gate = PluginConfig(enabled=False)
     s = type("S", (), {"plugin_gate": gate})()
@@ -236,13 +236,13 @@ def test_session_gate_prefers_a_direct_attribute():
 
 
 def test_session_gate_is_none_when_absent():
-    from app.commands.prompt_macros import _session_gate
+    from ziro_cli.commands.prompt_macros import _session_gate
 
     assert _session_gate(type("S", (), {})()) is None
 
 
 def test_plugin_gate_denies():
-    from app.commands.prompt_macros import plugin_gate_denies
+    from ziro_cli.commands.prompt_macros import plugin_gate_denies
 
     assert plugin_gate_denies("cc/x", PluginConfig(enabled=False)) is True
     assert plugin_gate_denies("cc/x", PluginConfig(enabled=True, allow=("cc/y",))) is True
@@ -272,7 +272,7 @@ def test_macro_declines_when_gate_denies(monkeypatch, capsys):
     from rich.console import Console
 
     import ziro.plugins.discovery as disc
-    from app.commands.prompt_macros import make_prompt_command
+    from ziro_cli.commands.prompt_macros import make_prompt_command
 
     _seed_active_plugin("cc/x")
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
@@ -301,7 +301,7 @@ def test_macro_does_not_decline_when_gate_permits(monkeypatch):
     from rich.console import Console
 
     import ziro.plugins.discovery as disc
-    from app.commands.prompt_macros import make_prompt_command
+    from ziro_cli.commands.prompt_macros import make_prompt_command
 
     _seed_active_plugin("cc/x")
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
@@ -322,7 +322,7 @@ def test_macro_does_not_decline_when_gate_permits(monkeypatch):
 
 
 # --- Finding 1 fix: ChatSession.plugin_gate ----------------------------------
-# The REPL surface (app/commands/builtins.py's /plugins enable, and the macro
+# The REPL surface (ziro_cli/commands/builtins.py's /plugins enable, and the macro
 # seam above via _session_gate) previously read a `plugin_gate` attribute that
 # ChatSession never had, so `_session_gate` fell through to permissive `None`
 # for every REPL dispatch. These tests exercise a REAL ChatSession (not a
@@ -333,7 +333,7 @@ def test_chat_session_post_init_resolves_plugin_gate():
     """Focused check (constraint 5): the real __post_init__, given a real
     ChatSession construction, populates `plugin_gate` from the profile — not a
     stand-in double's own attribute."""
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
 
     gate = PluginConfig(enabled=True, allow=("cc/x",))
     session = ChatSession(
@@ -347,7 +347,7 @@ def test_chat_session_post_init_plugin_gate_none_when_profile_lacks_loader():
     """A profile predating plugin-config (no `load_plugin_config`) must not
     crash construction — `_resolve_plugin_gate` degrades to None (permissive,
     today's behavior)."""
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
 
     class _OldProfile:
         agent_id = "old"
@@ -374,10 +374,10 @@ def test_repl_plugins_enable_refuses_a_gate_denied_plugin(monkeypatch):
     test: without the `__post_init__`/`rebuild_for_agent` resolution, `session`
     has no `plugin_gate`, `_session_gate` falls back to permissive `None`, and
     this assertion fails."""
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
     import ziro.plugins.discovery as disc
     import ziro.state.threads_index as ti
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
     from ziro.plugins.models import Plugin
 
     disc._REGISTRY.add(Plugin(id="cc/x", name="x"))
@@ -402,10 +402,10 @@ def test_repl_plugins_disable_is_never_refused_even_under_a_denying_gate(monkeyp
     """Constraint 2 (REPL side): disable must NEVER be refused, even under a
     gate that denies everything — a user must never be stuck unable to turn a
     plugin off."""
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
     import ziro.plugins.discovery as disc
     import ziro.state.threads_index as ti
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
     from ziro.plugins.models import Plugin
 
     disc._REGISTRY.add(Plugin(id="cc/x", name="x"))
@@ -435,7 +435,7 @@ def test_tui_apply_plugin_toggle_refuses_a_gate_denied_plugin(monkeypatch):
     import asyncio
     import types
 
-    import app.tui.app as app_mod
+    import ziro_cli.tui.app as app_mod
     import ziro.state.threads_index as ti
 
     calls: list = []
@@ -461,7 +461,7 @@ def test_tui_apply_plugin_toggle_disable_is_never_refused(monkeypatch):
     import asyncio
     import types
 
-    import app.tui.app as app_mod
+    import ziro_cli.tui.app as app_mod
     import ziro.state.threads_index as ti
 
     calls: list = []
@@ -496,7 +496,7 @@ def test_make_config_carries_the_plugin_gate():
     """CRITICAL fix, site 1: `_make_config()`'s configurable dict must carry the
     KEY `plugin_gate` (not just a falsy/absent value) equal to the session's
     resolved gate — every REPL graph turn runs under this config."""
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
 
     gate = PluginConfig(enabled=True, allow=("cc/x",))
     session = ChatSession(
@@ -517,7 +517,7 @@ def test_repl_config_gate_master_off_blocks_skills_and_subagents_seam(monkeypatc
     empties the active set, even though the plugin is genuinely active
     (installed, no thread override, default-on global state)."""
     import ziro.plugins.discovery as disc
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
 
     _seed_active_plugin("cc/x")
     monkeypatch.setattr(disc, "thread_plugin_overrides", lambda tid: {})
@@ -543,8 +543,8 @@ def test_rebuild_for_agent_forwards_the_new_profiles_gate_to_mcp_merge(monkeypat
     call — and the re-resolution must happen BEFORE the merge call runs (ordering).
     Uses a gate that DIFFERS from the old agent's, so a stale-gate regression
     (keeping the previous agent's policy, or calling gate-less) is caught."""
-    import app.commands.session as sess_mod
-    from app.commands.session import ChatSession
+    import ziro_cli.commands.session as sess_mod
+    from ziro_cli.commands.session import ChatSession
 
     old_gate = PluginConfig(enabled=True, allow=("cc/old",))
     old_profile = _FakeProfile(old_gate)
@@ -610,7 +610,7 @@ def test_resync_plugin_mcp_forwards_the_session_gate(monkeypatch):
     gate-denied plugin's MCP servers on every thread switch."""
     import types
 
-    import app.commands.session as sess_mod
+    import ziro_cli.commands.session as sess_mod
 
     calls: dict = {}
 
@@ -649,7 +649,7 @@ def test_plugin_hotload_coro_forwards_the_repl_sessions_gate(monkeypatch):
     a `/plugins` hot-load reconcile."""
     import types
 
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
     import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
@@ -691,7 +691,7 @@ def test_plugin_hotload_coro_forwards_the_tui_runners_gate(monkeypatch):
     of its own — `_session_gate`'s `session.runner.plugin_gate` fallback."""
     import types
 
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
     import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})
@@ -734,7 +734,7 @@ def test_thread_active_ids_forwards_the_runners_gate(monkeypatch):
     gate-denied plugin as ON. Mirrors the already-gated `_refresh_plugin_sidebar`."""
     import types
 
-    import app.tui.app as app_mod
+    import ziro_cli.tui.app as app_mod
 
     calls: dict = {}
 
@@ -759,7 +759,7 @@ def test_thread_active_ids_forwards_the_runners_gate(monkeypatch):
 def test_thread_active_ids_none_safe_when_runner_is_none():
     """`self.runner` is None while the engine is still starting — must not
     raise, and must resolve to a gate-less (permissive) call."""
-    import app.tui.app as app_mod
+    import ziro_cli.tui.app as app_mod
 
     tui = object.__new__(app_mod.ZiroTUI)
     tui.runner = None
@@ -865,7 +865,7 @@ def test_chat_session_post_init_registers_preapproved_marketplaces(tmp_path, mon
     REPL-only user (no TurnRunner ever built in this process) gets the same
     preapproved-marketplace benefit."""
     monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
     from ziro.plugins.marketplace import list_marketplaces
 
     gate = PluginConfig(preapproved_marketplaces=(
@@ -956,8 +956,8 @@ _CATALOG = {"cat": {"transport": "sse", "url": "u"}}
 def test_rebuild_for_agent_includes_catalog_servers(monkeypatch):
     """The REPL agent switch builds its MCP set like TurnRunner: catalog servers
     the agent enables are connected, not only its inline ones."""
-    import app.commands.session as sess_mod
-    from app.commands.session import ChatSession
+    import ziro_cli.commands.session as sess_mod
+    from ziro_cli.commands.session import ChatSession
 
     new_profile = _FakeProfile(PluginConfig(enabled=False))
     new_profile.agent_id = "researcher"
@@ -1002,7 +1002,7 @@ def test_plugin_hotload_coro_keeps_catalog_servers(monkeypatch):
     syncs to includes them, so sync_servers never disconnects them."""
     import types
 
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
     import ziro.skills.loader as loader
 
     monkeypatch.setattr(loader, "reindex_skills", lambda force=False, **k: {"status": "noop"})

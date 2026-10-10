@@ -16,13 +16,13 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 requires-python = ">=3.11.9"
+# F48: this root distribution is a code-free meta-package. The engine lives in
+# ziro-core and the front-end in ziro-cli; installing `ziro` pulls in both and
+# exposes the console scripts below (pipx only links the scripts of the
+# distribution you name, so they must stay declared here).
 dependencies = [
     "ziro-core",
-    "textual~=8.2.7",
-    "rich~=15.0.0",
-    "python-dotenv~=1.2.2",
-    "loguru~=0.7.3",
-    "httpx~=0.28.1",
+    "ziro-cli",
 ]
 
 # F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
@@ -83,6 +83,7 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 ziro-core = { workspace = true }
+ziro-cli = { workspace = true }
 
 # Kept as a safety net. No [project] dep is a direct URL anymore (the spaCy model
 # moved to runtime download / the uv dev group), so the published wheel is
@@ -91,21 +92,15 @@ ziro-core = { workspace = true }
 allow-direct-references = true
 
 [tool.hatch.build.targets.wheel]
-# The engine (import package `ziro`, incl. agent YAML, registry.yaml,
-# SKILL.md + references, and the dot-dir .subagents/*.agent.md) lives in the
-# ziro-core workspace member and ships in ITS wheel. This root wheel is the
-# frontend + console script: `packages` ships app/ (main.py, tui/, commands/,
-# onboarding/, cli/ — verified in the built wheel) and the root-level skills/
-# dir. No force-include is needed for this hatchling version. The console
-# SCRIPT `ziro` (root package) and the import PACKAGE `ziro` (ziro-core)
-# coexist under the same distribution name by design.
-packages = ["app"]
+# Meta-dist: the wheel carries only metadata, dependencies and entry points.
+# All code ships in the ziro-core and ziro-cli member wheels.
+bypass-selection = true
 
 [tool.coverage.run]
 branch = true
-source = ["ziro", "app"]
+source = ["ziro", "ziro_cli"]
 # The tests import the engine via the `ziro` package (ziro-core) and the
-# frontend via `app`; measure both. Omit generated + non-runtime files.
+# frontend via `ziro_cli` (ziro-cli); measure both. Omit generated + non-runtime files.
 omit = [
     "*/_version.py",
     "*/tests/*",
@@ -166,6 +161,6 @@ Repository = "https://github.com/hRupanjan/ziro"
 Issues = "https://github.com/hRupanjan/ziro/issues"
 
 [project.scripts]
-ziro      = "app.main:main"
-ziro-once = "app.cli.chat_once:main"
-manage-agents  = "app.cli.manage_agents:main"
+ziro      = "ziro_cli.main:main"
+ziro-once = "ziro_cli.cli.chat_once:main"
+manage-agents  = "ziro_cli.cli.manage_agents:main"

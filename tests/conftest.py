@@ -111,7 +111,7 @@ def _reset_active_palette():
     Reset to the shipped default after every test so those assertions mean what
     they say, exactly as _reset_active_flavour does for the active flavour."""
     yield
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     theme_mod.set_active(theme_mod.BUILTIN_ZIRO)
 

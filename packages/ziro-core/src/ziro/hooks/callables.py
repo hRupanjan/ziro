@@ -46,6 +46,10 @@ def _load_python(dotted: str) -> Callable[[HookContext], Any]:
     mod_path, _, attr = dotted.partition(":")
     if not attr:
         raise ValueError(f"hook python path must be 'module:callable', got {dotted!r}")
+    # hooks.yaml written before the engine left app/ names it `app.<pkg>`; the
+    # alias finder that resolved those is gone (F48), so map them here.
+    if mod_path.startswith("app."):
+        mod_path = "ziro." + mod_path[len("app."):]
     mod = importlib.import_module(mod_path)
     return getattr(mod, attr)
 

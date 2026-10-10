@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.cli import schema as schema_cli
+from ziro_cli.cli import schema as schema_cli
 
 
 def test_rendered_includes_theme_and_core() -> None:
@@ -71,7 +71,7 @@ def test_no_flag_prints_usage(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_main_routes_subcommand(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from app import main as app_main
+    from ziro_cli import main as app_main
 
     monkeypatch.setattr(sys, "argv", ["ziro", "schema", "--out", str(tmp_path)])
     with pytest.raises(SystemExit) as exc:

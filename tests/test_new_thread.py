@@ -7,8 +7,8 @@ from typing import Any
 from textual.app import App, ComposeResult
 from textual.widgets import Static
 
-from app.onboarding.flow import BACK, NEW
-from app.tui.screens.pickers import ThreadPickerScreen
+from ziro_cli.onboarding.flow import BACK, NEW
+from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
 _ROWS: list[tuple[str, dict]] = [
     ("u1_default_aaa", {"title": "First thread", "agent": "default", "last_at": ""}),
@@ -38,7 +38,7 @@ async def test_new_row_dismisses_new_sentinel():
     # "+ New thread" is the first row and starts highlighted.
     #
     # What this pins, and what it doesn't: pickers.py's `_NEW` is now `_NEW = NEW`
-    # (the SAME object as app.onboarding.flow.NEW), not an independently-declared
+    # (the SAME object as ziro_cli.onboarding.flow.NEW), not an independently-declared
     # "__new__" literal that happened to share a value by coincidence. Because of
     # that, the special-case branch in on_option_list_option_selected (`NEW if
     # event.option.id == self._NEW else str(event.option.id)`) is now
@@ -141,7 +141,7 @@ async def test_in_chat_picker_offers_new_row_and_starts_fresh(monkeypatch, tmp_p
     """/thread (no arg) in-chat must offer '+ New thread' and mint a thread when
     it is chosen — the gap this feature closes (the row used to be suppressed)."""
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
     from ziro.state import threads_index as ti
@@ -165,7 +165,7 @@ async def test_in_chat_picker_esc_keeps_current_thread(monkeypatch, tmp_path):
     """Esc must NOT mint a thread in-chat — the regression the esc_starts_new
     split exists to prevent."""
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
     from ziro.state import threads_index as ti
@@ -188,7 +188,7 @@ async def test_in_chat_picker_esc_keeps_current_thread(monkeypatch, tmp_path):
 
 
 async def test_slash_new_starts_fresh_thread():
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
     app = ZiroTUI(_FakeRunner())
@@ -201,7 +201,7 @@ async def test_slash_new_starts_fresh_thread():
 
 
 async def test_ctrl_n_starts_fresh_thread():
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
     app = ZiroTUI(_FakeRunner())
@@ -228,8 +228,8 @@ async def test_ctrl_n_inert_under_modal():
     the rest of the suite would keep passing. This test is the only thing
     that would catch that regression.
     """
-    from app.tui.app import ZiroTUI
-    from app.tui.skills_panel import SkillsModal
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.skills_panel import SkillsModal
     from tests.test_tui import _FakeRunner
 
     app = ZiroTUI(_FakeRunner())
@@ -246,7 +246,7 @@ async def test_ctrl_n_inert_under_modal():
 async def test_ctrl_n_inert_while_engine_booting():
     """F26: engine-bound keys must no-op before the runner is attached
     (_launch_tui constructs ZiroTUI(runner=None) and attaches later)."""
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
 
     app = ZiroTUI(None)
     async with app.run_test() as pilot:
@@ -270,7 +270,7 @@ async def test_mid_busy_new_thread_defers_then_applies_on_drain():
     path's), but the deferred drain (_drain_deferred_actions) calls the queued
     factory directly, bypassing _switch_worker — the ONE place that writes the
     completion notice — so a mid-turn /new used to finish in total silence."""
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner, _transcript_text
 
     runner = _FakeRunner()
@@ -414,7 +414,7 @@ async def test_empty_thread_list_points_at_slash_new(monkeypatch, tmp_path):
     """With no indexed threads, /thread must not be a dead end — it points at
     /new rather than opening a one-row picker."""
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner, _transcript_text
 
     # No record_turn call → this user has no indexed threads.
@@ -443,7 +443,7 @@ def test_new_is_interactive_only_in_chat_once():
     /clear /save /quit already are."""
     import asyncio
 
-    from app.cli import chat_once
+    from ziro_cli.cli import chat_once
 
     result = asyncio.run(chat_once.run("u1", "/new", "EXISTING_T"))
     assert result == {
@@ -457,7 +457,7 @@ def test_new_with_trailing_text_is_also_interactive_only_in_chat_once():
     interactive-only gate must fire before any argument handling."""
     import asyncio
 
-    from app.cli import chat_once
+    from ziro_cli.cli import chat_once
 
     result = asyncio.run(chat_once.run("u1", "/new foo", "EXISTING_T"))
     assert result == {

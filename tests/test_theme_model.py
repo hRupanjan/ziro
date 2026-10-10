@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.tui.theme import BUILTIN_ZIRO, BUNDLED_THEMES, load_palette
+from ziro_cli.tui.theme import BUILTIN_ZIRO, BUNDLED_THEMES, load_palette
 
 SLOTS = "background: '#000000'\nsurface: '#111111'\npanel: '#222222'\nforeground: '#eeeeee'\nprimary: '#ff0000'\nsecondary: '#00ff00'\nmuted: '#666666'\nerror: '#ff3333'\n"
 

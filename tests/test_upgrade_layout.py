@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from app.cli import upgrade
+from ziro_cli.cli import upgrade
 from ziro.core import install_layout as layout
 
 
@@ -183,7 +183,7 @@ def test_install_prunes_down_to_current_and_previous(
     assert sorted(p.name for p in layout.versions_dir().iterdir()) == ["0.2.10", "0.2.11"]
 
 
-def test_build_pins_both_dists_to_the_target_version(
+def test_build_pins_every_dist_to_the_target_version(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # The ziro wheel requires ziro-core unversioned, so pinning only ziro would
@@ -199,7 +199,7 @@ def test_build_pins_both_dists_to_the_target_version(
     monkeypatch.setattr(upgrade.subprocess, "run", run)
     upgrade._build("0.3.3")
     install = calls[-1]
-    assert install[-2:] == ["ziro==0.3.3", "ziro-core==0.3.3"]
+    assert install[-3:] == ["ziro==0.3.3", "ziro-core==0.3.3", "ziro-cli==0.3.3"]
 
 
 def test_install_refuses_a_version_it_would_not_create(

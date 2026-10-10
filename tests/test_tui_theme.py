@@ -1,4 +1,4 @@
-"""Tests for the Carbon UI theme (``app/tui/theme.py``) + header + restyles.
+"""Tests for the Carbon UI theme (``ziro_cli/tui/theme.py``) + header + restyles.
 
 Offline + headless. The palette/theme assertions are pure; the header/app
 assertions reuse the fake runner from ``tests/test_tui.py`` under Textual's
@@ -7,7 +7,7 @@ assertions reuse the fake runner from ``tests/test_tui.py`` under Textual's
 
 from __future__ import annotations
 
-from app.tui.theme import (
+from ziro_cli.tui.theme import (
     AMBER,
     BUILTIN_ZIRO,
     CARBON,
@@ -73,7 +73,7 @@ def test_apply_theme_registers_and_activates_on_a_stub_app():
 
 
 async def test_header_bar_renders_wordmark_and_session():
-    from app.tui.widgets import HeaderBar
+    from ziro_cli.tui.widgets import HeaderBar
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="gpt-4o")
@@ -85,14 +85,14 @@ async def test_header_bar_renders_wordmark_and_session():
 
 
 async def test_app_mounts_header_and_activates_default_theme():
-    from app.tui.app import ZiroTUI
-    from app.tui.widgets import HeaderBar
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.widgets import HeaderBar
     from tests.test_tui import _FakeRunner
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import HeaderBrand
+        from ziro_cli.tui.widgets import HeaderBrand
         header = app.query_one(HeaderBar)
         brand = app.query_one(HeaderBrand)
         assert "ZIRO" in brand.last_text           # wordmark in the brand cell
@@ -106,7 +106,7 @@ async def test_app_mounts_header_and_activates_default_theme():
 
 
 def test_sidepane_marks_are_colored_but_vocabulary_preserved():
-    from app.tui.widgets import SidePane
+    from ziro_cli.tui.widgets import SidePane
 
     pane = SidePane()
     pane.update_state(
@@ -134,8 +134,8 @@ async def test_tui_theme_command_is_retired(monkeypatch):
     changes now go through /settings → theme (which posts ThemeChanged; see
     test_settings_theme_edit_posts_theme_changed in test_tui.py)."""
     import ziro.core.ui_prefs as ui_prefs
-    import app.tui.theme as theme_mod
-    from app.tui.app import ZiroTUI
+    import ziro_cli.tui.theme as theme_mod
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner, _transcript_text
 
     saved: dict = {}
@@ -154,8 +154,8 @@ async def test_tui_theme_command_is_retired(monkeypatch):
 
 
 async def test_tui_initial_theme_applied_on_mount():
-    import app.tui.theme as theme_mod
-    from app.tui.app import ZiroTUI
+    import ziro_cli.tui.theme as theme_mod
+    from ziro_cli.tui.app import ZiroTUI
     from tests.test_tui import _FakeRunner
 
     app = ZiroTUI(_FakeRunner(), initial_theme="gruvbox")
@@ -169,7 +169,7 @@ def test_transcript_labels_import_the_accents():
     # RichLog has no clean post-write string; the meaningful color assertion lives
     # in SidePane (above). Here we only guarantee the constants the labels use are
     # importable and the methods run without raising.
-    from app.tui.widgets import TranscriptLog
+    from ziro_cli.tui.widgets import TranscriptLog
 
     log = TranscriptLog()
     log.add_user("hello")

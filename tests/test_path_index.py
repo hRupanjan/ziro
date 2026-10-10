@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from app.tui import path_index
+from ziro_cli.tui import path_index
 from ziro.fs.models import FsConfig
 
 

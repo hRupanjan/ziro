@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from app.cli import config as cli
+from ziro_cli.cli import config as cli
 from ziro.config_doctor import effects as E
 
 
@@ -84,7 +84,7 @@ SLOTS = "".join(f"{s}: '#000000'\n" for s in ("background", "surface", "panel", 
 
 
 def test_themes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.tui.theme as T
+    import ziro_cli.tui.theme as T
 
     home = tmp_path / "themes"
     home.mkdir()
@@ -104,13 +104,13 @@ def test_themes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_bundled_themes_clean() -> None:
     _, issues = cli.check_themes()
-    import app.tui.theme as T
+    import ziro_cli.tui.theme as T
 
     assert [i for i in issues if Path(i.file).parent == T.BUNDLED_THEMES] == []
 
 
 def test_main_dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    import app.main as m
+    import ziro_cli.main as m
 
     root = _project(tmp_path, {})
     monkeypatch.setattr("sys.argv", ["ziro", "config", "doctor", "--project", str(root)])

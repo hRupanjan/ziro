@@ -17,7 +17,7 @@ def iso(tmp_path, monkeypatch):
 
 def _session():
     """A ChatSession with only the fields rebuild_for_user touches."""
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
     from tests.test_tui_snapshots import _FakeProfile
 
     return ChatSession(
@@ -27,7 +27,7 @@ def _session():
 
 
 def test_rebuild_for_user_swaps_scope_and_thread(iso):
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
 
     s = _session()
     asyncio.run(s.rebuild_for_user("newbie"))
@@ -40,8 +40,8 @@ def test_rebuild_for_user_swaps_scope_and_thread(iso):
 def test_user_command_lists_and_switches(iso, capsys):
     from rich.console import Console
 
-    from app.commands.builtins import _user
-    from app.onboarding import users
+    from ziro_cli.commands.builtins import _user
+    from ziro_cli.onboarding import users
 
     users.touch_user("alpha")
     s = _session()
@@ -56,7 +56,7 @@ def test_user_command_lists_and_switches(iso, capsys):
 def test_settings_command_repl_persists_and_queues_rebuild(iso, monkeypatch):
     from rich.console import Console
 
-    from app.commands.builtins import _settings
+    from ziro_cli.commands.builtins import _settings
     from ziro.state.env_store import read_env_file
 
     s = _session()
@@ -73,8 +73,8 @@ def test_settings_command_repl_persists_and_queues_rebuild(iso, monkeypatch):
 def test_threads_command_resumes_and_switches_agent(iso):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.commands.builtins import _thread
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("old_researcher_bbbb0002", "old", "researcher", "res chat")
     s = _session()
@@ -130,8 +130,8 @@ def test_threads_command_resume_replays_history_to_console(iso):
     nothing, so a resumed thread looks exactly like a brand-new empty one."""
     from rich.console import Console
 
-    from app.commands.builtins import _thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.commands.builtins import _thread
+    from ziro_cli.onboarding import threads_index as ti
     from langchain_core.messages import AIMessage, HumanMessage
 
     ti.record_turn("old_default_ccccdddd", "old", "default", "hi there")
@@ -155,7 +155,7 @@ def test_threads_command_resume_replays_history_to_console(iso):
 def test_thread_new_starts_fresh(iso):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
+    from ziro_cli.commands.builtins import _thread
 
     s = _session()
     old = s.thread_id
@@ -172,7 +172,7 @@ def test_thread_raw_id_fallback(iso):
     from langchain_core.messages import AIMessage, HumanMessage
     from rich.console import Console
 
-    from app.commands.builtins import _thread
+    from ziro_cli.commands.builtins import _thread
 
     s = _session()
     s.graph = _FakeGraph([HumanMessage(content="h"), AIMessage(content="a")])
@@ -189,8 +189,8 @@ def test_thread_raw_id_fallback(iso):
 def test_thread_noarg_lists(iso):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.commands.builtins import _thread
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("old_default_aaaa0001", "old", "default", "chat one")
     s = _session()
@@ -245,8 +245,8 @@ async def test_chat_session_delete_thread_current_thread_starts_fresh(iso, monke
 def test_thread_delete_command_confirms_and_queues_delete(iso, monkeypatch):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.commands.builtins import _thread
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("old_default_bbbb0002", "old", "default", "some chat")
     s = _session()
@@ -270,8 +270,8 @@ def test_thread_delete_command_confirms_and_queues_delete(iso, monkeypatch):
 def test_thread_delete_command_declined_does_not_queue(iso, monkeypatch):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.commands.builtins import _thread
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("old_default_bbbb0002", "old", "default", "some chat")
     s = _session()
@@ -285,7 +285,7 @@ def test_thread_delete_command_declined_does_not_queue(iso, monkeypatch):
 def test_thread_delete_noarg_prints_usage(iso):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
+    from ziro_cli.commands.builtins import _thread
 
     s = _session()
     console = Console(record=True, width=100)
@@ -297,8 +297,8 @@ def test_thread_delete_noarg_prints_usage(iso):
 def test_thread_rm_alias_resolves_by_id(iso, monkeypatch):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.commands.builtins import _thread
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("old_default_cccc0003", "old", "default", "another chat")
     s = _session()
@@ -322,7 +322,7 @@ def test_thread_rm_alias_resolves_by_id(iso, monkeypatch):
 def test_thread_delete_unknown_id_reports_no_such_thread(iso):
     from rich.console import Console
 
-    from app.commands.builtins import _thread
+    from ziro_cli.commands.builtins import _thread
 
     s = _session()
     console = Console(record=True, width=100)
@@ -334,8 +334,8 @@ def test_thread_delete_unknown_id_reports_no_such_thread(iso):
 def test_help_grouped(iso):
     from rich.console import Console
 
-    from app.commands.builtins import _help, register_builtins
-    from app.commands.registry import CommandRegistry
+    from ziro_cli.commands.builtins import _help, register_builtins
+    from ziro_cli.commands.registry import CommandRegistry
 
     s = _session()
     s.commands = CommandRegistry()

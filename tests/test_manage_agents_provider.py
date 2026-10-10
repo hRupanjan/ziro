@@ -7,7 +7,7 @@ import argparse
 
 import yaml
 
-import app.cli.manage_agents as manage_agents
+import ziro_cli.cli.manage_agents as manage_agents
 
 
 def _agent_dir(tmp_path, monkeypatch, agent_id="demo"):

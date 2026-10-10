@@ -92,7 +92,7 @@ def test_gauge_zero_usable_no_zero_division():
 
 
 def test_read_total_tokens_shapes():
-    from app.tui.widgets import read_total_tokens
+    from ziro_cli.tui.widgets import read_total_tokens
 
     assert read_total_tokens({"usage": {"total_tokens": 100}}) == 100
     assert read_total_tokens({"token_usage": {"total": 200}}) == 200
@@ -102,7 +102,7 @@ def test_read_total_tokens_shapes():
 
 
 def test_read_total_tokens_absent_is_none():
-    from app.tui.widgets import read_total_tokens
+    from ziro_cli.tui.widgets import read_total_tokens
 
     assert read_total_tokens({}) is None
     assert read_total_tokens("not a dict") is None
@@ -113,7 +113,7 @@ def test_read_total_tokens_absent_is_none():
 def test_read_total_tokens_extracts_numeric_total():
     # read_total_tokens is the single numerator source for the ContextBadge (the
     # footer no longer shows tokens). Verify each accepted usage shape.
-    from app.tui.widgets import read_total_tokens
+    from ziro_cli.tui.widgets import read_total_tokens
 
     for values, expected in (
         ({"usage": {"total_tokens": 42}}, 42),
@@ -130,7 +130,7 @@ def test_read_total_tokens_extracts_numeric_total():
 
 
 def _badge():
-    from app.tui.widgets import ContextBadge
+    from ziro_cli.tui.widgets import ContextBadge
 
     b = ContextBadge()
     b.configure(model="m", cfg=_cfg())
@@ -159,7 +159,7 @@ def test_badge_usage_absent_hides():
 
 
 def test_badge_no_config_hides():
-    from app.tui.widgets import ContextBadge
+    from ziro_cli.tui.widgets import ContextBadge
 
     b = ContextBadge()  # not configured
     b.update_usage(5000)
@@ -191,8 +191,8 @@ def _usable() -> int:
 async def test_badge_mounted_hidden_initially():
     async def body():
         from tests.test_tui import _FakeRunner
-        from app.tui.app import ZiroTUI
-        from app.tui.widgets import ContextBadge
+        from ziro_cli.tui.app import ZiroTUI
+        from ziro_cli.tui.widgets import ContextBadge
 
         app = ZiroTUI(_FakeRunner())
         async with app.run_test() as pilot:
@@ -206,8 +206,8 @@ async def test_badge_mounted_hidden_initially():
 async def test_badge_shows_at_known_usage():
     async def body():
         from tests.test_tui import _FakeRunner
-        from app.tui.app import ZiroTUI
-        from app.tui.widgets import ContextBadge
+        from ziro_cli.tui.app import ZiroTUI
+        from ziro_cli.tui.widgets import ContextBadge
 
         app = ZiroTUI(_FakeRunner())
         async with app.run_test() as pilot:
@@ -228,8 +228,8 @@ async def test_badge_shows_at_known_usage():
 async def test_badge_follows_model_switch():
     async def body():
         from tests.test_tui import _FakeRunner
-        from app.tui.app import ZiroTUI
-        from app.tui.widgets import ContextBadge
+        from ziro_cli.tui.app import ZiroTUI
+        from ziro_cli.tui.widgets import ContextBadge
 
         runner = _FakeRunner()
         app = ZiroTUI(runner)

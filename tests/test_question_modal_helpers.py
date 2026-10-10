@@ -1,11 +1,11 @@
-"""Unit tests for QuestionModal's pure helper functions in app/tui/modals.py —
+"""Unit tests for QuestionModal's pure helper functions in ziro_cli/tui/modals.py —
 label/description formatting, inline Markdown, and widget-id slugging — the
 parts that don't need a live Textual app (see test_tui.py for pilot-driven
 QuestionModal interaction tests)."""
 
 from __future__ import annotations
 
-from app.tui.modals import _option_label, _render_description_markdown, _slug
+from ziro_cli.tui.modals import _option_label, _render_description_markdown, _slug
 
 
 def test_slug_replaces_spaces_and_punctuation_with_underscores():

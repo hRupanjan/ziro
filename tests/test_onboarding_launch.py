@@ -25,9 +25,9 @@ async def test_tui_flow_completes_with_trio(iso, monkeypatch):
     flavour_flag likewise pins the flavour — 3 bundled flavours ship, so an
     unresolved flavour would legitimately open the flavour picker.)"""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    from app.onboarding import users
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
+    from ziro_cli.onboarding import users
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
 
     users.touch_user("ribhu")
     state = build_initial_state(
@@ -43,9 +43,9 @@ async def test_tui_flow_completes_with_trio(iso, monkeypatch):
 
 async def test_tui_flow_pushes_user_picker_on_first_run(iso, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.pickers import UserPickerScreen
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.pickers import UserPickerScreen
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
     app = ZiroTUI(flow_state=state, on_flow_complete=lambda u, f, a, t: None)
@@ -70,11 +70,11 @@ async def test_tui_down_arrow_moves_selection_on_user_picker(iso, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     from textual.widgets import OptionList
 
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
     from ziro.state.fileio import atomic_write_json
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.pickers import UserPickerScreen
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.pickers import UserPickerScreen
 
     # Two known users so the OptionList has more than one selectable row (the
     # "+ New user" row plus both), while last_user stays unset so the USER step
@@ -109,10 +109,10 @@ async def test_tui_ctrl_b_on_agent_picker_returns_to_thread_picker(iso, monkeypa
     doesn't skip straight to AGENT); "+ New thread" then advances to AGENT —
     Ctrl+B there must pop back to the thread picker."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    from app.onboarding import threads_index as ti, users
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen
+    from ziro_cli.onboarding import threads_index as ti, users
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen
 
     users.touch_user("ribhu")
     # flavour-core: threads_for/thread_count are flavour-scoped, so this thread
@@ -138,10 +138,10 @@ async def test_tui_ctrl_b_on_thread_picker_returns_to_flavour_picker(iso, monkey
     """B4: FLAVOUR now precedes THREAD when both are presented — Ctrl+B on the
     THREAD picker must pop back to the FLAVOUR picker (not skip past it)."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    from app.onboarding import threads_index as ti, users
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.pickers import FlavourPickerScreen, ThreadPickerScreen
+    from ziro_cli.onboarding import threads_index as ti, users
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.pickers import FlavourPickerScreen, ThreadPickerScreen
 
     users.touch_user("ribhu")
     # flavour-core: threads_for/thread_count are flavour-scoped — this thread
@@ -166,9 +166,9 @@ async def test_tui_ctrl_b_on_first_step_is_silent_no_op(iso, monkeypatch):
     """B2: Ctrl+B on the very FIRST presented step (empty history) just
     re-presents the same step — no crash, no completion callback fired."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.pickers import UserPickerScreen
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.pickers import UserPickerScreen
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
     got: list = []
@@ -189,7 +189,7 @@ def test_headless_requires_user_and_key(iso):
     env = dict(os.environ)
     env.pop("OPENROUTER_API_KEY", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "app.main", "-p", "hi"],
+        [sys.executable, "-m", "ziro_cli.main", "-p", "hi"],
         capture_output=True, text=True, env=env, timeout=120,
     )
     assert proc.returncode == 1
@@ -205,7 +205,7 @@ def test_chat_once_requires_user_and_key(iso):
     env = dict(os.environ)
     env.pop("OPENROUTER_API_KEY", None)
     proc = subprocess.run(
-        [sys.executable, "-m", "app.cli.chat_once", "--message", "hi"],
+        [sys.executable, "-m", "ziro_cli.cli.chat_once", "--message", "hi"],
         capture_output=True, text=True, env=env, timeout=120,
     )
     assert proc.returncode == 1
@@ -213,7 +213,7 @@ def test_chat_once_requires_user_and_key(iso):
 
     # With a user resolved, the missing key must be the fail-fast (key check).
     proc = subprocess.run(
-        [sys.executable, "-m", "app.cli.chat_once", "--user", "u", "--message", "hi"],
+        [sys.executable, "-m", "ziro_cli.cli.chat_once", "--user", "u", "--message", "hi"],
         capture_output=True, text=True, env=env, timeout=120,
     )
     assert proc.returncode == 1
@@ -230,11 +230,11 @@ async def test_tui_flow_thread_picker_delete_purges_via_checkpointer(iso, monkey
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     from textual.widgets import Button
 
-    from app.onboarding import threads_index as ti, users
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.info_modals import ConfirmModal
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.onboarding import threads_index as ti, users
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.info_modals import ConfirmModal
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     users.touch_user("ribhu")
     # flavour-core: tag with the SAME flavour pinned by flavour_flag below, or
@@ -287,10 +287,10 @@ async def test_tui_flow_presents_flavour_picker_and_completes_quartet(iso, monke
     FlavourPickerScreen is presented; picking one folds through to
     on_flow_complete's (user, flavour, agent, thread) quartet."""
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    from app.onboarding import users
-    from app.onboarding.flow import build_initial_state
-    from app.tui.app import ZiroTUI
-    from app.tui.screens.pickers import FlavourPickerScreen
+    from ziro_cli.onboarding import users
+    from ziro_cli.onboarding.flow import build_initial_state
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.screens.pickers import FlavourPickerScreen
 
     users.touch_user("ribhu")
     state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
@@ -310,9 +310,9 @@ def test_onboarding_imports_are_torch_and_config_free():
         "import os, sys, tempfile\n"
         "os.environ['ZIRO_HOME'] = tempfile.mkdtemp()\n"
         "os.environ['ZIRO_WORKSPACE'] = tempfile.mkdtemp()\n"
-        "from app.onboarding.flow import build_initial_state, finalize\n"
-        "import app.tui.screens.wizard, app.tui.screens.pickers\n"
-        "import app.tui.app\n"
+        "from ziro_cli.onboarding.flow import build_initial_state, finalize\n"
+        "import ziro_cli.tui.screens.wizard, ziro_cli.tui.screens.pickers\n"
+        "import ziro_cli.tui.app\n"
         "s = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)\n"
         "s.user_id = 'u'\n"
         "finalize(s)  # flow completion itself must also stay config-free\n"

@@ -6,7 +6,7 @@ import time
 import pytest
 from PIL import Image
 
-from app.tui import clipboard
+from ziro_cli.tui import clipboard
 
 
 @pytest.fixture

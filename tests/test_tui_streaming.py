@@ -3,12 +3,12 @@ from __future__ import annotations
 
 import pytest
 
-from app.tui.widgets import LiveTurn, TranscriptLog
+from ziro_cli.tui.widgets import LiveTurn, TranscriptLog
 from tests.test_tui_snapshots import _SnapRunner  # reuse the deterministic stub
 
 
 def _app():
-    from app.tui.app import ZiroTUI
+    from ziro_cli.tui.app import ZiroTUI
     return ZiroTUI(_SnapRunner(), initial_theme="carbon")
 
 

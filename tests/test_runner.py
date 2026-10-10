@@ -1,4 +1,4 @@
-"""Tests for the F12 shared run-one-turn core (``app/cli/runner.py``).
+"""Tests for the F12 shared run-one-turn core (``ziro_cli/cli/runner.py``).
 
 Fully offline: no real LLM, graph, or network. We construct a :class:`TurnRunner`
 against a *fake* profile (by monkeypatching ``select_profile``) and assign a STUB

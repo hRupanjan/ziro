@@ -1,0 +1,45 @@
+[project]
+name = "ziro-cli"
+dynamic = ["version"]
+description = "Ziro CLI front-end: the TUI, slash commands, onboarding, and console entry points"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
+keywords = ["agent", "llm", "tui", "cli"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+requires-python = ">=3.11.9"
+dependencies = [
+    "ziro-core",
+    "textual~=8.2.7",
+    "rich~=15.0.0",
+    "python-dotenv~=1.2.2",
+    "loguru~=0.7.3",
+    "httpx~=0.28.1",
+]
+
+[project.urls]
+Repository = "https://github.com/hRupanjan/ziro"
+Issues = "https://github.com/hRupanjan/ziro/issues"
+
+[tool.uv.sources]
+ziro-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+# Lockstep version from the ROOT repo's git tag.
+[tool.hatch.version]
+source = "vcs"
+raw-options = { root = "../.." }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ziro_cli"]

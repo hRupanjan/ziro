@@ -91,7 +91,7 @@ def _make_runner(monkeypatch, tmp_path, *, profile=None):
 
 
 def _make_session(profile):
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
 
     return ChatSession(
         user_id="u1", profile=profile, thread_id="t1", store=object(), checkpointer=object(),

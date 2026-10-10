@@ -598,3 +598,11 @@ def test_new_hook_events_exist_and_are_non_tool():
         member = HookEvent(name)  # value == name
         assert member.value == name
         assert member not in TOOL_EVENTS  # non-tool: matcher ignored
+
+
+def test_legacy_app_dotted_path_resolves_to_ziro():
+    # hooks.yaml from before F48 still says `app.tools.shell_audit:...`.
+    from ziro.hooks.callables import _load_python
+    from ziro.tools import shell_audit
+
+    assert _load_python("app.tools.shell_audit:log_intent") is shell_audit.log_intent

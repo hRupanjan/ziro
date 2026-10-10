@@ -53,7 +53,7 @@ def test_chat_session_config_carries_live_workspace(monkeypatch, tmp_path):
     """ChatSession._make_config() must set configurable['workspace'] to the
     CURRENT resolve_workspace_root() value, proven against a real built config
     object (not source text)."""
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.session import ChatSession
     from ziro.core.paths import resolve_workspace_root
 
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))

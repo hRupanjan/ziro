@@ -1,6 +1,6 @@
 """Agent resolution accepts the meta.yaml NAME as well as the folder id.
 
-Repro of: ``python -m app.main --agent Generalist`` failing because only ids
+Repro of: ``python -m ziro_cli.main --agent Generalist`` failing because only ids
 resolved. ``get_agent_profile`` now matches id → name → case-insensitive, with the
 exact id winning a tie.
 """

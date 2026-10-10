@@ -1,0 +1,246 @@
+"""The Plugin Control Panel for the Ziro TUI (Track J).
+
+A :class:`textual.screen.ModalScreen` that renders the discovered plugins
+(:func:`ziro.plugins.discovery.get_registry`) in a scrollable table and lets the
+user enable / disable one inline **for the current thread**. The panel itself is
+state-agnostic — it renders on/off via an injected ``is_active`` callable (the
+app wires this to the thread-effective state, not a plugin's global ``enabled``
+flag) — and a toggle applies via the app-provided ``apply`` callable, which
+writes a thread override and reconciles MCP + prompt-macro surfacing, so
+changes take effect without a restart.
+
+Mirrors the F17 :class:`~ziro_cli.tui.mcp_panel.McpPanel`: mutations run in a Textual
+worker (never the UI thread) and are marshalled onto the graph loop through a
+``submit`` callable handed in by the app. ``apply`` (also app-provided) performs
+the persist + hot-load; the panel only drives the table and refreshes it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Coroutine
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
+
+from textual import work
+from textual.app import ComposeResult
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.widgets import Button, DataTable, Static
+
+from ziro_cli.tui.theme import active
+
+if TYPE_CHECKING:
+    from ziro.plugins.models import Plugin
+
+Submit = Callable[[Coroutine[Any, Any, Any]], Awaitable[Any]]
+# apply(plugin_id, enabled) -> persists the flag + runs the live hot-load.
+Apply = Callable[[str, bool], Coroutine[Any, Any, None]]
+
+_DANGEROUS = frozenset({"shell_exec", "process_spawn", "permission_widen"})
+
+
+def _discovered_plugins() -> list["Plugin"]:
+    from ziro.plugins import discovery
+
+    return list(discovery.get_registry().plugins())
+
+
+class PluginPanel(ModalScreen[None]):
+    """Render + toggle discovered plugins. Dismisses with ``None`` (view-only)."""
+
+    BINDINGS = [
+        ("escape", "dismiss", "Close"),
+        ("e", "act(True)", "Enable"),
+        ("d", "act(False)", "Disable"),
+        ("space", "toggle_plugin", "Toggle"),
+        ("enter", "peek", "Info"),
+        ("f", "refresh", "Refresh"),
+    ]
+
+    def __init__(self, apply: Apply, submit: Submit,
+                 is_active: Callable[[str], bool] | None = None) -> None:
+        super().__init__()
+        self._apply = apply
+        self._submit = submit
+        self._is_active = is_active or (lambda pid: True)
+        self._busy: set[str] = set()  # plugin ids with an in-flight toggle
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(id="plugin-panel"):
+            yield Static("Plugins", id="plugin-title", classes="modal-title")
+            table: DataTable = DataTable(id="plugin-table", cursor_type="row")
+            table.add_columns("plugin", "state", "components", "grants", "trust")
+            yield table
+            yield Static("", id="plugin-detail")
+            yield Static(
+                "↑↓  select      E enable · D disable · Space toggle · "
+                "Enter info      F refresh · Esc close",
+                classes="modal-hint",
+            )
+            with Horizontal(id="plugin-actions"):
+                # No "Info" button: it overflowed the row (5 buttons wider than the
+                # panel → the row wrapped into a tall empty box). Info is reachable via
+                # Enter or clicking a row (both call action_peek).
+                yield Button("Enable", id="plugin-enable", variant="primary")
+                yield Button("Disable", id="plugin-disable")
+                yield Button("Refresh", id="plugin-refresh")
+                yield Button("Close", id="plugin-close")
+
+    def on_mount(self) -> None:
+        self._render_table()
+        self.query_one("#plugin-table", DataTable).focus()
+
+    # ---- rendering -------------------------------------------------------
+
+    def _render_table(self) -> None:
+        table = self.query_one("#plugin-table", DataTable)
+        cursor = table.cursor_coordinate
+        table.clear()
+        for p in _discovered_plugins():
+            table.add_row(*self._row_cells(p), key=p.id)
+        if table.row_count:
+            try:
+                table.cursor_coordinate = cursor
+            except Exception:  # noqa: BLE001 — out of range after a change
+                pass
+        self._render_detail()
+
+    def _row_cells(self, p: "Plugin") -> tuple[str, str, str, str, str]:
+        pal = active()
+        busy = p.id in self._busy
+        if busy:
+            state = f"[{pal.primary}]◐ …[/{pal.primary}]"
+        elif self._is_active(p.id):
+            state = f"[{pal.secondary}]● on[/{pal.secondary}]"
+        else:
+            state = f"[{pal.muted}]○ off[/{pal.muted}]"
+
+        counts: dict[str, int] = {}
+        grants: set[str] = set()
+        for c in p.components:
+            counts[c.kind] = counts.get(c.kind, 0) + 1
+            grants.update(g.kind for g in c.grants)
+        abbr = {"skill": "sk", "agent": "ag", "command": "cmd", "hook": "hk", "mcp_server": "mcp"}
+        comp = " ".join(f"{abbr.get(k, k)}{v}" for k, v in sorted(counts.items())) or "-"
+
+        dangerous = grants & _DANGEROUS
+        grant_cell = f"[{pal.error}]! {' '.join(sorted(dangerous))}[/{pal.error}]" if dangerous else "-"
+        trust_cell = self._trust_cell(p, bool(dangerous))
+        return (p.id, state, comp, grant_cell, trust_cell)
+
+    def _trust_cell(self, p: "Plugin", dangerous: bool) -> str:
+        if not dangerous:
+            return "[dim]-[/dim]"
+        from ziro.core import trust
+        from ziro.plugins import discovery
+
+        pal = active()
+        base = discovery._plugin_dir(p)
+        trusted = base is not None and trust.is_plugin_trusted(p.id, base)
+        return (f"[{pal.secondary}]trusted[/{pal.secondary}]" if trusted
+                else f"[{pal.error}]UNTRUSTED[/{pal.error}]")
+
+    def _selected(self) -> str | None:
+        table = self.query_one("#plugin-table", DataTable)
+        if table.row_count == 0:
+            return None
+        key = table.coordinate_to_cell_key(table.cursor_coordinate).row_key
+        return str(key.value) if key and key.value is not None else None
+
+    def _plugin(self, plugin_id: str) -> "Plugin | None":
+        return next((p for p in _discovered_plugins() if p.id == plugin_id), None)
+
+    def _render_detail(self) -> None:
+        detail = self.query_one("#plugin-detail", Static)
+        pid = self._selected()
+        p = self._plugin(pid) if pid else None
+        if p is None:
+            detail.update("")
+            return
+        ver = f" v{p.version}" if p.version else ""
+        extra = f": {p.description}" if p.description else ""
+        detail.update(f"[dim]{p.id}{ver}{extra}[/dim]")
+
+    # ---- actions ---------------------------------------------------------
+
+    def action_refresh(self) -> None:
+        self._render_table()
+
+    def action_toggle_plugin(self) -> None:
+        pid = self._selected()
+        p = self._plugin(pid) if pid else None
+        if p is not None:
+            self.action_act(not self._is_active(p.id))
+
+    def action_act(self, enable: bool) -> None:
+        pid = self._selected()
+        p = self._plugin(pid) if pid else None
+        if p is None or pid in self._busy or self._is_active(p.id) == enable:
+            return
+        self._busy.add(p.id)
+        self._render_table()  # show the spinner immediately
+        self._run_toggle(p.id, enable)
+
+    @work(exclusive=False)
+    async def _run_toggle(self, plugin_id: str, enable: bool) -> None:
+        try:
+            await self._submit(self._apply(plugin_id, enable))
+        except Exception as exc:  # noqa: BLE001 — never wedge the panel
+            self.app.bell()
+            self.query_one("#plugin-detail", Static).update(
+                f"[{active().error}]toggle failed:[/{active().error}] {exc}")
+        finally:
+            self._busy.discard(plugin_id)
+            self._render_table()
+
+    def action_peek(self) -> None:
+        pid = self._selected()
+        p = self._plugin(pid) if pid else None
+        if p is not None:
+            self.app.push_screen(PluginInfoModal(p))
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        self._render_detail()
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        self.action_peek()
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid == "plugin-close":
+            self.dismiss(None)
+        elif bid == "plugin-refresh":
+            self._render_table()
+        elif bid == "plugin-enable":
+            self.action_act(True)
+        elif bid == "plugin-disable":
+            self.action_act(False)
+
+
+class PluginInfoModal(ModalScreen[None]):
+    """Scrollable consent manifest + component list for one plugin."""
+
+    BINDINGS = [("escape", "dismiss", "Back"), ("enter", "dismiss", "Back")]
+
+    def __init__(self, plugin: "Plugin") -> None:
+        super().__init__()
+        self._plugin = plugin
+
+    def compose(self) -> ComposeResult:
+        from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+        p = self._plugin
+        manifest = render_consent_manifest(build_consent_manifest(p))
+        with Vertical(id="plugin-info"):
+            yield Static(p.id, id="plugin-info-title", classes="modal-title")
+            with VerticalScroll(id="plugin-info-list"):
+                yield Static(manifest, classes="tool-entry")
+                for c in p.components:
+                    grants = " ".join(g.kind for g in c.grants)
+                    tail = f"  [dim]! {grants}[/dim]" if grants else ""
+                    yield Static(f"[dim]{c.kind}[/dim]  {c.name}{tail}", classes="tool-entry")
+            yield Static("↑↓ · PgUp/PgDn  scroll      Esc  back", classes="modal-hint")
+            with Horizontal(classes="modal-actions"):
+                yield Button("Back", id="plugin-info-close", variant="primary")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(None)

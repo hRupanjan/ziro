@@ -4,7 +4,7 @@ Fully offline: no real LLM, graph, or network.
 
 Covered:
 - ``_build_parser`` (main.py): ``--mode`` flag, default ``""``.
-- ``_mode`` handler (app/commands/builtins.py) — mirrors test_thinking.py's
+- ``_mode`` handler (ziro_cli/commands/builtins.py) — mirrors test_thinking.py's
   ``_think`` handler tests: bare prints current + list, valid switches (no
   rebuild — a plain ``set_mode``, unlike /think/model which queue
   ``pending_coro``), unknown errors, mode-free agent gets a one-line hint.
@@ -33,14 +33,14 @@ def _modes(names: list[str], default: str | None = None, enabled: bool = True) -
 
 
 def test_build_parser_mode_default_empty():
-    from app.main import _build_parser
+    from ziro_cli.main import _build_parser
 
     args = _build_parser().parse_args([])
     assert args.mode == ""
 
 
 def test_build_parser_mode_flag_parses():
-    from app.main import _build_parser
+    from ziro_cli.main import _build_parser
 
     args = _build_parser().parse_args(["--mode", "plan"])
     assert args.mode == "plan"
@@ -72,7 +72,7 @@ class _ModeSession:
 
 
 def test_mode_bare_no_modes_prints_hint():
-    from app.commands.builtins import _mode
+    from ziro_cli.commands.builtins import _mode
 
     sess = _ModeSession(ModesConfig(enabled=False))
     console = _FakeConsole()
@@ -83,7 +83,7 @@ def test_mode_bare_no_modes_prints_hint():
 
 
 def test_mode_arg_rejected_when_no_modes():
-    from app.commands.builtins import _mode
+    from ziro_cli.commands.builtins import _mode
 
     sess = _ModeSession(ModesConfig(enabled=False))
     console = _FakeConsole()
@@ -93,7 +93,7 @@ def test_mode_arg_rejected_when_no_modes():
 
 
 def test_mode_bare_prints_current_and_list():
-    from app.commands.builtins import _mode
+    from ziro_cli.commands.builtins import _mode
 
     sess = _ModeSession(_modes(["normal", "plan", "auto"]), mode="plan")
     console = _FakeConsole()
@@ -106,7 +106,7 @@ def test_mode_bare_prints_current_and_list():
 
 
 def test_mode_valid_switches_immediately_no_rebuild():
-    from app.commands.builtins import _mode
+    from ziro_cli.commands.builtins import _mode
 
     sess = _ModeSession(_modes(["normal", "plan", "auto"]), mode="normal")
     console = _FakeConsole()
@@ -120,7 +120,7 @@ def test_mode_valid_switches_immediately_no_rebuild():
 
 
 def test_mode_unknown_name_errors_and_does_not_switch():
-    from app.commands.builtins import _mode
+    from ziro_cli.commands.builtins import _mode
 
     sess = _ModeSession(_modes(["normal", "plan"]), mode="normal")
     console = _FakeConsole()
@@ -132,8 +132,8 @@ def test_mode_unknown_name_errors_and_does_not_switch():
 
 
 def test_mode_registered_interactive_only_and_safe_while_busy():
-    from app.commands.builtins import SAFE_WHILE_BUSY_COMMANDS, register_builtins
-    from app.commands.registry import CommandRegistry
+    from ziro_cli.commands.builtins import SAFE_WHILE_BUSY_COMMANDS, register_builtins
+    from ziro_cli.commands.registry import CommandRegistry
 
     reg = CommandRegistry()
     register_builtins(reg)
@@ -160,8 +160,8 @@ def _sandbox_index(monkeypatch, tmp_path) -> None:
 def test_mode_command_against_real_chat_session(monkeypatch, tmp_path):
     from dataclasses import dataclass
 
-    from app.commands.builtins import _mode
-    from app.commands.session import ChatSession
+    from ziro_cli.commands.builtins import _mode
+    from ziro_cli.commands.session import ChatSession
 
     _sandbox_index(monkeypatch, tmp_path)
 

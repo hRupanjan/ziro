@@ -80,7 +80,7 @@ def test_stale_cache_refetches(tmp_path, monkeypatch):
 
 
 def test_upgrade_argv_targets_shared_index(monkeypatch):
-    from app.cli import upgrade
+    from ziro_cli.cli import upgrade
 
     argv = upgrade.upgrade_argv()
     assert argv[:5] == [__import__("sys").executable, "-m", "pip", "install", "--upgrade"]
@@ -95,6 +95,7 @@ def test_upgrade_argv_targets_shared_index(monkeypatch):
     assert links == [
         "https://test.pypi.org/simple/ziro/",
         "https://test.pypi.org/simple/ziro-core/",
+        "https://test.pypi.org/simple/ziro-cli/",
     ]
     # A custom release host serves our pages from that host, not TestPyPI.
     monkeypatch.setattr(upgrade, "PYPI_HOST", "pypi.example.com")

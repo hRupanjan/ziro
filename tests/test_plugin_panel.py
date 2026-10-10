@@ -11,7 +11,7 @@ from typing import Any
 
 
 def _styles_path() -> str:
-    import app.tui.app as tui_app
+    import ziro_cli.tui.app as tui_app
 
     return str(Path(tui_app.__file__).with_name("styles.tcss"))
 
@@ -45,7 +45,7 @@ def _make_host(apply, submit, is_active=None):
     from textual.app import App, ComposeResult
     from textual.widgets import Static
 
-    from app.tui.plugin_panel import PluginPanel
+    from ziro_cli.tui.plugin_panel import PluginPanel
 
     class Host(App):
         CSS_PATH = _styles_path()
@@ -147,7 +147,7 @@ async def test_toggle_noop_when_already_in_state(monkeypatch):
 async def test_enter_opens_info_modal(monkeypatch):
     from textual.widgets import DataTable
 
-    from app.tui.plugin_panel import PluginInfoModal
+    from ziro_cli.tui.plugin_panel import PluginInfoModal
 
     _patch_registry(monkeypatch, [_plugin("acme/foo", enabled=True, dangerous=True)])
 

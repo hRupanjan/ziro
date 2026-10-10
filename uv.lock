@@ -18,6 +18,7 @@ resolution-markers = [
 [manifest]
 members = [
     "ziro",
+    "ziro-cli",
     "ziro-core",
 ]
 overrides = [{ name = "rich", specifier = "~=15.0.0" }]
@@ -6131,11 +6132,7 @@ wheels = [
 name = "ziro"
 source = { editable = "." }
 dependencies = [
-    { name = "httpx" },
-    { name = "loguru" },
-    { name = "python-dotenv" },
-    { name = "rich" },
-    { name = "textual" },
+    { name = "ziro-cli" },
     { name = "ziro-core" },
 ]
 
@@ -6182,11 +6179,7 @@ voice-local = [
 
 [package.metadata]
 requires-dist = [
-    { name = "httpx", specifier = "~=0.28.1" },
-    { name = "loguru", specifier = "~=0.7.3" },
-    { name = "python-dotenv", specifier = "~=1.2.2" },
-    { name = "rich", specifier = "~=15.0.0" },
-    { name = "textual", specifier = "~=8.2.7" },
+    { name = "ziro-cli", editable = "packages/ziro-cli" },
     { name = "ziro-core", editable = "packages/ziro-core" },
     { name = "ziro-core", extras = ["all"], marker = "extra == 'all'", editable = "packages/ziro-core" },
     { name = "ziro-core", extras = ["guardrails-local"], marker = "extra == 'guardrails-local'", editable = "packages/ziro-core" },
@@ -6222,6 +6215,28 @@ voice-local = [
     { name = "faster-whisper", specifier = "~=1.2.1" },
     { name = "piper-tts", specifier = ">=1.4.2,<1.9.0" },
     { name = "sounddevice", specifier = "~=0.5.5" },
+]
+
+[[package]]
+name = "ziro-cli"
+source = { editable = "packages/ziro-cli" }
+dependencies = [
+    { name = "httpx" },
+    { name = "loguru" },
+    { name = "python-dotenv" },
+    { name = "rich" },
+    { name = "textual" },
+    { name = "ziro-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "httpx", specifier = "~=0.28.1" },
+    { name = "loguru", specifier = "~=0.7.3" },
+    { name = "python-dotenv", specifier = "~=1.2.2" },
+    { name = "rich", specifier = "~=15.0.0" },
+    { name = "textual", specifier = "~=8.2.7" },
+    { name = "ziro-core", editable = "packages/ziro-core" },
 ]
 
 [[package]]

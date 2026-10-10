@@ -22,7 +22,7 @@
 #   ZIRO_HOME         install root            (default ~/.ziro)
 #   ZIRO_BIN_DIR      where the shim goes     (default ~/.local/bin)
 #   ZIRO_VERSION      pin a version           (default: latest)
-#   ZIRO_INDEX_URL    serves ziro + ziro-core (default https://test.pypi.org/simple/)
+#   ZIRO_INDEX_URL    serves ziro + members (default https://test.pypi.org/simple/)
 #   ZIRO_EXTRA_INDEX  serves every dependency (default https://pypi.org/simple/)
 #                     A private mirror must be set as both.
 #   ZIRO_PYTHON       force a specific python interpreter
@@ -211,22 +211,24 @@ main() {
   spy="$(venv_exe "$sbin" python)" || die "the environment looks broken: no interpreter in $sbin"
 
   step "Installing ziro"
-  # A pinned version pins ziro-core too: the ziro wheel requires it unversioned,
-  # so the resolver would otherwise pair it with the newest one on either index.
+  # A pinned version pins ziro-core and ziro-cli too: the ziro wheel requires them
+  # unversioned, so the resolver would otherwise pair it with the newest ones on
+  # either index.
   local spec=(ziro)
-  [ -n "$ZIRO_VERSION" ] && spec=("ziro==$ZIRO_VERSION" "ziro-core==$ZIRO_VERSION")
+  [ -n "$ZIRO_VERSION" ] && spec=("ziro==$ZIRO_VERSION" "ziro-core==$ZIRO_VERSION" "ziro-cli==$ZIRO_VERSION")
 
   "$spy" -m pip install --upgrade --quiet --disable-pip-version-check pip \
     || warn "could not upgrade pip in the environment; continuing"
 
   # TestPyPI does not mirror third-party dependencies, so prod PyPI is the only
-  # index and TestPyPI contributes just our two project pages. Adding it as a
+  # index and TestPyPI contributes just our own project pages. Adding it as a
   # full index would let anyone who squats a dependency name there (TestPyPI
   # uploads are unreviewed) win the resolve with a higher version. This matches
-  # what `ziro upgrade` does (app/cli/upgrade.py).
+  # what `ziro upgrade` does (ziro_cli/cli/upgrade.py).
   local own="${ZIRO_INDEX_URL%/}"
   local index_args=(--index-url "$ZIRO_EXTRA_INDEX"
-                    --find-links "$own/ziro/" --find-links "$own/ziro-core/")
+                    --find-links "$own/ziro/" --find-links "$own/ziro-core/"
+                    --find-links "$own/ziro-cli/")
   if ! "$spy" -m pip install --disable-pip-version-check \
       "${index_args[@]}" \
       "${spec[@]}"; then

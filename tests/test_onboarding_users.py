@@ -11,14 +11,14 @@ def user_home(tmp_path, monkeypatch):
 
 
 def test_empty_registry(user_home):
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
 
     assert users.list_users() == []
     assert users.last_user() is None
 
 
 def test_touch_creates_stamps_and_sets_last(user_home):
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
 
     users.touch_user("ribhu")
     users.touch_user("alex")
@@ -29,7 +29,7 @@ def test_touch_creates_stamps_and_sets_last(user_home):
 
 
 def test_touch_rejects_invalid_id(user_home):
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
 
     for bad in ("", "a b", "x" * 65, "sp/ash", "dot.dot", "ribhu\n", "a\n"):
         with pytest.raises(ValueError):
@@ -37,7 +37,7 @@ def test_touch_rejects_invalid_id(user_home):
 
 
 def test_validate_and_suggest(user_home, monkeypatch):
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
 
     assert users.validate_user_id("A-b_9")
     assert not users.validate_user_id("no way")
@@ -46,7 +46,7 @@ def test_validate_and_suggest(user_home, monkeypatch):
 
 
 def test_corrupt_registry_treated_as_empty(user_home):
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
 
     users.users_path().parent.mkdir(parents=True, exist_ok=True)
     users.users_path().write_text("[]", encoding="utf-8")  # wrong shape
@@ -56,7 +56,7 @@ def test_corrupt_registry_treated_as_empty(user_home):
 
 
 def test_last_flavour_roundtrip(user_home):
-    from app.onboarding import users
+    from ziro_cli.onboarding import users
 
     users.touch_user("u")
     assert users.last_flavour("u") is None

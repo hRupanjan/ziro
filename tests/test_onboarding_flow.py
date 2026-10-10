@@ -15,7 +15,7 @@ def iso(tmp_path, monkeypatch):
 
 
 def _state(**kw):
-    from app.onboarding.flow import FlowState
+    from ziro_cli.onboarding.flow import FlowState
 
     base = dict(user_flag=None, agent_flag=None, thread_flag=None,
                 setup_forced=False, key_present=True, user_id=None,
@@ -26,7 +26,7 @@ def _state(**kw):
 
 
 def test_matrix():
-    from app.onboarding.flow import Step, compute_steps
+    from ziro_cli.onboarding.flow import Step, compute_steps
 
     # first run, nothing anywhere → wizard then user (thread/agent wait on user)
     assert compute_steps(_state(key_present=False)) == [Step.WIZARD, Step.USER]
@@ -50,8 +50,8 @@ def test_matrix():
 
 
 def test_build_initial_state_resolves_flags_and_last_user(iso):
-    from app.onboarding import users
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import users
+    from ziro_cli.onboarding.flow import build_initial_state
 
     s = build_initial_state(user_flag="cli-user", agent_flag=None, thread_flag=None)
     assert s.user_id == "cli-user"          # flag applied + registry touched
@@ -62,8 +62,8 @@ def test_build_initial_state_resolves_flags_and_last_user(iso):
 
 
 def test_apply_thread_choice_resolves_agent_from_index(iso):
-    from app.onboarding import threads_index as ti
-    from app.onboarding.flow import apply_thread_choice
+    from ziro_cli.onboarding import threads_index as ti
+    from ziro_cli.onboarding.flow import apply_thread_choice
 
     ti.record_turn("u_researcher_aaaa0001", "u", "researcher", "hi")
     s = _state(user_id="u", thread_count=1)
@@ -76,7 +76,7 @@ def test_apply_thread_choice_resolves_agent_from_index(iso):
 
 
 def test_finalize_defaults_agent(iso):
-    from app.onboarding.flow import finalize
+    from ziro_cli.onboarding.flow import finalize
 
     user, flavour, agent, thread = finalize(_state(user_id="u"))
     assert user == "u" and thread is None and flavour is None
@@ -84,7 +84,7 @@ def test_finalize_defaults_agent(iso):
 
 
 def test_flavour_step_inserted_after_user_when_multiple(iso):
-    from app.onboarding.flow import Step, FlowState, compute_steps
+    from ziro_cli.onboarding.flow import Step, FlowState, compute_steps
 
     s = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
                   key_present=True, user_id="u", flavour=None, flavour_count=3)
@@ -101,7 +101,7 @@ def test_flavour_step_inserted_after_user_when_multiple(iso):
 def test_flavour_forced_shows_step_even_when_resolved(iso):
     """`ziro flavour` (flavour_forced) re-opens the picker for a returning user
     who already has a remembered flavour; once answered (flag cleared) it's gone."""
-    from app.onboarding.flow import Step, FlowState, compute_steps
+    from ziro_cli.onboarding.flow import Step, FlowState, compute_steps
 
     s = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
                   key_present=True, user_id="u", flavour="chat", flavour_count=3,
@@ -117,7 +117,7 @@ def test_flavour_forced_shows_step_even_when_resolved(iso):
 
 
 def test_build_initial_state_threads_flavour_forced(iso):
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding.flow import build_initial_state
 
     s = build_initial_state(user_flag="u", agent_flag=None, thread_flag=None,
                             flavour_forced=True)
@@ -125,7 +125,7 @@ def test_build_initial_state_threads_flavour_forced(iso):
 
 
 def test_finalize_returns_flavour(iso):
-    from app.onboarding.flow import FlowState, finalize
+    from ziro_cli.onboarding.flow import FlowState, finalize
 
     s = FlowState(user_flag=None, agent_flag=None, thread_flag=None,
                   key_present=True, user_id="u", flavour="chat", agent_id="default")
@@ -138,7 +138,7 @@ def test_apply_flavour_choice_activates_and_refreshes_agent_count(iso):
     policy overlays/agent filtering see it) and refreshes agent_count to that
     flavour's OWN member-agent count, not the full agent tally."""
     from ziro.core import flavour_runtime as fr
-    from app.onboarding.flow import apply_flavour_choice
+    from ziro_cli.onboarding.flow import apply_flavour_choice
 
     s = _state(user_id="u", agent_count=5)  # pretend the unfiltered tally was 5
     apply_flavour_choice(s, "research")
@@ -152,7 +152,7 @@ def test_apply_flavour_choice_scopes_thread_count(iso):
     to that flavour's OWN threads — a thread recorded under a different
     flavour must not count, so the THREAD step is never offered/skipped on a
     stale, unfiltered tally."""
-    from app.onboarding.flow import apply_flavour_choice
+    from ziro_cli.onboarding.flow import apply_flavour_choice
     from ziro.state.threads_index import record_turn
 
     record_turn("u_default_aaaa0001", "u", "default", "hi", flavour="chat")
@@ -168,7 +168,7 @@ def test_apply_flavour_choice_persists_last_flavour(iso):
     user skips the flavour step. Previously only the in-chat /flavour command
     persisted it, so ``apply_flavour_choice`` (the launch-flow path) re-asked
     every time."""
-    from app.onboarding.flow import apply_flavour_choice
+    from ziro_cli.onboarding.flow import apply_flavour_choice
     from ziro.state.users import last_flavour
 
     s = _state(user_id="u")
@@ -179,7 +179,7 @@ def test_apply_flavour_choice_persists_last_flavour(iso):
 def test_apply_flavour_choice_skips_persist_without_user(iso):
     """Guard: no user id ⇒ nothing to key the pref on (build_initial_state can
     apply a flavour flag before a user is resolved) — must not raise."""
-    from app.onboarding.flow import apply_flavour_choice
+    from ziro_cli.onboarding.flow import apply_flavour_choice
 
     s = _state(user_id=None)
     apply_flavour_choice(s, "research")  # no user ⇒ no persist, no crash
@@ -189,7 +189,7 @@ def test_apply_flavour_choice_skips_persist_without_user(iso):
 def test_back_sentinel_is_a_stable_string():
     """B2: pin the exact value — screens/console prompts and the flow
     controller/console loop must all agree on this literal."""
-    from app.onboarding.flow import BACK
+    from ziro_cli.onboarding.flow import BACK
 
     assert BACK == "__back__"
 
@@ -199,7 +199,7 @@ def test_build_initial_state_rejects_invalid_user_flag(iso, capsys):
     propagate touch_user's raw ValueError as a traceback on both interactive
     call sites. build_initial_state must validate BEFORE applying and fail
     fast with a clean stderr message + exit code 1."""
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding.flow import build_initial_state
 
     with pytest.raises(SystemExit) as exc:
         build_initial_state(user_flag="john.doe", agent_flag=None, thread_flag=None)
