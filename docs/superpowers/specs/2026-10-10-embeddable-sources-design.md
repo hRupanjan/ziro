@@ -556,7 +556,7 @@ use.
 | M2 ceiling placement | at spawn, F06-aware, all sources (5.3) |
 | M3 queue durability | split paths, strong ref until terminal (3.2) |
 | M4 text-backed profiles | `AgentDefinition`, `ProfileLike` (2.2) |
-| M5 trust gate | `DirectorySource` re-applies it; provenance documented (5.4) |
+| M5 trust gate | provenance documented (5.4); gate mechanism superseded by round 2 N7 |
 | M6 layout vs shorthand | `DirectorySource(layout=)` (2.1) |
 | m1-m12, nits | fixed inline (2.1, 2.2, 2.4, 3.1, 3.3, 4.1-4.5, 5.1, non-goals) |
 
