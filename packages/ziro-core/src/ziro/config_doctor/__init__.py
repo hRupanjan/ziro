@@ -40,7 +40,7 @@ def _quiet() -> Iterator[None]:
 
 def run_doctor(*, extra_checks: Iterable[Callable[[], tuple[int, list[Issue]]]] = ()) -> Report:
     """Check every config file Ziro reads. ``extra_checks`` each return
-    ``(files checked, issues)`` (the CLI adds themes, which live in ``app/``)."""
+    ``(files checked, issues)`` (the CLI adds themes, which live in ``ziro_cli``)."""
     from ziro.config_doctor.checks import CHECKS, Context, check_registry_default, dedupe
     from ziro.config_doctor.discover import discover
 

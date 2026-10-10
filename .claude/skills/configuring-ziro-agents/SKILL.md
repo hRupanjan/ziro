@@ -96,16 +96,16 @@ permissions or spawn shell/stdio-MCP. The app-level `resources` block is likewis
 ignored from an untrusted project. See `authoring-agents.md`.
 
 ### Commands differ by setup
-The `python -m app.cli.*` / `python -m app.main` forms below work only in a
+The `python -m ziro_cli.cli.*` / `python -m ziro_cli.main` forms below work only in a
 **source checkout**. On an **installed** Ziro (pipx/pip) use the console scripts:
 
 | Action | Source checkout | Installed Ziro |
 |---|---|---|
-| Manage agents | `python -m app.cli.manage_agents <cmd>` | `ziro agents <cmd>` (or `manage-agents <cmd>`) |
-| Single-shot turn | `python -m app.cli.chat_once …` | `ziro-once …` |
-| Launch chat | `python -m app.main --user … [--agent …]` | `ziro --user … [--agent …]` |
-| Wizard / plugins | `python -m app.main setup` / `… plugin …` | `ziro setup` / `ziro plugin …` |
-| Check config | `python -m app.main config doctor` | `ziro config doctor` |
+| Manage agents | `python -m ziro_cli.cli.manage_agents <cmd>` | `ziro agents <cmd>` (or `manage-agents <cmd>`) |
+| Single-shot turn | `python -m ziro_cli.cli.chat_once …` | `ziro-once …` |
+| Launch chat | `python -m ziro_cli.main --user … [--agent …]` | `ziro --user … [--agent …]` |
+| Wizard / plugins | `python -m ziro_cli.main setup` / `… plugin …` | `ziro setup` / `ziro plugin …` |
+| Check config | `python -m ziro_cli.main config doctor` | `ziro config doctor` |
 
 Below, recipes use the source-checkout spelling; translate via this table for an
 installed Ziro. (Agent management by hand — editing `~/.ziro/agents/…` — always
@@ -185,7 +185,7 @@ Full schema for each → `config-files-reference.md`.
 
 ### Create a new agent (CLI, fastest)
 ```bash
-python -m app.cli.manage_agents add my-agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
 # scaffolds a full agent folder seeded from `default`; then edit what you want
 ```
 On an installed Ziro without that CLI, create the folder by hand — see
@@ -211,7 +211,7 @@ persona:
 
 ### Change model / provider
 ```bash
-python -m app.cli.manage_agents set-model my-agent <model|none>   # model only
+python -m ziro_cli.cli.manage_agents set-model my-agent <model|none>   # model only
 ```
 Or hand-edit `meta.yaml`. **A model id must match its provider's naming** (they're
 a coupled pair):
@@ -342,16 +342,16 @@ These are larger — full instructions in `authoring-agents.md`:
 
 ### Make default / enable / disable an agent
 ```bash
-python -m app.cli.manage_agents set-default my-agent
-python -m app.cli.manage_agents enable|disable my-agent
+python -m ziro_cli.cli.manage_agents set-default my-agent
+python -m ziro_cli.cli.manage_agents enable|disable my-agent
 ```
 
 ## Verify your change worked
 
 ```bash
 ziro config doctor                                   # every config problem: file, line, effect (exit 1 on errors)
-python -m app.cli.manage_agents list                 # agents + on/off + model
-python -m app.cli.chat_once --user test --agent my-agent --message "hi"   # one real turn (JSON)
+python -m ziro_cli.cli.manage_agents list                 # agents + on/off + model
+python -m ziro_cli.cli.chat_once --user test --agent my-agent --message "hi"   # one real turn (JSON)
 ```
 - `ziro config doctor` finds the project from the current folder (`--project DIR`
   for another one, `--json` for scripts). It is read-only. Treat every **error** as

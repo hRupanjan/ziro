@@ -45,7 +45,7 @@ is the default and gives you access to most models with one key.
     the first run does not stall on downloads.
 
     ```bash
-    python -m app.cli.startup
+    python -m ziro_cli.cli.startup
     ```
 
     See [Installation](/installation) for exactly what this fetches.
@@ -146,26 +146,26 @@ pickers; they resolve `--user` (or the last remembered user) and fail fast with 
 clear message if nothing is configured.
 
 ```bash
-python -m app.main --user alice -p "Summarize what you remember about me"
+python -m ziro_cli.main --user alice -p "Summarize what you remember about me"
 ```
 
 That prints the reply text and nothing else. Add `--json` for a machine-readable
 line instead:
 
 ```bash
-python -m app.main --user alice -p "Summarize what you remember about me" --json
+python -m ziro_cli.main --user alice -p "Summarize what you remember about me" --json
 ```
 
 `chat_once` is the dedicated single-shot entry point with the same JSON contract:
 
 ```bash
-python -m app.cli.chat_once --user alice --message "Hello"
+python -m ziro_cli.cli.chat_once --user alice --message "Hello"
 ```
 
 Pin a specific agent for the run:
 
 ```bash
-python -m app.cli.chat_once --user alice --agent researcher --message "Hello"
+python -m ziro_cli.cli.chat_once --user alice --agent researcher --message "Hello"
 ```
 
 <Warning>
@@ -178,10 +178,10 @@ blocks waiting for a human. Plan permissions accordingly. See
 ## Useful launch flags
 
 ```bash
-python -m app.main --user alice --agent researcher    # start with a specific agent
-python -m app.main --user alice --flavour research    # scope to a flavour
-python -m app.main --user alice --thread <THREAD_ID>  # resume a conversation
-python -m app.main --user alice --no-tui              # plain rich REPL instead of the TUI
+python -m ziro_cli.main --user alice --agent researcher    # start with a specific agent
+python -m ziro_cli.main --user alice --flavour research    # scope to a flavour
+python -m ziro_cli.main --user alice --thread <THREAD_ID>  # resume a conversation
+python -m ziro_cli.main --user alice --no-tui              # plain rich REPL instead of the TUI
 ```
 
 The full flag surface is on the [CLI reference](/reference/cli).

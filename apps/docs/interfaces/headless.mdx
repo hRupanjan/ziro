@@ -8,7 +8,7 @@ keywords: ["headless", "json", "chat_once", "automation", "scripting"]
 This page will cover running Ziro without an interactive session: `-p "message"`
 for one turn of plain-text output, a bare `-p` reading the message from stdin, and
 `--json` for the machine-readable line. The JSON contract is the same one
-`python -m app.cli.chat_once` emits, so a script can move between the two without
+`python -m ziro_cli.cli.chat_once` emits, so a script can move between the two without
 changing its parser. Headless runs never open the setup wizard or the session
 pickers: the user resolves from `--user` or the last-used user, and a missing
 user or missing API key fails fast to stderr with a pointer at `ziro setup`.

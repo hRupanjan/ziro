@@ -206,10 +206,10 @@ ziro plugin marketplace add acme https://github.com/acme/marketplace.git
 ziro plugin install acme:some-plugin
 ziro plugin list
 
-python -m app.cli.manage_agents list
-python -m app.cli.manage_agents add my-agent --name "My Agent"
-python -m app.cli.manage_agents set-model my-agent anthropic/claude-sonnet-4-5
-python -m app.cli.manage_agents add-subagent my-scout --namespaces rag --skills deep-research
+python -m ziro_cli.cli.manage_agents list
+python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents set-model my-agent anthropic/claude-sonnet-4-5
+python -m ziro_cli.cli.manage_agents add-subagent my-scout --namespaces rag --skills deep-research
 ```
 
 Agents resolve their config **most-specific-first** across three roots:

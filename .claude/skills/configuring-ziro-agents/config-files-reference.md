@@ -152,7 +152,7 @@ output_rules:
 Backend types: `regex_injection` (zero-dep patterns), `local_classifier` (HF ML),
 `presidio` (PII), `llama_guard` (content safety, GGUF), `openai` (LLM judge).
 Multiple backends run concurrently; first block in declaration order wins. Local
-models need `python -m app.cli.startup` to download. `fail_open: true` = allow if
+models need `python -m ziro_cli.cli.startup` to download. `fail_open: true` = allow if
 the backend errors; `false` = block on error.
 
 ---
@@ -535,7 +535,7 @@ max_tts_chars: 4000
 speak_refusals: true
 fail_open: true                # a voice error degrades to text, never blocks the turn
 ```
-Also run `uv sync --group voice-local` + `python -m app.cli.startup` for the
+Also run `uv sync --group voice-local` + `python -m ziro_cli.cli.startup` for the
 local models.
 
 ---

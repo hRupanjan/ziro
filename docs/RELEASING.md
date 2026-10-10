@@ -1,9 +1,10 @@
-# Releasing `ziro` + `ziro-core`
+# Releasing `ziro`, `ziro-core` and `ziro-cli`
 
-Every release publishes **two packages in lockstep** from the same `v*` tag:
-`ziro` (the CLI/TUI frontend) and `ziro-core` (the engine SDK, `pip install
-ziro-core`). The `ziro` wheel **depends on** `ziro-core`, so the core publish
-is mandatory — never skip it. Version is **derived
+Every release publishes **three packages in lockstep** from the same `v*` tag:
+`ziro` (a code-free meta-package that owns the console scripts), `ziro-core`
+(the engine SDK, `pip install ziro-core`) and `ziro-cli` (the CLI/TUI
+front-end). The `ziro` wheel **depends on** both members, so every publish is
+mandatory; never skip one. Version is **derived
 from the git tag** (hatch-vcs) — no manual `pyproject.toml` bump. Publishing uses
 **PyPI Trusted Publishing** (OIDC): GitHub Actions proves its identity to PyPI, so
 there are **no API tokens stored anywhere**.
@@ -44,13 +45,13 @@ project on first publish.
 | Workflow name | `release.yml` |
 | Environment name | `pypi` |
 
-**ziro-core** (one-time, same page) — repeat *Add a pending publisher* with the
-identical Owner/Repository/Workflow/Environment values but
-**PyPI Project Name = `ziro-core`**. Each PyPI project needs its own publisher
-entry even though they share one workflow.
+**ziro-core** and **ziro-cli** (one-time, same page) — repeat *Add a pending
+publisher* with the identical Owner/Repository/Workflow/Environment values but
+**PyPI Project Name = `ziro-core`**, then again with **`ziro-cli`**. Each PyPI
+project needs its own publisher entry even though they share one workflow.
 
-**TestPyPI** → https://test.pypi.org/manage/account/publishing/ → same two
-entries (`ziro` and `ziro-core`), but **Environment name = `testpypi`**.
+**TestPyPI** → https://test.pypi.org/manage/account/publishing/ → same three
+entries (`ziro`, `ziro-core` and `ziro-cli`), but **Environment name = `testpypi`**.
 
 That's it — no secrets to paste. OIDC handles auth.
 
@@ -75,11 +76,11 @@ git push origin v0.2.0
 ```
 
 **Smoke-test from TestPyPI.** TestPyPI has no torch/langchain, so deps resolve
-from real PyPI. Take only our two project pages from TestPyPI (`--find-links`),
+from real PyPI. Take only our own project pages from TestPyPI (`--find-links`),
 never the whole index: TestPyPI uploads are unreviewed, and with it as an index
-anyone squatting a dependency name there wins the resolve. Pin `ziro-core` along
-with `ziro`: the `ziro` wheel requires it unversioned, so pinning `ziro` alone can
-pair it with a newer `ziro-core` from prod PyPI.
+anyone squatting a dependency name there wins the resolve. Pin `ziro-core` and
+`ziro-cli` along with `ziro`: the `ziro` wheel requires them unversioned, so
+pinning `ziro` alone can pair it with newer members from prod PyPI.
 
 ```bash
 # managed install (from the install script): builds beside the live version
@@ -88,7 +89,7 @@ ziro upgrade --rollback            # back to the previous version
 
 # or side by side with a stable install, as `ziro-beta`
 pipx install --suffix=-beta --pip-args="--find-links https://test.pypi.org/simple/ziro/ \
-  --find-links https://test.pypi.org/simple/ziro-core/" ziro==0.2.0 ziro-core==0.2.0
+  --find-links https://test.pypi.org/simple/ziro-core/   --find-links https://test.pypi.org/simple/ziro-cli/"   ziro==0.2.0 ziro-core==0.2.0 ziro-cli==0.2.0
 ziro-beta --help
 pipx uninstall ziro-beta
 ```

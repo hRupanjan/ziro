@@ -5,7 +5,7 @@ discovery roots and it appears in `/theme` automatically — no code change.
 
 ## Discovery roots (later overrides earlier by `name`)
 
-1. `app/tui/themes/` — bundled with the app (this folder)
+1. `ziro_cli/tui/themes/`: bundled with the CLI (this folder)
 2. `./themes/` — project-local, share by committing to the repo
 3. `~/.ziro/themes/` — personal, applies across projects
 
@@ -33,7 +33,7 @@ Hex values must be quoted (YAML reads an unquoted `#...` as a comment).
 
 - `/theme` — list available themes (current marked `→`)
 - `/theme dracula` — switch live (TUI and REPL); the choice persists across restarts
-- `python -m app.main --user <id> --theme dracula` — launch in a theme (overrides the
+- `python -m ziro_cli.main --user <id> --theme dracula` — launch in a theme (overrides the
   saved preference for that launch)
 
 The chosen theme is remembered in `./data/ui_prefs.json`.

@@ -1,5 +1,5 @@
 """Build every published config schema except the TUI theme (that model lives in
-``app/`` and is added by ``ziro schema``)."""
+``ziro_cli`` and is added by ``ziro schema``)."""
 from __future__ import annotations
 
 import re

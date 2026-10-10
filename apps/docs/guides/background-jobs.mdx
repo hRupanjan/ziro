@@ -15,9 +15,9 @@ graph as an interactive turn.
 Submitting and polling go through the headless CLI:
 
 ```bash
-python -m app.cli.chat_once --user <USER_ID> --agent <AGENT_ID> --message "<MSG>" --submit
-python -m app.cli.chat_once --user <USER_ID> --status <JOB_ID>
-python -m app.cli.chat_once --user <USER_ID> --status all
+python -m ziro_cli.cli.chat_once --user <USER_ID> --agent <AGENT_ID> --message "<MSG>" --submit
+python -m ziro_cli.cli.chat_once --user <USER_ID> --status <JOB_ID>
+python -m ziro_cli.cli.chat_once --user <USER_ID> --status all
 ```
 
 The page will cover the per-agent `queue` section of `settings.yaml` (was

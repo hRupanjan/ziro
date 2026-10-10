@@ -1,7 +1,7 @@
 """``ziro config doctor``: find and explain problems in Ziro's config files.
 
 The engine is ``ziro.config_doctor``; this adds the theme check (themes live in
-``app/``), the report renderer and the exit code (0 clean or warnings only,
+``ziro_cli``), the report renderer and the exit code (0 clean or warnings only,
 1 on any error, 2 on a usage error).
 """
 from __future__ import annotations

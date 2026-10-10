@@ -12,7 +12,6 @@ on:
     paths:
       - '**/*.py'
       # agent/flavour/policy YAML is asserted on by the suite, so it counts as source
-      - 'app/**/*.yaml'
       - 'packages/**/*.yaml'
       - 'packages/**/skills/**'
       - '**/pyproject.toml'
@@ -23,7 +22,6 @@ on:
     branches: [master]
     paths:
       - '**/*.py'
-      - 'app/**/*.yaml'
       - 'packages/**/*.yaml'
       - 'packages/**/skills/**'
       - '**/pyproject.toml'

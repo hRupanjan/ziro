@@ -1,121 +1,70 @@
 # Folder Architecture
 
-Target repository layout and the rationale behind it. The migration is automated
-by `migrate_to_app.sh` (run it from the repo root in a normal shell).
+The Python side is a `uv` workspace (`[tool.uv.workspace] members = ["packages/*"]`).
+Each member is its own distribution with its own `pyproject.toml` and wheel; the
+repo root is a code-free meta-distribution that ties them together.
 
-## Target layout
+## Layout
 
 ```
-ziro/                      # repo root
-├── app/                        # ALL Python source — one importable package
-│   ├── __init__.py
-│   ├── main.py             # interactive entry point  (python -m app.main)
-│   ├── core/                   # cross-cutting foundation, no domain logic
-│   │   ├── config.py           # env vars, LLM/embeddings factories, YAML loaders
-│   │   ├── paths.py            # PROJECT_ROOT + resolved dirs (agents, data, skills…)
-│   │   └── agent_profiles.py   # AgentProfile discovery + selection
-│   ├── graph/                  # LangGraph state machine (graph, nodes, state)
-│   ├── guardrails/             # backends, evaluator, models, nodes, policy_loader
-│   ├── memory/                 # checkpointer + long-term store
-│   ├── rag/                    # indexer + retriever
-│   ├── tools/                  # registry, bootstrap, meta_tools, mcp_client, indexer
-│   ├── cli/                    # thin entry points only
-│       ├── chat_once.py        # single-shot JSON
-│       ├── manage_agents.py    # agent CRUD / enable / set-model / set-default
-│       ├── run_scenarios.py
-│       ├── show_graph.py
-│       ├── startup.py          # model downloads
-│       └── guard_check.py      # was test_guardrails.py (validation harness)
-│   └── agents/                 # bundled per-agent config (registry.yaml + <id>/)
-│       ├── registry.yaml       # default agent id
-│       ├── default/            # meta + agent_config + tool_policy + mcp_servers + guardrails
-│       └── researcher/
-│
-├── skills/                     # skill CONTENT (read by path, not imported)
-│   ├── deep-research/
-│   └── doc-coauthoring/
-│
-├── data/                       # runtime state — gitignored (sqlite dbs, FAISS)
-├── models/                     # downloaded weights — gitignored
-├── tests/                      # mirrors app/ package layout
-├── docs/                        # design notes / planning
-├── .vscode/
-├── pyproject.toml  uv.lock  .python-version
-├── .env  .env.example  docker-compose.yml
-└── .gitignore  README.md  CLAUDE.md
+ziro/                              # repo root
+├── pyproject.toml                 # `ziro` meta-dist: no code; depends on ziro-core + ziro-cli,
+│                                  #   declares the ziro / ziro-once / manage-agents scripts
+├── uv.lock
+├── packages/
+│   ├── ziro-core/                 # dist `ziro-core`, import package `ziro` (the engine SDK)
+│   │   └── src/ziro/
+│   │       ├── core/              # config, paths, agent profiles (depends on no domain pkg)
+│   │       ├── graph/ guardrails/ memory/ rag/ tools/ llm/ hooks/ permissions/ ...
+│   │       ├── io/                # attachments, @ references, turn_stream (display events)
+│   │       ├── runtime/           # TurnRunner, the shared turn core every front-end drives
+│   │       ├── state/             # env layers, threads/projects index, users
+│   │       ├── agents/ flavours/  # bundled per-agent config and flavours
+│   │       └── skills/            # bundled SKILL.md content + loader.py (skills index)
+│   └── ziro-cli/                  # dist `ziro-cli`, import package `ziro_cli` (the CLI front-end)
+│       └── src/ziro_cli/
+│           ├── main.py            # interactive entry point (python -m ziro_cli.main)
+│           ├── cli/               # thin entry points: chat_once, manage_agents, upgrade, ...
+│           ├── commands/          # slash-command registry + builtins
+│           ├── onboarding/        # setup flow (torch-free and config-free)
+│           └── tui/               # Textual app, widgets, screens, themes
+├── apps/                          # JS/TS workspace (docs site, landing page); separate tooling
+├── tests/
+└── docs/
 ```
-
-## Monorepo layout (current)
-
-The layout above describes the original flat-to-`app/` migration. Since then the
-engine has moved again, into a `uv` workspace: `packages/ziro-core` (import
-package `ziro`, its own `pyproject.toml` + wheel — agents, skills-adjacent
-flavours, and all domain packages `core/graph/guardrails/memory/rag/tools/…`
-live there now) while the root `app/` keeps only the **frontends** — `main.py`,
-`tui/`, `commands/`, `onboarding/` (minus four state-file modules that moved to
-`ziro/state/`), `cli/` (minus the `runner.py` shim that moved to
-`ziro/runtime/runner.py`) — pending a phase-4 move to a `ziro-tui` package. A
-meta-path alias finder in `app/__init__.py` redirects every `app.<moved>`
-import (any depth) to the identical `ziro.<moved>` module object, so existing
-`app.*` imports — including hooks.yaml dotted paths written before this
-migration (e.g. `app.tools.shell_audit:log_intent`) and any user-authored
-project/agent config — keep resolving unchanged. New code imports `ziro.*`
-directly; the shipped agents' `hooks.yaml` files were rewritten to
-`ziro.tools.shell_audit.*` / `ziro.hooks.guards.*` as part of that same pass.
-`python -m app.<moved>` no longer runs `__main__` blocks through the alias, so
-`python -m app.rag.indexer` / `python -m app.tools.indexer` became
-`python -m ziro.rag.indexer` / `python -m ziro.tools.indexer`.
 
 ## Principles
 
-The top-level split is **code vs. config vs. content vs. runtime state**. `app/` is
-everything Python and importable (including the per-agent config bundled under
-`app/agents/`);
-`skills/` is markdown content the RAG layer reads by path; `data/` and `models/`
-are generated/downloaded artifacts that are gitignored. This makes ignore rules,
-packaging, and "what is safe to delete" trivial to reason about.
+- **Dependency direction is one-way.** A front-end depends on `ziro-core`;
+  `ziro-core` never imports `ziro_cli`. Code shared by more than one front-end
+  (for example `ziro.io.turn_stream`) lives in the engine.
+- **The root holds no code.** It exists so `pipx install ziro` gives the console
+  scripts: pipx only links the scripts of the distribution you name, so they are
+  declared on the root even though the code lives in `ziro_cli`.
+- **Every front-end bootstraps HF offline mode.** `configure_hf_offline()` must
+  run in the package `__init__` before anything imports `huggingface_hub`; the
+  flag is frozen at first import.
+- **Versions move in lockstep.** Every member takes its version from the repo's
+  git tag (hatch-vcs, `raw-options = { root = "../.." }`). `ziro upgrade` and the
+  install scripts pin each member to the same version.
+- **Bundled content ships with the engine.** Agent YAML, flavours and the
+  builtin skills sit inside `ziro`, so an engine-only install has them too.
 
-Inside `app/`, **`core/`** holds what everything else depends on (config, path
-resolution, agent profiles) and itself depends on nothing domain-specific, so the
-dependency direction is one-way: `cli → graph/guardrails/memory/rag/tools → core`.
-The **domain packages** stay as they are — already cohesive. **`cli/`** isolates the
-runnable entry points, which stay thin (parse args, wire components, call in).
-
-`core/paths.py` anchors all filesystem locations to the repo root via
-`Path(__file__).resolve().parents[2]`, so the app runs correctly regardless of the
-current working directory — replacing relative literals like `Path("config/agents")` / `app/agents`
-and `./data`.
-
-## Running
+## Running from a checkout
 
 ```
-python -m app.main --user <id> --agent <agent>
-python -m app.cli.chat_once --user <id> --agent <agent> --message "<msg>"
-python -m app.cli.manage_agents list
-python -m app.rag.indexer <path>
-python -m app.tools.indexer
-python -m ziro.skills.loader       # bundled skills ship inside ziro-core
+python -m ziro_cli.main --user <id> --agent <agent>
+python -m ziro_cli.cli.chat_once --user <id> --agent <agent> --message "<msg>"
+python -m ziro_cli.cli.manage_agents list
+python -m ziro.rag.indexer <path>
+python -m ziro.tools.indexer
+python -m ziro.skills.loader
 ```
 
-Optionally declare `console_scripts` in `pyproject.toml`
-(`ziro = "app.main:main"`, …) to run `ziro --user X --agent default`.
+## History
 
-## Import namespaces after migration
-
-| Old | New |
-|-----|-----|
-| `config` | `app.core.config` |
-| `agent_profiles` | `app.core.agent_profiles` |
-| `graph.*` | `app.graph.*` |
-| `guardrails.*` | `app.guardrails.*` |
-| `memory.*` | `app.memory.*` |
-| `rag.*` | `app.rag.*` |
-| `tools.*` | `app.tools.*` |
-
-## Follow-ups (not done by the script)
-
-- `pyproject.toml`: add `[project.scripts]` console entry points; confirm package
-  discovery points at `app` if you `pip install -e .`.
-- `memory/` and `rag/`: adopt `app.core.paths.DATA_DIR` / `SKILLS_DIR` to drop the
-  remaining `./data` and `./skills` relative literals.
-- `.bat` files / README: update `python main.py …` → `python -m app.main …`.
+The original flat layout was migrated into one `app/` package, then the engine
+moved into `packages/ziro-core` behind an `app.* -> ziro.*` import alias (F20).
+F48 moved the remaining front-end out of `app/` into `packages/ziro-cli` and
+deleted the alias. hooks.yaml files that still name `app.<pkg>:fn` are mapped to
+`ziro.<pkg>` by the hook loader; nothing else resolves `app.*`.

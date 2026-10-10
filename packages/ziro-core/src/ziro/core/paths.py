@@ -59,7 +59,7 @@ PACKAGE_ROOT = _REPO_ROOT if _REPO_ROOT is not None else ZIRO_PKG_DIR.parent
 # Back-compat alias — many importers still reference PROJECT_ROOT.
 PROJECT_ROOT = PACKAGE_ROOT
 
-# Back-compat alias: the bundled data root (was the app/ dir; data moved into
+# Back-compat alias: the bundled data root (was the old app/ dir; data moved into
 # the ziro package itself).
 APP_DIR = ZIRO_PKG_DIR
 
