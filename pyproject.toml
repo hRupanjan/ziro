@@ -49,6 +49,7 @@ dev = [
     "grandalf~=0.8.0",
     "textual-dev~=1.8.0",
     "pytest-textual-snapshot~=1.0.0",
+    "pytest-xdist>=3.8,<4",
 ]
 evals = [
     "chromadb>=1.5.9",

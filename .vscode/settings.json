@@ -1,8 +1,14 @@
 {
-    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe",
     "python.terminal.activateEnvironment": false,
+    // e2e drives live models over a PTY and takes minutes per test; run it
+    // explicitly with `uv run pytest tests/e2e -m e2e`. -n 4, not -n auto: one
+    // worker per core exhausts RAM on many-core machines.
     "python.testing.pytestArgs": [
-        "."
+        ".",
+        "-m",
+        "not e2e",
+        "-n",
+        "4"
     ],
     "python.testing.unittestEnabled": false,
     "python.testing.pytestEnabled": true,
