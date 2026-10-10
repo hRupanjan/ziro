@@ -31,7 +31,7 @@ const SCRIPT: Line[] = [
   { kind: "think", text: "⏿ thought for 4s", hold: 520, pct: 19 },
   {
     kind: "tool",
-    text: "grep(pattern: \"backoff\", path: \"app/llm\")",
+    text: "grep(pattern: \"backoff\", path: \"packages/ziro-core/src/ziro/llm\")",
     hold: 340,
     tools: ["fs:grep"],
     pct: 27,
@@ -39,7 +39,7 @@ const SCRIPT: Line[] = [
   { kind: "out", text: "3 matches in adapter.py, registry.py", hold: 620, pct: 33 },
   {
     kind: "tool",
-    text: "read_file(path: \"app/llm/adapter.py\")",
+    text: "read_file(path: \"packages/ziro-core/src/ziro/llm/adapter.py\")",
     hold: 340,
     tools: ["fs:grep", "fs:read_file"],
     todos: [

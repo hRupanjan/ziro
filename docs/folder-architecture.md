@@ -73,4 +73,5 @@ The original flat layout was migrated into one `app/` package, then the engine
 moved into `packages/ziro-core` behind an `app.* -> ziro.*` import alias (F20).
 F48 moved the remaining front-end out of `app/` into `packages/ziro-cli` and
 deleted the alias. hooks.yaml files that still name `app.<pkg>:fn` are mapped to
-`ziro.<pkg>` by the hook loader; nothing else resolves `app.*`.
+`ziro.<pkg>` by the hook loader, falling back to `ziro_cli.<pkg>` for front-end
+modules; nothing else resolves `app.*`.
