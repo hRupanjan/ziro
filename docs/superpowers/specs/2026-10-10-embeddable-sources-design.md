@@ -1,8 +1,8 @@
 # Embeddable sources for skills and subagents: design
 
 Status: approved in conversation 2026-10-10 (sections 1-4); revised 2026-10-11
-after review round 1 (opencode `mimo-v2.6-pro`, verdict "rework"); pending
-written-spec review.
+after review round 1 (opencode `mimo-v2.6-pro`, "rework") and round 2
+("approve with changes"); pending written-spec review.
 Branch: `spec/embeddable-sources`.
 
 ## 1. Goal
@@ -38,6 +38,8 @@ Today both are discovered from process-wide state (cwd walk-up, `ZIRO_HOME`,
    the other's cache.
 2. Two parents in one process with different sources that both define child
    `helper` each spawn their own `helper` (no shared compiled child graph).
+   Two parents that share one `SubagentLibrary` but have disjoint `skills=`
+   spawn children that see disjoint skills.
 3. An agent built with `sources=[StoreSource(store, ("acme", "skills"))]`
    lists a skill and a subagent written to the store, and sees a skill added
    after build on its next turn.
@@ -46,7 +48,8 @@ Today both are discovered from process-wide state (cwd walk-up, `ZIRO_HOME`,
    bare `create_agent()`.
 5. A parent whose effective F06 verdict for `shell:run_shell` is `ask` spawns
    a child that declares `run_shell` without that tool bound, for every source
-   kind including `ZiroDefaults`.
+   kind including `ZiroDefaults`. A read-only ask-gated tool (e.g. an MCP
+   tool under `mcp_default_ask`) is still passed through.
 6. A CLI background job recovered after a simulated restart still runs.
 7. `mypy .` stays green; no new `Any`.
 
@@ -102,8 +105,11 @@ agent or use `StoreSource`.
   `agents/helper.agent.md`.
 - Value: `{"text": "<file contents>"}`. Items whose value lacks a `str` `text`
   are skipped with a diagnostic.
-- `files(prefix)`: `store.search(namespace, limit=...)` paginated, filtered by
-  key prefix.
+- `files(prefix)`: `store.search(namespace, limit=100, offset=n)` looped until
+  a short page, filtered by key prefix. `search` matches sub-namespaces too,
+  which is intended: the source owns everything under `namespace`.
+- `version()`: hash of sorted `(SearchItem.key, SearchItem.updated_at)` over
+  the same listing.
 - Host helper: `StoreSource.put(store, namespace, path, text)` writes one file
   with the right shape (validates the path per 5.1).
 
@@ -147,7 +153,19 @@ class SkillHit:            # ziro-owned search result, no langchain types in the
 ambient settings.
 
 Duplicate ids: first source in order wins; the catalog records the winning
-`source_id`.
+`source_id`. Subagents add one rule on top: a code-defined `AgentSpec` beats
+any file or text definition with the same id, whatever source order says,
+because a spec passed in code is the host's most explicit statement.
+
+**Identity and retention.** Each library gets a monotonic `token: int` at
+construction (process counter, never reused). Caches key on `token`, never on
+`id()`. `scoped(ids)` views are memoized per `(token, frozenset(ids))` and get
+their own token, so a scoped view and its parent never collide in a cache.
+
+**Legacy adapters** (for 2.4 only, not part of the embedding API):
+`SkillLibrary.index() -> BM25Index[Document]` returns the chunk index the
+library already builds for `search`, and `stats() -> dict` returns
+`{"skills", "chunks", "roots"}`.
 
 **`ProfileLike` and text-backed definitions.** `AgentProfile` today reads
 persona and tool policy from `agent_md_path` on disk (`core/agent_profiles.py:161,
@@ -191,9 +209,9 @@ These keep their signatures and are re-implemented over libraries:
 
 | Function | New implementation |
 |---|---|
-| `skills_index()`, `reindex_skills(force)` | process-wide `ZiroDefaults` `SkillLibrary` |
-| `skills_index(roots=)`, `reindex_skills(roots=)` | throwaway `SkillLibrary` over `DirectorySource`s for those roots |
-| `list_skills()`, `list_skills(skills_dir, scope=)` | `catalog()` of the default (or throwaway) library, converted to `SkillInfo` (`path` from `SkillMeta.path`) |
+| `skills_index()`, `reindex_skills(force)` | `index()` / `stats()` of the process-wide `ZiroDefaults` `SkillLibrary` |
+| `skills_index(roots=)`, `reindex_skills(roots=)` | same adapters on a throwaway `SkillLibrary` over `DirectorySource`s for those roots |
+| `list_skills()`, `list_skills(skills_dir, scope=)` | `catalog()` of the default (or throwaway) library, converted to `SkillInfo`. Both are disk-backed, so `SkillMeta.path` is always set here; the converter asserts it |
 | `skill_roots()`, `combined_skill_roots()` | unchanged; `ZiroDefaults` is built on them |
 | `all_subagent_profiles()`, `get_subagent_profile()`, `list_subagent_profiles()` | process-wide `ZiroDefaults` `SubagentLibrary`, materializing full `AgentProfile`s |
 
@@ -211,33 +229,45 @@ The profile is the carrier. Both build paths pass one to
 ```
 create_agent(sources, skills, agents)
   └─ SpecProfile{skill_library, subagent_library, skill_discovery}
-       ├─ build_local_registry(profile) ─ make_skill_tools(profile.skill_library)
+       ├─ build_local_registry(profile) ─ make_skill_tools()        # library-free tool objects
        ├─ build_graph(profile) ─ agent node ─ system prompt (section 4)
-       └─ SpawnContext{..., subagents=profile.subagent_library, skills=profile.skill_library}
+       │     run config: configurable["skill_library"] = profile.skill_library
+       └─ SpawnContext{..., subagents, skills, ceiling}              # ceiling: 5.3
             └─ orchestrator: ctx.subagents.profile(id)
                  ├─ permission ceiling applied here (5.3)
-                 └─ child profile:
-                      skill_library = child spec's own sources, if declared
-                                      else parent library .scoped(child.skills)
+                 └─ child run config:
+                      configurable["skill_library"] =
+                          child spec's own library, if declared
+                          else parent library .scoped(child.skills)   (memoized view)
                       subagent_library = parent's (max_depth still gates grandchildren)
 ```
+
+**Late binding of skill tools.** Skill tools are built once and hold no
+library. Each call reads `configurable["skill_library"]` from its injected
+`RunnableConfig` (annotated exactly `RunnableConfig`, per the AGENTS.md
+injection invariant) and falls back to the `ZiroDefaults` library when absent.
+Because the tool objects are library-free, a child's `registry.view(allowed)`
+(`subagents/orchestrator.py:176`, sharing `_tools` per `tools/registry.py:205`)
+is correct as is: the child's scope comes from its run config, not from its
+tool objects. This replaces today's `configurable.scoped_skills` filtering
+(`rag/retriever.py:355-363, 417-421`) with the same per-call mechanism.
 
 ### 3.1 Call sites that move
 
 | Today | After |
 |---|---|
-| `rag/retriever.py` skill tools via `skills_index()`, `_resolve_skill_root`, `_scoped_skills` | `make_skill_tools(library)`; `search_rag` stays in `make_rag_tools()` |
+| `rag/retriever.py` skill tools via `skills_index()`, `_resolve_skill_root`, `_scoped_skills` | `make_skill_tools()`, late-bound (section 3); `search_rag` stays in `make_rag_tools()` |
 | `rag/retriever.py:278-324` `_filter_plugin_skills`, `_skill_plugin_blocked` | kept, applied by `make_skill_tools` to `origin == "plugin"` entries only |
 | `skills/loader.py:125-129` `_default_roots()` via `combined_skill_roots()` | backs `ZiroDefaults` only |
 | `core/skills_catalog.py:139-174` `list_skills`, `_plugin_skill_roots` | wrapper per 2.4 |
 | `subagents/orchestrator.py:174, 201, 336, 361` `get_subagent_profile` / `list_subagent_profiles` | `ctx.subagents.profile(id)` / `.catalog()` |
-| `subagents/orchestrator.py:80` `_GRAPH_CACHE` key `(agent_id, rights_fp, provider, model, effort)` | key gains `(id(subagent_library), subagent_library.version())`; `reset_subagent_cache()` unchanged |
+| `subagents/orchestrator.py:80` `_GRAPH_CACHE` key `(agent_id, rights_fp, provider, model, effort)` | key gains `(subagent_library.token, subagent_library.version())`; `rights_fp` is the ceiling-filtered rights (5.3). Skill library is **not** in the key: it is late-bound through run config, so one compiled child graph serves any skill scope. The cache becomes an LRU bounded at 64 entries; on a `version()` change, entries with the same `(agent_id, token)` and an older version are evicted. Each entry strongly holds its library, so a token can never outlive its object. `reset_subagent_cache()` unchanged |
 | `subagents/tool.py:41-59` `_enumerate_children` | `ctx.subagents.catalog()` |
 | `subagents/tool.py:74-92` `_plugin_gate` | kept, applied to plugin-origin children only |
 | `plugins/discovery.py` `plugin_skill_owners`, `plugin_subagent_owners`, `enabled_plugin_agent_specs` | used inside `ZiroDefaults` only |
 | `graph/graph.py:350` fallback `build_local_registry` inside `build_graph`; `ziro_cli/cli/run_scenarios.py:132` profile-less call | profile-less calls get the `ZiroDefaults` pair |
 | `queue/worker.py:212, 233` profile + registry rebuild per job | split paths, 3.2 |
-| `configurable.scoped_skills` | tools no longer read it (filtering is the scoped library). It stays as the subagent marker for `permissions/mode.py:70` (key presence) and the scoped-skills prompt line (`graph/nodes.py:426-435`) |
+| `configurable.scoped_skills` | tools no longer read it (filtering is the scoped library in `configurable["skill_library"]`). It stays as the subagent marker for `permissions/mode.py:70` (key presence) and the scoped-skills prompt line (`graph/nodes.py:426-435`) |
 
 ### 3.2 Background queue
 
@@ -246,13 +276,23 @@ Two resolution paths:
 
 - **Config jobs** (no handle; the CLI, `chat_once --submit`): unchanged,
   `get_agent_profile(agent_id)` per job. Recovery after restart works as today.
-- **Host jobs** (agent built with any of `sources`/`skills`/`agents`): the job
-  record carries a `host_handle: str`. A process-local map
-  `{host_handle: (SkillLibrary, SubagentLibrary, ProfileLike)}` holds a
-  **strong** reference from submit until the job reaches a terminal state,
-  then drops it. A recovered host job whose handle is absent (process
-  restarted) fails with `"host sources unavailable after restart"`; it never
-  falls back to `ZiroDefaults`.
+- **Host jobs** (agent built with any of `sources`/`skills`/`agents`):
+  - Submit: `Agent.submit(prompt, *, thread=None) -> str` (job id). It mints
+    `host_handle = f"host-{uuid4().hex}"`, registers the agent's
+    `(SkillLibrary, SubagentLibrary, ProfileLike, llm)` in a process-local map
+    under that handle, then calls `WorkerPool.submit`.
+  - Record: `QueuedJob` gains `host_handle: str | None = None`, carried by
+    `to_value` / `from_value`; old records without it read as `None`.
+  - Run: `WorkerPool._run_one` (`queue/worker.py:212, 233`) uses the mapped
+    profile, llm and libraries instead of `get_agent_profile` /
+    `get_agent_llm` / `build_local_registry(profile=...)` when
+    `host_handle` is set.
+  - Lifetime: the map holds a **strong** reference until the job reaches
+    `DONE`, `ERROR` or `REJECTED` (including the queue-full rejection in
+    `WorkerPool.submit`, `queue/worker.py:141-147`), then drops it.
+  - Recovery: a recovered host job whose handle is absent (process restarted)
+    fails with `"host sources unavailable after restart"`; it never falls
+    back to `ZiroDefaults`.
 
 ### 3.3 Concurrency and refresh cadence
 
@@ -297,8 +337,8 @@ its own reviewed golden prompt diff.
 ### 4.3 Prompt assembly and cache stability
 
 `BASE_SYSTEM` (`graph/nodes.py`) formats per-turn content in place:
-`{project_instructions}` (line 90) and `{memories}` (line 93). Changes, all
-no-ops under `legacy`:
+`{project_instructions}` (line 90), `{project_memory}` (line 91) and
+`{memories}` (line 93). Changes, all no-ops under `legacy`:
 
 - New `{skills_block}` placeholder placed **before** `{project_instructions}`,
   so it sits in the stable prefix ahead of per-turn churn. Under `legacy` and
@@ -308,11 +348,16 @@ no-ops under `legacy`:
   (line 83) become mode-aware: `legacy` keeps today's text, `catalog`
   mentions `load_skill` and not `search_skills`, `search` mentions both,
   `none` drops skill tools and the paragraph.
-- The rendered block is cached on `(library.version(), active_plugin_ids)`,
-  so it is stable for a given library version and thread plugin state; a
+- The block is rendered from the library in the run config (so a scoped
+  child renders its own view) and cached on
+  `(library.token, library.version(), active_plugin_ids, resolved_mode, skill_catalog_limits)`.
+  It is stable for a given library, version, thread plugin state and mode; a
   plugin toggle or a source change costs one prefix-cache miss.
-- `base_system_tokens` (`graph/graph.py:105-128`) adds the block's token
-  estimate so compaction triggers stay accurate.
+- Every `BASE_SYSTEM.format` call site passes `skills_block`: the per-turn
+  prompt (`graph/nodes.py:412`) and `base_system_tokens`
+  (`graph/graph.py:112-121`), which also adds the block's token estimate so
+  compaction triggers stay accurate. Under `legacy` both pass `""`; the golden
+  test covers both formatters.
 
 ### 4.4 Scoping and plugin toggles
 
@@ -327,7 +372,12 @@ The spawn tool's menu is rendered when the tool is built
 (`subagents/tool.py:96`) and stays frozen for that graph, keeping the tool
 schema stable. Definitions added later are spawnable by name (resolved live
 through `ctx.subagents.profile(id)`); the menu picks them up on the next graph
-build. Skills refresh fully live per 3.3.
+build. Skills refresh at turn boundaries (3.3).
+
+The menu's `[tools: ...]` hint (`subagents/tool.py:41-59`) lists each child's
+declared tools and marks those the ceiling would withhold under the parent's
+mode at build time as `(withheld)`. The authoritative check still runs at
+spawn (5.3), since mode and grants can change after build.
 
 ## 5. Errors, security, trust
 
@@ -367,17 +417,34 @@ discipline (`allowed_children` in `agents/default/settings.yaml`). This spec
 adds enforcement:
 
 - **Where:** in the orchestrator at spawn (`run_subagent` / `get_child_graph`),
-  where the parent's profile, mode and thread grants are known. Not in
-  `SubagentLibrary`, which has no parent context.
-- **Rule:** for each tool the child would bind, compute the parent's effective
-  F06 verdict under its current mode overlay and `state["tool_permissions"]`
-  grants. If the verdict is `ask` or `deny`, the tool is removed from the
-  child's view. The spawn result reports removed tools
+  which receives the parent's `state` and `config`. Not in `SubagentLibrary`,
+  which has no parent context.
+- **Plumbing:** `SpawnContext` (`subagents/orchestrator.py:58-72`) gains
+  `ceiling: SpawnCeiling`, built where the parent graph is built, holding the
+  parent's `PermissionPolicy`, `ModesConfig | None`, `mutating_globs`
+  (`ModesConfig.mutating_globs`, default `("fs_write:*", "shell:*")`,
+  `modes/models.py:33`) and agent id. Today these exist only as closures in the
+  tool node (`graph/nodes.py:703-705, 804`).
+- **Verdict:** for each tool `q` the child would bind,
+  `apply_mode(policy, resolve_spec(config, modes_config), q, registry.source_of(q),
+  set(state["tool_permissions"]), load_durable_grants(ctx.store, user, agent),
+  mutating_globs)` (`permissions/mode.py:29-31`, `permissions/store.py:15`).
+  Durable grants are included so an allow-always is honoured; `source` is
+  passed so MCP tools get `mcp_default_ask`.
+- **Rule (mutating surface only):** a tool is withheld when it matches
+  `mutating_globs` or the policy's `dangerous_default_deny`
+  (`permissions/models.py:39`) **and** its verdict is `ask` or `deny`.
+  Read-only ask-gated tools (MCP under `mcp_default_ask`, playwright, etc.)
+  pass through, where the child's own policy still gates them. This is
+  exactly the HITL invariant from AGENTS.md: an approval-gated parent never
+  yields a shell-capable or write-capable child.
+- **Reporting:** the spawn result lists withheld tools
   (`"tools withheld by parent ceiling: ..."`) and the event is logged.
 - **Dynamic:** evaluated per spawn, so a parent in `auto` mode (which lifts
   `ask`) can grant more than the same parent in default mode.
-- **Scope:** every source, `ZiroDefaults` included. CLI behaviour changes only
-  where config already violated the invariant.
+- **Scope:** every source, `ZiroDefaults` included. Shipped children
+  (`agents/.subagents/*.agent.md`) declare no mutating tool their shipped
+  parents ask about, so CLI behaviour is unchanged; a golden test pins that.
 - **Not configurable.** `SpawnPolicy.inherit_permissions`
   (`subagents/models.py:65`, read nowhere today) does not disable it; the
   field is documented as a no-op and left for a later cleanup.
@@ -389,13 +456,16 @@ adds enforcement:
 - **Host sources are trusted by provenance**: whoever can write a host
   directory, mapping or store namespace defines skills and subagents. The
   ceiling (5.3) is the containment for subagents from any source.
-- **`DirectorySource` re-applies the project trust gate** when its root
-  resolves inside an untrusted project `.ziro` (`_untrusted_project_ziro`,
-  `core/agent_profiles.py:120-131`), so a host pointing at an untrusted
-  checkout gets today's gating.
-- Today's gate drops dangerous config files (`core/trust.py:33`) but never
-  covered subagent frontmatter tool surfaces (`core/agent_profiles.py:315-329`);
-  the ceiling now covers that gap for all sources.
+- **The F19b project trust gate has nothing to drop in a source.** It ignores
+  `DANGEROUS_PROJECT_FILES` (`permissions.yaml`, `mcp_servers.yaml`,
+  `hooks.yaml`, `plugin_config.yaml`; `core/trust.py:31-35`) from an untrusted
+  project `.ziro`. Sources only ever read `skills/**` and `agents/*.agent.md`,
+  never those files, so no source type, `ZiroDefaults` included, can pick
+  them up. No new gate is added.
+- **Subagent definitions from untrusted roots** are not dropped (today they
+  load from an untrusted project `.ziro`, `core/agent_profiles.py:315-329`,
+  and that stays the same for `ZiroDefaults`). The ceiling (5.3) is what
+  contains them, for every source.
 - **Model and provider** in a child definition resolve as one pair, never
   independently.
 - **Skill scripts** are text only; never executed or materialized by the
@@ -419,15 +489,24 @@ Unit (`packages/ziro-core/tests`):
 - `SubagentLibrary`: spec beats file, text-backed `AgentDefinition` persona and
   tool policy, model/provider pair resolution.
 - Isolation: two agents, disjoint `skills=`; two parents, same child id,
-  disjoint sources (graph cache key).
+  disjoint sources (graph cache key); two parents sharing one
+  `SubagentLibrary` with disjoint `skills=` (late binding: children see
+  disjoint skills from one cached child graph).
+- Graph cache: LRU bound, eviction on `version()` change, token never reused.
 - Ceiling: HITL parent plus shell child withheld at spawn for host source and
-  for `ZiroDefaults`; `auto`-mode parent allows it; withheld tools reported.
+  for `ZiroDefaults`; `auto`-mode parent allows it; durable allow-always
+  grant allows it; read-only MCP ask-gated tool passes; withheld tools
+  reported and marked in the spawn menu. Golden test: shipped parent/child
+  pairs lose no tools.
 - Modes: `auto` thresholds, `none` on empty library, catalog byte-stable for a
   fixed `(version, plugins)`, re-resolution on growth.
-- Golden back-compat: master vs branch system prompt and core tool names, for
-  the CLI default profile and bare `create_agent()`; must be identical.
-- Queue: host job runs via handle; recovered host job fails explicitly; CLI
-  job recovered after restart still runs.
+- Golden back-compat: system prompt (both `BASE_SYSTEM.format` call sites)
+  and core tool names for the CLI default profile and bare `create_agent()`,
+  compared against a fixture recorded from master and committed in step 1
+  (not a live diff against master); must be identical.
+- Queue: `Agent.submit` host job runs via handle; handle dropped on `DONE`,
+  `ERROR` and `REJECTED`; recovered host job fails explicitly; old job records
+  without `host_handle` load; CLI job recovered after restart still runs.
 - Back-compat wrappers: `skills_index(roots=)`, `list_skills(skills_dir)`,
   `all_subagent_profiles()` return today's types and contents.
 
@@ -440,16 +519,24 @@ gating) stay green unchanged.
 
 ## 7. Rollout
 
-Each step is a separate commit with the suite and `mypy .` green.
+Each step is a separate commit with the suite and `mypy .` green. The steps
+split into **two implementation plans** under this one spec:
 
-1. `ziro.sources`, libraries, `AgentDefinition`/`parse_agent_md_text`;
-   `ZiroDefaults` as the only user; globals re-implemented per 2.4. Golden
-   test added and passing.
-2. Skill tools and orchestrator call sites moved (3.1), graph cache key.
-3. Permission ceiling at spawn (5.3).
+**Plan A, behaviour-preserving (steps 1-2).** Success criteria 1, 2, 4, 7.
+Nothing user-visible changes.
+
+1. Golden fixture recorded from master. `ziro.sources`, libraries (tokens,
+   legacy adapters), `AgentDefinition`/`parse_agent_md_text`; `ZiroDefaults`
+   as the only user; globals re-implemented per 2.4.
+2. Late-bound skill tools and orchestrator call sites moved (3.1); graph
+   cache key, LRU and eviction.
+
+**Plan B, new behaviour (steps 3-6).** Success criteria 3, 5, 6.
+
+3. Permission ceiling at spawn (5.3), `SpawnCeiling`, menu marking.
 4. `create_agent`/`AgentSpec` arguments, discovery modes, `load_skill`,
    `{skills_block}` placeholder, mode-aware prompt text.
-5. Queue split paths (3.2).
+5. Queue split paths and `Agent.submit` (3.2).
 6. Docs: `docs/subagents.md`, the code-first agent config docs, and the
    `configuring-ziro-agents` skill gain an "Embedding ziro-core" section.
 
@@ -472,3 +559,19 @@ use.
 | M5 trust gate | `DirectorySource` re-applies it; provenance documented (5.4) |
 | M6 layout vs shorthand | `DirectorySource(layout=)` (2.1) |
 | m1-m12, nits | fixed inline (2.1, 2.2, 2.4, 3.1, 3.3, 4.1-4.5, 5.1, non-goals) |
+
+## Appendix: review round 2 disposition
+
+| Finding | Disposition |
+|---|---|
+| N1 child skill wiring | late binding via `configurable["skill_library"]` (section 3); criterion 2 extended |
+| N2 block cache key | key adds token, mode, limits; rendered from the run-config library (4.3) |
+| N3 ceiling inputs and plumbing | `apply_mode` with durable grants and source; `SpawnCeiling` on `SpawnContext`; mutating surface only (5.3) |
+| N4 cache growth, `id()` reuse | monotonic library token, LRU 64, eviction on version change, entries hold their library (2.2, 3.1) |
+| N5 menu vs ceiling | withheld tools marked in the menu (4.5) |
+| N6 wrapper return types | `index()` / `stats()` legacy adapters; disk-backed `path` asserted (2.2, 2.4) |
+| N7 trust gate mechanism | stated: sources never read gated files; ceiling contains definitions (5.4) |
+| N8 host submit path | `Agent.submit`, `QueuedJob.host_handle` (3.2) |
+| N9 format call sites | both formatters pass `skills_block` (4.3) |
+| N10-N14 | fixed inline (2.1.1, 2.2, 3.2, 4.3, 4.5, 6) |
+| Plan split | two plans under one spec (7) |
