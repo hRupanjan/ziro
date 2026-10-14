@@ -23,11 +23,8 @@ Clipboard paste and drag-and-drop need a desktop, so test those on the host.
 The image ships `tui-test` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
 The suite reads API keys from `.env` and makes live model calls. A bind mount
 shares your host `.env`; a container volume clone does not, so copy it in first
-(`docker cp .env <container>:/workspaces/<repo>/`). The tests in
-`test_multistep_conversations.py` and `test_multiturn_agent_movement.py` launch
-ziro against your real home, so in a fresh container they stop at the
-"Who is chatting?" picker and error. Run `uv run ziro` once and pick a user and
-flavour first.
+(`docker cp .env <container>:/workspaces/<repo>/`). Every e2e test runs ziro in a
+throwaway `ZIRO_HOME` and workspace, so your real home is never touched.
 
 ```bash
 # 1. Install dependencies, including the local guardrail backends
@@ -382,7 +379,8 @@ python -m ziro.rag.indexer docs        # ingests **/*.md into data/faiss_docs
 
 Three cost tiers, run the lowest one that answers your question. On Linux,
 macOS or WSL use `./scripts/eval-smoke.sh` with the same tiers (`--model M`,
-`--claude-judge` for `-Model`, `-ClaudeJudge`):
+`--claude-judge` for `-Model`, `-ClaudeJudge`). Both only forward to
+`tests/evals/smoke.py`, so change a tier there, never in a wrapper:
 
 ```powershell
 ./scripts/eval-smoke.ps1 tier0   # $0    re-score last run's Correctness offline (no agent, no judge API)

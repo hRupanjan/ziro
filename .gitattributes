@@ -13,6 +13,7 @@
 # Disable all line-ending conversion so a Windows checkout cannot rewrite them
 # into a form that fails the comparison on the CI runner.
 tests/__snapshots__/** -text
+tests/evals/__snapshots__/** -text
 
 # Published config schemas are generated with LF and compared by the drift test.
 apps/web/public/schemas/** text eol=lf
