@@ -20,7 +20,7 @@ volume at `/home/vscode/.venv`, so a host `.venv` is never touched; run tools
 through `uv run` (a bare `pytest` is the base image's copy, not the venv's).
 Clipboard paste and drag-and-drop need a desktop, so test those on the host.
 
-The image ships `shell-use` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
+The image ships `tui-test` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
 The suite reads API keys from `.env` and makes live model calls. A bind mount
 shares your host `.env`; a container volume clone does not, so copy it in first
 (`docker cp .env <container>:/workspaces/<repo>/`). The tests in
