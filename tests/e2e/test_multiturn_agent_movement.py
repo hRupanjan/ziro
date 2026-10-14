@@ -15,11 +15,11 @@ from harness import (  # type: ignore[import-not-found]  # sibling module, on sy
     assert_movement,
     fetch_observations,
     requires_langfuse,
-    requires_shelluse,
+    requires_tuitest,
 )
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_multiturn_agent_movement(ziro):
     ziro.turn("What is 4919 plus 1000? Reply with only the number.", "5919")

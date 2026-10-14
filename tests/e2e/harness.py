@@ -94,15 +94,15 @@ def reader_creds() -> tuple[str, str, str]:
     return pick("PUBLIC_KEY"), pick("SECRET_KEY"), pick("HOST") or "https://cloud.langfuse.com"
 
 
-requires_shelluse = pytest.mark.skipif(
+requires_tuitest = pytest.mark.skipif(
     shutil.which("tui-test") is None, reason="tui-test CLI not on PATH")
 requires_langfuse = pytest.mark.skipif(
     not all(reader_creds()[:2]), reason="langfuse creds unresolvable (.env / LANGFUSE_E2E_*)")
 
 
-def su(*args: str, check: bool = True,
-       cwd: str | None = None,
-       env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+def tuitest(*args: str, check: bool = True,
+            cwd: str | None = None,
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Run one tui-test verb against session SES. Defaults to CHILD_ENV, which makes the
     ziro child use its own .env (see module docstring). An isolated flow passes cwd (a tmp
     workspace) and env (isolated_env) so the child confines writes/shell there. encoding is
@@ -178,8 +178,8 @@ class ZiroTUI:
     def start(self) -> None:
         # A tui-test daemon caches the env it started with, so drop any stale one to
         # force a fresh daemon (else the child could get old creds / cwd).
-        su("close", check=False)
-        su("daemon", "stop", "--session", SES, check=False)
+        tuitest("close", check=False)
+        tuitest("daemon", "stop", "--session", SES, check=False)
         # tui-test's run inherits cwd (passed explicitly for isolated flows), so ziro's
         # find_dotenv(usecwd=True) resolves .env at the project root for the smoke path.
         args = ["run", *ziro_cmd(), "--thread", self.thread]
@@ -195,26 +195,26 @@ class ZiroTUI:
             # trusts its own tree), so its folder-trust prompt would block the
             # composer. Trusting our own repo for the run is safe.
             env = {**CHILD_ENV, "ZIRO_TRUST_ALL": "1"}
-        su(*args, cwd=str(self.cwd) if self.cwd else None, env=env)
-        su("expect", "text", "Enter to send", "--timeout", "30000")   # TUI drawn
+        tuitest(*args, cwd=str(self.cwd) if self.cwd else None, env=env)
+        tuitest("expect", "text", "Enter to send", "--timeout", "30000")   # TUI drawn
 
     def submit(self, prompt: str) -> None:
         """Fire a prompt without blocking on an answer -- artifact turns key completion on
         disk (poll_file), not the screen, so they submit then poll."""
-        su("submit", prompt)
+        tuitest("submit", prompt)
 
     def turn(self, prompt: str, answer: str, timeout_ms: str = TURN_MS) -> None:
         """Submit one prompt, block until `answer` shows on screen. `answer` MUST NOT
         be a substring of `prompt` (PROMPT-ECHO TRAP). It serializes turns. Shell-heavy
         turns need a larger timeout_ms (~240000)."""
         assert answer not in prompt, f"echo trap: {answer!r} is in the prompt"
-        su("submit", prompt)
+        tuitest("submit", prompt)
         # Anywhere on screen, `answer` can match text that is not this turn's
         # reply: a short number in the header's token counter ("21K / 988K"), or
         # an earlier turn's answer still visible. Either ended the wait early and
         # the next prompt landed mid-turn. So wait for the turn itself (busy
         # rises, then settles), and look for the answer only below this prompt.
-        su("expect", "text", "Ctrl+S to stop", "--timeout", "30000", check=False)
+        tuitest("expect", "text", "Ctrl+S to stop", "--timeout", "30000", check=False)
         self.wait_turn_done(timeout_ms)
         mark = prompt[:40]  # one screen line, so it survives the transcript's wrapping
         deadline = time.monotonic() + int(timeout_ms) / 1000
@@ -232,12 +232,12 @@ class ZiroTUI:
         args = ["expect", "text", text, "--timeout", timeout_ms]
         if negate:
             args.append("--not")
-        su(*args)
+        tuitest(*args)
 
     def press(self, *keys: str) -> None:
         """Send one or more key presses (e.g. 'Enter', 'Escape') to the TUI."""
         for k in keys:
-            su("key", "press", k)
+            tuitest("key", "press", k)
 
     def wait_turn_done(self, timeout_ms: str = TURN_MS) -> None:
         """Block until the busy spinner clears -- its 'Ctrl+S to stop' suffix is present in
@@ -248,7 +248,7 @@ class ZiroTUI:
         while True:
             left = max(1000, int((deadline - time.monotonic()) * 1000))
             self.wait_text("Ctrl+S to stop", str(left), negate=True)
-            cp = su("expect", "text", "Ctrl+S to stop", "--timeout", "3000", check=False)
+            cp = tuitest("expect", "text", "Ctrl+S to stop", "--timeout", "3000", check=False)
             if cp.returncode == 1:  # timed out: stayed gone for the settle window
                 return
             if cp.returncode != 0:  # 2 = bad args, 3 = no session: not a finished turn
@@ -273,7 +273,7 @@ class ZiroTUI:
 
     def screen(self) -> str:
         """Current visible terminal text (the just-rendered transcript tail)."""
-        return su("text").stdout
+        return tuitest("text").stdout
 
     def assert_clean(self) -> None:
         """The visible transcript must carry no raw think tag (turn_stream strip)."""
@@ -283,12 +283,12 @@ class ZiroTUI:
 
     def settle(self, seconds: float = 5.0) -> None:
         """Let the last turn settle and its spans flush BEFORE /quit kills the child."""
-        su("wait", "idle", "--timeout", TURN_MS)
+        tuitest("wait", "idle", "--timeout", TURN_MS)
         time.sleep(seconds)
 
     def stop(self) -> None:
-        su("submit", "/quit", check=False)
-        su("close", check=False)
+        tuitest("submit", "/quit", check=False)
+        tuitest("close", check=False)
 
 
 def _observations_where(lf: "Langfuse", column: str, value: str, since: datetime) -> list:
