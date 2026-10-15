@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from cascade import Trajectory
+from ziro.graph.state import is_synthetic_human
 from ziro.memory.checkpointer import get_checkpointer
 
 # A tool arg pointing into a skill dir (running skills/pdf/scripts/x.py). Only
@@ -74,11 +75,13 @@ def split_turns(messages: list) -> list[list]:
     """Split a thread's messages into per-turn slices on HumanMessage boundaries.
 
     Each user message opens a turn; its slice runs to the next user message.
-    Messages before the first HumanMessage (system preamble) join the first turn."""
+    Graph-injected user-role messages (a tool's media re-attached, a re-prompt nudge)
+    stay in the current turn. Messages before the first HumanMessage (system
+    preamble) join the first turn."""
     turns: list[list] = []
     seen_human = False
     for m in messages:
-        if getattr(m, "type", None) == "human":
+        if getattr(m, "type", None) == "human" and not is_synthetic_human(m):
             if seen_human:
                 # Subsequent human messages open new turns
                 turns.append([m])

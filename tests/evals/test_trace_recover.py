@@ -102,6 +102,26 @@ def test_split_turns_two_turns():
     assert turns[1].tool_names == ["read_file"] and turns[1].final_reply == "it says approved"
 
 
+def test_split_turns_keeps_media_followup_in_its_turn():
+    """read_file on a PDF re-attaches the media as a tagged user-role message; that is
+    the same turn, not a second one (doc_pdf_read scored as 2 turns before)."""
+    from trace_recover import split_turns
+    msgs = [
+        HumanMessage(content="what is in brief.pdf?"),
+        AIMessage(content="", tool_calls=[{"name": "read_file", "args": {}, "id": "1"}]),
+        ToolMessage(content="[file brief.pdf attached below]", tool_call_id="1", name="read_file"),
+        HumanMessage(content="Media returned by read_file:",
+                     additional_kwargs={"ziro_media_followup": True}),
+        AIMessage(content="", tool_calls=[{"name": "run_shell", "args": {}, "id": "2"}]),
+        ToolMessage(content="ORCHID-7741", tool_call_id="2", name="run_shell"),
+        AIMessage(content="ORCHID-7741"),
+    ]
+    turns = [normalize_messages(t) for t in split_turns(msgs)]
+    assert len(turns) == 1
+    assert turns[0].tool_names == ["read_file", "run_shell"]
+    assert turns[0].final_reply == "ORCHID-7741"
+
+
 def test_split_turns_trailing_incomplete_turn():
     from trace_recover import split_turns
     # final HumanMessage with no reply yet -> its own turn, empty reply
