@@ -1005,6 +1005,12 @@ class TurnRunner:
         return self._store
 
     @property
+    def config(self) -> "RunnableConfig":
+        """The live run config (the ChatSession-shaped surface the shared
+        command handlers read)."""
+        return self._config
+
+    @property
     def active_flavour(self) -> str | None:
         """Name of the last-applied flavour (F22), or None."""
         return self._last_flavour.flavour.name if self._last_flavour else None

@@ -15,6 +15,7 @@ import asyncio
 import concurrent.futures
 import dataclasses
 import time
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, TypeVar, cast
 
 from textual.app import App, ComposeResult
@@ -1277,6 +1278,21 @@ class ZiroTUI(App):
         except Exception:  # noqa: BLE001 - popup not mounted
             pass
 
+    def _memory_worker(self, arg: str) -> None:
+        """Thread worker for ``/memory``: run the provider command under its
+        budget off the UI thread, then post the text into the transcript. The
+        UI thread never blocks on a memory provider (``_run_memory`` owns the
+        timeout and turns any failure into ``memory provider unavailable``)."""
+        from ziro_cli.commands.builtins import _memory_inputs, _run_memory, memory_command_text
+
+        assert self.runner is not None
+        provider, scopes, workspace, budget = _memory_inputs(self.runner)  # type: ignore[arg-type]
+        text = _run_memory(
+            lambda: memory_command_text(arg, provider, scopes, workspace, budget_tokens=budget),
+            loop=self._graph_loop,
+        )
+        self.call_from_thread(self.query_one(TranscriptLog).write, text)
+
     def _apply_suggestion(self, insert: str) -> None:
         """Replace only the @token before the cursor (keeps text before and after)."""
         prompt = self.query_one(ChatInput)
@@ -1677,6 +1693,12 @@ class ZiroTUI(App):
 
             self._hide_suggestions()
             self.push_screen(TasksModal(self.runner.thread_id))
+            return True
+        if name == "memory":
+            # Thread worker (never the UI thread): the provider call runs under
+            # its own budget, so a slow or wedged memory backend cannot block
+            # painting (see _memory_worker).
+            self.run_worker(partial(self._memory_worker, arg), thread=True, group="memory")
             return True
         if name == "mcp":
             self.action_open_mcp()

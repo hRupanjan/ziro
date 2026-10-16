@@ -285,7 +285,7 @@ Plus `test_run_subagent_threads_memory_write_kinds`: reuse the `get_child_graph`
   - TUI: `if name == "memory": self.run_worker(partial(self._memory_worker, arg), thread=True, group="memory"); return True`. `_memory_worker(self, arg: str) -> None` calls `_run_memory(..., loop=self._graph_loop)` and posts with `self.call_from_thread(self.query_one(TranscriptLog).write, text)`. The UI thread never blocks.
   - Usage string: `/memory [search <q>|show <id>|forget <id>|path]`; description `Show, search or forget memory (or show the path).`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - `test_memory_text_subcommands` (fake provider), parametrized over `""`, `"search uv"`, `"show agent:k"`, `"forget agent:k"`, `"forget uses-uv"` (provider got `project:uses-uv`), `"path"` (`host provider` for the fake; the layer-0 dir for a `ZiroMemoryProvider`).
 - `test_run_memory_with_graph_loop`: an `asyncio.new_event_loop()` running in a daemon thread; `_run_memory(lambda: ok(), loop=loop)` returns the text.
@@ -295,10 +295,10 @@ Plus `test_run_subagent_threads_memory_write_kinds`: reuse the `get_child_graph`
 - `test_repl_memory_queues_pending_coro`: inside an `async def` test, `_memory(session, "", console)` sets `session.pending_coro`; awaiting it prints the index.
 - `test_tui_memory_runs_in_thread_worker` (pattern `tests/test_tui_chrome.py::test_sidebar_command_toggles_via_handle_command`): on a `tests.test_tui._FakeRunner` instance set `store = InMemoryStore()`, `config = {"configurable": {"user_id": "u", "agent_id": "a", "workspace": str(tmp_path)}}` and `profile` to a stub with `agent_id = "a"` and `load_memory_config()` returning `MemoryConfig()`; `await app._handle_command("/memory")` returns True; after `await app.workers.wait_for_complete()` and `await pilot.pause()` the transcript contains `No memory yet.`
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_command.py -q -p no:cacheprovider`. Expected: FAIL.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_command.py tests/test_tui_chrome.py tests/test_tui.py tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(cli): /memory over the memory provider` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_command.py -q -p no:cacheprovider`. Expected: FAIL.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_command.py tests/test_tui_chrome.py tests/test_tui.py tests/test_commands.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(cli): /memory over the memory provider` (trailer).
 
 ### Task 7: Final gates
 
