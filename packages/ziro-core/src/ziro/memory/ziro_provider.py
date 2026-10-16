@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import TYPE_CHECKING, Literal
+
+from langgraph.store.base import BaseStore, Item
+from loguru import logger
+
+from ziro.core.paths import workspace_layer_keys
+from ziro.memory.models import MemoryConfig, MemoryRecord
+from ziro.memory.provider import (
+    Accepted,
+    MaintainableMemoryProvider,
+    MemoryDraft,
+    MemoryEntry,
+    MemoryHit,
+    MemoryIndex,
+    MemoryItem,
+    MemoryProvider,
+    Merged,
+    Origin,
+    Rejected,
+    SaveResult,
+    Scope,
+    ScopeKind,
+    qualify,
+    render_entry,
+    split_id,
+)
+from ziro.memory.store import MemoryStore
+
+if TYPE_CHECKING:
+    from ziro.sources import ProfileLike
+
+ReflectFn = Callable[[list[MemoryRecord]], list[MemoryRecord]]
+Layer = Literal["own", "inherited", "legacy"]
+_NamespacedRecord = tuple[Item, MemoryRecord, int]
+
+
+def agent_layers(scope: Scope, cfg: MemoryConfig) -> list[tuple[str, ...]]:
+    if scope.kind != "agent":
+        return []
+    if scope.workspace is None:
+        return [("memory", scope.user_id, scope.id)]
+    keys = workspace_layer_keys(Path(scope.workspace))
+    layers: list[tuple[str, ...]] = [("memory", scope.user_id, "_ws", keys[0], scope.id)]
+    if len(keys) > 1 and cfg.inherit_from_parent:
+        layers.append(("memory", scope.user_id, "_ws", keys[1], scope.id))
+    layers.append(("memory", scope.user_id, scope.id))
+    return layers
+
+
+class ZiroMemoryProvider:
+    def __init__(self, store: BaseStore, cfg: MemoryConfig, *, reflector: ReflectFn | None = None):
+        self.store = store
+        self.cfg = cfg
+        self.reflector = reflector
+
+    def _layers(self, scope: Scope) -> list[tuple[str, ...]]:
+        if scope.kind == "agent":
+            return agent_layers(scope, self.cfg)
+        if scope.kind == "user":
+            return [("memory", scope.user_id, "_user")]
+        return []
+
+    def _items(self, namespace: tuple[str, ...], *, query: str | None = None, limit: int = 100) -> list[Item]:
+        items: list[Item] = []
+        offset = 0
+        while True:
+            page = self.store.search(namespace, query=query, limit=limit, offset=offset)
+            items.extend(item for item in page if item.namespace == namespace)
+            if len(page) < limit:
+                return items
+            offset += len(page)
+
+    def _scope_records(self, scope: Scope) -> list[_NamespacedRecord]:
+        records: list[_NamespacedRecord] = []
+        seen: set[str] = set()
+        for layer_index, namespace in enumerate(self._layers(scope)):
+            for item in self._items(namespace):
+                if item.key not in seen:
+                    seen.add(item.key)
+                    records.append((item, MemoryRecord.from_item(item), layer_index))
+        return records
+
+    @staticmethod
+    def _entry(scope: Scope, record: MemoryRecord) -> MemoryEntry:
+        return MemoryEntry(
+            id=qualify(scope.kind, record.id),
+            scope=scope,
+            title=record.title or record.content[:80],
+            description=record.description or record.content[:200],
+        )
+
+    @staticmethod
+    def _datetime(value: str) -> datetime:
+        try:
+            return datetime.fromisoformat(value)
+        except ValueError:
+            return datetime.now(timezone.utc)
+
+    def _item(self, scope: Scope, record: MemoryRecord) -> MemoryItem:
+        origin: Origin = "agent"
+        if record.source == "extractor":
+            origin = "extractor"
+        elif record.source == "import":
+            origin = "import"
+        return MemoryItem(
+            id=qualify(scope.kind, record.id),
+            scope=scope,
+            title=record.title or record.content[:80],
+            description=record.description or record.content[:200],
+            body=record.content,
+            type=record.type,
+            salience=record.salience,
+            created_at=self._datetime(record.created_at),
+            updated_at=self._datetime(record.updated_at),
+            origin=origin,
+        )
+
+    def index_sync(self, scopes: list[Scope], budget_tokens: int) -> MemoryIndex:
+        candidates: list[list[MemoryEntry]] = []
+        for scope in scopes:
+            ranked = [
+                (record, layer)
+                for _, record, layer in self._scope_records(scope)
+                if record.superseded_by is None
+            ]
+            ranked.sort(key=lambda pair: MemoryStore(self.store, self.cfg, scope.user_id, scope.id)._rank(pair[0]), reverse=True)
+            candidates.append([self._entry(scope, record) for record, _ in ranked[: self.cfg.top_n]])
+
+        entries: list[MemoryEntry] = []
+        cost = 0
+        positions = [0] * len(candidates)
+        stopped = [False] * len(candidates)
+        while True:
+            advanced = False
+            for index, rows in enumerate(candidates):
+                if stopped[index] or positions[index] >= len(rows):
+                    continue
+                entry = rows[positions[index]]
+                entry_cost = len(render_entry(entry)) // 4 + 1
+                if cost + entry_cost <= budget_tokens:
+                    entries.append(entry)
+                    cost += entry_cost
+                else:
+                    stopped[index] = True
+                positions[index] += 1
+                advanced = True
+            if not advanced:
+                break
+        rendered = "\n".join(render_entry(entry) for entry in entries)
+        return MemoryIndex(entries, hashlib.sha1(rendered.encode()).hexdigest())
+
+    def search_sync(self, scopes: list[Scope], query: str, k: int) -> list[MemoryHit]:
+        hits: list[tuple[int, MemoryHit]] = []
+        for scope in scopes:
+            seen: set[str] = set()
+            for layer_index, namespace in enumerate(self._layers(scope)):
+                if getattr(self.store, "index_config", None) is not None:
+                    items = self._items(namespace, query=query, limit=k)
+                    layer_hits = [(item, float(getattr(item, "score", 0.0))) for item in items]
+                else:
+                    query_words = query.lower().split()
+                    layer_hits = []
+                    for item in self._items(namespace):
+                        value = item.value
+                        searchable = " ".join(
+                            str(value.get(key) or "") for key in ("title", "description", "content")
+                        ).lower()
+                        score = sum(word in searchable for word in query_words) / len(query_words) if query_words else 0.0
+                        if score:
+                            layer_hits.append((item, score))
+                for item, score in layer_hits:
+                    if item.key in seen:
+                        continue
+                    seen.add(item.key)
+                    record = MemoryRecord.from_item(item)
+                    if record.superseded_by is None:
+                        entry = self._entry(scope, record)
+                        hits.append((layer_index, MemoryHit(entry, record.content[:200], score)))
+        hits.sort(key=lambda pair: pair[1].score, reverse=True)
+        return [hit for _, hit in hits[:k]]
+
+    def get_sync(self, scope: Scope, id: str) -> MemoryItem | None:
+        parsed = split_id(id)
+        if parsed is None or parsed[0] != scope.kind:
+            return None
+        key = parsed[1]
+        for namespace in self._layers(scope):
+            item = self.store.get(namespace, key)
+            if item is not None:
+                record = MemoryRecord.from_item(item)
+                return self._item(scope, record) if record.superseded_by is None else None
+        return None
+
+    def save_sync(self, scope: Scope, draft: MemoryDraft, *, origin: Origin) -> SaveResult:
+        if not draft.body.strip():
+            return Rejected("empty")
+        layers = self._layers(scope)
+        if not layers:
+            return Rejected("project scope unavailable")
+        record = MemoryRecord(
+            id=str(uuid.uuid4()),
+            content=draft.body.strip(),
+            source=origin,
+            title=draft.title,
+            description=draft.description,
+            type=draft.type,
+        )
+        record_id, merged = MemoryStore(
+            self.store, self.cfg, scope.user_id, scope.id, namespace=layers[0]
+        ).upsert_record(record)
+        qualified_id = qualify(scope.kind, record_id)
+        return Merged(qualified_id) if merged else Accepted(qualified_id)
+
+    def forget_sync(self, scope: Scope, id: str) -> bool:
+        parsed = split_id(id)
+        if parsed is None or parsed[0] != scope.kind:
+            return False
+        for layer_index, namespace in enumerate(self._layers(scope)):
+            item = self.store.get(namespace, parsed[1])
+            if item is None:
+                continue
+            if scope.kind == "agent" and scope.workspace is not None:
+                keys = agent_layers(scope, self.cfg)
+                if layer_index == 1 and len(keys) > 2:
+                    return False
+            self.store.delete(item.namespace, item.key)
+            return True
+        return False
+
+    def layer_of(self, scope: Scope, id: str) -> Layer | None:
+        parsed = split_id(id)
+        if parsed is None or parsed[0] != scope.kind:
+            return None
+        layers = self._layers(scope)
+        for index, namespace in enumerate(layers):
+            if self.store.get(namespace, parsed[1]) is not None:
+                if scope.kind == "agent" and scope.workspace is not None:
+                    if index == len(layers) - 1:
+                        return "legacy"
+                    if index > 0:
+                        return "inherited"
+                return "own"
+        return None
+
+    def active_count(self, scope: Scope) -> int:
+        layers = self._layers(scope)
+        if not layers:
+            return 0
+        return sum(record.superseded_by is None for _, record, _ in self._records_in_layer(layers[0]))
+
+    def _records_in_layer(self, namespace: tuple[str, ...]) -> list[_NamespacedRecord]:
+        return [(item, MemoryRecord.from_item(item), 0) for item in self._items(namespace)]
+
+    def maintain_sync(self, scopes: list[Scope]) -> None:
+        if self.reflector is None:
+            return
+        for scope in scopes:
+            if scope.kind != "agent":
+                continue
+            layers = self._layers(scope)
+            if not layers:
+                continue
+            memory = MemoryStore(self.store, self.cfg, scope.user_id, scope.id, namespace=layers[0])
+            try:
+                memory.apply_reflection(self.reflector(memory.all_records()))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("memory maintenance failed: {}", exc)
+
+    async def index(self, scopes: list[Scope], budget_tokens: int) -> MemoryIndex:
+        return await asyncio.to_thread(self.index_sync, scopes, budget_tokens)
+
+    async def search(self, scopes: list[Scope], query: str, k: int) -> list[MemoryHit]:
+        return await asyncio.to_thread(self.search_sync, scopes, query, k)
+
+    async def get(self, scope: Scope, id: str) -> MemoryItem | None:
+        return await asyncio.to_thread(self.get_sync, scope, id)
+
+    async def save(self, scope: Scope, draft: MemoryDraft, *, origin: Origin) -> SaveResult:
+        return await asyncio.to_thread(self.save_sync, scope, draft, origin=origin)
+
+    async def forget(self, scope: Scope, id: str) -> bool:
+        return await asyncio.to_thread(self.forget_sync, scope, id)
+
+    async def maintain(self, scopes: list[Scope]) -> None:
+        await asyncio.to_thread(self.maintain_sync, scopes)
+
+
+def memory_provider_for(
+    profile: ProfileLike, store: BaseStore, *, reflector: ReflectFn | None = None
+) -> MemoryProvider:
+    return ZiroMemoryProvider(store, profile.load_memory_config(), reflector=reflector)
+
+
+__all__ = ["ZiroMemoryProvider", "agent_layers", "memory_provider_for"]

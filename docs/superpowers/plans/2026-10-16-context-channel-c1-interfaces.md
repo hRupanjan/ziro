@@ -338,7 +338,7 @@ def test_namespace_override_and_upsert_record_reports_merge():
   - `def memory_provider_for(profile: ProfileLike, store: BaseStore, *, reflector: ReflectFn | None = None) -> MemoryProvider`: returns `ZiroMemoryProvider(store, profile.load_memory_config(), reflector=reflector)`. C3 extends it for host providers.
   - Rules (spec 2.5): reads walk layers, first hit on a key wins; writes and dedup only in layer 1 (`MemoryStore(..., namespace=layer1).upsert_record`), so `Merged.into_id` names a layer 1 record and a duplicate of a legacy record is a new layer 1 record; `forget` finds the hit's `Item` and deletes at `item.namespace`; layer 2 refuses (`False`); empty body gives `Rejected("empty")`. Legacy mapping: `title = content[:80]`, `description = content[:200]` when the record has none. Ranking within a layer: `MemoryStore._rank`. `index` merges per-scope candidates (top `cfg.top_n` each) round-robin across scopes until `budget_tokens` (cost `len(render_entry(e)) // 4 + 1`); a scope whose next entry does not fit stops, others continue. `MemoryIndex.version` = sha1 of the joined rendered lines. `search` uses `store.search(ns, query=..., limit=k)` per layer when `getattr(store, "index_config", None)` is set (score = `item.score`), else the word-fraction score; merges layers by score, drops lower-layer hits whose key a higher layer returned, returns the top `k`; `snippet` = body `[:200]`.
 
-- [ ] **Step 1: Write the failing tests** (real `InMemoryStore`; `A = Scope("agent", "coder", "u1", str(ws_a))`, workspaces are `tmp_path` subdirs)
+- [x] **Step 1: Write the failing tests** (real `InMemoryStore`; `A = Scope("agent", "coder", "u1", str(ws_a))`, workspaces are `tmp_path` subdirs)
 
 ```python
 async def test_save_in_workspace_a_invisible_in_b(): ...
@@ -380,10 +380,10 @@ async def test_async_methods_run_off_loop(monkeypatch):
 
 Write the elided bodies with the stated assertions; keep each test under 15 lines.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_ziro_memory_provider.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
-- [ ] **Step 3: Implement** the interfaces above for `user` and `agent` scopes (project in Task 7).
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(memory): ZiroMemoryProvider with workspace-keyed agent layers` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_ziro_memory_provider.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
+- [x] **Step 3: Implement** the interfaces above for `user` and `agent` scopes (project in Task 7).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(memory): ZiroMemoryProvider with workspace-keyed agent layers` (trailer).
 
 ### Task 7: `project` scope and `maintain`
 
