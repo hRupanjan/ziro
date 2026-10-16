@@ -126,3 +126,21 @@
 - `uv run mypy .`: exit 0.
 - `uv run ziro schema --check`: exit 0, schemas up to date.
 - Review-fix commits: `35b6dc0`; this log is committed with the final review-fix commit.
+
+## C1 review fixes, round 2
+
+### Dispositions
+
+- #5 Fixed in `8c6b2e2`: memory workspace namespace labels replace dots with underscores while retaining the workspace key digest. `workspace_key()` itself is unchanged. The pre-C1 legacy agent namespace remains in the read layers. A real temporary-file `SqliteStore` regression covers save, index, search, active count, and maintenance for `my.repo`.
+- #6 Verified: `35b6dc0` already moved `active_count` off the event loop in `memory/node.py`; no additional change.
+- #7 Fixed in `8c6b2e2`: construct the index ranker once outside the sort key, reject qualified IDs with empty keys using literal narrowing, and remove the unreachable empty-layer rejection. Regression covers the empty key.
+- #8 Record only for C2: the prompt memory block renders a legacy record's description or title, with missing description sourced from `content[:200]`. This is plan-mandated until C2 replaces the block with pull tools.
+- Namespace review: user IDs and agent/flavour IDs were already direct labels in unkeyed memory namespaces before C1, so their existing behavior is preserved. Project workspace keys are scope IDs, not store namespace labels. Only the C1-added workspace-key namespace label required sanitization.
+
+### Gates
+
+- RED proof: the SQLite `my.repo` regression failed on `InvalidNamespaceError` because namespace labels cannot contain periods; the empty-ID regression failed because `split_id("agent:")` returned an empty key.
+- Focused memory provider and type tests: **19 passed**.
+- First full-suite run: **3,462 passed, 2 skipped, 1 failed** (`tests/test_ziro_defaults.py::test_roots_origins_shadowing_and_read`). Isolated rerun passed; final full-suite rerun passed: **3,463 passed, 2 skipped, 0 failed**. The baseline failure list is empty.
+- `uv run mypy .`: exit 0, no issues in 552 source files. `uv run ziro schema --check`: exit 0, schemas up to date.
+- Review-fix code commit: `8c6b2e2`; this log is committed separately as the final round 2 commit.
