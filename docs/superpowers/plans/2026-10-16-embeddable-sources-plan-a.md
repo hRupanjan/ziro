@@ -657,7 +657,7 @@ Expected: all pass; `Success: no issues found`.
   - `list_skills(skills_dir=None, *, scope=None)`: default library catalog, or `SkillLibrary([DirectorySource(skills_dir, layout="skills")]).catalog()`; convert with `assert meta.path is not None`, `source = "bundled" if meta.origin == "host" else meta.origin`, `plugin = meta.plugin`; filter by `scope`.
 - Seam swaps: `tests/test_skills_catalog.py`: `monkeypatch.setattr(skills_catalog, "skill_roots", X)` becomes `monkeypatch.setattr("ziro.plugins.discovery.skill_roots", X)`. `tests/test_skills_catalog_sources.py`: `sc.skill_roots` becomes `"ziro.plugins.discovery.skill_roots"`, `sc.BUNDLED_SKILLS_DIR` becomes `"ziro.sources.defaults.BUNDLED_SKILLS_DIR"`, `sc._plugin_skill_roots` becomes `"ziro.plugins.discovery.enabled_plugin_skill_roots"`, `sc._plugin_skill_owners_safe` becomes `"ziro.plugins.discovery.plugin_skill_owners"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 from pathlib import Path
@@ -707,16 +707,16 @@ def test_subagents_follow_layers(tmp_path, monkeypatch):
     assert default_skill_library() is default_skill_library() and default_subagent_library() is default_subagent_library()
 ```
 
-- [ ] **Step 2: Run to verify failure** `uv run pytest tests/test_ziro_defaults.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'ZiroDefaults'`.
+- [x] **Step 2: Run to verify failure** `uv run pytest tests/test_ziro_defaults.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'ZiroDefaults'`.
 
-- [ ] **Step 3: Implement** per Interfaces, including the two seam swaps.
+- [x] **Step 3: Implement** per Interfaces, including the two seam swaps.
 
-- [ ] **Step 4: Run to verify pass, and that the removed seams are gone**
+- [x] **Step 4: Run to verify pass, and that the removed seams are gone**
 
 Run: `git grep -n "_plugin_skill_owners_safe\|_skills_in_root\|_plugin_skill_roots\|_default_roots\|_built\b" -- packages tests; uv run pytest tests/test_ziro_defaults.py tests/test_skills_loader.py tests/test_skills_catalog.py tests/test_skills_catalog_sources.py tests/test_subagent_md.py tests/test_plugin_agents.py tests/test_plugins_discovery.py tests/test_agent_profile_provider.py tests/test_tool_policy_loader.py tests/test_agent_persona_loader.py tests/test_commands.py tests/test_plugin_config_seams.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider && uv run mypy .`
 Expected: `git grep` prints nothing; all tests pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro tests/test_ziro_defaults.py tests/test_skills_catalog.py tests/test_skills_catalog_sources.py`, message `refactor(skills): back skills_index, list_skills and subagent profiles with ZiroDefaults libraries` plus the Co-Authored-By line.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro tests/test_ziro_defaults.py tests/test_skills_catalog.py tests/test_skills_catalog_sources.py`, message `refactor(skills): back skills_index, list_skills and subagent profiles with ZiroDefaults libraries` plus the Co-Authored-By line.
 
 ---
 

@@ -101,7 +101,6 @@ class SubagentLibrary:
                 local_path = getattr(source, "local_path", None)
                 path = local_path(rel) if callable(local_path) else None
                 found.append((agent_id, path, "host", None, fm, body))
-        found.sort(key=lambda row: row[0])
         entries: dict[str, tuple[AgentMeta, Source, Path | None, dict[str, object], str]] = {}
         for agent_id, path, origin, plugin, fm, body in found[: self.max_entries]:
             from ziro.core.agent_profiles import _fm_str
@@ -208,3 +207,18 @@ class SubagentLibrary:
     def diagnostics(self) -> list[Diagnostic]:
         self._refresh()
         return list(self._diagnostics)
+
+
+_default_library: SubagentLibrary | None = None
+_default_lock = threading.Lock()
+
+
+def default_subagent_library() -> SubagentLibrary:
+    global _default_library
+    if _default_library is None:
+        with _default_lock:
+            if _default_library is None:
+                from ziro.sources.defaults import ZiroDefaults
+
+                _default_library = SubagentLibrary([ZiroDefaults()])
+    return _default_library

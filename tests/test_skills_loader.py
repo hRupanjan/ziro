@@ -15,10 +15,13 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _fresh_index(monkeypatch):
-    """Each test starts with no cached index (module-level cache)."""
+    """Each test starts with fresh default and explicit-root libraries."""
     import ziro.skills.loader as loader
+    import ziro.sources.skills as skills
 
-    monkeypatch.setattr(loader, "_built", None)
+    monkeypatch.setattr(skills, "_default_library", None)
+    monkeypatch.setattr(loader, "_roots_key", None)
+    monkeypatch.setattr(loader, "_roots_library", None)
 
 def _make_skill(root: Path, skill_id: str, body: str) -> None:
     d = root / skill_id

@@ -262,3 +262,19 @@ class SkillLibrary:
             skill_roots = getattr(source, "skill_roots", None)
             roots += len(skill_roots()) if callable(skill_roots) else 1
         return {"skills": len(self.catalog()), "chunks": len(self.index()), "roots": roots}
+
+
+_default_library: SkillLibrary | None = None
+_default_lock = threading.Lock()
+
+
+def default_skill_library() -> SkillLibrary:
+    global _default_library
+    if _default_library is None:
+        with _default_lock:
+            if _default_library is None:
+                from ziro.core.resources import skill_ref_extensions
+                from ziro.sources.defaults import ZiroDefaults
+
+                _default_library = SkillLibrary([ZiroDefaults()], ref_extensions=skill_ref_extensions)
+    return _default_library

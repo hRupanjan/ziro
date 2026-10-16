@@ -35,6 +35,7 @@ if TYPE_CHECKING:
     from ziro.compaction.models import CompactionConfig
     from ziro.core.flavours import FlavourManifest
     from ziro.core.agent_md import AgentDefinition
+    from ziro.sources.base import Origin
     from ziro.core.retry import RetryConfig
     from ziro.fs.models import FsConfig
     from ziro.handoff.models import HandoffConfig
@@ -753,30 +754,38 @@ def all_subagent_profiles() -> list[AgentProfile]:
     plus enabled plugins' ``agents/*.md`` (F33.2), deduped by id. Native subagents
     are added first, so a native ``<id>`` shadows a plugin ``<plugin>:<id>`` clash;
     plugin agents are namespaced, so in practice they never collide with natives."""
-    from ziro.core.agent_md import find_agent_mds, subagent_id_from_path
+    from ziro.sources.subagents import default_subagent_library
 
-    profiles: list[AgentProfile] = []
+    return [p for p in default_subagent_library().profiles() if isinstance(p, AgentProfile)]
+
+
+def _subagent_md_entries(*, plugins: bool = True) -> list[tuple[str, Path, "Origin", str | None]]:
+    """List native subagent files followed by enabled plugin agent files."""
+    from ziro.core.agent_md import find_agent_mds, subagent_id_from_path
+    from ziro.sources.base import Origin
+
+    entries: list[tuple[str, Path, Origin, str | None]] = []
     seen: set[str] = set()
     for layer in resolve_config_layers():
         root = _subagents_root(layer)
-        if not root.exists():
-            continue
         for md_path in find_agent_mds(root):
             sid = subagent_id_from_path(md_path)
             if sid not in seen:
                 seen.add(sid)
-                profiles.append(_load_subagent_md(md_path))
-    # F33.2: enabled plugins' agents, spawn-only, native shadows on a clash.
-    try:
-        from ziro.plugins.discovery import enabled_plugin_agent_specs
+                origin: Origin = "bundled" if root == SUBAGENTS_DIR else "workspace"
+                entries.append((sid, md_path, origin, None))
+    if plugins:
+        try:
+            from ziro.plugins import discovery
 
-        for sid, md in enabled_plugin_agent_specs():
-            if sid not in seen:
-                seen.add(sid)
-                profiles.append(_load_plugin_subagent_md(sid, md))
-    except Exception:  # noqa: BLE001 — plugin surfacing must never break enumeration
-        pass
-    return profiles
+            plugin_specs = discovery.enabled_plugin_agent_specs() if discovery._REGISTRY is not None else []
+            for sid, path in plugin_specs:
+                if sid not in seen:
+                    seen.add(sid)
+                    entries.append((sid, path, "plugin", sid.split(":", 1)[0] if ":" in sid else None))
+        except Exception:  # noqa: BLE001 — plugin surfacing must never break enumeration
+            pass
+    return entries
 
 
 def list_subagent_profiles(include_disabled: bool = False) -> list[AgentProfile]:
