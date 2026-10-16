@@ -474,6 +474,31 @@ async def test_node_due_by_record_threshold():
     assert called["n"] == 1
 
 
+async def test_reflection_threshold_store_search_runs_off_event_loop():
+    import threading
+
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    class ThreadRecordingStore(InMemoryStore):
+        search_thread: int | None = None
+
+        def search(self, *args, **kwargs):
+            self.search_thread = threading.get_ident()
+            return super().search(*args, **kwargs)
+
+    store = ThreadRecordingStore()
+    cfg = MemoryConfig(reflect_every_k=100, reflect_record_threshold=100)
+    node = make_reflect_memory_node(ZiroMemoryProvider(store, cfg), cfg, _Profile("default", cfg))
+    event_loop_thread = threading.get_ident()
+
+    await node({"reflect_turn_count": 0}, _config())
+
+    assert store.search_thread != event_loop_thread
+
+
 # --------------------------------------------------------------------------- #
 # Concurrent upsert dedups (regression: parallel save_memory calls in one turn)
 # --------------------------------------------------------------------------- #

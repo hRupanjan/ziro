@@ -1097,8 +1097,6 @@ def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
             desc = description or (content.strip().split("\n", 1)[0][:80])
             write_fact(slug, desc, content, workspace=_workspace(configurable))
             return f"Saved project memory: {slug}"
-        # flavour-core: same (user, flavour) key as the load_memories site.
-        mem_scope = configurable.get("flavour") or configurable.get("agent_id", "default")
         from ziro.memory.provider import MemoryDraft
         from ziro.memory.scopes import agent_scope
         from ziro.memory.ziro_provider import ZiroMemoryProvider

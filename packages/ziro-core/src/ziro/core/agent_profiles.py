@@ -844,7 +844,7 @@ def all_flavours() -> list["FlavourManifest"]:
         if not root.is_dir():
             continue
         for child in sorted(root.iterdir()):
-            if not (child.is_dir() and (child / "flavour.yaml").is_file()):
+            if child.name.startswith((".", "_")) or not (child.is_dir() and (child / "flavour.yaml").is_file()):
                 continue
             man = load_flavour(child / "flavour.yaml", source_layer=layer)
             if man.name not in seen:  # first (most-specific) wins

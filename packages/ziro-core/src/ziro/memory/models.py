@@ -37,7 +37,7 @@ class MemoryRecord:
     updated_at: str = field(default_factory=_now)
     hits: int = 1
     superseded_by: str | None = None
-    source: str = "tool"  # "tool" | "reflection" | "compaction"
+    source: str = "tool"  # "agent" | "extractor" | "import"
     title: str | None = None
     description: str | None = None
     type: str | None = None

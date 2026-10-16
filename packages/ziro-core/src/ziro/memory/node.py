@@ -5,6 +5,7 @@ from collections.abc import Awaitable, Callable
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
 
+from ziro.core.aio import call
 from ziro.graph.state import AgentState
 from ziro.memory.models import MemoryConfig
 from ziro.memory.provider import MaintainableMemoryProvider, MemoryProvider
@@ -28,7 +29,8 @@ def make_reflect_memory_node(
         from ziro.memory.ziro_provider import ZiroMemoryProvider
 
         if isinstance(provider, ZiroMemoryProvider):
-            due = due or provider.active_count(current_agent_scope) > cfg.reflect_record_threshold
+            active_count = await call(provider.active_count, current_agent_scope)
+            due = due or active_count > cfg.reflect_record_threshold
         if due and isinstance(provider, MaintainableMemoryProvider):
             try:
                 await provider.maintain(scopes)
