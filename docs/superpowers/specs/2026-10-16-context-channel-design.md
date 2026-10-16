@@ -225,7 +225,15 @@ the context node, the tools, the extractor and `maintain`:
 |---|---|---|
 | `user` | `configurable["user_id"]` | always; cross-agent, opt-in for writes (3.7) |
 | `project` | workspace key | a workspace exists and `project_memory_enabled` (SDK default off, D8) |
-| `agent` | active flavour, else `configurable["agent_id"]` | always |
+| `agent` | active flavour, else `configurable["agent_id"]`; plus the workspace key when a workspace exists | always |
+
+The `agent` scope is per project, for the main agent and every subagent alike
+(Claude Code parity: its auto memory and its recommended subagent `memory:
+project` are both per project). `scout` in repo A never sees `scout`'s
+memories from repo B. The workspace key is `core.paths.workspace_key()` over
+`configurable["workspace"]`, independent of `project_memory_enabled`. A host
+with no workspace gets the unkeyed namespace. Cross-project knowledge belongs
+in the `user` scope.
 
 `MemoryConfig.scopes` can narrow the set. Today `memory/node.py:37` builds the
 reflection store from `agent_id` while reads and writes use the flavour; the
@@ -233,9 +241,17 @@ resolver removes that split.
 
 ### 2.5 Default provider: `ZiroMemoryProvider`
 
-- `agent` scope: existing `MemoryStore` namespace `("memory", user_id,
-  flavour-or-agent)` (`memory/store.py:130`), unchanged. All legacy records live
-  here and map to the `agent` scope, so today's flavour isolation holds.
+- `agent` scope: `MemoryStore` namespace `("memory", user_id,
+  flavour-or-agent, workspace_key)`, a fourth element on today's namespace
+  (`memory/store.py:130`). Reads walk layers, most specific first, and the
+  first hit on a key wins:
+  1. own workspace (all writes land here);
+  2. the main repo's workspace when this is a linked git worktree and
+     `inherit_from_parent` is true (same rule as `memory_layers`); read-only;
+  3. legacy: today's unkeyed `("memory", user_id, flavour-or-agent)`; read-only.
+  `forget` deletes from layer 1 or 3; an inherited layer 2 record is refused.
+  Flavour isolation holds in every layer. With no workspace, only the unkeyed
+  namespace exists and it is read-write.
 - `user` scope: a `MemoryStore` on the reserved namespace `("memory", user_id,
   "_user")`. New; empty until something writes to it.
 - Both keep 0.88 similarity dedup and salience x recency ranking.
@@ -245,7 +261,9 @@ resolver removes that split.
   meaning (a worktree also reads the main repo's memory); the key is the fact
   name (`draft.name`, else today's slug rule, `graph/nodes.py:1103`).
 - Legacy records have no title or description: mapped on read as `title` =
-  first 80 chars, `description` = first 200 chars. No migration.
+  first 80 chars, `description` = first 200 chars. No migration: legacy stays a
+  read-only layer, so old memories still show in every project until forgotten
+  (bounded leak; nothing new is written there).
 - `index` is round-robin across scopes, each in its own rank order, until the
   budget is spent; unused share flows to other scopes.
 - `maintain` runs today's reflector on the `reflect_every_k` cadence.
@@ -442,7 +460,8 @@ today.
 
 A child runs a fresh thread and gets a FULL message from its own providers.
 
-- **Reads:** `user` and its own `agent` scope (child agent id). No
+- **Reads:** `user` and its own `agent` scope (child agent id plus the
+  workspace key, so a subagent's memory never crosses projects). No
   `project` scope, matching today's gate (`_project_memory_block` returns
   nothing for subagents, `graph/nodes.py:119-122`).
 - **Context:** `agents_md` unless the profile sets `omit_agents_md`; no
@@ -554,6 +573,10 @@ Memory:
 - default provider: legacy records appear in the `agent` scope with mapped
   title and description; flavour A cannot see flavour B's `agent` records;
   `user` scope visible across flavours; round-robin index within budget;
+  `agent` scope: a save in workspace A is invisible in workspace B (main agent
+  and subagent); a worktree reads the main repo's records but cannot forget
+  them; legacy unkeyed records read in every workspace, never written, and
+  forgettable; no workspace uses the unkeyed namespace read-write;
   inherited project forget refused; async methods do not block the loop;
 - tools: default save goes to `agent`; qualified ids route to their scope;
   same key in two scopes stays distinct; foreign scope not found; validation
@@ -576,7 +599,7 @@ the new `MemoryConfig` fields.
 
 | plan | scope | visible change |
 |---|---|---|
-| C1 interfaces | `ContextProvider`, `MemoryProvider`, types, async helper, resolver, `ZiroMemoryProvider` over current stores; `reflect_memory` calls `maintain` via the resolver | flavour bug fix only |
+| C1 interfaces | `ContextProvider`, `MemoryProvider`, types, async helper, resolver, `ZiroMemoryProvider` over current stores; `reflect_memory` calls `maintain` via the resolver | flavour bug fix; `agent` memory keyed by workspace (legacy read-only) |
 | C2 channel | `context` node, state fields, built-in providers (incl. child AGENTS.md + `omit_agents_md`), static `BASE_SYSTEM`, compaction reset, `prepare_for_model` merge, render filter | prompt layout; unblocks sources Plan B step 4 |
 | C3 memory surface | four tools, scope-qualified ids, secret check, subagent scopes, `/memory` rewrite, `create_agent(memory=provider)` | new tools |
 | C4 extraction | extractor, registry and drain points, pre-compaction hook, `extract_cursor` | extracted memories |
@@ -633,3 +656,8 @@ opts out with `omitClaudeMd`. The parent's auto memory is not loaded; per-agent
 memory is separate (our `agent` scope). Finding 8's AGENTS.md half is reversed:
 children now get AGENTS.md by default, with `omit_agents_md` as the opt-out
 (2.1). The mode and `project` scope gates stand.
+
+Second change, same day: the `agent` scope is keyed by workspace for the main
+agent and all subagents (2.4, 2.5), so per-agent memory never mixes across
+projects. Claude Code keeps both its auto memory and its recommended subagent
+memory per project. Legacy unkeyed records stay as a read-only bottom layer.
