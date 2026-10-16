@@ -32,3 +32,8 @@
 - Final full suite: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`: **3,405 passed, 2 skipped, 0 failed**; no new failures versus baseline (0).
 - `uv run mypy .`: no issues in 539 source files. `uv run ziro schema --check`: up to date, exit 0. Golden + config schema tests: 4 passed.
 - Invariant greps: no new `Any`; one em-dash hit is an existing inline comment moved verbatim from `core/agent_profiles.py` (master line 751); the `print(` hits are `fingerprint(`; no schema diff.
+
+## C1 start
+
+- Start commit: `ecb9028c442822c9eac16d5956504f6c386b1091`.
+- Start config doctor code: 0.

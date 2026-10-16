@@ -64,7 +64,7 @@
     - `class ContextProvider(Protocol): key: str; order: int; async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None: ...`
     - `class ContextPin(TypedDict): version: str; text: str; ids: NotRequired[list[str]]`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 # tests/test_core_aio.py
@@ -108,10 +108,10 @@ def test_pin_shape():
     assert set(p) == {"version", "text", "ids"}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_core_aio.py tests/test_context_types.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.core.aio'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS. Then `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(context): async call helper and context provider types` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_core_aio.py tests/test_context_types.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.core.aio'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS. Then `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(context): async call helper and context provider types` (trailer).
 
 ### Task 2: Memory provider types and protocols
 
