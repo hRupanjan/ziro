@@ -383,6 +383,7 @@ Write the elided bodies with the stated assertions; keep each test under 15 line
 - [x] **Step 2: Run** `uv run pytest tests/test_ziro_memory_provider.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
 - [x] **Step 3: Implement** the interfaces above for `user` and `agent` scopes (project in Task 7).
 - [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Review follow-up:** semantic search uses one bounded store query per layer and treats unembedded items as score 0; regression test uses indexed `InMemoryStore`.
 - [x] **Step 5: Commit** `feat(memory): ZiroMemoryProvider with workspace-keyed agent layers` (trailer).
 
 ### Task 7: `project` scope and `maintain`
@@ -511,8 +512,8 @@ def test_job_without_workspace_has_no_key():
 
 **Files:** none new (fixes only where a gate fails within this plan's changes); append to `docs/superpowers/plans/2026-10-16-nightly-log.md`.
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond the baseline list in `.nightly/baseline-failures.txt`.
-- [ ] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`; `git diff <C1 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any` (the C1 start commit is Plan A's last commit; record it in the nightly log before Task 1).
-- [ ] **Step 3:** `uv run ziro schema --write && git status --short apps/web/public/schemas` (expected: no changes beyond Task 3's commit) and `uv run ziro schema --check` (exit 0). `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider`: PASS.
-- [ ] **Step 4:** `uv run ziro config doctor --json > /dev/null; echo $?` on the bundled config. Expected: the "C1 start doctor code" from the nightly log (the new `MemoryConfig` fields validate with defaults; effects table unchanged by design, Task 3).
-- [ ] **Step 5:** Append the C1 entry to the nightly log (tasks, commits, the "Decisions made" list above, gate results) and commit `docs(nightly): C1 interfaces log` (trailer).
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond the baseline list in `.nightly/baseline-failures.txt`.
+- [x] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`; `git diff <C1 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any` (the C1 start commit is Plan A's last commit; record it in the nightly log before Task 1).
+- [x] **Step 3:** `uv run ziro schema --write && git status --short apps/web/public/schemas` (expected: no changes beyond Task 3's commit) and `uv run ziro schema --check` (exit 0). `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider`: PASS.
+- [x] **Step 4:** `uv run ziro config doctor --json > /dev/null; echo $?` on the bundled config. Expected: the "C1 start doctor code" from the nightly log (the new `MemoryConfig` fields validate with defaults; effects table unchanged by design, Task 3).
+- [x] **Step 5:** Append the C1 entry to the nightly log (tasks, commits, the "Decisions made" list above, gate results) and commit `docs(nightly): C1 interfaces log` (trailer).

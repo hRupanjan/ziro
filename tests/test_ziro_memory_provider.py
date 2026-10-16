@@ -143,6 +143,19 @@ async def test_async_methods_run_off_loop(monkeypatch):
     assert seen and seen[0] != loop_thread
 
 
+def test_semantic_search_accepts_unembedded_items():
+    store = InMemoryStore(index={"dims": 2, "embed": lambda texts: [[1.0, 0.0] for _ in texts]})
+    namespace = ("memory", "u1", "coder")
+    store.put(namespace, "one", {"content": "first fact"}, index=False)
+    store.put(namespace, "two", {"content": "second fact"}, index=False)
+    provider = ZiroMemoryProvider(store, MemoryConfig())
+
+    hits = provider.search_sync([Scope("agent", "coder", "u1")], "fact", 3)
+
+    assert {hit.entry.id for hit in hits} == {"agent:one", "agent:two"}
+    assert all(hit.score == 0 for hit in hits)
+
+
 async def test_project_scope_roundtrip_and_inherited_forget_refused(tmp_path):
     from ziro.memory.project_memory import write_fact
 

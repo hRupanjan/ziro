@@ -213,9 +213,14 @@ class ZiroMemoryProvider:
                 continue
             seen: set[str] = set()
             for layer_index, namespace in enumerate(self._layers(scope)):
+                layer_hits: list[tuple[Item, float]]
                 if getattr(self.store, "index_config", None) is not None:
-                    items = self._items(namespace, query=query, limit=k)
-                    layer_hits = [(item, float(getattr(item, "score", 0.0))) for item in items]
+                    items = [
+                        item
+                        for item in self.store.search(namespace, query=query, limit=k)
+                        if item.namespace == namespace
+                    ]
+                    layer_hits = [(item, float(getattr(item, "score", None) or 0.0)) for item in items]
                 else:
                     query_words = query.lower().split()
                     layer_hits = []
