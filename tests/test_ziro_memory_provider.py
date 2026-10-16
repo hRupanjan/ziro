@@ -24,6 +24,36 @@ async def test_save_in_workspace_a_invisible_in_b(tmp_path):
     assert (await provider.index([child_b], 2000)).entries == []
 
 
+async def test_dotted_workspace_memory_roundtrips_in_sqlite(tmp_path):
+    from langgraph.store.sqlite import SqliteStore
+
+    workspace = tmp_path / "my.repo"
+    workspace.mkdir()
+    scope = Scope("agent", "coder", "u1", str(workspace))
+    seen: list[str] = []
+    with SqliteStore.from_conn_string(str(tmp_path / "memory.db")) as store:
+        store.setup()
+        provider = ZiroMemoryProvider(
+            store,
+            MemoryConfig(),
+            reflector=lambda records: (seen.extend(record.id for record in records), records)[1],
+        )
+
+        saved = await provider.save(
+            scope,
+            MemoryDraft("title", "description", "dotted workspace fact"),
+            origin="agent",
+        )
+
+        assert isinstance(saved, Accepted)
+        assert [entry.id for entry in (await provider.index([scope], 2000)).entries] == [saved.id]
+        assert [hit.entry.id for hit in await provider.search([scope], "dotted workspace", 3)] == [saved.id]
+        assert provider.active_count(scope) == 1
+        await provider.maintain([scope])
+        assert seen == [saved.id.split(":", 1)[1]]
+        assert [entry.id for entry in (await provider.index([scope], 2000)).entries] == [saved.id]
+
+
 async def test_legacy_records_read_everywhere_mapped_never_written(tmp_path):
     store = InMemoryStore()
     workspace = tmp_path / "repo"

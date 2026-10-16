@@ -48,7 +48,7 @@ def agent_layers(scope: Scope, cfg: MemoryConfig) -> list[tuple[str, ...]]:
         return []
     if scope.workspace is None:
         return [("memory", scope.user_id, scope.id)]
-    keys = workspace_layer_keys(Path(scope.workspace))
+    keys = [key.replace(".", "_") for key in workspace_layer_keys(Path(scope.workspace))]
     layers: list[tuple[str, ...]] = [("memory", scope.user_id, "_ws", keys[0], scope.id)]
     if len(keys) > 1 and cfg.inherit_from_parent:
         layers.append(("memory", scope.user_id, "_ws", keys[1], scope.id))
@@ -173,7 +173,8 @@ class ZiroMemoryProvider:
                 for _, record, layer in self._scope_records(scope)
                 if record.superseded_by is None
             ]
-            ranked.sort(key=lambda pair: MemoryStore(self.store, self.cfg, scope.user_id, scope.id)._rank(pair[0]), reverse=True)
+            memory = MemoryStore(self.store, self.cfg, scope.user_id, scope.id)
+            ranked.sort(key=lambda pair: memory._rank(pair[0]), reverse=True)
             candidates.append([self._entry(scope, record) for record, _ in ranked[: self.cfg.top_n]])
 
         entries: list[MemoryEntry] = []
@@ -275,8 +276,6 @@ class ZiroMemoryProvider:
             )
             return Accepted(qualify("project", name))
         layers = self._layers(scope)
-        if not layers:
-            return Rejected("project scope unavailable")
         record = MemoryRecord(
             id=str(uuid.uuid4()),
             content=draft.body.strip(),

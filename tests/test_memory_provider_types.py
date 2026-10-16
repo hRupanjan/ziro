@@ -14,6 +14,7 @@ from ziro.memory.provider import (
 def test_qualified_ids_roundtrip():
     assert qualify("agent", "k1") == "agent:k1"
     assert split_id("project:pytest-flags") == ("project", "pytest-flags")
+    assert split_id("agent:") is None
     assert split_id("bogus:x") is None and split_id("nocolon") is None
 
 

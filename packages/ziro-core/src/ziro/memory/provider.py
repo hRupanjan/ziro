@@ -101,8 +101,14 @@ def qualify(kind: ScopeKind, key: str) -> str:
 
 def split_id(qid: str) -> tuple[ScopeKind, str] | None:
     kind, separator, key = qid.partition(":")
-    if separator and kind in ("user", "project", "agent"):
-        return kind, key  # type: ignore[return-value]
+    if not separator or not key:
+        return None
+    if kind == "user":
+        return "user", key
+    if kind == "project":
+        return "project", key
+    if kind == "agent":
+        return "agent", key
     return None
 
 
