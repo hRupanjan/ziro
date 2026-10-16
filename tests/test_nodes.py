@@ -155,16 +155,16 @@ async def test_agent_node_memory_key_falls_back_to_agent_id():
         profile=Profile(), user_message="hello", todos=[]))
 
 
-def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
+async def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
     """Same resolution at the save_memory tool site: flavour beats the live
     agent_id when both are present in the config."""
-    import ziro.graph.nodes as nodes_mod
+    from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import Accepted
+    from ziro.memory.tools import make_memory_tools
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
     store = InMemoryStore()
     recorded: dict = {}
-
-    from ziro.memory.provider import Accepted
-    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
     def fake_save(self, scope, draft, *, origin):
         recorded["scope"] = scope
@@ -172,26 +172,26 @@ def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
 
     monkeypatch.setattr(ZiroMemoryProvider, "save_sync", fake_save)
 
-    tools = nodes_mod.make_memory_tools(store)
-    save_memory_tool = tools[0]
-    save_memory_tool.invoke(
+    tools = {t.name: t for t in make_memory_tools(ZiroMemoryProvider(store, MemoryConfig()))}
+    out = await tools["save_memory"].ainvoke(
         {"content": "likes tea"},
-        config={"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
+        {"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
     )
 
     assert recorded["scope"].id == "chat"
+    assert out == "saved: agent:key"
 
 
-def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
+async def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
     """Backward compat: no flavour in config → save_memory still gets
     agent_id, exactly like today."""
-    import ziro.graph.nodes as nodes_mod
+    from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import Accepted
+    from ziro.memory.tools import make_memory_tools
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
     store = InMemoryStore()
     recorded: dict = {}
-
-    from ziro.memory.provider import Accepted
-    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
     def fake_save(self, scope, draft, *, origin):
         recorded["scope"] = scope
@@ -199,14 +199,14 @@ def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
 
     monkeypatch.setattr(ZiroMemoryProvider, "save_sync", fake_save)
 
-    tools = nodes_mod.make_memory_tools(store)
-    save_memory_tool = tools[0]
-    save_memory_tool.invoke(
+    tools = {t.name: t for t in make_memory_tools(ZiroMemoryProvider(store, MemoryConfig()))}
+    out = await tools["save_memory"].ainvoke(
         {"content": "likes tea"},
-        config={"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
+        {"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
     )
 
     assert recorded["scope"].id == "scopeB"
+    assert out == "saved: agent:key"
 
 
 def test_agent_node_retries_returned_error_with_backoff(monkeypatch, tmp_path):

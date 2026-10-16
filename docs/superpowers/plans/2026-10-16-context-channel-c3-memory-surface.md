@@ -212,7 +212,7 @@ Plus `test_run_subagent_threads_memory_write_kinds`: reuse the `get_child_graph`
 - Errors: a provider exception, a timeout after `PROVIDER_TIMEOUT_S`, or a result of the wrong type (`SaveResult` member for `save`, `list` of `MemoryHit` for `search`, `MemoryItem | None` for `get`, `bool` for `forget`) raises `RuntimeError("memory provider failed")`; the tool node turns it into `ToolMessage(status="error")` (`make_dynamic_tool_node`, the `except Exception` after `except GraphBubbleUp`). The provider error itself goes to `logger.warning`.
 - Docstrings (the model reads them; no em-dashes): `save_memory`: `agent` (default) is this agent's memory for this project; `user` is for identity and preferences that hold for every agent; `project` is for facts about this repo anyone working here needs. Ids look like `agent:...`, `user:...`, `project:...`.
 
-- [ ] **Step 1: Write the failing tests** (a recording fake provider unless noted; `await tool.ainvoke(args, cfg)`)
+- [x] **Step 1: Write the failing tests** (a recording fake provider unless noted; `await tool.ainvoke(args, cfg)`)
 
 - `test_default_save_goes_to_agent_scope`: `save_memory(content="prefers uv")` calls `save` with `scope.kind == "agent"` and `origin == "agent"`; result starts with `saved: `.
 - `test_qualified_ids_route_to_their_scope`: `read_memory("user:k")` calls `get` with a `user` scope and id `"user:k"`; `read_memory("agent:k")` with the `agent` scope.
@@ -229,10 +229,10 @@ Plus `test_run_subagent_threads_memory_write_kinds`: reuse the `get_child_graph`
 - `test_sync_host_provider_works`: plain `def` methods serve `search_memory` (exercises `call`).
 - `test_tools_not_registered_when_memory_disabled`: a profile whose memory config has `enabled=False` gives a registry with no `memory:*` name.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_tools.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError: No module named 'ziro.memory.tools'`).
-- [ ] **Step 3: Implement** the interfaces above; move the tests listed under Files.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_tools.py tests/test_save_memory_scope.py tests/test_project_memory_gate.py tests/test_nodes.py tests/test_subagent_md.py tests/test_context_providers.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): search, read, save and forget tools over the provider` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_tools.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError: No module named 'ziro.memory.tools'`).
+- [x] **Step 3: Implement** the interfaces above; move the tests listed under Files.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_tools.py tests/test_save_memory_scope.py tests/test_project_memory_gate.py tests/test_nodes.py tests/test_subagent_md.py tests/test_context_providers.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): search, read, save and forget tools over the provider` (trailer).
 
 ### Task 5: `create_agent(memory=<MemoryProvider>)` and bundled tool lists
 
