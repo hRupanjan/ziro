@@ -57,17 +57,17 @@ Re-exported from `ziro.sources`: `Source`, `LocalSource`, `Origin`, `Diagnostic`
 **Interfaces:**
 - Produces: fixture keys `cli_default`, `sdk_bare`, each `{"system_prompt": str, "compaction_base_prompt": str, "bound_tool_names": list[str]}` (both `BASE_SYSTEM.format` call sites: `graph/nodes.py:412` via the agent node, `graph/graph.py:112` via the build-time `count_tokens` call). Every later task re-runs this test.
 
-- [ ] **Step 1: Confirm the code is master's**
+- [x] **Step 1: Confirm the code is master's**
 
 Run: `git status --short && git diff --stat master -- packages tests`
 Expected: no output from either (the branch adds docs only). Otherwise stop.
 
-- [ ] **Step 2: Confirm the suite baseline**
+- [x] **Step 2: Confirm the suite baseline**
 
 Run: `wc -l < .nightly/baseline-failures.txt`
 Expected: the file exists (written by the runbook Setup from this unchanged tree) and prints the pre-existing failure count (may be non-zero; Task 10 compares against it). If it is missing, run the runbook Setup commands first.
 
-- [ ] **Step 3: Write the golden test**
+- [x] **Step 3: Write the golden test**
 
 ```python
 """Golden pin for embeddable sources (spec 2026-10-10, criterion 4). Recorded ONCE
@@ -156,17 +156,17 @@ def test_golden_bare_create_agent(hermetic, monkeypatch):
     _check("sdk_bare", _capture(SpecProfile(create_agent()._spec), monkeypatch))
 ```
 
-- [ ] **Step 4: Record from the unchanged tree**
+- [x] **Step 4: Record from the unchanged tree**
 
 Run: `ZIRO_RECORD_GOLDEN=1 uv run pytest tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`
 Expected: `2 passed`; the JSON fixture exists.
 
-- [ ] **Step 5: Sanity-check, then verify compare mode**
+- [x] **Step 5: Sanity-check, then verify compare mode**
 
 Run: `uv run python -c "import json;d=json.load(open('tests/fixtures/embeddable_sources_golden.json'));c=d['cli_default'];assert set(d)=={'cli_default','sdk_bare'} and 'search_skills' in c['bound_tool_names'] and 'search_tools' in c['bound_tool_names'] and c['compaction_base_prompt'];print('ok')" && uv run pytest tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`
 Expected: `ok`, then `2 passed`. If `compaction_base_prompt` is empty, fix the spy, delete the JSON and redo Step 4 (still before any source change).
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add tests/test_embeddable_sources_golden.py tests/fixtures/embeddable_sources_golden.json
