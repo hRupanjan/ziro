@@ -41,9 +41,10 @@ def test_subagent_md_tool_policy_characterization(sub_id: str) -> None:
     assert profile.agent_md_path is not None
     fm, _ = parse_agent_md(profile.agent_md_path)
     pol = profile.load_tool_policy()
-    assert _get(pol, "core_tools") == list(fm.get("tools", []) or []) + list(fm.get("namespaces", []) or [])
-    assert _get(pol, "search_k") == int(fm.get("search_k", 5))
-    assert _get(pol, "denylist") == list(fm.get("denylist", []) or [])
+    tools, namespaces, denylist, search_k = (fm.get(key) for key in ("tools", "namespaces", "denylist", "search_k"))
+    assert _get(pol, "core_tools") == (tools if isinstance(tools, list) else []) + (namespaces if isinstance(namespaces, list) else [])
+    assert _get(pol, "search_k") == (search_k if isinstance(search_k, int) else 5)
+    assert _get(pol, "denylist") == (denylist if isinstance(denylist, list) else [])
 
 
 @pytest.mark.parametrize(

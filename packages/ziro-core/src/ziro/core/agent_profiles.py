@@ -25,6 +25,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
+from collections.abc import Mapping
 
 import yaml
 
@@ -33,6 +34,7 @@ if TYPE_CHECKING:
     from ziro.clarify.models import ClarifyConfig
     from ziro.compaction.models import CompactionConfig
     from ziro.core.flavours import FlavourManifest
+    from ziro.core.agent_md import AgentDefinition
     from ziro.core.retry import RetryConfig
     from ziro.fs.models import FsConfig
     from ziro.handoff.models import HandoffConfig
@@ -164,6 +166,7 @@ class AgentProfile:
     # passes this into the child config so the child's search_skills / load_skill_ref
     # see only these skills. The top-level agent loop never sets the scope.
     skills: list[str] = field(default_factory=list)
+    definition: "AgentDefinition | None" = None
 
     def _resolve(self, filename: str) -> Path:
         """First existing copy of ``filename``, searching most-specific first:
@@ -291,10 +294,16 @@ class AgentProfile:
         precedence: its Markdown body becomes ``system_prompt`` and its frontmatter
         ``soul`` becomes ``soul_prompt``. Otherwise the ``persona`` section (or the
         split ``agent_config.yaml``). Never raises on content."""
-        if self.agent_md_path is not None:
+        if self.definition is not None or self.agent_md_path is not None:
             from ziro.core.agent_md import parse_agent_md
 
-            frontmatter, body = parse_agent_md(self.agent_md_path)
+            if self.definition is not None:
+                frontmatter, body = self.definition.frontmatter, self.definition.body
+                source = self.definition.source_id
+            else:
+                assert self.agent_md_path is not None
+                frontmatter, body = parse_agent_md(self.agent_md_path)
+                source = self.agent_md_path.name
             soul = frontmatter.get("soul")
             return validate_lenient(
                 PersonaConfig,
@@ -303,7 +312,7 @@ class AgentProfile:
                     "soul_prompt": str(soul) if soul else "",
                     "fallback_messages": frontmatter.get("fallback_messages") or None,
                 },
-                source=self.agent_md_path.name,
+                source=source,
             )
         from ziro.core.config import load_agent_config
 
@@ -317,17 +326,23 @@ class AgentProfile:
         frontmatter via ``tools`` (qualified names and/or ``ns:*``) and/or
         ``namespaces`` (bare namespace names); both feed ``core_tools`` and are
         expanded against the registry at bind time. Otherwise the ``tools`` section."""
-        if self.agent_md_path is not None:
+        if self.definition is not None or self.agent_md_path is not None:
             from ziro.core.agent_md import parse_agent_md
 
-            fm, _ = parse_agent_md(self.agent_md_path)
-            raw = {
+            if self.definition is not None:
+                fm = self.definition.frontmatter
+                source = self.definition.source_id
+            else:
+                assert self.agent_md_path is not None
+                fm, _ = parse_agent_md(self.agent_md_path)
+                source = self.agent_md_path.name
+            raw: dict[str, object] = {
                 k: fm[k]
                 for k in ("search_k", "max_active", "denylist", "soft_tool_round_budget", "hard_tool_round_budget")
                 if k in fm
             }
-            raw["core_tools"] = list(fm.get("tools", []) or []) + list(fm.get("namespaces", []) or [])
-            return validate_lenient(ToolPolicy, raw, source=self.agent_md_path.name)
+            raw["core_tools"] = _fm_list(fm, "tools") + _fm_list(fm, "namespaces")
+            return validate_lenient(ToolPolicy, raw, source=source)
         from ziro.core.config import load_tool_policy
 
         return self._cfg("tools", "tool_policy.yaml", load_tool_policy)
@@ -676,6 +691,40 @@ def get_agent_profile(agent_id: str | None) -> AgentProfile:
 # Subagent profiles — single-file ``*.agent.md`` in ``.subagents/`` (spawn-only)
 # ---------------------------------------------------------------------------
 
+
+def _fm_str(fm: Mapping[str, object], key: str) -> str | None:
+    value = fm.get(key)
+    return value if isinstance(value, str) else None
+
+
+def _fm_list(fm: Mapping[str, object], key: str) -> list[str]:
+    value = fm.get(key)
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def subagent_profile(
+    agent_id: str,
+    frontmatter: Mapping[str, object],
+    *,
+    agent_md_path: Path | None = None,
+    definition: "AgentDefinition | None" = None,
+) -> AgentProfile:
+    """Build a spawn-only profile from text metadata or a disk definition."""
+    return AgentProfile(
+        agent_id=agent_id,
+        name=_fm_str(frontmatter, "name") or agent_id,
+        description=_fm_str(frontmatter, "description") or "",
+        config_dir=None,
+        enabled=bool(frontmatter.get("enabled", True)),
+        model=_fm_str(frontmatter, "model"),
+        provider=_fm_str(frontmatter, "provider"),
+        reasoning_effort=_fm_str(frontmatter, "reasoning_effort"),
+        agent_md_path=agent_md_path,
+        skills=_fm_list(frontmatter, "skills"),
+        definition=definition,
+    )
+
+
 def _load_subagent_md(md_path: Path) -> AgentProfile:
     """Build an ``AgentProfile`` from a standalone ``.subagents/<id>.agent.md``.
 
@@ -686,19 +735,7 @@ def _load_subagent_md(md_path: Path) -> AgentProfile:
     from ziro.core.agent_md import parse_agent_md, subagent_id_from_path
 
     frontmatter, _ = parse_agent_md(md_path)
-    agent_id = subagent_id_from_path(md_path)
-    return AgentProfile(
-        agent_id=agent_id,
-        name=frontmatter.get("name", agent_id),
-        description=frontmatter.get("description", ""),
-        config_dir=None,
-        enabled=bool(frontmatter.get("enabled", True)),
-        model=(frontmatter.get("model") or None),
-        provider=(frontmatter.get("provider") or None),
-        reasoning_effort=(frontmatter.get("reasoning_effort") or None),
-        agent_md_path=md_path,
-        skills=list(frontmatter.get("skills", []) or []),
-    )
+    return subagent_profile(subagent_id_from_path(md_path), frontmatter, agent_md_path=md_path)
 
 
 def _load_plugin_subagent_md(agent_id: str, md_path: Path) -> AgentProfile:
@@ -708,18 +745,7 @@ def _load_plugin_subagent_md(agent_id: str, md_path: Path) -> AgentProfile:
     from ziro.core.agent_md import parse_agent_md
 
     frontmatter, _ = parse_agent_md(md_path)
-    return AgentProfile(
-        agent_id=agent_id,
-        name=frontmatter.get("name", agent_id),
-        description=frontmatter.get("description", ""),
-        config_dir=None,
-        enabled=bool(frontmatter.get("enabled", True)),
-        model=(frontmatter.get("model") or None),
-        provider=(frontmatter.get("provider") or None),
-        reasoning_effort=(frontmatter.get("reasoning_effort") or None),
-        agent_md_path=md_path,
-        skills=list(frontmatter.get("skills", []) or []),
-    )
+    return subagent_profile(agent_id, frontmatter, agent_md_path=md_path)
 
 
 def all_subagent_profiles() -> list[AgentProfile]:

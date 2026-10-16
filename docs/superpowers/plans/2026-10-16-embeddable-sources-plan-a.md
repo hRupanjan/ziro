@@ -190,7 +190,7 @@ EOF
 - `ziro/core/agent_md.py`: `def parse_agent_md_text(text: str) -> tuple[dict, str]` (today's parsing exactly; malformed YAML degrades to `({}, body)`, never raises); `parse_agent_md(path)` keeps its signature and wraps it. `@dataclass(frozen=True) class AgentDefinition: frontmatter: dict[str, object]; body: str; source_id: str`.
 - `ziro/core/agent_profiles.py`: new last field `AgentProfile.definition: AgentDefinition | None = None`. `def subagent_profile(agent_id: str, frontmatter: Mapping[str, object], *, agent_md_path: Path | None = None, definition: AgentDefinition | None = None) -> AgentProfile` holds today's `_load_subagent_md` body (typed helpers `_fm_str(fm, key) -> str | None`, `_fm_list(fm, key) -> list[str]`, no `Any`); `_load_subagent_md`/`_load_plugin_subagent_md` become one-line wrappers. Persona and tool-policy precedence: `definition` (`validate_lenient(source=definition.source_id)`) > `agent_md_path` > sections, same dict shapes as today.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 from ziro.core.agent_md import AgentDefinition, parse_agent_md, parse_agent_md_text
@@ -224,19 +224,19 @@ def test_load_subagent_md_still_disk_backed(tmp_path):
     assert p.load_agent_config().system_prompt == "Body line"
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/test_agent_definition.py -q -p no:cacheprovider`
 Expected: FAIL, `ImportError: cannot import name 'AgentDefinition'`.
 
-- [ ] **Step 3: Implement** per Interfaces.
+- [x] **Step 3: Implement** per Interfaces.
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_agent_definition.py tests/test_subagent_md.py tests/test_agent_profile_provider.py tests/test_agent_persona_loader.py tests/test_tool_policy_loader.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider && uv run mypy .`
 Expected: all pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/core tests/test_agent_definition.py` with message `feat(agent-md): text-backed AgentDefinition and parse_agent_md_text` plus the Co-Authored-By line (same `git commit -F - <<'EOF'` form as Task 1).
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/core tests/test_agent_definition.py` with message `feat(agent-md): text-backed AgentDefinition and parse_agent_md_text` plus the Co-Authored-By line (same `git commit -F - <<'EOF'` form as Task 1).
 
 ---
 
