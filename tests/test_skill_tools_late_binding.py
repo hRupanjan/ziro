@@ -71,6 +71,40 @@ def test_plugin_filter_spares_native_shadow(tmp_path, monkeypatch):
     assert "shared native guide" in out and "plugonly" not in out
 
 
+def test_native_skill_shadow_hides_lower_root_references(tmp_path, monkeypatch):
+    native, plugin = tmp_path / "native", tmp_path / "plugin"
+    for root, body in ((native, "native guide"), (plugin, "plugin guide")):
+        (root / "shared").mkdir(parents=True)
+        (root / "shared" / "SKILL.md").write_text(body, encoding="utf-8")
+    (plugin / "shared" / "leak.md").write_text("plugin secret", encoding="utf-8")
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [native])
+    monkeypatch.setattr("ziro.plugins.discovery.enabled_plugin_skill_roots", lambda: [plugin])
+    monkeypatch.setattr("ziro.plugins.discovery.plugin_skill_owners", lambda: {"shared": "cc/off"})
+    monkeypatch.setattr("ziro.plugins.discovery.active_ids_from_configurable", lambda cfg: set())
+    library = SkillLibrary([ZiroDefaults()])
+
+    result = _t("search_skills")("native guide", config=_cfg(library))
+    assert "leak.md" not in result
+    assert _t("load_skill_ref")("shared", "leak.md", config=_cfg(library)).startswith("File 'leak.md' not found")
+
+
+def test_ziro_defaults_symlink_escape_is_invalid_path(tmp_path, monkeypatch):
+    root = tmp_path / "skills"
+    (root / "alpha").mkdir(parents=True)
+    (root / "alpha" / "SKILL.md").write_text("alpha guide", encoding="utf-8")
+    secret = tmp_path / "secret.md"
+    secret.write_text("secret", encoding="utf-8")
+    try:
+        os.symlink(secret, root / "alpha" / "leak.md")
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [root])
+    monkeypatch.setattr("ziro.plugins.discovery.enabled_plugin_skill_roots", lambda: [])
+    library = SkillLibrary([ZiroDefaults(plugins=False)])
+
+    assert _t("load_skill_ref")("alpha", "leak.md", config=_cfg(library)) == "Invalid path."
+
+
 def test_profiles_expose_default_pair():
     from ziro.core.agent_profiles import get_agent_profile
     from ziro.profiles.spec_profile import SpecProfile

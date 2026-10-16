@@ -15,35 +15,35 @@ class ZiroDefaults:
         self.plugins = plugins
 
     def skill_roots(self) -> list[Path]:
-        from ziro.core import paths
-
         if self.plugins:
             try:
                 from ziro.plugins import discovery
 
-                # Keep catalog enumeration inert until the host has built plugins.
-                return [*paths.skill_roots(), *discovery.enabled_plugin_skill_roots()]
+                return list(discovery.combined_skill_roots())
             except Exception:
                 pass
+        from ziro.core import paths
+
         return list(paths.skill_roots())
 
-    def skill_origin(self, skill_id: str) -> tuple[Origin, str | None]:
-        roots = self.skill_roots()
-        for root in roots:
-            if not (root / skill_id / "SKILL.md").is_file():
-                continue
-            if root == BUNDLED_SKILLS_DIR:
-                return "bundled", None
-            if self.plugins:
-                try:
-                    from ziro.plugins import discovery
+    def _skill_root(self, skill_id: str) -> Path | None:
+        return next((root for root in self.skill_roots() if (root / skill_id / "SKILL.md").is_file()), None)
 
-                    if root in discovery.enabled_plugin_skill_roots():
-                        owner = discovery.plugin_skill_owners().get(skill_id)
-                        return "plugin", owner.rsplit("/", 1)[-1] if owner else None
-                except Exception:
-                    pass
+    def skill_origin(self, skill_id: str) -> tuple[Origin, str | None]:
+        root = self._skill_root(skill_id)
+        if root is None:
             return "workspace", None
+        if root == BUNDLED_SKILLS_DIR:
+            return "bundled", None
+        if self.plugins:
+            try:
+                from ziro.plugins import discovery
+
+                if root in discovery.enabled_plugin_skill_roots():
+                    owner = discovery.plugin_skill_owners().get(skill_id)
+                    return "plugin", owner.rsplit("/", 1)[-1] if owner else None
+            except Exception:
+                pass
         return "workspace", None
 
     def subagent_entries(self) -> list[tuple[str, Path, Origin, str | None]]:
@@ -58,17 +58,30 @@ class ZiroDefaults:
         return None
 
     def files(self, prefix: str) -> list[str]:
+        if prefix:
+            check_rel_path(prefix.rstrip("/"))
         result: list[str] = []
         if prefix.startswith("skills/") or not prefix:
+            selected: dict[str, Path] = {}
             for root in self.skill_roots():
                 if not root.is_dir():
                     continue
-                for current, dirs, names in os.walk(root):
+                for skill_dir in sorted(root.iterdir()):
+                    skill_id = skill_dir.name
+                    if skill_id not in selected and (skill_dir / "SKILL.md").is_file():
+                        selected[skill_id] = root
+            prefix_parts = prefix.split("/")
+            skill_ids = [prefix_parts[1]] if prefix.startswith("skills/") and len(prefix_parts) > 1 and prefix_parts[1] else selected
+            for skill_id in skill_ids:
+                root = selected.get(skill_id) or self._skill_root(skill_id)
+                if root is None:
+                    continue
+                skill_dir = root / skill_id
+                for current, dirs, names in os.walk(skill_dir):
                     dirs[:] = sorted(name for name in dirs if not name.startswith(".") and name not in SKIP_DIRS)
                     for name in names:
-                        if name.startswith("."):
-                            continue
-                        result.append("skills/" + (Path(current) / name).relative_to(root).as_posix())
+                        if not name.startswith("."):
+                            result.append("skills/" + (Path(current) / name).relative_to(root).as_posix())
         if prefix.startswith("agents/") or not prefix:
             result.extend(f"agents/{agent_id}.agent.md" for agent_id, _, _, _ in self.subagent_entries())
         return sorted(set(path for path in result if path.startswith(prefix)))
@@ -78,15 +91,22 @@ class ZiroDefaults:
             check_rel_path(path)
             parts = path.split("/")
             if parts[0] == "skills" and len(parts) >= 3:
-                for root in self.skill_roots():
-                    candidate = root.joinpath(*parts[1:])
-                    if candidate.is_file():
-                        candidate.resolve(strict=True).relative_to((root / parts[1]).resolve(strict=True))
-                        return candidate
-                return None
+                root = self._skill_root(parts[1])
+                if root is None:
+                    return None
+                candidate = root.joinpath(*parts[1:])
+                if not candidate.is_file():
+                    return None
+                try:
+                    candidate.resolve(strict=True).relative_to((root / parts[1]).resolve(strict=True))
+                except ValueError as exc:
+                    raise UnsafePathError(f"path escapes skill: {path}") from exc
+                return candidate
             if parts[0] == "agents" and len(parts) == 2 and parts[1].endswith(".agent.md"):
                 return self._agent_path(parts[1][:-len(".agent.md")])
-        except (OSError, ValueError, UnsafePathError):
+        except UnsafePathError:
+            raise
+        except (OSError, ValueError):
             return None
         return None
 

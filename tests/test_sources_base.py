@@ -67,3 +67,8 @@ def test_directory_rejects_symlink_escape(tmp_path):
         pytest.skip("symlinks unavailable")
     with pytest.raises(UnsafePathError):
         DirectorySource(tmp_path / "s", layout="skills").read("skills/pdf/link.md")
+
+
+def test_directory_files_rejects_unsafe_prefix(tmp_path):
+    with pytest.raises(UnsafePathError):
+        DirectorySource(tmp_path).files("skills/../")

@@ -30,6 +30,15 @@ def test_roots_origins_shadowing_and_read(tmp_path, monkeypatch):
     assert ZiroDefaults().read("skills/shared/g.md") == "from ws"
 
 
+def test_skill_roots_build_plugin_registry_for_fresh_discovery(tmp_path, monkeypatch):
+    from ziro.plugins import discovery
+
+    plugin = tmp_path / "plugin-skills"
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
+    monkeypatch.setattr(discovery, "combined_skill_roots", lambda: [plugin])
+    assert ZiroDefaults().skill_roots() == [plugin]
+
+
 def test_subagents_follow_layers(tmp_path, monkeypatch):
     hi, lo = tmp_path / "hi", tmp_path / "lo"
     for layer, ids in ((hi, ["b", "shared"]), (lo, ["a", "shared"])):

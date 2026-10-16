@@ -38,6 +38,8 @@ class DirectorySource:
         raise FileNotFoundError(path)
 
     def files(self, prefix: str) -> list[str]:
+        if prefix:
+            check_rel_path(prefix.rstrip("/"))
         root = self._root_for(prefix)
         if not root.is_dir():
             return []
