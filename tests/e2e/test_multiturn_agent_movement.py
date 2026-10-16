@@ -1,10 +1,10 @@
-"""End-to-end TUI test: shell-use drives real ziro over a PTY across two turns;
+"""End-to-end TUI test: tui-test drives real ziro over a PTY across two turns;
 langfuse verifies agent movement. The reusable harness (env isolation, prompt-echo
 trap, langfuse polling, movement asserts) lives in tests/e2e/harness.py -- read its
-docstring for the gotchas. Cross-platform (shell-use is a Rust binary; validated live
+docstring for the gotchas. Cross-platform (tui-test is a Rust binary; validated live
 on Windows).
 
-Opt-in and self-skipping: needs the `shell-use` CLI on PATH and resolvable langfuse
+Opt-in and self-skipping: needs the `tui-test` CLI on PATH and resolvable langfuse
 creds. CI without either skips cleanly (see tests/e2e/conftest.py). Real model turns,
 so ~60s and token cost. Run it deliberately:
     uv run pytest tests/e2e            # or: -m e2e

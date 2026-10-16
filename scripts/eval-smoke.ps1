@@ -74,9 +74,9 @@ if ($Tier -eq 'harness') {
 uv run --group evals python tests/evals/ensure_rag_index.py
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# --- tui: real TUI path over shell-use, then offline cascade scoring --------
+# --- tui: real TUI path over tui-test, then offline cascade scoring --------
 if ($Tier -eq 'tui') {
-  Write-Host "[tui] drive real TUI (shell-use) then score offline" -ForegroundColor Cyan
+  Write-Host "[tui] drive real TUI (tui-test) then score offline" -ForegroundColor Cyan
   $env:ZIRO_EVALS = '1'
   $env:ZIRO_EVAL_MODEL = $Model
   if (-not $env:ZIRO_RECURSION_LIMIT) { $env:ZIRO_RECURSION_LIMIT = '18' }

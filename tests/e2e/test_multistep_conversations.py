@@ -1,4 +1,4 @@
-"""Detailed multi-step conversation e2e: shell-use drives real ziro over a PTY for
+"""Detailed multi-step conversation e2e: tui-test drives real ziro over a PTY for
 several turns; assertions land on BOTH layers -- langfuse traces (agent movement,
 generations, tool spans) and the visible screen (rendered-answer correctness, no raw
 think-tag leak). Shares tests/e2e/harness.py; read its docstring for the gotchas

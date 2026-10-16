@@ -20,7 +20,7 @@ volume at `/home/vscode/.venv`, so a host `.venv` is never touched; run tools
 through `uv run` (a bare `pytest` is the base image's copy, not the venv's).
 Clipboard paste and drag-and-drop need a desktop, so test those on the host.
 
-The image ships `shell-use` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
+The image ships `tui-test` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
 The suite reads API keys from `.env` and makes live model calls. A bind mount
 shares your host `.env`; a container volume clone does not, so copy it in first
 (`docker cp .env <container>:/workspaces/<repo>/`). The tests in
@@ -378,9 +378,11 @@ Build the docs RAG index the agent-under-test reads, or it flails (an empty
 python -m ziro.rag.indexer docs        # ingests **/*.md into data/faiss_docs
 ```
 
-### Cheapest first: `scripts/eval-smoke.ps1`
+### Cheapest first: `scripts/eval-smoke.ps1` / `scripts/eval-smoke.sh`
 
-Three cost tiers, run the lowest one that answers your question:
+Three cost tiers, run the lowest one that answers your question. On Linux,
+macOS or WSL use `./scripts/eval-smoke.sh` with the same tiers (`--model M`,
+`--claude-judge` for `-Model`, `-ClaudeJudge`):
 
 ```powershell
 ./scripts/eval-smoke.ps1 tier0   # $0    re-score last run's Correctness offline (no agent, no judge API)
@@ -389,7 +391,7 @@ Three cost tiers, run the lowest one that answers your question:
 ```
 
 Cost levers the script sets (all overridable as env vars):
-- `ZIRO_EVAL_JUDGE=openrouter` picks the cheap flash judge; `-ClaudeJudge` rides
+- `ZIRO_EVAL_JUDGE=openrouter` picks the cheap flash judge; `-ClaudeJudge` (`--claude-judge`) rides
   Claude Code auth ($0 API, burns Claude quota).
 - `ZIRO_RECURSION_LIMIT=18` caps a flailing turn to a partial instead of dozens
   of billed tool steps (the historical $30/day failure mode).
