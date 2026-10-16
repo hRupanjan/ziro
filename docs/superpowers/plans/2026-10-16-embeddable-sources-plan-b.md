@@ -244,7 +244,7 @@ def test_shipped_parents_lose_no_child_tools_in_default_mode(tmp_path, monkeypat
 
 Rules (exact): filter `metas` to `view` when not `None`; drop `origin == "plugin"` metas whose `plugin` is in neither `active_plugin_ids` nor their last `/` segments (skip this filter when `active_plugin_ids is None`); catalog text = `"\n".join(f"- {m.skill_id}: {' '.join(m.description.split())[:200]}" for m sorted by skill_id)`; search text = `f"{n} skills available; call search_skills before producing any artifact"`; empty set text = `"no skills available"` in every mode; `auto` resolves to `catalog` iff `n <= limits[0]` and `len(catalog_text) <= limits[1]`; `version = sha1("\x00".join([library_version, resolved_mode, *sorted(ids)]).encode()).hexdigest()`. `diff`: `None` if `previous` has the same version; full `text` if `previous is None` or modes differ; else `parts` = `"added: " + ", ".join(sorted(added))` and/or `"removed: " + ", ".join(sorted(removed))`, returning `"skills " + "; ".join(parts)`; with no id change return `None` if texts are equal, else full text. `mode_of_text` is `"search"` iff the text matches `^\d+ skills available; call search_skills before producing any artifact$`.
 
-- [ ] **Step 1: Write the failing tests.** `meta(id, desc="d", origin="host", plugin=None) = SkillMeta(id, id, desc, "src", origin, plugin, None)`; `snap(metas, mode="auto", view=None, limits=(30, 6000), active_plugin_ids=None) = build_skills_snapshot("v1", metas, view=view, mode=mode, limits=limits, active_plugin_ids=active_plugin_ids)`; `metasN` = N metas `s00..` with description `"d"`; `ab`, `bc`, `a` = metas with those ids.
+- [x] **Step 1: Write the failing tests.** `meta(id, desc="d", origin="host", plugin=None) = SkillMeta(id, id, desc, "src", origin, plugin, None)`; `snap(metas, mode="auto", view=None, limits=(30, 6000), active_plugin_ids=None) = build_skills_snapshot("v1", metas, view=view, mode=mode, limits=limits, active_plugin_ids=active_plugin_ids)`; `metasN` = N metas `s00..` with description `"d"`; `ab`, `bc`, `a` = metas with those ids.
 
 ```python
 def test_catalog_lines_sorted_and_cut():
@@ -289,10 +289,10 @@ def test_context_snapshot_uses_library_version():
 
 `PDF_MD = "---\nname: pdf\ndescription: Make PDFs\n---\nUse reportlab.\n"`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skills_snapshot.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.sources.snapshot`.
-- [ ] **Step 3: Implement** the interfaces above (`hashlib.sha1`, `re`; no I/O in `snapshot.py`).
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** (`feat(sources): skills context snapshot with diff`, trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_skills_snapshot.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.sources.snapshot`.
+- [x] **Step 3: Implement** the interfaces above (`hashlib.sha1`, `re`; no I/O in `snapshot.py`).
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** (`feat(sources): skills context snapshot with diff`, trailer).
 
 ### Task 4: `create_agent` / `AgentSpec` arguments, host libraries, run-config library, neutral wording
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -11,6 +11,7 @@ from langchain_core.documents import Document
 from loguru import logger
 
 from ziro.sources.base import Diagnostic, SKIP_DIRS, Source, UnsafePathError, check_rel_path, next_token, safe_id
+from ziro.sources.snapshot import SkillsSnapshot, build_skills_snapshot
 
 if TYPE_CHECKING:
     from ziro.rag.lexical import BM25Index
@@ -158,6 +159,25 @@ class SkillLibrary:
 
     def catalog(self) -> list[SkillMeta]:
         return [entry[0] for _, entry in sorted(self._visible().items())]
+
+    def context_snapshot(
+        self,
+        view: Collection[str] | None,
+        mode: Literal["auto", "catalog", "search"],
+        limits: tuple[int, int],
+        active_plugin_ids: Collection[str] | None,
+    ) -> SkillsSnapshot:
+        """The frozen context-channel value for this library (4.3): one snapshot
+        per turn, rendered from the current catalog. ``version()`` is read once
+        and mixed into the snapshot's own version."""
+        return build_skills_snapshot(
+            self.version(),
+            self.catalog(),
+            view=view,
+            mode=mode,
+            limits=limits,
+            active_plugin_ids=active_plugin_ids,
+        )
 
     def meta(self, skill_id: str) -> SkillMeta | None:
         entry = self._visible().get(skill_id)
