@@ -6,6 +6,7 @@ import pytest
 
 from ziro.subagents.models import SpawnPolicy
 from ziro.subagents.orchestrator import SpawnContext, run_subagent
+from ziro.tools.registry import ToolRegistry
 
 
 class _Graph:
@@ -39,7 +40,7 @@ async def test_failover_to_second_model(_wire, monkeypatch):
         "ziro.subagents.orchestrator.resolve_subagent_run_config",
         lambda *a, **k: (["m/fail", "m/ok"], None),
     )
-    ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=object(), parent_core=[])
+    ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=ToolRegistry(), parent_core=[])
     cfg = {"configurable": {"thread_id": "t", "provider": "openrouter"}}
     res = await run_subagent("scout", "do it", state={}, config=cfg,
                              spawn_ctx=ctx, policy=SpawnPolicy())
@@ -53,7 +54,7 @@ async def test_all_models_fail_returns_error(_wire, monkeypatch):
         "ziro.subagents.orchestrator.resolve_subagent_run_config",
         lambda *a, **k: (["m/fail", "m/fail"], None),
     )
-    ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=object(), parent_core=[])
+    ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=ToolRegistry(), parent_core=[])
     cfg = {"configurable": {"thread_id": "t", "provider": "openrouter"}}
     res = await run_subagent("scout", "do it", state={}, config=cfg,
                              spawn_ctx=ctx, policy=SpawnPolicy())
@@ -95,7 +96,7 @@ async def test_provider_round_trips_from_a_real_runner_config(_wire, monkeypatch
     assert r.active_provider == "openrouter"
     cfg = r._build_config()  # the REAL session config the graph runs under
 
-    ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=object(), parent_core=[])
+    ctx = SpawnContext(llm=None, store=object(), checkpointer=None, registry=ToolRegistry(), parent_core=[])
     res = await run_subagent("scout", "do it", state={}, config=cfg,
                              spawn_ctx=ctx, policy=SpawnPolicy())
     assert res.status == "completed"

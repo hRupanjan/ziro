@@ -447,11 +447,41 @@ async def run_subagent(
         _child_memory_config(child_profile),
         kinds_from(cfg["memory_write_kinds"]) if "memory_write_kinds" in cfg else spawn_ctx.memory_write_kinds,
     )
+    # --- spawn permission ceiling (5.3): a HITL-gated parent must never yield a
+    # shell- or write-capable child that bypasses its gate. Evaluated per spawn
+    # (mode and grants can change after the graph was built); the child graph is
+    # keyed on the ceiling-filtered rights so differently-gated spawns never
+    # share a compiled child. Fail-closed: loading the parent's durable grants
+    # with a broken store yields no grants (more withholding), never no ceiling.
+    from ziro.subagents.ceiling import ceiling_withheld, load_parent_durable_grants
+
+    withheld_rights = ceiling_withheld(
+        spawn_ctx.ceiling,
+        parent_rights,
+        config=config,
+        source_of=spawn_ctx.registry.source_of,
+        thread_grants=set(state.get("tool_permissions") or []),
+        durable_grants=load_parent_durable_grants(spawn_ctx.store, config, spawn_ctx.ceiling),
+    )
+    ceiling_rights = parent_rights - withheld_rights
+    # Reported over the FULL parent rights: the message names what the child
+    # actually declared, not what survived the ceiling.
+    reported: list[str] = []
+    if withheld_rights:
+        reported = sorted(
+            withheld_rights
+            & resolve_child_allowed(
+                spawn_ctx.registry, child_profile.load_tool_policy(), parent_rights
+            )
+        )
+        logger.info(
+            "spawn {}: tools withheld by parent ceiling: {}", agent_id, ", ".join(reported)
+        )
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
         # --- cached compile + isolated, per-attempt thread ---
         child_graph = get_child_graph(
-            agent_id, parent_rights, store=spawn_ctx.store,
+            agent_id, ceiling_rights, store=spawn_ctx.store,
             checkpointer=spawn_ctx.checkpointer, registry=spawn_ctx.registry,
             provider=active_provider, model=model, reasoning_effort=reasoning_effort,
             subagents=spawn_ctx.subagents,
@@ -483,7 +513,7 @@ async def run_subagent(
         except GraphRecursionError:
             return SubagentRunResult(
                 run_id=run_id, agent_id=agent_id, status="recursion",
-                summary="Child hit its step limit before finishing.",
+                summary="Child hit its step limit before finishing.", withheld=reported,
             )
         except GraphBubbleUp:
             raise   # HITL interrupt / command — propagate, never fail over
@@ -514,13 +544,14 @@ async def run_subagent(
                 pass
         return SubagentRunResult(
             run_id=run_id, agent_id=agent_id, status="completed",
-            summary=summary, artifacts=artifacts,
+            summary=summary, artifacts=artifacts, withheld=reported,
         )
 
     return SubagentRunResult(
         run_id=run_id, agent_id=agent_id, status="error",
         summary=f"All {len(candidates)} candidate model(s) failed.",
         error=str(last_error) if last_error else "unknown",
+        withheld=reported,
     )
 
 

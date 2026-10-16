@@ -62,7 +62,7 @@ class SpawnPolicy(BaseModel):
     # unprompted and spends tokens, so it is opt-in).
     notify_on_completion: bool = True
     auto_reinvoke: bool = False
-    inherit_permissions: bool = True     # intersect child rights with parent's (F06)
+    inherit_permissions: bool = True     # no-op: the spawn ceiling always applies (see subagents/ceiling.py)
     child_recursion_count_default: int = 25  # child graph recursion_limit (ainvoke)
     transcript_max_chars: int = 20000    # cap returned by get_subagent_transcript
     # subagent_id (or "default") -> provider -> model candidates + reasoning
@@ -111,6 +111,9 @@ class SubagentRunResult(BaseModel):
     summary: str
     artifacts: list[str] = []
     error: str | None = None
+    # Tools the spawn ceiling stripped from this child (sorted); empty when the
+    # parent's verdict allowed the whole declared surface.
+    withheld: list[str] = []
 
     def to_ref(self) -> SubagentRunRef:
         return SubagentRunRef(

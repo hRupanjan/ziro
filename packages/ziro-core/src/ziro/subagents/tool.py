@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Annotated
 
 if TYPE_CHECKING:
     from ziro.sources import SubagentLibrary
+    from ziro.subagents.ceiling import SpawnCeiling
 
 from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -41,8 +42,18 @@ from ziro.subagents.orchestrator import (
 )
 
 
-def _enumerate_children(policy: SpawnPolicy, subagents: "SubagentLibrary | None" = None) -> str:
-    """A short menu of dispatchable children for the tool description."""
+def _enumerate_children(
+    policy: SpawnPolicy,
+    subagents: "SubagentLibrary | None" = None,
+    ceiling: "SpawnCeiling | None" = None,
+) -> str:
+    """A short menu of dispatchable children for the tool description.
+
+    When ``ceiling`` is given, each declared tool the ceiling would withhold
+    under the parent's build-time mode (the default mode: a menu is rendered at
+    build, with no thread yet) is marked ``(withheld)``. The authoritative check
+    still runs at spawn (4.5/5.3): mode and grants can change after build."""
+    from ziro.subagents.ceiling import ceiling_withheld
     from ziro.subagents.orchestrator import _spawnable_profiles
 
     lines = []
@@ -54,9 +65,24 @@ def _enumerate_children(policy: SpawnPolicy, subagents: "SubagentLibrary | None"
         # Name the child's tools: a description alone let the parent send local
         # file reads to scout (web-only), which could not do them.
         try:
-            tools = [t.split(":")[-1] for t in p.load_tool_policy().core_tools]
+            declared = list(p.load_tool_policy().core_tools)
         except Exception:  # noqa: BLE001 -- a malformed child file must not hide the menu
-            tools = []
+            declared = []
+        tools: list[str] = []
+        for entry in declared:
+            label = entry.split(":")[-1]
+            if ceiling is not None:
+                qname = entry if ":" in entry else f"{entry}:*"
+                if ceiling_withheld(
+                    ceiling,
+                    [qname],
+                    config={"configurable": {}},
+                    source_of=lambda _q: "local",
+                    thread_grants=set(),
+                    durable_grants=set(),
+                ):
+                    label = f"{label} (withheld)"
+            tools.append(label)
         suffix = f" [tools: {', '.join(tools)}]" if tools else ""
         lines.append(f"{p.agent_id}: {p.description or p.name}{suffix}")
     return "; ".join(lines) if lines else "(none configured)"
@@ -64,10 +90,14 @@ def _enumerate_children(policy: SpawnPolicy, subagents: "SubagentLibrary | None"
 
 def _render(result: SubagentRunResult) -> str:
     if result.status == "completed":
-        return f"[subagent {result.agent_id} → {result.run_id}]\n{result.summary}"
-    return f"[subagent {result.agent_id} {result.status}] {result.summary}" + (
-        f" ({result.error})" if result.error else ""
-    )
+        text = f"[subagent {result.agent_id} → {result.run_id}]\n{result.summary}"
+    else:
+        text = f"[subagent {result.agent_id} {result.status}] {result.summary}" + (
+            f" ({result.error})" if result.error else ""
+        )
+    if result.withheld:
+        text += "\ntools withheld by parent ceiling: " + ", ".join(result.withheld)
+    return text
 
 
 def _render_many(results: list[SubagentRunResult]) -> str:
@@ -96,7 +126,11 @@ def _plugin_gate(agent_id: str, config: RunnableConfig) -> str | None:
 
 
 def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
-    child_menu = _enumerate_children(policy, getattr(spawn_ctx, "subagents", None))
+    child_menu = _enumerate_children(
+        policy,
+        getattr(spawn_ctx, "subagents", None),
+        getattr(spawn_ctx, "ceiling", None),
+    )
 
     @tool
     async def spawn_subagent(

@@ -10,6 +10,8 @@ through, where the child's own policy still gates them.
 
 from __future__ import annotations
 
+import pytest
+from langchain_core.tools import tool
 from langgraph.store.memory import InMemoryStore
 
 from ziro.modes.models import ModeSpec, ModesConfig
@@ -21,7 +23,8 @@ from ziro.subagents.ceiling import (
     default_spawn_ceiling,
     load_parent_durable_grants,
 )
-from ziro.subagents.orchestrator import SpawnContext
+from ziro.subagents.models import SpawnPolicy
+from ziro.subagents.orchestrator import SpawnContext, run_subagent
 
 HITL = PermissionPolicy(allow=["shell:run_shell"], ask=["shell:*", "fs_write:*"])
 CFG = {"configurable": {"thread_id": "t", "user_id": "u1", "agent_id": "default"}}
@@ -209,3 +212,275 @@ def test_runner_wire_graph_passes_ceiling(monkeypatch):
 
     tr._wire_graph(object())
     assert isinstance(captured["ceiling"], SpawnCeiling)
+
+
+# ---------------------------------------------------------------------------
+# Task 2: enforcement at spawn, reporting, menu marking
+# ---------------------------------------------------------------------------
+
+CHILD_MD = (
+    "---\n"
+    "name: shelly\n"
+    "description: runs commands\n"
+    "tools:\n"
+    "  - shell:run_shell\n"
+    "  - fs_write:write_file\n"
+    "  - fs:read_file\n"
+    "  - github:list_issues\n"
+    "---\n"
+    "You run commands.\n"
+)
+PARENT_CORE = ["shell:run_shell", "fs_write:write_file", "fs:read_file", "github:list_issues"]
+
+
+class _FakeChildGraph:
+    """Stand-in for a compiled child graph (copied from tests/test_subagents.py):
+    records the run and returns a canned final state."""
+
+    def __init__(self, reply: str = "Paris."):
+        self.reply = reply
+        self.calls: list = []
+
+    async def ainvoke(self, state, config):
+        self.calls.append((state, config))
+        from langchain_core.messages import AIMessage, HumanMessage
+
+        return {
+            "messages": [
+                HumanMessage(content=state["messages"][0].content),
+                AIMessage(content=self.reply),
+            ]
+        }
+
+
+def _registry():
+    from ziro.tools.registry import ToolRegistry
+
+    reg = ToolRegistry()
+
+    @tool
+    def run_shell(command: str) -> str:
+        """Run a command."""
+        return command
+
+    @tool
+    def write_file(path: str, text: str) -> str:
+        """Write a file."""
+        return path
+
+    @tool
+    def read_file(path: str) -> str:
+        """Read a file."""
+        return path
+
+    @tool
+    def list_issues() -> str:
+        """List issues."""
+        return "ok"
+
+    reg.register(run_shell, "shell")
+    reg.register(write_file, "fs_write")
+    reg.register(read_file, "fs")
+    reg.register(list_issues, "github", source="mcp")
+    return reg
+
+
+REG = _registry()
+
+
+def ctx(ceiling, lib, store=None):
+    return SpawnContext(
+        llm=object(),
+        store=store if store is not None else InMemoryStore(),
+        checkpointer=None,
+        registry=REG,
+        parent_core=list(PARENT_CORE),
+        subagents=lib,
+        skills=None,  # exercises Plan A's _child_skill_library fallback
+        ceiling=ceiling,
+    )
+
+
+def _shelly_lib():
+    from ziro.sources import MappingSource, SubagentLibrary
+
+    return SubagentLibrary([MappingSource({"agents/shelly.agent.md": CHILD_MD})])
+
+
+def _recording_child(seen):
+    def fake(agent_id, parent_rights, **kw):
+        seen.append(set(parent_rights))
+        return _FakeChildGraph()
+
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def _isolate_threads_index(tmp_path, monkeypatch):
+    """Deterministic mode resolution: no thread record means the default mode."""
+    import ziro.state.threads_index as ti
+
+    monkeypatch.setattr(ti, "index_path", lambda: tmp_path / "threads.json")
+
+
+@pytest.mark.parametrize("kind", ["mapping", "directory", "store", "ziro_defaults"])
+async def test_hitl_parent_spawn_withholds_shell_and_write(kind, tmp_path, monkeypatch):
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "get_child_graph", _recording_child(seen))
+    if kind == "mapping":
+        lib = _shelly_lib()
+        child_id = "shelly"
+    elif kind == "directory":
+        (tmp_path / "agents").mkdir()
+        (tmp_path / "agents" / "shelly.agent.md").write_text(CHILD_MD, encoding="utf-8")
+        from ziro.sources import DirectorySource, SubagentLibrary
+
+        lib = SubagentLibrary([DirectorySource(tmp_path)])
+        child_id = "shelly"
+    elif kind == "store":
+        from ziro.sources import StoreSource, SubagentLibrary
+
+        store = InMemoryStore()
+        StoreSource.put(store, ("acme",), "agents/shelly.agent.md", CHILD_MD)
+        lib = SubagentLibrary([StoreSource(store, ("acme",), ttl=0)])
+        child_id = "shelly"
+    else:
+        from ziro.sources import SubagentLibrary, ZiroDefaults
+
+        lib = SubagentLibrary([ZiroDefaults()])
+        child_id = "tester"
+
+    res = await run_subagent(
+        child_id, "go", state={}, config=CFG,
+        spawn_ctx=ctx(_ceil(), lib), policy=SpawnPolicy(),
+    )
+    assert "shell:run_shell" in res.withheld
+    assert "shell:run_shell" not in seen[-1]
+    if kind != "ziro_defaults":
+        assert res.withheld == ["fs_write:write_file", "shell:run_shell"]
+        assert {"fs:read_file", "github:list_issues"} <= seen[-1]
+
+
+async def test_auto_mode_parent_child_keeps_shell(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "get_child_graph", _recording_child(seen))
+    cfg = {"configurable": {**CFG["configurable"], "mode": "auto"}}
+    res = await run_subagent(
+        "shelly", "go", state={}, config=cfg,
+        spawn_ctx=ctx(_ceil(modes=AUTO), _shelly_lib()), policy=SpawnPolicy(),
+    )
+    assert res.withheld == []
+    assert "shell:run_shell" in seen[-1]
+
+
+async def test_durable_grant_parent_child_keeps_shell(monkeypatch):
+    from ziro.permissions.store import save_durable_grant
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "get_child_graph", _recording_child(seen))
+    store = InMemoryStore()
+    save_durable_grant(store, "u1", "default", "shell:run_shell")
+    res = await run_subagent(
+        "shelly", "go", state={}, config=CFG,
+        spawn_ctx=ctx(_ceil(), _shelly_lib(), store=store), policy=SpawnPolicy(),
+    )
+    assert "shell:run_shell" not in res.withheld
+
+
+async def test_differently_gated_spawns_get_different_rights(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "get_child_graph", _recording_child(seen))
+    c = ctx(_ceil(HITL, AUTO), _shelly_lib())
+    await run_subagent("shelly", "go", state={}, config=CFG, spawn_ctx=c, policy=SpawnPolicy())
+    cfg = {"configurable": {**CFG["configurable"], "mode": "auto"}}
+    await run_subagent("shelly", "go", state={}, config=cfg, spawn_ctx=c, policy=SpawnPolicy())
+    assert "shell:run_shell" not in seen[0]
+    assert "shell:run_shell" in seen[1]
+
+
+async def test_inherit_permissions_false_does_not_disable(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "get_child_graph", _recording_child(seen))
+    res = await run_subagent(
+        "shelly", "go", state={}, config=CFG,
+        spawn_ctx=ctx(_ceil(), _shelly_lib()), policy=SpawnPolicy(inherit_permissions=False),
+    )
+    assert "shell:run_shell" in res.withheld
+
+
+async def test_grandchild_spawn_is_still_filtered(monkeypatch):
+    from ziro.subagents import orchestrator
+
+    seen: list = []
+    monkeypatch.setattr(orchestrator, "get_child_graph", _recording_child(seen))
+    cfg = {"configurable": {**CFG["configurable"], "subagent_depth": 1, "scoped_skills": []}}
+    res = await run_subagent(
+        "shelly", "go", state={}, config=cfg,
+        spawn_ctx=ctx(_ceil(), _shelly_lib()), policy=SpawnPolicy(max_depth=2),
+    )
+    assert "shell:run_shell" in res.withheld
+
+
+def test_render_reports_withheld():
+    from ziro.subagents.models import SubagentRunResult
+    from ziro.subagents.tool import _render
+
+    r = SubagentRunResult(
+        run_id="r", agent_id="shelly", status="completed", summary="ok",
+        withheld=["fs_write:write_file", "shell:run_shell"],
+    )
+    assert _render(r).endswith(
+        "\ntools withheld by parent ceiling: fs_write:write_file, shell:run_shell"
+    )
+
+
+def test_menu_marks_withheld_tools():
+    from ziro.subagents.tool import _enumerate_children
+
+    menu = _enumerate_children(SpawnPolicy(), _shelly_lib(), _ceil())
+    assert (
+        "shelly: runs commands [tools: run_shell (withheld), write_file (withheld), "
+        "read_file, list_issues]"
+    ) in menu
+
+
+def test_shipped_parents_lose_no_child_tools_in_default_mode(tmp_path, monkeypatch):
+    """Golden: every shipped parent/child pair loses no tools in default mode."""
+    from ziro.core.agent_profiles import all_agent_profiles, list_subagent_profiles
+    from ziro.subagents.orchestrator import resolve_child_allowed
+    from ziro.tools.bootstrap import build_local_registry
+
+    monkeypatch.setenv("ZIRO_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path / "ws"))
+    (tmp_path / "home").mkdir()
+    (tmp_path / "ws").mkdir()
+    for p in all_agent_profiles():
+        policy = p.load_subagent_policy()
+        if not policy.enabled:
+            continue
+        registry = build_local_registry(InMemoryStore(), profile=p)
+        for c in list_subagent_profiles():
+            if c.agent_id in policy.denylist:
+                continue
+            if policy.allowed_children and c.agent_id not in policy.allowed_children:
+                continue
+            allowed = resolve_child_allowed(
+                registry, c.load_tool_policy(), set(p.load_tool_policy().core_tools)
+            )
+            assert ceiling_withheld(
+                build_spawn_ceiling(p),
+                allowed,
+                config={"configurable": {}},
+                source_of=registry.source_of,
+                thread_grants=set(),
+                durable_grants=set(),
+            ) == set(), (p.agent_id, c.agent_id)
