@@ -982,19 +982,19 @@ Expected: all pass; `Success: no issues found`.
 | `ziro/sources/` | Skill/subagent sources (`DirectorySource`/`MappingSource`/`StoreSource`/`ZiroDefaults`) and per-instance `SkillLibrary`/`SubagentLibrary`; skill tools read `configurable["skill_library"]` (fallback: the `ZiroDefaults` pair); children resolve via `SpawnContext.subagents` |
 ```
 
-- [ ] **Step 2: Full suite against the baseline**
+- [x] **Step 2: Full suite against the baseline**
 
 Run: `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider 2>&1 | tee .nightly/plan-a-final.log; grep -E "^(FAILED|ERROR) " .nightly/plan-a-final.log | sed 's/ - .*//' | sort > .nightly/plan-a-final-failures.txt; comm -13 .nightly/baseline-failures.txt .nightly/plan-a-final-failures.txt`
 Expected: `comm` prints nothing. Any printed line is a regression introduced by this plan: fix it, re-run, and amend nothing (fix in a new commit).
 
-- [ ] **Step 3: Types, schema drift, golden**
+- [x] **Step 3: Types, schema drift, golden**
 
 Run: `uv run mypy . && uv run ziro schema --check && uv run pytest tests/test_embeddable_sources_golden.py tests/test_config_schemas.py -q -p no:cacheprovider`
 Expected: `Success: no issues found`; `schema --check` exits 0 (no config model changed, so `ziro schema --write` would write nothing); `4 passed`.
 
-- [ ] **Step 4: Invariant greps**
+- [x] **Step 4: Invariant greps**
 
 Run: `git diff master -- packages | grep -E '^\+' | grep -vE '^\+\s*#' | grep -E '\bAny\b'; git diff master -- packages | grep -E '^\+' | grep -vE '^\+\s*#' | grep -E '—'; grep -rn "print(" packages/ziro-core/src/ziro/sources; git diff master --stat -- apps/web/public/schemas`
 Expected: no output from any of the four. Comment lines are excluded because code moved by Tasks 7-9 carries existing comments; a hit in a moved but unchanged non-comment line is not a regression (check it against `master` before fixing).
 
-- [ ] **Step 5: Log and commit.** Append the Plan A entry to `docs/superpowers/plans/2026-10-16-nightly-log.md` (tasks, commits, decisions where the plan left a choice, deviations, gate results). `git add AGENTS.md docs/superpowers/plans/2026-10-16-embeddable-sources-plan-a.md docs/superpowers/plans/2026-10-16-nightly-log.md`, message `docs(agents): map ziro.sources in the key modules table` plus the Co-Authored-By line.
+- [x] **Step 5: Log and commit.** Append the Plan A entry to `docs/superpowers/plans/2026-10-16-nightly-log.md` (tasks, commits, decisions where the plan left a choice, deviations, gate results). `git add AGENTS.md docs/superpowers/plans/2026-10-16-embeddable-sources-plan-a.md docs/superpowers/plans/2026-10-16-nightly-log.md`, message `docs(agents): map ziro.sources in the key modules table` plus the Co-Authored-By line.

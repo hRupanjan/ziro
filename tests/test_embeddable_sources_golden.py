@@ -19,7 +19,8 @@ GOLDEN = Path(__file__).parent / "fixtures" / "embeddable_sources_golden.json"
 def hermetic(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("DATABASE_URL", raising=False)
-    monkeypatch.delenv("ZIRO_WORKSPACE", raising=False)
+    # A dev checkout otherwise resolves the workspace to the repo, pulling its AGENTS.md into the prompt.
+    monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
 
 
 def _capture(profile, monkeypatch) -> dict[str, object]:
