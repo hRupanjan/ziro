@@ -84,6 +84,15 @@ def test_manifest_carries_provider_and_effort(tmp_path) -> None:
     assert (man.model, man.provider, man.reasoning_effort) == ("m", "openrouter", "low")
 
 
+def test_reserved_flavour_name_rejected(tmp_path) -> None:
+    folder = tmp_path / "_ws"
+    folder.mkdir()
+    manifest = folder / "flavour.yaml"
+    manifest.write_text("default_agent: default\n")
+    with pytest.raises(ValueError, match="reserved"):
+        load_flavour(manifest)
+
+
 # --- apply_flavour (manager + session stubbed) -----------------------------
 
 

@@ -219,7 +219,7 @@ def test_doctor_effect_for_bad_new_field_is_fails():
   - Resolver rules (spec 2.4): order `user`, `project`, `agent`. `user`: `Scope("user", uid, uid, None)` with `uid = configurable.get("user_id") or "default"`. `project`: only when `configurable.get("workspace")` is truthy, and `cfg.project_memory_enabled` (children included); `Scope("project", workspace_key(Path(ws)), uid, ws)`. `agent`: `Scope("agent", configurable.get("flavour") or configurable.get("agent_id") or profile.agent_id, uid, ws or None)`; `check_reserved` on that id. Then filter by `cfg.scopes` when not `None`. Never calls `resolve_workspace_root()` or `active_flavour()`.
   - `AgentProfile.__post_init__`, `SpecProfile.__init__` (on `self.agent_id`) and `load_flavour` (on the flavour name) call `check_reserved`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import pytest
@@ -277,10 +277,10 @@ def test_worktree_layer_keys(tmp_path):
 
 Add a flavour case beside the existing flavour-loader tests: a `flavour.yaml` in a folder named `_ws` makes `load_flavour` raise `ValueError` matching `reserved`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_scopes.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.memory.scopes'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_scopes.py tests/test_spec_profile.py tests/test_subagent_md.py -q -p no:cacheprovider` plus every test file matching `grep -l load_flavour tests/*.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): scope resolver keyed by config, reserved namespace segments` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_scopes.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.memory.scopes'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_scopes.py tests/test_spec_profile.py tests/test_subagent_md.py -q -p no:cacheprovider` plus every test file matching `grep -l load_flavour tests/*.py`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): scope resolver keyed by config, reserved namespace segments` (trailer).
 
 ### Task 5: `MemoryStore` and `MemoryRecord` support
 

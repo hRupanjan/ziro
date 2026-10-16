@@ -170,6 +170,11 @@ class AgentProfile:
     skills: list[str] = field(default_factory=list)
     definition: "AgentDefinition | None" = None
 
+    def __post_init__(self) -> None:
+        from ziro.memory.scopes import check_reserved
+
+        check_reserved(self.agent_id, "agent id")
+
     @property
     def skill_library(self) -> "SkillLibrary":
         from ziro.sources.skills import default_skill_library

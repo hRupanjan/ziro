@@ -140,6 +140,15 @@ def workspace_key(workspace: Path | None = None) -> str:
     return f"{root.name}-{digest}"
 
 
+def workspace_layer_keys(workspace: Path) -> list[str]:
+    root = workspace.resolve()
+    keys = [workspace_key(root)]
+    main = _git_main_worktree(root)
+    if main is not None and main.resolve() != root:
+        keys.append(workspace_key(main))
+    return keys
+
+
 def resolve_project_dir(workspace: Path | None = None) -> Path:
     """The per-project state root outside the repo: ``~/.ziro/projects/<key>``.
     Holds project memory today; the gateway migration moves checkpoints / FAISS

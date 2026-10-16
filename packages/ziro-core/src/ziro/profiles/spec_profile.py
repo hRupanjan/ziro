@@ -69,6 +69,9 @@ class SpecProfile:
     def __init__(self, spec: AgentSpec) -> None:
         self.spec = spec
         self.agent_id = _slug(spec.name)
+        from ziro.memory.scopes import check_reserved
+
+        check_reserved(self.agent_id, "agent id")
         self.name = spec.name
         self.description = spec.description
         self.model = spec.llm if isinstance(spec.llm, str) else None
