@@ -7,11 +7,35 @@ from __future__ import annotations
 
 import base64
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 
 from ziro.io import media_store
 from ziro.io.media import describe, is_media_block, stub_text
 from ziro.llm.capabilities import input_modalities, provider_name
+
+
+def merge_context_messages(messages: list[BaseMessage]) -> list[BaseMessage]:
+    """Fold tagged context into the preceding human message for one model request."""
+    from ziro.graph.state import CONTEXT_TAG
+
+    result: list[BaseMessage] = []
+    for message in messages:
+        if (isinstance(message, HumanMessage)
+                and (message.additional_kwargs or {}).get(CONTEXT_TAG)
+                and result and isinstance(result[-1], HumanMessage)):
+            previous = result[-1]
+            content = previous.content
+            if isinstance(content, str):
+                content = content + "\n\n" + str(message.content)
+            elif isinstance(content, list):
+                content = [*content, {"type": "text", "text": str(message.content)}]
+            else:
+                result.append(message)
+                continue
+            result[-1] = previous.model_copy(update={"content": content})
+        else:
+            result.append(message)
+    return result
 
 
 def _legacy_image(b: object) -> bool:

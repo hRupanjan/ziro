@@ -16,7 +16,7 @@ from langgraph.store.base import BaseStore
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
-from ziro.io.media_filter import prepare_for_model
+from ziro.io.media_filter import merge_context_messages, prepare_for_model
 from ziro.llm.capabilities import mark_rejected
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
@@ -376,7 +376,7 @@ def make_agent_node(
         # this runs each turn, it also repairs an already-poisoned thread.
         clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
-        raw_messages = clean_messages
+        raw_messages = merge_context_messages(clean_messages)
         thread_id = (config.get("configurable") or {}).get("thread_id")
         clean_messages, sent_kinds, stubbed = prepare_for_model(
             raw_messages, model, provider, thread=thread_id

@@ -314,7 +314,7 @@ Migrate existing tests to the new seams, keeping their assertions: `tests/test_t
 **Interfaces:**
 - Produces: `def merge_context_messages(messages: list[BaseMessage]) -> list[BaseMessage]`, rules in "Decisions made"; returns a new list, never mutates inputs.
 
-- [ ] **Step 1: Write the failing tests** (`C = context_message("## Mode\nm", "changes")`)
+- [x] **Step 1: Write the failing tests** (`C = context_message("## Mode\nm", "changes")`)
 
 ```python
 def test_clean_turn_start_merges_into_user():
@@ -343,10 +343,10 @@ def test_agent_node_request_merged_state_untouched(): ...
     # state["messages"] still has 2 items and C unchanged. Also with no media (prepare_for_model early return).
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_merge.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'merge_context_messages'`.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_merge.py tests/test_media_filter.py tests/test_nodes.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(context): merge context messages into the preceding user turn per request` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_merge.py -q -p no:cacheprovider`. Expected: FAIL, `ImportError: cannot import name 'merge_context_messages'`.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_context_merge.py tests/test_media_filter.py tests/test_nodes.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(context): merge context messages into the preceding user turn per request` (trailer).
 
 ### Task 7: Front-ends never render context messages
 
