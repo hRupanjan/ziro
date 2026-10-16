@@ -1,7 +1,7 @@
 # Context channel and pluggable memory: design
 
 Status: approved in conversation 2026-10-16 (sections 1-5); revised after
-review round 1 (opencode `mimo-v2.6-pro`, "approve with changes"); pending
+review rounds 1 and 2 (opencode `mimo-v2.6-pro`, both "approve with changes"); pending
 written-spec review.
 Branch: `spec/embeddable-sources`.
 Related: `2026-10-10-embeddable-sources-design.md` section 4.3 routes the
@@ -101,7 +101,34 @@ orchestrator threads it into the child config as
 `configurable["omit_agents_md"]` beside `scoped_skills`. The built-in `scout`
 sets it (the Explore equivalent: read-only, cheap). The `agents_md` provider
 returns `None` when that key is true, or when `AgentsMdConfig.enabled` is
-false.
+false. Only `scout` opts out, mirroring Claude Code, which exempts only
+Explore and Plan; `summarizer`, `reflector`, `reviewer` and `fact_checker`
+keep it (up to `AgentsMdConfig.max_tokens`, 2000, per run) and can opt out
+later by frontmatter.
+
+- **Root:** the provider calls `load_agents_md(cfg, root=Path(configurable["workspace"]))`
+  when the key is set, else `root=None` (today's `resolve_workspace_root()`).
+  Children inherit `workspace` from the parent config (2.4), so parent, child
+  and memory always agree on the project.
+- **Claude Code import:** `omitClaudeMd: true` in an imported Claude Code agent
+  maps to `omit_agents_md` (read as an alias in `get_subagent_profile`,
+  `core/agent_profiles.py:764`; the adapter at
+  `plugins/adapters/import_claude_code.py:55-60` keeps raw frontmatter).
+- **Security:** AGENTS.md is project-controlled text that now reaches children
+  too. It grants nothing: the permission ceiling intersection
+  (`subagents/orchestrator.py:131-144`) is unchanged and each child still
+  evaluates its own permission policy.
+
+**Profile surface used by providers.** `ProfileLike` gains two members, and
+`SpecProfile` implements both:
+
+| member | `AgentProfile` | `SpecProfile` |
+|---|---|---|
+| `load_agents_md_config() -> AgentsMdConfig` | exists (`core/agent_profiles.py:427`) | new: `AgentSpec.agents_md: AgentsMdConfig \| None`, `None` gives `AgentsMdConfig(enabled=False)` (SDK default off, like project memory, D8) |
+| `omit_agents_md: bool` | new field, from frontmatter | `False` |
+
+The `skills` provider reads the run config, not the profile (2.1.1); `memory`
+uses `load_memory_config()`, which both already implement.
 
 `mode` still returns `None` when `subagent_depth >= 1`: in Claude Code a child
 inherits the parent's permission mode but not plan mode's instructions, and
@@ -225,15 +252,35 @@ the context node, the tools, the extractor and `maintain`:
 |---|---|---|
 | `user` | `configurable["user_id"]` | always; cross-agent, opt-in for writes (3.7) |
 | `project` | workspace key | a workspace exists and `project_memory_enabled` (SDK default off, D8) |
-| `agent` | active flavour, else `configurable["agent_id"]`; plus the workspace key when a workspace exists | always |
+| `agent` | `configurable["flavour"] or configurable["agent_id"]`; plus the workspace key when `configurable["workspace"]` is set | always |
+
+The id is the config value, never the process-level `active_flavour()`
+(`graph/nodes.py:369-372`); a child config carries no `flavour`, so a child
+keys by its own agent id.
 
 The `agent` scope is per project, for the main agent and every subagent alike
 (Claude Code parity: its auto memory and its recommended subagent `memory:
 project` are both per project). `scout` in repo A never sees `scout`'s
 memories from repo B. The workspace key is `core.paths.workspace_key()` over
-`configurable["workspace"]`, independent of `project_memory_enabled`. A host
-with no workspace gets the unkeyed namespace. Cross-project knowledge belongs
-in the `user` scope.
+`configurable["workspace"]`, independent of `project_memory_enabled`.
+
+**Workspace presence is the config key only.** `configurable["workspace"]` set
+means keyed; absent means the unkeyed namespace. The resolver never falls back
+to `resolve_workspace_root()` (that walks to cwd, `core/paths.py:116-140`, so a
+fallback would key a child or worker run from another cwd under the wrong
+project). Every entry path must therefore set it; today only
+`runtime/runner.py:344-350` and `commands/session.py:264-270` do. C1 adds it:
+
+- subagent child config (`subagents/orchestrator.py:377-392`): copy the
+  parent's `cfg.get("workspace")` beside `scoped_skills`;
+- queue: new `QueuedJob.workspace: str | None` (`queue/models.py`), recorded
+  at enqueue from the submitting config, copied into the worker config
+  (`queue/worker.py:167-178`);
+- `run_scenarios.py:70`: set it like the runner;
+- embedded `create_agent`: host-supplied; unset keeps the unkeyed namespace
+  (documented).
+
+Cross-project knowledge belongs in the `user` scope.
 
 `MemoryConfig.scopes` can narrow the set. Today `memory/node.py:37` builds the
 reflection store from `agent_id` while reads and writes use the flavour; the
@@ -241,20 +288,40 @@ resolver removes that split.
 
 ### 2.5 Default provider: `ZiroMemoryProvider`
 
-- `agent` scope: `MemoryStore` namespace `("memory", user_id,
-  flavour-or-agent, workspace_key)`, a fourth element on today's namespace
-  (`memory/store.py:130`). Reads walk layers, most specific first, and the
-  first hit on a key wins:
+- `agent` scope, keyed: `MemoryStore` namespace `("memory", user_id, "_ws",
+  workspace_key, flavour-or-agent)`. The workspace segments sit *before* the
+  agent id on purpose: LangGraph `search` is a hierarchical prefix match
+  (`langgraph/store/base/__init__.py:771-785`; sqlite `prefix GLOB ?.*`), so
+  a keyed tuple that extended today's `("memory", user_id, flavour-or-agent)`
+  would be returned by every search on the legacy namespace, leaking all
+  workspaces into the legacy layer. With `"_ws"` third, no namespace is a
+  prefix of another. Reads walk layers, most specific first, and the first hit
+  on a key wins:
   1. own workspace (all writes land here);
   2. the main repo's workspace when this is a linked git worktree and
-     `inherit_from_parent` is true (same rule as `memory_layers`); read-only;
+     `MemoryConfig.inherit_from_parent` is true (the `inherit` rule of
+     `project_memory.read_facts`, `graph/nodes.py:130`); read-only;
   3. legacy: today's unkeyed `("memory", user_id, flavour-or-agent)`; read-only.
-  `forget` deletes from layer 1 or 3; an inherited layer 2 record is refused.
-  Flavour isolation holds in every layer. With no workspace, only the unkeyed
-  namespace exists and it is read-write.
+  `forget` deletes via the hit's own `item.namespace`, never a layer's assumed
+  tuple. Layer 1 and 3 records can be forgotten; forgetting a legacy record
+  removes it for every workspace (the namespace is shared), and the tool
+  result says so. An inherited layer 2 record is refused. Flavour isolation
+  holds in every layer. With no workspace (2.4), only the unkeyed namespace
+  exists and it is read-write.
 - `user` scope: a `MemoryStore` on the reserved namespace `("memory", user_id,
   "_user")`. New; empty until something writes to it.
-- Both keep 0.88 similarity dedup and salience x recency ranking.
+- Reserved segments: an agent id or flavour named `_user` or `_ws` is rejected
+  at profile load, so it cannot collide with these namespaces.
+- **Dedup and writes stay in the write layer.** The 0.88 similarity dedup
+  searches layer 1 only; `Merged(into_id)` always names a layer 1 record. A
+  draft that duplicates a layer 2 or 3 record is accepted as a new layer 1
+  record (cross-layer duplicates are tolerated, like the legacy leak). Ranking
+  is salience x recency within each layer.
+- `search` merges layers by score, then drops lower-layer hits whose key a
+  higher layer already returned.
+- `maintain` (today's reflector, `memory/node.py:38-50`) reads and rewrites
+  layer 1 only. Inherited and legacy records are never consolidated,
+  superseded or copied up, so reflection cannot launder the read-only rule.
 - Ids are scope-qualified: `agent:<key>`, `user:<key>`, `project:<name>`, so an
   id never collides across scopes.
 - `project` scope: `project_memory.py` files; `inherit_from_parent` keeps its
@@ -266,7 +333,7 @@ resolver removes that split.
   (bounded leak; nothing new is written there).
 - `index` is round-robin across scopes, each in its own rank order, until the
   budget is spent; unused share flows to other scopes.
-- `maintain` runs today's reflector on the `reflect_every_k` cadence.
+- `maintain` runs on the `reflect_every_k` cadence (layer 1 only, above).
 - `MemoryStore` and `project_memory` are sync and `save` runs embedding
   inference, so every `async def` method wraps its sync body in
   `asyncio.to_thread`; nothing blocks the graph loop.
@@ -288,7 +355,8 @@ create_agent(
 - The provider and `extractor` are runtime objects held on the built agent,
   never in `MemoryConfig`, which stays plain serializable pydantic (YAML
   loading, JSON schema, `dump_config`).
-- `MemoryConfig` gains only serializable fields: `extract` (bool),
+- `MemoryConfig` gains only serializable fields: `extract` (bool, default
+  `False`),
   `extract_every_k` (3), `extract_model` (provider+model pair, optional),
   `scopes`, `write_scopes`, `max_body_chars` (4000). Existing fields keep
   their defaults (`top_n=12`, `reflect_every_k=6`,
@@ -364,9 +432,11 @@ HumanMessage(
   mid-conversation system messages.
 - **New request-pipeline step** (C2; `prepare_for_model` does not merge today,
   `io/media_filter.py:63-72`): for providers needing strict alternation, the
-  context message is merged into the preceding user-role turn, which is either
-  the real user message or a tool-result turn. In the latter case it is added
-  as a text block after the `tool_result` blocks, keeping the
+  context message is merged into the preceding user-role turn, which is one
+  of: the real user message; the synthetic `REF_INLINE` message that
+  `expand_refs` appends for no-tool providers (`graph/refs_node.py:111-114`),
+  merged after its text; or a tool-result turn. In the tool-result case it is
+  added as a text block after the `tool_result` blocks, keeping the
   `_pair_tool_calls` invariant (`graph/nodes.py:176-211`). It runs even when
   the no-media early return fires. Request-only, state unchanged.
 - TUI and `-p` do not render it as a user turn.
@@ -378,8 +448,9 @@ Compaction stops writing `running_summary` into the system prompt. It sets
 and clears the flag. Before dropping messages, compaction hands the dropped
 span to the extractor (3.8).
 
-The summarizer's `_render_transcript` (`compaction/summarizer.py:41-57`) skips
-`is_synthetic_human` messages, as it already skips step-limit notices, so a
+New in C2: the summarizer's `_render_transcript`
+(`compaction/summarizer.py:41-57`), which today skips only step-limit notices,
+will also skip `is_synthetic_human` messages, so a
 dropped FULL message never folds the old summary, memory index or AGENTS.md
 into the new summary. The extractor skips them too.
 
@@ -444,7 +515,8 @@ Non-blocking:
   quietly. It is called at every point where a graph loop ends:
   `TurnRunner.session()` teardown (TUI, before `graph_loop.close()`), the end
   of `print_once` (`-p`), `chat_once`, `WorkerPool._run_one` at job end, and
-  `Agent.aclose()`. No task is left pending at loop close, so asyncio never
+  `Agent._aclose()` (`agent.py:214`, reached from both `close()` and
+  `__aexit__`). No task is left pending at loop close, so asyncio never
   prints "Task was destroyed" from the graph thread;
 - failures go to `logger.warning` only.
 
@@ -504,8 +576,9 @@ failure.
   - known token prefixes (`sk-`, `sk-ant-`, `ghp_`, `gho_`, `github_pat_`,
     `xox[bp]-`, `AKIA`), each followed by a long run of key characters;
   - `NAME=value` where `NAME` ends in `_KEY`, `_TOKEN`, `_SECRET` or
-    `PASSWORD` and the value is 16 or more non-space chars (reuses the
-    variable list in `hooks/guards.py:247-251`).
+    `PASSWORD` and the value is 16 or more non-space chars. This is a new
+    suffix rule; it covers the env names in `_SENSITIVE_REF`
+    (`hooks/guards.py:247-251`) incidentally but does not import that list.
 
   A hit rejects the save (`rejected: looks like a secret`); nothing is
   redacted. Tests cover each pattern plus false positives (prose mentioning
@@ -519,10 +592,20 @@ failure.
 
 ### 4.3 CLI `/memory`
 
-Rewritten over the provider via `asyncio.run_coroutine_threadsafe` on the
-graph loop (`_graph_loop`, not the Textual loop). The text helper stays pure
-(`builtins.py:747`). With no graph loop running, `forget <name>` and `path`
-fall back to today's direct `project_memory` calls.
+Rewritten over the provider. The text helper stays pure (`builtins.py:747`).
+One helper, `_run_memory(coro_fn, timeout=6.0)`, runs every subcommand:
+
+- graph loop running (TUI, `_graph_loop`): `asyncio.run_coroutine_threadsafe`
+  then `.result(timeout=6.0)`, called from a Textual worker thread
+  (`run_worker(..., thread=True)`), never the UI thread, so the UI never
+  blocks;
+- no graph loop (rich REPL, scripts): `asyncio.run(coro_fn())` with
+  `asyncio.wait_for(..., 6.0)`;
+- timeout or provider error: shows `memory provider unavailable` through the
+  normal command output and returns;
+  no crash.
+
+`path` needs no provider and stays a direct call.
 
 | command | does |
 |---|---|
@@ -546,7 +629,9 @@ Context node:
   with fresh pins);
 - subagent depth >= 1: `agents_md` present, no `mode` section;
   `omit_agents_md: true` (and the built-in `scout`) gets no `agents_md`;
-  frontmatter parses the field, default false;
+  frontmatter parses the field, default false; `omitClaudeMd: true` maps to
+  it; AGENTS.md loads from `configurable["workspace"]`, not cwd (run with cwd
+  elsewhere); `SpecProfile` default gives no `agents_md`;
 - mid-turn pinning: a provider changes between tool calls, no new message;
 - ordering by `order`; host provider replaces built-in by `key`;
 - every failure row in 4.1;
@@ -559,8 +644,8 @@ Message plumbing:
 - `is_synthetic_human` skips context messages; `is_turn_start` and
   `collect_turn_reply` unchanged;
 - request merge changes the request, not the state; cases: clean turn start,
-  after an `@`-ref pre-read round, mid-turn after `ToolMessage`s (tool pairs
-  intact), no-media path;
+  after an `@`-ref pre-read round, after a `REF_INLINE` message (no-tool
+  provider), mid-turn after `ToolMessage`s (tool pairs intact), no-media path;
 - summarizer: a dropped span containing a FULL message does not carry the old
   summary or context sections into the new summary;
 - tag escape;
@@ -577,7 +662,20 @@ Memory:
   and subagent); a worktree reads the main repo's records but cannot forget
   them; legacy unkeyed records read in every workspace, never written, and
   forgettable; no workspace uses the unkeyed namespace read-write;
+  **prefix-leak regression:** with keyed records in workspaces A and B, a
+  legacy-layer read returns only 3-tuple records (real `InMemoryStore`, not a
+  fake); forget of a legacy hit deletes by `item.namespace`;
+  dedup only matches layer 1; a duplicate of a legacy record is saved as new;
+  `maintain` never supersedes, duplicates or copies up a layer 2 or 3 record;
+  agent id `_user` or `_ws` rejected at profile load;
   inherited project forget refused; async methods do not block the loop;
+- workspace threading: a child resolves the same workspace key as its parent;
+  a queue job and an interactive turn for one project share one namespace
+  (`QueuedJob.workspace` round-trips `to_value`/`from_value`, old records read
+  `None`); resolver with no `configurable["workspace"]` uses the unkeyed
+  namespace even when cwd is a project;
+- `/memory`: each subcommand with a graph loop, without one, and on provider
+  timeout (shows the unavailable message, no raise);
 - tools: default save goes to `agent`; qualified ids route to their scope;
   same key in two scopes stays distinct; foreign scope not found; validation
   rejects long text and control characters; secret patterns and their false
@@ -599,7 +697,7 @@ the new `MemoryConfig` fields.
 
 | plan | scope | visible change |
 |---|---|---|
-| C1 interfaces | `ContextProvider`, `MemoryProvider`, types, async helper, resolver, `ZiroMemoryProvider` over current stores; `reflect_memory` calls `maintain` via the resolver | flavour bug fix; `agent` memory keyed by workspace (legacy read-only) |
+| C1 interfaces | `ContextProvider`, `MemoryProvider`, types, async helper, resolver, `ZiroMemoryProvider` over current stores (layered `agent` scope, reserved segments); `workspace` threaded into child, queue and scenario configs; `reflect_memory` calls `maintain` via the resolver | flavour bug fix; `agent` memory keyed by workspace (legacy read-only) |
 | C2 channel | `context` node, state fields, built-in providers (incl. child AGENTS.md + `omit_agents_md`), static `BASE_SYSTEM`, compaction reset, `prepare_for_model` merge, render filter | prompt layout; unblocks sources Plan B step 4 |
 | C3 memory surface | four tools, scope-qualified ids, secret check, subagent scopes, `/memory` rewrite, `create_agent(memory=provider)` | new tools |
 | C4 extraction | extractor, registry and drain points, pre-compaction hook, `extract_cursor` | extracted memories |
@@ -647,6 +745,30 @@ accepted; claims checked against the code before applying.
 
 Behaviour change vs the approved section 3: subagents no longer read the
 `project` scope (keeps today's gate).
+
+## Appendix: review round 2 disposition
+
+opencode `mimo-v2.6-pro`, verdict "approve with changes". Round 1: 14 closed,
+#5 partial (now closed by N10), #8 closed by supersession. All 14 new findings
+accepted; N1 and N2 checked in code (`memory/store.py:164,191` prefix search;
+child and worker configs carry no `workspace`).
+
+| # | sev | finding | resolution |
+|---|---|---|---|
+| N1 | major | legacy-layer prefix search returns every workspace's keyed records | 2.5: keyed layout `("memory", uid, "_ws", ws, agent)` so no namespace prefixes another; forget by `item.namespace`; regression test on a real store |
+| N2 | major | `workspace` missing on child, queue, scenario configs; cwd fallback | 2.4: config key only, no fallback; threading list incl. `QueuedJob.workspace`; tests |
+| N3 | major | `maintain` could promote or tombstone inherited records | 2.5: `maintain` layer 1 only; test |
+| N4 | minor | dedup scope across layers | 2.5: write layer only, cross-layer dupes accepted, search merge rule |
+| N5 | minor | AGENTS.md root; `memory_layers` citation | 2.1 root rule; 2.5 cites `read_facts` `inherit` |
+| N6 | minor | `SpecProfile` lacks `load_agents_md_config` | 2.1 profile surface table |
+| N7 | minor | `omitClaudeMd` not mapped on import | 2.1 alias; test |
+| N8 | minor | resolver must use config flavour | 2.4 id rule |
+| N9 | minor | `/memory` no-loop fallback, UI blocking | 4.3 `_run_memory` helper; tests |
+| N10 | minor | `REF_INLINE` merge target | 3.4; test |
+| N11 | nit | `Agent.aclose()` does not exist | 3.8 `_aclose` |
+| N12 | nit | `extract` default; `_SENSITIVE_REF` wording | 2.6 `False`; 4.2 |
+| N13 | nit | AGENTS.md cost for other children; security note | 2.1 |
+| N14 | nit | reserve `_user` segment | 2.5 reserves `_user` and `_ws` |
 
 ## Appendix: design change 2026-10-16, Claude Code subagent parity
 
