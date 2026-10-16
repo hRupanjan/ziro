@@ -69,7 +69,7 @@ Items 2-4 are not pinned by the context-channel spec; they are pinned here so th
 
 ### Task 0: Baseline
 
-- [ ] **Step 1:** Confirm `.nightly/baseline-failures.txt` exists (written by the runbook Setup before Plan A; `wc -l < .nightly/baseline-failures.txt`). It is the baseline for this plan: later tasks must add no failures beyond it; pre-existing ones are out of scope.
+- [x] **Step 1:** Confirm `.nightly/baseline-failures.txt` exists (written by the runbook Setup before Plan A; `wc -l < .nightly/baseline-failures.txt`). It is the baseline for this plan: later tasks must add no failures beyond it; pre-existing ones are out of scope.
 
 ### Task 1: `SpawnCeiling` and the pure verdict
 
