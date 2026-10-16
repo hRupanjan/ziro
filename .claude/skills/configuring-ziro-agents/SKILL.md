@@ -339,6 +339,9 @@ These are larger — full instructions in `authoring-agents.md`:
 - **Flavour** (a `flavours/<name>/` folder that scopes agents + overlays policy).
 - **Code-first** (`create_agent(...)` / `AgentSpec` — build an agent in Python
   with no YAML at all).
+- **Embedding ziro-core** (`authoring-agents.md`, "Embedding ziro-core":
+  `sources=` / `skills=` / `agents=`, `skill_discovery`, the spawn permission
+  ceiling, and `Agent.submit`).
 
 ### Make default / enable / disable an agent
 ```bash

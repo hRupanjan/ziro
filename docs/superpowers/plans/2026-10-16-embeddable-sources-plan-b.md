@@ -591,10 +591,10 @@ async def test_agent_close_drops_pending_handles(monkeypatch):   # Review Focus 
 
 Content each section must cover, in plain sentences with no em-dashes: `sources=` / `skills=` / `agents=` and their order; `ZiroDefaults()` as the only way to include ambient layers; the `StoreSource` key/value contract (`skills/<id>/SKILL.md`, `agents/<id>.agent.md`, `{"text": ...}`, `StoreSource.put`); `skill_discovery` modes and `skill_catalog_limits=(30, 6000)`; the context-channel delivery and per-turn pinning (the two refusal messages); the permission ceiling rule (mutating or dangerous tools with an `ask`/`deny` parent verdict are withheld, read-only ask-gated tools pass, `inherit_permissions` is a no-op); `Agent.submit` and the restart failure text. `docs/subagents.md` gets the ceiling subsection in full; the others link to it.
 
-- [ ] **Step 1:** Write the sections.
-- [ ] **Step 2:** Run `git diff -U0 | grep "^+" | grep "—"`. Expected: no output (no em-dash in the added text).
-- [ ] **Step 3:** Run `uv run pytest tests/test_cli_readme_sync.py -q`. Expected: PASS (README untouched).
-- [ ] **Step 4: Commit** (`docs: embedding ziro-core and the spawn permission ceiling`, trailer).
+- [x] **Step 1:** Write the sections.
+- [x] **Step 2:** Run `git diff -U0 | grep "^+" | grep "—"`. Expected: no output (no em-dash in the added text).
+- [x] **Step 3:** Run `uv run pytest tests/test_cli_readme_sync.py -q`. Expected: PASS (README untouched).
+- [x] **Step 4: Commit** (`docs: embedding ziro-core and the spawn permission ceiling`, trailer).
 
 ### Task 9: Final verification
 
