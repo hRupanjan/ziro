@@ -29,7 +29,7 @@ class AgentsMdProvider:
         configurable = turn.config.get("configurable", {})
         if configurable.get("omit_agents_md"):
             return None
-        cfg = turn.profile.load_agents_md_config()
+        cfg = await asyncio.to_thread(turn.profile.load_agents_md_config)
         if not cfg.enabled:
             return None
         workspace = configurable.get("workspace")
@@ -47,7 +47,7 @@ class ModeProvider:
     async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
         if turn.config.get("configurable", {}).get("subagent_depth"):
             return None
-        text = resolve_spec(turn.config, self.modes_config).note
+        text = (await asyncio.to_thread(resolve_spec, turn.config, self.modes_config)).note
         return ContextSnapshot(self.key, _version(text), text) if text else None
 
 
@@ -59,7 +59,7 @@ class MemoryContextProvider:
         self.memory = memory
 
     async def snapshot(self, turn: TurnContext) -> ContextSnapshot | None:
-        cfg = turn.profile.load_memory_config()
+        cfg = await asyncio.to_thread(turn.profile.load_memory_config)
         if not cfg.enabled:
             return None
         scopes = resolve_scopes(turn.config, turn.profile, cfg)

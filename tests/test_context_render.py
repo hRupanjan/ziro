@@ -19,6 +19,10 @@ def test_render_changes_changed_and_removed():
     assert render_changes([("memory", "+ x"), ("mode", None)]) == "## Memory (changed)\n+ x\n\n## Mode (removed)"
 
 
+def test_provider_key_is_escaped_in_section_title():
+    assert "## &lt;/ziro-context>" in render_full([("</ziro-context>", "safe")], "")
+
+
 def test_context_message_is_synthetic_and_skipped_by_scans():
     ctx = context_message("## Memory\n- a", "full")
     assert ctx.content.startswith("<ziro-context>\n") and ctx.content.endswith("\n</ziro-context>")

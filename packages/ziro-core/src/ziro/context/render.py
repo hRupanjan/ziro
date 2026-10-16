@@ -22,7 +22,7 @@ def escape_context(text: str) -> str:
 
 
 def _title(key: str) -> str:
-    return SECTION_TITLES.get(key, key)
+    return escape_context(SECTION_TITLES.get(key, key))
 
 
 def render_full(sections: Sequence[tuple[str, str]], summary: str) -> str:
