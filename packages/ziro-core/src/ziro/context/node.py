@@ -23,7 +23,7 @@ class ContextNode(Protocol):
 
 def _ordered_pins(pins: dict[str, ContextPin], providers: Sequence[ContextProvider]) -> list[tuple[str, str]]:
     order = {provider.key: provider.order for provider in providers}
-    return [(key, pin["text"]) for key, pin in sorted(pins.items(), key=lambda item: (order.get(item[0], 100), item[0]))]
+    return [(key, pin["text"]) for key, pin in sorted(pins.items(), key=lambda item: (order.get(item[0], float("inf")), item[0]))]
 
 
 def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike) -> ContextNode:
@@ -32,10 +32,12 @@ def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike
     async def context_node(state: AgentState, config: RunnableConfig) -> dict[str, object]:
         configurable = config.get("configurable", {})
         owner = f"{configurable.get('agent_id') or profile.agent_id}:{configurable.get('flavour') or ''}"
+        messages = state.get("messages", [])
         pins: dict[str, ContextPin] = dict(state.get("context") or {})
+        if is_turn_start(messages) and state.get("context_owner") != owner:
+            pins = {}
         reset = bool(state.get("context_reset"))
         summary = state.get("running_summary") or ""
-        messages = state.get("messages", [])
         if not is_turn_start(messages):
             if not reset:
                 return {}

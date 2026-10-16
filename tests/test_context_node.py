@@ -70,6 +70,27 @@ async def test_owner_change_forces_full_with_unchanged_provider():
     assert out["messages"][0].additional_kwargs["ziro_context"] == "full"
 
 
+async def test_owner_change_drops_pins_when_provider_fails():
+    p = Provider(RuntimeError("failed"))
+    node = make_context_node([p], Profile())
+    out = await node({"messages": [HumanMessage("next")], "context": {"a": {"version": "old", "text": "private old memory"}},
+                      "context_owner": "other:"}, {"configurable": {"agent_id": "coder"}})
+    assert out["context"] == {}
+    assert "private old memory" not in out.get("messages", [HumanMessage("")])[0].content
+
+
+async def test_providerless_pins_render_after_live_providers():
+    p = Provider("live")
+    p.order = 150
+    node = make_context_node([p], Profile())
+    out = await node({"messages": [HumanMessage("next")],
+                      "context": {"gone": {"version": "1", "text": "old"}},
+                      "context_owner": "coder:", "context_reset": True},
+                     {"configurable": {"agent_id": "coder"}})
+    body = out["messages"][0].content
+    assert body.index("## a\nlive") < body.index("## gone\nold")
+
+
 async def test_provider_failures_keep_existing_pin():
     p = Provider("first")
     node = make_context_node([p], Profile())

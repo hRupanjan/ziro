@@ -794,6 +794,23 @@ def test_persist_transcript_records_model_fallback_reason():
     assert "[model fallback: {'finish_reason': 'error', 'error': 'upstream 502'}]" in store.value["transcript"]
 
 
+def test_persist_transcript_omits_context_messages():
+    from ziro.context.render import context_message
+    from ziro.subagents.orchestrator import _persist_transcript
+
+    class Store:
+        def put(self, ns, key, value):
+            self.value = value
+
+    store = Store()
+    _persist_transcript(store, "parent", "run", "child", [
+        HumanMessage("question"), context_message("## Memory\nSECRET", "full"), AIMessage("answer"),
+    ])
+    transcript = store.value["transcript"]
+    assert "SECRET" not in transcript
+    assert "[human] question" in transcript and "[ai] answer" in transcript
+
+
 def test_extract_handoff_keeps_answer_written_before_closer():
     # Live eval regression: the child put its summary beside a tool call, then
     # closed with a line that only points back at it. The parent must get the

@@ -32,6 +32,23 @@ async def test_system_prompt_static_and_context_sent_with_request():
     assert second[-1].content.count("<ziro-context>") == 1
 
 
+def test_graph_accepts_spec_duck_type_without_context_attribute():
+    from types import SimpleNamespace
+
+    from ziro.graph.graph import build_graph
+    from ziro.profiles.spec_profile import SpecProfile
+    from ziro.spec import AgentSpec
+
+    profile = SpecProfile(AgentSpec())
+    spec = profile.spec
+    profile.spec = SimpleNamespace(**{name: getattr(spec, name) for name in spec.__dataclass_fields__ if name != "context"})
+    llm = MagicMock()
+    llm.bind_tools.return_value = llm
+    llm.with_retry.return_value = llm
+    llm.invoke.return_value = AIMessage("ok")
+    build_graph(llm, InMemoryStore(), MemorySaver(), profile=profile)
+
+
 def test_summarizer_drops_context_messages():
     from ziro.compaction.summarizer import _render_transcript
     from ziro.context.render import context_message

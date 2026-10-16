@@ -41,7 +41,7 @@ from loguru import logger
 
 from ziro.core.agent_profiles import get_subagent_profile, list_subagent_profiles
 from ziro.graph.graph import build_graph
-from ziro.graph.state import collect_turn_reply, extract_text
+from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
 
 if TYPE_CHECKING:
@@ -284,6 +284,8 @@ def _persist_transcript(store, parent_thread: str, run_id: str, agent_id: str, m
     try:
         rendered = []
         for m in messages:
+            if is_synthetic_human(m):
+                continue
             role = getattr(m, "type", "?")
             line = f"[{role}] {extract_text(getattr(m, 'content', ''))}"
             fallback = (getattr(m, "response_metadata", None) or {}).get("ziro_fallback")

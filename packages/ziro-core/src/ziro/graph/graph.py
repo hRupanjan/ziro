@@ -452,7 +452,7 @@ def build_graph(
     from ziro.context.providers import builtin_providers, merge_providers
     from ziro.memory.ziro_provider import memory_provider_for
 
-    host_providers = profile.spec.context if hasattr(profile, "spec") else ()
+    host_providers = getattr(getattr(profile, "spec", None), "context", ())
     context_node = make_context_node(
         merge_providers(builtin_providers(memory_provider_for(profile, store), modes_config), host_providers),
         profile,

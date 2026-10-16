@@ -209,3 +209,16 @@ C2 changes the prompt layout (static system prompt plus `<ziro-context>` message
 - Item 4 recorded in `8f19555`: added node tests for owner change forcing FULL, provider exception/timeout/invalid result preserving pins, and host provider replacement. No behavioral defect was exposed.
 - Item 5 recorded: compaction transcript skips every synthetic human, including `REF_INLINE` and `MEDIA_FOLLOWUP`, as specified by C2 section 3.5. This also means referenced file/media content is omitted from running summaries.
 - Gates: focused context/export tests 18 passed; full suite 3,497 passed, 2 skipped, 0 failed; `comm -13` reported 0 new failures; `uv run mypy .` passed; `uv run ziro schema --check` passed. No snapshots regenerated; no evals or e2e run.
+
+## C2 review fixes, round 2
+
+- Item 6 fixed: on a turn start whose `context_owner` differs from the current owner, the context node drops all pins, so a failing provider cannot carry the previous agent's pin (e.g. its memory index) into the new owner's FULL message. Regression in `tests/test_context_node.py`.
+- Item 7 fixed: `_persist_transcript` skips synthetic human messages, so child transcripts read via `get_subagent_transcript` carry no `<ziro-context>` blocks. Regression in `tests/test_subagents.py`.
+- Item 8 fixed: provider-less pinned keys sort after every provider order (`inf` sentinel).
+- Item 9 fixed: host providers read via `getattr(getattr(profile, "spec", None), "context", ())`. Regression in `tests/test_context_graph.py`.
+- Item 10 recorded: body text can still forge a `## ` heading inside the block; spec 4.2 mandates only the tag escape. Hardening follow-up.
+- Implementer (Codex) hit its usage limit after writing the changes and before committing; the orchestrator reviewed the diff and committed it. Gates (orchestrator): 3,501 passed, 2 skipped, 0 failed; mypy clean (563 files); schema check passes.
+
+### Manual follow-up
+
+- Post-C2 harness eval (orchestrator, at `3141148`): 37/37 vs 35/37 baseline at `c9bddf6`; the spec's tier2 and tui re-baseline remain a manual follow-up.
