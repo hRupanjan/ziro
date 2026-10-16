@@ -346,6 +346,32 @@ def test_reflection_consolidates_merge_via_store():
     assert "b" in store._data[ns]
 
 
+def test_maintenance_retains_record_provenance():
+    """C1 review note M1: a maintained record keeps its own provenance.
+
+    Reflection rewrites content/salience/tombstones only; it must not stamp
+    ``source`` with a value ``MemoryRecord.from_item`` then normalizes away, or
+    an imported/extracted record comes back looking like a plain agent save.
+    """
+    from ziro.memory.reflection import make_reflector
+
+    store = FakeStore(semantic=False)
+    cfg = MemoryConfig()
+    mem = MemoryStore(store, cfg, "u1", "default")
+    ns = ("memory", "u1", "default")
+    store.put(ns, "a", MemoryRecord(id="a", content="User likes Python", source="import").to_value())
+    store.put(ns, "b", MemoryRecord(id="b", content="User enjoys Python", source="extractor").to_value())
+    response = (
+        '[{"id":"a","content":"User likes Python","salience":0.9,"superseded_by":null},'
+        '{"id":"b","content":"User enjoys Python","salience":0.3,"superseded_by":"a"}]'
+    )
+    reflect = make_reflector(StubLLM(response), cfg)
+    mem.apply_reflection(reflect(mem.all_records()))
+    reloaded = {r.id: r for r in mem.all_records()}
+    assert reloaded["a"].source == "import"
+    assert reloaded["b"].source == "extractor"
+
+
 # --------------------------------------------------------------------------- #
 # Reflect-memory node gating
 # --------------------------------------------------------------------------- #
