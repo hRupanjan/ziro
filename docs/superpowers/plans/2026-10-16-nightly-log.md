@@ -201,3 +201,11 @@ C2 changes the prompt layout (static system prompt plus `<ziro-context>` message
 - Task 0's local-library change (`10be20a`) did not fix the flake: the orchestrator's C2 gate run still failed `test_roots_origins_shadowing_and_read` and `test_skill_roots_do_not_build_plugin_registry` under `-n 4`.
 - Root cause: `tests/test_fs_tools_scratch.py::_reimport` popped `ziro.core.paths` from `sys.modules` and re-imported it, leaving a fresh module object in `sys.modules` and on the `ziro.core` package. `ziro.sources.defaults` still holds the original, so later `monkeypatch.setattr("ziro.core.paths.skill_roots", ...)` patched the copy and missed the code under test. Deterministic repro: `pytest tests/test_fs_tools_scratch.py tests/test_ziro_defaults.py` (2 failed before, 8 passed after).
 - Fix: `_reimport` records both entries through `monkeypatch` so teardown restores the original module objects; the trailing "reset" re-import is dropped. Full suite twice: 3,488 passed, 2 skipped, 0 failed; mypy clean.
+
+## C2 review fixes
+- Item 1 fixed in `77de763`: REPL and TUI `/save` omit all synthetic human messages, matching resume-history behavior. Added regression tests for both exporters.
+- Item 2 fixed in `8f19555`: offloaded `load_agents_md_config`, `load_memory_config`, and `resolve_spec` to worker threads; added a thread identity regression test.
+- Item 3 fixed in `8f19555`: escaped provider keys used as context section titles; renderer and node regressions cover forged closing tags.
+- Item 4 recorded in `8f19555`: added node tests for owner change forcing FULL, provider exception/timeout/invalid result preserving pins, and host provider replacement. No behavioral defect was exposed.
+- Item 5 recorded: compaction transcript skips every synthetic human, including `REF_INLINE` and `MEDIA_FOLLOWUP`, as specified by C2 section 3.5. This also means referenced file/media content is omitted from running summaries.
+- Gates: focused context/export tests 18 passed; full suite 3,497 passed, 2 skipped, 0 failed; `comm -13` reported 0 new failures; `uv run mypy .` passed; `uv run ziro schema --check` passed. No snapshots regenerated; no evals or e2e run.
