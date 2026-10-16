@@ -35,6 +35,7 @@ from ziro.memory.provider import (
 from ziro.memory.store import MemoryStore
 
 if TYPE_CHECKING:
+    from ziro.memory.project_memory import Fact
     from ziro.sources import ProfileLike
 
 ReflectFn = Callable[[list[MemoryRecord]], list[MemoryRecord]]
@@ -88,6 +89,39 @@ class ZiroMemoryProvider:
                     records.append((item, MemoryRecord.from_item(item), layer_index))
         return records
 
+    def _project_facts(self, scope: Scope) -> list[Fact]:
+        if scope.workspace is None:
+            return []
+        from ziro.memory.project_memory import read_facts
+
+        return read_facts(Path(scope.workspace), inherit=self.cfg.inherit_from_parent)
+
+    @staticmethod
+    def _project_time(scope: Scope, fact: Fact) -> datetime:
+        from ziro.core.paths import memory_layers
+        from ziro.memory.project_memory import _slug
+
+        path = memory_layers(Path(scope.workspace or "."))[fact.layer] / f"{_slug(fact.name)}.md"
+        try:
+            return datetime.fromtimestamp(path.stat().st_mtime, timezone.utc)
+        except OSError:
+            return datetime.now(timezone.utc)
+
+    def _project_item(self, scope: Scope, fact: Fact) -> MemoryItem:
+        modified = self._project_time(scope, fact)
+        return MemoryItem(
+            id=qualify("project", fact.name),
+            scope=scope,
+            title=fact.name,
+            description=fact.description,
+            body=fact.body,
+            type=fact.type,
+            salience=0.5,
+            created_at=modified,
+            updated_at=modified,
+            origin="agent",
+        )
+
     @staticmethod
     def _entry(scope: Scope, record: MemoryRecord) -> MemoryEntry:
         return MemoryEntry(
@@ -126,6 +160,14 @@ class ZiroMemoryProvider:
     def index_sync(self, scopes: list[Scope], budget_tokens: int) -> MemoryIndex:
         candidates: list[list[MemoryEntry]] = []
         for scope in scopes:
+            if scope.kind == "project":
+                candidates.append(
+                    [
+                        MemoryEntry(qualify("project", fact.name), scope, fact.name, fact.description)
+                        for fact in self._project_facts(scope)[: self.cfg.top_n]
+                    ]
+                )
+                continue
             ranked = [
                 (record, layer)
                 for _, record, layer in self._scope_records(scope)
@@ -160,6 +202,15 @@ class ZiroMemoryProvider:
     def search_sync(self, scopes: list[Scope], query: str, k: int) -> list[MemoryHit]:
         hits: list[tuple[int, MemoryHit]] = []
         for scope in scopes:
+            if scope.kind == "project":
+                words = query.lower().split()
+                for fact in self._project_facts(scope):
+                    searchable = f"{fact.name} {fact.description} {fact.body}".lower()
+                    score = sum(word in searchable for word in words) / len(words) if words else 0.0
+                    if score:
+                        entry = MemoryEntry(qualify("project", fact.name), scope, fact.name, fact.description)
+                        hits.append((0, MemoryHit(entry, fact.body[:200], score)))
+                continue
             seen: set[str] = set()
             for layer_index, namespace in enumerate(self._layers(scope)):
                 if getattr(self.store, "index_config", None) is not None:
@@ -191,6 +242,8 @@ class ZiroMemoryProvider:
         parsed = split_id(id)
         if parsed is None or parsed[0] != scope.kind:
             return None
+        if scope.kind == "project":
+            return next((self._project_item(scope, fact) for fact in self._project_facts(scope) if fact.name == parsed[1]), None)
         key = parsed[1]
         for namespace in self._layers(scope):
             item = self.store.get(namespace, key)
@@ -202,6 +255,20 @@ class ZiroMemoryProvider:
     def save_sync(self, scope: Scope, draft: MemoryDraft, *, origin: Origin) -> SaveResult:
         if not draft.body.strip():
             return Rejected("empty")
+        if scope.kind == "project":
+            if scope.workspace is None:
+                return Rejected("workspace unavailable")
+            from ziro.memory.project_memory import write_fact
+
+            name = draft.name or draft.body.strip().split("\n", 1)[0][:40]
+            write_fact(
+                name,
+                draft.description,
+                draft.body,
+                draft.type or "convention",
+                workspace=Path(scope.workspace),
+            )
+            return Accepted(qualify("project", name))
         layers = self._layers(scope)
         if not layers:
             return Rejected("project scope unavailable")
@@ -223,6 +290,11 @@ class ZiroMemoryProvider:
         parsed = split_id(id)
         if parsed is None or parsed[0] != scope.kind:
             return False
+        if scope.kind == "project":
+            from ziro.memory.project_memory import forget_fact
+
+            fact = next((fact for fact in self._project_facts(scope) if fact.name == parsed[1]), None)
+            return fact is not None and fact.layer == 0 and forget_fact(fact.name, Path(scope.workspace or "."))
         for layer_index, namespace in enumerate(self._layers(scope)):
             item = self.store.get(namespace, parsed[1])
             if item is None:
@@ -238,6 +310,11 @@ class ZiroMemoryProvider:
     def layer_of(self, scope: Scope, id: str) -> Layer | None:
         parsed = split_id(id)
         if parsed is None or parsed[0] != scope.kind:
+            return None
+        if scope.kind == "project":
+            fact = next((fact for fact in self._project_facts(scope) if fact.name == parsed[1]), None)
+            if fact is not None:
+                return "own" if fact.layer == 0 else "inherited"
             return None
         layers = self._layers(scope)
         for index, namespace in enumerate(layers):

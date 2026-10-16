@@ -141,3 +141,48 @@ async def test_async_methods_run_off_loop(monkeypatch):
     monkeypatch.setattr(provider, "index_sync", lambda *args: (seen.append(threading.get_ident()), original(*args))[1])
     await provider.index([Scope("agent", "coder", "u1")], 100)
     assert seen and seen[0] != loop_thread
+
+
+async def test_project_scope_roundtrip_and_inherited_forget_refused(tmp_path):
+    from ziro.memory.project_memory import write_fact
+
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    write_fact("parent-fact", "from main", "body", workspace=main)
+    scope = Scope("project", workspace_key(worktree), "u1", str(worktree))
+    provider = ZiroMemoryProvider(InMemoryStore(), MemoryConfig())
+    entry = (await provider.index([scope], 1000)).entries[0]
+    assert entry.id == "project:parent-fact"
+    assert await provider.forget(scope, entry.id) is False
+    assert provider.layer_of(scope, entry.id) == "inherited"
+    own = await provider.save(scope, MemoryDraft("own", "local", "body", name="own-fact"), origin="agent")
+    assert own.id == "project:own-fact"
+    assert await provider.forget(scope, own.id)
+
+
+async def test_maintain_only_touches_layer1(tmp_path):
+    main = tmp_path / "main"
+    (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    store = InMemoryStore()
+    own_ns = ("memory", "u1", "_ws", workspace_key(worktree), "coder")
+    main_ns = ("memory", "u1", "_ws", workspace_key(main), "coder")
+    legacy_ns = ("memory", "u1", "coder")
+    store.put(own_ns, "own1", {"content": "own"})
+    store.put(main_ns, "main1", {"content": "main"})
+    store.put(legacy_ns, "legacy1", {"content": "legacy"})
+    seen = []
+    provider = ZiroMemoryProvider(
+        store,
+        MemoryConfig(),
+        reflector=lambda records: (seen.extend(record.id for record in records), records)[1],
+    )
+    await provider.maintain([Scope("agent", "coder", "u1", str(worktree))])
+    assert seen == ["own1"]
+    assert store.get(main_ns, "main1").value["content"] == "main"
+    assert store.get(legacy_ns, "legacy1").value["content"] == "legacy"

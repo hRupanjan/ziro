@@ -395,7 +395,7 @@ Write the elided bodies with the stated assertions; keep each test under 15 line
 - Consumes: `ziro.memory.project_memory` (`read_facts`, `write_fact`, `forget_fact`, `_slug`), all with `workspace=Path(scope.workspace)`.
 - Produces: project rows: `id = "project:<fact.name>"`, `title = name`, `description = fact.description`, `type = fact.type`, `origin = "agent"`, salience 0.5, timestamps from the file mtime. `save` key = `draft.name` else today's slug rule (`content.strip().split("\n", 1)[0][:40]`), type = `draft.type or "convention"`, returns `Accepted("project:<name>")`. `forget` only for `fact.layer == 0`; `layer_of` gives `"own"` for layer 0, `"inherited"` otherwise. `maintain_sync(scopes)`: for each `agent` scope, `MemoryStore(namespace=layer 1)`; `consolidated = reflector(mem.all_records())`; `mem.apply_reflection(consolidated)`; no-op when `reflector is None`; exceptions logged with `logger.warning` and swallowed.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 async def test_project_scope_roundtrip_and_inherited_forget_refused(tmp_path): ...
@@ -410,10 +410,10 @@ async def test_maintain_only_touches_layer1():
     assert legacy_and_main_values_unchanged(store)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_ziro_memory_provider.py -q -p no:cacheprovider`. Expected: FAIL on the new tests.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_ziro_memory_provider.py tests/test_project_memory.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): project scope and layer-1-only maintain` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_ziro_memory_provider.py -q -p no:cacheprovider`. Expected: FAIL on the new tests.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_ziro_memory_provider.py tests/test_project_memory.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): project scope and layer-1-only maintain` (trailer).
 
 ### Task 8: Reflection, prompt block and `save_memory` through the provider
 
