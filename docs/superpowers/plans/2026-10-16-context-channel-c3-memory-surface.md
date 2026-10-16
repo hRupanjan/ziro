@@ -164,7 +164,7 @@ def test_body_limit_follows_config():
   - `SpawnContext.memory_write_kinds: frozenset[ScopeKind] = frozenset(ALL_KINDS)`; both builders pass `frozenset(load().write_scopes or ALL_KINDS)` when `load = getattr(self.profile, "load_memory_config", None)` is callable, else `frozenset(ALL_KINDS)` (the `_FakeProfile` double in `tests/test_session_coupling.py` has no `load_memory_config`; Plan A's wiring uses `getattr` for the same reason).
   - Child configurable key `"memory_write_kinds": list[ScopeKind]` = `child_write_kinds(child_cfg, parent)`, where `child_cfg` is `child_profile.load_memory_config()` when `getattr(child_profile, "load_memory_config", None)` is callable, else `MemoryConfig()` (the `_fake_profile` double in `tests/test_subagents.py` has none), and `parent = frozenset(cfg["memory_write_kinds"])` when the parent config has that key (the parent is itself a child), else `spawn_ctx.memory_write_kinds`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_top_level_defaults_to_all_kinds():
@@ -183,10 +183,10 @@ def test_child_cannot_exceed_parent():
 
 Plus `test_run_subagent_threads_memory_write_kinds`: reuse the `get_child_graph` stubbing in `tests/test_subagents.py` (the test that drives `run_subagent` with a fake child graph); capture the config passed to the fake child's `ainvoke` and assert `config["configurable"]["memory_write_kinds"] == ["agent"]`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_write_scopes.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_write_scopes.py tests/test_subagents.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): write scopes with a subagent ceiling` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_write_scopes.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_write_scopes.py tests/test_subagents.py tests/test_session_coupling.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): write scopes with a subagent ceiling` (trailer).
 
 ### Task 4: The memory tools
 

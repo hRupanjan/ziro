@@ -42,6 +42,8 @@ from loguru import logger
 from ziro.core.agent_profiles import get_subagent_profile, list_subagent_profiles
 from ziro.graph.graph import build_graph
 from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
+from ziro.memory.models import MemoryConfig
+from ziro.memory.write_scopes import ALL_KINDS, child_write_kinds, kinds_from
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
 
 if TYPE_CHECKING:
@@ -51,6 +53,7 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.hooks import HookRunner
+    from ziro.memory.provider import ScopeKind
     from ziro.tools.registry import ToolRegistry
     from ziro.sources import ProfileLike, SkillLibrary, SubagentLibrary
 
@@ -76,6 +79,10 @@ class SpawnContext:
     on_subagent_done: Callable[[str, str, str], None] | None = None
     subagents: "SubagentLibrary | None" = None
     skills: "SkillLibrary | None" = None
+    # Memory write ceiling (C3): the scope kinds THIS run may write. A child's
+    # ceiling is threaded into its config ("memory_write_kinds") and never
+    # widens the parent's, mirroring the permission intersection.
+    memory_write_kinds: "frozenset[ScopeKind]" = frozenset(ALL_KINDS)
 
 
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost
@@ -210,6 +217,13 @@ def get_child_graph(
 
 def _child_profile(agent_id: str, subagents: "SubagentLibrary | None") -> "ProfileLike":
     return subagents.profile(agent_id) if subagents is not None else get_subagent_profile(agent_id)
+
+
+def _child_memory_config(child_profile: "ProfileLike") -> MemoryConfig:
+    """The child's own ``MemoryConfig`` when its profile exposes the loader (YAML
+    and SDK profiles do), else library defaults (test doubles)."""
+    load = getattr(child_profile, "load_memory_config", None)
+    return load() if callable(load) else MemoryConfig()
 
 
 def _spawnable_profiles(subagents: "SubagentLibrary | None") -> list["ProfileLike"]:
@@ -419,6 +433,14 @@ async def run_subagent(
     # ``skills:`` allowlist. Threaded into the child config so its search_skills /
     # load_skill_ref see only those skills. Empty list ⇒ unscoped (full library).
     child_skills = list(getattr(child_profile, "skills", []) or [])
+    # Memory write ceiling (C3): the child's kinds = its own write_scopes
+    # (default: its own agent scope) intersected with this run's kinds, plus its
+    # own agent scope. A parent that is itself a child passes its own threaded
+    # ceiling down instead of the (wider) SpawnContext default.
+    child_mem_write_kinds = child_write_kinds(
+        _child_memory_config(child_profile),
+        kinds_from(cfg["memory_write_kinds"]) if "memory_write_kinds" in cfg else spawn_ctx.memory_write_kinds,
+    )
     last_error: Exception | None = None
     for i, model in enumerate(candidates):
         # --- cached compile + isolated, per-attempt thread ---
@@ -437,6 +459,7 @@ async def run_subagent(
                 "subagent_depth": depth + 1,
                 "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
+                "memory_write_kinds": child_mem_write_kinds,
                 "skill_library": _child_skill_library(cfg, spawn_ctx, child_profile),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active
                 # set (its own `::` thread is never indexed, so the resolver couldn't

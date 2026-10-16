@@ -638,6 +638,7 @@ class TurnRunner:
         over the live ``self._registry``. Re-registering subagent tools is idempotent
         (the registry keys by qualified name), so this is safe to call repeatedly."""
         from ziro.hooks import HookRegistry, HookRunner
+        from ziro.memory.write_scopes import profile_write_kinds
         from ziro.subagents.orchestrator import SpawnContext
         from ziro.tools.bootstrap import register_subagent_tools
 
@@ -660,6 +661,7 @@ class TurnRunner:
             on_subagent_done=self._emit_subagent_done,
             subagents=getattr(self.profile, "subagent_library", None),
             skills=getattr(self.profile, "skill_library", None),
+            memory_write_kinds=profile_write_kinds(self.profile),
         )
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(
