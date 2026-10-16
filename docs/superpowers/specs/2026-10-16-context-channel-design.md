@@ -533,9 +533,13 @@ today.
 A child runs a fresh thread and gets a FULL message from its own providers.
 
 - **Reads:** `user` and its own `agent` scope (child agent id plus the
-  workspace key, so a subagent's memory never crosses projects). No
-  `project` scope, matching today's gate (`_project_memory_block` returns
-  nothing for subagents, `graph/nodes.py:119-122`).
+  workspace key, so a subagent's memory never crosses projects), plus the
+  `project` scope on demand only: `search_memory` / `read_memory` reach it, as
+  `load_project_memory` does today (`reviewer` and `doc_writer` prompts rely
+  on it), but the `memory` context section leaves project entries out of a
+  child's index, matching today's gate (`_project_memory_block` returns
+  nothing for subagents, `graph/nodes.py:119-122`). Children never write
+  `project` (write rule below).
 - **Context:** `agents_md` unless the profile sets `omit_agents_md`; no
   `mode` section (2.1).
 - **Writes:** only its own `agent` scope, unless the child profile sets
@@ -669,9 +673,11 @@ Memory:
   `maintain` never supersedes, duplicates or copies up a layer 2 or 3 record;
   agent id `_user` or `_ws` rejected at profile load;
   inherited project forget refused; async methods do not block the loop;
+  a child's index has no project entries but `read_memory("project:x")`
+  works and `save_memory(scope="project")` is rejected;
 - workspace threading: a child resolves the same workspace key as its parent;
   a queue job and an interactive turn for one project share one namespace
-  (`QueuedJob.workspace` round-trips `to_value`/`from_value`, old records read
+  (`QueuedJob.workspace` round-trips `to_value`/`QueuedJob.from_item`, old records read
   `None`); resolver with no `configurable["workspace"]` uses the unkeyed
   namespace even when cwd is a project;
 - `/memory`: each subcommand with a graph loop, without one, and on provider
@@ -734,7 +740,7 @@ accepted; claims checked against the code before applying.
 | 5 | request merge is new work, wrong target mid-turn | 3.4: new step, preceding user-role turn incl. tool results |
 | 6 | no existing secret scrubber | 4.2: new narrow detector, reject only, false-positive tests |
 | 7 | provider in `MemoryConfig` breaks schema; `BaseStore` dropped | 2.6: runtime-only slot, `BaseStore` kept; schema gates in 5.1 |
-| 8 | children would get AGENTS.md, mode, project memory | 2.1 child rule; 3.9 no project scope |
+| 8 | children would get AGENTS.md, mode, project memory | 2.1 child rule; 3.9 no project index (on-demand reads kept, as today) |
 | 9 | message position wording | 3.4 |
 | 10 | scope-less tool ids | 2.5, 3.7: scope-qualified ids |
 | 11 | `name` dropped | `MemoryDraft.name`, `save_memory(name=)` |
