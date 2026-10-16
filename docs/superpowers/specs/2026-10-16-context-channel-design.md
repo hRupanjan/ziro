@@ -90,6 +90,38 @@ Built-in providers:
 `create_agent(context=[...])` adds host providers; a host provider with the
 same `key` as a built-in replaces it. Returning `None` omits the section.
 
+#### 2.1.1 The `skills` provider
+
+A thin adapter over the sources spec (`2026-10-10`, 4.1 and 4.3). The skills
+side owns rendering; this provider only maps it onto the channel.
+
+- **Library.** Taken from the run config (`TurnContext.config`), not from the
+  agent, so a scoped child renders its own filtered view.
+- **Legacy mode.** `skill_discovery == "legacy"` returns `None`: no `skills`
+  section, and the legacy wording stays in `BASE_SYSTEM` exactly as today.
+- **Snapshot.** Calls `SkillLibrary.context_snapshot(view, mode, limits,
+  active_plugin_ids)`, with `active_plugin_ids` from the thread's plugin
+  toggles (sources 4.4). The result maps to `ContextSnapshot`:
+
+  | `ContextSnapshot` field | source |
+  |---|---|
+  | `key` | `"skills"` |
+  | `version` | `sha1(library.version(), resolved mode, sorted skill ids)`, so a plugin toggle or an `auto` mode flip changes the version even when the library did not |
+  | `text` | the 4.1 rendering: catalog lines, the one-line search notice, or "no skills available" for an empty library |
+  | `diff(prev)` | `SkillsSnapshot.diff`: "skills added: x; removed: y", the full text if the mode flipped, `None` if unchanged |
+
+- **Cost.** `library.version()` is read once per turn (sources 3.3); the
+  provider is only called at turn start (3.2), which matches.
+- **Pinned ids.** The `skills` entry in `state["context"]` stores one extra
+  field, `ids` (newline-joined skill ids), next to `version` and `text`. Skill
+  tools read it to apply the sources 4.3 rule: `load_skill(x)` for a pinned id
+  the library no longer has returns "skill 'x' was removed after this turn
+  started"; an id added mid-turn is not in the pinned set and is refused with
+  "skill 'x' is not available yet; it will appear next turn".
+- **Failure.** A raising library already serves its last good snapshot
+  (sources 3.3); if `context_snapshot` itself raises, the 4.1 rule applies
+  (keep the last pin).
+
 ### 2.2 Memory provider (`ziro.memory.provider`)
 
 ```python
@@ -234,7 +266,7 @@ Providers run concurrently (`asyncio.gather`), each with
 ### 3.3 State
 
 ```python
-context: dict[str, dict[str, str]]   # key -> {"version", "text"}; last-write-wins
+context: dict[str, dict[str, str]]   # key -> {"version", "text"} (+ "ids" for skills, 2.1.1); last-write-wins
 context_owner: str
 context_reset: bool
 extract_cursor: str                   # id of last message the extractor saw
@@ -396,7 +428,10 @@ Context node:
   count 0);
 - mid-turn pinning: a provider changes between tool calls, no new message;
 - ordering by `order`; host provider replaces built-in by `key`;
-- every failure row in 4.1.
+- every failure row in 4.1;
+- `skills` provider: legacy returns `None`; a plugin toggle or `auto` flip
+  changes the version with an unchanged library; a scoped child sees only its
+  view; mid-turn removed and added ids get the two 2.1.1 refusals.
 
 Message plumbing:
 
