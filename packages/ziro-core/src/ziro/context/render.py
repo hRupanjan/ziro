@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+from typing import Literal
+
+from langchain_core.messages import HumanMessage
+
+from ziro.graph.state import CONTEXT_TAG
+
+SECTION_TITLES: dict[str, str] = {
+    "agents_md": "Project instructions (AGENTS.md)",
+    "mode": "Mode",
+    "skills": "Skills",
+    "memory": "Memory",
+    "todos": "Current task plan",
+}
+
+
+def escape_context(text: str) -> str:
+    return re.sub(r"<(/?ziro-context)", r"&lt;\1", text, flags=re.IGNORECASE)
+
+
+def _title(key: str) -> str:
+    return SECTION_TITLES.get(key, key)
+
+
+def render_full(sections: Sequence[tuple[str, str]], summary: str) -> str:
+    blocks = []
+    if summary:
+        blocks.append("## Summary of earlier conversation\n" + escape_context(summary))
+    blocks.extend(f"## {_title(key)}\n{escape_context(text)}" for key, text in sections)
+    return "\n\n".join(blocks)
+
+
+def render_changes(changes: Sequence[tuple[str, str | None]]) -> str:
+    return "\n\n".join(
+        f"## {_title(key)} (removed)" if text is None else f"## {_title(key)} (changed)\n{escape_context(text)}"
+        for key, text in changes
+    )
+
+
+def context_message(body: str, kind: Literal["full", "changes"]) -> HumanMessage:
+    return HumanMessage(
+        content=f"<ziro-context>\n{body}\n</ziro-context>",
+        additional_kwargs={CONTEXT_TAG: kind},
+    )

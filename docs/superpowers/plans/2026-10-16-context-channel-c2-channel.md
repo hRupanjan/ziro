@@ -60,7 +60,7 @@
   - `ziro.graph.state.CONTEXT_TAG = "ziro_context"`, appended to `_SYNTHETIC_HUMAN_TAGS`. `AgentState` gains `context: dict[str, ContextPin]`, `context_owner: str`, `context_reset: bool`, `extract_cursor: str` (plain last-write-wins, no reducers).
   - `ziro.context.render`: `SECTION_TITLES: dict[str, str]`; `def escape_context(text: str) -> str` (`re.sub(r"<(/?ziro-context)", r"&lt;\1", text, flags=re.IGNORECASE)`); `def render_full(sections: Sequence[tuple[str, str]], summary: str) -> str`; `def render_changes(changes: Sequence[tuple[str, str | None]]) -> str`; `def context_message(body: str, kind: Literal["full", "changes"]) -> HumanMessage` (content `f"<ziro-context>\n{body}\n</ziro-context>"`, `additional_kwargs={CONTEXT_TAG: kind}`). Bodies follow "Decisions made"; every section text and the summary pass through `escape_context`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 from langchain_core.messages import AIMessage, HumanMessage
@@ -87,10 +87,10 @@ def test_context_message_is_synthetic_and_skipped_by_scans():
     assert collect_turn_reply([HumanMessage("hi"), ctx, AIMessage("yo")]) == "yo"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_render.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.context.render'`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command plus `tests/test_nodes.py tests/test_compaction.py`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(context): context state fields, synthetic tag and renderer` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_render.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.context.render'`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command plus `tests/test_nodes.py tests/test_compaction.py`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(context): context state fields, synthetic tag and renderer` (trailer).
 
 ### Task 2: Profile surface for `agents_md` and host providers
 

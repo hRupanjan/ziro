@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import Annotated, Union
+from typing import TYPE_CHECKING, Annotated, Union
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.graph.message import add_messages
@@ -9,6 +9,9 @@ from typing_extensions import TypedDict
 # stays a thin wiring point (mirrors the active_tools / _merge_unique precedent).
 from ziro.tasks.models import Todo
 from ziro.tasks.reducer import _merge_todos
+
+if TYPE_CHECKING:
+    from ziro.context import ContextPin
 
 # Message-id prefix of the runner's step-limit notice. The agent node leaves
 # these out of the model's input and the compaction summarizer leaves them out
@@ -86,7 +89,8 @@ def extract_text(content) -> str:
 MEDIA_FOLLOWUP = "ziro_media_followup"  # media a tool returned, re-attached user-side
 REF_INLINE = "ziro_ref_inline"  # @refs inlined for an agent without fs tools
 REF_EXPAND = "ziro_ref_expand"  # AI tool-call message that reads @refs before the first agent turn
-_SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE)
+CONTEXT_TAG = "ziro_context"
+_SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE, CONTEXT_TAG)
 
 
 def is_synthetic_human(m: object) -> bool:
@@ -146,6 +150,10 @@ def collect_turn_reply(messages: list[BaseMessage]) -> str:
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
+    context: dict[str, "ContextPin"]
+    context_owner: str
+    context_reset: bool
+    extract_cursor: str
     guardrail_blocked: bool
     guardrail_reason: str
     guardrail_category: str
