@@ -471,7 +471,7 @@ Update any assertion in `tests/test_save_memory_scope.py` that read `("memory", 
 **Interfaces:**
 - Produces: child `configurable` gets `"workspace": cfg["workspace"]` only when the parent's is truthy. `QueuedJob.workspace: str | None = None` (round-trips via `to_value` / `QueuedJob.from_item`; old records read `None`). `WorkerPool.submit(..., workspace: str | None = None)`; `_job_config` adds `"workspace": job.workspace` when not `None`. `chat_once.submit` passes `workspace=str(resolve_workspace_root())`. `run_scenario` adds `"workspace": str(resolve_workspace_root())`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 async def test_child_inherits_parent_workspace(monkeypatch, tmp_path):
@@ -502,10 +502,10 @@ def test_job_without_workspace_has_no_key():
 
 (`Item` from `langgraph.store.base`, timestamps `datetime.now(timezone.utc)`; `pool` built as in `tests/test_queue.py::test_job_config_carries_flavour_and_scopes_out_of_flavour_agent`.)
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_workspace_threading.py -q -p no:cacheprovider`. Expected: FAIL (`KeyError: 'workspace'`, unexpected keyword).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** `uv run pytest tests/test_workspace_threading.py tests/test_queue.py tests/test_subagents.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): thread workspace into subagent, queue and scenario configs` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_workspace_threading.py -q -p no:cacheprovider`. Expected: FAIL (`KeyError: 'workspace'`, unexpected keyword).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** `uv run pytest tests/test_workspace_threading.py tests/test_queue.py tests/test_subagents.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): thread workspace into subagent, queue and scenario configs` (trailer).
 
 ### Task 10: Final gates
 

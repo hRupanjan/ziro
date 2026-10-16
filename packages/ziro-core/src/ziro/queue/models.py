@@ -41,6 +41,7 @@ class QueuedJob(BaseModel):
     # A legacy stored job lacking the key loads as None (pydantic default), so the
     # store round-trip stays backward-compatible.
     flavour: str | None = None
+    workspace: str | None = None
     status: JobStatus = JobStatus.QUEUED
     created_at: str  # iso8601 utc
     started_at: str | None = None

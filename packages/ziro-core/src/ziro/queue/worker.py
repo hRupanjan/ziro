@@ -132,6 +132,7 @@ class WorkerPool:
         message: str,
         thread_id: str | None = None,
         flavour: str | None = None,
+        workspace: str | None = None,
     ) -> QueuedJob:
         job = QueuedJob(
             job_id=uuid.uuid4().hex,
@@ -140,6 +141,7 @@ class WorkerPool:
             thread_id=thread_id or f"job::{user_id}::{uuid.uuid4().hex[:8]}",
             message=message,
             flavour=flavour,
+            workspace=workspace,
             created_at=_now(),
         )
         await self._reg.create(job)  # persisted BEFORE enqueue → survives a crash here
@@ -172,6 +174,7 @@ class WorkerPool:
                 # flavour-core: carried so graph nodes can key memory/threads by
                 # flavour (Phase C), matching the TurnRunner/ChatSession config.
                 "flavour": job.flavour,
+                **({"workspace": job.workspace} if job.workspace is not None else {}),
             },
             "recursion_limit": job_setting(self._cfg, "job_recursion_limit"),
         }

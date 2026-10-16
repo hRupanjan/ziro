@@ -431,6 +431,7 @@ async def run_subagent(
                 "thread_id": f"{run_id}::m{i}",   # FRESH thread per attempt — no cross-attempt resume
                 "user_id": cfg.get("user_id", "default"),
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
+                **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
                 "subagent_depth": depth + 1,
                 "scoped_skills": child_skills,
                 "skill_library": _child_skill_library(cfg, spawn_ctx, child_profile),

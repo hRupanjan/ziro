@@ -337,6 +337,24 @@ async def test_run_subagent_thread_is_namespaced(monkeypatch):
     assert child_cfg["configurable"]["thread_id"] == "parent-XYZ::sub::researcher::1::m0"
     assert child_cfg["configurable"]["subagent_depth"] == 1
     assert child_cfg["configurable"]["agent_id"] == "researcher"
+    assert "workspace" not in child_cfg["configurable"]
+
+
+async def test_run_subagent_inherits_parent_workspace(monkeypatch, tmp_path):
+    from ziro.subagents import orchestrator
+    from ziro.memory.scopes import agent_scope
+
+    fake = _FakeChildGraph()
+    monkeypatch.setattr(orchestrator, "get_child_graph", lambda *a, **k: fake)
+    config = _config(thread_id="parent")
+    config["configurable"]["workspace"] = str(tmp_path)
+    await orchestrator.run_subagent(
+        "researcher", "task", state={"subagent_runs": []}, config=config,
+        spawn_ctx=_spawn_ctx(), policy=_policy(),
+    )
+    child = fake.calls[0][1]["configurable"]
+    assert child["workspace"] == str(tmp_path)
+    assert agent_scope(child).workspace == str(tmp_path)
 
 
 async def test_run_subagent_child_state_is_empty(monkeypatch):
