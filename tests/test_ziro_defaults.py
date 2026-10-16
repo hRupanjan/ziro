@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from ziro.core.agent_profiles import AgentProfile, all_subagent_profiles
-from ziro.sources import ZiroDefaults, default_skill_library, default_subagent_library
+from ziro.sources import SkillLibrary, ZiroDefaults, default_skill_library, default_subagent_library
 
 
 def _skill(root: Path, sid: str, name: str, extra: str = "") -> None:
@@ -25,7 +25,9 @@ def test_roots_origins_shadowing_and_read(tmp_path, monkeypatch):
     _roots(monkeypatch, [ws, bundled], [plug], {"p_skill": "market/acme"})
     monkeypatch.setattr("ziro.sources.defaults.BUNDLED_SKILLS_DIR", bundled)
     assert ZiroDefaults().skill_roots() == [ws, bundled, plug] and ZiroDefaults(plugins=False).skill_roots() == [ws, bundled]
-    by_id = {m.skill_id: m for m in default_skill_library().catalog()}
+    # This test overrides the roots, so it must not reuse the process-wide
+    # library whose source and index may have been initialized by another test.
+    by_id = {m.skill_id: m for m in SkillLibrary([ZiroDefaults()]).catalog()}
     assert (by_id["shared"].name, by_id["shared"].origin) == ("Sw", "workspace")
     assert by_id["b_skill"].origin == "bundled" and by_id["b_skill"].path == bundled / "b_skill" / "SKILL.md"
     assert (by_id["p_skill"].origin, by_id["p_skill"].plugin) == ("plugin", "acme")
