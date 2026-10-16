@@ -127,17 +127,36 @@ _UPSERT_LOCK = threading.Lock()
 class MemoryStore:
     """Dedup-on-write + ranked read over the ``("memory", user_id, agent_id)`` namespace."""
 
-    def __init__(self, store: BaseStore, cfg: MemoryConfig, user_id: str, agent_id: str = "default"):
+    def __init__(
+        self,
+        store: BaseStore,
+        cfg: MemoryConfig,
+        user_id: str,
+        agent_id: str = "default",
+        *,
+        namespace: tuple[str, ...] | None = None,
+    ):
         self._store = store
         self._cfg = cfg
-        self._ns = ("memory", user_id, agent_id)
+        self._ns = namespace if namespace is not None else ("memory", user_id, agent_id)
         # True iff the store was built with a vector index (semantic dedup available).
         self._semantic = getattr(store, "index_config", None) is not None
+
+    @property
+    def namespace(self) -> tuple[str, ...]:
+        return self._ns
 
     def upsert(self, content: str, source: str = "tool") -> str:
         content = content.strip()
         if not content:
             return ""
+        record_id, _ = self.upsert_record(MemoryRecord(id=str(uuid.uuid4()), content=content, source=source))
+        return record_id
+
+    def upsert_record(self, rec_in: MemoryRecord) -> tuple[str, bool]:
+        rec_in.content = rec_in.content.strip()
+        if not rec_in.content:
+            return "", False
         # Serialize the search-then-write: a turn can fire several save_memory
         # calls in parallel (tool fan-out), and without this each one's dedup
         # search runs before any sibling's put commits, so identical facts all
@@ -145,18 +164,21 @@ class MemoryStore:
         # ponytail: process-global lock; per-namespace locks if memory-write
         # throughput ever matters. Cross-process writers still race (out of scope).
         with _UPSERT_LOCK:
-            dup = self._find_near_duplicate(content)
+            dup = self._find_near_duplicate(rec_in.content)
             now = datetime.now(timezone.utc).isoformat()
             if dup is not None:
                 # Merge: reinforce rather than append a second copy.
                 dup.hits += 1
                 dup.salience = min(1.0, dup.salience + 0.05)
                 dup.updated_at = now
+                dup.title = dup.title or rec_in.title
+                dup.description = dup.description or rec_in.description
+                dup.type = dup.type or rec_in.type
                 self._store.put(self._ns, dup.id, dup.to_value())
-                return dup.id
-            rec = MemoryRecord(id=str(uuid.uuid4()), content=content, source=source)
-            self._store.put(self._ns, rec.id, rec.to_value())
-            return rec.id
+                return dup.id, True
+            rec_in.updated_at = now
+            self._store.put(self._ns, rec_in.id, rec_in.to_value())
+            return rec_in.id, False
 
     def _find_near_duplicate(self, content: str) -> MemoryRecord | None:
         if self._semantic:
@@ -188,7 +210,14 @@ class MemoryStore:
         return None
 
     def all_records(self) -> list[MemoryRecord]:
-        return [MemoryRecord.from_item(i) for i in self._store.search(self._ns)]
+        records: list[MemoryRecord] = []
+        offset = 0
+        while True:
+            items = self._store.search(self._ns, limit=100, offset=offset)
+            records.extend(MemoryRecord.from_item(item) for item in items if item.namespace == self._ns)
+            if len(items) < 100:
+                return records
+            offset += len(items)
 
     def load(self, top_n: int | None = None) -> list[str]:
         top_n = top_n or self._cfg.top_n

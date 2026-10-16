@@ -38,6 +38,9 @@ class MemoryRecord:
     hits: int = 1
     superseded_by: str | None = None
     source: str = "tool"  # "tool" | "reflection" | "compaction"
+    title: str | None = None
+    description: str | None = None
+    type: str | None = None
 
     def to_value(self) -> dict[str, Any]:
         """Store value — flat & JSON-serializable for Sqlite/Postgres parity."""
@@ -49,6 +52,9 @@ class MemoryRecord:
             "hits": self.hits,
             "superseded_by": self.superseded_by,
             "source": self.source,
+            "title": self.title,
+            "description": self.description,
+            "type": self.type,
         }
 
     @classmethod
@@ -60,6 +66,8 @@ class MemoryRecord:
         """
         v = item.value
         now = _now()
+        source_value: object = v.get("source")
+        source = source_value if isinstance(source_value, str) and source_value in ("agent", "extractor", "import") else "agent"
         return cls(
             id=item.key,
             content=v["content"],
@@ -68,7 +76,10 @@ class MemoryRecord:
             updated_at=v.get("updated_at", now),
             hits=v.get("hits", 1),
             superseded_by=v.get("superseded_by"),
-            source=v.get("source", "tool"),
+            source=source,
+            title=v.get("title"),
+            description=v.get("description"),
+            type=v.get("type"),
         )
 
 

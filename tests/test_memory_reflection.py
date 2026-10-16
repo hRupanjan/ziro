@@ -19,10 +19,11 @@ from ziro.memory.store import MemoryStore, load_memories, save_memory
 # search whose ``.score`` is controllable per query.
 # --------------------------------------------------------------------------- #
 class FakeItem:
-    def __init__(self, key, value, score=None):
+    def __init__(self, key, value, score=None, namespace=None):
         self.key = key
         self.value = value
         self.score = score
+        self.namespace = namespace
 
 
 class FakeStore:
@@ -43,16 +44,18 @@ class FakeStore:
     def delete(self, namespace, key):
         self._data.get(namespace, {}).pop(key, None)
 
-    def search(self, namespace, query=None, limit=None):
+    def search(self, namespace, query=None, limit=None, offset=0):
         items = [
-            FakeItem(k, v) for k, v in self._data.get(namespace, {}).items()
+            FakeItem(k, v, namespace=namespace) for k, v in self._data.get(namespace, {}).items()
         ]
         if query is not None:
             for it in items:
                 it.score = self._score_fn(query, it)
             items.sort(key=lambda i: i.score, reverse=True)
         if limit is not None:
-            items = items[:limit]
+            items = items[offset : offset + limit]
+        elif offset:
+            items = items[offset:]
         return items
 
 
@@ -75,7 +78,7 @@ def test_record_to_value_from_item_roundtrip():
     assert back.salience == 0.7
     assert back.hits == 3
     assert back.superseded_by is None
-    assert back.source == "tool"
+    assert back.source == "agent"
 
 
 def test_record_from_item_legacy_plain_string_shape():
@@ -86,6 +89,37 @@ def test_record_from_item_legacy_plain_string_shape():
     assert rec.salience == 0.5
     assert rec.hits == 1
     assert rec.superseded_by is None
+
+
+def test_all_records_pages_past_ten():
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    mem = MemoryStore(store, MemoryConfig(), "u1", "a")
+    for i in range(25):
+        store.put(("memory", "u1", "a"), f"k{i}", {"content": f"fact {i}"})
+    assert len(mem.all_records()) == 25
+
+
+def test_all_records_ignores_sub_namespaces():
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    store.put(("memory", "u1", "a"), "own", {"content": "own"})
+    store.put(("memory", "u1", "a", "deeper"), "sub", {"content": "sub"})
+    assert [r.id for r in MemoryStore(store, MemoryConfig(), "u1", "a").all_records()] == ["own"]
+
+
+def test_namespace_override_and_upsert_record_reports_merge():
+    from langgraph.store.memory import InMemoryStore
+
+    store = InMemoryStore()
+    namespace = ("memory", "u1", "_ws", "repo-1234abcd", "a")
+    mem = MemoryStore(store, MemoryConfig(), "u1", "a", namespace=namespace)
+    record_id, merged = mem.upsert_record(MemoryRecord(id="x", content="likes uv", title="uv", source="agent"))
+    assert merged is False and store.get(namespace, record_id).value["title"] == "uv"
+    record_id2, merged2 = mem.upsert_record(MemoryRecord(id="y", content="likes uv", source="agent"))
+    assert (record_id2, merged2) == (record_id, True)
 
 
 # --------------------------------------------------------------------------- #

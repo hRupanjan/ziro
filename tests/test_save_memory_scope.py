@@ -17,7 +17,7 @@ class _FakeStore:  # save_memory(scope="user") must still reach the store
     def __init__(self):
         self.puts = []
 
-    def search(self, ns, query=None, limit=None):
+    def search(self, ns, query=None, limit=None, offset=0):
         return []
 
     def put(self, ns, key, value):

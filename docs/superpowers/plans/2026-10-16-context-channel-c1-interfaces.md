@@ -295,7 +295,7 @@ Add a flavour case beside the existing flavour-loader tests: a `flavour.yaml` in
   - `MemoryStore.upsert_record(self, rec_in: MemoryRecord) -> tuple[str, bool]` (id, merged): today's `upsert` body (lock, dedup, merge or put) using `rec_in`'s fields for a new record; `upsert(content, source="tool") -> str` wraps it.
   - `MemoryStore.all_records()`: loops `store.search(ns, limit=100, offset=n)` until a short page; keeps items with `item.namespace == ns`.
 
-- [ ] **Step 1: Write the failing tests** (append; `_store()` is the file's existing `InMemoryStore` helper)
+- [x] **Step 1: Write the failing tests** (append; the current test module uses `FakeStore`, so the new namespace tests use LangGraph `InMemoryStore`)
 
 ```python
 def test_all_records_pages_past_ten():
@@ -319,10 +319,10 @@ def test_namespace_override_and_upsert_record_reports_merge():
     assert (rid2, merged2) == (rid, True)
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_reflection.py -q -p no:cacheprovider`. Expected: FAIL (`unexpected keyword argument 'namespace'`, 10 != 25).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_reflection.py tests/test_save_memory_scope.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `fix(memory): page store reads past ten and allow namespace override` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_reflection.py -q -p no:cacheprovider`. Expected: FAIL (`unexpected keyword argument 'namespace'`, 10 != 25).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_reflection.py tests/test_save_memory_scope.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `fix(memory): page store reads past ten and allow namespace override` (trailer).
 
 ### Task 6: `ZiroMemoryProvider`, `user` and layered `agent` scopes
 
