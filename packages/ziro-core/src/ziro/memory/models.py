@@ -19,7 +19,9 @@ from typing import Any
 
 from langgraph.store.base import Item
 
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
+
+from ziro.memory.provider import ScopeKind
 
 
 def _now() -> str:
@@ -91,6 +93,17 @@ class MemoryConfig(BaseModel):
     reflect_max_tokens: int = 1024
     hard_prune: bool = False  # Phase 4: actually delete tombstones (default OFF)
 
+    extract: bool = Field(default=False, description="Extract durable facts from completed turns.")
+    extract_every_k: int = Field(default=3, description="Run memory extraction every this many turns.")
+    extract_model: ModelRef | None = Field(
+        default=None, description="Provider and model pair for extraction, or the agent model when unset."
+    )
+    scopes: list[ScopeKind] | None = Field(default=None, description="Memory scopes available to this agent.")
+    write_scopes: list[ScopeKind] | None = Field(
+        default=None, description="Memory scopes this agent may write, using the built-in defaults when unset."
+    )
+    max_body_chars: int = Field(default=4000, description="Maximum characters in a saved memory body.")
+
     # --- Project memory (file-based, per-project, ~/.ziro/projects/<key>/memory) ---
     project_memory_enabled: bool = True  # SpecProfile forces False for the SDK (D8)
     max_index_tokens: int = 2000  # cap on the injected name — description index
@@ -106,6 +119,15 @@ class MemoryConfig(BaseModel):
             raise ValueError("top_n must be >= 1")
         if self.reflect_every_k < 1:
             raise ValueError("reflect_every_k must be >= 1")
+        if self.extract_every_k < 1:
+            raise ValueError("extract_every_k must be >= 1")
         if self.max_index_tokens < 1:
             raise ValueError("max_index_tokens must be >= 1")
+        if self.max_body_chars < 1:
+            raise ValueError("max_body_chars must be >= 1")
         return self
+
+
+class ModelRef(BaseModel):
+    provider: str | None = None
+    model: str

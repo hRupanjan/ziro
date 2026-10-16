@@ -175,7 +175,7 @@ def test_save_results_are_distinct_types():
   - `class ModelRef(BaseModel): provider: str | None = None; model: str` (one pair; `provider=None` means the agent's own provider).
   - `MemoryConfig` new fields, each with a `Field(description=...)` (no em-dashes): `extract: bool = False`, `extract_every_k: int = 3`, `extract_model: ModelRef | None = None`, `scopes: list[ScopeKind] | None = None` (None = all), `write_scopes: list[ScopeKind] | None = None` (None = the spec 3.7/3.9 defaults, enforced by C3), `max_body_chars: int = 4000`. `_check` adds: `extract_every_k >= 1`, `max_body_chars >= 1`. `ScopeKind` imported from `ziro.memory.provider`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import pytest
@@ -200,10 +200,10 @@ def test_doctor_effect_for_bad_new_field_is_fails():
     assert E.section_effect("memory", ("extract_every_k",), unknown_key=False) == E.FAILS
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_config_fields.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'MemoryConfig' object has no attribute 'extract'` (pydantic ignores the unknown kwargs today).
-- [ ] **Step 3: Implement** the fields; bump the `effects.py` docstring to "Derived from the loaders as of 2026-10-16" (no table change: `memory` stays a non-lenient section, so a bad value is `FAILS`). Then run `uv run ziro schema --write`.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_config_fields.py tests/test_config_schemas.py tests/test_config_doctor.py tests/test_config_doctor_core.py tests/test_memory_reflection.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0.
-- [ ] **Step 5: Commit** `feat(memory): MemoryConfig extraction and scope fields` with the regenerated schemas (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_config_fields.py -q -p no:cacheprovider`. Expected: FAIL, `AttributeError: 'MemoryConfig' object has no attribute 'extract'` (pydantic ignores the unknown kwargs today).
+- [x] **Step 3: Implement** the fields; bump the `effects.py` docstring to "Derived from the loaders as of 2026-10-16" (no table change: `memory` stays a non-lenient section, so a bad value is `FAILS`). Then run `uv run ziro schema --write`.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_config_fields.py tests/test_config_schemas.py tests/test_config_doctor.py tests/test_config_doctor_core.py tests/test_memory_reflection.py -q -p no:cacheprovider` and `uv run ziro schema --check`. Expected: PASS, exit 0.
+- [x] **Step 5: Commit** `feat(memory): MemoryConfig extraction and scope fields` with the regenerated schemas (trailer).
 
 ### Task 4: Scope resolver and reserved segments
 

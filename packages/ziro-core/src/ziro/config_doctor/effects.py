@@ -1,5 +1,5 @@
 """What Ziro does at runtime about each kind of problem. Derived from the
-loaders as of 2026-10-02 (see the spec's effect table); keep in step with them."""
+loaders as of 2026-10-16 (see the spec's effect table); keep in step with them."""
 from __future__ import annotations
 
 IGNORED = "Ignored."
