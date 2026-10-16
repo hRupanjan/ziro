@@ -129,7 +129,7 @@ def test_pin_shape():
   - `def qualify(kind: ScopeKind, key: str) -> str` (`f"{kind}:{key}"`) and `def split_id(qid: str) -> tuple[ScopeKind, str] | None` (`None` for an unknown prefix or no colon).
   - `def render_entry(entry: MemoryEntry) -> str`: `f"- {entry.id}: {entry.description or entry.title}"`. Shared by `index` budgeting and C2's memory section.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 from ziro.memory.provider import (Accepted, MaintainableMemoryProvider, MemoryEntry, Merged,
@@ -159,10 +159,10 @@ def test_save_results_are_distinct_types():
     assert {type(Accepted("a")), type(Merged("b")), type(Rejected("c"))} == {Accepted, Merged, Rejected}
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_provider_types.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.memory.provider'`.
-- [ ] **Step 3: Implement** the interfaces above (no `Any`; `datetime` from stdlib).
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(memory): MemoryProvider protocol and value types` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_provider_types.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.memory.provider'`.
+- [x] **Step 3: Implement** the interfaces above (no `Any`; `datetime` from stdlib).
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(memory): MemoryProvider protocol and value types` (trailer).
 
 ### Task 3: `MemoryConfig` fields, schema and doctor
 
