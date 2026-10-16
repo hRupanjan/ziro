@@ -144,3 +144,54 @@
 - First full-suite run: **3,462 passed, 2 skipped, 1 failed** (`tests/test_ziro_defaults.py::test_roots_origins_shadowing_and_read`). Isolated rerun passed; final full-suite rerun passed: **3,463 passed, 2 skipped, 0 failed**. The baseline failure list is empty.
 - `uv run mypy .`: exit 0, no issues in 552 source files. `uv run ziro schema --check`: exit 0, schemas up to date.
 - Review-fix code commit: `8c6b2e2`; this log is committed separately as the final round 2 commit.
+
+## Task 0: isolate overridden skill roots
+
+- Outcome: `tests/test_ziro_defaults.py::test_roots_origins_shadowing_and_read` used the process-wide cached `default_skill_library()` while monkeypatching the global skill roots. It now creates a fresh `SkillLibrary([ZiroDefaults()])`, so the test's source and index cannot inherit another test's initialized singleton. The intermittent failure did not reproduce in isolation; the whole file passed (**3 passed**).
+- Commit: `10be20a`.
+
+## C2: Context channel
+
+### Tasks and commits
+
+- Task 1, context state, synthetic tag, escaped renderer: `4d0471d`.
+- Task 2, `omit_agents_md`, SpecProfile surface and SDK context inputs: `0599343`.
+- Task 3, built-in context providers: `0d943e3`.
+- Task 4, turn-pinned context node: `a63c05d`.
+- Task 5, static prompt, context graph wiring, compaction reset, migrations and golden: `4efe4c0`.
+- Task 6, per-request merge into adjacent human messages: `620147e`.
+- Task 7, TUI and REPL history filtering: `25f4cd3`.
+- Follow-up from the final gate: `cce7cc0` removes a test-only monkeypatch for `load_agents_md`, which Task 5 removed from `ziro.graph.nodes`.
+- This commit records the C2 run and manual eval follow-up.
+
+### Decisions
+
+- Applied the plan's merge rule for every provider: context merges into an immediately preceding human message, including `REF_INLINE`; following a `ToolMessage` it remains a separate human message. The Anthropic merge shape is covered.
+- Used the plan's section titles, order, summary placement, full/change rendering, empty-full suppression and project-memory hint. Provider failures preserve existing pins; `None` removes an existing pin and produces a removed section.
+- Host context providers replace built-ins by key and are ordered by `(order, key)`. SDK profiles default AGENTS.md off. Native and imported plugin subagents share `subagent_profile`, so `omitClaudeMd` is mapped there.
+- Scout alone opts out of AGENTS.md. Other children receive it by default; mode and project memory remain excluded from child context as specified.
+
+### Deviations
+
+- Task 0's flaky failure was not reproducible alone. The direct leak was the test's use of a singleton while monkeypatching its global source roots, so test-local library construction provides isolation.
+- The C2 plan named `_load_plugin_subagent_md`, but no such helper exists in this checkout. Plugin frontmatter is already routed through `subagent_profile`; the alias regression covers that common constructor.
+- New snapshot content is stored by pytest-textual-snapshot as `.raw` (the file contains SVG), not the `.svg` extension named in the plan. Only `test_resumed_thread_hides_context_messages` was regenerated; its baseline has `hello` and no `SECRET-CTX`.
+- The Task 3 provider test file and Task 5 graph test file were added after the implementations, so those two tasks lack the planned pre-implementation failing-test proof. Other focused tests were run after implementation; the Task 5 existing prompt migration tests exposed the obsolete fixture patch during the full gate and it was fixed in `cce7cc0`.
+- Final schema generation produced no schema changes. Config doctor returned 0; C2 adds no config model or loader field.
+
+### Gates
+
+- Task 0 file: **3 passed**.
+- Focused Task 1: **57 passed**. Task 2: **74 passed**. Task 3: **7 passed**. Task 4: **3 passed**. Task 5 focused integration set: **169 passed**. Task 6: **43 passed**. Task 7: REPL and TUI snapshot tests **11 passed**, with the named snapshot regenerated only.
+- First full C2 suite: **3,487 passed, 2 skipped, 1 failed**, the stale `test_tool_round_budget.py::test_both_none_is_noop` monkeypatch. Removed that obsolete fixture setup; isolated rerun: **1 passed**.
+- Final `env -u NO_COLOR uv run pytest tests -n 4 -q -m "not e2e" -p no:cacheprovider`: **3,488 passed, 2 skipped, 0 failed**; `comm -13` against `.nightly/baseline-failures.txt`: **0 new failures**.
+- `uv run mypy .`: success, no issues in 562 source files. `uv run ziro schema --write`: 27 schemas written, no tracked schema diff. `uv run ziro schema --check`: pass. `uv run ziro config doctor --json`: exit 0.
+- No paid, networked eval, e2e or eval suite was run.
+
+### Manual follow-up: re-baseline evals after C2 (spec 5.3)
+
+C2 changes the prompt layout (static system prompt plus `<ziro-context>` messages). Before merging this branch:
+
+1. Compare pre-C2 `10be20a` with the C2 code commit `cce7cc0`. On each revision, use the same model and run `./scripts/eval-smoke.ps1 tier2` (38 single-turn plus multi-turn goldens) and `$env:ZIRO_EVAL_DATASET=".dataset_multiturn.json"; ./scripts/eval-smoke.ps1 tui` (TUI tier).
+2. Compare per-metric scores. A regression blocks C3 by spec 5.2; the overnight run built C3 before this check, so review C3 only after the comparison passes.
+3. Hosts wanting a minimal channel can replace providers by key or set `MemoryConfig(enabled=False)`.

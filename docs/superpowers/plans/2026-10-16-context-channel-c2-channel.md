@@ -380,17 +380,17 @@ async def test_repl_resume_history_skips_context(): ...
 ```
 
 - [x] **Step 2: Run** `uv run pytest tests/test_context_render_filter.py -q -p no:cacheprovider`. Expected: PASS (Task 1 already tagged it; this pins it). On Linux run `uv run pytest tests/test_tui_snapshots.py::test_resumed_thread_hides_context_messages --snapshot-update -q -p no:cacheprovider` (this node id only; never `--snapshot-update` on the whole file) (off Linux the test self-skips; then skip Steps 3-4 and log it).
-- [x] **Step 3: Verify the baseline:** `grep -c "SECRET-CTX" tests/__snapshots__/test_tui_snapshots/test_resumed_thread_hides_context_messages.svg` prints `0` and `grep -c "hello" ...svg` prints at least `1`. Then `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`: PASS with no other baseline changed (`git status --short tests/__snapshots__` lists only the new SVG).
+- [x] **Step 3: Verify the baseline:** `grep -c "SECRET-CTX" tests/__snapshots__/test_tui_snapshots/test_resumed_thread_hides_context_messages.raw` prints `0` and `grep -c "hello" ...raw` prints at least `1`. Then `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`: PASS with no other baseline changed (`git status --short tests/__snapshots__` lists only the new SVG content file).
 - [x] **Step 4: Commit** `test(context): front-ends do not render context messages` (trailer).
 
 ### Task 8: Final gates and eval re-baseline follow-up
 
 **Files:** `docs/superpowers/plans/2026-10-16-nightly-log.md` (append).
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
-- [ ] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`; no new declared `Any` in C2 code.
-- [ ] **Step 3:** `uv run ziro schema --write && git status --short apps/web/public/schemas` (expected: empty; C2 changes no config model) and `uv run ziro schema --check` (exit 0). `uv run ziro config doctor --json > /dev/null; echo $?` prints the same code as on the pre-C2 commit (no new config fields, effects table unchanged).
-- [ ] **Step 4:** Record the manual follow-up (spec 5.3; never run paid evals unattended). Find the pre-C2 commit: `git log --format="%H %s" | grep -m1 "context state fields"` and take its parent (`<sha>^`). Append to the nightly log:
+- [x] **Step 1:** `env -u NO_COLOR uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
+- [x] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`; no new declared `Any` in C2 code.
+- [x] **Step 3:** `uv run ziro schema --write && git status --short apps/web/public/schemas` (expected: empty; C2 changes no config model) and `uv run ziro schema --check` (exit 0). `uv run ziro config doctor --json > /dev/null; echo $?` prints the same code as on the pre-C2 commit (no new config fields, effects table unchanged).
+- [x] **Step 4:** Record the manual follow-up (spec 5.3; never run paid evals unattended). Find the pre-C2 commit: `git log --format="%H %s" | grep -m1 "context state fields"` and take its parent (`<sha>^`). Append to the nightly log:
 
 ```markdown
 ### Manual follow-up: re-baseline evals after C2 (spec 5.3)
@@ -402,4 +402,4 @@ C2 changes the prompt layout (static system prompt + <ziro-context> messages). B
 3. Hosts wanting a minimal channel replace providers by key or set MemoryConfig(enabled=False).
 ```
 
-- [ ] **Step 5:** Append the C2 run entry (tasks, commits, the "Decisions made" list above, gate results) and commit `docs(nightly): C2 channel log and eval re-baseline follow-up` (trailer).
+- [x] **Step 5:** Append the C2 run entry (tasks, commits, the "Decisions made" list above, gate results) and commit `docs(nightly): C2 channel log and eval re-baseline follow-up` (trailer).
