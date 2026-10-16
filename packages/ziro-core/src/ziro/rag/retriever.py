@@ -1,10 +1,13 @@
 """Vector store retrieval tools for the agent."""
 
+from __future__ import annotations
+
 import os
 from typing import TYPE_CHECKING, Annotated, Optional
 
 if TYPE_CHECKING:
     from ziro.core.embeddings import OnnxCrossEncoder
+    from ziro.sources import SkillLibrary
 
 from langchain_community.vectorstores import VectorStore
 from langchain_core.runnables import RunnableConfig
@@ -13,12 +16,7 @@ from loguru import logger
 
 from ziro.core import config
 from ziro.core.config import get_embeddings
-from ziro.core.paths import (
-    BUNDLED_SKILLS_DIR,
-    resolve_workspace_data_dir,
-    skill_roots,
-)
-from ziro.plugins.discovery import enabled_plugin_skill_roots
+from ziro.core.paths import resolve_workspace_data_dir
 
 _CACHE: dict[str, Optional[VectorStore]] = {}
 
@@ -95,25 +93,16 @@ def _rerank(query: str, docs: list, top_k: int) -> list:
     except Exception:  # noqa: BLE001 — fail open: reranker never breaks a turn
         return docs[:top_k]
 
-# Bundled skills root (kept for back-compat / fallback). Skill lookup now walks
-# the layer chain (project ./.ziro/skills → ~/.ziro/skills → bundled), F19b.
-_SKILLS_DIR = str(BUNDLED_SKILLS_DIR)
+def _skill_library(config: Optional[RunnableConfig]) -> SkillLibrary:
+    from ziro.sources.skills import SkillLibrary
 
+    configurable = (config or {}).get("configurable", {}) or {}
+    library = configurable.get("skill_library")
+    if isinstance(library, SkillLibrary):
+        return library
+    from ziro.sources import skills as _skills
 
-def _skill_roots() -> list[str]:
-    """Skill directories, most-specific first: the native layer chain
-    (``paths.skill_roots()``, F39) followed by enabled plugins' skill dirs
-    (``enabled_plugin_skill_roots()``, F33.1) — one str-view used to resolve a
-    skill's files for ``load_skill_ref``."""
-    return [str(r) for r in skill_roots()] + [str(r) for r in enabled_plugin_skill_roots()]
-
-
-def _resolve_skill_root(skill_name: str) -> Optional[str]:
-    """The first layer's skills root that actually contains ``skill_name``."""
-    for root in _skill_roots():
-        if os.path.isdir(os.path.join(root, skill_name)):
-            return root
-    return None
+    return _skills.default_skill_library()
 
 
 def _load_vectorstore(collection: str):
@@ -213,21 +202,7 @@ def _ref_parts(filename: str) -> list[str] | None:
     return parts
 
 
-def _skill_files(skill_dir: str) -> list[str]:
-    """Every file under ``skill_dir`` as a ``/`` path relative to it, skipping
-    hidden and skipped dirs, hidden files, and the top-level SKILL.md."""
-    out: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(skill_dir):
-        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d not in _SKIP_DIRS]
-        rel_dir = os.path.relpath(dirpath, skill_dir).replace("\\", "/")
-        for f in filenames:
-            if f.startswith(".") or (rel_dir == "." and f == "SKILL.md"):
-                continue
-            out.append(f if rel_dir == "." else f"{rel_dir}/{f}")
-    return out
-
-
-def _list_skill_refs(skill_name: str) -> list[str]:
+def _list_skill_refs(library: SkillLibrary, skill_name: str) -> list[str]:
     """Return the files ``load_skill_ref`` can load for ``skill_name``: a bare
     name for one next to SKILL.md or directly in references/ or scripts/, else
     its path from the skill folder.
@@ -236,32 +211,16 @@ def _list_skill_refs(skill_name: str) -> list[str]:
     ``scripts/office``) was an offer it could only refuse. Likewise only
     extensions allowed by ``skills.ref_extensions`` are listed, and SKILL.md
     itself is left out (``search_skills`` already returned it)."""
-    from ziro.core.resources import skill_ref_extensions
-
-    exts = skill_ref_extensions()
-    root = _resolve_skill_root(skill_name) or _SKILLS_DIR
     names: set[str] = set()
-    for rel in _skill_files(os.path.join(root, skill_name)):
+    try:
+        refs = library.ref_files(skill_name)
+    except KeyError:
+        return []
+    for rel in refs:
         head, _, tail = rel.rpartition("/")
-        if _ref_allowed(tail, exts):
+        if _ref_allowed(tail, library.ref_extensions()):
             names.add(tail if head in _REF_SUBDIRS else rel)
     return sorted(names)
-
-
-def _scoped_skills(config: Optional[RunnableConfig]) -> Optional[set[str]]:
-    """Skill-name allowlist for this run, or ``None`` when unscoped.
-
-    Set by the subagent orchestrator into the child config
-    (``configurable.scoped_skills``) from the child profile's ``*.agent.md``
-    ``skills:`` list. The top-level agent loop never sets it, so the parent's
-    skill access is unchanged — scoping is a subagent-only restriction.
-    """
-    if not config:
-        return None
-    scoped = (config.get("configurable", {}) or {}).get("scoped_skills")
-    if not scoped:
-        return None
-    return {str(s) for s in scoped}
 
 
 def _plugin_active_ids(config: Optional[RunnableConfig]) -> Optional[set[str]]:
@@ -341,117 +300,80 @@ def make_rag_tools() -> list:
         results = _rerank(query, results, top_k=4)
         return "\n\n---\n\n".join(d.page_content for d in results)
 
+    return [search_rag, *make_skill_tools()]
+
+
+def make_skill_tools() -> list:
     @tool
-    def search_skills(
-        query: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-    ) -> str:
+    def search_skills(query: str, config: Annotated[RunnableConfig, InjectedToolArg]) -> str:
         """Search the skills library for task-specific instructions and capabilities."""
-        from ziro.skills.loader import skills_index
-
-        index = skills_index()
-        if not len(index):
+        library = _skill_library(config)
+        if library.stats()["chunks"] == 0:
             return "No skills found in the skill library."
-        scope = _scoped_skills(config)
-        if scope is not None:
-            # Subagent scope: over-fetch then keep only the agent's declared skills.
-            raw = index.search(query, k=12)
-            results = [d for d in raw if d.metadata.get("skill_name") in scope][:3]
-            if not results:
-                return (
-                    "No relevant skills found within your scoped skills: "
-                    + ", ".join(sorted(scope))
-                    + "."
-                )
-        else:
-            results = index.search(query, k=3)
-        if not results:
+        hits = library.search(query, k=3)
+        if not hits:
+            if library.scope is not None:
+                return "No relevant skills found within your scoped skills: " + ", ".join(sorted(library.scope)) + "."
             return "No relevant skills found for this query."
-
-        results = _filter_plugin_skills(results, config)
-        if not results:
+        hits = [hit for hit in hits if not (
+            (meta := library.meta(hit.skill_id)) is not None
+            and meta.origin == "plugin"
+            and _skill_plugin_blocked(hit.skill_id, config) is not None
+        )]
+        if not hits:
             return "No relevant skills found for this query."
-
-        content = "\n\n---\n\n".join(d.page_content for d in results)
-
-        # Append available references for each matched skill
+        content = "\n\n---\n\n".join(hit.text for hit in hits)
         seen: set[str] = set()
         ref_lines: list[str] = []
-        for doc in results:
-            skill_name = doc.metadata.get("skill_name", "")
-            if skill_name and skill_name not in seen:
-                seen.add(skill_name)
-                refs = _list_skill_refs(skill_name)
-                if refs:
-                    more = len(refs) - _MAX_LISTED_REFS
-                    ref_lines.append(
-                        f"Available references for '{skill_name}': "
-                        + ", ".join(refs[:_MAX_LISTED_REFS])
-                        + (f" (+{more} more)" if more > 0 else "")
-                        + f"\n  → Use load_skill_ref(skill_name='{skill_name}', "
-                        "filename='<name or path as listed>') to load one."
-                    )
-
-        if ref_lines:
-            content += "\n\n---\n\n" + "\n".join(ref_lines)
-
-        return content
+        for hit in hits:
+            if hit.skill_id in seen:
+                continue
+            seen.add(hit.skill_id)
+            refs = _list_skill_refs(library, hit.skill_id)
+            if refs:
+                more = len(refs) - _MAX_LISTED_REFS
+                ref_lines.append(
+                    f"Available references for '{hit.skill_id}': "
+                    + ", ".join(refs[:_MAX_LISTED_REFS])
+                    + (f" (+{more} more)" if more > 0 else "")
+                    + f"\n  → Use load_skill_ref(skill_name='{hit.skill_id}', filename='<name or path as listed>') to load one."
+                )
+        return content + ("\n\n---\n\n" + "\n".join(ref_lines) if ref_lines else "")
 
     @tool
-    def load_skill_ref(
-        skill_name: str,
-        filename: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-    ) -> str:
-        """Load a specific reference or script file from a skill on demand.
+    def load_skill_ref(skill_name: str, filename: str, config: Annotated[RunnableConfig, InjectedToolArg]) -> str:
+        """Load a specific reference or script file from a skill on demand."""
+        from ziro.sources.base import UnsafePathError
 
-        ``filename`` is a name or path exactly as search_skills() listed it: a bare
-        name for a file next to SKILL.md or in references/ or scripts/, else its
-        path from the skill folder (e.g. 'reference/components.md').
-        Only load the file(s) relevant to the current task step.
-        """
+        library = _skill_library(config)
         parts = _ref_parts(filename)
         if not _safe_name(skill_name) or parts is None:
             return "Invalid skill_name or filename."
-
-        scope = _scoped_skills(config)
-        if scope is not None and skill_name not in scope:
-            return (
-                f"Skill '{skill_name}' is outside your scoped skills "
-                f"({', '.join(sorted(scope))})."
-            )
-
-        blocked = _skill_plugin_blocked(skill_name, config)
-        if blocked is not None:
-            return blocked
-
-        from ziro.core.resources import skill_ref_extensions
-
-        exts = skill_ref_extensions()
+        if library.scope is not None and skill_name not in library.scope:
+            return f"Skill '{skill_name}' is outside your scoped skills ({', '.join(sorted(library.scope))})."
+        meta = library.meta(skill_name)
+        if meta is not None and meta.origin == "plugin":
+            blocked = _skill_plugin_blocked(skill_name, config)
+            if blocked is not None:
+                return blocked
+        exts = library.ref_extensions()
         if not _ref_allowed(parts[-1], exts):
             shown = sorted(e or "(no extension)" for e in exts)
-            return (
-                f"File type of '{filename}' is not allowed (skills.ref_extensions: "
-                f"{', '.join(shown) or 'none'})."
-            )
-
-        skill_root = _resolve_skill_root(skill_name) or _SKILLS_DIR
-        skill_dir = os.path.join(skill_root, skill_name)
-        base = os.path.realpath(skill_dir)
+            return f"File type of '{filename}' is not allowed (skills.ref_extensions: {', '.join(shown) or 'none'})."
         for subdir in _REF_SUBDIRS:
-            path = os.path.join(skill_dir, subdir, *parts)
-            resolved = os.path.realpath(path)
-            # A symlink inside the skill must not lead out of it.
-            if not resolved.startswith(base + os.sep):
+            path = "/".join(part for part in (subdir, *parts) if part)
+            try:
+                return library.read(skill_name, path)
+            except FileNotFoundError:
+                continue
+            except KeyError:
+                break
+            except UnsafePathError:
                 return "Invalid path."
-            if os.path.isfile(resolved):
-                try:
-                    with open(resolved, "r", encoding="utf-8") as f:
-                        return f.read()
-                except Exception as e:
-                    return f"Error reading file: {e}"
-        available = _list_skill_refs(skill_name)[:_MAX_LISTED_REFS]
+            except Exception as exc:
+                return f"Error reading file: {exc}"
+        available = _list_skill_refs(library, skill_name)[:_MAX_LISTED_REFS]
         hint = f" Available: {', '.join(available)}" if available else ""
         return f"File '{filename}' not found in skill '{skill_name}'.{hint}"
 
-    return [search_rag, search_skills, load_skill_ref]
+    return [search_skills, load_skill_ref]

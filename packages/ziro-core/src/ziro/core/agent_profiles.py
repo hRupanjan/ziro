@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from ziro.core.flavours import FlavourManifest
     from ziro.core.agent_md import AgentDefinition
     from ziro.sources.base import Origin
+    from ziro.sources import SkillDiscovery, SkillLibrary, SubagentLibrary
     from ziro.core.retry import RetryConfig
     from ziro.fs.models import FsConfig
     from ziro.handoff.models import HandoffConfig
@@ -168,6 +169,22 @@ class AgentProfile:
     # see only these skills. The top-level agent loop never sets the scope.
     skills: list[str] = field(default_factory=list)
     definition: "AgentDefinition | None" = None
+
+    @property
+    def skill_library(self) -> "SkillLibrary":
+        from ziro.sources.skills import default_skill_library
+
+        return default_skill_library()
+
+    @property
+    def subagent_library(self) -> "SubagentLibrary":
+        from ziro.sources.subagents import default_subagent_library
+
+        return default_subagent_library()
+
+    @property
+    def skill_discovery(self) -> "SkillDiscovery":
+        return "legacy"
 
     def _resolve(self, filename: str) -> Path:
         """First existing copy of ``filename``, searching most-specific first:

@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
     from ziro.websearch.models import WebSearchConfig
+    from ziro.sources import SkillDiscovery, SkillLibrary, SubagentLibrary
 
 __all__ = ["SpecProfile", "CUSTOM_NAMESPACE"]
 
@@ -73,6 +74,22 @@ class SpecProfile:
         self.model = spec.llm if isinstance(spec.llm, str) else None
         self.reasoning_effort = spec.reasoning_effort
         self.skills: list[str] = []
+
+    @property
+    def skill_library(self) -> "SkillLibrary":
+        from ziro.sources.skills import default_skill_library
+
+        return default_skill_library()
+
+    @property
+    def subagent_library(self) -> "SubagentLibrary":
+        from ziro.sources.subagents import default_subagent_library
+
+        return default_subagent_library()
+
+    @property
+    def skill_discovery(self) -> "SkillDiscovery":
+        return "legacy"
 
     # ---- persona / tools -------------------------------------------------
 

@@ -738,7 +738,7 @@ Expected: `git grep` prints nothing; all tests pass; `Success: no issues found`.
 - `AgentProfile` and `SpecProfile` gain `@property` `skill_library -> SkillLibrary`, `subagent_library -> SubagentLibrary`, `skill_discovery -> SkillDiscovery` (`"legacy"`), returning the default singletons (not dataclass fields).
 - `tests/test_rag_tools.py` swaps: add `_map_lib(files)` (over `MappingSource`), `_dir_lib(root)` (`SkillLibrary([DirectorySource(root, layout="skills")], ref_extensions=skill_ref_extensions)`), `_cfg(lib)` (`{"configurable": {"skill_library": lib}}`). Replace `loader.skills_index` patches with a `_map_lib` whose `SKILL.md` text contains the query word (query that word); `_resolve_skill_root` patches with `config=_cfg(_dir_lib(<same root>))`, adding a `SKILL.md` to any fixture skill folder lacking one; `scoped_skills` configs with `_cfg(lib.scoped([...]))`; `_list_skill_refs` patches with two-argument lambdas; direct `r._list_skill_refs("alpha")` calls with `r._list_skill_refs(_dir_lib(<root>), "alpha")`. Every expected string stays byte-identical.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import os
@@ -825,16 +825,16 @@ def test_profiles_expose_default_pair():
     assert s.subagent_library is default_subagent_library() and s.skill_discovery == "legacy"
 ```
 
-- [ ] **Step 2: Run to verify failure** `uv run pytest tests/test_skill_tools_late_binding.py -q -p no:cacheprovider`; Expected: FAIL, `AttributeError: module 'ziro.rag.retriever' has no attribute 'make_skill_tools'`.
+- [x] **Step 2: Run to verify failure** `uv run pytest tests/test_skill_tools_late_binding.py -q -p no:cacheprovider`; Expected: FAIL, `AttributeError: module 'ziro.rag.retriever' has no attribute 'make_skill_tools'`.
 
-- [ ] **Step 3: Implement** per Interfaces, including the `tests/test_rag_tools.py` and `tests/test_rag_gating.py` changes.
+- [x] **Step 3: Implement** per Interfaces, including the `tests/test_rag_tools.py` and `tests/test_rag_gating.py` changes.
 
-- [ ] **Step 4: Run to verify pass, and that the removed helpers are gone**
+- [x] **Step 4: Run to verify pass, and that the removed helpers are gone**
 
 Run: `git grep -n "_resolve_skill_root\|_scoped_skills\|_SKILLS_DIR\b\|r\._skill_roots" -- packages tests; uv run pytest tests/test_skill_tools_late_binding.py tests/test_rag_tools.py tests/test_rag_gating.py tests/test_plugin_skill_scope.py tests/test_commands.py tests/test_agents_md_injection.py tests/test_modes.py tests/test_modes_gate.py tests/test_create_agent.py tests/test_spec_injection.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider && uv run mypy .`
 Expected: `git grep` prints nothing; all pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro tests/test_skill_tools_late_binding.py tests/test_rag_tools.py tests/test_rag_gating.py`, message `refactor(skills): late-bind search_skills and load_skill_ref to configurable skill_library` plus the Co-Authored-By line.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro tests/test_skill_tools_late_binding.py tests/test_rag_tools.py tests/test_rag_gating.py`, message `refactor(skills): late-bind search_skills and load_skill_ref to configurable skill_library` plus the Co-Authored-By line.
 
 ---
 

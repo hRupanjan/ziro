@@ -56,7 +56,7 @@ class DirectorySource:
                 physical = Path(current) / name
                 rel = physical.relative_to(root).as_posix()
                 found.append(logical_prefix + rel)
-        return sorted(found)
+        return sorted(path for path in found if path.startswith(prefix))
 
     def read(self, path: str) -> str:
         target = self._path(path)
@@ -64,9 +64,9 @@ class DirectorySource:
         boundary = target.parents[len(parts) - 3] if parts[0] == "skills" and len(parts) >= 3 else self.root
         try:
             target.resolve(strict=True).relative_to(boundary.resolve())
-            return target.read_text(encoding="utf-8")
         except ValueError as exc:
             raise UnsafePathError(f"path escapes source: {path}") from exc
+        return target.read_text(encoding="utf-8")
 
     def version(self) -> str:
         from ziro.skills.loader import skills_fingerprint
