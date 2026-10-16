@@ -377,6 +377,14 @@ class ZiroMemoryProvider:
 def memory_provider_for(
     profile: ProfileLike, store: BaseStore, *, reflector: ReflectFn | None = None
 ) -> MemoryProvider:
+    """The profile's memory provider: a spec-driven host provider when it has
+    one (C3), else the store-backed default provider."""
+    from ziro.profiles.spec_profile import SpecProfile
+
+    if isinstance(profile, SpecProfile):
+        host = profile.host_memory_provider
+        if host is not None:
+            return host
     return ZiroMemoryProvider(store, profile.load_memory_config(), reflector=reflector)
 
 

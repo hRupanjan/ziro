@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from ziro.hooks.models import HooksConfig, HookSpec
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
@@ -140,14 +141,18 @@ class Agent:
         extra: dict = {}
         effort = self._effort_arg
         if self._spec is not None:
-            from ziro.memory.models import MemoryConfig
+            from langgraph.store.base import BaseStore
+
             from ziro.profiles.spec_profile import SpecProfile
 
             spec = self._spec
             extra["profile"] = SpecProfile(spec)
             if spec.llm is not None and not isinstance(spec.llm, str):
                 extra["llm"] = spec.llm
-            if spec.memory is not None and not isinstance(spec.memory, MemoryConfig):
+            # Only a BaseStore is THE long-term store. A MemoryProvider stays with
+            # the profile (SpecProfile.host_memory_provider) and the session opens
+            # its own store for everything else; a MemoryConfig is pure policy.
+            if isinstance(spec.memory, BaseStore):
                 extra["store"] = spec.memory
             if spec.checkpointer is not None:
                 extra["checkpointer"] = spec.checkpointer
@@ -429,7 +434,7 @@ def create_agent(
     soul_prompt: Optional[str] = None,
     tools: "Union[ToolConfig, Sequence[Union[str, BaseTool]], None]" = None,
     guardrails: Optional[Guardrails] = None,
-    memory: "Union[BaseStore, MemoryConfig, None]" = None,
+    memory: "Union[BaseStore, MemoryConfig, MemoryProvider, None]" = None,
     checkpointer: "Optional[BaseCheckpointSaver]" = None,
     compaction: "Optional[CompactionConfig]" = None,
     permissions: "Optional[PermissionPolicy]" = None,
@@ -448,6 +453,11 @@ def create_agent(
 ) -> Agent:
     """Build an :class:`Agent` from pluggable objects. Everything omitted keeps
     today's defaults (env model, sqlite store/checkpointer, library policies).
+    ``memory=`` takes a ``BaseStore`` (the long-term store for the default
+    provider), a ``MemoryConfig`` (memory policy), or a ``MemoryProvider`` (a
+    host memory backend). A host provider receives and must return
+    scope-qualified ids (``kind:key``); it owns ranking, deduplication and the
+    accept policy; ziro validates drafts first.
     ``create_agent(spec=spec)`` accepts a prebuilt :class:`AgentSpec` directly
     (mutually exclusive with the per-field kwargs)."""
     field_kwargs = (

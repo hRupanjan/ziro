@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from ziro.core.agent_models import PersonaConfig, ToolPolicy
 from ziro.spec import AgentSpec
@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from ziro.handoff.models import HandoffConfig
     from ziro.hooks.models import HooksConfig
     from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryProvider
     from ziro.modes.models import ModesConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
@@ -221,6 +222,22 @@ class SpecProfile:
         return load_memory_config(_MISSING).model_copy(
             update={"project_memory_enabled": False}
         )
+
+    @property
+    def host_memory_provider(self) -> "MemoryProvider | None":
+        """A consumer-supplied memory backend, or ``None``.
+
+        ``spec.memory`` is a host provider when it is set and is neither a
+        ``BaseStore`` (store injection) nor a ``MemoryConfig`` (policy).
+        """
+        from langgraph.store.base import BaseStore
+
+        from ziro.memory.models import MemoryConfig
+
+        memory = self.spec.memory
+        if memory is None or isinstance(memory, (MemoryConfig, BaseStore)):
+            return None
+        return cast("MemoryProvider", memory)
 
     def load_agents_md_config(self) -> "AgentsMdConfig":
         from ziro.agents_md import AgentsMdConfig

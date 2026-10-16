@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from ziro.hooks.models import HooksConfig
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
     from ziro.subagents.models import SpawnPolicy
 
@@ -121,8 +122,10 @@ class AgentSpec:
 
     ``llm`` is an ``LLMAdapter`` object (used as-is), a model-id string (built via
     the normal env/provider path), or ``None`` (env default model). ``memory`` is a
-    ``BaseStore`` object (injected as THE long-term store) or a ``MemoryConfig``
-    (reflection policy; store stays the sqlite/postgres default) or ``None``.
+    ``BaseStore`` object (injected as THE long-term store), a ``MemoryConfig``
+    (reflection policy; store stays the sqlite/postgres default), a
+    ``MemoryProvider`` (a host memory backend: it serves index, search, read, save
+    and forget and no ziro store is involved), or ``None``.
     ``guardrails`` (injected backend objects) takes precedence over
     ``guardrail_policy`` (a YAML-shaped ``PolicyConfig``, produced by
     ``ziro.profiles.load``).
@@ -142,7 +145,7 @@ class AgentSpec:
     tools: ToolConfig = field(default_factory=ToolConfig)
     guardrails: Guardrails | None = None
     guardrail_policy: "PolicyConfig | None" = None
-    memory: Union["BaseStore", "MemoryConfig", None] = None
+    memory: Union["BaseStore", "MemoryConfig", "MemoryProvider", None] = None
     checkpointer: "BaseCheckpointSaver | None" = None
     compaction: "CompactionConfig | None" = None
     permissions: "PermissionPolicy | None" = None

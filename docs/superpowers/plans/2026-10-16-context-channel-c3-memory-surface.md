@@ -253,18 +253,18 @@ Plus `test_run_subagent_threads_memory_write_kinds`: reuse the `get_child_graph`
   - `create_agent` docstring: a host provider receives and must return scope-qualified ids (`kind:key`); it owns ranking, dedup and accept policy; ziro validates drafts first.
   - Each listed `settings.yaml` gains `memory:search_memory`, `memory:read_memory`, `memory:forget_memory` right after `memory:save_memory`.
 
-- [ ] **Step 1: Write the failing tests** (pattern: `tests/test_runner_injection.py`, `InMemoryStore` + `MemorySaver`, fake LLM)
+- [x] **Step 1: Write the failing tests** (pattern: `tests/test_runner_injection.py`, `InMemoryStore` + `MemorySaver`, fake LLM)
 
 - `test_host_provider_serves_tools_without_ziro_store`: recording fake provider; monkeypatch `ziro.runtime.runner.get_store` to a `contextlib.contextmanager` yielding one `InMemoryStore` (the session opens it because `memory=` now carries the provider); `create_agent(llm=<fake>, memory=provider, checkpointer=MemorySaver())`; `async with agent:` take `memory:search_memory` and `memory:save_memory` from the runner's tool registry (`runner.tool_registry`), `ainvoke` both, and assert the fake got both calls; then `store.list_namespaces(prefix=("memory",)) == []` (success criterion 3).
 - `test_bare_provider_enables_memory`: `SpecProfile(AgentSpec(memory=provider)).load_memory_config().enabled is True` and `memory_provider_for(profile, InMemoryStore()) is provider`.
 - `test_basestore_still_injects_store`: `create_agent(memory=InMemoryStore())`: the runner's injected store is that object.
 - `test_bundled_agents_bind_new_memory_tools`: for each of the five agents, `get_agent_profile(id).load_tool_policy().core_tools` contains the three new names.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_provider_injection.py -q -p no:cacheprovider`. Expected: FAIL.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Re-record Plan A's golden:** `ZIRO_RECORD_GOLDEN=1 uv run pytest tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`, then `git diff tests/fixtures/embeddable_sources_golden.json`. Expected diff: only `forget_memory`, `read_memory`, `search_memory` added to `cli_default.bound_tool_names` (`sdk_bare` binds no memory tools: `ToolConfig.core` defaults to `()`). Any other difference is a bug: fix it, do not record it.
-- [ ] **Step 5: Run** `uv run pytest tests/test_memory_provider_injection.py tests/test_runner_injection.py tests/test_sdk_project_memory_off.py tests/test_create_agent.py tests/test_embeddable_sources_golden.py tests/test_config_doctor.py::test_bundled_and_repo_config_clean -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 6: Commit** `feat(sdk): create_agent(memory=<MemoryProvider>)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_provider_injection.py -q -p no:cacheprovider`. Expected: FAIL.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Re-record Plan A's golden:** `ZIRO_RECORD_GOLDEN=1 uv run pytest tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`, then `git diff tests/fixtures/embeddable_sources_golden.json`. Expected diff: only `forget_memory`, `read_memory`, `search_memory` added to `cli_default.bound_tool_names` (`sdk_bare` binds no memory tools: `ToolConfig.core` defaults to `()`). Any other difference is a bug: fix it, do not record it.
+- [x] **Step 5: Run** `uv run pytest tests/test_memory_provider_injection.py tests/test_runner_injection.py tests/test_sdk_project_memory_off.py tests/test_create_agent.py tests/test_embeddable_sources_golden.py tests/test_config_doctor.py::test_bundled_and_repo_config_clean -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 6: Commit** `feat(sdk): create_agent(memory=<MemoryProvider>)` (trailer).
 
 ### Task 6: `/memory` over the provider
 
