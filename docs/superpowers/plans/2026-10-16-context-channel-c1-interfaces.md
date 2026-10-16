@@ -429,7 +429,7 @@ async def test_maintain_only_touches_layer1():
   - Agent node: `memories` = `[e.description or e.title for e in ZiroMemoryProvider(store, mem_cfg).index_sync([agent_scope(cfg, profile.agent_id)], mem_cfg.max_index_tokens).entries]`, rendered as today (`"- " + "\n- ".join(...)` or `"None yet."`). C2 deletes this block.
   - `save_memory` tool, non-project path: `ZiroMemoryProvider(store, cfg).save_sync(agent_scope(configurable), MemoryDraft(title=content[:80], description=content[:200], body=content), origin="agent")`; returns today's `f"Saved to memory: {content[:100]}"`. Project path unchanged.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 async def test_reflection_uses_flavour_scope_like_reads():   # regression: memory/node.py built it from agent_id
@@ -457,10 +457,10 @@ def test_save_memory_default_lands_in_keyed_layer(tmp_path):
 
 Update any assertion in `tests/test_save_memory_scope.py` that read `("memory", uid, agent)` for a config carrying `workspace` to the keyed namespace (keep the assertion, change the namespace only).
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_reflection.py tests/test_save_memory_scope.py -q -p no:cacheprovider`. Expected: FAIL.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_reflection.py tests/test_save_memory_scope.py tests/test_nodes.py tests/test_embeddable_sources_golden.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged: empty memory still renders `None yet.`).
-- [ ] **Step 5: Commit** `fix(memory): reflection and saves use the resolved scope (flavour bug)` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_reflection.py tests/test_save_memory_scope.py -q -p no:cacheprovider`. Expected: FAIL.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_reflection.py tests/test_save_memory_scope.py tests/test_nodes.py tests/test_embeddable_sources_golden.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS (golden unchanged: empty memory still renders `None yet.`).
+- [x] **Step 5: Commit** `fix(memory): reflection and saves use the resolved scope (flavour bug)` (trailer).
 
 ### Task 9: Thread `workspace` into child, queue and scenario configs
 

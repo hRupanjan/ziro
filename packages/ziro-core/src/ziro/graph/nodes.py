@@ -19,8 +19,6 @@ from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFI
 from ziro.io.media import is_media_block
 from ziro.io.media_filter import prepare_for_model
 from ziro.llm.capabilities import mark_rejected
-from ziro.memory.store import load_memories
-from ziro.memory.store import save_memory as _save_memory
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
@@ -346,20 +344,14 @@ def make_agent_node(
         # re-applies that same retry policy to the tool-bound runnable.
         llm_with_tools = llm.bind_tools(tools)
 
-        user_id = config["configurable"].get("user_id", "default")
-        # flavour-core: memory is keyed by (user, flavour) — every agent in a
-        # flavour shares one memory, so switching agents within it never loses or
-        # cross-contaminates memories (supersedes the retired N2 agent-pinned
-        # memory-key mechanism). A config with no flavour (subagents, legacy)
-        # falls back to agent_id — byte-identical to pre-flavour-core behavior.
-        mem_scope = cfg.get("flavour") or cfg.get("agent_id", profile.agent_id)
-        # Self-Improving Memory: rank + bound the injected block (top-N by
-        # salience x recency). Additive — load_memories degrades to library
-        # defaults if memory_policy.yaml is absent.
+        from ziro.memory.scopes import agent_scope
+        from ziro.memory.ziro_provider import ZiroMemoryProvider
+
         mem_cfg = profile.load_memory_config()
-        memories = load_memories(
-            store, user_id, mem_scope, top_n=mem_cfg.top_n, cfg=mem_cfg
+        memory_index = ZiroMemoryProvider(store, mem_cfg).index_sync(
+            [agent_scope(cfg, profile.agent_id)], mem_cfg.max_index_tokens
         )
+        memories = [entry.description or entry.title for entry in memory_index.entries]
         memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
 
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
@@ -1107,7 +1099,15 @@ def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
             return f"Saved project memory: {slug}"
         # flavour-core: same (user, flavour) key as the load_memories site.
         mem_scope = configurable.get("flavour") or configurable.get("agent_id", "default")
-        _save_memory(store, user_id, content, mem_scope, cfg=cfg)  # dedup upsert
+        from ziro.memory.provider import MemoryDraft
+        from ziro.memory.scopes import agent_scope
+        from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+        ZiroMemoryProvider(store, cfg).save_sync(
+            agent_scope(configurable),
+            MemoryDraft(title=content[:80], description=content[:200], body=content),
+            origin="agent",
+        )
         return f"Saved to memory: {content[:100]}"
 
     @tool

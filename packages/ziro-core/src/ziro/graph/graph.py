@@ -157,7 +157,9 @@ def _build_reflect_node(profile, store):
         ),
         cfg,
     )
-    return make_reflect_memory_node(reflector, cfg, store)
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    return make_reflect_memory_node(memory_provider_for(profile, store, reflector=reflector), cfg, profile)
 
 
 def _is_empty_reply(msg) -> bool:

@@ -38,6 +38,9 @@ def test_user_scope_hits_store(tmp_path: Path):
         config=cfg,
     )
     assert store.puts  # went to the store, not a file
+    from ziro.core.paths import workspace_key
+
+    assert store.puts[0][0] == ("memory", "u", "_ws", workspace_key(ws), "default")
     assert pm.read_facts(ws) == []
 
 

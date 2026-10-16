@@ -353,19 +353,51 @@ def _config(user="u1", agent="default"):
     return {"configurable": {"user_id": user, "agent_id": agent}}
 
 
-def test_node_disabled_returns_empty():
+class _Profile:
+    def __init__(self, agent_id, cfg):
+        self.agent_id = agent_id
+        self._cfg = cfg
+
+    def load_memory_config(self):
+        return self._cfg
+
+
+async def test_reflection_uses_flavour_scope_like_reads(tmp_path):
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.core.paths import workspace_key
+    from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    store = InMemoryStore()
+    workspace = str(tmp_path)
+    namespace = ("memory", "u1", "_ws", workspace_key(tmp_path), "research")
+    store.put(namespace, "r1", {"content": "fact"})
+    seen = []
+    cfg = MemoryConfig(reflect_every_k=1)
+    provider = ZiroMemoryProvider(store, cfg, reflector=lambda recs: (seen.extend(r.id for r in recs), recs)[1])
+    node = make_reflect_memory_node(provider, cfg, _Profile("analyst", cfg))
+    out = await node(
+        {"reflect_turn_count": 0},
+        {"configurable": {"user_id": "u1", "agent_id": "analyst", "flavour": "research", "workspace": workspace}},
+    )
+    assert out == {"reflect_turn_count": 1} and seen == ["r1"]
+
+
+async def test_node_disabled_returns_empty():
     from ziro.memory.node import make_reflect_memory_node
 
-    store = FakeStore(semantic=False)
     cfg = MemoryConfig(enabled=False)
-    node = make_reflect_memory_node(lambda recs: recs, cfg, store)
-    assert node({"reflect_turn_count": 0}, _config()) == {}
+    node = make_reflect_memory_node(None, cfg, _Profile("default", cfg))
+    assert await node({"reflect_turn_count": 0}, _config()) == {}
 
 
-def test_node_under_cadence_counts_only_no_llm():
+async def test_node_under_cadence_counts_only_no_llm():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=6, reflect_record_threshold=100)
     called = {"n": 0}
 
@@ -373,16 +405,18 @@ def test_node_under_cadence_counts_only_no_llm():
         called["n"] += 1
         return recs
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    out = node({"reflect_turn_count": 0}, _config())
-    assert out == {"reflect_turn_count": 1}
-    assert called["n"] == 0  # not due → no LLM
+    node = make_reflect_memory_node(ZiroMemoryProvider(InMemoryStore(), cfg, reflector=reflector), cfg, _Profile("a", cfg))
+    assert await node({"reflect_turn_count": 0}, _config()) == {"reflect_turn_count": 1}
+    assert called["n"] == 0
 
 
-def test_node_due_turn_invokes_reflector_and_writes():
+async def test_node_due_turn_invokes_reflector_and_writes():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
+    store = InMemoryStore()
     cfg = MemoryConfig(reflect_every_k=2, reflect_record_threshold=100)
     ns = ("memory", "u1", "default")
     store.put(ns, "a", MemoryRecord(id="a", content="Fact A").to_value())
@@ -390,55 +424,53 @@ def test_node_due_turn_invokes_reflector_and_writes():
 
     def reflector(recs):
         called["n"] += 1
-        for r in recs:
-            r.salience = 0.99
+        for record in recs:
+            record.salience = 0.99
         return recs
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    # count goes 0 -> 1 (under), then 1 -> 2 (due: 2 % 2 == 0).
-    out1 = node({"reflect_turn_count": 0}, _config())
+    node = make_reflect_memory_node(ZiroMemoryProvider(store, cfg, reflector=reflector), cfg, _Profile("default", cfg))
+    out1 = await node({"reflect_turn_count": 0}, _config())
     assert called["n"] == 0
-    out2 = node(out1, _config())
+    out2 = await node(out1, _config())
     assert out2 == {"reflect_turn_count": 2}
     assert called["n"] == 1
-    assert store._data[ns]["a"]["salience"] == 0.99
+    assert store.get(ns, "a").value["salience"] == 0.99
 
 
-def test_node_reflector_raises_turn_still_succeeds():
+async def test_node_reflector_raises_turn_still_succeeds():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
     cfg = MemoryConfig(reflect_every_k=1, reflect_record_threshold=100)
-    ns = ("memory", "u1", "default")
-    store.put(ns, "a", MemoryRecord(id="a", content="Fact A").to_value())
 
     def reflector(recs):
         raise RuntimeError("boom")
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    out = node({"reflect_turn_count": 0}, _config())
-    # Counter still advances; no exception propagated.
-    assert out == {"reflect_turn_count": 1}
+    node = make_reflect_memory_node(ZiroMemoryProvider(InMemoryStore(), cfg, reflector=reflector), cfg, _Profile("default", cfg))
+    assert await node({"reflect_turn_count": 0}, _config()) == {"reflect_turn_count": 1}
 
 
-def test_node_due_by_record_threshold():
+async def test_node_due_by_record_threshold():
+    from langgraph.store.memory import InMemoryStore
+
     from ziro.memory.node import make_reflect_memory_node
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    store = FakeStore(semantic=False)
+    store = InMemoryStore()
     cfg = MemoryConfig(reflect_every_k=100, reflect_record_threshold=2)
     ns = ("memory", "u1", "default")
-    store.put(ns, "a", MemoryRecord(id="a", content="A").to_value())
-    store.put(ns, "b", MemoryRecord(id="b", content="B").to_value())
-    store.put(ns, "c", MemoryRecord(id="c", content="C").to_value())
+    for key in ("a", "b", "c"):
+        store.put(ns, key, {"content": key})
     called = {"n": 0}
 
     def reflector(recs):
         called["n"] += 1
         return recs
 
-    node = make_reflect_memory_node(reflector, cfg, store)
-    node({"reflect_turn_count": 0}, _config())
-    # 3 active records > threshold 2 → due despite reflect_every_k=100.
+    node = make_reflect_memory_node(ZiroMemoryProvider(store, cfg, reflector=reflector), cfg, _Profile("default", cfg))
+    await node({"reflect_turn_count": 0}, _config())
     assert called["n"] == 1
 
 
