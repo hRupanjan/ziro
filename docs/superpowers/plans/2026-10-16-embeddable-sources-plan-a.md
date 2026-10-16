@@ -576,7 +576,7 @@ Expected: all pass; `Success: no issues found`.
   - `profiles(include_disabled: bool = True) -> list[ProfileLike]`; `version()`, `diagnostics()` with the `SkillLibrary` last-good and `max_entries` rules.
   - Generic layout: entries are `files("agents/")` paths exactly `agents/<id>.agent.md` (no nesting) with `safe_id`. Malformed frontmatter keeps today's degrade (entry kept); a failing `read` skips the entry with a `Diagnostic`. A source with `subagent_entries()` (Task 7) is used through it instead.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import pytest
@@ -620,16 +620,16 @@ def test_precedence_and_filtering():
     assert [(m.agent_id, m.source_id) for m in spec_lib.catalog()] == [("helper", "spec")]
 ```
 
-- [ ] **Step 2: Run to verify failure** `uv run pytest tests/test_subagent_library.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'AgentMeta'`.
+- [x] **Step 2: Run to verify failure** `uv run pytest tests/test_subagent_library.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'AgentMeta'`.
 
-- [ ] **Step 3: Implement** per Interfaces.
+- [x] **Step 3: Implement** per Interfaces.
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_subagent_library.py tests/test_agent_definition.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider && uv run mypy .`
 Expected: all pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources tests/test_subagent_library.py`, message `feat(sources): SubagentLibrary over sources and code-defined specs` plus the Co-Authored-By line.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources tests/test_subagent_library.py`, message `feat(sources): SubagentLibrary over sources and code-defined specs` plus the Co-Authored-By line.
 
 ---
 
