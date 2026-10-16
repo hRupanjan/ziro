@@ -84,3 +84,28 @@
 - `uv run ziro schema --write` and `uv run ziro schema --check`: exit 0; no generated schema changes. Final schema check passes.
 - Schema and doctor tests: **27 passed**. Config doctor exit code: **0**, matching C1 start.
 - Targeted C1 tests passed per task. No e2e/eval tests or snapshot updates were run.
+
+## Plan A review fixes
+
+### Dispositions
+
+- #1 Fixed in `5db83b2`: `ZiroDefaults` now selects one winning skill root for listing and reads, so lower-layer references cannot leak through a native shadow or its plugin gate. Regression covers search listing and direct load.
+- #2 Fixed in `c69f428`: restored the master `load_skill_ref` docstring verbatim. `search_skills` text was already unchanged. The golden remained unchanged and passed.
+- #3 Fixed in `5db83b2`: `ZiroDefaults.local_path` raises `UnsafePathError` for a reference symlink escaping its skill. Regression skips if symlinks are unavailable.
+- #4 Fixed in `c69f428`: diagnostics deduplicate repeated source-version errors while retaining cached listing diagnostics.
+- #5 Fixed in `c69f428`: `SubagentLibrary.catalog()` uses the computed spec metadata, preserving description and enabled values for filtering. The current `AgentSpec` API has no agent-level `enabled` field, so that state cannot be constructed directly; plugin policy `enabled` is not an agent enabled flag.
+- #6 Fixed in `c69f428`: added concrete return types to `make_skill_tools`, `SkillLibrary._build_index`, and `SkillLibrary.index`.
+- #7 Fixed in `c69f428`: restored locking around the explicit-root library key and value; a concurrent creation regression fails without the lock.
+- #8 Recorded exception in `a63d48f`: `ZiroDefaults.skill_roots()` retains lazy `enabled_plugin_skill_roots()` lookup. Using `combined_skill_roots()` caused the existing fresh-registry `/skills` tests to fail (#plugin_agents and #skills_catalog). The comment now explains the preserved behavior.
+- #9 Fixed in `c69f428`: deleted unused `_load_plugin_subagent_md`; `_subagent_md_entries` now uses the public `enabled_plugin_agent_specs()` accessor without reading `_REGISTRY` directly.
+- #10 Fixed in `c69f428`: unknown-child errors list all catalog ids, including disabled entries, matching master.
+- #11 Fixed in `c69f428`: a zero-source library reports its initial build as `True`; the next unchanged refresh reports `False`.
+- Record only, no code change: review Focus 3 remains the intentional native-shadow behavior required by spec 4.4. `reindex_skills` may still say rebuilt when only an agent definition changes; this is accepted. DirectorySource prefix validation was a one-line safe fix with a regression, included in `5db83b2`.
+
+### Gates
+
+- Final suite: `env -u NO_COLOR uv run pytest tests -n 4 -q -m "not e2e" -p no:cacheprovider`: **3,460 passed, 2 skipped, 0 failed**. `comm -13` against `.nightly/baseline-failures.txt`: **0 new failures**.
+- `uv run mypy .`: success, no issues in 552 source files.
+- `uv run ziro schema --check`: up to date, exit 0.
+- `tests/test_embeddable_sources_golden.py`: **2 passed**. Fixture was not re-recorded.
+- Review-fix commits: `5db83b2`, `c69f428`, `a63d48f`. The log is committed separately as the final review-fix commit.
