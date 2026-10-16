@@ -165,7 +165,7 @@ async def test_child_config_carries_omit_flag(monkeypatch): ...
 
 The 5.1 `skills` provider bullets (legacy `None`, plugin toggle and `auto` flip versions, scoped child view, mid-turn refusals) are implemented and tested by sources Plan B Tasks 5-6 against this slot; C2 pins only the slot's key, order and `None`.
 
-- [ ] **Step 1: Write the failing tests** (`yaml_profile` = `AgentProfile(agent_id="coder", name="coder", description="", config_dir=None)`; the mode case reuses the plan-mode `ModesConfig` fixture of `tests/test_modes.py`; `turn(profile, **configurable)` builds a `TurnContext(config={"configurable": {"user_id": "u1", "agent_id": "coder", **configurable}}, profile=profile, user_message="hi", todos=[])`)
+- [x] **Step 1: Write the failing tests** (`yaml_profile` = `AgentProfile(agent_id="coder", name="coder", description="", config_dir=None)`; the mode case reuses the plan-mode `ModesConfig` fixture of `tests/test_modes.py`; `turn(profile, **configurable)` builds a `TurnContext(config={"configurable": {"user_id": "u1", "agent_id": "coder", **configurable}}, profile=profile, user_message="hi", todos=[])`)
 
 ```python
 async def test_agents_md_from_config_workspace_not_cwd(tmp_path, monkeypatch):
@@ -204,10 +204,10 @@ def test_merge_providers_host_replaces_by_key_and_sorts():
 
 Move the assertions of `tests/test_project_memory_injection.py` (project index shown for a top-level turn, nothing for a subagent) here against `MemoryContextProvider(ZiroMemoryProvider(...))` with `project_memory_enabled=True`, and delete `_project_memory_block` in Task 5.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_providers.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(context): built-in agents_md, mode, skills, memory and todos providers` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_providers.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError`.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(context): built-in agents_md, mode, skills, memory and todos providers` (trailer).
 
 ### Task 4: The `context` node
 
