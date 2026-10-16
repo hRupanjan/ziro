@@ -25,7 +25,7 @@ from harness import (  # type: ignore[import-not-found]  # sibling module, on sy
     fetch_observations,
     poll_file,
     requires_langfuse,
-    requires_shelluse,
+    requires_tuitest,
 )
 
 
@@ -44,7 +44,7 @@ def seed_sources(ws: Path) -> list[str]:
     return tokens
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_local_sources_to_brief(ziro_iso, ws):
     """Deterministic: brief.md must quote all three seeded tokens verbatim."""
@@ -65,7 +65,7 @@ def test_local_sources_to_brief(ziro_iso, ws):
 
 @pytest.mark.skipif(not os.getenv("ZIRO_E2E_LIVE"),
                     reason="live web research opt-in (ZIRO_E2E_LIVE=1)")
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_web_research_to_doc(ziro_iso, ws):
     """Live DuckDuckGo search -> research.md with Summary + Sources sections. If the search

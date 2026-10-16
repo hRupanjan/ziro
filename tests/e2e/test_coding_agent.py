@@ -34,7 +34,7 @@ from coding import (  # type: ignore[import-not-found]
     tui_session,
     unittest_ok,
 )
-from harness import requires_shelluse  # type: ignore[import-not-found]
+from harness import requires_tuitest  # type: ignore[import-not-found]
 
 pytestmark = [
     pytest.mark.parametrize("provider", providers()),
@@ -261,7 +261,7 @@ def test_uses_a_project_mcp_tool(tmp_path, home, provider, rep):
 # --------------------------------------------------------- TUI parity -------
 
 
-@requires_shelluse
+@requires_tuitest
 def test_tui_reaches_same_outcome_as_p(tmp_path, home, provider, rep):
     """The same CRLF bug fix through the live TUI: same file content rules,
     same line endings, same test result as the -p run above."""
@@ -278,7 +278,7 @@ def test_tui_reaches_same_outcome_as_p(tmp_path, home, provider, rep):
     assert passing_tests(repo) >= 2
 
 
-@requires_shelluse
+@requires_tuitest
 def test_tui_commit_prompts_once_then_commits(tmp_path, home, provider, rep):
     repo = build_shop(tmp_path / "shop")
     tui = tui_session(repo, env_for(repo, home, provider), thread=_thread("tui-commit"))

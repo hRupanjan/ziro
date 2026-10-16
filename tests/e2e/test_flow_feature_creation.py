@@ -21,7 +21,7 @@ from harness import (  # type: ignore[import-not-found]  # sibling module, on sy
     fetch_observations,
     poll_file,
     requires_langfuse,
-    requires_shelluse,
+    requires_tuitest,
 )
 
 SHELL_TURN_MS = "240000"   # multi-tool + shell turns run long
@@ -34,7 +34,7 @@ def add(a, b):
 '''
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_feature_creation_flow(ziro_iso, ws):
     (ws / "calc.py").write_text(_CALC_SEED, encoding="utf-8")

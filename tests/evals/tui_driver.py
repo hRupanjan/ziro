@@ -63,7 +63,7 @@ _MODAL_ANCHORS = {
 }
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
 _BUSY_SETTLE_MS = "3000"  # busy anchor must stay gone this long to end a turn
-_SU_TIMED_OUT = 1  # `tui-test expect` exit on timeout; 2 = bad args, 3 = no session
+_TUITEST_TIMED_OUT = 1  # `tui-test expect` exit on timeout; 2 = bad args, 3 = no session
 _EXIT_TIMEOUT_MS = "30000"  # graceful /quit, including the Langfuse flush
 
 # Ruling 3: approve/deny keys are env-overridable.
@@ -93,7 +93,7 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def _su(*args: str, check: bool = True, extra_env: dict[str, str] | None = None) -> int:
+def _tuitest(*args: str, check: bool = True, extra_env: dict[str, str] | None = None) -> int:
     return subprocess.run(
         ["tui-test", "--session", _SESSION, *args],
         check=check, env={**_child_env(), **(extra_env or {})},
@@ -102,7 +102,7 @@ def _su(*args: str, check: bool = True, extra_env: dict[str, str] | None = None)
 
 def _modal_open() -> bool:
     return any(
-        _su("expect", "text", a, "--timeout", "1500", check=False) == 0
+        _tuitest("expect", "text", a, "--timeout", "1500", check=False) == 0
         for a in _MODAL_ANCHORS.values()
     )
 
@@ -114,7 +114,7 @@ def _deny_open_modals() -> int:
     focused approve button. Deny is the safe answer."""
     denied = 0
     while denied < 5 and _modal_open():
-        _su("key", "press", _DENY_KEY)
+        _tuitest("key", "press", _DENY_KEY)
         denied += 1
     return denied
 
@@ -216,10 +216,10 @@ def _busy_cleared(timeout_ms: str) -> bool:
     deadline = time.monotonic() + int(timeout_ms) / 1000
     while True:
         left = str(max(1000, int((deadline - time.monotonic()) * 1000)))
-        if _su("expect", "text", _BUSY, "--not", "--timeout", left, check=False) != 0:
+        if _tuitest("expect", "text", _BUSY, "--not", "--timeout", left, check=False) != 0:
             return False
-        rc = _su("expect", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False)
-        if rc == _SU_TIMED_OUT:
+        rc = _tuitest("expect", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False)
+        if rc == _TUITEST_TIMED_OUT:
             return True  # stayed gone for the settle window
         if rc != 0:
             return False
@@ -232,11 +232,11 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     # Opt-in: a non-isolated walk covers the whole repo, so pay for it only
     # when the golden asserts on new files.
     before = _snapshot(tid) if "allow_new" in turn else None
-    _su("expect", "text", _READY, "--timeout", _TIMEOUT_MS)
-    _su("submit", turn["input"])
+    _tuitest("expect", "text", _READY, "--timeout", _TIMEOUT_MS)
+    _tuitest("submit", turn["input"])
     for step in turn.get("hitl") or []:
         anchor = _MODAL_ANCHORS[step.get("expect", "ask")]
-        if _su("expect", "text", anchor, "--timeout", _TIMEOUT_MS, check=False) != 0:
+        if _tuitest("expect", "text", anchor, "--timeout", _TIMEOUT_MS, check=False) != 0:
             row["hitl_seen"] = False
             row["hitl_ok"] = False
             break
@@ -246,9 +246,9 @@ def _drive_turn(turn: dict, tid: str) -> dict:
         # that gap is lost (seen live: the approve never landed, the prompt sat
         # open). Let the screen settle, press, and re-press once if it is still up.
         for _ in range(2):
-            _su("wait", "idle", "--timeout", "3000", check=False)
-            _su("key", "press", key)
-            if _su("expect", "text", anchor, "--not", "--timeout", "5000", check=False) == 0:
+            _tuitest("wait", "idle", "--timeout", "3000", check=False)
+            _tuitest("key", "press", key)
+            if _tuitest("expect", "text", anchor, "--not", "--timeout", "5000", check=False) == 0:
                 break
     # Turn boundary = the busy spinner's rising then falling edge. It appears once
     # the agent starts working and clears when it is done; that clear is the only
@@ -257,7 +257,7 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     # (search skill, write a script, run it, verify) outlasts the 120s default,
     # and a turn cut short is captured mid-build.
     done_ms = str(max(int(_TIMEOUT_MS), int(turn.get("timeout", 0)) * 1000))
-    _su("expect", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
+    _tuitest("expect", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
     if not _busy_cleared(done_ms):
         row["status"] = "error"
     if _deny_open_modals():
@@ -268,7 +268,7 @@ def _drive_turn(turn: dict, tid: str) -> dict:
         _busy_cleared(done_ms)
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
-        row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
+        row["snapshot_ok"] = _tuitest("expect", "snapshot", snap, check=False) == 0
     row["files"] = _capture(turn.get("expect_files"), tid)
     if before is not None:
         row["new_files"] = sorted(_snapshot(tid) - before)
@@ -286,11 +286,11 @@ def _drive_one(i: int, g: dict) -> dict:
     try:
         # Drop any stale session from a previous run or a failed close.
         # The e2e harness does the same before each launch (ZiroTUI.start).
-        _su("close", check=False)
+        _tuitest("close", check=False)
         _reset_workspace()
         # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
         # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
-        _su(
+        _tuitest(
             "run", "uv", "run", "ziro",
             "--thread", tid,
             "--user", user,
@@ -326,9 +326,9 @@ def _drive_one(i: int, g: dict) -> dict:
         # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
         # Clear any open modal first: /quit ends in Enter, which would approve it.
         _deny_open_modals()
-        _su("submit", "/quit", check=False)
-        _su("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
-        _su("close", check=False)
+        _tuitest("submit", "/quit", check=False)
+        _tuitest("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
+        _tuitest("close", check=False)
     return row
 
 

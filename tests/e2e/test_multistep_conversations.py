@@ -28,12 +28,12 @@ from harness import (  # type: ignore[import-not-found]  # sibling module, on sy
     assert_movement,
     fetch_observations,
     requires_langfuse,
-    requires_shelluse,
+    requires_tuitest,
     used_a_tool,
 )
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_deep_memory_chain(ziro):
     """Five dependent turns: a running accumulator where each answer feeds the next.
@@ -62,7 +62,7 @@ def test_deep_memory_chain(ziro):
     assert_movement(obs, ziro.thread, turns=len(steps))
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_topic_switch_then_recall(ziro):
     """Establish a fact, run unrelated turns in between, then recall it. Proves memory
@@ -92,7 +92,7 @@ def test_topic_switch_then_recall(ziro):
     assert_movement(obs, ziro.thread, turns=5)
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_tool_use_carries_across_turns(ziro, tmp_path):
     """Turn 1 reads a file whose content is a RANDOM token (the agent cannot know it
@@ -138,7 +138,7 @@ def test_tool_use_carries_across_turns(ziro, tmp_path):
         fixture.unlink(missing_ok=True)
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_no_think_tag_leak_across_turns(ziro):
     """Dedicated guard for the minimax-m3 think-tag leak (packages/ziro-core/src/ziro/io/turn_stream.py): the
