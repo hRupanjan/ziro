@@ -75,7 +75,7 @@ def _build_compaction_node(
     from ziro.compaction.tokenizer import count_tokens
     from ziro.compaction.window import resolve_context_window
     from ziro.core.config import get_default_model, get_summary_llm
-    from ziro.graph.nodes import BASE_SYSTEM
+    from ziro.graph.nodes import BASE_SYSTEM, skill_discovery_wording
 
     _prov = provider or profile.provider
     model = model or profile.model or get_default_model(_prov)
@@ -109,10 +109,13 @@ def _build_compaction_node(
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
         from ziro.graph.nodes import DEFAULT_INTRO
 
-        base_prompt = BASE_SYSTEM.format(
-            intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
-            namespaces=namespace_str,
-            soul_prompt=agent_cfg.soul_prompt.strip(),
+        base_prompt = skill_discovery_wording(
+            BASE_SYSTEM.format(
+                intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
+                namespaces=namespace_str,
+                soul_prompt=agent_cfg.soul_prompt.strip(),
+            ),
+            getattr(profile, "skill_discovery", "legacy"),
         )
         custom = agent_cfg.system_prompt
         if custom:

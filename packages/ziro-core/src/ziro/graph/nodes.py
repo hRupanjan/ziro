@@ -85,6 +85,38 @@ All tool use is silent. Never announce, narrate, or acknowledge tool calls or th
 Available tool namespaces: {namespaces}
 """
 
+# Non-legacy skill discovery (4.1/4.3): the catalog rides the context channel and
+# load_skill is the entry point, so the "Skills first:" search-first instruction
+# becomes a neutral line and the core tool list gains load_skill. The bound tool
+# set is identical in every non-legacy mode, so the wording does not depend on
+# the resolved mode.
+SKILLS_NEUTRAL_LINE = (
+    "Skills are listed in the skills context; load one with load_skill before "
+    "producing an artifact."
+)
+LOAD_SKILL_CORE_LINE = "- load_skill: Load a skill's full instructions by id"
+
+
+def skill_discovery_wording(prompt: str, discovery: str) -> str:
+    """Adapt the static system prompt to a non-legacy ``skill_discovery`` mode.
+
+    ``"legacy"`` returns the prompt unchanged (same object, byte-identical).
+    Otherwise the ``Skills first:`` line is replaced by ``SKILLS_NEUTRAL_LINE``
+    and ``LOAD_SKILL_CORE_LINE`` is inserted after the ``- search_skills:`` entry;
+    a missing anchor leaves that part unchanged.
+    """
+    if discovery == "legacy":
+        return prompt
+    out: list[str] = []
+    for line in prompt.split("\n"):
+        if line.startswith("Skills first:"):
+            out.append(SKILLS_NEUTRAL_LINE)
+        else:
+            out.append(line)
+        if line.startswith("- search_skills:"):
+            out.append(LOAD_SKILL_CORE_LINE)
+    return "\n".join(out)
+
 
 def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
     """Flavour shared persona (Phase B): decide whose voice leads the system prompt.
@@ -323,10 +355,13 @@ def make_agent_node(
         )
         intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
-        prompt = BASE_SYSTEM.format(
-            intro=intro,
-            namespaces=namespace_str,
-            soul_prompt=soul.strip(),
+        prompt = skill_discovery_wording(
+            BASE_SYSTEM.format(
+                intro=intro,
+                namespaces=namespace_str,
+                soul_prompt=soul.strip(),
+            ),
+            getattr(profile, "skill_discovery", "legacy"),
         )
         custom = agent_cfg.system_prompt
         if custom:

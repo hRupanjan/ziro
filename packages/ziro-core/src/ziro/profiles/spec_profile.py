@@ -40,9 +40,9 @@ if TYPE_CHECKING:
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
     from ziro.websearch.models import WebSearchConfig
-    from ziro.sources import SkillDiscovery, SkillLibrary, SubagentLibrary
+    from ziro.sources import SkillDiscovery, SkillLibrary, Source, SubagentLibrary
 
-__all__ = ["SpecProfile", "CUSTOM_NAMESPACE"]
+__all__ = ["SpecProfile", "CUSTOM_NAMESPACE", "host_sources"]
 
 # Injected BaseTool objects register under this namespace; their qualified
 # names are ``custom:<tool.name>``.
@@ -58,6 +58,27 @@ _MISSING = Path(__file__).resolve().parent / "__ziro_missing__" / "__ziro_spec_d
 def _slug(name: str) -> str:
     slug = re.sub(r"[^a-z0-9_-]+", "-", name.lower()).strip("-")
     return slug or "custom"
+
+
+def host_sources(spec: AgentSpec) -> list["Source"]:
+    """The host's ``Source`` objects in order (2.3): ``sources`` first, then one
+    ``DirectorySource(layout="skills")`` per ``skills`` path, then one
+    ``DirectorySource(layout="agents")`` per path in ``agents``. ``AgentSpec``
+    entries in ``agents`` are code-defined children; they ride as the
+    ``SubagentLibrary``'s ``specs``, never as a source. Paths were validated to
+    exist by ``create_agent``'s ``_validate_sources``."""
+    from ziro.sources.base import Source
+    from ziro.sources.impl import DirectorySource
+
+    out: list[Source] = []
+    for source in spec.sources or ():
+        out.append(source)
+    for path in spec.skills or ():
+        out.append(DirectorySource(path, layout="skills"))
+    for entry in spec.agents or ():
+        if not isinstance(entry, AgentSpec):
+            out.append(DirectorySource(entry, layout="agents"))
+    return out
 
 
 class SpecProfile:
@@ -82,22 +103,39 @@ class SpecProfile:
         self.model = spec.llm if isinstance(spec.llm, str) else None
         self.reasoning_effort = spec.reasoning_effort
         self.skills: list[str] = []
+        # Host libraries (2.3): any explicit sources/skills/agents argument is
+        # the FULL set (never the ambient default pair, never ambient
+        # ref_extensions), and empty means empty. Code-defined AgentSpecs in
+        # agents= are the library's specs (a spec beats a file).
+        from ziro.sources.skills import SkillLibrary, default_skill_library
+        from ziro.sources.subagents import SubagentLibrary, default_subagent_library
+
+        if any(v is not None for v in (spec.sources, spec.skills, spec.agents)):
+            sources = host_sources(spec)
+            self._skill_library: SkillLibrary = SkillLibrary(sources)
+            self._subagent_library: SubagentLibrary = SubagentLibrary(
+                sources,
+                specs=tuple(a for a in (spec.agents or ()) if isinstance(a, AgentSpec)),
+            )
+        else:
+            self._skill_library = default_skill_library()
+            self._subagent_library = default_subagent_library()
 
     @property
     def skill_library(self) -> "SkillLibrary":
-        from ziro.sources.skills import default_skill_library
-
-        return default_skill_library()
+        return self._skill_library
 
     @property
     def subagent_library(self) -> "SubagentLibrary":
-        from ziro.sources.subagents import default_subagent_library
-
-        return default_subagent_library()
+        return self._subagent_library
 
     @property
     def skill_discovery(self) -> "SkillDiscovery":
-        return "legacy"
+        return self.spec.skill_discovery
+
+    @property
+    def skill_catalog_limits(self) -> tuple[int, int]:
+        return self.spec.skill_catalog_limits
 
     # ---- persona / tools -------------------------------------------------
 

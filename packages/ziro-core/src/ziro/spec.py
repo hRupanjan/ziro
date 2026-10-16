@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Annotated, Mapping, Union
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from langchain_core.tools import BaseTool
     from langgraph.checkpoint.base import BaseCheckpointSaver
     from langgraph.store.base import BaseStore
@@ -31,6 +33,7 @@ if TYPE_CHECKING:
     from ziro.memory.models import MemoryConfig
     from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
+    from ziro.sources import SkillDiscovery, Source
     from ziro.subagents.models import SpawnPolicy
 
 __all__ = ["AgentSpec", "ToolConfig", "Guardrails", "PluginConfig"]
@@ -156,3 +159,12 @@ class AgentSpec:
     plugins: PluginConfig | None = None
     context: tuple["ContextProvider", ...] = ()
     agents_md: "AgentsMdConfig | None" = None
+    # Host sources for skills and subagent definitions (2.3). All three None =
+    # the ambient default pair; any of them set = an explicit host set. Order:
+    # sources, then skills dirs, then agents dirs/specs. ``skill_discovery``
+    # selects the skills delivery mode; ``skill_catalog_limits`` bounds "auto".
+    sources: tuple["Source", ...] | None = None
+    skills: tuple[str | Path, ...] | None = None
+    agents: tuple["AgentSpec | str | Path", ...] | None = None
+    skill_discovery: "SkillDiscovery" = "legacy"
+    skill_catalog_limits: tuple[int, int] = (30, 6000)

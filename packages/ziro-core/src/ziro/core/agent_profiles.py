@@ -192,6 +192,11 @@ class AgentProfile:
     def skill_discovery(self) -> "SkillDiscovery":
         return "legacy"
 
+    @property
+    def skill_catalog_limits(self) -> tuple[int, int]:
+        """The "auto" catalog limits for a YAML agent (spec 2.3 defaults)."""
+        return (30, 6000)
+
     def _resolve(self, filename: str) -> Path:
         """First existing copy of ``filename``, searching most-specific first:
         the explicit per-agent ``config_dir`` → each config layer's

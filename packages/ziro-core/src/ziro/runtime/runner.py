@@ -386,6 +386,14 @@ class TurnRunner:
             }
         if callbacks:
             cfg["callbacks"] = callbacks
+        # Embeddable sources: the profile's skill library rides the run config, so
+        # skill tools resolve against THIS agent's set (a test double without the
+        # property keeps the tools' default-library fallback).
+        from ziro.sources.skills import SkillLibrary
+
+        library = getattr(self.profile, "skill_library", None)
+        if isinstance(library, SkillLibrary):
+            cfg["configurable"]["skill_library"] = library
         return cfg
 
     def _load_modes_config(self) -> "ModesConfig":

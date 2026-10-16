@@ -23,6 +23,7 @@ import asyncio
 import threading
 import warnings
 from contextlib import AsyncExitStack
+from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
     from ziro.permissions.models import PermissionPolicy
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
+    from ziro.sources import SkillDiscovery, Source
     from ziro.subagents.models import SpawnPolicy
 
     InterruptHandler = Callable[[InterruptRequest], InterruptResponse]
@@ -376,7 +378,7 @@ class Agent:
         r = self._ensure_runner()
         assert r.graph is not None  # self.open() above ran session(), which builds it
         gate = _resolve_plugin_gate(r.profile)
-        return r.graph.with_config({"configurable": {"plugin_gate": gate}})
+        return r.graph.with_config({"configurable": _bound_configurable(r.profile, gate)})
 
     def as_runnable(self) -> Any:
         """A compiled LangGraph Runnable with **no checkpointer**, for composition
@@ -399,7 +401,21 @@ class Agent:
             r._build_llm(), r._store, None, registry=r._registry, profile=r.profile,
             model=r.active_model, provider=r.active_provider,
         )
-        return graph.with_config({"configurable": {"plugin_gate": gate}})
+        return graph.with_config({"configurable": _bound_configurable(r.profile, gate)})
+
+
+def _bound_configurable(profile: object, gate: object) -> dict:
+    """The configurable keys this agent pre-binds on a mounted graph: the plugin
+    gate (the host must not supply it) and the profile's skill library when it has
+    one (test doubles and bare profiles fall back to the default singleton in the
+    skill tools)."""
+    from ziro.sources.skills import SkillLibrary
+
+    configurable: dict = {"plugin_gate": gate}
+    library = getattr(profile, "skill_library", None)
+    if isinstance(library, SkillLibrary):
+        configurable["skill_library"] = library
+    return configurable
 
 
 def _normalize_plugins(
@@ -445,6 +461,11 @@ def create_agent(
     plugins: "Union[PluginConfig, bool, Sequence[str], None]" = None,
     context: "Sequence[ContextProvider] | None" = None,
     agents_md: "AgentsMdConfig | None" = None,
+    sources: "Sequence[Source] | None" = None,
+    skills: "Sequence[str | Path] | None" = None,
+    agents: "Sequence[AgentSpec | str | Path] | None" = None,
+    skill_discovery: "SkillDiscovery | None" = None,
+    skill_catalog_limits: tuple[int, int] | None = None,
     name: str = "custom",
     description: str = "",
     user: Optional[str] = None,
@@ -458,12 +479,20 @@ def create_agent(
     host memory backend). A host provider receives and must return
     scope-qualified ids (``kind:key``); it owns ranking, deduplication and the
     accept policy; ziro validates drafts first.
+    ``sources=`` takes ``Source`` objects and ``skills=`` / ``agents=`` take
+    directory paths (``agents=`` also takes ``AgentSpec`` objects); the three are
+    concatenated in that order and, when any is given, form the agent's FULL
+    skill/subagent set (``ZiroDefaults()`` is the only way to include the ambient
+    layers). ``skill_discovery=`` picks the catalog delivery mode
+    (legacy|auto|catalog|search) and ``skill_catalog_limits=`` its ``auto``
+    bounds; both ``None`` keep the spec defaults (``"legacy"``, ``(30, 6000)``).
     ``create_agent(spec=spec)`` accepts a prebuilt :class:`AgentSpec` directly
     (mutually exclusive with the per-field kwargs)."""
     field_kwargs = (
         llm, system_prompt, soul_prompt, tools, guardrails, memory, checkpointer,
         compaction, permissions, subagents, mcp_servers, hooks, reasoning_effort,
-        plugins, context, agents_md,
+        plugins, context, agents_md, sources, skills, agents, skill_discovery,
+        skill_catalog_limits,
     )
     if spec is not None:
         if any(v is not None for v in field_kwargs) or name != "custom" or description:
@@ -495,8 +524,61 @@ def create_agent(
             reasoning_effort=reasoning_effort,
             plugins=_normalize_plugins(plugins),
             context=tuple(context or ()), agents_md=agents_md,
+            sources=tuple(sources) if sources is not None else None,
+            skills=tuple(skills) if skills is not None else None,
+            agents=tuple(agents) if agents is not None else None,
+            skill_discovery=skill_discovery if skill_discovery is not None else "legacy",
+            skill_catalog_limits=(
+                skill_catalog_limits if skill_catalog_limits is not None else (30, 6000)
+            ),
         )
+    _validate_sources(spec)
     return Agent(spec, user=user, thread=thread, on_interrupt=on_interrupt)
+
+
+def _validate_sources(spec: AgentSpec) -> None:
+    """Fail fast on a bad host-source argument (2.3, 5.2): the shorthands take
+    directory paths, ``sources=`` takes ``Source`` objects, and a missing
+    directory is an error here rather than a silently empty library later."""
+    from ziro.sources.impl import DirectorySource
+
+    for source in spec.sources or ():
+        if isinstance(source, (str, Path)):
+            raise TypeError(
+                "sources= takes Source objects; pass directory paths via skills= or agents="
+            )
+        if isinstance(source, DirectorySource) and not source.root.is_dir():
+            raise ValueError(f"source directory does not exist: {source.root}")
+    for path in spec.skills or ():
+        if not isinstance(path, (str, Path)):
+            raise TypeError(
+                "skills= takes directory paths (str or Path); pass Source objects via sources="
+            )
+        if not Path(path).is_dir():
+            raise ValueError(f"source directory does not exist: {path}")
+    for child in spec.agents or ():
+        if isinstance(child, AgentSpec):
+            continue
+        if not isinstance(child, (str, Path)):
+            raise TypeError(
+                "agents= takes AgentSpec objects or directory paths (str or Path)"
+            )
+        if not Path(child).is_dir():
+            raise ValueError(f"source directory does not exist: {child}")
+    if spec.skill_discovery not in ("legacy", "auto", "catalog", "search"):
+        raise ValueError(
+            "skill_discovery must be one of legacy, auto, catalog, search; got "
+            + repr(spec.skill_discovery)
+        )
+    limits = spec.skill_catalog_limits
+    if (
+        not isinstance(limits, (tuple, list))
+        or len(limits) != 2
+        or any(not isinstance(v, int) or isinstance(v, bool) or v <= 0 for v in limits)
+    ):
+        raise ValueError(
+            "skill_catalog_limits must be two positive ints (max skills, max chars)"
+        )
 
 
 class Ziro(Agent):

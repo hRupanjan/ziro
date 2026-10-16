@@ -321,7 +321,7 @@ def test_context_snapshot_uses_library_version():
 
 Decisions: when any of `sources`/`skills`/`agents` is not `None`, `SpecProfile` builds `SkillLibrary(host_sources(spec))` (default `ref_extensions`, even if `ZiroDefaults()` is among the sources: host libraries never read ambient settings) and `SubagentLibrary(host_sources(spec), specs=tuple(a for a in spec.agents or () if isinstance(a, AgentSpec)))`; otherwise `default_skill_library()` / `default_subagent_library()`. `SpecProfile.skills` (the scope allowlist) stays `[]`; it is unrelated to `AgentSpec.skills`. Setting the run-config key for the CLI default profile is behaviour-preserving: `_skill_library(config)` already falls back to the same default singleton. Validation messages (exact): `TypeError("sources= takes Source objects; pass directory paths via skills= or agents=")` for a `str`/`Path` in `sources`; `TypeError("skills= takes directory paths (str or Path); pass Source objects via sources=")`; `TypeError("agents= takes AgentSpec objects or directory paths (str or Path)")`; `ValueError(f"source directory does not exist: {path}")` for a shorthand path, or a `DirectorySource` in `sources` whose `.root` is not a directory (Plan A's constructor does not check); `ValueError("skill_discovery must be one of legacy, auto, catalog, search; got " + repr(v))`; `ValueError("skill_catalog_limits must be two positive ints (max skills, max chars)")`. `skill_discovery_wording`: `"legacy"` returns `prompt` unchanged; otherwise replace the single line starting with `"Skills first:"` by `SKILLS_NEUTRAL_LINE` and insert `LOAD_SKILL_CORE_LINE` after the line starting with `"- search_skills:"` (a missing anchor leaves that part unchanged). Wrap the result of both `BASE_SYSTEM.format(` call sites with it, passing `getattr(profile, "skill_discovery", "legacy")` (test doubles lack the property; the `graph.py` site sits in a `try` that would silently zero `base_system_tokens`).
 
-- [ ] **Step 1: Write the failing tests** (autouse fixtures and `_fake_llm` copied from `tests/test_create_agent.py`; `_build` copied from `tests/test_spec_injection.py`):
+- [x] **Step 1: Write the failing tests** (autouse fixtures and `_fake_llm` copied from `tests/test_create_agent.py`; `_build` copied from `tests/test_spec_injection.py`):
 
 ```python
 def test_path_in_sources_is_type_error(tmp_path):
@@ -375,10 +375,10 @@ async def test_non_legacy_system_prompt_uses_neutral_wording(monkeypatch):
     assert "Skills first: before producing any artifact" not in sys_text
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_create_agent_sources.py -q`. Expected: FAIL (`unexpected keyword argument 'sources'`).
-- [ ] **Step 3: Implement** the interfaces and decisions above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_create_agent_sources.py tests/test_create_agent.py tests/test_spec_profile.py tests/test_agent_spec.py tests/test_spec_injection.py tests/test_sdk_surface.py tests/test_embeddable_sources_golden.py tests/test_skill_tools_late_binding.py -q`. Expected: PASS. Then `grep -c "skill_discovery_wording(" packages/ziro-core/src/ziro/graph/nodes.py packages/ziro-core/src/ziro/graph/graph.py` shows at least one call in each file.
-- [ ] **Step 5: Commit** (`feat(sdk): sources, skills, agents and skill_discovery on create_agent`, trailer), adding every touched file.
+- [x] **Step 2: Run** `uv run pytest tests/test_create_agent_sources.py -q`. Expected: FAIL (`unexpected keyword argument 'sources'`).
+- [x] **Step 3: Implement** the interfaces and decisions above.
+- [x] **Step 4: Run** `uv run pytest tests/test_create_agent_sources.py tests/test_create_agent.py tests/test_spec_profile.py tests/test_agent_spec.py tests/test_spec_injection.py tests/test_sdk_surface.py tests/test_embeddable_sources_golden.py tests/test_skill_tools_late_binding.py -q`. Expected: PASS. Then `grep -c "skill_discovery_wording(" packages/ziro-core/src/ziro/graph/nodes.py packages/ziro-core/src/ziro/graph/graph.py` shows at least one call in each file.
+- [x] **Step 5: Commit** (`feat(sdk): sources, skills, agents and skill_discovery on create_agent`, trailer), adding every touched file.
 
 ### Task 5: `load_skill`, core binding, turn pinning and once-per-turn version checks
 
