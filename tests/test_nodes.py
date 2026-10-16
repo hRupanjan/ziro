@@ -119,65 +119,40 @@ def test_agent_node_binds_active_tools(monkeypatch, tmp_path):
 # N2 memory_scope/owner_agent mechanism (removed).
 # --------------------------------------------------------------------------- #
 
-def test_agent_node_memory_key_flavour_beats_agent_id(monkeypatch, tmp_path):
-    """A config carrying both flavour and agent_id resolves memory by flavour."""
-    monkeypatch.chdir(tmp_path)
-
-    import ziro.core.config as config
-    importlib.reload(config)
-
-    import ziro.graph.nodes as nodes_mod
-    importlib.reload(nodes_mod)
-
-    node, _fake_llm = _make_node(nodes_mod, tmp_path)
-
+async def test_agent_node_memory_key_flavour_beats_agent_id():
+    from ziro.context.providers import MemoryContextProvider
+    from ziro.context.types import TurnContext
+    from ziro.memory.models import MemoryConfig
     from ziro.memory.provider import MemoryIndex
-    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    recorded: dict = {}
-
-    def fake_index(self, scopes, budget_tokens):
-        recorded["scope"] = scopes[0]
-        return MemoryIndex([], "v")
-
-    monkeypatch.setattr(ZiroMemoryProvider, "index_sync", fake_index)
-
-    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
-    node(
-        state,
-        {"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
-    )
-
-    assert recorded["scope"].id == "chat"
+    class Profile:
+        agent_id = "default"
+        def load_memory_config(self): return MemoryConfig()
+    class Memory:
+        async def index(self, scopes, budget_tokens):
+            assert scopes[-1].id == "chat"
+            return MemoryIndex([], "v")
+    await MemoryContextProvider(Memory()).snapshot(TurnContext(
+        config={"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
+        profile=Profile(), user_message="hello", todos=[]))
 
 
-def test_agent_node_memory_key_falls_back_to_agent_id(monkeypatch, tmp_path):
-    """With no flavour, the memory scope falls back to the agent id."""
-    monkeypatch.chdir(tmp_path)
-
-    import ziro.core.config as config
-    importlib.reload(config)
-
-    import ziro.graph.nodes as nodes_mod
-    importlib.reload(nodes_mod)
-
-    node, _fake_llm = _make_node(nodes_mod, tmp_path)
-
+async def test_agent_node_memory_key_falls_back_to_agent_id():
+    from ziro.context.providers import MemoryContextProvider
+    from ziro.context.types import TurnContext
+    from ziro.memory.models import MemoryConfig
     from ziro.memory.provider import MemoryIndex
-    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
-    recorded: dict = {}
-
-    def fake_index(self, scopes, budget_tokens):
-        recorded["scope"] = scopes[0]
-        return MemoryIndex([], "v")
-
-    monkeypatch.setattr(ZiroMemoryProvider, "index_sync", fake_index)
-
-    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
-    node(state, {"configurable": {"user_id": "u1", "agent_id": "scopeB"}})
-
-    assert recorded["scope"].id == "scopeB"
+    class Profile:
+        agent_id = "default"
+        def load_memory_config(self): return MemoryConfig()
+    class Memory:
+        async def index(self, scopes, budget_tokens):
+            assert scopes[-1].id == "scopeB"
+            return MemoryIndex([], "v")
+    await MemoryContextProvider(Memory()).snapshot(TurnContext(
+        config={"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
+        profile=Profile(), user_message="hello", todos=[]))
 
 
 def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):

@@ -111,16 +111,8 @@ def _build_compaction_node(
 
         base_prompt = BASE_SYSTEM.format(
             intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
-            memories="None yet.",
             namespaces=namespace_str,
             soul_prompt=agent_cfg.soul_prompt.strip(),
-            # Approximation like memories="None yet." above — the actual
-            # AGENTS.md block size (F31) isn't counted here, mirroring the
-            # pre-existing simplification for per-user memories.
-            project_instructions="",
-            # Same approximation for the project-memory index block — not
-            # counted here, mirroring project_instructions="" above.
-            project_memory="",
         )
         custom = agent_cfg.system_prompt
         if custom:
@@ -456,6 +448,16 @@ def build_graph(
         model=model, provider=provider, runner=runner,
     )
 
+    from ziro.context.node import make_context_node
+    from ziro.context.providers import builtin_providers, merge_providers
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    host_providers = profile.spec.context if hasattr(profile, "spec") else ()
+    context_node = make_context_node(
+        merge_providers(builtin_providers(memory_provider_for(profile, store), modes_config), host_providers),
+        profile,
+    )
+
     # --- Reflect-memory node (optional, gated by memory_policy.yaml `enabled`) ---
     # Self-Improving Memory: one node on the terminal reply edge before END. A
     # genuine assistant reply routes through it; blocked input and empty-reply
@@ -465,6 +467,8 @@ def build_graph(
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
+    graph.add_node("context", context_node)
+    graph.add_edge("context", "agent")
     graph.add_node("tools", tool_node)
     # Empty-reply guard: nudge once, then serve a non-blank fallback.
     graph.add_node("reprompt", make_reprompt_node())
@@ -479,10 +483,10 @@ def build_graph(
     # The allowed entry branch routes through `compaction` (when enabled) before
     # reaching `agent`; otherwise straight to `agent`. Both START→ and
     # input_guard→ branches must be wired identically.
-    entry_target = "compaction" if compaction_node is not None else "agent"
+    entry_target = "compaction" if compaction_node is not None else "context"
     if compaction_node is not None:
         graph.add_node("compaction", compaction_node)
-        graph.add_edge("compaction", "agent")
+        graph.add_edge("compaction", "context")
 
     # @refs: expand non-media references into a read_file/glob_files pair before
     # the first model call. A no-op on ordinary turns (no ziro_refs tag).

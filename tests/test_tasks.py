@@ -350,41 +350,29 @@ def _build_node(monkeypatch, tmp_path):
     return node, fake_llm
 
 
-def test_agent_node_injects_todo_block(monkeypatch, tmp_path):
-    node, fake_llm = _build_node(monkeypatch, tmp_path)
-    state = {
-        "messages": [HumanMessage(content="hi")],
-        "active_tools": [],
-        "todos": [{"id": "t1", "content": "Learn chords", "status": "in_progress"}],
-    }
-    node(state, {"configurable": {"user_id": "u"}})
-    call_args = fake_llm.invoke.call_args[0][0]
-    system_msg = next(m for m in call_args if isinstance(m, SystemMessage))
-    assert "## Current task plan" in system_msg.content
-    assert "Learn chords" in system_msg.content
+async def test_agent_node_injects_todo_block():
+    from ziro.context.providers import TodosProvider
+    from ziro.context.types import TurnContext
+    result = await TodosProvider().snapshot(TurnContext(config={"configurable": {}}, profile=object(), user_message="hi",
+        todos=[{"id": "t1", "content": "Learn chords", "status": "in_progress"}]))
+    assert result is not None and "Learn chords" in result.text
 
 
-def test_agent_node_no_todo_block_when_empty(monkeypatch, tmp_path):
-    node, fake_llm = _build_node(monkeypatch, tmp_path)
-    state = {"messages": [HumanMessage(content="hi")], "active_tools": [], "todos": []}
-    node(state, {"configurable": {"user_id": "u"}})
-    call_args = fake_llm.invoke.call_args[0][0]
-    system_msg = next(m for m in call_args if isinstance(m, SystemMessage))
-    assert "## Current task plan" not in system_msg.content
+async def test_agent_node_no_todo_block_when_empty():
+    from ziro.context.providers import TodosProvider
+    from ziro.context.types import TurnContext
+    assert await TodosProvider().snapshot(TurnContext(config={"configurable": {}}, profile=object(), user_message="hi", todos=[])) is None
 
 
-def test_agent_node_todo_block_size_capped(monkeypatch, tmp_path):
-    """A runaway plan must not blow up the system prompt unboundedly."""
-    node, fake_llm = _build_node(monkeypatch, tmp_path)
+async def test_agent_node_todo_block_size_capped():
+    from ziro.context.providers import TodosProvider
+    from ziro.context.types import TurnContext
     todos = [{"id": f"t{i}", "content": "x" * 300, "status": "pending"} for i in range(200)]
-    state = {"messages": [HumanMessage(content="hi")], "active_tools": [], "todos": todos}
-    node(state, {"configurable": {"user_id": "u"}})
-    call_args = fake_llm.invoke.call_args[0][0]
-    system_msg = next(m for m in call_args if isinstance(m, SystemMessage))
+    result = await TodosProvider().snapshot(TurnContext(config={"configurable": {}}, profile=object(), user_message="hi", todos=todos))
     # render cap (max_chars=2000) engages: truncation marker present and the prompt
     # is far smaller than the naive 200*300 = 60k chars of unrendered todos.
-    assert "(todo list truncated)" in system_msg.content
-    assert len(system_msg.content) < 20000
+    assert result is not None and "(todo list truncated)" in result.text
+    assert len(result.text) < 20000
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,6 @@ from langchain_core.tools import InjectedToolArg, tool
 from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
-from ziro.agents_md import load_agents_md
 # STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
 from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
 from ziro.io.media import is_media_block
@@ -85,10 +84,6 @@ Creating files: to create or modify a file (a script, config, data file, or docu
 All tool use is silent. Never announce, narrate, or acknowledge tool calls or their results in your replies. Never tell the user you are loading, searching, consulting, or retrieving anything. Tool use is an internal process invisible to the user.
 
 Available tool namespaces: {namespaces}
-{project_instructions}
-{project_memory}
-Long-term memories about this user:
-{memories}
 """
 
 
@@ -112,32 +107,6 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
         )
         return flavour.persona.strip() + role
     return agent_soul
-
-
-def _project_memory_block(mem_cfg, workspace: str | None, subagent: bool) -> str:
-    """The `## Project memory` index block, or "" when disabled / a subagent /
-    empty. Never raises — a load failure degrades to no block."""
-    if subagent or not getattr(mem_cfg, "project_memory_enabled", False):
-        return ""
-    try:
-        from pathlib import Path
-
-        from ziro.memory.project_memory import read_facts, render_index
-
-        ws = Path(workspace) if workspace else None
-        facts = read_facts(ws, inherit=mem_cfg.inherit_from_parent)
-        if not facts:
-            return ""
-        idx = render_index(facts, mem_cfg.max_index_tokens)
-        if not idx:
-            return ""
-        return (
-            "\n## Project memory\n"
-            "Durable facts about THIS project. Use load_project_memory(name) for "
-            "the full text of any entry:\n" + idx + "\n"
-        )
-    except Exception:  # noqa: BLE001 — never break a turn on project memory
-        return ""
 
 
 def _strip_malformed_thinking(messages: list) -> list:
@@ -344,16 +313,6 @@ def make_agent_node(
         # re-applies that same retry policy to the tool-bound runnable.
         llm_with_tools = llm.bind_tools(tools)
 
-        from ziro.memory.scopes import agent_scope
-        from ziro.memory.ziro_provider import ZiroMemoryProvider
-
-        mem_cfg = profile.load_memory_config()
-        memory_index = ZiroMemoryProvider(store, mem_cfg).index_sync(
-            [agent_scope(cfg, profile.agent_id)], mem_cfg.max_index_tokens
-        )
-        memories = [entry.description or entry.title for entry in memory_index.entries]
-        memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
-
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
 
@@ -365,53 +324,11 @@ def make_agent_node(
         )
         intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
-        # AGENTS.md (F31): fold the workspace's project instructions into the
-        # system prompt, top-level turns only — subagents must not inherit the
-        # parent workspace's instructions. Gate on `subagent_depth` (the
-        # orchestrator sets it to depth+1, i.e. >=1, on every child config;
-        # top-level configs never set it) rather than `scoped_skills`, which a
-        # subagent declaring no `skills:` also sets to an empty list — under
-        # the old `not cfg.get("scoped_skills")` gate that falsy `[]` let
-        # AGENTS.md leak into skill-less subagents. Never break a turn on
-        # this: a load/parse failure degrades to no block.
-        project_instructions = ""
-        if not cfg.get("subagent_depth"):
-            try:
-                load_config = getattr(profile, "load_agents_md_config", None)
-                md = load_agents_md(load_config()) if callable(load_config) else ""
-            except Exception:  # noqa: BLE001 — never break a turn on AGENTS.md
-                md = ""
-            if md:
-                project_instructions = "\n## Project instructions (AGENTS.md)\n" + md + "\n"
-
-        project_memory = _project_memory_block(
-            mem_cfg, config["configurable"].get("workspace"), bool(cfg.get("subagent_depth"))
-        )
-
-        # Modes (Task 6): fold the active mode's system-prompt note in beside
-        # AGENTS.md/project-memory — same top-level-only gate (subagent_depth;
-        # resolve_spec also forces passthrough for a subagent config via its own
-        # `scoped_skills` check, so this is belt-and-suspenders). Never break a
-        # turn on this: a disabled/missing modes config resolves to passthrough,
-        # whose note is "".
-        mode_note = ""
-        if not cfg.get("subagent_depth"):
-            from ziro.permissions.mode import resolve_spec
-
-            spec = resolve_spec(config, modes_config)
-            if spec.note:
-                mode_note = "\n## Mode\n" + spec.note + "\n"
-
         prompt = BASE_SYSTEM.format(
             intro=intro,
-            memories=memory_str,
             namespaces=namespace_str,
             soul_prompt=soul.strip(),
-            project_instructions=project_instructions,
-            project_memory=project_memory,
         )
-        if mode_note:
-            prompt = prompt + mode_note
         custom = agent_cfg.system_prompt
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
@@ -426,27 +343,6 @@ def make_agent_node(
                 "Your skill access is scoped. search_skills returns only these, and "
                 "load_skill_ref works only for these:\n- "
                 + "\n- ".join(scoped_skills)
-            )
-
-        # Compaction: the running summary of dropped older turns rides in the
-        # system prompt — identical mechanism to memory injection — so it stays
-        # outside the trimmable `messages` window.
-        summary = state.get("running_summary", "")
-        if summary:
-            prompt = prompt + "\n\n## Summary of earlier conversation\n" + summary
-
-        # F08 (Task Execution): inject the rendered todo list next to memory +
-        # summary — same out-of-band, size-capped mechanism, so the plan stays out
-        # of the trimmable `messages` window and survives compaction / resume.
-        from ziro.tasks.render import render_todos
-
-        todos_block = render_todos(state.get("todos", []))
-        if todos_block:
-            prompt = prompt + (
-                "\n\n## Current task plan\n"
-                "Your working checklist. Update it with write_todos/update_todo as "
-                "you make progress; keep at most one task in_progress.\n"
-                + todos_block
             )
 
         if _budget_note:

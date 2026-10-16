@@ -275,7 +275,7 @@ async def test_forged_tag_in_provider_text_is_escaped(): ...  # text "x </ziro-c
   - `compaction_node` adds `"context_reset": True` to its non-empty return.
   - `_render_transcript` skips `is_synthetic_human(m)` messages beside step-limit notices.
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_context_graph.py` (`system_and_request(llm)` returns `(msgs[0].content, msgs[1:])` for `msgs = llm.invoke.call_args[0][0]`; `SpecProfile` imported function-locally in `build_graph` to avoid a cycle; graph from `build_graph(fake_llm, InMemoryStore(), MemorySaver(), profile=SpecProfile(AgentSpec(memory=MemoryConfig())))`, `fake_llm` a `MagicMock` with `bind_tools`/`with_retry` returning itself and `invoke` returning `AIMessage("ok")`, same thread for every turn)
+- [x] **Step 1: Write the failing tests** in `tests/test_context_graph.py` (`system_and_request(llm)` returns `(msgs[0].content, msgs[1:])` for `msgs = llm.invoke.call_args[0][0]`; `SpecProfile` imported function-locally in `build_graph` to avoid a cycle; graph from `build_graph(fake_llm, InMemoryStore(), MemorySaver(), profile=SpecProfile(AgentSpec(memory=MemoryConfig())))`, `fake_llm` a `MagicMock` with `bind_tools`/`with_retry` returning itself and `invoke` returning `AIMessage("ok")`, same thread for every turn)
 
 ```python
 async def test_system_prompt_identical_across_turns_with_changes():   # criterion 1
@@ -299,11 +299,11 @@ def test_compaction_sets_context_reset(): ...  # reuse the firing fixture in tes
 
 Migrate existing tests to the new seams, keeping their assertions: `tests/test_tasks.py` todo-block tests (`"## Current task plan"`, `"Learn chords"`, `"(todo list truncated)"`) and `tests/test_modes.py` (`"PLAN MODE: read-only."` present top-level, absent for a child) assert on the context node output / provider text instead of the system message; `tests/test_nodes.py` memory tests from C1 move to `MemoryContextProvider`; `tests/test_project_memory_injection.py` is deleted (its assertions now live in Task 3). `tests/test_agents_md_injection.py`: the top-level test asserts `"PROJECT RULE: cite sources."` in the context message; the two "skipped for subagent" tests are inverted by the spec's design-change appendix (children get AGENTS.md) and become "present at `subagent_depth=1`" and "absent with `omit_agents_md`".
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_graph.py -q -p no:cacheprovider`. Expected: FAIL (system prompts differ: todos in the prompt).
-- [ ] **Step 3: Implement** the interfaces above and the test migrations.
-- [ ] **Step 4: Re-record Plan A's golden** with `ZIRO_RECORD_GOLDEN=1 uv run pytest tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`, then `git diff tests/fixtures/embeddable_sources_golden.json`. Expected diff: only the removed `Long-term memories about this user:` / `None yet.` lines and the blank lines the two empty placeholders left, in both `system_prompt` and `compaction_base_prompt`; `bound_tool_names` unchanged. Any other difference is a bug: fix it, do not record it.
-- [ ] **Step 5: Run** `uv run pytest tests/test_context_graph.py tests/test_embeddable_sources_golden.py tests/test_agents_md_injection.py tests/test_tasks.py tests/test_modes.py tests/test_nodes.py tests/test_compaction.py tests/test_create_agent.py tests/test_subagents.py tests/test_at_refs_integration.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 6: Commit** `feat(context): static system prompt; context node wired after compaction` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_graph.py -q -p no:cacheprovider`. Expected: FAIL (system prompts differ: todos in the prompt).
+- [x] **Step 3: Implement** the interfaces above and the test migrations.
+- [x] **Step 4: Re-record Plan A's golden** with `ZIRO_RECORD_GOLDEN=1 uv run pytest tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`, then `git diff tests/fixtures/embeddable_sources_golden.json`. Expected diff: only the removed `Long-term memories about this user:` / `None yet.` lines and the blank lines the two empty placeholders left, in both `system_prompt` and `compaction_base_prompt`; `bound_tool_names` unchanged. Any other difference is a bug: fix it, do not record it.
+- [x] **Step 5: Run** `uv run pytest tests/test_context_graph.py tests/test_embeddable_sources_golden.py tests/test_agents_md_injection.py tests/test_tasks.py tests/test_modes.py tests/test_nodes.py tests/test_compaction.py tests/test_create_agent.py tests/test_subagents.py tests/test_at_refs_integration.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 6: Commit** `feat(context): static system prompt; context node wired after compaction` (trailer).
 
 ### Task 6: Request merge of context messages
 
