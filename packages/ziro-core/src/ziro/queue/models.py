@@ -42,6 +42,11 @@ class QueuedJob(BaseModel):
     # store round-trip stays backward-compatible.
     flavour: str | None = None
     workspace: str | None = None
+    # Host jobs (3.2): the process-local binding handle minted at submit. A job
+    # with one runs on that binding's profile/llm/libraries; a recovered job whose
+    # handle is gone (process restart) fails explicitly. Old records lacking the
+    # key load as None (config job), so the store round-trip stays compatible.
+    host_handle: str | None = None
     status: JobStatus = JobStatus.QUEUED
     created_at: str  # iso8601 utc
     started_at: str | None = None

@@ -53,6 +53,8 @@ if TYPE_CHECKING:
     from ziro.memory.models import MemoryConfig
     from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
+    from ziro.queue.models import QueuedJob
+    from ziro.queue.worker import JobRegistry, WorkerPool
     from ziro.runtime.runner import TurnResult, TurnRunner
     from ziro.graph.interrupts import InterruptRequest, InterruptResponse
     from ziro.sources import SkillDiscovery, Source
@@ -116,6 +118,11 @@ class Agent:
         self._on_interrupt = on_interrupt
         self._stack: Optional[AsyncExitStack] = None
         self._opened = False
+        # Background jobs (3.2): one lazily built worker pool + its registry, and
+        # the host-job handles this Agent registered (dropped at close).
+        self._pool: "WorkerPool | None" = None
+        self._jobs: "JobRegistry | None" = None
+        self._handles: set[str] = set()
         # A private daemon loop so the SYNC API can drive the async core without the
         # caller being on an event loop (the TUI's pattern).
         self._loop = asyncio.new_event_loop()
@@ -221,6 +228,16 @@ class Agent:
         return self
 
     async def _aclose(self) -> None:
+        if self._pool is not None:
+            await self._pool.stop()
+            self._pool = None
+            self._jobs = None
+        if self._handles:
+            from ziro.queue.host_jobs import drop_host_job
+
+            for handle in self._handles:
+                drop_host_job(handle)
+            self._handles.clear()
         if self._stack is not None:
             await self._stack.aclose()
             self._stack = None
@@ -320,6 +337,69 @@ class Agent:
                 yield self._submit(agen.__anext__())
             except StopAsyncIteration:
                 break
+
+    # ---- background jobs (embeddable sources 3.2) ---------------------------
+
+    async def asubmit(self, prompt: str, *, thread: str | None = None) -> str:
+        """Enqueue ``prompt`` as a durable background job and return its job id.
+
+        Opens the session first and lazily builds ONE worker pool. A spec-driven
+        agent (any ``create_agent``) always submits a HOST job carrying its own
+        profile/llm/libraries: a spec agent has no config identity a restart could
+        resolve. A YAML agent (``agent=``) submits a config job.
+        ``QueueConfig.enabled`` is not consulted: calling submit is the host's
+        opt-in."""
+        await self._aopen()
+        runner = self._ensure_runner()
+        user = self._user or "default"
+        if self._pool is None or self._jobs is None:
+            from ziro.queue.worker import JobRegistry, WorkerPool
+
+            store = cast("BaseStore", runner._store)
+            self._jobs = JobRegistry(store)
+            self._pool = WorkerPool(
+                runner.profile.load_queue_config(),
+                self._jobs,
+                store=store,
+                checkpointer=cast("BaseCheckpointSaver", runner._checkpointer),
+            )
+            await self._pool.start(user)
+        # One provider/model pair for the job (the runner's own llm resolution).
+        host_handle: str | None = None
+        agent_id = runner.profile.agent_id
+        if self._spec is not None:
+            from ziro.queue.host_jobs import HostJobBinding, register_host_job
+
+            host_handle = register_host_job(
+                HostJobBinding(
+                    skill_library=runner.profile.skill_library,
+                    subagent_library=runner.profile.subagent_library,
+                    profile=runner.profile,
+                    llm=runner._build_llm(),
+                )
+            )
+            self._handles.add(host_handle)
+        elif self._agent_arg is not None:
+            agent_id = self._agent_arg
+        job = await self._pool.submit(
+            user_id=user,
+            agent_id=agent_id,
+            message=prompt,
+            thread_id=thread,
+            workspace=runner._build_config()["configurable"].get("workspace"),
+            host_handle=host_handle,
+        )
+        return job.job_id
+
+    def submit(self, prompt: str, *, thread: str | None = None) -> str:
+        """Sync ``asubmit`` over the private loop."""
+        return self._submit(self.asubmit(prompt, thread=thread))
+
+    def job(self, job_id: str) -> "QueuedJob | None":
+        """The job record for ``job_id`` under this agent's user, or ``None``."""
+        if self._jobs is None:
+            return None
+        return self._jobs.get(self._user or "default", job_id)
 
     # ---- session control -----------------------------------------------------
 

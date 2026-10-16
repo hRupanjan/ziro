@@ -535,7 +535,7 @@ def test_store_source_agent_lists_and_refreshes(tmp_path):   # success criterion
 
 Decisions: `asubmit` opens the session, lazily builds one `WorkerPool(profile.load_queue_config(), JobRegistry(runner._store), store=runner._store, checkpointer=runner._checkpointer)` and awaits `start(user)`. `QueueConfig.enabled` is not consulted: calling `submit` is the host's opt-in. A spec-driven `Agent` (any `create_agent`) always submits a host job: a spec agent has no config identity a restart could resolve, which is a superset of the spec's "built with sources/skills/agents" condition. A YAML `Agent(agent=...)` submits a config job. `llm = runner._build_llm()` (one provider/model pair). `asubmit` passes `workspace=runner._build_config()["configurable"].get("workspace")` to `WorkerPool.submit` (C1 Task 9), so a host job keys memory by the same workspace as the agent's interactive turns (`TurnRunner._build_config` sets it); `asubmit` has opened the session, so `self._runner` exists. `Agent` records its handles; `_aclose` awaits `pool.stop()` and drops every recorded handle.
 
-- [ ] **Step 1: Write the failing tests** (reuse `FakeStore`, `_mk_job` and the monkeypatch set from `tests/test_queue.py::test_worker_pool_build_lock_serializes_the_window`; `get_agent_profile` patched to raise in host tests):
+- [x] **Step 1: Write the failing tests** (reuse `FakeStore`, `_mk_job` and the monkeypatch set from `tests/test_queue.py::test_worker_pool_build_lock_serializes_the_window`; `get_agent_profile` patched to raise in host tests):
 
 ```python
 def test_queued_job_host_handle_round_trips_and_old_records_load():
@@ -575,10 +575,10 @@ async def test_agent_close_drops_pending_handles(monkeypatch):   # Review Focus 
     assert get_host_job(h) is None
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_queue_host_jobs.py -q`. Expected: FAIL (`ziro.queue.host_jobs` missing).
-- [ ] **Step 3: Implement** the interfaces and decisions above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_queue_host_jobs.py tests/test_queue.py tests/test_create_agent.py tests/test_sdk_smoke.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** (`feat(queue): host jobs via Agent.submit with explicit restart failure`, trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_queue_host_jobs.py -q`. Expected: FAIL (`ziro.queue.host_jobs` missing).
+- [x] **Step 3: Implement** the interfaces and decisions above.
+- [x] **Step 4: Run** `uv run pytest tests/test_queue_host_jobs.py tests/test_queue.py tests/test_create_agent.py tests/test_sdk_smoke.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** (`feat(queue): host jobs via Agent.submit with explicit restart failure`, trailer).
 
 ### Task 8: Docs, "Embedding ziro-core"
 
