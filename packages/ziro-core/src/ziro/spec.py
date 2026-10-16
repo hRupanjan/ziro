@@ -23,6 +23,8 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.compaction.models import CompactionConfig
+    from ziro.agents_md import AgentsMdConfig
+    from ziro.context import ContextProvider
     from ziro.guardrails.models import GuardrailBackend, PolicyConfig
     from ziro.hooks.models import HooksConfig
     from ziro.llm.adapter import LLMAdapter
@@ -149,3 +151,5 @@ class AgentSpec:
     hooks: "HooksConfig | None" = None
     reasoning_effort: str | None = None
     plugins: PluginConfig | None = None
+    context: tuple["ContextProvider", ...] = ()
+    agents_md: "AgentsMdConfig | None" = None

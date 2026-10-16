@@ -107,7 +107,7 @@ def test_context_message_is_synthetic_and_skipped_by_scans():
   - `AgentSpec.context: tuple["ContextProvider", ...] = ()`, `AgentSpec.agents_md: "AgentsMdConfig | None" = None` (TYPE_CHECKING imports). `create_agent(..., context: Sequence[ContextProvider] | None = None, agents_md: AgentsMdConfig | None = None)`; both in `field_kwargs`; passed as `context=tuple(context or ())`.
   - Child `configurable["omit_agents_md"] = getattr(child_profile, "omit_agents_md", False)` (the `_fake_profile` double in `tests/test_subagents.py` has no such attribute).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def test_frontmatter_field_default_false_and_alias(tmp_path):
@@ -142,10 +142,10 @@ async def test_child_config_carries_omit_flag(monkeypatch): ...
     # tests/test_subagents.py helpers; spawn "scout" -> child configurable["omit_agents_md"] is True
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_profile_surface.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: ... 'omit_agents_md'`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_context_profile_surface.py tests/test_subagent_md.py tests/test_spec_profile.py tests/test_create_agent.py tests/test_subagents.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(context): omit_agents_md for subagents and SpecProfile agents_md` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_profile_surface.py -q -p no:cacheprovider`. Expected: FAIL (`AttributeError: ... 'omit_agents_md'`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_context_profile_surface.py tests/test_subagent_md.py tests/test_spec_profile.py tests/test_create_agent.py tests/test_subagents.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(context): omit_agents_md for subagents and SpecProfile agents_md` (trailer).
 
 ### Task 3: Built-in providers
 

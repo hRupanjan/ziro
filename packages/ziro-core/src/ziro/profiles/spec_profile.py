@@ -15,6 +15,9 @@ from typing import TYPE_CHECKING
 
 from ziro.core.agent_models import PersonaConfig, ToolPolicy
 from ziro.spec import AgentSpec
+
+if TYPE_CHECKING:
+    from ziro.agents_md import AgentsMdConfig
 from ziro.tools.mcp_models import McpSelector, validate_mcp
 
 if TYPE_CHECKING:
@@ -65,6 +68,7 @@ class SpecProfile:
     enabled: bool = True
     config_dir: Path | None = None
     agent_md_path: Path | None = None
+    omit_agents_md: bool = False
 
     def __init__(self, spec: AgentSpec) -> None:
         self.spec = spec
@@ -217,6 +221,11 @@ class SpecProfile:
         return load_memory_config(_MISSING).model_copy(
             update={"project_memory_enabled": False}
         )
+
+    def load_agents_md_config(self) -> "AgentsMdConfig":
+        from ziro.agents_md import AgentsMdConfig
+
+        return self.spec.agents_md or AgentsMdConfig(enabled=False)
 
     # ---- pure library defaults (not modeled on AgentSpec) -------------------
 

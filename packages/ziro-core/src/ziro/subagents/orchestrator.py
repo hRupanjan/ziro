@@ -433,6 +433,7 @@ async def run_subagent(
                 "agent_id": agent_id,                 # memory keyed ("memory", user_id, agent_id)
                 **({"workspace": cfg["workspace"]} if cfg.get("workspace") else {}),
                 "subagent_depth": depth + 1,
+                "omit_agents_md": getattr(child_profile, "omit_agents_md", False),
                 "scoped_skills": child_skills,
                 "skill_library": _child_skill_library(cfg, spawn_ctx, child_profile),
                 # Thread-scoped plugins: the child inherits the PARENT thread's active

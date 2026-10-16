@@ -45,6 +45,8 @@ if TYPE_CHECKING:
     from langgraph.store.base import BaseStore
 
     from ziro.compaction.models import CompactionConfig
+    from ziro.agents_md import AgentsMdConfig
+    from ziro.context import ContextProvider
     from ziro.hooks.models import HooksConfig, HookSpec
     from ziro.llm.adapter import LLMAdapter
     from ziro.memory.models import MemoryConfig
@@ -436,6 +438,8 @@ def create_agent(
     hooks: "Union[HooksConfig, Sequence[HookSpec], None]" = None,
     reasoning_effort: Optional[str] = None,
     plugins: "Union[PluginConfig, bool, Sequence[str], None]" = None,
+    context: "Sequence[ContextProvider] | None" = None,
+    agents_md: "AgentsMdConfig | None" = None,
     name: str = "custom",
     description: str = "",
     user: Optional[str] = None,
@@ -449,7 +453,7 @@ def create_agent(
     field_kwargs = (
         llm, system_prompt, soul_prompt, tools, guardrails, memory, checkpointer,
         compaction, permissions, subagents, mcp_servers, hooks, reasoning_effort,
-        plugins,
+        plugins, context, agents_md,
     )
     if spec is not None:
         if any(v is not None for v in field_kwargs) or name != "custom" or description:
@@ -480,6 +484,7 @@ def create_agent(
             mcp_servers=mcp_servers, hooks=cast("HooksConfig | None", hooks_cfg),
             reasoning_effort=reasoning_effort,
             plugins=_normalize_plugins(plugins),
+            context=tuple(context or ()), agents_md=agents_md,
         )
     return Agent(spec, user=user, thread=thread, on_interrupt=on_interrupt)
 

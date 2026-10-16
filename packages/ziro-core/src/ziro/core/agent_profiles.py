@@ -168,6 +168,7 @@ class AgentProfile:
     # passes this into the child config so the child's search_skills / load_skill_ref
     # see only these skills. The top-level agent loop never sets the scope.
     skills: list[str] = field(default_factory=list)
+    omit_agents_md: bool = False
     definition: "AgentDefinition | None" = None
 
     def __post_init__(self) -> None:
@@ -720,6 +721,10 @@ def _fm_str(fm: Mapping[str, object], key: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _fm_bool(fm: Mapping[str, object], key: str) -> bool:
+    return fm.get(key) is True
+
+
 def _fm_list(fm: Mapping[str, object], key: str) -> list[str]:
     value = fm.get(key)
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
@@ -744,6 +749,7 @@ def subagent_profile(
         reasoning_effort=_fm_str(frontmatter, "reasoning_effort"),
         agent_md_path=agent_md_path,
         skills=_fm_list(frontmatter, "skills"),
+        omit_agents_md=_fm_bool(frontmatter, "omit_agents_md") or _fm_bool(frontmatter, "omitClaudeMd"),
         definition=definition,
     )
 

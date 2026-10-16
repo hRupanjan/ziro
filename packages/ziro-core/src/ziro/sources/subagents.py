@@ -13,6 +13,7 @@ from ziro.sources.base import Diagnostic, Origin, Source, next_token, safe_id
 
 if TYPE_CHECKING:
     from ziro.compaction.models import CompactionConfig
+    from ziro.agents_md import AgentsMdConfig
     from ziro.core.agent_md import AgentDefinition
     from ziro.core.agent_models import PersonaConfig, ToolPolicy
     from ziro.core.retry import RetryConfig
@@ -52,6 +53,9 @@ class ProfileLike(Protocol):
     def load_fs_config(self) -> FsConfig: ...
     def load_attachment_config(self) -> AttachmentConfig: ...
     def load_memory_config(self) -> MemoryConfig: ...
+    @property
+    def omit_agents_md(self) -> bool: ...
+    def load_agents_md_config(self) -> AgentsMdConfig: ...
 
 
 @dataclass(frozen=True)
