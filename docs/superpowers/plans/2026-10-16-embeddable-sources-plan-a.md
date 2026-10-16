@@ -976,7 +976,7 @@ Expected: all pass; `Success: no issues found`.
 **Files:**
 - Modify: `AGENTS.md` ("Key modules" table, after the `ziro/skills/` row)
 
-- [ ] **Step 1: Add the row**
+- [x] **Step 1: Add the row**
 
 ```markdown
 | `ziro/sources/` | Skill/subagent sources (`DirectorySource`/`MappingSource`/`StoreSource`/`ZiroDefaults`) and per-instance `SkillLibrary`/`SubagentLibrary`; skill tools read `configurable["skill_library"]` (fallback: the `ZiroDefaults` pair); children resolve via `SpawnContext.subagents` |
