@@ -81,6 +81,12 @@ def build_local_registry(store: BaseStore, profile=None) -> ToolRegistry:
     registry = ToolRegistry()
     for t in make_rag_tools():
         registry.register(t, "rag")
+    # Non-legacy skill discovery (4.1/4.2): load_skill is core alongside
+    # search_skills / load_skill_ref. A legacy registry stays identical.
+    if profile is not None and getattr(profile, "skill_discovery", "legacy") != "legacy":
+        from ziro.rag.retriever import make_load_skill_tool
+
+        registry.register(make_load_skill_tool(), "rag")
     # Memory tools register only when memory is enabled (C3 decision 6); the
     # provider is the profile's host provider when it has one, else the default
     # store-backed provider.

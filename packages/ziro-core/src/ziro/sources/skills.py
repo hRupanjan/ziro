@@ -151,13 +151,24 @@ class SkillLibrary:
         return entries
 
     def _visible(self) -> dict[str, tuple[SkillMeta, str, Source]]:
-        self.refresh()
-        merged = self._root_lib()._merged
+        root = self._root_lib()
+        if not hasattr(root, "_merged"):
+            self.refresh()
+        merged = root._merged
         if self.scope is None:
             return merged
         return {key: value for key, value in merged.items() if key in self.scope}
 
-    def catalog(self) -> list[SkillMeta]:
+    def _check_version(self, refresh: bool) -> None:
+        """The source-version check (spec 3.3): once per call for the legacy
+        cadence, skipped entirely when a per-turn pin exists (the turn's snapshot
+        was taken at turn start). A library that was never built is always built
+        first."""
+        if refresh or not hasattr(self._root_lib(), "_merged"):
+            self.refresh()
+
+    def catalog(self, *, refresh: bool = True) -> list[SkillMeta]:
+        self._check_version(refresh)
         return [entry[0] for _, entry in sorted(self._visible().items())]
 
     def context_snapshot(
@@ -255,16 +266,16 @@ class SkillLibrary:
         chunks = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP).split_documents(docs)
         return BM25Index(chunks, [f"{doc.metadata.get('skill_name', '')} {doc.page_content}" for doc in chunks])
 
-    def index(self) -> BM25Index[Document]:
+    def index(self, *, refresh: bool = True) -> BM25Index[Document]:
+        self._check_version(refresh)
         self._visible()
         root = self._root_lib()
         if root._index is None:
             root._index = self._build_index()
         return root._index
 
-    def search(self, query: str, k: int) -> list[SkillHit]:
-        self._visible()
-        scored = self.index().search_scored(query, (4 * k if self.scope is not None else k))
+    def search(self, query: str, k: int, *, refresh: bool = True) -> list[SkillHit]:
+        scored = self.index(refresh=refresh).search_scored(query, (4 * k if self.scope is not None else k))
         hits: list[SkillHit] = []
         for doc, score in scored:
             skill_id = str(doc.metadata.get("skill_name", ""))
@@ -275,13 +286,17 @@ class SkillLibrary:
                 break
         return hits
 
-    def stats(self) -> dict[str, int]:
-        self._visible()
+    def stats(self, *, refresh: bool = True) -> dict[str, int]:
+        self._check_version(refresh)
         roots = 0
         for source in self.sources:
             skill_roots = getattr(source, "skill_roots", None)
             roots += len(skill_roots()) if callable(skill_roots) else 1
-        return {"skills": len(self.catalog()), "chunks": len(self.index()), "roots": roots}
+        return {
+            "skills": len(self.catalog(refresh=False)),
+            "chunks": len(self.index(refresh=False)),
+            "roots": roots,
+        }
 
 
 _default_library: SkillLibrary | None = None

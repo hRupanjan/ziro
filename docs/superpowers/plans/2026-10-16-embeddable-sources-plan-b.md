@@ -407,7 +407,7 @@ async def test_non_legacy_system_prompt_uses_neutral_wording(monkeypatch):
 - Once-per-turn version checks (spec 3.3, left to Plan B): `SkillLibrary.catalog(*, refresh: bool = True)`, `search(query, k, *, refresh: bool = True)`, `stats(*, refresh: bool = True)`; `refresh=False` skips the leading `refresh()` and serves the current merged state (building it once if never built). The three skill tools pass `refresh=False` whenever a pin exists (non-legacy: the provider's `context_snapshot` refreshed at turn start, Task 6), and the default `True` otherwise (legacy keeps Plan A's per-call cadence, which requirement 7 needs).
 - `build_local_registry`: `if profile is not None and getattr(profile, "skill_discovery", "legacy") != "legacy": registry.register(make_load_skill_tool(), "rag")` (legacy registry stays identical). `SpecProfile.load_tool_policy`: when non-legacy, append each of `SKILL_CORE_TOOLS` not already in `core`.
 
-- [ ] **Step 1: Write the failing tests.** `load_skill = make_load_skill_tool()`; `search_skills` and `load_skill_ref` picked by `.name` from `ziro.rag.retriever.make_skill_tools()`; `LIB = SkillLibrary([MappingSource({"skills/pdf/SKILL.md": PDF_MD, "skills/pdf/references/forms.md": "forms", "skills/new/SKILL.md": NEW_MD})])`; `cfg = {"configurable": {"skill_library": LIB}}`; `pin(*ids) = {"context": {"skills": {"version": "v", "text": "t", "ids": list(ids)}}}`; tools invoked with `tool.invoke({...args, "state": st}, cfg)`.
+- [x] **Step 1: Write the failing tests.** `load_skill = make_load_skill_tool()`; `search_skills` and `load_skill_ref` picked by `.name` from `ziro.rag.retriever.make_skill_tools()`; `LIB = SkillLibrary([MappingSource({"skills/pdf/SKILL.md": PDF_MD, "skills/pdf/references/forms.md": "forms", "skills/new/SKILL.md": NEW_MD})])`; `cfg = {"configurable": {"skill_library": LIB}}`; `pin(*ids) = {"context": {"skills": {"version": "v", "text": "t", "ids": list(ids)}}}`; tools invoked with `tool.invoke({...args, "state": st}, cfg)`.
 
 ```python
 def test_load_skill_returns_body_and_refs():
@@ -448,10 +448,10 @@ def test_legacy_profile_registers_no_load_skill():
 
 `NEW_MD = "---\nname: new\ndescription: New skill\n---\nNew skill body.\n"`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skill_tools_pinning.py -q`. Expected: FAIL (`load_skill` missing).
-- [ ] **Step 3: Implement** the interfaces above, including the `state={}` seam swaps listed under Files.
-- [ ] **Step 4: Run** `uv run pytest tests/test_skill_tools_pinning.py tests/test_plugin_skill_scope.py tests/test_skills_catalog.py tests/test_skills_loader.py tests/test_subagents.py tests/test_rag_tools.py tests/test_skill_tools_late_binding.py tests/test_skill_library.py tests/test_embeddable_sources_golden.py -q`. Expected: PASS.
-- [ ] **Step 5: Commit** (`feat(skills): load_skill tool and per-turn skill pinning`, trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_skill_tools_pinning.py -q`. Expected: FAIL (`load_skill` missing).
+- [x] **Step 3: Implement** the interfaces above, including the `state={}` seam swaps listed under Files.
+- [x] **Step 4: Run** `uv run pytest tests/test_skill_tools_pinning.py tests/test_plugin_skill_scope.py tests/test_skills_catalog.py tests/test_skills_loader.py tests/test_subagents.py tests/test_rag_tools.py tests/test_skill_tools_late_binding.py tests/test_skill_library.py tests/test_embeddable_sources_golden.py -q`. Expected: PASS.
+- [x] **Step 5: Commit** (`feat(skills): load_skill tool and per-turn skill pinning`, trailer).
 
 ### Task 6: The `skills` context provider and the store integration
 

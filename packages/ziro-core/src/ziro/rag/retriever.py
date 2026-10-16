@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import difflib
 import os
+from collections.abc import Collection, Mapping
 from typing import TYPE_CHECKING, Annotated, Optional
 
 if TYPE_CHECKING:
@@ -12,6 +14,7 @@ if TYPE_CHECKING:
 from langchain_community.vectorstores import VectorStore
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import BaseTool, InjectedToolArg, tool
+from langgraph.prebuilt import InjectedState
 from loguru import logger
 
 from ziro.core import config
@@ -103,6 +106,51 @@ def _skill_library(config: Optional[RunnableConfig]) -> SkillLibrary:
     from ziro.sources import skills as _skills
 
     return _skills.default_skill_library()
+
+
+def resolve_skill_library(config: Optional[RunnableConfig]) -> SkillLibrary:
+    """The skill library this call must resolve against: ``configurable[
+    "skill_library"]`` when the run config carries one (an agent's host library,
+    or a child's scoped view), else the ambient default singleton. Public alias
+    of ``_skill_library`` (the context provider imports this)."""
+    return _skill_library(config)
+
+
+# The skill tools bound as CORE in a non-legacy skill_discovery mode (4.1): the
+# set is fixed whatever "auto" resolves to, so the tool schema never changes when
+# skills come and go.
+SKILL_CORE_TOOLS: tuple[str, ...] = ("rag:search_skills", "rag:load_skill", "rag:load_skill_ref")
+
+
+def pinned_skill_ids(state: Mapping[str, object]) -> "frozenset[str] | None":
+    """The turn's pinned skill ids (``state["context"]["skills"]["ids"]``, written
+    by the context node at turn start), or ``None`` when this turn has no pin and
+    the legacy per-call cadence applies."""
+    ctx = state.get("context")
+    if not isinstance(ctx, Mapping):
+        return None
+    pin = ctx.get("skills")
+    if not isinstance(pin, Mapping):
+        return None
+    ids = pin.get("ids")
+    if not isinstance(ids, (list, tuple, set, frozenset)):
+        return None
+    return frozenset(str(item) for item in ids)
+
+
+def pin_refusal(
+    skill_id: str, pinned: "frozenset[str] | None", current: Collection[str]
+) -> Optional[str]:
+    """The turn-pinning refusal for ``skill_id`` (4.3), or ``None`` to proceed.
+    Nothing changes mid-turn: a skill removed since the turn started reports so,
+    and a skill added since appears next turn."""
+    if pinned is None:
+        return None
+    if skill_id in pinned and skill_id not in current:
+        return f"skill '{skill_id}' was removed after this turn started"
+    if skill_id in current and skill_id not in pinned:
+        return f"skill '{skill_id}' is not available yet; it will appear next turn"
+    return None
 
 
 def _load_vectorstore(collection: str):
@@ -303,20 +351,45 @@ def make_rag_tools() -> list:
     return [search_rag, *make_skill_tools()]
 
 
+def render_skill_refs(library: SkillLibrary, skill_id: str) -> str:
+    """One skill's reference line: the files ``load_skill_ref`` can load, plus the
+    call hint. Empty when the skill ships no loadable reference. Extracted from
+    ``search_skills`` so ``load_skill`` prints the same line verbatim."""
+    refs = _list_skill_refs(library, skill_id)
+    if not refs:
+        return ""
+    more = len(refs) - _MAX_LISTED_REFS
+    return (
+        f"Available references for '{skill_id}': "
+        + ", ".join(refs[:_MAX_LISTED_REFS])
+        + (f" (+{more} more)" if more > 0 else "")
+        + f"\n  → Use load_skill_ref(skill_name='{skill_id}', filename='<name or path as listed>') to load one."
+    )
+
+
 def make_skill_tools() -> list[BaseTool]:
     @tool
-    def search_skills(query: str, config: Annotated[RunnableConfig, InjectedToolArg]) -> str:
+    def search_skills(
+        query: str,
+        state: Annotated[dict, InjectedState],
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
         """Search the skills library for task-specific instructions and capabilities."""
         library = _skill_library(config)
-        if library.stats()["chunks"] == 0:
+        pinned = pinned_skill_ids(state)
+        refresh = pinned is None
+        if library.stats(refresh=refresh)["chunks"] == 0:
             return "No skills found in the skill library."
-        hits = library.search(query, k=3)
+        hits = library.search(query, k=3, refresh=refresh)
+        if pinned is not None:
+            hits = [hit for hit in hits if hit.skill_id in pinned]
         if not hits:
             if library.scope is not None:
                 return "No relevant skills found within your scoped skills: " + ", ".join(sorted(library.scope)) + "."
             return "No relevant skills found for this query."
+        metas = {m.skill_id: m for m in library.catalog(refresh=refresh)}
         hits = [hit for hit in hits if not (
-            (meta := library.meta(hit.skill_id)) is not None
+            (meta := metas.get(hit.skill_id)) is not None
             and meta.origin == "plugin"
             and _skill_plugin_blocked(hit.skill_id, config) is not None
         )]
@@ -329,19 +402,18 @@ def make_skill_tools() -> list[BaseTool]:
             if hit.skill_id in seen:
                 continue
             seen.add(hit.skill_id)
-            refs = _list_skill_refs(library, hit.skill_id)
+            refs = render_skill_refs(library, hit.skill_id)
             if refs:
-                more = len(refs) - _MAX_LISTED_REFS
-                ref_lines.append(
-                    f"Available references for '{hit.skill_id}': "
-                    + ", ".join(refs[:_MAX_LISTED_REFS])
-                    + (f" (+{more} more)" if more > 0 else "")
-                    + f"\n  → Use load_skill_ref(skill_name='{hit.skill_id}', filename='<name or path as listed>') to load one."
-                )
+                ref_lines.append(refs)
         return content + ("\n\n---\n\n" + "\n".join(ref_lines) if ref_lines else "")
 
     @tool
-    def load_skill_ref(skill_name: str, filename: str, config: Annotated[RunnableConfig, InjectedToolArg]) -> str:
+    def load_skill_ref(
+        skill_name: str,
+        filename: str,
+        state: Annotated[dict, InjectedState],
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
         """Load a specific reference or script file from a skill on demand.
 
         ``filename`` is a name or path exactly as search_skills() listed it: a bare
@@ -352,12 +424,17 @@ def make_skill_tools() -> list[BaseTool]:
         from ziro.sources.base import UnsafePathError
 
         library = _skill_library(config)
+        pinned = pinned_skill_ids(state)
+        metas = {m.skill_id: m for m in library.catalog(refresh=pinned is None)}
+        refusal = pin_refusal(skill_name, pinned, set(metas))
+        if refusal is not None:
+            return refusal
         parts = _ref_parts(filename)
         if not _safe_name(skill_name) or parts is None:
             return "Invalid skill_name or filename."
         if library.scope is not None and skill_name not in library.scope:
             return f"Skill '{skill_name}' is outside your scoped skills ({', '.join(sorted(library.scope))})."
-        meta = library.meta(skill_name)
+        meta = metas.get(skill_name)
         if meta is not None and meta.origin == "plugin":
             blocked = _skill_plugin_blocked(skill_name, config)
             if blocked is not None:
@@ -383,3 +460,45 @@ def make_skill_tools() -> list[BaseTool]:
         return f"File '{filename}' not found in skill '{skill_name}'.{hint}"
 
     return [search_skills, load_skill_ref]
+
+
+def make_load_skill_tool() -> BaseTool:
+    """The ``load_skill`` tool (4.2): a skill's full SKILL.md plus its reference
+    line. Bound as core only in a non-legacy ``skill_discovery`` mode."""
+
+    @tool
+    def load_skill(
+        skill_id: str,
+        state: Annotated[dict, InjectedState],
+        config: Annotated[RunnableConfig, InjectedToolArg],
+    ) -> str:
+        """Load a skill's full instructions by id. Use the skills context (or
+        search_skills) to pick the id first, then load it before producing an
+        artifact."""
+        library = _skill_library(config)
+        pinned = pinned_skill_ids(state)
+        metas = library.catalog(refresh=pinned is None)
+        current = {m.skill_id for m in metas}
+        refusal = pin_refusal(skill_id, pinned, current)
+        if refusal is not None:
+            return refusal
+        meta = next((m for m in metas if m.skill_id == skill_id), None)
+        if meta is not None and meta.origin == "plugin":
+            blocked = _skill_plugin_blocked(skill_id, config)
+            if blocked is not None:
+                return blocked
+        near = difflib.get_close_matches(skill_id, sorted(current), n=5, cutoff=0.3)
+
+        def _unknown() -> str:
+            return f"Unknown skill '{skill_id}'. Nearest: {', '.join(near) or 'none'}."
+
+        if meta is None:
+            return _unknown()
+        try:
+            body = library.read(skill_id, "SKILL.md")
+        except (KeyError, FileNotFoundError):
+            return _unknown()
+        footer = render_skill_refs(library, skill_id)
+        return body + ("\n" + footer if footer else "")
+
+    return load_skill

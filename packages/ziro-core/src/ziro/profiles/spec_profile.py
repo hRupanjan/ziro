@@ -154,6 +154,14 @@ class SpecProfile:
             entry if isinstance(entry, str) else f"{CUSTOM_NAMESPACE}:{entry.name}"
             for entry in t.core
         ]
+        if self.spec.skill_discovery != "legacy":
+            # Non-legacy skill discovery (4.1/4.2): the three skill tools are
+            # always core-bound, whatever "auto" resolves to.
+            from ziro.rag.retriever import SKILL_CORE_TOOLS
+
+            for qname in SKILL_CORE_TOOLS:
+                if qname not in core:
+                    core.append(qname)
         return ToolPolicy(
             core_tools=core, search_k=t.search_k, max_active=t.max_active, denylist=list(t.denylist)
         )
