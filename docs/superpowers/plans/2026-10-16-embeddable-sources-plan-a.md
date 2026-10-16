@@ -438,7 +438,7 @@ Expected: all pass; `Success: no issues found`.
   - Legacy adapters: `index() -> BM25Index[Document]` built exactly like `skills/loader.py:132-145` (metadata `{"skill_name", "source": str(path) or f"{source_id}:{rel}", "type": "skill"}`), and `stats() -> dict[str, int]` with keys `skills`, `chunks`, `roots` (`roots` = number of sources, but a source with `skill_roots()` counts `len(skill_roots())`).
   - Rules: `catalog`/`search`/`index`/`stats` call `refresh()` first. Ids come from `skills/<id>/SKILL.md` entries with `safe_id`; first source wins. More than `max_entries` skills in one source (sorted) are skipped with a `Diagnostic` mentioning `max_entries`. `name = str(fm.get("name") or skill_id)`, `description = str(fm.get("description") or "").strip()` via `parse_agent_md_text`. `origin, plugin = source.skill_origin(id)` when the source has it (Task 7) else `("host", None)`; `path = source.local_path(...)` for a `LocalSource` else `None`. Last good snapshot (spec 3.3): per source keep the last `(version, entries)`; if `version()`/`files()` raises, warn and reuse it, else contribute nothing and record a `Diagnostic`. One `threading.RLock` per root library.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import pytest
@@ -548,16 +548,16 @@ def test_ref_extensions_isolated_from_ambient_settings(tmp_path, monkeypatch):
     assert SkillLibrary([], ref_extensions=skill_ref_extensions).ref_extensions() == frozenset({".md"})
 ```
 
-- [ ] **Step 2: Run to verify failure** `uv run pytest tests/test_skill_library.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'DEFAULT_REF_EXTENSIONS'`.
+- [x] **Step 2: Run to verify failure** `uv run pytest tests/test_skill_library.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'DEFAULT_REF_EXTENSIONS'`.
 
-- [ ] **Step 3: Implement** per Interfaces.
+- [x] **Step 3: Implement** per Interfaces.
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_skill_library.py tests/test_sources_base.py tests/test_skills_loader.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider && uv run mypy .`
 Expected: all pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources packages/ziro-core/src/ziro/rag/lexical.py tests/test_skill_library.py`, message `feat(sources): per-instance SkillLibrary with tokens, scoped views and legacy adapters` plus the Co-Authored-By line.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources packages/ziro-core/src/ziro/rag/lexical.py tests/test_skill_library.py`, message `feat(sources): per-instance SkillLibrary with tokens, scoped views and legacy adapters` plus the Co-Authored-By line.
 
 ---
 

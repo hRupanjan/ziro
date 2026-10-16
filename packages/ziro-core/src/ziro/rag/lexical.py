@@ -46,6 +46,10 @@ class BM25Index(Generic[T]):
 
     def search(self, query: str, k: int) -> list[T]:
         """Top ``k`` items with a positive score, best first (ties keep input order)."""
+        return [item for item, _ in self.search_scored(query, k)]
+
+    def search_scored(self, query: str, k: int) -> list[tuple[T, float]]:
+        """Top ``k`` items and their positive BM25 scores, best first."""
         terms = [w for w in tokenize(query) if w in self._idf]
         if not terms or not self._items:
             return []
@@ -60,4 +64,4 @@ class BM25Index(Generic[T]):
             if s > 0:
                 scored.append((s, i))
         scored.sort(key=lambda p: (-p[0], p[1]))
-        return [self._items[i] for _, i in scored[:k]]
+        return [(self._items[i], score) for score, i in scored[:k]]
