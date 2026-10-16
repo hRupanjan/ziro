@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from ziro.core.agent_profiles import AgentProfile, all_subagent_profiles
 from ziro.sources import ZiroDefaults, default_skill_library, default_subagent_library
 
@@ -30,13 +32,15 @@ def test_roots_origins_shadowing_and_read(tmp_path, monkeypatch):
     assert ZiroDefaults().read("skills/shared/g.md") == "from ws"
 
 
-def test_skill_roots_build_plugin_registry_for_fresh_discovery(tmp_path, monkeypatch):
+def test_skill_roots_do_not_build_plugin_registry(tmp_path, monkeypatch):
     from ziro.plugins import discovery
 
+    native = tmp_path / "native-skills"
     plugin = tmp_path / "plugin-skills"
-    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [])
-    monkeypatch.setattr(discovery, "combined_skill_roots", lambda: [plugin])
-    assert ZiroDefaults().skill_roots() == [plugin]
+    monkeypatch.setattr("ziro.core.paths.skill_roots", lambda: [native])
+    monkeypatch.setattr(discovery, "enabled_plugin_skill_roots", lambda: [plugin])
+    monkeypatch.setattr(discovery, "combined_skill_roots", lambda: pytest.fail("must not build plugin registry"))
+    assert ZiroDefaults().skill_roots() == [native, plugin]
 
 
 def test_subagents_follow_layers(tmp_path, monkeypatch):

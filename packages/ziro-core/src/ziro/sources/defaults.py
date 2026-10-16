@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 
+from ziro.core import paths
 from ziro.core.paths import BUNDLED_SKILLS_DIR
 from ziro.sources.base import SKIP_DIRS, Origin, UnsafePathError, check_rel_path
 
@@ -19,11 +20,10 @@ class ZiroDefaults:
             try:
                 from ziro.plugins import discovery
 
-                return list(discovery.combined_skill_roots())
+                # Keep plugin enumeration inert until the host has built the registry.
+                return [*paths.skill_roots(), *discovery.enabled_plugin_skill_roots()]
             except Exception:
                 pass
-        from ziro.core import paths
-
         return list(paths.skill_roots())
 
     def _skill_root(self, skill_id: str) -> Path | None:
@@ -73,15 +73,15 @@ class ZiroDefaults:
             prefix_parts = prefix.split("/")
             skill_ids = [prefix_parts[1]] if prefix.startswith("skills/") and len(prefix_parts) > 1 and prefix_parts[1] else selected
             for skill_id in skill_ids:
-                root = selected.get(skill_id) or self._skill_root(skill_id)
-                if root is None:
+                selected_root = selected.get(skill_id) or self._skill_root(skill_id)
+                if selected_root is None:
                     continue
-                skill_dir = root / skill_id
+                skill_dir = selected_root / skill_id
                 for current, dirs, names in os.walk(skill_dir):
                     dirs[:] = sorted(name for name in dirs if not name.startswith(".") and name not in SKIP_DIRS)
                     for name in names:
                         if not name.startswith("."):
-                            result.append("skills/" + (Path(current) / name).relative_to(root).as_posix())
+                            result.append("skills/" + (Path(current) / name).relative_to(selected_root).as_posix())
         if prefix.startswith("agents/") or not prefix:
             result.extend(f"agents/{agent_id}.agent.md" for agent_id, _, _, _ in self.subagent_entries())
         return sorted(set(path for path in result if path.startswith(prefix)))

@@ -99,7 +99,7 @@ def test_explicit_root_library_creation_is_locked(tmp_path: Path, monkeypatch):
         return real_library(*args, **kwargs)
 
     monkeypatch.setattr(sources, "SkillLibrary", slow_library)
-    roots = [tmp_path]
+    roots: list[str | Path] = [tmp_path]
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(loader._library, roots)
         assert entered.wait(2)
