@@ -2343,6 +2343,7 @@ class ZiroTUI(App):
         from pathlib import Path
 
         from ziro.graph.state import extract_text
+        from ziro.graph.state import is_synthetic_human
         from ziro.core.paths import resolve_workspace_data_dir
 
         assert self.runner is not None  # /save command handler — reached when build_ready
@@ -2353,7 +2354,7 @@ class ZiroTUI(App):
         )
         target.parent.mkdir(parents=True, exist_ok=True)
         msgs = await self._submit(self.runner.get_state_messages())
-        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]
+        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs if not is_synthetic_human(m)]
         target.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         log.write(f"[dim]Saved {len(rows)} messages → {target}[/dim]")
 

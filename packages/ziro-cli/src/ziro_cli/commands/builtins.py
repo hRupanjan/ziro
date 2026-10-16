@@ -16,7 +16,7 @@ from rich.console import Console
 from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
 from ziro_cli.commands.session import ChatSession
 from ziro.core.agent_profiles import list_agent_profiles
-from ziro.graph.state import extract_text
+from ziro.graph.state import extract_text, is_synthetic_human
 
 
 # ----- non-mutating utilities -----
@@ -71,7 +71,7 @@ def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
         assert session.graph is not None  # only callable inside an active session
         snapshot = session.graph.get_state(session.config)
         msgs = snapshot.values.get("messages", []) if snapshot else []
-        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs]
+        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs if not is_synthetic_human(m)]
     except Exception as exc:  # never let a transcript export crash the session
         console.print(f"[yellow]Could not read thread state: {exc}[/yellow]")
     target.write_text(
