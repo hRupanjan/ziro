@@ -195,3 +195,9 @@ C2 changes the prompt layout (static system prompt plus `<ziro-context>` message
 1. Compare pre-C2 `10be20a` with the C2 code commit `cce7cc0`. On each revision, use the same model and run `./scripts/eval-smoke.ps1 tier2` (38 single-turn plus multi-turn goldens) and `$env:ZIRO_EVAL_DATASET=".dataset_multiturn.json"; ./scripts/eval-smoke.ps1 tui` (TUI tier).
 2. Compare per-metric scores. A regression blocks C3 by spec 5.2; the overnight run built C3 before this check, so review C3 only after the comparison passes.
 3. Hosts wanting a minimal channel can replace providers by key or set `MemoryConfig(enabled=False)`.
+
+### Orchestrator follow-up: root cause of the flaky `test_ziro_defaults` tests
+
+- Task 0's local-library change (`10be20a`) did not fix the flake: the orchestrator's C2 gate run still failed `test_roots_origins_shadowing_and_read` and `test_skill_roots_do_not_build_plugin_registry` under `-n 4`.
+- Root cause: `tests/test_fs_tools_scratch.py::_reimport` popped `ziro.core.paths` from `sys.modules` and re-imported it, leaving a fresh module object in `sys.modules` and on the `ziro.core` package. `ziro.sources.defaults` still holds the original, so later `monkeypatch.setattr("ziro.core.paths.skill_roots", ...)` patched the copy and missed the code under test. Deterministic repro: `pytest tests/test_fs_tools_scratch.py tests/test_ziro_defaults.py` (2 failed before, 8 passed after).
+- Fix: `_reimport` records both entries through `monkeypatch` so teardown restores the original module objects; the trailing "reset" re-import is dropped. Full suite twice: 3,488 passed, 2 skipped, 0 failed; mypy clean.
