@@ -65,7 +65,7 @@
 **Interfaces:**
 - Produces: `looks_like_secret(text: str) -> bool`.
 
-- [ ] **Step 1: Write the failing tests** (every pattern, plus the spec's false positives)
+- [x] **Step 1: Write the failing tests** (every pattern, plus the spec's false positives)
 
 ```python
 POSITIVE = [
@@ -97,17 +97,17 @@ def test_secret_inside_long_body():
     assert looks_like_secret(body) is True
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_secrets.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.memory.secrets'`.
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_secrets.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.memory.secrets'`.
 
-- [ ] **Step 3: Implement `looks_like_secret(text: str) -> bool`.** Any `search` hit of these compiled patterns returns True:
+- [x] **Step 3: Implement `looks_like_secret(text: str) -> bool`.** Any `search` hit of these compiled patterns returns True:
   - PEM: `-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----`
   - token prefixes: `(?<![A-Za-z0-9_-])(?:sk-ant-|sk-|ghp_|gho_|github_pat_|xox[bp]-)[A-Za-z0-9_-]{20,}` and `(?<![A-Za-z0-9])AKIA[0-9A-Z]{16}(?![0-9A-Z])`
   - assignment: `(?i)\b[A-Z0-9_]*(?:_KEY|_TOKEN|_SECRET|PASSWORD)\s*=\s*["']?[^\s"']{16,}`
 
   Module docstring: narrow on purpose, reject only, nothing redacted; independent of `hooks/guards.py` `_SENSITIVE_REF`.
 
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): narrow secret detector for memory saves` (trailer).
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): narrow secret detector for memory saves` (trailer).
 
 ### Task 2: Draft validation
 

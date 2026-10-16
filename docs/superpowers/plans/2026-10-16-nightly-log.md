@@ -222,3 +222,8 @@ C2 changes the prompt layout (static system prompt plus `<ziro-context>` message
 ### Manual follow-up
 
 - Post-C2 harness eval (orchestrator, at `3141148`): 37/37 vs 35/37 baseline at `c9bddf6`; the spec's tier2 and tui re-baseline remain a manual follow-up.
+
+## C3 start
+
+- Start commit: `21edfddef56851ad86d2d88c7621b72557ad6256`.
+- Start config doctor code: 0.
