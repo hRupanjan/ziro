@@ -357,7 +357,7 @@ def test_agent_node_request_merged_state_untouched(): ...
 **Interfaces:**
 - Consumes: Task 1 tag (both replay paths, `ZiroTUI._replay_history` and the REPL's `_print_resume_history` in `ziro_cli/commands/builtins.py`, already skip `is_synthetic_human`; `-p` prints `collect_turn_reply`, pinned in Task 1).
 
-- [ ] **Step 1: Write the tests**
+- [x] **Step 1: Write the tests**
 
 ```python
 # tests/test_tui_snapshots.py
@@ -379,9 +379,9 @@ async def test_repl_resume_history_skips_context(): ...
     # assert "SECRET-CTX" not in console.export_text() and "hello" in console.export_text()
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_render_filter.py -q -p no:cacheprovider`. Expected: PASS (Task 1 already tagged it; this pins it). On Linux run `uv run pytest tests/test_tui_snapshots.py::test_resumed_thread_hides_context_messages --snapshot-update -q -p no:cacheprovider` (this node id only; never `--snapshot-update` on the whole file) (off Linux the test self-skips; then skip Steps 3-4 and log it).
-- [ ] **Step 3: Verify the baseline:** `grep -c "SECRET-CTX" tests/__snapshots__/test_tui_snapshots/test_resumed_thread_hides_context_messages.svg` prints `0` and `grep -c "hello" ...svg` prints at least `1`. Then `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`: PASS with no other baseline changed (`git status --short tests/__snapshots__` lists only the new SVG).
-- [ ] **Step 4: Commit** `test(context): front-ends do not render context messages` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_render_filter.py -q -p no:cacheprovider`. Expected: PASS (Task 1 already tagged it; this pins it). On Linux run `uv run pytest tests/test_tui_snapshots.py::test_resumed_thread_hides_context_messages --snapshot-update -q -p no:cacheprovider` (this node id only; never `--snapshot-update` on the whole file) (off Linux the test self-skips; then skip Steps 3-4 and log it).
+- [x] **Step 3: Verify the baseline:** `grep -c "SECRET-CTX" tests/__snapshots__/test_tui_snapshots/test_resumed_thread_hides_context_messages.svg` prints `0` and `grep -c "hello" ...svg` prints at least `1`. Then `uv run pytest tests/test_tui_snapshots.py -q -p no:cacheprovider`: PASS with no other baseline changed (`git status --short tests/__snapshots__` lists only the new SVG).
+- [x] **Step 4: Commit** `test(context): front-ends do not render context messages` (trailer).
 
 ### Task 8: Final gates and eval re-baseline follow-up
 
