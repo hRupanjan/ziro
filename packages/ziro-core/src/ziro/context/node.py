@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Sequence
+from typing import Protocol
+
+from langchain_core.messages import BaseMessage
+from langchain_core.runnables import RunnableConfig
+from loguru import logger
+
+from ziro.context.render import context_message, render_changes, render_full
+from ziro.context.types import ContextPin, ContextProvider, ContextSnapshot, TurnContext
+from ziro.graph.state import AgentState, extract_text, is_synthetic_human, is_turn_start
+from ziro.sources import ProfileLike
+
+PROVIDER_TIMEOUT_S = 5.0
+_BAD_PROVIDER_WARNED: set[str] = set()
+
+
+class ContextNode(Protocol):
+    def __call__(self, state: AgentState, config: RunnableConfig) -> Awaitable[dict[str, object]]: ...
+
+
+def _ordered_pins(pins: dict[str, ContextPin], providers: Sequence[ContextProvider]) -> list[tuple[str, str]]:
+    order = {provider.key: provider.order for provider in providers}
+    return [(key, pin["text"]) for key, pin in sorted(pins.items(), key=lambda item: (order.get(item[0], 100), item[0]))]
+
+
+def make_context_node(providers: Sequence[ContextProvider], profile: ProfileLike) -> ContextNode:
+    ordered = sorted(providers, key=lambda provider: (provider.order, provider.key))
+
+    async def context_node(state: AgentState, config: RunnableConfig) -> dict[str, object]:
+        configurable = config.get("configurable", {})
+        owner = f"{configurable.get('agent_id') or profile.agent_id}:{configurable.get('flavour') or ''}"
+        pins: dict[str, ContextPin] = dict(state.get("context") or {})
+        reset = bool(state.get("context_reset"))
+        summary = state.get("running_summary") or ""
+        messages = state.get("messages", [])
+        if not is_turn_start(messages):
+            if not reset:
+                return {}
+            body = render_full(_ordered_pins(pins, ordered), summary)
+            out: dict[str, object] = {"context_reset": False}
+            if body:
+                out["messages"] = [context_message(body, "full")]
+            return out
+
+        user_message = next((extract_text(m.content) for m in reversed(messages) if m.type == "human" and not is_synthetic_human(m)), "")
+        turn = TurnContext(config=config, profile=profile, user_message=user_message, todos=list(state.get("todos") or []))
+        results = await asyncio.gather(
+            *(asyncio.wait_for(provider.snapshot(turn), timeout=PROVIDER_TIMEOUT_S) for provider in ordered),
+            return_exceptions=True,
+        )
+        changes: list[tuple[str, str | None]] = []
+        for provider, result in zip(ordered, results):
+            key = provider.key
+            if isinstance(result, BaseException):
+                logger.warning("context provider {} failed: {}", key, result)
+                continue
+            if result is not None and not isinstance(result, ContextSnapshot):
+                if key not in _BAD_PROVIDER_WARNED:
+                    _BAD_PROVIDER_WARNED.add(key)
+                    logger.warning("context provider {} returned an invalid snapshot", key)
+                continue
+            if result is None:
+                if pins.pop(key, None) is not None:
+                    changes.append((key, None))
+                continue
+            prior = pins.get(key)
+            previous = None if prior is None else ContextSnapshot(
+                key, prior["version"], prior["text"],
+                ids=tuple(prior["ids"]) if "ids" in prior else None,
+            )
+            pin: ContextPin = {"version": result.version, "text": result.text}
+            if result.ids is not None:
+                pin["ids"] = list(result.ids)
+            pins[key] = pin
+            diff = result.diff(previous)
+            if diff is not None:
+                changes.append((key, diff))
+
+        full = reset or not state.get("context") or state.get("context_owner") != owner
+        body = render_full(_ordered_pins(pins, ordered), summary) if full else render_changes(changes)
+        out = {"context": pins, "context_owner": owner, "context_reset": False}
+        if body:
+            out["messages"] = [context_message(body, "full" if full else "changes")]
+        return out
+
+    return context_node

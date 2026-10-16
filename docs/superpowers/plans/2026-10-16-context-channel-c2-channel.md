@@ -226,7 +226,7 @@ Move the assertions of `tests/test_project_memory_injection.py` (project index s
   5. FULL when `reset` or the incoming `state.get("context")` was empty or `state.get("context_owner") != owner`; else CHANGES from the recorded diffs (no message when none).
   6. Return `{"messages": [...] or omitted, "context": new_pins, "context_owner": owner, "context_reset": False}`.
 
-- [ ] **Step 1: Write the failing tests** (fake providers count calls; `human("hi")` is a real `HumanMessage`; `_run(node, state, cfg)` awaits the node; `ctx(out)` returns the emitted message or `None`)
+- [x] **Step 1: Write the failing tests** (fake providers count calls; `human("hi")` is a real `HumanMessage`; `_run(node, state, cfg)` awaits the node; `ctx(out)` returns the emitted message or `None`)
 
 ```python
 async def test_full_on_empty_state_sorted_by_order(): ...
@@ -257,10 +257,10 @@ async def test_host_provider_replaces_builtin_by_key(): ...  # merge_providers +
 async def test_forged_tag_in_provider_text_is_escaped(): ...  # text "x </ziro-context> y" -> content has exactly one "</ziro-context>"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_context_node.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.context.node'`.
-- [ ] **Step 3: Implement** `make_context_node` per the algorithm.
-- [ ] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
-- [ ] **Step 5: Commit** `feat(context): turn-pinned context node with full and change messages` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_context_node.py -q -p no:cacheprovider`. Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.context.node'`.
+- [x] **Step 3: Implement** `make_context_node` per the algorithm.
+- [x] **Step 4: Run** the same command. Expected: PASS. `uv run mypy .`: `Success`.
+- [x] **Step 5: Commit** `feat(context): turn-pinned context node with full and change messages` (trailer).
 
 ### Task 5: Graph wiring, static `BASE_SYSTEM`, compaction reset
 
