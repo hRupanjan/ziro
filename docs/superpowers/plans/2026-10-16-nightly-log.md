@@ -227,3 +227,101 @@ C2 changes the prompt layout (static system prompt plus `<ziro-context>` message
 
 - Start commit: `21edfddef56851ad86d2d88c7621b72557ad6256`.
 - Start config doctor code: 0.
+
+## C3: Memory surface
+
+**Status:** Complete. Tasks 1-7 done, all gates green.
+
+### Commits
+
+- Task 1, secret detector: `78c4eef`.
+- Task 2, draft validation: `6f94e46`.
+- C1 review note M1, provenance retained through maintenance: `2eca059`.
+- Task 3, write scopes and the subagent ceiling: `147eacb`.
+- Task 4, search/read/save/forget tools over the provider: `f836294`.
+- Task 5, `create_agent(memory=<MemoryProvider>)` and bundled tool lists: `2cfa8aa`.
+- Task 6, `/memory` over the provider: `cdae97d`.
+- (this commit) docs(nightly): C3 memory surface log.
+
+### Decisions where the plan left a choice
+
+- `MemoryDraft` landed in `ziro.memory.provider` (C1), not `ziro.memory.models`;
+  Task 2's tests and `validation.py` import it from there.
+- The plan's C2 test name `test_memory_section_header_entries_and_project_hint`
+  landed as `tests/test_context_providers.py::test_memory_header_project_hint_and_subagent_scope`;
+  that landed test carries the new `Use read_memory(id) for a note's full text.`
+  last line (now shown whenever the section lists entries).
+- A save whose requested scope kind resolves to no `Scope` (project memory
+  disabled by config, or a kind outside `MemoryConfig.scopes`) is refused with
+  `rejected: scope '<s>' is not writable here`, the same refusal as the child
+  ceiling; a read of such an id returns `not found: <id>`. The D8 gate tests
+  (`tests/test_project_memory_gate.py`) keep their intent on these strings.
+- An unrecognized `/memory` subcommand prints the usage line
+  `/memory [search <q>|show <id>|forget <id>|path]`.
+- `write_kinds` narrows a config value to the known scope kinds (unknown entries
+  dropped; a garbage `memory_write_kinds` degrades to agent-only, never wider)
+  and `profile_write_kinds(profile)` is one shared helper called from both
+  `SpawnContext` builders (runner + REPL session) instead of the two inline
+  copies the plan sketches.
+- In the bare `/memory` listing the title comes from the index entry and the
+  origin from the concurrently fetched item (decision 8); an entry whose `get`
+  returns `None` meanwhile is skipped. Those provider calls go through
+  `ziro.core.aio.call` under `PROVIDER_TIMEOUT_S`; the Task 4 `*_text` helpers
+  cover the `search`/`show`/`forget` subcommands.
+- `tests/test_save_memory_scope.py::test_user_scope_hits_store` became
+  `test_agent_scope_hits_store`: C3's default save scope is `agent` (spec 3.7
+  renames today's behaviour), and its assertions (workspace-keyed agent store
+  namespace, no project file) are unchanged.
+
+### Deviations
+
+- C1 review note M1 is named "for C3" in this log but is not a plan task, so it
+  got its own TDD commit (`2eca059`,
+  `tests/test_memory_reflection.py::test_maintenance_retains_record_provenance`)
+  between Tasks 2 and 3: reflection no longer stamps `source="reflection"`,
+  which `MemoryRecord.from_item` normalized to `agent`, so a maintained record
+  keeps its own agent/extractor/import provenance. M2 is resolved by Task 4:
+  `save_memory` now reports `saved: <id>`, `merged into <id>` or
+  `rejected: <reason>` from the provider's `SaveResult`.
+- Task 4's moved tests were switched to `await tool.ainvoke(...)` and the new
+  output strings (the plan's Files text names this), and
+  `tests/test_save_memory_scope.py`'s fake store gained the `offset` parameter
+  the provider's paged reads use.
+- Task 5's injection tests bind `user="alice"`: `create_agent` takes no user in
+  the plan's arg list and `Agent._ensure_runner` fails fast without one.
+- `researcher` and `writer` also bind `memory:save_memory` in their
+  `settings.yaml`, but the plan names only the five listed agents for the new
+  tools; those two keep their existing memory surface (save +
+  `load_project_memory`).
+- Task 2's planned RED proof first failed on `MemoryDraft` being imported from
+  the wrong C1 module (decision 1); the planned `ModuleNotFoundError` for
+  `ziro.memory.validation` was then reproduced with the module moved aside.
+- Task 4's `test_tools_not_registered_when_memory_disabled` stayed red through
+  the tool implementation (the bootstrap gate is part of that task) and passed
+  once `build_local_registry` registered the tools only when
+  `MemoryConfig.enabled`.
+
+### Gates
+
+- Task tests: Task 1 26 passed; Task 2 34 passed (with Task 1); Task 3 55 passed
+  (`test_memory_write_scopes` + `test_subagents` + `test_session_coupling`); the
+  C1-note regression 28 passed; Task 4 57 passed (its Step 4 list); Task 5 20
+  passed (its Step 5 list); Task 6 14 passed, then its Step 4 list 241 passed.
+- Final `env -u NO_COLOR uv run pytest tests -n 4 -q -m "not e2e" -p no:cacheprovider`:
+  **3,574 passed, 2 skipped, 0 failed** in 95.33s. `comm -13` against
+  `.nightly/baseline-failures.txt`: **0 new failures** (the baseline file is
+  empty). No intermittent failure to re-run.
+- `uv run mypy .`: success, no issues in 572 source files; the package diff adds
+  no declared `Any` (one docstring sentence contains the word).
+- `uv run ziro schema --check`: exit 0, schemas up to date (C3 adds no config
+  field; no regeneration needed). `uv run pytest tests/test_config_schemas.py
+  tests/test_config_doctor.py`: **27 passed**. `uv run ziro config doctor
+  --json`: exit **0**, matching the C1 start code recorded above.
+- Em-dash scan over the whole diff (Task 7 Step 4): the only hit is the plan's
+  own ticked Step 4 checkbox, whose grep pattern quotes that character itself;
+  no implementation, test or log line adds one.
+- Golden re-recorded once in Task 5: only `forget_memory`, `read_memory`,
+  `search_memory` added to `cli_default.bound_tool_names`; `sdk_bare` unchanged.
+- No paid, networked eval or e2e suite was run; no UI snapshot was regenerated
+  (C3 changes no rendered UI). Manual follow-ups stay open: the post-C2 eval
+  re-baseline (spec 5.3) and the C4 cost eval (spec 5.2).

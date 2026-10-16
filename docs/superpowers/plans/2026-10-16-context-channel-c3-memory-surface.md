@@ -304,8 +304,8 @@ Plus `test_run_subagent_threads_memory_write_kinds`: reuse the `get_child_graph`
 
 **Files:** none new (fixes only where a gate fails within this plan's changes); append to `docs/superpowers/plans/2026-10-16-nightly-log.md`.
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
-- [ ] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`. `git diff <C3 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
-- [ ] **Step 3:** `uv run ziro schema --check` (exit 0; C3 adds no config field) and `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider` (PASS). `uv run ziro config doctor --json > /dev/null; echo $?` prints the "C1 start doctor code" recorded in the nightly log (bundled `settings.yaml` edits validate; the doctor effects table needs no change because C3 adds no field).
-- [ ] **Step 4:** `git diff <C3 start commit> | grep -n "^+.*—"`. Expected: no output.
-- [ ] **Step 5:** Append the C3 entry (tasks, commits, the decisions list above, gate results) to the nightly log and commit `docs(nightly): C3 memory surface log` (trailer).
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
+- [x] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`. `git diff <C3 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [x] **Step 3:** `uv run ziro schema --check` (exit 0; C3 adds no config field) and `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider` (PASS). `uv run ziro config doctor --json > /dev/null; echo $?` prints the "C1 start doctor code" recorded in the nightly log (bundled `settings.yaml` edits validate; the doctor effects table needs no change because C3 adds no field).
+- [x] **Step 4:** `git diff <C3 start commit> | grep -n "^+.*—"`. Expected: no output.
+- [x] **Step 5:** Append the C3 entry (tasks, commits, the decisions list above, gate results) to the nightly log and commit `docs(nightly): C3 memory surface log` (trailer).
