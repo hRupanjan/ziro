@@ -89,7 +89,7 @@ Items 2-4 are not pinned by the context-channel spec; they are pinned here so th
   - `load_parent_durable_grants(store: object, config: RunnableConfig, ceiling: SpawnCeiling) -> set[str]`
   - `SpawnContext.ceiling: SpawnCeiling = field(default_factory=default_spawn_ceiling)` (last field)
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_spawn_ceiling.py`:
+- [x] **Step 1: Write the failing tests** in `tests/test_spawn_ceiling.py`:
 
 ```python
 HITL = PermissionPolicy(allow=["shell:run_shell"], ask=["shell:*", "fs_write:*"])
@@ -145,17 +145,17 @@ def test_runner_wire_graph_passes_ceiling(monkeypatch): ...
 
 The two wiring tests: copy the setup of `tests/test_session_coupling.py::test_rebuild_for_model_threads_provider` (session) and build a `TurnRunner.__new__(TurnRunner)` with the attributes `_wire_graph` asserts/reads (runner); patch `ziro.subagents.orchestrator.SpawnContext` with `lambda **kw: captured.update(kw) or object()`, patch `register_subagent_tools` and the module's `build_graph` to no-ops, call `_bind_graph()` / `_wire_graph(object())`, then `assert isinstance(captured["ceiling"], SpawnCeiling)`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_spawn_ceiling.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.subagents.ceiling`.
+- [x] **Step 2: Run** `uv run pytest tests/test_spawn_ceiling.py -q`. Expected: FAIL, `ModuleNotFoundError: ziro.subagents.ceiling`.
 
-- [ ] **Step 3: Implement** `ziro/subagents/ceiling.py`.
+- [x] **Step 3: Implement** `ziro/subagents/ceiling.py`.
   - `ceiling_withheld`: `spec = resolve_spec(config, ceiling.modes_config)`; a name is withheld when it matches `ceiling.mutating_globs` or `ceiling.policy.dangerous_default_deny` (`fnmatch.fnmatchcase`) AND `apply_mode(ceiling.policy, spec, q, source_of(q), thread_grants, durable_grants, ceiling.mutating_globs).action in ("ask", "deny")`. Non-risky names are never evaluated.
   - `build_spawn_ceiling`: `getattr(profile, "load_permissions", None)` / `"load_modes_config"` (callable or fall back to `PermissionPolicy()` / `None`, the `graph.py` `_load_modes` pattern); `mutating_globs = tuple(modes_config.mutating_globs) if modes_config else ("fs_write:*", "shell:*")`; `agent_id = getattr(profile, "agent_id", "default")`. Annotate locals with concrete types.
   - `load_parent_durable_grants`: `user = cfg.get("user_id", "default")`, `agent = cfg.get("agent_id") or ceiling.agent_id` (same key the tool node reads, `graph/nodes.py` `perm_agent`); any exception or `store is None` returns `set()`.
   - Add `ceiling` to `SpawnContext`; pass `ceiling=build_spawn_ceiling(self.profile)` at both construction sites.
 
-- [ ] **Step 4: Run** `uv run pytest tests/test_spawn_ceiling.py tests/test_session_coupling.py tests/test_thinking.py tests/test_subagents.py -q`. Expected: PASS.
+- [x] **Step 4: Run** `uv run pytest tests/test_spawn_ceiling.py tests/test_session_coupling.py tests/test_thinking.py tests/test_subagents.py -q`. Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add packages/ziro-core/src/ziro/subagents/ceiling.py packages/ziro-core/src/ziro/subagents/orchestrator.py packages/ziro-core/src/ziro/runtime/runner.py packages/ziro-cli/src/ziro_cli/commands/session.py tests/test_spawn_ceiling.py

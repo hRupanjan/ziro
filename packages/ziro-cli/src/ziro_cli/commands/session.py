@@ -313,6 +313,7 @@ class ChatSession:
         tail shared by rebuild_for_agent / rebuild_for_model / rebuild_for_effort and
         switch_thread's restore. Sync (no MCP touch) — safe on the light path."""
         from ziro.memory.write_scopes import profile_write_kinds
+        from ziro.subagents.ceiling import build_spawn_ceiling
         from ziro.subagents.orchestrator import SpawnContext
         from ziro.tools.bootstrap import register_subagent_tools
 
@@ -328,6 +329,7 @@ class ChatSession:
             subagents=getattr(self.profile, "subagent_library", None),
             skills=getattr(self.profile, "skill_library", None),
             memory_write_kinds=profile_write_kinds(self.profile),
+            ceiling=build_spawn_ceiling(self.profile),
         )
         register_subagent_tools(self.tool_registry, spawn_ctx, self.profile)
         self.graph = build_graph(

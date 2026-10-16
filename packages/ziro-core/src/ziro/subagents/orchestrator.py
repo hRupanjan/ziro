@@ -44,6 +44,7 @@ from ziro.graph.graph import build_graph
 from ziro.graph.state import collect_turn_reply, extract_text, is_synthetic_human
 from ziro.memory.models import MemoryConfig
 from ziro.memory.write_scopes import ALL_KINDS, child_write_kinds, kinds_from
+from ziro.subagents.ceiling import SpawnCeiling, default_spawn_ceiling
 from ziro.subagents.models import SpawnPolicy, SubagentModelDefault, SubagentRunResult
 
 if TYPE_CHECKING:
@@ -83,6 +84,11 @@ class SpawnContext:
     # ceiling is threaded into its config ("memory_write_kinds") and never
     # widens the parent's, mirroring the permission intersection.
     memory_write_kinds: "frozenset[ScopeKind]" = frozenset(ALL_KINDS)
+    # Spawn permission ceiling (5.3): the parent's permission policy + mode
+    # overlay, applied at spawn so a HITL-gated parent never yields a shell- or
+    # write-capable child. Built where the parent graph is built; the default is
+    # fail-closed (library PermissionPolicy, no mode overlay).
+    ceiling: SpawnCeiling = field(default_factory=default_spawn_ceiling)
 
 
 # Process-lifetime cache: compiling a child graph per spawn is the dominant cost
