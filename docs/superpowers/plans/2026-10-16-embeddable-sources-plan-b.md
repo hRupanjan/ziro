@@ -465,7 +465,7 @@ def test_legacy_profile_registers_no_load_skill():
   - `@dataclass(frozen=True) class SkillsContextSnapshot(ContextSnapshot): mode: ResolvedMode = "catalog"` overriding `diff(self, prev: ContextSnapshot | None) -> str | None` by rebuilding `SkillsSnapshot(prev.version, SkillsSnapshot.mode_of_text(prev.text), prev.text, frozenset(prev.ids or ()))` (or `None`) and delegating to `SkillsSnapshot.diff`.
   - `SkillsContextProvider.snapshot(self, turn: TurnContext) -> ContextSnapshot | None`: `None` when `turn.profile.skill_discovery == "legacy"`; else `snap = await asyncio.to_thread(library.context_snapshot, cfg.get("scoped_skills") or None, mode, turn.profile.skill_catalog_limits, active)` with `library = resolve_skill_library(turn.config)` and `active = active_ids_from_configurable(cfg)` (any exception there yields `None`, meaning no plugin filter); returns `SkillsContextSnapshot(key="skills", version=snap.version, text=snap.text, ids=tuple(sorted(snap.ids)), mode=snap.mode)`.
 
-- [ ] **Step 1: Write the failing tests** (`turn(profile, cfg)` builds a `TurnContext(config=cfg, profile=profile, user_message="hi", todos=[])`; `prof(mode)` is `SpecProfile(AgentSpec(skill_discovery=mode, sources=()))`):
+- [x] **Step 1: Write the failing tests** (`turn(profile, cfg)` builds a `TurnContext(config=cfg, profile=profile, user_message="hi", todos=[])`; `prof(mode)` is `SpecProfile(AgentSpec(skill_discovery=mode, sources=()))`):
 
 ```python
 async def test_legacy_returns_none():
@@ -509,10 +509,10 @@ def test_store_source_agent_lists_and_refreshes(tmp_path):   # success criterion
 
 `_sent_text(llm)` joins `str(m.content)` over `llm.invoke.call_args[0][0]`; `prof_limits(mode, limits)` sets `skill_catalog_limits=limits` on the spec.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_skills_context_provider.py -q`. Expected: FAIL (provider returns `None`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_skills_context_provider.py tests/test_skills_snapshot.py tests/test_skill_tools_pinning.py -q` plus C2's context node test file(s) (`grep -l "context_node\|ziro.context" tests/*.py`). Expected: PASS.
-- [ ] **Step 5: Commit** (`feat(context): skills provider over SkillLibrary.context_snapshot`, trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_skills_context_provider.py -q`. Expected: FAIL (provider returns `None`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_skills_context_provider.py tests/test_skills_snapshot.py tests/test_skill_tools_pinning.py -q` plus C2's context node test file(s) (`grep -l "context_node\|ziro.context" tests/*.py`). Expected: PASS.
+- [x] **Step 5: Commit** (`feat(context): skills provider over SkillLibrary.context_snapshot`, trailer).
 
 ### Task 7: Queue split paths and `Agent.submit`
 
