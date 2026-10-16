@@ -73,7 +73,7 @@ exclude_lines = [
 
 [tool.pytest.ini_options]
 markers = [
-    "e2e: real end-to-end run driving the TUI over a PTY (shell-use) with langfuse assertions; slow, opt-in, self-skips without the shell-use CLI or LANGFUSE_* creds",
+    "e2e: real end-to-end run driving the TUI over a PTY (tui-test) with langfuse assertions; slow, opt-in, self-skips without the tui-test CLI or LANGFUSE_* creds",
 ]
 
 # tests/evals is a flat script dir, not a package: its modules import each other

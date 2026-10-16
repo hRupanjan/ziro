@@ -1,6 +1,6 @@
 """Shared gating for end-to-end TUI tests.
 
-Everything under tests/e2e/ drives a real ziro process over a PTY (shell-use) and
+Everything under tests/e2e/ drives a real ziro process over a PTY (tui-test) and
 asserts against live langfuse traces. These are LOCAL-ONLY: slow, network-bound,
 and token-spending. This conftest guarantees they never run in CI regardless of
 how CI invokes pytest, and auto-tags the whole directory with the `e2e` marker so
@@ -31,10 +31,13 @@ def pytest_collection_modifyitems(config, items):
 
 
 @pytest.fixture()
-def ziro():
+def ziro(ws, e2e_home):
     """A fresh live ziro TUI on its own langfuse thread, torn down after the test.
-    Only runs for un-skipped tests, so the shell-use/langfuse guards gate it."""
-    tui = ZiroTUI()
+    Isolated like ziro_iso (tmp ZIRO_HOME + workspace, user 'e2e', chat flavour), so it
+    never stops at the real home's user/flavour picker. Only runs for un-skipped tests,
+    so the tui-test/langfuse guards gate it."""
+    tui = ZiroTUI(user="e2e", agent="default", flavour="chat", cwd=ws,
+                  env=isolated_env(e2e_home, ws))
     tui.start()
     try:
         yield tui

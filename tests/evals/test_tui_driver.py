@@ -54,28 +54,28 @@ def test_snapshot_and_resolve_cover_workspace_and_scratch(tmp_path, monkeypatch)
 
 
 def test_busy_cleared_ignores_a_one_frame_gap(monkeypatch):
-    # Scripted shell-use results: anchor gone (0), then back within the settle
+    # Scripted tui-test results: anchor gone (0), then back within the settle
     # window (0 = found), then gone (0), then stays gone (1 = not found).
     calls = []
     results = iter([0, 0, 0, 1])
 
-    def fake_su(*args, check=True):
+    def fake_tuitest(*args, check=True):
         calls.append(args)
         return next(results)
 
-    monkeypatch.setattr(tui_driver, "_su", fake_su)
+    monkeypatch.setattr(tui_driver, "_tuitest", fake_tuitest)
     assert tui_driver._busy_cleared("60000") is True
     assert len(calls) == 4  # did not stop at the first gap
 
 
 def test_busy_cleared_times_out(monkeypatch):
-    monkeypatch.setattr(tui_driver, "_su", lambda *a, check=True: 1)  # never clears
+    monkeypatch.setattr(tui_driver, "_tuitest", lambda *a, check=True: 1)  # never clears
     assert tui_driver._busy_cleared("1000") is False
 
 
 def test_busy_cleared_dead_session_is_not_a_finished_turn(monkeypatch):
     # Anchor gone (0), then the settle wait fails with 3 (no session): that is
-    # shell-use breaking, not the anchor staying gone.
+    # tui-test breaking, not the anchor staying gone.
     results = iter([0, 3])
-    monkeypatch.setattr(tui_driver, "_su", lambda *a, check=True: next(results))
+    monkeypatch.setattr(tui_driver, "_tuitest", lambda *a, check=True: next(results))
     assert tui_driver._busy_cleared("60000") is False

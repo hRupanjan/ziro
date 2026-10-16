@@ -73,7 +73,7 @@ python -m ziro_cli.cli.startup             # F24: pre-cache embeddings + spaCy +
 python -m ziro_cli.cli.show_graph          # visualize graph (ASCII; --format mermaid|png)
 python -m ziro_cli.tui.demo                # scripted TUI demo (torch-free); textual serve for live browser demo
 mypy .                                     # type check
-uv run pytest tests/e2e -m e2e             # local-only PTY e2e (shell-use + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
+uv run pytest tests/e2e -m e2e             # local-only PTY e2e (tui-test >= 0.1.0 + langfuse creds); ZIRO_E2E_LIVE=1 adds the live-web research flow
 uv run pytest tests/e2e/test_coding_agent.py -m e2e -n 4   # coding-agent regressions (-p + TUI); ZIRO_E2E_PROVIDERS=openrouter,OpenCode, ZIRO_E2E_REPEAT=N
 ZIRO_E2E_BIN=installed uv run pytest tests/e2e -m e2e   # same, against the installed `ziro` on PATH (default: this checkout via uv run)
 pytest tests/test_*_snapshots.py --snapshot-update   # regen SVG baselines after UI change — RUN ON LINUX (see UI snapshots)
@@ -82,7 +82,7 @@ docker compose up -d [searxng|pdf-sandbox] # PostgreSQL+pgvector (prod); optiona
 
 ## Evals
 
-`./scripts/eval-smoke.ps1 tui` drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively. Multi-turn goldens live in `.dataset_multiturn.json` and carry a `harness_turns[]` list (not `turns[]`, which is a real `ConversationalGolden` field the `-p` simulator seeds from). Set `ZIRO_EVAL_DATASET` to point the TUI tier at that dataset; the loader renames `harness_turns` to `turns`, drops the prose-only scenarios (no `input`, no turns) that only the `-p` path can drive, and the tier drives each turn on one resumed thread scoring per turn, so a HITL approval in turn 1 can gate an effect that turn 2 depends on.
+`./scripts/eval-smoke.ps1 tui` (`./scripts/eval-smoke.sh tui` on Linux/macOS; both are thin wrappers, the tiers live in `tests/evals/smoke.py`) drives the real TUI path with actual permission gating, recovers the trace from the checkpointer by pinned thread id, and scores deterministic cases first with the judge only on the residual. Three cheaper tiers (`tier0`/`tier1`/`tier2`) run offline re-scoring, sliced agent tests, or full sweep respectively. Multi-turn goldens live in `.dataset_multiturn.json` and carry a `harness_turns[]` list (not `turns[]`, which is a real `ConversationalGolden` field the `-p` simulator seeds from). Set `ZIRO_EVAL_DATASET` to point the TUI tier at that dataset; the loader renames `harness_turns` to `turns`, drops the prose-only scenarios (no `input`, no turns) that only the `-p` path can drive, and the tier drives each turn on one resumed thread scoring per turn, so a HITL approval in turn 1 can gate an effect that turn 2 depends on.
 
 ## Repo layout — two workspaces, never cross-import
 

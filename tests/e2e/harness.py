@@ -1,11 +1,11 @@
-"""Shared e2e harness: drive a real ziro TUI over a PTY (shell-use) and read back
+"""Shared e2e harness: drive a real ziro TUI over a PTY (tui-test) and read back
 langfuse traces. Every gotcha here was paid for by a red run during bring-up; the
 long comments are load-bearing, not decoration.
 
 SAME-PROJECT INVARIANT: the spawned ziro must log to the SAME langfuse project a
 human sees running `ziro` from the terminal, and the reader must query THAT project
 or it reads an empty one (0 generations). A terminal ziro uses the project .env
-(nothing shadows it). shell-use passes the test process's env to the child, and
+(nothing shadows it). tui-test passes the test process's env to the child, and
 ziro's load_dotenv never overrides an existing var, so any LANGFUSE_*/provider key
 exported into the test process would shadow .env and send traces elsewhere. Fix:
 hand the child an env with every .env-owned key stripped (CHILD_ENV) so .env is
@@ -42,7 +42,7 @@ import pytest
 if TYPE_CHECKING:
     from langfuse import Langfuse
 
-SES = "ziro-e2e"                      # shell-use PTY handle (NOT the ziro thread)
+SES = "ziro-e2e"                      # tui-test PTY handle (NOT the ziro thread)
 TURN_MS = "90000"                     # per-turn timeout (cold model warm is slow)
 EXPECT_NODES = {"input_guard", "agent"}   # stable movement nodes (route naming varies)
 # Raw think-tag spellings that must never reach the visible transcript (the
@@ -72,10 +72,10 @@ def _dotenv() -> dict[str, str]:
     return {k: v for k, v in dotenv_values(find_dotenv(usecwd=True)).items() if v}
 
 
-# Env handed to the shell-use child. The spawned ziro must behave exactly like a
+# Env handed to the tui-test child. The spawned ziro must behave exactly like a
 # terminal run: it has its OWN .env and must inherit nothing this process would
 # shadow it with. Strip every key .env defines (keep system essentials like PATH so
-# ziro can launch); shell-use passes this through to the child.
+# ziro can launch); tui-test passes this through to the child.
 CHILD_ENV = {k: v for k, v in os.environ.items() if k not in _dotenv()}
 
 
@@ -94,16 +94,16 @@ def reader_creds() -> tuple[str, str, str]:
     return pick("PUBLIC_KEY"), pick("SECRET_KEY"), pick("HOST") or "https://cloud.langfuse.com"
 
 
-requires_shelluse = pytest.mark.skipif(
-    shutil.which("shell-use") is None, reason="shell-use CLI not on PATH")
+requires_tuitest = pytest.mark.skipif(
+    shutil.which("tui-test") is None, reason="tui-test CLI not on PATH")
 requires_langfuse = pytest.mark.skipif(
     not all(reader_creds()[:2]), reason="langfuse creds unresolvable (.env / LANGFUSE_E2E_*)")
 
 
-def su(*args: str, check: bool = True,
-       cwd: str | None = None,
-       env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    """Run one shell-use verb against session SES. Defaults to CHILD_ENV, which makes the
+def tuitest(*args: str, check: bool = True,
+            cwd: str | None = None,
+            env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    """Run one tui-test verb against session SES. Defaults to CHILD_ENV, which makes the
     ziro child use its own .env (see module docstring). An isolated flow passes cwd (a tmp
     workspace) and env (isolated_env) so the child confines writes/shell there. encoding is
     pinned to UTF-8 with replace: the `text` screen dump carries box-drawing/ANSI bytes that
@@ -114,11 +114,11 @@ def su(*args: str, check: bool = True,
     if "--timeout" in args:
         wait_s = int(args[args.index("--timeout") + 1]) // 1000
     cp = subprocess.run(
-        ["shell-use", "--session", SES, *args],
+        ["tui-test", "--session", SES, *args],
         capture_output=True, encoding="utf-8", errors="replace", timeout=max(180, wait_s + 30),
         env=env if env is not None else CHILD_ENV, cwd=cwd)
     if check and cp.returncode != 0:
-        raise AssertionError(f"shell-use {args} -> {cp.returncode}\n{cp.stdout}\n{cp.stderr}")
+        raise AssertionError(f"tui-test {args} -> {cp.returncode}\n{cp.stdout}\n{cp.stderr}")
     return cp
 
 
@@ -176,11 +176,11 @@ class ZiroTUI:
         self.env = env
 
     def start(self) -> None:
-        # A shell-use daemon caches the env it started with, so drop any stale one to
+        # A tui-test daemon caches the env it started with, so drop any stale one to
         # force a fresh daemon (else the child could get old creds / cwd).
-        su("close", check=False)
-        su("daemon", "stop", "--session", SES, check=False)
-        # shell-use's run inherits cwd (passed explicitly for isolated flows), so ziro's
+        tuitest("close", check=False)
+        tuitest("daemon", "stop", "--session", SES, check=False)
+        # tui-test's run inherits cwd (passed explicitly for isolated flows), so ziro's
         # find_dotenv(usecwd=True) resolves .env at the project root for the smoke path.
         args = ["run", *ziro_cmd(), "--thread", self.thread]
         if self.user:
@@ -195,26 +195,26 @@ class ZiroTUI:
             # trusts its own tree), so its folder-trust prompt would block the
             # composer. Trusting our own repo for the run is safe.
             env = {**CHILD_ENV, "ZIRO_TRUST_ALL": "1"}
-        su(*args, cwd=str(self.cwd) if self.cwd else None, env=env)
-        su("wait", "text", "Enter to send", "--timeout", "30000")   # TUI drawn
+        tuitest(*args, cwd=str(self.cwd) if self.cwd else None, env=env)
+        tuitest("expect", "text", "Enter to send", "--timeout", "30000")   # TUI drawn
 
     def submit(self, prompt: str) -> None:
         """Fire a prompt without blocking on an answer -- artifact turns key completion on
         disk (poll_file), not the screen, so they submit then poll."""
-        su("submit", prompt)
+        tuitest("submit", prompt)
 
     def turn(self, prompt: str, answer: str, timeout_ms: str = TURN_MS) -> None:
         """Submit one prompt, block until `answer` shows on screen. `answer` MUST NOT
         be a substring of `prompt` (PROMPT-ECHO TRAP). It serializes turns. Shell-heavy
         turns need a larger timeout_ms (~240000)."""
         assert answer not in prompt, f"echo trap: {answer!r} is in the prompt"
-        su("submit", prompt)
+        tuitest("submit", prompt)
         # Anywhere on screen, `answer` can match text that is not this turn's
         # reply: a short number in the header's token counter ("21K / 988K"), or
         # an earlier turn's answer still visible. Either ended the wait early and
         # the next prompt landed mid-turn. So wait for the turn itself (busy
         # rises, then settles), and look for the answer only below this prompt.
-        su("wait", "text", "Ctrl+S to stop", "--timeout", "30000", check=False)
+        tuitest("expect", "text", "Ctrl+S to stop", "--timeout", "30000", check=False)
         self.wait_turn_done(timeout_ms)
         mark = prompt[:40]  # one screen line, so it survives the transcript's wrapping
         deadline = time.monotonic() + int(timeout_ms) / 1000
@@ -229,15 +229,15 @@ class ZiroTUI:
 
     def wait_text(self, text: str, timeout_ms: str = TURN_MS, *, negate: bool = False) -> None:
         """Block until `text` appears (or disappears, negate=True) on screen."""
-        args = ["wait", "text", text, "--timeout", timeout_ms]
+        args = ["expect", "text", text, "--timeout", timeout_ms]
         if negate:
             args.append("--not")
-        su(*args)
+        tuitest(*args)
 
     def press(self, *keys: str) -> None:
         """Send one or more key presses (e.g. 'Enter', 'Escape') to the TUI."""
         for k in keys:
-            su("press", k)
+            tuitest("key", "press", k)
 
     def wait_turn_done(self, timeout_ms: str = TURN_MS) -> None:
         """Block until the busy spinner clears -- its 'Ctrl+S to stop' suffix is present in
@@ -248,11 +248,11 @@ class ZiroTUI:
         while True:
             left = max(1000, int((deadline - time.monotonic()) * 1000))
             self.wait_text("Ctrl+S to stop", str(left), negate=True)
-            cp = su("wait", "text", "Ctrl+S to stop", "--timeout", "3000", check=False)
+            cp = tuitest("expect", "text", "Ctrl+S to stop", "--timeout", "3000", check=False)
             if cp.returncode == 1:  # timed out: stayed gone for the settle window
                 return
             if cp.returncode != 0:  # 2 = bad args, 3 = no session: not a finished turn
-                raise AssertionError(f"shell-use wait failed ({cp.returncode}): {cp.stderr.strip()}")
+                raise AssertionError(f"tui-test expect failed ({cp.returncode}): {cp.stderr.strip()}")
             if time.monotonic() >= deadline:
                 raise AssertionError(f"turn still busy after {timeout_ms}ms")
 
@@ -266,14 +266,16 @@ class ZiroTUI:
         self.wait_text("tool_permission: action required", timeout_ms)
         self.press("Escape")
 
-    def assert_tool_ran(self, name: str) -> None:
+    def assert_tool_ran(self, name: str, timeout_ms: str = TURN_MS) -> None:
         """The transcript shows a `⏺ <name>(` tool-start line (the ⏺ glyph never appears
-        in the user echo, so this is echo-proof)."""
-        assert f"⏺ {name}(" in self.screen(), f"no tool-start line for {name!r} on screen"
+        in the user echo, so this is echo-proof). Polls: callers gate on an earlier step
+        (a file write), and the tool may start only after it."""
+        cp = tuitest("expect", "text", f"⏺ {name}(", "--timeout", timeout_ms, check=False)
+        assert cp.returncode == 0, f"no tool-start line for {name!r} on screen"
 
     def screen(self) -> str:
         """Current visible terminal text (the just-rendered transcript tail)."""
-        return su("text").stdout
+        return tuitest("text").stdout
 
     def assert_clean(self) -> None:
         """The visible transcript must carry no raw think tag (turn_stream strip)."""
@@ -283,12 +285,12 @@ class ZiroTUI:
 
     def settle(self, seconds: float = 5.0) -> None:
         """Let the last turn settle and its spans flush BEFORE /quit kills the child."""
-        su("wait", "idle", "--timeout", TURN_MS)
+        tuitest("wait", "idle", "--timeout", TURN_MS)
         time.sleep(seconds)
 
     def stop(self) -> None:
-        su("submit", "/quit", check=False)
-        su("close", check=False)
+        tuitest("submit", "/quit", check=False)
+        tuitest("close", check=False)
 
 
 def _observations_where(lf: "Langfuse", column: str, value: str, since: datetime) -> list:
