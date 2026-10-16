@@ -311,16 +311,18 @@ Two resolution paths:
 
 ### 4.1 Discovery modes (`skill_discovery`)
 
-| Mode | Prompt | Skill tools |
+| Mode | What the model is told (via the context channel, 4.3) | Skill tools |
 |---|---|---|
-| `legacy` (default) | today's `BASE_SYSTEM` byte for byte, no skills block | today's: registered under `rag`, core-bound only if the profile's tool policy lists them |
-| `catalog` | skills block + catalog wording | core-bound `load_skill`, `load_skill_ref` |
-| `search` | one line + search wording | core-bound `search_skills`, `load_skill`, `load_skill_ref` |
-| `auto` | `catalog` when the catalog has ≤ `skill_catalog_limits[0]` skills and renders to ≤ `[1]` chars, else `search` | as resolved |
+| `legacy` (default) | nothing new; today's `BASE_SYSTEM` byte for byte | today's: registered under `rag`, core-bound only if the profile's tool policy lists them |
+| `catalog` | the catalog: `- <id>: <description>` per skill, sorted by id, descriptions cut to 200 chars | core-bound `search_skills`, `load_skill`, `load_skill_ref` |
+| `search` | one line: "N skills available; call search_skills before producing any artifact" | same three |
+| `auto` | `catalog` when the catalog has ≤ `skill_catalog_limits[0]` skills and renders to ≤ `[1]` chars, else `search` | same three |
 
-In any non-legacy mode an empty library resolves to **none**: no skills block,
-no skill tools, and the "Skills first" text omitted. `none` is derived, not a
-value the host passes. `auto` is re-evaluated when `version()` changes.
+In non-legacy modes the three skill tools are **always** bound, whatever the
+mode resolves to and even while the library is empty, so the tool schema never
+changes when `auto` flips or skills come and go. Only the context-channel text
+changes; an empty library is announced as "no skills available". `auto` is
+re-evaluated when `version()` changes.
 
 The CLI stays on `legacy`. Moving it to `auto` is a separate later change with
 its own reviewed golden prompt diff.
@@ -334,35 +336,46 @@ its own reviewed golden prompt diff.
   gap where `create_agent` agents reach skill tools only through `load_tools`
   (`graph/graph.py:369-376`).
 
-### 4.3 Prompt assembly and cache stability
+### 4.3 Catalog delivery: the context channel, not `BASE_SYSTEM`
 
-`BASE_SYSTEM` (`graph/nodes.py`) formats per-turn content in place:
-`{project_instructions}` (line 90), `{project_memory}` (line 91) and
-`{memories}` (line 93). Changes, all no-ops under `legacy`:
+The catalog is **not** placed in the system prompt. `BASE_SYSTEM` is rebuilt
+on every model call today (`graph/nodes.py:355-425`), so a catalog there could
+change between two steps of one turn and would invalidate the prompt cache for
+the whole history on every change.
 
-- New `{skills_block}` placeholder placed **before** `{project_instructions}`,
-  so it sits in the stable prefix ahead of per-turn churn. Under `legacy` and
-  `none` it renders as the empty string and the template is arranged so the
-  output is byte-identical to today (checked by the golden test).
-- The core-tools bullets (lines 71-74) and the "Skills first" paragraph
-  (line 83) become mode-aware: `legacy` keeps today's text, `catalog`
-  mentions `load_skill` and not `search_skills`, `search` mentions both,
-  `none` drops skill tools and the paragraph.
-- The block is rendered from the library in the run config (so a scoped
-  child renders its own view) and cached on
-  `(library.token, library.version(), active_plugin_ids, resolved_mode, skill_catalog_limits)`.
-  It is stable for a given library, version, thread plugin state and mode; a
-  plugin toggle or a source change costs one prefix-cache miss.
-- Every `BASE_SYSTEM.format` call site passes `skills_block`: the per-turn
-  prompt (`graph/nodes.py:412`) and `base_system_tokens`
-  (`graph/graph.py:112-121`), which also adds the block's token estimate so
-  compaction triggers stay accurate. Under `legacy` both pass `""`; the golden
-  test covers both formatters.
+Instead the catalog is delivered by the **context channel**, a separate
+subsystem specified in `2026-10-16-context-channel-design.md` (Claude Code /
+Codex style: static system prompt, a session-start context message, and
+change messages appended only at turn start). This spec only defines what the
+skills side hands to it:
+
+- `SkillLibrary.context_snapshot(view, mode, limits, active_plugin_ids) -> SkillsSnapshot`,
+  a frozen value: `version`, resolved mode, the rendered text (4.1 table),
+  and the set of skill ids. Rendered from the run-config library, so a scoped
+  child gets its own view.
+- `SkillsSnapshot.diff(previous) -> str | None`: change text ("skills added:
+  x; removed: y", or the full text if the mode flipped), `None` when nothing
+  changed.
+- **Turn pinning.** The context channel takes one snapshot per user turn, at
+  the turn's first model call, and stores its version in graph state. Skill
+  tools for the rest of the turn resolve against that pinned snapshot:
+  `load_skill(x)` for an id in the snapshot that has since been removed
+  returns "skill 'x' was removed after this turn started"; a skill added
+  mid-turn appears from the next turn. So nothing changes mid-turn.
+
+Non-legacy `BASE_SYSTEM` is built once per agent with neutral skills wording
+("Skills are listed in the skills context; load one with load_skill before
+producing an artifact"). It does not depend on the resolved mode, because the
+tool set is fixed (4.1).
+
+**Dependency.** `catalog`, `search` and `auto` ship only once the context
+channel exists (Plan B step 4 waits for it). Plan A and `legacy` have no
+dependency on it.
 
 ### 4.4 Scoping and plugin toggles
 
 A scoped child sees only its filtered view in catalog and search. Per-thread
-disabled plugin skills are dropped at prompt build and from tool results
+disabled plugin skills are dropped from the snapshot (4.3) and from tool results
 (today's `_filter_plugin_skills` semantics), applying only to `origin ==
 "plugin"` entries.
 
@@ -498,8 +511,12 @@ Unit (`packages/ziro-core/tests`):
   grant allows it; read-only MCP ask-gated tool passes; withheld tools
   reported and marked in the spawn menu. Golden test: shipped parent/child
   pairs lose no tools.
-- Modes: `auto` thresholds, `none` on empty library, catalog byte-stable for a
-  fixed `(version, plugins)`, re-resolution on growth.
+- Modes: `auto` thresholds; empty library still binds the three tools and
+  renders "no skills available"; snapshot text byte-stable for a fixed
+  `(version, plugins, mode)`; `diff()` returns `None` when unchanged and the
+  added/removed ids otherwise; re-resolution on growth.
+- Turn pinning: a skill removed mid-turn gives the "removed after this turn
+  started" error; a skill added mid-turn is absent until the next turn.
 - Golden back-compat: system prompt (both `BASE_SYSTEM.format` call sites)
   and core tool names for the CLI default profile and bare `create_agent()`,
   compared against a fixture recorded from master and committed in step 1
@@ -535,7 +552,9 @@ Nothing user-visible changes.
 
 3. Permission ceiling at spawn (5.3), `SpawnCeiling`, menu marking.
 4. `create_agent`/`AgentSpec` arguments, discovery modes, `load_skill`,
-   `{skills_block}` placeholder, mode-aware prompt text.
+   `SkillsSnapshot`, turn pinning, neutral non-legacy `BASE_SYSTEM` wording.
+   **Blocked on the context channel** (4.3); steps 3 and 5 are not, and can
+   land first.
 5. Queue split paths and `Agent.submit` (3.2).
 6. Docs: `docs/subagents.md`, the code-first agent config docs, and the
    `configuring-ziro-agents` skill gain an "Embedding ziro-core" section.
@@ -572,6 +591,15 @@ use.
 | N6 wrapper return types | `index()` / `stats()` legacy adapters; disk-backed `path` asserted (2.2, 2.4) |
 | N7 trust gate mechanism | stated: sources never read gated files; ceiling contains definitions (5.4) |
 | N8 host submit path | `Agent.submit`, `QueuedJob.host_handle` (3.2) |
-| N9 format call sites | both formatters pass `skills_block` (4.3) |
+| N9 format call sites | superseded: no `{skills_block}`, `BASE_SYSTEM` untouched by skills (4.3) |
 | N10-N14 | fixed inline (2.1.1, 2.2, 3.2, 4.3, 4.5, 6) |
+
+## Appendix: design change 2026-10-16
+
+User review question: a catalog in `BASE_SYSTEM` can change between two model
+calls of one turn, since the system prompt is rebuilt on every call. Decision:
+drop `{skills_block}`; deliver the catalog through a separate context-channel
+subsystem (own spec) with per-turn snapshot pinning; bind a fixed skill tool
+set in non-legacy modes so the schema never changes. N2 (block cache key) is
+replaced by `SkillsSnapshot`.
 | Plan split | two plans under one spec (7) |
