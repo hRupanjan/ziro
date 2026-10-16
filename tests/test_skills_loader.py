@@ -8,6 +8,8 @@ index over those documents, cached in memory by the library's fingerprint.
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from pathlib import Path
 
 import pytest
@@ -82,6 +84,28 @@ def test_collect_skips_missing_roots(tmp_path: Path):
     _make_skill(real, "a", "x")
     skill_docs = collect_skill_documents([tmp_path / "nope", real])
     assert [d.metadata["skill_name"] for d in skill_docs] == ["a"]
+
+
+def test_explicit_root_library_creation_is_locked(tmp_path: Path, monkeypatch):
+    import ziro.skills.loader as loader
+    import ziro.sources as sources
+
+    entered, release = Event(), Event()
+    real_library = sources.SkillLibrary
+
+    def slow_library(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        return real_library(*args, **kwargs)
+
+    monkeypatch.setattr(sources, "SkillLibrary", slow_library)
+    roots = [tmp_path]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(loader._library, roots)
+        assert entered.wait(2)
+        second = pool.submit(loader._library, roots)
+        release.set()
+        assert first.result() is second.result()
 
 
 # --- F40: staleness fingerprint --------------------------------------------

@@ -70,6 +70,7 @@ class SubagentLibrary:
     specs: tuple[AgentSpec, ...]
     _root: SubagentLibrary
     _entries: dict[str, tuple[AgentMeta, Source, Path | None, dict[str, object], str]]
+    _spec_metas: dict[str, AgentMeta]
 
     def __init__(self, sources: Sequence[Source], specs: Sequence[AgentSpec] = (), *, max_entries: int = 500) -> None:
         self.sources = tuple(sources)
@@ -81,6 +82,7 @@ class SubagentLibrary:
         self._source_versions: dict[int, str] = {}
         self._source_entries: dict[int, dict[str, tuple[AgentMeta, Source, Path | None, dict[str, object], str]]] = {}
         self._entries = {}
+        self._spec_metas = {}
         self._diagnostics: list[Diagnostic] = []
 
     def _read_source(self, source: Source, diagnostics: list[Diagnostic]) -> dict[str, tuple[AgentMeta, Source, Path | None, dict[str, object], str]]:
@@ -168,6 +170,7 @@ class SubagentLibrary:
             for agent_id in spec_profiles:
                 merged.pop(agent_id, None)
             self._entries = merged
+            self._spec_metas = spec_metas
             self._diagnostics = diagnostics
 
     @staticmethod
@@ -178,10 +181,7 @@ class SubagentLibrary:
 
     def catalog(self, include_disabled: bool = True) -> list[AgentMeta]:
         self._refresh()
-        from ziro.profiles.spec_profile import _slug
-
-        specs = [AgentMeta(_slug(spec.name), spec.name, "", True, "spec", "host", None) for spec in self.specs]
-        metas = specs + [entry[0] for entry in self._entries.values()]
+        metas = list(self._spec_metas.values()) + [entry[0] for entry in self._entries.values()]
         return [meta for meta in metas if include_disabled or meta.enabled]
 
     def profile(self, agent_id: str) -> ProfileLike:
@@ -195,7 +195,7 @@ class SubagentLibrary:
                 return self._spec_profile(spec)
         entry = self._entries.get(agent_id)
         if entry is None:
-            ids = ", ".join(meta.agent_id for meta in self.catalog(include_disabled=False)) or "(none)"
+            ids = ", ".join(meta.agent_id for meta in self.catalog()) or "(none)"
             raise ValueError(f"Unknown subagent '{agent_id}'. Available: {ids}")
         meta, _, path, frontmatter, body = entry
         if path is not None:

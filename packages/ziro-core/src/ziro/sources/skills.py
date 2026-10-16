@@ -115,9 +115,9 @@ class SkillLibrary:
                 root._merged = merged
             if rebuilt or force or first_build:
                 root._diagnostics = diagnostics
-            elif diagnostics:
-                root._diagnostics.extend(diagnostics)
-        return rebuilt or force
+            else:
+                root._diagnostics.extend(item for item in diagnostics if item not in root._diagnostics)
+        return rebuilt or force or first_build
 
     def _read_source(self, source: Source, diagnostics: list[Diagnostic]) -> dict[str, tuple[SkillMeta, str, Source]]:
         from ziro.core.agent_md import parse_agent_md_text
@@ -225,7 +225,7 @@ class SkillLibrary:
                 root._scopes[requested] = SkillLibrary(root.sources, _root=root, _scope=requested)
             return root._scopes[requested]
 
-    def _build_index(self):
+    def _build_index(self) -> BM25Index[Document]:
         from langchain_text_splitters import RecursiveCharacterTextSplitter
         from ziro.rag.lexical import BM25Index
 
@@ -235,7 +235,7 @@ class SkillLibrary:
         chunks = RecursiveCharacterTextSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP).split_documents(docs)
         return BM25Index(chunks, [f"{doc.metadata.get('skill_name', '')} {doc.page_content}" for doc in chunks])
 
-    def index(self):
+    def index(self) -> BM25Index[Document]:
         self._visible()
         root = self._root_lib()
         if root._index is None:

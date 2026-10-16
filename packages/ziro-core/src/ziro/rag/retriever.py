@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 
 from langchain_community.vectorstores import VectorStore
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import InjectedToolArg, tool
+from langchain_core.tools import BaseTool, InjectedToolArg, tool
 from loguru import logger
 
 from ziro.core import config
@@ -303,7 +303,7 @@ def make_rag_tools() -> list:
     return [search_rag, *make_skill_tools()]
 
 
-def make_skill_tools() -> list:
+def make_skill_tools() -> list[BaseTool]:
     @tool
     def search_skills(query: str, config: Annotated[RunnableConfig, InjectedToolArg]) -> str:
         """Search the skills library for task-specific instructions and capabilities."""
@@ -342,7 +342,13 @@ def make_skill_tools() -> list:
 
     @tool
     def load_skill_ref(skill_name: str, filename: str, config: Annotated[RunnableConfig, InjectedToolArg]) -> str:
-        """Load a specific reference or script file from a skill on demand."""
+        """Load a specific reference or script file from a skill on demand.
+
+        ``filename`` is a name or path exactly as search_skills() listed it: a bare
+        name for a file next to SKILL.md or in references/ or scripts/, else its
+        path from the skill folder (e.g. 'reference/components.md').
+        Only load file(s) relevant to current task step.
+        """
         from ziro.sources.base import UnsafePathError
 
         library = _skill_library(config)

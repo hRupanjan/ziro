@@ -761,16 +761,6 @@ def _load_subagent_md(md_path: Path) -> AgentProfile:
     return subagent_profile(subagent_id_from_path(md_path), frontmatter, agent_md_path=md_path)
 
 
-def _load_plugin_subagent_md(agent_id: str, md_path: Path) -> AgentProfile:
-    """Build a spawn-only ``AgentProfile`` from an enabled plugin's ``agents/*.md``
-    (F33.2). Like ``_load_subagent_md`` but the id is supplied (namespaced
-    ``<plugin>:<agent>``) since the file is a plain ``.md``, not ``<id>.agent.md``."""
-    from ziro.core.agent_md import parse_agent_md
-
-    frontmatter, _ = parse_agent_md(md_path)
-    return subagent_profile(agent_id, frontmatter, agent_md_path=md_path)
-
-
 def all_subagent_profiles() -> list[AgentProfile]:
     """Every ``.subagents/*.agent.md`` across layers (project → user → bundled),
     plus enabled plugins' ``agents/*.md`` (F33.2), deduped by id. Native subagents
@@ -800,7 +790,7 @@ def _subagent_md_entries(*, plugins: bool = True) -> list[tuple[str, Path, "Orig
         try:
             from ziro.plugins import discovery
 
-            plugin_specs = discovery.enabled_plugin_agent_specs() if discovery._REGISTRY is not None else []
+            plugin_specs = discovery.enabled_plugin_agent_specs()
             for sid, path in plugin_specs:
                 if sid not in seen:
                     seen.add(sid)

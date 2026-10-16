@@ -91,8 +91,18 @@ def test_last_good_snapshot():
     finally:
         logger.remove(sink)
     assert warnings
+    diagnostics_before = len(lib.diagnostics())
+    for _ in range(4):
+        lib.diagnostics()
+    assert len(lib.diagnostics()) == diagnostics_before
     cold = SkillLibrary([_Flaky(_src({"a": "x"}), broken=True)])
     assert cold.catalog() == [] and cold.diagnostics()
+
+
+def test_empty_library_first_refresh_reports_build():
+    lib = SkillLibrary([])
+    assert lib.refresh() is True
+    assert lib.refresh() is False
 
 
 def test_ref_extensions_isolated_from_ambient_settings(tmp_path, monkeypatch):

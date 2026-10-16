@@ -21,6 +21,19 @@ def test_text_backed_profile():
         lib.profile("nope")
 
 
+def test_spec_catalog_uses_profile_metadata_and_unknown_lists_disabled():
+    lib = SubagentLibrary(
+        [MappingSource({"agents/off.agent.md": "---\nenabled: false\n---\noff"}, id="disk")],
+        specs=[AgentSpec(name="Visible", description="spec description")],
+    )
+    assert [(meta.agent_id, meta.description, meta.enabled) for meta in lib.catalog()] == [
+        ("visible", "spec description", True), ("off", "", False)
+    ]
+    assert [meta.agent_id for meta in lib.catalog(include_disabled=False)] == ["visible"]
+    with pytest.raises(ValueError, match="Available: visible, off"):
+        lib.profile("missing")
+
+
 def test_directory_definition_stays_disk_backed(tmp_path):
     (tmp_path / "h.agent.md").write_text(HELPER, encoding="utf-8")
     p = SubagentLibrary([DirectorySource(tmp_path, layout="agents")]).profile("h")

@@ -14,6 +14,7 @@ search behind it; see ``ziro/rag/lexical.py``.
 
 import hashlib
 import os
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -109,6 +110,7 @@ def skills_fingerprint(roots: list[str | Path]) -> str:
 
 _roots_key: tuple[str, ...] | None = None
 _roots_library: "SkillLibrary | None" = None
+_roots_lock = threading.Lock()
 
 
 def _library(roots: list[str | Path] | None = None) -> "SkillLibrary":
@@ -121,11 +123,12 @@ def _library(roots: list[str | Path] | None = None) -> "SkillLibrary":
         return default_skill_library()
     global _roots_key, _roots_library
     key = tuple(str(root) for root in roots)
-    if key != _roots_key:
-        _roots_key = key
-        _roots_library = SkillLibrary([DirectorySource(root, layout="skills") for root in roots])
-    assert _roots_library is not None
-    return _roots_library
+    with _roots_lock:
+        if key != _roots_key:
+            _roots_key = key
+            _roots_library = SkillLibrary([DirectorySource(root, layout="skills") for root in roots])
+        assert _roots_library is not None
+        return _roots_library
 
 
 def skills_index(roots: list[str | Path] | None = None) -> "BM25Index[Document]":
