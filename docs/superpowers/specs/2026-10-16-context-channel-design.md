@@ -92,11 +92,21 @@ Built-in providers:
 `create_agent(context=[...])` adds host providers; a host provider with the
 same `key` as a built-in replaces it. Returning `None` omits the section.
 
-**Subagents.** `agents_md` and `mode` return `None` when
-`configurable["subagent_depth"] >= 1`, keeping today's gate
-(`graph/nodes.py:385-410`: children never inherit the parent workspace's
-instructions or mode note). `memory`, `todos` and `skills` render the child's
-own view (3.9).
+**Subagents (Claude Code parity).** A child gets AGENTS.md by default, like a
+Claude Code subagent gets CLAUDE.md. This drops today's gate
+(`graph/nodes.py:385-391`). A child profile opts out with `omit_agents_md: true`
+in its `*.agent.md` frontmatter (Claude Code's `omitClaudeMd`); a new
+`AgentProfile.omit_agents_md: bool = False` field carries it, and the
+orchestrator threads it into the child config as
+`configurable["omit_agents_md"]` beside `scoped_skills`. The built-in `scout`
+sets it (the Explore equivalent: read-only, cheap). The `agents_md` provider
+returns `None` when that key is true, or when `AgentsMdConfig.enabled` is
+false.
+
+`mode` still returns `None` when `subagent_depth >= 1`: in Claude Code a child
+inherits the parent's permission mode but not plan mode's instructions, and
+ziro's `resolve_spec` already forces passthrough for children. `memory`,
+`todos` and `skills` render the child's own view (3.9).
 
 #### 2.1.1 The `skills` provider
 
@@ -435,7 +445,8 @@ A child runs a fresh thread and gets a FULL message from its own providers.
 - **Reads:** `user` and its own `agent` scope (child agent id). No
   `project` scope, matching today's gate (`_project_memory_block` returns
   nothing for subagents, `graph/nodes.py:119-122`).
-- **Context:** no `agents_md` or `mode` section (2.1).
+- **Context:** `agents_md` unless the profile sets `omit_agents_md`; no
+  `mode` section (2.1).
 - **Writes:** only its own `agent` scope, unless the child profile sets
   `memory.write_scopes`.
 - **Extraction:** off for children by default; the parent's extractor sees the
@@ -514,7 +525,9 @@ Context node:
   the changed key, FULL on owner switch, mid-turn reset re-sends with provider
   call count 0, compaction at turn entry still calls providers and gets FULL
   with fresh pins);
-- subagent depth >= 1: no `agents_md` or `mode` section;
+- subagent depth >= 1: `agents_md` present, no `mode` section;
+  `omit_agents_md: true` (and the built-in `scout`) gets no `agents_md`;
+  frontmatter parses the field, default false;
 - mid-turn pinning: a provider changes between tool calls, no new message;
 - ordering by `order`; host provider replaces built-in by `key`;
 - every failure row in 4.1;
@@ -564,7 +577,7 @@ the new `MemoryConfig` fields.
 | plan | scope | visible change |
 |---|---|---|
 | C1 interfaces | `ContextProvider`, `MemoryProvider`, types, async helper, resolver, `ZiroMemoryProvider` over current stores; `reflect_memory` calls `maintain` via the resolver | flavour bug fix only |
-| C2 channel | `context` node, state fields, built-in providers, static `BASE_SYSTEM`, compaction reset, `prepare_for_model` merge, render filter | prompt layout; unblocks sources Plan B step 4 |
+| C2 channel | `context` node, state fields, built-in providers (incl. child AGENTS.md + `omit_agents_md`), static `BASE_SYSTEM`, compaction reset, `prepare_for_model` merge, render filter | prompt layout; unblocks sources Plan B step 4 |
 | C3 memory surface | four tools, scope-qualified ids, secret check, subagent scopes, `/memory` rewrite, `create_agent(memory=provider)` | new tools |
 | C4 extraction | extractor, registry and drain points, pre-compaction hook, `extract_cursor` | extracted memories |
 
@@ -611,3 +624,12 @@ accepted; claims checked against the code before applying.
 
 Behaviour change vs the approved section 3: subagents no longer read the
 `project` scope (keeps today's gate).
+
+## Appendix: design change 2026-10-16, Claude Code subagent parity
+
+Checked against the Claude Code sub-agents docs: subagents load the full
+CLAUDE.md hierarchy by default; Explore and Plan skip it, and a custom agent
+opts out with `omitClaudeMd`. The parent's auto memory is not loaded; per-agent
+memory is separate (our `agent` scope). Finding 8's AGENTS.md half is reversed:
+children now get AGENTS.md by default, with `omit_agents_md` as the opt-out
+(2.1). The mode and `project` scope gates stand.
