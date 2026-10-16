@@ -109,3 +109,20 @@
 - `uv run ziro schema --check`: up to date, exit 0.
 - `tests/test_embeddable_sources_golden.py`: **2 passed**. Fixture was not re-recorded.
 - Review-fix commits: `5db83b2`, `c69f428`, `a63d48f`. The log is committed separately as the final review-fix commit.
+
+## C1 review fixes
+
+### Dispositions
+
+- #1 Fixed in `35b6dc0`: the reflection node runs synchronous `active_count` through `ziro.core.aio.call`; the regression confirms store search runs off the event-loop thread.
+- #2 Fixed in `35b6dc0`: `all_flavours()` skips dot- and underscore-prefixed directories while `load_flavour()` continues rejecting reserved names. Regression covers `_ws` discovery.
+- #3 Fixed in `35b6dc0`: removed the unused `mem_scope` local and its stale comment.
+- #4 Record only for C3: M1 remains because reflection overwrites `source` with `reflection`, then `MemoryRecord.from_item()` only preserves `agent`, `extractor`, and `import`, normalizing provenance to `agent`. C3 should retain existing provenance when maintaining a record. M2 remains because `save_memory` reports success after `save_sync` rejects a draft; C3 reworks this tool. Updated the stale `MemoryRecord.source` comment to list current persisted values.
+
+### Gates
+
+- Focused review regressions: **2 passed**; `tests/test_memory_reflection.py` + `tests/test_flavours.py`: **43 passed**.
+- `env -u NO_COLOR uv run pytest tests -n 4 -q -m "not e2e" -p no:cacheprovider`: exit 0; baseline failure file is empty, **0 new failures**.
+- `uv run mypy .`: exit 0.
+- `uv run ziro schema --check`: exit 0, schemas up to date.
+- Review-fix commits: `35b6dc0`; this log is committed with the final review-fix commit.
