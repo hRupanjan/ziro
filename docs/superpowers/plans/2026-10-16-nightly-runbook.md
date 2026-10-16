@@ -54,7 +54,7 @@ file and run `comm -13 .nightly/baseline-failures.txt <that file>`; any printed
 line is a new failure.
 
 Every full-suite run in this runbook and in the plans uses `-m "not e2e"`:
-`tests/e2e` drives real models whenever the shell-use CLI and `LANGFUSE_*`
+`tests/e2e` drives real models whenever the tui-test CLI and `LANGFUSE_*`
 credentials are present, which is a networked, paid run.
 
 ## Execution
