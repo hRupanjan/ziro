@@ -43,6 +43,9 @@ _WS_ROOT = _REPO / ".eval_workspace" if _ISOLATE else _REPO
 # repo .gitignore can list .eval_workspace/ safely.
 _WS = _WS_ROOT / "eval_ws"
 _WS_FIXTURE = Path(__file__).with_name("fixtures") / "eval_ws"
+# tui-test keeps `expect snapshot` baselines in <client cwd>/__snapshots__ and silently
+# records (and passes) a missing one, so pin the cwd to keep them in one committed place.
+_SNAP_DIR = Path(__file__).parent
 
 # Anchors. The input-box hint "Enter to send" is ALWAYS on screen while the TUI
 # is up, even mid-run, so it marks "TUI ready for input", NOT "turn done". The
@@ -93,10 +96,11 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def _tuitest(*args: str, check: bool = True, extra_env: dict[str, str] | None = None) -> int:
+def _tuitest(*args: str, check: bool = True, extra_env: dict[str, str] | None = None,
+             cwd: Path | None = None) -> int:
     return subprocess.run(
         ["tui-test", "--session", _SESSION, *args],
-        check=check, env={**_child_env(), **(extra_env or {})},
+        check=check, env={**_child_env(), **(extra_env or {})}, cwd=cwd,
     ).returncode
 
 
@@ -268,7 +272,8 @@ def _drive_turn(turn: dict, tid: str) -> dict:
         _busy_cleared(done_ms)
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
-        row["snapshot_ok"] = _tuitest("expect", "snapshot", snap, check=False) == 0
+        row["snapshot_ok"] = _tuitest("expect", "snapshot", snap, check=False,
+                                      cwd=_SNAP_DIR) == 0
     row["files"] = _capture(turn.get("expect_files"), tid)
     if before is not None:
         row["new_files"] = sorted(_snapshot(tid) - before)

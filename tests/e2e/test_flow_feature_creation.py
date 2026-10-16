@@ -49,7 +49,7 @@ def test_feature_creation_flow(ziro_iso, ws):
         f"Write test_calc.py using plain asserts, then run it with: python test_calc.py")
     poll_file(ws / "calc.py", contains=[t1], timeout_s=240)   # write happened
     poll_file(ws / "test_calc.py", timeout_s=240)             # tests exist
-    tui.assert_tool_ran("run_shell")                          # tests ran
+    tui.assert_tool_ran("run_shell", SHELL_TURN_MS)           # tests ran (after the write)
     tui.wait_turn_done(SHELL_TURN_MS)
     tui.assert_clean()
 

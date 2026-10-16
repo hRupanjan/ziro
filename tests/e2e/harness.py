@@ -266,10 +266,12 @@ class ZiroTUI:
         self.wait_text("tool_permission: action required", timeout_ms)
         self.press("Escape")
 
-    def assert_tool_ran(self, name: str) -> None:
+    def assert_tool_ran(self, name: str, timeout_ms: str = TURN_MS) -> None:
         """The transcript shows a `⏺ <name>(` tool-start line (the ⏺ glyph never appears
-        in the user echo, so this is echo-proof)."""
-        assert f"⏺ {name}(" in self.screen(), f"no tool-start line for {name!r} on screen"
+        in the user echo, so this is echo-proof). Polls: callers gate on an earlier step
+        (a file write), and the tool may start only after it."""
+        cp = tuitest("expect", "text", f"⏺ {name}(", "--timeout", timeout_ms, check=False)
+        assert cp.returncode == 0, f"no tool-start line for {name!r} on screen"
 
     def screen(self) -> str:
         """Current visible terminal text (the just-rendered transcript tail)."""

@@ -666,7 +666,8 @@
    "tmp://*"
   ],
   "timeout": 300,
-  "recursion_limit": 40
+  "recursion_limit": 40,
+  "max_tool_calls": 24
  },
  {
   "id": "doc_pdf_create",
@@ -701,7 +702,8 @@
    "tmp://*"
   ],
   "timeout": 300,
-  "recursion_limit": 40
+  "recursion_limit": 40,
+  "max_tool_calls": 24
  },
  {
   "id": "doc_docx_create",
@@ -734,7 +736,8 @@
    "tmp://*"
   ],
   "timeout": 300,
-  "recursion_limit": 40
+  "recursion_limit": 40,
+  "max_tool_calls": 24
  },
  {
   "id": "mt_doc_pdf_roundtrip",
@@ -763,7 +766,8 @@
      "eval_ws/out/total.pdf",
      "tmp://*"
     ],
-    "timeout": 300
+    "timeout": 300,
+    "max_tool_calls": 24
    },
    {
     "input": "Now open eval_ws/out/total.pdf and tell me the number it states.",
