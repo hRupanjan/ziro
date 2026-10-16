@@ -119,7 +119,7 @@ def test_secret_inside_long_body():
 - Consumes: `looks_like_secret` (Task 1), `MemoryDraft` (C1).
 - Produces: `validate_draft(draft: MemoryDraft, *, max_body_chars: int) -> str | None` (the reject reason, or `None` when valid). Checks in this order: lengths, control characters, secret over `title`, `description` and `body`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 def D(**kw): return MemoryDraft(**{"title": "t", "description": "d", "body": "b", **kw})
@@ -143,10 +143,10 @@ def test_body_limit_follows_config():
     assert validate_draft(D(body="x" * 11), max_body_chars=10) == "body longer than 10 characters"
 ```
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_validation.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError`).
-- [ ] **Step 3: Implement** `validate_draft` with the exact reason strings above (`f"body longer than {max_body_chars} characters"`).
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): validate drafts before save` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_validation.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError`).
+- [x] **Step 3: Implement** `validate_draft` with the exact reason strings above (`f"body longer than {max_body_chars} characters"`).
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): validate drafts before save` (trailer).
 
 ### Task 3: Write scopes and the subagent write ceiling
 
