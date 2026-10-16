@@ -3,10 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
+import time
 from pathlib import Path
 from typing import Literal, Mapping
 
-from ziro.sources.base import SKIP_DIRS, UnsafePathError, check_rel_path
+from langgraph.store.base import BaseStore
+
+from ziro.sources.base import Diagnostic, SKIP_DIRS, UnsafePathError, check_rel_path
 
 
 class DirectorySource:
@@ -111,3 +115,81 @@ class MappingSource:
 
     def version(self) -> str:
         return self._version
+
+
+class StoreSource:
+    def __init__(self, store: BaseStore, namespace: tuple[str, ...], ttl: float = 5.0, *, id: str | None = None) -> None:
+        self.store = store
+        self.namespace = namespace
+        self.ttl = ttl
+        self.id = id or "store:" + "/".join(namespace)
+        self._lock = threading.RLock()
+        self._expires = 0.0
+        self._version = ""
+        self._namespaces: dict[str, tuple[str, ...]] = {}
+        self._diagnostics: list[Diagnostic] = []
+
+    @staticmethod
+    def put(store: BaseStore, namespace: tuple[str, ...], path: str, text: str) -> None:
+        store.put(namespace, check_rel_path(path), {"text": text})
+
+    def _list(self) -> list[tuple[str, tuple[str, ...], object, object]]:
+        items: list[tuple[str, tuple[str, ...], object, object]] = []
+        offset = 0
+        while True:
+            page = self.store.search(self.namespace, limit=100, offset=offset)
+            for item in page:
+                items.append((item.key, item.namespace, item.value, item.updated_at))
+            if len(page) < 100:
+                break
+            offset += len(page)
+        return items
+
+    def _refresh(self) -> None:
+        if time.monotonic() < self._expires:
+            return
+        with self._lock:
+            if time.monotonic() < self._expires:
+                return
+            items = self._list()
+            items.sort(key=lambda item: (item[0], item[1]))
+            self._namespaces = {}
+            self._diagnostics = []
+            versions: list[tuple[str, str]] = []
+            for key, item_ns, value, updated in items:
+                try:
+                    check_rel_path(key)
+                except UnsafePathError:
+                    continue
+                if key not in self._namespaces:
+                    self._namespaces[key] = item_ns
+                if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+                    self._diagnostics.append(Diagnostic(self.id, key, "value has no str 'text'"))
+                    continue
+                versions.append((key, updated.isoformat() if hasattr(updated, "isoformat") else str(updated)))
+            self._version = hashlib.sha256(json.dumps(sorted(versions)).encode()).hexdigest()
+            self._expires = time.monotonic() + self.ttl
+
+    def files(self, prefix: str) -> list[str]:
+        self._refresh()
+        return sorted(key for key in self._namespaces if key.startswith(prefix) and key not in {d.path for d in self._diagnostics})
+
+    def read(self, path: str) -> str:
+        check_rel_path(path)
+        self._refresh()
+        namespace = self._namespaces.get(path)
+        if namespace is None:
+            raise FileNotFoundError(path)
+        item = self.store.get(namespace, path)
+        value = item.value if item is not None else None
+        if not isinstance(value, dict) or not isinstance(value.get("text"), str):
+            raise FileNotFoundError(path)
+        return value["text"]
+
+    def version(self) -> str:
+        self._refresh()
+        return self._version
+
+    def diagnostics(self) -> list[Diagnostic]:
+        self._refresh()
+        return list(self._diagnostics)

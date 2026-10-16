@@ -356,7 +356,7 @@ Expected: all pass; `Success: no issues found`.
 
 **Interfaces (spec 2.1.1):** `StoreSource(store: BaseStore, namespace: tuple[str, ...], ttl: float = 5.0, *, id: str | None = None)`, `id` default `"store:" + "/".join(namespace)`. Listing loops `store.search(namespace, limit=100, offset=n)` until a short page; items whose `value` lacks a `str` `"text"` are skipped and recorded as `Diagnostic(self.id, item.key, "value has no str 'text'")`. Sub-namespace items are included; the listing remembers each key's `item.namespace` (first by sorted namespace) so `read` finds them. `files(prefix)`: sorted keys. `read(path)`: `store.get(<remembered ns or namespace>, path)`, `FileNotFoundError` if missing or malformed. `version()`: sha256 of sorted `(key, updated_at.isoformat())`, cached `ttl` seconds (`time.monotonic`). `diagnostics() -> list[Diagnostic]`. `@staticmethod put(store, namespace, path: str, text: str) -> None`: `check_rel_path` then `store.put(namespace, path, {"text": text})`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import pytest
@@ -400,16 +400,16 @@ def test_version_respects_ttl():
     assert cached.version() == v_cached and live.version() != v_live
 ```
 
-- [ ] **Step 2: Run to verify failure** `uv run pytest tests/test_sources_store.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'StoreSource'`.
+- [x] **Step 2: Run to verify failure** `uv run pytest tests/test_sources_store.py -q -p no:cacheprovider`; Expected: FAIL, `ImportError: cannot import name 'StoreSource'`.
 
-- [ ] **Step 3: Implement** per Interfaces.
+- [x] **Step 3: Implement** per Interfaces.
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_sources_store.py tests/test_sources_base.py -q -p no:cacheprovider && uv run mypy .`
 Expected: all pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources tests/test_sources_store.py`, message `feat(sources): StoreSource over a LangGraph BaseStore namespace` plus the Co-Authored-By line.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources tests/test_sources_store.py`, message `feat(sources): StoreSource over a LangGraph BaseStore namespace` plus the Co-Authored-By line.
 
 ---
 
