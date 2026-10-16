@@ -658,6 +658,8 @@ class TurnRunner:
             # build runs on the bg thread, before attach_runner can set the actual
             # sink), so a TUI setting self._subagent_done_sink later still fires.
             on_subagent_done=self._emit_subagent_done,
+            subagents=getattr(self.profile, "subagent_library", None),
+            skills=getattr(self.profile, "skill_library", None),
         )
         register_subagent_tools(self._registry, spawn_ctx, self.profile)
         self.graph = build_graph(

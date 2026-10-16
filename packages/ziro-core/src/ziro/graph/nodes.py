@@ -25,7 +25,7 @@ from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
-    from ziro.core.agent_profiles import AgentProfile
+    from ziro.sources import ProfileLike
 
 _SOFT_BUDGET_NUDGE = (
     "\n\n## Tool-call budget\n"
@@ -250,7 +250,7 @@ def make_agent_node(
     core_tools: list,
     meta_tools: list,
     store: BaseStore,
-    profile: "AgentProfile | None" = None,
+    profile: "ProfileLike | None" = None,
     runner=None,
     modes_config=None,
     soft_budget: int | None = None,
@@ -385,7 +385,8 @@ def make_agent_node(
         project_instructions = ""
         if not cfg.get("subagent_depth"):
             try:
-                md = load_agents_md(profile.load_agents_md_config())
+                load_config = getattr(profile, "load_agents_md_config", None)
+                md = load_agents_md(load_config()) if callable(load_config) else ""
             except Exception:  # noqa: BLE001 — never break a turn on AGENTS.md
                 md = ""
             if md:

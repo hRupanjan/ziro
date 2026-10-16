@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
+
+if TYPE_CHECKING:
+    from ziro.sources import SubagentLibrary
 
 from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -38,12 +41,12 @@ from ziro.subagents.orchestrator import (
 )
 
 
-def _enumerate_children(policy: SpawnPolicy) -> str:
+def _enumerate_children(policy: SpawnPolicy, subagents: "SubagentLibrary | None" = None) -> str:
     """A short menu of dispatchable children for the tool description."""
-    from ziro.core.agent_profiles import list_subagent_profiles
+    from ziro.subagents.orchestrator import _spawnable_profiles
 
     lines = []
-    for p in list_subagent_profiles():
+    for p in _spawnable_profiles(subagents):
         if p.agent_id in policy.denylist:
             continue
         if policy.allowed_children and p.agent_id not in policy.allowed_children:
@@ -93,7 +96,7 @@ def _plugin_gate(agent_id: str, config: RunnableConfig) -> str | None:
 
 
 def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
-    child_menu = _enumerate_children(policy)
+    child_menu = _enumerate_children(policy, getattr(spawn_ctx, "subagents", None))
 
     @tool
     async def spawn_subagent(

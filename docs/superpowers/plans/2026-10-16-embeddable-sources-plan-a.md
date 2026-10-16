@@ -856,7 +856,7 @@ Expected: `git grep` prints nothing; all pass; `Success: no issues found`.
 - `tool.py`: `_enumerate_children(policy: SpawnPolicy, subagents: "SubagentLibrary | None" = None) -> str` over `_spawnable_profiles`, same text; `make_subagent_tools` passes `spawn_ctx.subagents`.
 - Wiring: both `SpawnContext(...)` calls add `subagents=getattr(self.profile, "subagent_library", None), skills=getattr(self.profile, "skill_library", None)` (test doubles lack the properties).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import os
@@ -958,16 +958,16 @@ def test_spawn_menu_uses_library():
     assert "Children available: helper: helps [tools: search_skills]" in spawn.description
 ```
 
-- [ ] **Step 2: Run to verify failure** `uv run pytest tests/test_subagent_sources.py -q -p no:cacheprovider`; Expected: FAIL, `TypeError: SpawnContext.__init__() got an unexpected keyword argument 'subagents'`.
+- [x] **Step 2: Run to verify failure** `uv run pytest tests/test_subagent_sources.py -q -p no:cacheprovider`; Expected: FAIL, `TypeError: SpawnContext.__init__() got an unexpected keyword argument 'subagents'`.
 
-- [ ] **Step 3: Implement** per Interfaces.
+- [x] **Step 3: Implement** per Interfaces.
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_subagent_sources.py tests/test_subagents.py tests/test_subagent_failover.py tests/test_hooks_subagent_stop.py tests/test_plugin_subagent_gate.py tests/test_background_subagents.py tests/test_background_routing.py tests/test_clarify.py tests/test_autonomous_agent_hardening.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider && uv run mypy .`
 Expected: all pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/subagents packages/ziro-core/src/ziro/runtime/runner.py packages/ziro-cli/src/ziro_cli/commands/session.py tests/test_subagent_sources.py`, message `refactor(subagents): resolve children via SpawnContext libraries with an LRU, version-aware graph cache` plus the Co-Authored-By line.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/subagents packages/ziro-core/src/ziro/runtime/runner.py packages/ziro-cli/src/ziro_cli/commands/session.py tests/test_subagent_sources.py`, message `refactor(subagents): resolve children via SpawnContext libraries with an LRU, version-aware graph cache` plus the Co-Authored-By line.
 
 ---
 

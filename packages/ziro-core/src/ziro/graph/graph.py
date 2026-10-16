@@ -39,11 +39,11 @@ from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
-    from ziro.core.agent_profiles import AgentProfile
+    from ziro.sources import ProfileLike
 
 
 def _build_compaction_node(
-    profile: AgentProfile,
+    profile: ProfileLike,
     registry,
     core_tools,
     meta_tools,
@@ -277,7 +277,7 @@ def build_graph(
     store: BaseStore,
     checkpointer,
     registry: ToolRegistry | None = None,
-    profile: AgentProfile | None = None,
+    profile: ProfileLike | None = None,
     model: str | None = None,
     provider: str | None = None,
     register_interrupt_runner: bool = True,
@@ -292,7 +292,7 @@ def build_graph(
         registry: Pre-built ToolRegistry (local + MCP tools already ingested).
                   If None, a local-only registry is built automatically — useful
                   for tests and offline runs where MCP is not needed.
-        profile: AgentProfile selecting per-agent config (persona, tool policy,
+        profile: ProfileLike selecting per-agent config (persona, tool policy,
                  guardrails). If None, the default agent (project-root config
                  files) is used — identical to single-agent behavior.
         model: ACTIVE model id sizing the compaction window (e.g. after a

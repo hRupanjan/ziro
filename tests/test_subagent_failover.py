@@ -21,7 +21,7 @@ class _Graph:
 def _wire(monkeypatch):
     built = []
     def _fake_child_graph(agent_id, parent_rights, *, store, checkpointer, registry,
-                          provider, model, reasoning_effort=None):
+                          provider, model, reasoning_effort=None, subagents=None):
         built.append((provider, model))
         # first model errors, the rest succeed
         return _Graph(model, boom=(model == "m/fail"))
