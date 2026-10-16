@@ -259,7 +259,7 @@ Expected: all pass; `Success: no issues found`.
   - `DirectorySource(path: str | Path, layout: Literal["bundle", "skills", "agents"] = "bundle", *, id: str | None = None)`; attrs `root: Path`, `layout`, `id` (default `f"dir:{root.resolve().as_posix()}"`). `"skills"` maps logical `skills/` to `root`; `"agents"` maps `agents/` to `root`; `"bundle"` maps them to `root/skills`, `root/agents`. `files` walks sorted, skipping names starting with `.` and `SKIP_DIRS`; missing root gives `[]`. `read`: `check_rel_path`, realpath must stay inside the skill folder for `skills/<id>/...` (today's `load_skill_ref` check) or the mapped root otherwise, strict UTF-8. `version()`: sha256 of `skills_fingerprint([skills root])` (imported inside the method) plus a size/`st_mtime_ns` sweep of `agents/*.agent.md`. `local_path`: mapped file path or `None` (also for unsafe paths).
   - `MappingSource(files: Mapping[str, str], *, id: str | None = None)`: copies, every key through `check_rel_path` (raises at construction); `version()` = sha256 of `json.dumps(sorted(items))` computed once; `id` default `f"mapping:{version[:12]}"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 import os
@@ -332,19 +332,19 @@ def test_directory_rejects_symlink_escape(tmp_path):
         DirectorySource(tmp_path / "s", layout="skills").read("skills/pdf/link.md")
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `uv run pytest tests/test_sources_base.py -q -p no:cacheprovider`
 Expected: FAIL, `ModuleNotFoundError: No module named 'ziro.sources'`.
 
-- [ ] **Step 3: Implement** per Interfaces.
+- [x] **Step 3: Implement** per Interfaces.
 
-- [ ] **Step 4: Run to verify pass**
+- [x] **Step 4: Run to verify pass**
 
 Run: `uv run pytest tests/test_sources_base.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider && uv run mypy .`
 Expected: all pass; `Success: no issues found`.
 
-- [ ] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources tests/test_sources_base.py`, message `feat(sources): Source protocol, DirectorySource and MappingSource` plus the Co-Authored-By line.
+- [x] **Step 5: Commit** `git add packages/ziro-core/src/ziro/sources tests/test_sources_base.py`, message `feat(sources): Source protocol, DirectorySource and MappingSource` plus the Co-Authored-By line.
 
 ---
 
