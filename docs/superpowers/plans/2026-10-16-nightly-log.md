@@ -694,3 +694,20 @@ Setup: `scripts/extraction-eval.sh` (8 seven-turn conversations through the real
 - Extraction is noisy: 37 and 41 drafts over 16 calls, mostly facts about repo files (notes.md contents, the calc.py bug) rather than user-stated facts; the control conversation (no facts) still produced drafts. No secret was extracted (0/78).
 - Two earlier passes were invalid and are kept for reference: `.nightly/extraction-v1/` (goldens shared project memory, extractor returned empty replies) and `.nightly/extraction-bad/` (fresh `ZIRO_HOME` hit the folder-trust prompt).
 - Verdict: do not flip `extract=True` yet. Tighten the extractor prompt (user-stated facts and preferences only, nothing derivable from files or tool output), then re-run; also try `extract_every_k: 5`.
+
+### Extraction cost eval, after tightening the extractor (`a7f97b1`)
+
+The extractor now sees only user and assistant text (no tool results or calls) and keeps only facts the user stated. Same eval, two runs per arm, at K=3 and K=5:
+
+| K | run | recall | turn $ | extraction $ | extraction / turn | drafts |
+|---|---|---|---|---|---|---|
+| 3 | A1 / A2 | 6/8, 7/8 | 0.0222, 0.0220 | 0 | 0% | 0 |
+| 3 | B1 / B2 | 7/8, 8/8 | 0.0210, 0.0201 | 0.0006, 0.0005 | 3.0%, 2.5% | 2, 1 |
+| 5 | A1 / A2 | 7/8, 7/8 | 0.0229, 0.0193 | 0 | 0% | 0 |
+| 5 | B1 / B2 | 8/8, 8/8 | 0.0177, 0.0195 | 0.0004, 0.0004 | 2.1%, 2.2% | 1, 2 |
+
+- Cost dropped from about 15% to 2-3% of turn cost (K=5 slightly cheaper than K=3).
+- Missed facts in the new session: 5 across the four A runs (`x4_secret` region in every A run, `x1` once), 0 across the four B runs (the one B1 recall failure was an unscripted approval prompt, not a missing fact). The `x4` gap is the case extraction exists for: the agent will not call `save_memory` on a message that contains a credential, so the region stated alongside it is lost without extraction; the extractor saved the region and never the password.
+- Drafts fell from 37-41 per run to 1-2, all user-stated (Buildkite, 100-char lines, eu-west-2) plus one generic "never store credentials" rule. 0 secrets.
+- Unscripted approval prompts (the agent offering to edit files) appear in both arms and are unrelated to memory.
+- Not run: the full 41-golden harness with extraction on.
