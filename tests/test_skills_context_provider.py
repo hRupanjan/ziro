@@ -79,6 +79,24 @@ async def test_snapshot_maps_fields():
     assert (s.key, s.version, s.text, s.ids) == ("skills", want.version, want.text, ("new", "pdf"))
 
 
+async def test_plugin_active_ids_resolve_off_the_event_loop(monkeypatch):
+    import threading
+
+    import ziro.plugins.discovery as discovery
+
+    seen: list[int] = []
+
+    def _spy(cfg):
+        seen.append(threading.get_ident())
+        return None
+
+    monkeypatch.setattr(discovery, "active_ids_from_configurable", _spy)
+    await SkillsContextProvider().snapshot(
+        turn(prof("catalog"), {"configurable": {"skill_library": LIB}})
+    )
+    assert seen and seen[0] != threading.get_ident()
+
+
 async def test_scoped_child_renders_its_view():
     s = await SkillsContextProvider().snapshot(
         turn(prof("catalog"), {"configurable": {"skill_library": LIB.scoped({"pdf"})}})

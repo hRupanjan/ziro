@@ -499,6 +499,6 @@ def make_load_skill_tool() -> BaseTool:
         except (KeyError, FileNotFoundError):
             return _unknown()
         footer = render_skill_refs(library, skill_id)
-        return body + ("\n" + footer if footer else "")
+        return body + ("\n\n---\n\n" + footer if footer else "")
 
     return load_skill

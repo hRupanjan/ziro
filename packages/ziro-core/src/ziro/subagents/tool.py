@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Annotated
 if TYPE_CHECKING:
     from ziro.sources import SubagentLibrary
     from ziro.subagents.ceiling import SpawnCeiling
+    from ziro.tools.registry import ToolRegistry
 
 from langchain_core.messages import ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -46,6 +47,7 @@ def _enumerate_children(
     policy: SpawnPolicy,
     subagents: "SubagentLibrary | None" = None,
     ceiling: "SpawnCeiling | None" = None,
+    registry: "ToolRegistry | None" = None,
 ) -> str:
     """A short menu of dispatchable children for the tool description.
 
@@ -73,6 +75,9 @@ def _enumerate_children(
             label = entry.split(":")[-1]
             if ceiling is not None:
                 qname = entry if ":" in entry else f"{entry}:*"
+                if ":" not in entry and registry is not None and entry not in registry.namespaces():
+                    # A bare concrete tool name: judge its qualified form, as a namespace token is.
+                    qname = registry.resolve_qualified_name(entry) or qname
                 if ceiling_withheld(
                     ceiling,
                     [qname],
@@ -130,6 +135,7 @@ def make_subagent_tools(spawn_ctx: SpawnContext, policy: SpawnPolicy) -> list:
         policy,
         getattr(spawn_ctx, "subagents", None),
         getattr(spawn_ctx, "ceiling", None),
+        getattr(spawn_ctx, "registry", None),
     )
 
     @tool

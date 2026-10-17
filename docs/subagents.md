@@ -485,6 +485,18 @@ enforces that in code at spawn (`ziro/subagents/ceiling.py`):
 - The spawn result lists `tools withheld by parent ceiling: ...` and the spawn
   menu marks those tools `(withheld)`.
 - `SpawnPolicy.inherit_permissions` turns none of this off: it is a no-op.
+- A child binds only tools inside its allowed view: a concrete tool it declares
+  (`shell:run_shell`) that the ceiling withheld, or that its parent never held, is
+  not bound, so it can neither be called nor discovered.
+- A profile with no permission loader gets a default ceiling that withholds both
+  `shell:*` and `fs_write:*`.
+
+Residual: the risk set is the glob list above. A mutating tool outside those
+globs, such as a host `write_file` tool registered under `custom:` or an MCP tool
+like `fs:write_file`, is not stripped by the ceiling; it is gated only by the
+child's own policy. Widen `mutating_globs` (the modes config) to cover such tools.
+Extending the ceiling to any tool the parent gates and the child would allow is
+a follow-up, not current behaviour.
 
 ### Background jobs
 
@@ -493,8 +505,10 @@ background job and returns its job id; `agent.job(job_id)` reads the record. A
 spec-driven agent submits a host job that carries its own profile, llm and
 libraries, and is bound to this process: such a job recovered after a restart
 fails with `host sources unavailable after restart` and never falls back to
-config resolution. A YAML agent (`Agent(agent=...)`) submits a config job, which
-re-resolves and runs after a restart as before.
+config resolution. A host job can spawn the agent's declared children, under the
+same spawn permission ceiling as an interactive turn. A YAML agent
+(`Agent(agent=...)`) submits a config job, which re-resolves and runs after a
+restart as before.
 
 ## Dependencies to add
 

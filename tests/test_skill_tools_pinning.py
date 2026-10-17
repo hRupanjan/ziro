@@ -29,8 +29,9 @@ def pin(*ids):
 
 def test_load_skill_returns_body_and_refs():
     out = load_skill.invoke({"skill_id": "pdf", "state": {}}, cfg)
-    assert "Use reportlab." in out
-    assert "forms.md" in out
+    body, footer = out.split("\n\n---\n\n", 1)
+    assert "Use reportlab." in body
+    assert "forms.md" in footer
 
 
 def test_unknown_skill_lists_nearest():

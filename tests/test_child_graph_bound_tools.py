@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from langgraph.store.memory import InMemoryStore
 
@@ -20,7 +21,7 @@ from ziro.subagents.orchestrator import SpawnContext, reset_subagent_cache, run_
 from ziro.tools.registry import ToolRegistry
 
 HITL = PermissionPolicy(allow=["shell:run_shell"], ask=["shell:*", "fs_write:*"])
-CFG = {"configurable": {"thread_id": "t", "user_id": "u1", "agent_id": "default"}}
+CFG: RunnableConfig = {"configurable": {"thread_id": "t", "user_id": "u1", "agent_id": "default"}}
 CHILD_MD = (
     "---\n"
     "name: shelly\n"

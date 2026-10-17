@@ -58,20 +58,24 @@ class SkillsContextProvider:
         from ziro.rag.retriever import resolve_skill_library
 
         cfg = turn.config.get("configurable") or {}
-        try:
-            from ziro.plugins.discovery import active_ids_from_configurable
-
-            active: set[str] | None = active_ids_from_configurable(cfg)
-        except Exception:  # noqa: BLE001 — a plugin-layer error just drops the filter
-            active = None
         library = resolve_skill_library(turn.config)
-        snap = await asyncio.to_thread(
-            library.context_snapshot,
-            cfg.get("scoped_skills") or None,
-            mode,
-            turn.profile.skill_catalog_limits,
-            active,
-        )
+
+        def _build() -> "SkillsSnapshot":
+            # Both the plugin-state reads and the library build touch disk: off the loop.
+            try:
+                from ziro.plugins.discovery import active_ids_from_configurable
+
+                active: set[str] | None = active_ids_from_configurable(cfg)
+            except Exception:  # noqa: BLE001 -- fails open (no plugin filter), like the retriever; load_skill still blocks per call
+                active = None
+            return library.context_snapshot(
+                cfg.get("scoped_skills") or None,
+                mode,
+                turn.profile.skill_catalog_limits,
+                active,
+            )
+
+        snap = await asyncio.to_thread(_build)
         return SkillsContextSnapshot(
             key=self.key,
             version=snap.version,

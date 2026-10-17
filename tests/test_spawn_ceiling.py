@@ -464,6 +464,20 @@ def test_menu_marks_withheld_tools():
     ) in menu
 
 
+def test_menu_marks_bare_concrete_tool_names_like_namespace_tokens():
+    from ziro.sources import MappingSource, SubagentLibrary
+    from ziro.subagents.tool import _enumerate_children
+
+    md = CHILD_MD.replace(
+        "  - shell:run_shell\n  - fs_write:write_file\n  - fs:read_file\n  - github:list_issues\n",
+        "  - run_shell\n  - fs_write\n  - read_file\n",
+    )
+    assert md != CHILD_MD
+    lib = SubagentLibrary([MappingSource({"agents/shelly.agent.md": md})])
+    menu = _enumerate_children(SpawnPolicy(), lib, _ceil(), REG)
+    assert "[tools: run_shell (withheld), fs_write (withheld), read_file]" in menu
+
+
 def test_shipped_parents_lose_no_child_tools_in_default_mode(tmp_path, monkeypatch):
     """Golden: every shipped parent/child pair loses no tools in default mode."""
     from ziro.core.agent_profiles import all_agent_profiles, list_subagent_profiles
