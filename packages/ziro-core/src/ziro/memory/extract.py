@@ -12,9 +12,30 @@ to stdout or stderr from the graph thread.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
+import functools
+import json
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 
+from langchain_core.messages import BaseMessage
 from loguru import logger
+from pydantic import BaseModel, TypeAdapter, ValidationError
+
+from ziro.compaction.summarizer import _render_transcript
+from ziro.core.aio import call
+from ziro.graph.state import extract_text, is_synthetic_human
+from ziro.llm.adapter import LLMAdapter
+from ziro.memory.models import MemoryConfig
+from ziro.memory.provider import (
+    Accepted,
+    MemoryDraft,
+    MemoryIndex,
+    MemoryProvider,
+    Merged,
+    Scope,
+    render_entry,
+)
+from ziro.memory.reflection import _strip_fence
+from ziro.memory.validation import validate_draft
 
 EXTRACT_TIMEOUT_S: float = 60.0
 
@@ -82,4 +103,119 @@ async def drain_extractions(thread_id: str | None = None, timeout: float = 10.0)
         logger.warning("memory extraction drain failed: {!r}", exc)
 
 
-__all__ = ["EXTRACT_TIMEOUT_S", "drain_extractions", "pending_extractions", "schedule_extraction"]
+ExtractFn = Callable[[list[BaseMessage], MemoryIndex], Awaitable[list[MemoryDraft]] | list[MemoryDraft]]
+
+EXTRACT_PROMPT = """\
+You maintain long-term memory for an assistant. Read the conversation below and propose durable facts worth remembering in future sessions.
+
+Rules:
+- Keep only durable facts: user preferences, project conventions, constraints, decisions.
+- Never include secrets, credentials, tokens or personal identifiers.
+- Never include temporary task state (what is being done right now, todo items, partial results).
+- Skip anything already in the saved memory index below.
+- Each fact: title (at most 80 characters), description (one line, at most 200 characters), body (the fact itself), type (one of convention, constraint, goal, reference, preference).
+
+Saved memory index:
+{index}
+
+Conversation:
+{transcript}
+
+Reply with only a JSON array of objects with keys "title", "description", "body", "type". Reply with [] when nothing qualifies."""
+
+
+class _DraftIn(BaseModel):
+    title: str
+    description: str
+    body: str
+    type: str | None = None
+
+
+_DRAFTS = TypeAdapter(list[_DraftIn])
+
+
+def unseen_messages(messages: Sequence[BaseMessage], cursor: str | None) -> list[BaseMessage]:
+    """Non-synthetic messages after the one whose id is ``cursor``.
+
+    A falsy or compacted-away cursor means every non-synthetic message is unseen.
+    """
+    start = 0
+    if cursor:
+        for i, message in enumerate(messages):
+            if message.id == cursor:
+                start = i + 1
+                break
+    return [m for m in messages[start:] if not is_synthetic_human(m)]
+
+
+def make_llm_extractor(llm: LLMAdapter) -> ExtractFn:
+    """The default extractor: one JSON-array prompt on a clean, tool-free ``llm``."""
+
+    async def extract(messages: list[BaseMessage], index: MemoryIndex) -> list[MemoryDraft]:
+        rendered = "\n".join(render_entry(e) for e in index.entries) or "(none)"
+        prompt = EXTRACT_PROMPT.format(index=rendered, transcript=_render_transcript(messages))
+        resp = await llm.ainvoke(prompt)
+        usage = getattr(resp, "usage_metadata", None)
+        if usage:
+            logger.info("memory extraction usage: {}", usage)
+        try:
+            parsed = _DRAFTS.validate_python(json.loads(_strip_fence(extract_text(resp.content))))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise ValueError(f"extractor reply is not a JSON array of drafts: {exc}") from exc
+        return [MemoryDraft(d.title, d.description, d.body, d.type) for d in parsed]
+
+    return extract
+
+
+async def _call(fn: Callable[..., object], *args: object) -> object:
+    """``call`` with the result left unchecked: host providers and extractors are untrusted."""
+    return await call(fn, *args)
+
+
+async def extract_and_save(
+    extractor: ExtractFn,
+    provider: MemoryProvider,
+    scopes: list[Scope],
+    messages: list[BaseMessage],
+    cfg: MemoryConfig,
+) -> int:
+    """Extract drafts from ``messages`` and save the valid ones to the agent scope.
+
+    Returns the number saved or merged. Never raises: a failure drops the batch.
+    """
+    try:
+        msgs = [m for m in messages if not is_synthetic_human(m)]
+        agent_scope = next((s for s in scopes if s.kind == "agent"), None)
+        if not msgs or agent_scope is None:
+            return 0
+        index = await _call(provider.index, scopes, cfg.max_index_tokens)
+        if not isinstance(index, MemoryIndex):
+            raise TypeError("memory provider returned the wrong type for index")
+        drafts = await _call(extractor, msgs, index)
+        if not isinstance(drafts, list) or not all(isinstance(d, MemoryDraft) for d in drafts):
+            raise TypeError("extractor must return a list of MemoryDraft")
+        saved = 0
+        for draft in drafts:
+            reason = validate_draft(draft, max_body_chars=cfg.max_body_chars)
+            if reason is not None:
+                logger.warning("memory extraction skipped a draft: {}", reason)
+                continue
+            result = await _call(functools.partial(provider.save, origin="extractor"), agent_scope, draft)
+            saved += isinstance(result, (Accepted, Merged))
+        return saved
+    except Exception as exc:  # noqa: BLE001 - extraction must never fail a turn
+        logger.warning("memory extraction dropped: {}", exc)
+        return 0
+
+
+__all__ = [
+    "EXTRACT_PROMPT",
+    "EXTRACT_TIMEOUT_S",
+    "ExtractFn",
+    "drain_extractions",
+    "extract_and_save",
+    "make_llm_extractor",
+    "pending_extractions",
+    "schedule_extraction",
+    "unseen_messages",
+]

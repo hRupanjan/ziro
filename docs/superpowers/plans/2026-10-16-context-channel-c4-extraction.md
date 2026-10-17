@@ -158,7 +158,7 @@ Conversation:
 Reply with only a JSON array of objects with keys "title", "description", "body", "type". Reply with [] when nothing qualifies.
 ```
 
-- [ ] **Step 1: Write the failing tests** (fake LLM with `async def ainvoke`; recording fake provider)
+- [x] **Step 1: Write the failing tests** (fake LLM with `async def ainvoke`; recording fake provider)
 
 - `test_unseen_after_cursor_skips_synthetic`: messages `h1, a1, ctx(synthetic), h2, a2`, cursor `a1` gives `[h2, a2]`.
 - `test_compacted_away_cursor_means_all_unseen`: cursor `"gone"` gives every non-synthetic message.
@@ -169,10 +169,10 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
 - `test_sync_host_extractor_supported`: a plain `def` extractor works through `call`.
 - `test_provider_rejecting_extractor_origin`: provider returns `Rejected("no")` for `origin="extractor"`; returns 0, no exception.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extractor.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): LLM extractor and validated save loop` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extractor.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): LLM extractor and validated save loop` (trailer).
 
 ### Task 4: The `memory_post` node
 
