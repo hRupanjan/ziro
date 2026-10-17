@@ -333,6 +333,9 @@ class WorkerPool:
             logger.exception("job {} failed", job.job_id)
             await self._reg.mark(job, JobStatus.ERROR, error=str(exc))
         finally:
+            from ziro.memory.extract import drain_extractions
+
+            await drain_extractions(job.thread_id)  # only this job's tasks; others share the loop
             if mcp_manager is not None:
                 await mcp_manager.aclose()
 

@@ -240,7 +240,7 @@ Verified in code at `dcca679`: `print_once` (`ziro/runtime/runner.py`, `async wi
 **Interfaces:**
 - Consumes: `drain_extractions`, `schedule_extraction`, `pending_extractions` (Task 2).
 
-- [ ] **Step 1: Write the failing tests** (each schedules `schedule_extraction(<thread>, slow())`, where `slow` sleeps 0.2 s then sets a flag, inside the run, and asserts `pending_extractions() == 0` and the flag set after the run ends)
+- [x] **Step 1: Write the failing tests** (each schedules `schedule_extraction(<thread>, slow())`, where `slow` sleeps 0.2 s then sets a flag, inside the run, and asserts `pending_extractions() == 0` and the flag set after the run ends)
 
 - `test_session_teardown_drains`: `tests/test_runner_injection.py` objects; schedule inside `async with runner.session():`.
 - `test_print_once_drains`: monkeypatch `ziro.runtime.runner.TurnRunner` with a subclass that injects `profile`/`llm`/`store`/`checkpointer` (the `test_runner_injection` objects) and whose `run_turn` schedules before delegating to `super().run_turn`; `await print_once(user_id="u", message="hi", thread_id=None, agent=None, attach=None)`.
@@ -248,10 +248,10 @@ Verified in code at `dcca679`: `print_once` (`ziro/runtime/runner.py`, `async wi
 - `test_agent_aclose_drains`: `create_agent(llm=<fake>, memory=InMemoryStore(), checkpointer=MemorySaver())`; schedule inside `async with agent:`.
 - `test_worker_run_one_drains_its_job`: pattern of `tests/test_queue.py::test_worker_pool_build_lock_serializes_the_window` (monkeypatched `build_graph` returning a fake graph); the fake graph's `ainvoke` schedules for `job.thread_id`; after `await pool._run_one(job)`, `pending_extractions(job.thread_id) == 0`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: FAIL (pending count 1 or flag unset).
-- [ ] **Step 3: Implement** the four drain calls listed under Files.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_extract_drain.py tests/test_runner_injection.py tests/test_queue.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): drain extraction tasks wherever a graph loop ends` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: FAIL (pending count 1 or flag unset).
+- [x] **Step 3: Implement** the four drain calls listed under Files.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_extract_drain.py tests/test_runner_injection.py tests/test_queue.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): drain extraction tasks wherever a graph loop ends` (trailer).
 
 ### Task 7: Final gates and the cost-eval follow-up
 
