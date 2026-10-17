@@ -596,3 +596,15 @@ findings. Fixes are on `spec/embeddable-sources`, none pushed.
 ## C4 pointer
 
 C4 extraction is complete on `feat/memory-extraction` (all boxes ticked there), unmerged, extract off; see that branch's nightly log for the cost-eval follow-up. The copy of the C4 plan on this branch stays unticked by design; a restart resumes on `feat/memory-extraction` per the runbook.
+
+## Final harness drift check (orchestrator)
+
+Behavioural harness tier (`./scripts/eval-smoke.sh harness`, 37 goldens through the real TUI, model `@preset/ziro-test`), scored offline:
+
+| run | commit | passed |
+|---|---|---|
+| baseline | `c9bddf6` | 35/37 (`shell_run_deny`, `subagent_then_write` fail) |
+| post-C2 | `3141148` | 37/37 |
+| final | `87993c7` | 36/37 (`fs_write_new` fails) |
+
+`fs_write_new` failed because the model chose an unscripted second `write_file` (to drop a trailing newline) after the first, approved write; the golden scripts one approval. The fs tools are unchanged on this branch and the first write prompted as expected, so this is run-to-run model variance, not a regression. The baseline's two failures (also seen varying between days) pass in both later runs. The spec's tier2/tui re-baseline after C2 and the C4 cost eval remain manual follow-ups.
