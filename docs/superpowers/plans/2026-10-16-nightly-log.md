@@ -592,3 +592,9 @@ findings. Fixes are on `spec/embeddable-sources`, none pushed.
 - `uv run mypy .`: success, 582 source files, no new `Any`.
 - `uv run ziro schema --check`: exit 0 (no config model changed).
 - No evals or e2e run; no snapshot regenerated.
+
+## C4 start
+
+- C4 base branch: `spec/embeddable-sources`.
+- C4 start commit: `af8e9c4605bef599ab101ecdba67a6a4ebeaf45f`.
+- Start config doctor code: 0 (C1 start code).

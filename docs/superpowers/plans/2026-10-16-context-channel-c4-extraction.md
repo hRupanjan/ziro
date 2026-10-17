@@ -64,8 +64,8 @@
 
 ### Task 1: Create the branch
 
-- [ ] **Step 1:** `git branch --show-current` and record the name in `docs/superpowers/plans/2026-10-16-nightly-log.md` as "C4 base branch"; record `git rev-parse HEAD` as "C4 start commit".
-- [ ] **Step 2:** `git switch -c feat/memory-extraction`. Expected: `Switched to a new branch 'feat/memory-extraction'`. All later tasks commit here.
+- [x] **Step 1:** `git branch --show-current` and record the name in `docs/superpowers/plans/2026-10-16-nightly-log.md` as "C4 base branch"; record `git rev-parse HEAD` as "C4 start commit".
+- [x] **Step 2:** `git switch -c feat/memory-extraction`. Expected: `Switched to a new branch 'feat/memory-extraction'`. All later tasks commit here.
 
 ### Task 2: Extraction task registry
 
