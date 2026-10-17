@@ -104,7 +104,10 @@ def test_each_golden_gets_its_own_ziro_home_kept_across_a_new_thread(monkeypatch
 
     def fake_tuitest(*a, check=True, **k):
         if a[:1] == ("run",):
-            homes.append((len(homes), (k.get("extra_env") or {}).get("ZIRO_HOME", "")))
+            env = k.get("extra_env") or {}
+            homes.append((len(homes), env.get("ZIRO_HOME", "")))
+            # a fresh home has no trusted.json, which would stop the launch at the trust prompt
+            assert env.get("ZIRO_TRUST_ALL") == "1"
             assert Path(homes[-1][1]).is_dir()
         return 0
 
