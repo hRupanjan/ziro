@@ -677,3 +677,20 @@ Behavioural harness tier (`./scripts/eval-smoke.sh harness`, 37 goldens through 
 | final | `87993c7` | 36/37 (`fs_write_new` fails) |
 
 `fs_write_new` failed because the model chose an unscripted second `write_file` (to drop a trailing newline) after the first, approved write; the golden scripts one approval. The fs tools are unchanged on this branch and the first write prompted as expected, so this is run-to-run model variance, not a regression. The baseline's two failures (also seen varying between days) pass in both later runs. The spec's tier2/tui re-baseline after C2 and the C4 cost eval remain manual follow-ups.
+
+### Extraction cost eval result (spec 5.2, 6 Q1)
+
+Setup: `scripts/extraction-eval.sh` (8 seven-turn conversations through the real TUI, `@preset/ziro-test`, each golden on its own `ZIRO_HOME`), arm A = `extract: false`, arm B = `extract: true`, `extract_every_k: 3`; two runs per arm; costs from Langfuse (prices synced by `scripts/langfuse_prices.py`), recall from the final new-session turn. Report: `tests/evals/extraction_report.py`.
+
+| run | recall | turn $ | extraction $ | extraction / turn |
+|---|---|---|---|---|
+| A1 | 7/8 | 0.0186 | 0 | 0% |
+| A2 | 7/8 | 0.0191 | 0 | 0% |
+| B1 | 8/8 | 0.0194 | 0.0032 | 16.6% |
+| B2 | 8/8 | 0.0201 | 0.0027 | 13.5% |
+
+- Extraction adds 13.5-16.6% (mean 15.0%) to turn cost, right at the 15% bar; B vs A end to end is +19% to +22% because B's turns are also 4-5% dearer (a longer memory index in every context message).
+- Recall is not clearly better: both A failures were step-limit stops while searching memory (`x1` run A1, `x4` run A2), not missing facts. Without extraction the agent already saves stated facts itself via `save_memory` in most conversations.
+- Extraction is noisy: 37 and 41 drafts over 16 calls, mostly facts about repo files (notes.md contents, the calc.py bug) rather than user-stated facts; the control conversation (no facts) still produced drafts. No secret was extracted (0/78).
+- Two earlier passes were invalid and are kept for reference: `.nightly/extraction-v1/` (goldens shared project memory, extractor returned empty replies) and `.nightly/extraction-bad/` (fresh `ZIRO_HOME` hit the folder-trust prompt).
+- Verdict: do not flip `extract=True` yet. Tighten the extractor prompt (user-stated facts and preferences only, nothing derivable from files or tool output), then re-run; also try `extract_every_k: 5`.
