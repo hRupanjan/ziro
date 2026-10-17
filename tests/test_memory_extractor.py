@@ -169,3 +169,8 @@ async def test_no_agent_scope_saves_nothing():
 
     assert await extract_and_save(extractor, provider, [USER], _msgs(), MemoryConfig()) == 0
     assert provider.saves == []
+
+
+async def test_empty_reply_is_reported_as_empty_not_as_bad_json():
+    with pytest.raises(ValueError, match="empty"):
+        await make_llm_extractor(FakeLLM(""))(_msgs(), MemoryIndex([], "v1"))

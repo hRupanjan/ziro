@@ -259,3 +259,15 @@ def test_extract_model_unprefixed_unknown_model_keeps_active_provider(monkeypatc
     ref = MemoryConfig(extract_model=ModelRef(model="my-model"))
     _extraction_llm(profile, ref, None, "anthropic")
     assert built == [("anthropic", "my-model")]
+
+
+def test_extraction_llm_asks_for_no_reasoning(monkeypatch):
+    # With the default effort a reasoning model spends the whole reflect_max_tokens cap
+    # thinking and returns an empty reply (observed on deepseek-v4.1-flash).
+    from ziro.graph.graph import _extraction_llm
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr("ziro.llm.registry.build_adapter", lambda provider, *, model, **kw: seen.update(kw) or MagicMock())
+    profile = SimpleNamespace(provider="openrouter", model="m0", load_retry_config=lambda: None)
+    _extraction_llm(profile, MemoryConfig(), None, None)
+    assert seen["reasoning_effort"] == "none" and seen["max_tokens"] == MemoryConfig().reflect_max_tokens

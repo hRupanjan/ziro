@@ -186,6 +186,9 @@ def _extraction_llm(
         pair_provider,
         model=resolve_model_token(pair_model, pair_provider or get_default_provider()) or pair_model,
         max_tokens=cfg.reflect_max_tokens,
+        # Extraction is a short structured task: with the default effort a reasoning
+        # model spends the whole output cap thinking and replies with nothing.
+        reasoning_effort="none",
         temperature=0.0,
         retry_cfg=profile.load_retry_config(),
     )

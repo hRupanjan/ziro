@@ -48,7 +48,8 @@ def collect(start: str, end: str) -> tuple[list[dict[str, Any]], list[dict[str, 
 
     lf = Langfuse(timeout=120)
     lo = dt.datetime.fromisoformat(start.replace("Z", "+00:00"))
-    hi = dt.datetime.fromisoformat(end.replace("Z", "+00:00")) + dt.timedelta(minutes=2)
+    # Runs are back to back, so the window must not extend past `end` into the next run.
+    hi = dt.datetime.fromisoformat(end.replace("Z", "+00:00"))
     traces, page = [], 1
     while True:
         r = lf.api.trace.list(from_timestamp=lo, to_timestamp=hi, page=page, limit=100)

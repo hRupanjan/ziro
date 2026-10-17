@@ -188,8 +188,11 @@ def make_llm_extractor(llm: LLMAdapter) -> ExtractFn:
         usage = getattr(resp, "usage_metadata", None)
         if usage:
             logger.info("memory extraction usage: {}", usage)
+        reply = extract_text(resp.content).strip()
+        if not reply:
+            raise ValueError("extractor reply is empty (a reasoning model may have spent the output cap thinking)")
         try:
-            parsed = _DRAFTS.validate_python(json.loads(_strip_fence(extract_text(resp.content))))
+            parsed = _DRAFTS.validate_python(json.loads(_strip_fence(reply)))
         except (json.JSONDecodeError, ValidationError) as exc:
             raise ValueError(f"extractor reply is not a JSON array of drafts: {exc}") from exc
         return [MemoryDraft(d.title, d.description, d.body, d.type) for d in parsed]
