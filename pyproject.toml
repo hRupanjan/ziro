@@ -19,7 +19,7 @@ dev = [
 evals = [
     "chromadb>=1.5.9",
     "deepeval>=4.0",
-    "typesafe-sdk>=0.7,<0.8",
+    "typesafe-sdk>=0.7.4,<0.8",
 ]
 # uv dev mirror of the `ziro` extras (packages/ziro-cli), so a `uv sync` checkout gets
 # the guardrail + voice backends (kept installed by default via default-groups).
