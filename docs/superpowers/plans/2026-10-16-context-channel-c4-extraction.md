@@ -80,7 +80,7 @@
   - `pending_extractions(thread_id: str | None = None) -> int`
   - `async def drain_extractions(thread_id: str | None = None, timeout: float = 10.0) -> None`: considers only not-done tasks whose `get_loop()` is the running loop (and of `thread_id` when given); `asyncio.wait(..., timeout=timeout)`; cancels the rest and gathers them with `return_exceptions=True`. Never raises.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 async def test_schedule_returns_immediately_and_drain_awaits():
@@ -117,10 +117,10 @@ def test_no_task_destroyed_message(capfd):
 
 Note: `caplog_loguru` is a local fixture adding a loguru sink (`logger.add(list.append, level="WARNING")`, removed after the test); define it in this test file.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extract_registry.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError: No module named 'ziro.memory.extract'`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): extraction task registry with drain` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extract_registry.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError: No module named 'ziro.memory.extract'`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): extraction task registry with drain` (trailer).
 
 ### Task 3: The extractor and the save loop
 
