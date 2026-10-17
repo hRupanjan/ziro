@@ -17,12 +17,13 @@ import json
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 
 from langchain_core.messages import BaseMessage
+from langchain_core.runnables import RunnableConfig
 from loguru import logger
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from ziro.compaction.summarizer import _render_transcript
 from ziro.core.aio import call
-from ziro.graph.state import extract_text, is_synthetic_human
+from ziro.graph.state import AgentState, extract_text, is_synthetic_human
 from ziro.llm.adapter import LLMAdapter
 from ziro.memory.models import MemoryConfig
 from ziro.memory.provider import (
@@ -35,7 +36,10 @@ from ziro.memory.provider import (
     render_entry,
 )
 from ziro.memory.reflection import _strip_fence
+from ziro.memory.scopes import resolve_scopes
 from ziro.memory.validation import validate_draft
+from ziro.memory.write_scopes import write_kinds
+from ziro.sources import ProfileLike
 
 EXTRACT_TIMEOUT_S: float = 60.0
 
@@ -208,6 +212,53 @@ async def extract_and_save(
         return 0
 
 
+ReflectNode = Callable[[AgentState, RunnableConfig], Awaitable[dict[str, object]]]
+
+
+def _may_extract(config: RunnableConfig, cfg: MemoryConfig) -> bool:
+    """Children never extract (spec 3.9), and extraction writes the agent scope, so the
+    write ceiling must allow it."""
+    configurable = config.get("configurable") or {}
+    if configurable.get("subagent_depth"):
+        return False
+    return "agent" in write_kinds(config, cfg)
+
+
+def make_memory_post_node(
+    reflect: ReflectNode,
+    *,
+    provider: MemoryProvider,
+    cfg: MemoryConfig,
+    profile: ProfileLike,
+    extractor: ExtractFn | None,
+) -> ReflectNode:
+    """The post-turn node: C1's reflect node, then (every K turns) a background extraction."""
+
+    async def memory_post(state: AgentState, config: RunnableConfig) -> dict[str, object]:
+        out = dict(await reflect(state, config))
+        if extractor is None or not cfg.extract or not _may_extract(config, cfg):
+            return out
+        try:
+            count = out.get("reflect_turn_count")
+            if not isinstance(count, int):
+                count = (state.get("reflect_turn_count") or 0) + 1
+            if count % cfg.extract_every_k:
+                return out
+            messages = state.get("messages") or []
+            span = unseen_messages(messages, state.get("extract_cursor"))
+            if not span or messages[-1].id is None:
+                return out
+            thread_id = str((config.get("configurable") or {}).get("thread_id") or "")
+            scopes = resolve_scopes(config, profile, cfg)
+            schedule_extraction(thread_id, extract_and_save(extractor, provider, scopes, span, cfg))
+            out["extract_cursor"] = str(messages[-1].id)
+        except Exception as exc:  # noqa: BLE001 - extraction must never fail a turn
+            logger.warning("memory extraction not scheduled: {}", exc)
+        return out
+
+    return memory_post
+
+
 __all__ = [
     "EXTRACT_PROMPT",
     "EXTRACT_TIMEOUT_S",
@@ -215,6 +266,7 @@ __all__ = [
     "drain_extractions",
     "extract_and_save",
     "make_llm_extractor",
+    "make_memory_post_node",
     "pending_extractions",
     "schedule_extraction",
     "unseen_messages",

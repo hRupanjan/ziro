@@ -184,7 +184,7 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
 - Consumes: Tasks 2 and 3; `resolve_scopes`.
 - Produces: `make_memory_post_node(reflect: Callable[[AgentState, RunnableConfig], Awaitable[dict[str, object]]], *, provider: MemoryProvider, cfg: MemoryConfig, profile: ProfileLike, extractor: ExtractFn | None) -> Callable[[AgentState, RunnableConfig], Awaitable[dict[str, object]]]`. Behaviour: `out = dict(await reflect(state, config))`; return `out` unchanged when `extractor is None`, `not cfg.extract`, or `configurable.get("subagent_depth")` is truthy; `count = out.get("reflect_turn_count")` (else `(state.get("reflect_turn_count") or 0) + 1`); return `out` unless `count % cfg.extract_every_k == 0`; `span = unseen_messages(state["messages"], state.get("extract_cursor"))`; when `span` is non-empty, `schedule_extraction(thread_id, extract_and_save(extractor, provider, resolve_scopes(config, profile, cfg), span, cfg))` and set `out["extract_cursor"] = str(state["messages"][-1].id)`. Returns at once.
 
-- [ ] **Step 1: Write the failing tests** (`reflect` stub returning `{"reflect_turn_count": state.get("reflect_turn_count", 0) + 1}`; config `{"configurable": {"thread_id": "t", "user_id": "u", "agent_id": "a"}}`)
+- [x] **Step 1: Write the failing tests** (`reflect` stub returning `{"reflect_turn_count": state.get("reflect_turn_count", 0) + 1}`; config `{"configurable": {"thread_id": "t", "user_id": "u", "agent_id": "a"}}`)
 
 - `test_node_returns_before_extraction_finishes`: extractor awaits an `asyncio.Event`; `MemoryConfig(extract=True, extract_every_k=1)`; the node's result has `extract_cursor == <last id>` while `pending_extractions("t") == 1`; set the event, `await drain_extractions()`, provider `save` was called.
 - `test_extraction_every_k_turns`: `extract_every_k=3`; turn counts 1 and 2 schedule nothing and return no `extract_cursor`; count 3 schedules.
@@ -192,10 +192,10 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
 - `test_extract_off_by_default`: `MemoryConfig()` never schedules.
 - `test_child_does_not_extract`: `subagent_depth=1` never schedules.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_post.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
-- [ ] **Step 3: Implement** the interface above.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): memory_post node schedules extraction` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_post.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
+- [x] **Step 3: Implement** the interface above.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): memory_post node schedules extraction` (trailer).
 
 ### Task 5: Graph wiring, pre-compaction hook, `create_agent(extractor=)`
 
