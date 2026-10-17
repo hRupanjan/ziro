@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zipfile
@@ -280,7 +281,7 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     return row
 
 
-def _launch(g: dict, tid: str, user: str) -> None:
+def _launch(g: dict, tid: str, user: str, home: str) -> None:
     # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
     # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
     _tuitest(
@@ -292,10 +293,12 @@ def _launch(g: dict, tid: str, user: str) -> None:
         "--flavour", _FLAVOUR,
         # A golden may raise the tier's step cap (eval-smoke sets 18): a
         # document build legitimately takes more tool rounds than that.
-        extra_env=(
-            {"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])}
-            if "recursion_limit" in g else None
-        ),
+        # A throwaway user root per golden: project memory lives under it, so one
+        # conversation's saved facts must not answer another's recall question.
+        extra_env={
+            "ZIRO_HOME": home,
+            **({"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])} if "recursion_limit" in g else {}),
+        },
     )
 
 
@@ -319,19 +322,20 @@ def _drive_one(i: int, g: dict) -> dict:
     user = f"deepeval-{tid[:8]}"
     row: dict = {"golden_id": i, "thread_id": tid, "user": user, "status": "ok", "turns": []}
     turns = _turns_of(g)
+    home = tempfile.mkdtemp(prefix="ziro-eval-home-")
     try:
         # Drop any stale session from a previous run or a failed close.
         # The e2e harness does the same before each launch (ZiroTUI.start).
         _tuitest("close", check=False)
         _reset_workspace()
-        _launch(g, tid, user)
+        _launch(g, tid, user, home)
         for j, turn in enumerate(turns):
             if j and turn.get("new_thread"):
                 # A fresh session for the same user and workspace: proves what
                 # survives a session (long-term memory), not chat history.
                 _quit()
                 tid = uuid.uuid4().hex
-                _launch(g, tid, user)
+                _launch(g, tid, user, home)
             tr = _drive_turn(turn, tid)
             tr["index"] = j
             tr["thread_id"] = tid
@@ -349,6 +353,7 @@ def _drive_one(i: int, g: dict) -> dict:
             row["turns"].append({"index": k, "status": "skipped"})
     finally:
         _quit()
+        shutil.rmtree(home, ignore_errors=True)
     return row
 
 
