@@ -592,3 +592,7 @@ findings. Fixes are on `spec/embeddable-sources`, none pushed.
 - `uv run mypy .`: success, 582 source files, no new `Any`.
 - `uv run ziro schema --check`: exit 0 (no config model changed).
 - No evals or e2e run; no snapshot regenerated.
+
+## C4 pointer
+
+C4 extraction is complete on `feat/memory-extraction` (all boxes ticked there), unmerged, extract off; see that branch's nightly log for the cost-eval follow-up. The copy of the C4 plan on this branch stays unticked by design; a restart resumes on `feat/memory-extraction` per the runbook.
