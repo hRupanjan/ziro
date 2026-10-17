@@ -174,3 +174,26 @@ async def test_no_agent_scope_saves_nothing():
 async def test_empty_reply_is_reported_as_empty_not_as_bad_json():
     with pytest.raises(ValueError, match="empty"):
         await make_llm_extractor(FakeLLM(""))(_msgs(), MemoryIndex([], "v1"))
+
+
+async def test_extractor_never_sees_tool_output_or_tool_calls():
+    # File contents and tool results are re-derivable; feeding them in made the
+    # extractor save repo facts (notes.md contents, a code bug) as memories.
+    from langchain_core.messages import ToolMessage
+
+    llm = FakeLLM("[]")
+    msgs = [
+        HumanMessage(content="what is in notes.md? we deploy on Thursdays", id="h1"),
+        AIMessage(content="", id="a1", tool_calls=[{"name": "read_file", "args": {"path": "notes.md"}, "id": "c1"}]),
+        ToolMessage(content="SECRET-FILE-BODY codename BLUEHERON", tool_call_id="c1", id="t1"),
+        AIMessage(content="It lists the Q3 plan.", id="a2"),
+    ]
+    await make_llm_extractor(llm)(msgs, MemoryIndex([], "v1"))
+    prompt = llm.prompts[0]
+    assert "we deploy on Thursdays" in prompt and "It lists the Q3 plan." in prompt
+    assert "BLUEHERON" not in prompt and "read_file" not in prompt
+
+
+def test_prompt_keeps_only_what_the_user_stated():
+    assert "the user stated" in EXTRACT_PROMPT
+    assert "files" in EXTRACT_PROMPT and "tool output" in EXTRACT_PROMPT

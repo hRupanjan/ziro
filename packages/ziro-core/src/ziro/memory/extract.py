@@ -18,7 +18,7 @@ import json
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from typing import Protocol
 
-from langchain_core.messages import BaseMessage, RemoveMessage
+from langchain_core.messages import AIMessage, BaseMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -139,7 +139,8 @@ EXTRACT_PROMPT = """\
 You maintain long-term memory for an assistant. Read the conversation below and propose durable facts worth remembering in future sessions.
 
 Rules:
-- Keep only durable facts: user preferences, project conventions, constraints, decisions.
+- Keep only durable facts the user stated: their preferences, project conventions, constraints, decisions.
+- Never include anything that can be read again from files, code or tool output, or the assistant's own analysis of them.
 - Never include secrets, credentials, tokens or personal identifiers.
 - Never include temporary task state (what is being done right now, todo items, partial results).
 - Skip anything already in the saved memory index below.
@@ -178,12 +179,24 @@ def unseen_messages(messages: Sequence[BaseMessage], cursor: str | None) -> list
     return [m for m in messages[start:] if not is_synthetic_human(m)]
 
 
+def _conversation(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """User and assistant text only: tool results and tool calls are re-derivable, and
+    showing them made the extractor save file contents as memories."""
+    out: list[BaseMessage] = []
+    for m in messages:
+        if m.type == "human":
+            out.append(m)
+        elif m.type == "ai" and extract_text(m.content).strip():
+            out.append(AIMessage(content=extract_text(m.content), id=m.id))
+    return out
+
+
 def make_llm_extractor(llm: LLMAdapter) -> ExtractFn:
     """The default extractor: one JSON-array prompt on a clean, tool-free ``llm``."""
 
     async def extract(messages: list[BaseMessage], index: MemoryIndex) -> list[MemoryDraft]:
         rendered = "\n".join(render_entry(e) for e in index.entries) or "(none)"
-        prompt = EXTRACT_PROMPT.format(index=rendered, transcript=_render_transcript(messages))
+        prompt = EXTRACT_PROMPT.format(index=rendered, transcript=_render_transcript(_conversation(messages)))
         resp = await llm.ainvoke(prompt, config=_TRACE.get())
         usage = getattr(resp, "usage_metadata", None)
         if usage:
