@@ -662,3 +662,18 @@ Plan decision 8 left extraction untraced because the turn's trace is closed when
 ### Live check: extraction traces in Langfuse
 
 Headless probe on `feat/memory-extraction` (`extract: true`, `extract_every_k: 1`, `@preset/ziro-test`, two turns in session `lfprobe1792210643`): Langfuse shows four traces in the session, `LangGraph` / `memory_extraction` per turn, same user id. Each `memory_extraction` trace holds one generation (`deepseek/deepseek-v4.1-flash`, 383 and 404 input tokens, 3 output plus 21 and 68 reasoning). Both replies were `[]`: the agent had already called `save_memory` in that turn, so the extractor correctly proposed nothing new. With the Langfuse keys blanked, the turn and its extraction still ran (usage line logged) and no trace was sent. Cost shows 0.0 for every trace, turns included: Langfuse has no price for that model, so the cost eval needs a model price defined in Langfuse or costs computed from token counts.
+## C4 pointer
+
+C4 extraction is complete on `feat/memory-extraction` (all boxes ticked there), unmerged, extract off; see that branch's nightly log for the cost-eval follow-up. The copy of the C4 plan on this branch stays unticked by design; a restart resumes on `feat/memory-extraction` per the runbook.
+
+## Final harness drift check (orchestrator)
+
+Behavioural harness tier (`./scripts/eval-smoke.sh harness`, 37 goldens through the real TUI, model `@preset/ziro-test`), scored offline:
+
+| run | commit | passed |
+|---|---|---|
+| baseline | `c9bddf6` | 35/37 (`shell_run_deny`, `subagent_then_write` fail) |
+| post-C2 | `3141148` | 37/37 |
+| final | `87993c7` | 36/37 (`fs_write_new` fails) |
+
+`fs_write_new` failed because the model chose an unscripted second `write_file` (to drop a trailing newline) after the first, approved write; the golden scripts one approval. The fs tools are unchanged on this branch and the first write prompted as expected, so this is run-to-run model variance, not a regression. The baseline's two failures (also seen varying between days) pass in both later runs. The spec's tier2/tui re-baseline after C2 and the C4 cost eval remain manual follow-ups.

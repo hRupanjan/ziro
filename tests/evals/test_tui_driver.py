@@ -79,3 +79,19 @@ def test_busy_cleared_dead_session_is_not_a_finished_turn(monkeypatch):
     results = iter([0, 3])
     monkeypatch.setattr(tui_driver, "_tuitest", lambda *a, check=True: next(results))
     assert tui_driver._busy_cleared("60000") is False
+
+
+def test_new_thread_turn_relaunches_with_a_fresh_thread_same_user(monkeypatch):
+    calls: list[tuple] = []
+    monkeypatch.setattr(tui_driver, "_tuitest", lambda *a, check=True, **k: calls.append(a) or 0)
+    monkeypatch.setattr(tui_driver, "_reset_workspace", lambda: calls.append(("reset",)))
+    monkeypatch.setattr(tui_driver, "_drive_turn", lambda turn, tid: {"status": "ok"})
+    golden = {"turns": [{"input": "remember x"}, {"input": "what is x?", "new_thread": True}]}
+    row = tui_driver._drive_one(0, golden)
+    launches = [a for a in calls if a[:1] == ("run",)]
+    assert len(launches) == 2
+    tids = [a[a.index("--thread") + 1] for a in launches]
+    users = {a[a.index("--user") + 1] for a in launches}
+    assert tids[0] != tids[1] and len(users) == 1
+    assert [t["thread_id"] for t in row["turns"]] == tids
+    assert calls.count(("reset",)) == 1  # memory and workspace survive the relaunch

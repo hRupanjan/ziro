@@ -280,6 +280,37 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     return row
 
 
+def _launch(g: dict, tid: str, user: str) -> None:
+    # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
+    # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
+    _tuitest(
+        "run", "uv", "run", "ziro",
+        "--thread", tid,
+        "--user", user,
+        "--agent", _AGENT,
+        "--mode", g.get("mode", "ask"),
+        "--flavour", _FLAVOUR,
+        # A golden may raise the tier's step cap (eval-smoke sets 18): a
+        # document build legitimately takes more tool rounds than that.
+        extra_env=(
+            {"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])}
+            if "recursion_limit" in g else None
+        ),
+    )
+
+
+def _quit() -> None:
+    # Quit gracefully before closing. Langfuse batches spans and sends the
+    # tail from its atexit hook; `close` alone kills the process and drops
+    # them, so a short conversation never reached Langfuse. Same order as
+    # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
+    # Clear any open modal first: /quit ends in Enter, which would approve it.
+    _deny_open_modals()
+    _tuitest("submit", "/quit", check=False)
+    _tuitest("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
+    _tuitest("close", check=False)
+
+
 def _drive_one(i: int, g: dict) -> dict:
     tid = uuid.uuid4().hex
     # Long-term memory is keyed on the user, so a shared "deepeval" user leaked
@@ -293,25 +324,17 @@ def _drive_one(i: int, g: dict) -> dict:
         # The e2e harness does the same before each launch (ZiroTUI.start).
         _tuitest("close", check=False)
         _reset_workspace()
-        # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
-        # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
-        _tuitest(
-            "run", "uv", "run", "ziro",
-            "--thread", tid,
-            "--user", user,
-            "--agent", _AGENT,
-            "--mode", g.get("mode", "ask"),
-            "--flavour", _FLAVOUR,
-            # A golden may raise the tier's step cap (eval-smoke sets 18): a
-            # document build legitimately takes more tool rounds than that.
-            extra_env=(
-                {"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])}
-                if "recursion_limit" in g else None
-            ),
-        )
+        _launch(g, tid, user)
         for j, turn in enumerate(turns):
+            if j and turn.get("new_thread"):
+                # A fresh session for the same user and workspace: proves what
+                # survives a session (long-term memory), not chat history.
+                _quit()
+                tid = uuid.uuid4().hex
+                _launch(g, tid, user)
             tr = _drive_turn(turn, tid)
             tr["index"] = j
+            tr["thread_id"] = tid
             row["turns"].append(tr)
             if tr["status"] == "error":
                 row["status"] = "error"
@@ -325,15 +348,7 @@ def _drive_one(i: int, g: dict) -> dict:
         for k in range(done, len(turns)):
             row["turns"].append({"index": k, "status": "skipped"})
     finally:
-        # Quit gracefully before closing. Langfuse batches spans and sends the
-        # tail from its atexit hook; `close` alone kills the process and drops
-        # them, so a short conversation never reached Langfuse. Same order as
-        # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
-        # Clear any open modal first: /quit ends in Enter, which would approve it.
-        _deny_open_modals()
-        _tuitest("submit", "/quit", check=False)
-        _tuitest("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
-        _tuitest("close", check=False)
+        _quit()
     return row
 
 
