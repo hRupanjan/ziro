@@ -255,6 +255,28 @@ class WorkerPool:
                 # by decision, not an oversight.
                 llm = binding.llm if binding is not None else get_agent_llm(profile)
                 registry = build_local_registry(self._store, profile=profile)
+                if binding is not None:
+                    # Host jobs spawn the agent's declared children like an
+                    # interactive turn, under the same spawn permission ceiling and
+                    # write scopes (config jobs have never registered spawn tools).
+                    from ziro.memory.write_scopes import profile_write_kinds
+                    from ziro.subagents.ceiling import build_spawn_ceiling
+                    from ziro.subagents.orchestrator import SpawnContext
+                    from ziro.tools.bootstrap import register_subagent_tools
+
+                    register_subagent_tools(
+                        registry,
+                        SpawnContext(
+                            llm=llm, store=self._store, checkpointer=self._cp,
+                            registry=registry,
+                            parent_core=list(profile.load_tool_policy().core_tools),
+                            subagents=binding.subagent_library,
+                            skills=binding.skill_library,
+                            memory_write_kinds=profile_write_kinds(profile),
+                            ceiling=build_spawn_ceiling(profile),
+                        ),
+                        profile,
+                    )
                 # F18: a per-job McpManager owns sessions and (re)ingests tools
                 # idempotently; connect_all is non-fatal. Torn down in finally so a
                 # long-running worker never leaks stdio subprocesses / sockets.

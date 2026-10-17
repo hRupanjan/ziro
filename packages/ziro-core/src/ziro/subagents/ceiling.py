@@ -47,9 +47,10 @@ class SpawnCeiling:
 
 def default_spawn_ceiling() -> SpawnCeiling:
     """The fail-closed default: the library ``PermissionPolicy`` (``shell:*``
-    dangerous-default-deny, everything else allowed), no mode overlay."""
+    dangerous-default-deny) plus ``fs_write:*`` gated to ask, so neither shell nor
+    writes pass; no mode overlay."""
     return SpawnCeiling(
-        policy=PermissionPolicy(),
+        policy=PermissionPolicy(ask=["fs_write:*"]),
         modes_config=None,
         mutating_globs=DEFAULT_MUTATING_GLOBS,
         agent_id="default",
@@ -62,7 +63,7 @@ def build_spawn_ceiling(profile: object) -> SpawnCeiling:
     """
     load_permissions = getattr(profile, "load_permissions", None)
     policy: PermissionPolicy = (
-        load_permissions() if callable(load_permissions) else PermissionPolicy()
+        load_permissions() if callable(load_permissions) else default_spawn_ceiling().policy
     )
     load_modes = getattr(profile, "load_modes_config", None)
     modes_config: "ModesConfig | None" = load_modes() if callable(load_modes) else None

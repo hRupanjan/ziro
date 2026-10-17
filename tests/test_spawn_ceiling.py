@@ -137,7 +137,18 @@ def test_build_spawn_ceiling_tolerates_bare_profile():
 
 def test_spawn_context_defaults_to_fail_closed_ceiling():
     ctx = SpawnContext(llm=None, store=None, checkpointer=None, registry=None)
-    assert _w(ctx.ceiling, ["shell:run_shell"]) == {"shell:run_shell"}
+    assert _w(ctx.ceiling, ["shell:run_shell", "fs_write:write_file"]) == {
+        "shell:run_shell",
+        "fs_write:write_file",
+    }
+
+
+def test_profile_without_load_permissions_withholds_shell_and_writes():
+    c = build_spawn_ceiling(object())
+    assert _w(c, ["shell:run_shell", "fs_write:write_file", "fs:read_file"]) == {
+        "shell:run_shell",
+        "fs_write:write_file",
+    }
 
 
 def test_load_parent_durable_grants_reads_parent_agent():

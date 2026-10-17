@@ -16,6 +16,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.store.memory import InMemoryStore
 
 from tests.test_queue import FakeStore, _mk_job
+from ziro.core.agent_models import ToolPolicy
 from ziro.queue.host_jobs import (
     HostJobBinding,
     get_host_job,
@@ -24,6 +25,7 @@ from ziro.queue.host_jobs import (
 from ziro.queue.models import JobStatus, QueueConfig, QueuedJob
 from ziro.queue.worker import JobRegistry, WorkerPool
 from ziro.sources import MappingSource, SkillLibrary, SubagentLibrary
+from ziro.subagents.models import SpawnPolicy
 from ziro.tools.mcp_models import McpSelector
 
 PDF_MD = "---\nname: pdf\ndescription: Make PDFs\n---\nUse reportlab.\n"
@@ -37,6 +39,12 @@ class _FakeProfile:
 
     def load_mcp_config(self):
         return McpSelector()
+
+    def load_tool_policy(self):
+        return ToolPolicy()
+
+    def load_subagent_policy(self):
+        return SpawnPolicy(enabled=False)
 
     def load_attachment_config(self):
         return object()
@@ -251,3 +259,72 @@ async def test_agent_close_drops_pending_handles(monkeypatch):
         h = agent.job(await agent.asubmit("hi")).host_handle
         assert get_host_job(h) is not None
     assert get_host_job(h) is None
+
+
+async def _host_job_context(monkeypatch, *, permissions=None):
+    """Run one real ``create_agent(agents=[...])`` host job and return the
+    registry the job's graph was built over plus the ``SpawnContext`` its spawn
+    tools were registered with (``None`` when none were)."""
+    import ziro.graph.graph as graph_mod
+    import ziro.tools.bootstrap as bootstrap_mod
+    from ziro import create_agent
+    from ziro.spec import AgentSpec
+
+    built: list = []
+    invoked_cfgs: list = []
+    _pipeline(monkeypatch, built=built, invoked_cfgs=invoked_cfgs, real_registry=True)
+    registries: list = []
+    contexts: list = []
+    fake_build = graph_mod.build_graph
+
+    def _spy_build(llm, store, cp, registry=None, **kw):
+        registries.append(registry)
+        return fake_build(llm, store, cp, registry=registry, **kw)
+
+    real_register = bootstrap_mod.register_subagent_tools
+
+    def _spy_register(registry, spawn_ctx, profile=None):
+        contexts.append((registry, spawn_ctx))
+        return real_register(registry, spawn_ctx, profile)
+
+    monkeypatch.setattr(graph_mod, "build_graph", _spy_build)
+    monkeypatch.setattr(bootstrap_mod, "register_subagent_tools", _spy_register)
+    async with create_agent(
+        llm=_fake_llm(), memory=InMemoryStore(), checkpointer=MemorySaver(), user="alice",
+        agents=[AgentSpec(name="helper", description="helps")],
+        permissions=permissions,
+    ) as agent:
+        job_id = await agent.asubmit("hi")
+        await agent._pool.drain()
+        assert agent.job(job_id).status is JobStatus.DONE
+        # The agent's own interactive wiring registers on ITS registry; the job's is distinct.
+        job_ctx = next((c for r, c in contexts if r is registries[0]), None)
+        return registries[0], job_ctx, agent
+
+
+async def test_host_job_registers_spawn_tools_for_its_children(monkeypatch):
+    registry, ctx, agent = await _host_job_context(monkeypatch)
+    names = {d.qualified_name for d in registry.all_descriptors()}
+    assert {"subagent:spawn_subagent", "subagent:dispatch_subagents"} <= names
+    assert ctx is not None
+    assert ctx.subagents is agent._runner.profile.subagent_library
+    assert ctx.skills is agent._runner.profile.skill_library
+
+
+async def test_host_job_spawn_ceiling_withholds_shell_and_writes(monkeypatch):
+    from ziro.permissions.models import PermissionPolicy
+    from ziro.subagents.ceiling import ceiling_withheld
+
+    _, ctx, _ = await _host_job_context(
+        monkeypatch, permissions=PermissionPolicy(ask=["shell:*", "fs_write:*"])
+    )
+    assert ctx is not None
+    withheld = ceiling_withheld(
+        ctx.ceiling,
+        ["shell:run_shell", "fs_write:write_file", "fs:read_file"],
+        config={"configurable": {"thread_id": "t", "user_id": "alice", "agent_id": "custom"}},
+        source_of=lambda q: "local",
+        thread_grants=set(),
+        durable_grants=set(),
+    )
+    assert withheld == {"shell:run_shell", "fs_write:write_file"}
