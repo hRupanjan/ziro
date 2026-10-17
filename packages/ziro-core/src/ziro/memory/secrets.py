@@ -22,7 +22,24 @@ _ASSIGNMENT = re.compile(
     r'(?i)\b[A-Z0-9_]*(?:_KEY|_TOKEN|_SECRET|PASSWORD)\s*=\s*["\']?[^\s"\']{16,}'
 )
 
-_PATTERNS = (_PEM_BLOCK, _TOKEN_PREFIX, _AWS_KEY_ID, _ASSIGNMENT)
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\.")
+
+_URL_CREDENTIALS = re.compile(r"(?i)\b[a-z][a-z0-9+.-]*://[^\s/:@\"']+:[^\s/:@\"']{8,}@")
+
+_PASSWORD_VALUE = re.compile(r"(?i)\b(?:pwd|password)\s*[=:]\s*[\"']?[^\s;\"']{16,}")
+
+_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._-]{20,}")
+
+_PATTERNS = (
+    _PEM_BLOCK,
+    _TOKEN_PREFIX,
+    _AWS_KEY_ID,
+    _ASSIGNMENT,
+    _JWT,
+    _URL_CREDENTIALS,
+    _PASSWORD_VALUE,
+    _BEARER,
+)
 
 
 def looks_like_secret(text: str) -> bool:

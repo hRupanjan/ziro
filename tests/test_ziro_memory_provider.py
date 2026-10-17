@@ -229,3 +229,56 @@ async def test_maintain_only_touches_layer1(tmp_path):
     assert seen == ["own1"]
     assert store.get(main_ns, "main1").value["content"] == "main"
     assert store.get(legacy_ns, "legacy1").value["content"] == "legacy"
+
+
+async def test_provider_save_runs_the_secret_check_itself(tmp_path):
+    """Every write path validates, not only the save tool."""
+    from ziro.memory.provider import Rejected
+
+    provider = ZiroMemoryProvider(InMemoryStore(), MemoryConfig())
+    scope = Scope("agent", "coder", "u1", None)
+    result = await provider.save(scope, MemoryDraft("t", "d", "AKIAIOSFODNN7EXAMPLE"), origin="extractor")
+    assert result == Rejected("looks like a secret")
+    assert provider.active_count(scope) == 0
+
+
+async def test_provider_save_rejects_frontmatter_injection_in_project_name(tmp_path):
+    from ziro.core.paths import memory_layers
+    from ziro.memory.provider import Rejected
+
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    provider = ZiroMemoryProvider(InMemoryStore(), MemoryConfig())
+    scope = Scope("project", workspace_key(ws), "u1", str(ws))
+    draft = MemoryDraft("t", "d", "body", name="x\ntype: reference")
+    assert isinstance(await provider.save(scope, draft, origin="agent"), Rejected)
+    assert not list(memory_layers(ws)[0].glob("*.md"))
+
+
+async def test_provider_save_derived_project_name_cannot_inject(tmp_path):
+    from ziro.memory.project_memory import read_facts
+
+    ws = tmp_path / "proj"
+    ws.mkdir()
+    provider = ZiroMemoryProvider(InMemoryStore(), MemoryConfig())
+    scope = Scope("project", workspace_key(ws), "u1", str(ws))
+    saved = await provider.save(scope, MemoryDraft("t", "d", "real\rname: forged\nmore"), origin="agent")
+    assert saved == Accepted("project:real-name-forged")
+    assert [f.name for f in read_facts(ws)] == ["real-name-forged"]
+
+
+async def test_maintain_reverts_a_reflector_rewrite_that_looks_like_a_secret(tmp_path):
+    store = InMemoryStore()
+    ns = ("memory", "u1", "coder")
+    store.put(ns, "r1", {"content": "prefers uv"})
+    store.put(ns, "r2", {"content": "uses ruff"})
+
+    def reflector(records):
+        records[0].content = "token AKIAIOSFODNN7EXAMPLE"
+        records[1].content = "uses ruff and mypy"
+        return records
+
+    provider = ZiroMemoryProvider(store, MemoryConfig(), reflector=reflector)
+    await provider.maintain([Scope("agent", "coder", "u1", None)])
+    assert store.get(ns, "r1").value["content"] == "prefers uv"
+    assert store.get(ns, "r2").value["content"] == "uses ruff and mypy"

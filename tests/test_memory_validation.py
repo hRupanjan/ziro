@@ -30,3 +30,36 @@ def test_validate_accepts_limits_and_multiline_body():
 
 def test_body_limit_follows_config():
     assert validate_draft(D(body="x" * 11), max_body_chars=10) == "body longer than 10 characters"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a\nb",
+        "x\ntype: reference",
+        "x name: forged",
+        "has space",
+        "../etc/passwd",
+        "a/b",
+        "n" * 65,
+        "-leading",
+        "sk-" + "a1B2" * 10,
+    ],
+)
+def test_validate_rejects_bad_name(name):
+    assert validate_draft(D(name=name), max_body_chars=4000) is not None
+
+
+@pytest.mark.parametrize("name", ["uses-uv", "Build.Cmd_2", "a", "n" * 64])
+def test_validate_accepts_good_name(name):
+    assert validate_draft(D(name=name), max_body_chars=4000) is None
+
+
+@pytest.mark.parametrize("field", ["title", "description"])
+def test_validate_rejects_unicode_line_separator_in_frontmatter_fields(field):
+    assert validate_draft(D(**{field: "a b"}), max_body_chars=4000) == "control characters are not allowed"
+
+
+@pytest.mark.parametrize("body", ["", "   ", "\n\t "])
+def test_validate_rejects_empty_body(body):
+    assert validate_draft(D(body=body), max_body_chars=4000) == "empty body"

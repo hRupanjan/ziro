@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -33,6 +34,7 @@ from ziro.memory.provider import (
     split_id,
 )
 from ziro.memory.store import MemoryStore
+from ziro.memory.validation import validate_draft
 
 if TYPE_CHECKING:
     from ziro.memory.project_memory import Fact
@@ -261,12 +263,20 @@ class ZiroMemoryProvider:
     def save_sync(self, scope: Scope, draft: MemoryDraft, *, origin: Origin) -> SaveResult:
         if not draft.body.strip():
             return Rejected("empty")
+        name = draft.name
+        if scope.kind == "project" and not name:
+            from ziro.memory.project_memory import _slug
+
+            name = _slug(draft.body.strip().split("\n", 1)[0])[:40]
+        # Every write path validates, whatever the caller did before.
+        rejection = validate_draft(replace(draft, name=name), max_body_chars=self.cfg.max_body_chars)
+        if rejection is not None:
+            return Rejected(rejection)
         if scope.kind == "project":
-            if scope.workspace is None:
+            if scope.workspace is None or name is None:
                 return Rejected("workspace unavailable")
             from ziro.memory.project_memory import write_fact
 
-            name = draft.name or draft.body.strip().split("\n", 1)[0][:40]
             write_fact(
                 name,
                 draft.description,
@@ -340,6 +350,19 @@ class ZiroMemoryProvider:
     def _records_in_layer(self, namespace: tuple[str, ...]) -> list[_NamespacedRecord]:
         return [(item, MemoryRecord.from_item(item), 0) for item in self._items(namespace)]
 
+    def _vetted(self, records: list[MemoryRecord], before: dict[str, str]) -> list[MemoryRecord]:
+        """Revert any reflector rewrite of a record body that fails validation."""
+        for record in records:
+            original = before.get(record.id)
+            if original is None or record.content == original:
+                continue
+            draft = MemoryDraft("", "", record.content if isinstance(record.content, str) else "")
+            reason = validate_draft(draft, max_body_chars=self.cfg.max_body_chars)
+            if reason is not None:
+                logger.warning("memory maintenance: reverted rewrite of {} ({})", record.id, reason)
+                record.content = original
+        return records
+
     def maintain_sync(self, scopes: list[Scope]) -> None:
         if self.reflector is None:
             return
@@ -351,7 +374,9 @@ class ZiroMemoryProvider:
                 continue
             memory = MemoryStore(self.store, self.cfg, scope.user_id, scope.id, namespace=layers[0])
             try:
-                memory.apply_reflection(self.reflector(memory.all_records()))
+                records = memory.all_records()
+                before = {record.id: record.content for record in records}  # the reflector mutates in place
+                memory.apply_reflection(self._vetted(self.reflector(records), before))
             except Exception as exc:  # noqa: BLE001
                 logger.warning("memory maintenance failed: {}", exc)
 

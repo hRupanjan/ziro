@@ -19,6 +19,12 @@ POSITIVE = [
     'CLIENT_SECRET="0123456789abcdef0"',
     "DB_PASSWORD=correct-horse-battery",
     "PASSWORD=0123456789abcdef",
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123SIGNATURE",
+    "postgres://admin:S3cr3tPass@db.example.com/prod",
+    "https://user:hunter2hunter2@example.com/x",
+    "Server=db;Uid=sa;Pwd=hunter2secretvalue1;",
+    "password: correct-horse-battery-staple",
+    "Authorization: Bearer abcdefghijklmnopqrstuvwx",
 ]
 
 NEGATIVE = [
@@ -31,6 +37,14 @@ NEGATIVE = [
     "sk-123",
     "-----BEGIN PUBLIC KEY-----",
     "AKIA is the AWS key id prefix",
+    "See https://example.com/docs for the API",
+    "git@github.com:org/repo.git",
+    "postgres://localhost:5432/app",
+    "https://user@example.com/path",
+    "Uses Bearer auth against the API",
+    "Bearer token auth is configured in the gateway",
+    "password rotation happens quarterly",
+    "the eyJ prefix marks a JWT",
 ]
 
 
