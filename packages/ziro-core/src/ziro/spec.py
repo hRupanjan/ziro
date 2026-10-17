@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from ziro.guardrails.models import GuardrailBackend, PolicyConfig
     from ziro.hooks.models import HooksConfig
     from ziro.llm.adapter import LLMAdapter
+    from ziro.memory.extract import ExtractFn
     from ziro.memory.models import MemoryConfig
     from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
@@ -168,3 +169,5 @@ class AgentSpec:
     agents: tuple["AgentSpec | str | Path", ...] | None = None
     skill_discovery: "SkillDiscovery" = "legacy"
     skill_catalog_limits: tuple[int, int] = (30, 6000)
+    # Host fact extractor (C4). Runs only when ``MemoryConfig.extract`` is true.
+    extractor: "ExtractFn | None" = None

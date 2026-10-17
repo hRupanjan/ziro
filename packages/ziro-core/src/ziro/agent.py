@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from ziro.context import ContextProvider
     from ziro.hooks.models import HooksConfig, HookSpec
     from ziro.llm.adapter import LLMAdapter
+    from ziro.memory.extract import ExtractFn
     from ziro.memory.models import MemoryConfig
     from ziro.memory.provider import MemoryProvider
     from ziro.permissions.models import PermissionPolicy
@@ -540,6 +541,7 @@ def create_agent(
     reasoning_effort: Optional[str] = None,
     plugins: "Union[PluginConfig, bool, Sequence[str], None]" = None,
     context: "Sequence[ContextProvider] | None" = None,
+    extractor: "ExtractFn | None" = None,
     agents_md: "AgentsMdConfig | None" = None,
     sources: "Sequence[Source] | None" = None,
     skills: "Sequence[str | Path] | None" = None,
@@ -558,7 +560,8 @@ def create_agent(
     provider), a ``MemoryConfig`` (memory policy), or a ``MemoryProvider`` (a
     host memory backend). A host provider receives and must return
     scope-qualified ids (``kind:key``); it owns ranking, deduplication and the
-    accept policy; ziro validates drafts first.
+    accept policy; ziro validates drafts first. ``extractor=`` replaces the default
+    LLM fact extractor; it runs only when ``MemoryConfig.extract`` is true.
     ``sources=`` takes ``Source`` objects and ``skills=`` / ``agents=`` take
     directory paths (``agents=`` also takes ``AgentSpec`` objects); the three are
     concatenated in that order and, when any is given, form the agent's FULL
@@ -571,7 +574,7 @@ def create_agent(
     field_kwargs = (
         llm, system_prompt, soul_prompt, tools, guardrails, memory, checkpointer,
         compaction, permissions, subagents, mcp_servers, hooks, reasoning_effort,
-        plugins, context, agents_md, sources, skills, agents, skill_discovery,
+        plugins, context, extractor, agents_md, sources, skills, agents, skill_discovery,
         skill_catalog_limits,
     )
     if spec is not None:
@@ -603,7 +606,7 @@ def create_agent(
             mcp_servers=mcp_servers, hooks=cast("HooksConfig | None", hooks_cfg),
             reasoning_effort=reasoning_effort,
             plugins=_normalize_plugins(plugins),
-            context=tuple(context or ()), agents_md=agents_md,
+            context=tuple(context or ()), extractor=extractor, agents_md=agents_md,
             sources=tuple(sources) if sources is not None else None,
             skills=tuple(skills) if skills is not None else None,
             agents=tuple(agents) if agents is not None else None,

@@ -214,17 +214,17 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
   - `_extraction_llm(profile, cfg: MemoryConfig, model: str | None, provider: str | None) -> LLMAdapter`: pair per decision 3 (no `ModelRef`: `prov = provider or profile.provider`, `model = model or profile.model or get_default_model(prov)`, as `_build_compaction_node`); `build_adapter(prov, model=resolve_model_token(model, prov or get_default_provider()), max_tokens=cfg.reflect_max_tokens, temperature=0.0, retry_cfg=profile.load_retry_config())`.
   - `AgentSpec.extractor: "ExtractFn | None" = None`; `create_agent(..., extractor: "ExtractFn | None" = None)` (added to `field_kwargs` and passed into `AgentSpec`). Docstring: the extractor runs only when `MemoryConfig.extract` is true.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - `test_graph_has_memory_post_not_reflect_memory`: `build_graph` (pattern: `tests/test_runner_injection.py` objects, `SpecProfile(AgentSpec(memory=MemoryConfig()))`) gives a compiled graph whose `get_graph().nodes` contains `"memory_post"` and not `"reflect_memory"`; `"compaction"` is the bare node (no wrapper attribute) when `extract` is false.
 - `test_host_extractor_runs_after_turn`: monkeypatch `ziro.runtime.runner.get_store` to a `contextlib.contextmanager` yielding one `InMemoryStore`; `create_agent(llm=<fake>, memory=MemoryConfig(extract=True, extract_every_k=1), extractor=<recording async fn returning one draft>, checkpointer=MemorySaver())`; one `achat` turn inside `async with`; after the context exits (drain), the recording extractor was called once with the turn's human and AI messages, and `memory_provider_for(...)` index for the agent scope contains the draft's title.
 - `test_pre_compaction_hook_gets_span_without_synthetic`: reuse the firing compaction fixture of `tests/test_compaction.py`, put a `HumanMessage(content="<ziro-context>...", additional_kwargs={"ziro_context": "full"})` inside the dropped span; `await wrap_compaction(node, recorder)(state, config)`; `recorder` got exactly the dropped non-synthetic messages; the returned dict equals the bare node's output (including `context_reset`).
 - `test_extract_model_pair_resolution` (monkeypatch `ziro.graph.graph.build_adapter` or the name `_extraction_llm` uses, recording `(provider, model)`): no `ModelRef` with active pair `("anthropic", "claude-x")` gives `("anthropic", "claude-x")`; `ModelRef(model="openai/gpt-4o-mini")` gives `("openrouter", "openai/gpt-4o-mini")`; `ModelRef(provider="openai", model="gpt-4o-mini")` gives `("openai", "gpt-4o-mini")`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extract_graph.py -q -p no:cacheprovider`. Expected: FAIL.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_extract_graph.py tests/test_memory_reflection.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_context_graph.py tests/test_create_agent.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): memory_post and pre-compaction extraction wiring` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extract_graph.py -q -p no:cacheprovider`. Expected: FAIL.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_extract_graph.py tests/test_memory_reflection.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_context_graph.py tests/test_create_agent.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): memory_post and pre-compaction extraction wiring` (trailer).
 
 ### Task 6: Drain points
 

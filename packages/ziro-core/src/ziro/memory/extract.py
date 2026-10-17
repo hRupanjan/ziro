@@ -15,8 +15,9 @@ import asyncio
 import functools
 import json
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from typing import Protocol
 
-from langchain_core.messages import BaseMessage
+from langchain_core.messages import BaseMessage, RemoveMessage
 from langchain_core.runnables import RunnableConfig
 from loguru import logger
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -212,7 +213,11 @@ async def extract_and_save(
         return 0
 
 
-ReflectNode = Callable[[AgentState, RunnableConfig], Awaitable[dict[str, object]]]
+class GraphNode(Protocol):
+    """An async graph node. A Protocol (not a ``Callable``) so the parameter names match
+    LangGraph's own node protocol and ``add_node`` type-checks."""
+
+    def __call__(self, state: AgentState, config: RunnableConfig) -> Awaitable[dict[str, object]]: ...
 
 
 def _may_extract(config: RunnableConfig, cfg: MemoryConfig) -> bool:
@@ -225,13 +230,13 @@ def _may_extract(config: RunnableConfig, cfg: MemoryConfig) -> bool:
 
 
 def make_memory_post_node(
-    reflect: ReflectNode,
+    reflect: GraphNode,
     *,
     provider: MemoryProvider,
     cfg: MemoryConfig,
     profile: ProfileLike,
     extractor: ExtractFn | None,
-) -> ReflectNode:
+) -> GraphNode:
     """The post-turn node: C1's reflect node, then (every K turns) a background extraction."""
 
     async def memory_post(state: AgentState, config: RunnableConfig) -> dict[str, object]:
@@ -259,15 +264,63 @@ def make_memory_post_node(
     return memory_post
 
 
+CompactionNode = Callable[[AgentState, RunnableConfig], dict[str, object]]
+DropHandler = Callable[[list[BaseMessage], RunnableConfig], None]
+
+
+def wrap_compaction(
+    node: CompactionNode, on_drop: DropHandler
+) -> GraphNode:
+    """Run the sync compaction ``node`` off the loop and hand the dropped span to ``on_drop``.
+
+    The span is the non-synthetic messages the node removed, so the extractor never sees
+    a dropped context message (old summary, memory index). The node's output is
+    returned unchanged.
+    """
+
+    async def compaction(state: AgentState, config: RunnableConfig) -> dict[str, object]:
+        out = await asyncio.to_thread(node, state, config)
+        try:
+            raw = out.get("messages")
+            removed = {m.id for m in raw if isinstance(m, RemoveMessage)} if isinstance(raw, list) else set()
+            dropped = [m for m in state["messages"] if m.id in removed and not is_synthetic_human(m)]
+            if dropped:
+                on_drop(dropped, config)
+        except Exception as exc:  # noqa: BLE001 - extraction must never fail compaction
+            logger.warning("memory extraction not scheduled before compaction: {}", exc)
+        return out
+
+    setattr(compaction, "needs_compaction", getattr(node, "needs_compaction", None))
+    return compaction
+
+
+def make_drop_handler(
+    *, extractor: ExtractFn, provider: MemoryProvider, cfg: MemoryConfig, profile: ProfileLike
+) -> DropHandler:
+    """Schedule extraction over a span compaction is about to drop (never for children)."""
+
+    def on_drop(dropped: list[BaseMessage], config: RunnableConfig) -> None:
+        if not cfg.extract or not _may_extract(config, cfg):
+            return
+        thread_id = str((config.get("configurable") or {}).get("thread_id") or "")
+        scopes = resolve_scopes(config, profile, cfg)
+        schedule_extraction(thread_id, extract_and_save(extractor, provider, scopes, dropped, cfg))
+
+    return on_drop
+
+
 __all__ = [
     "EXTRACT_PROMPT",
     "EXTRACT_TIMEOUT_S",
     "ExtractFn",
+    "GraphNode",
     "drain_extractions",
     "extract_and_save",
+    "make_drop_handler",
     "make_llm_extractor",
     "make_memory_post_node",
     "pending_extractions",
     "schedule_extraction",
     "unseen_messages",
+    "wrap_compaction",
 ]
