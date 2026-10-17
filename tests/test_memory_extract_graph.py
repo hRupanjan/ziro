@@ -62,7 +62,7 @@ def _fake_llm():
 def test_graph_has_memory_post_not_reflect_memory():
     from ziro.graph.graph import build_graph
 
-    profile = SpecProfile(AgentSpec(memory=MemoryConfig()))
+    profile = SpecProfile(AgentSpec(memory=MemoryConfig(extract=False)))
     graph = build_graph(_fake_llm(), InMemoryStore(), MemorySaver(), profile=profile)
     nodes = graph.get_graph().nodes
     assert "memory_post" in nodes and "reflect_memory" not in nodes
@@ -134,7 +134,7 @@ async def test_default_agent_never_extracts_when_off(monkeypatch):
         raise AssertionError("extract is off")
 
     agent = create_agent(
-        llm=_fake_llm(), memory=MemoryConfig(), extractor=extractor, checkpointer=MemorySaver(), user="alice"
+        llm=_fake_llm(), memory=MemoryConfig(extract=False), extractor=extractor, checkpointer=MemorySaver(), user="alice"
     )
     async with agent:
         await agent.achat("hi")

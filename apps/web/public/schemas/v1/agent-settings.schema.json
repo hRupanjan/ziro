@@ -1109,13 +1109,13 @@
           "type": "boolean"
         },
         "extract": {
-          "default": false,
+          "default": true,
           "description": "Extract durable facts from completed turns.",
           "title": "Extract",
           "type": "boolean"
         },
         "extract_every_k": {
-          "default": 3,
+          "default": 5,
           "description": "Run memory extraction every this many turns.",
           "title": "Extract Every K",
           "type": "integer"
