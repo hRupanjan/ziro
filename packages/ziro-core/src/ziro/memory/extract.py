@@ -12,6 +12,7 @@ to stdout or stderr from the graph thread.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import functools
 import json
 from collections.abc import Awaitable, Callable, Coroutine, Sequence
@@ -46,6 +47,24 @@ EXTRACT_TIMEOUT_S: float = 60.0
 
 _TASKS: dict[str, set[asyncio.Task[None]]] = {}
 
+# The run config an extraction's LLM call is traced under, set per scheduled task.
+_TRACE: contextvars.ContextVar[RunnableConfig | None] = contextvars.ContextVar("extract_trace", default=None)
+
+
+def trace_config(config: RunnableConfig) -> RunnableConfig | None:
+    """A root-run config for a background extraction, from the turn's ``config``.
+
+    Takes the turn's callback handlers (not its manager, whose parent run is the
+    turn's closed trace) and its Langfuse session and user ids, so the call shows up
+    as its own trace in the same session. ``None`` when the turn was not traced.
+    """
+    raw = config.get("callbacks")
+    handlers = list(raw) if isinstance(raw, list) else list(getattr(raw, "inheritable_handlers", None) or [])
+    if not handlers:
+        return None
+    meta = {k: v for k, v in (config.get("metadata") or {}).items() if k.startswith("langfuse_")}
+    return RunnableConfig(callbacks=handlers, metadata=meta, run_name="memory_extraction")
+
 
 async def _guarded(coro: Coroutine[object, object, object], timeout: float) -> None:
     try:
@@ -61,9 +80,15 @@ def schedule_extraction(
     coro: Coroutine[object, object, object],
     *,
     timeout: float = EXTRACT_TIMEOUT_S,
+    trace: RunnableConfig | None = None,
 ) -> asyncio.Task[None]:
-    """Run ``coro`` in the background on the running loop, tracked by ``thread_id``."""
-    task = asyncio.get_running_loop().create_task(_guarded(coro, timeout))
+    """Run ``coro`` in the background on the running loop, tracked by ``thread_id``.
+
+    ``trace`` (see ``trace_config``) is what the default extractor's LLM call runs under.
+    """
+    ctx = contextvars.copy_context()
+    ctx.run(_TRACE.set, trace)
+    task = asyncio.get_running_loop().create_task(_guarded(coro, timeout), context=ctx)
     tasks = _TASKS.setdefault(thread_id, set())
     tasks.add(task)
 
@@ -159,7 +184,7 @@ def make_llm_extractor(llm: LLMAdapter) -> ExtractFn:
     async def extract(messages: list[BaseMessage], index: MemoryIndex) -> list[MemoryDraft]:
         rendered = "\n".join(render_entry(e) for e in index.entries) or "(none)"
         prompt = EXTRACT_PROMPT.format(index=rendered, transcript=_render_transcript(messages))
-        resp = await llm.ainvoke(prompt)
+        resp = await llm.ainvoke(prompt, config=_TRACE.get())
         usage = getattr(resp, "usage_metadata", None)
         if usage:
             logger.info("memory extraction usage: {}", usage)
@@ -255,7 +280,9 @@ def make_memory_post_node(
                 return out
             thread_id = str((config.get("configurable") or {}).get("thread_id") or "")
             scopes = resolve_scopes(config, profile, cfg)
-            schedule_extraction(thread_id, extract_and_save(extractor, provider, scopes, span, cfg))
+            schedule_extraction(
+                thread_id, extract_and_save(extractor, provider, scopes, span, cfg), trace=trace_config(config)
+            )
             out["extract_cursor"] = str(messages[-1].id)
         except Exception as exc:  # noqa: BLE001 - extraction must never fail a turn
             logger.warning("memory extraction not scheduled: {}", exc)
@@ -304,7 +331,9 @@ def make_drop_handler(
             return
         thread_id = str((config.get("configurable") or {}).get("thread_id") or "")
         scopes = resolve_scopes(config, profile, cfg)
-        schedule_extraction(thread_id, extract_and_save(extractor, provider, scopes, dropped, cfg))
+        schedule_extraction(
+            thread_id, extract_and_save(extractor, provider, scopes, dropped, cfg), trace=trace_config(config)
+        )
 
     return on_drop
 
@@ -321,6 +350,7 @@ __all__ = [
     "make_memory_post_node",
     "pending_extractions",
     "schedule_extraction",
+    "trace_config",
     "unseen_messages",
     "wrap_compaction",
 ]

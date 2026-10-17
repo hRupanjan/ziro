@@ -635,7 +635,7 @@ findings. Fixes are on `spec/embeddable-sources`, none pushed.
 ### Known limits
 
 - After compaction removes the cursor message, the next `memory_post` treats every remaining non-synthetic message as unseen (spec 3.3), so a span already extracted before the drop can be offered again; the index in the prompt plus the provider's own dedup absorb it.
-- Extraction LLM calls are not traced in Langfuse; usage is logged as `memory extraction usage: ...` (loguru, info).
+- Extraction LLM calls are traced (follow-up commit below); usage is also logged as `memory extraction usage: ...` (loguru, info).
 - The extraction call uses `reflect_max_tokens` (1024) as its output cap.
 
 ### Gates
@@ -652,5 +652,9 @@ findings. Fixes are on `spec/embeddable-sources`, none pushed.
 Branch `feat/memory-extraction` (not merged) ships the extractor with `MemoryConfig.extract=False`.
 1. On that branch, add to `<project>/.ziro/agents/default/settings.yaml`: `memory: {extract: true}` (keeps `extract_every_k: 3` and the agent's own model pair).
 2. Run the TUI eval tier twice on the same dataset, extraction off then on: `./scripts/eval-smoke.ps1 tui`.
-3. Cost: sum the `memory extraction usage:` lines in `<workspace data dir>/logs/tui.log` (input and output tokens per call) and compare with the turn tokens Langfuse reports for the same sessions. Quality: the eval scores must not drop.
+3. Cost: in Langfuse, compare the `memory_extraction` traces with the turn traces of the same sessions (input and output tokens, cost); the `memory extraction usage:` lines in `<workspace data dir>/logs/tui.log` are a fallback. Quality: the eval scores must not drop.
 4. If the cost is acceptable, flip `MemoryConfig.extract` to `True`, run `ziro schema --write`, and open the PR from `feat/memory-extraction`. Otherwise try `extract_every_k` 5 or a cheaper `extract_model`, and repeat.
+
+### Follow-up: trace extraction calls in Langfuse
+
+Plan decision 8 left extraction untraced because the turn's trace is closed when the background task runs. Reversed: `memory_post` and the pre-compaction drop handler pass `trace_config(config)` to `schedule_extraction`, which sets it in the task's context; the default extractor calls `llm.ainvoke(prompt, config=...)` under it. The config carries the turn's callback handlers (never its callback manager, whose parent run is the closed turn) and only the `langfuse_*` metadata, with `run_name="memory_extraction"`, so each extraction is its own trace in the same Langfuse session. An untraced turn stays untraced. The trace is captured at schedule time, so a `/stop` handler swap does not reach a task already scheduled. Exit order is unchanged and already safe: `drain_extractions` runs in `TurnRunner.session()` teardown, before Langfuse's atexit flush. Host extractors keep their `(messages, index)` signature. Tests: `tests/test_memory_extract_tracing.py` (4). Gates: 3,764 passed, 2 skipped, 0 failed; mypy clean (589 files); schema check passes.
