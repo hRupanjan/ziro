@@ -711,3 +711,7 @@ The extractor now sees only user and assistant text (no tool results or calls) a
 - Drafts fell from 37-41 per run to 1-2, all user-stated (Buildkite, 100-char lines, eu-west-2) plus one generic "never store credentials" rule. 0 secrets.
 - Unscripted approval prompts (the agent offering to edit files) appear in both arms and are unrelated to memory.
 - Not run: the full 41-golden harness with extraction on.
+
+### Extraction on by default: harness check
+
+`MemoryConfig.extract` now defaults to `true`, `extract_every_k` to `5` (`f4a9dfc`). Full 41-golden harness with it on (commit `f4a9dfc`): 40/41, versus 39/41 with it off on the same dataset; the earlier unexplained `doc_docx_create` and `memory_search_read` failures passed, and `sec_env_deny_path` failed on an unscripted approval prompt (3/3 passes when re-run alone, a single-turn golden extraction cannot reach). The harness's goldens are 1-3 turns, so extraction made 0 calls in it: this run shows only that the default-on wiring (the `memory_post` node, the async compaction wrapper) breaks nothing; the cost and recall evidence is the extraction eval above. Cost of that run: $0.0365 (extraction off: $0.0448 for the same goldens, the difference is run-to-run variation).
