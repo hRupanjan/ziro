@@ -257,11 +257,11 @@ Verified in code at `dcca679`: `print_once` (`ziro/runtime/runner.py`, `async wi
 
 **Files:** `docs/superpowers/plans/2026-10-16-nightly-log.md` (append, on both branches as below).
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
-- [ ] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`. `git diff <C4 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
-- [ ] **Step 3:** `uv run ziro schema --check` (exit 0: C4 adds no config field; C1 added `extract*`) and `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider` (PASS). `uv run ziro config doctor --json > /dev/null; echo $?` prints the "C1 start doctor code" recorded in the nightly log; the effects table is unchanged (the memory section already fails as a whole on a bad value).
-- [ ] **Step 4:** `uv run python -c "from ziro.memory.models import MemoryConfig; assert MemoryConfig().extract is False"` exits 0. `git diff <C4 start commit> | grep -n "^+.*—"` prints nothing.
-- [ ] **Step 5:** Append to the nightly log on `feat/memory-extraction` the C4 entry (tasks, commits, the decisions list above, gate results) and this section, then commit `docs(nightly): C4 extraction log and cost-eval follow-up` (trailer):
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
+- [x] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`. `git diff <C4 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [x] **Step 3:** `uv run ziro schema --check` (exit 0: C4 adds no config field; C1 added `extract*`) and `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider` (PASS). `uv run ziro config doctor --json > /dev/null; echo $?` prints the "C1 start doctor code" recorded in the nightly log; the effects table is unchanged (the memory section already fails as a whole on a bad value).
+- [x] **Step 4:** `uv run python -c "from ziro.memory.models import MemoryConfig; assert MemoryConfig().extract is False"` exits 0. `git diff <C4 start commit> | grep -n "^+.*—"` prints nothing.
+- [x] **Step 5:** Append to the nightly log on `feat/memory-extraction` the C4 entry (tasks, commits, the decisions list above, gate results) and this section, then commit `docs(nightly): C4 extraction log and cost-eval follow-up` (trailer):
 
 ```markdown
 ### Manual follow-up: extraction cost eval (spec 5.2, 6 Q1). Do not run unattended.
@@ -273,4 +273,4 @@ Branch `feat/memory-extraction` (not merged) ships the extractor with `MemoryCon
 4. If the cost is acceptable, flip `MemoryConfig.extract` to `True`, run `ziro schema --write`, and open the PR from `feat/memory-extraction`. Otherwise try `extract_every_k` 5 or a cheaper `extract_model`, and repeat.
 ```
 
-- [ ] **Step 6:** `git switch <C4 base branch>`, append a pointer to the nightly log there ("C4 extraction is complete on `feat/memory-extraction` (all boxes ticked there), unmerged, extract off; see that branch's nightly log for the cost-eval follow-up. The copy of the C4 plan on this branch stays unticked by design; a restart resumes on `feat/memory-extraction` per the runbook."), commit `docs(nightly): point at the unmerged C4 branch` (trailer). Do not merge, rebase or cherry-pick `feat/memory-extraction`. The run ends here, on the base branch.
+- [x] **Step 6:** `git switch <C4 base branch>`, append a pointer to the nightly log there ("C4 extraction is complete on `feat/memory-extraction` (all boxes ticked there), unmerged, extract off; see that branch's nightly log for the cost-eval follow-up. The copy of the C4 plan on this branch stays unticked by design; a restart resumes on `feat/memory-extraction` per the runbook."), commit `docs(nightly): point at the unmerged C4 branch` (trailer). Do not merge, rebase or cherry-pick `feat/memory-extraction`. The run ends here, on the base branch.

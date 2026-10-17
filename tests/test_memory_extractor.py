@@ -90,7 +90,7 @@ async def test_llm_extractor_bad_output_raises(reply):
 
 
 def test_prompt_has_no_em_dash():
-    assert "—" not in EXTRACT_PROMPT
+    assert chr(0x2014) not in EXTRACT_PROMPT
 
 
 async def test_invalid_drafts_never_saved():

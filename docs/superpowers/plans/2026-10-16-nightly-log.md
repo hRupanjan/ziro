@@ -598,3 +598,59 @@ findings. Fixes are on `spec/embeddable-sources`, none pushed.
 - C4 base branch: `spec/embeddable-sources`.
 - C4 start commit: `af8e9c4605bef599ab101ecdba67a6a4ebeaf45f`.
 - Start config doctor code: 0 (C1 start code).
+
+## C4: Memory extraction (branch `feat/memory-extraction`, unmerged)
+
+**Status:** Complete. Tasks 1-7 done, all gates green. Ships dark (`MemoryConfig.extract=False`) on its own branch; spec 5.2 gates the merge on a cost eval.
+
+### Tasks and commits (all on `feat/memory-extraction`)
+
+- Task 1, branch and start record: `b34a5a9`.
+- Task 2, task registry with drain (`ziro/memory/extract.py`): `6c7d1d1`.
+- Task 3, LLM extractor and validated save loop: `cd2c1b0`.
+- Task 4, `memory_post` node: `b4c562a`.
+- Task 5, graph wiring, pre-compaction hook, `create_agent(extractor=)`: `06df898`.
+- Task 6, drain points (`TurnRunner.session`, `WorkerPool._run_one`, rich REPL, `run_scenarios`): `5fdb828`.
+- Task 7, gates and this log: the final commit of this section.
+
+### Decisions where the plan left a choice
+
+- The plan's decisions 1-8 were followed as written (agent scope only, JSON-array prompt with a `TypeAdapter`, `ModelRef` pair resolution, `reflect_turn_count` as the one counter, cursor advances when a batch is scheduled, async compaction wrapper only when extraction is active, drain by loop and thread, usage logged not traced).
+- Write-scope ceiling: extraction writes the `agent` scope, so `memory_post` and the pre-compaction handler both require `"agent"` in `write_kinds(config, cfg)` (a top-level agent with `write_scopes: ["user"]` or `[]` never extracts) and skip any run with a truthy `subagent_depth`. Tests: `test_extraction_respects_the_write_scope_ceiling`, `test_child_does_not_extract`.
+- Validation and the secret check: `extract_and_save` runs `validate_draft` before `provider.save`, and `ZiroMemoryProvider.save_sync` validates again (C3 review fix 5), so the default provider is covered twice and a host provider at least once. A rejected draft is skipped with a warning; the others still save.
+- `extract_and_save` also returns 0 without calling the provider or the LLM when no non-synthetic message is left, or when no `agent` scope was resolved (`MemoryConfig.scopes` excluding it).
+- `memory_post` leaves the cursor and schedules nothing when the last message has no id, so a batch is never re-extracted forever.
+- Node types are a `GraphNode` Protocol (`__call__(self, state, config)`) in `ziro/memory/extract.py` instead of the plan's `Callable[[AgentState, RunnableConfig], Awaitable[...]]`: LangGraph's node protocols name their parameters, so a bare `Callable` fails `StateGraph.add_node` under mypy (`ContextNode` is the precedent).
+- `_extraction_llm` imports `build_adapter` from `ziro.llm.registry` inside the function, so tests patch `ziro.llm.registry.build_adapter`. It also resolves `${TIER}` tokens in the model through `resolve_model_token`.
+
+### Deviations
+
+- Task 1: the branch is created before the log entry is written, so the start record is committed on `feat/memory-extraction` (the plan lists the record first); the recorded values are unchanged (base `spec/embeddable-sources`, start `af8e9c4`).
+- Task 5: `test_host_extractor_runs_after_turn` calls `drain_extractions()` inside the `async with agent:` block, because the session-teardown drain only lands in Task 6; it checks the saved record in the injected `InMemoryStore` (`source == "extractor"`, title and body) rather than through `memory_provider_for(...).index`. `create_agent(..., user="alice")` binds the user (`achat` takes none once the agent is built for it). The "bare compaction node" assertion reads `graph.nodes["compaction"].bound.func` (set for a sync node, `None` for the async wrapper).
+- Task 6: `run_scenarios.run` is covered by a behavioural test (every dependency patched, the fake scenario schedules a slow task); the rich REPL `chat()` cannot be driven without a TTY, so its test checks the source order statically (`drain_extractions` before the goodbye line).
+- Tests whose RED proof was an `ImportError` / `ModuleNotFoundError` / `TypeError` (new name or keyword) rather than a behavioural failure: Tasks 2, 3, 4, 5. Task 6's failed on `pending_extractions() == 1` as the plan states.
+- A save that raises part-way through a batch drops the rest of the batch and `extract_and_save` returns 0 (the count is only informational).
+- The em-dash grep over the diff first matched a test line that quotes the character; the test now uses `chr(0x2014)`.
+
+### Known limits
+
+- After compaction removes the cursor message, the next `memory_post` treats every remaining non-synthetic message as unseen (spec 3.3), so a span already extracted before the drop can be offered again; the index in the prompt plus the provider's own dedup absorb it.
+- Extraction LLM calls are not traced in Langfuse; usage is logged as `memory extraction usage: ...` (loguru, info).
+- The extraction call uses `reflect_max_tokens` (1024) as its output cap.
+
+### Gates
+
+- Task tests: Task 2 5 passed; Task 3 14 (19 with Task 2); Task 4 9 (28 with Tasks 2-3); Task 5 list 100 passed; Task 6 list 51 passed.
+- `env -u NO_COLOR uv run pytest tests -n 4 -q -m "not e2e" -p no:cacheprovider`: **3,760 passed, 2 skipped, 0 failed** in 103s. `comm -13` against `.nightly/baseline-failures.txt` (empty): **0 new failures**; no intermittent failure to re-run. After it, one test assertion was changed (the em-dash note above) and `tests/test_memory_extractor.py` re-ran: 14 passed.
+- `uv run mypy .`: success, 588 source files; the package diff adds no declared `Any`.
+- `uv run ziro schema --check`: exit 0 (C4 adds no config field). `tests/test_config_schemas.py` + `tests/test_config_doctor.py`: 27 passed. `uv run ziro config doctor --json`: exit 0, matching the C1 start code.
+- `MemoryConfig().extract is False`: asserted. Em-dash scan over the diff: clean after the fix above. No new `print(` in the package diff (the one grep hit is the existing REPL goodbye line).
+- No paid or networked eval and no e2e run; no snapshot regenerated (C4 changes no UI).
+
+### Manual follow-up: extraction cost eval (spec 5.2, 6 Q1). Do not run unattended.
+
+Branch `feat/memory-extraction` (not merged) ships the extractor with `MemoryConfig.extract=False`.
+1. On that branch, add to `<project>/.ziro/agents/default/settings.yaml`: `memory: {extract: true}` (keeps `extract_every_k: 3` and the agent's own model pair).
+2. Run the TUI eval tier twice on the same dataset, extraction off then on: `./scripts/eval-smoke.ps1 tui`.
+3. Cost: sum the `memory extraction usage:` lines in `<workspace data dir>/logs/tui.log` (input and output tokens per call) and compare with the turn tokens Langfuse reports for the same sessions. Quality: the eval scores must not drop.
+4. If the cost is acceptable, flip `MemoryConfig.extract` to `True`, run `ziro schema --write`, and open the PR from `feat/memory-extraction`. Otherwise try `extract_every_k` 5 or a cheaper `extract_model`, and repeat.
