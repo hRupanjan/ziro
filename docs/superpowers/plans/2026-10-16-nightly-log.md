@@ -515,3 +515,80 @@ written and seen failing for the stated reason before the fix.
 - `uv run mypy .`: success, 581 source files, no new `Any`.
 - `uv run ziro schema --check`: exit 0 (no config model changed).
 - No evals or e2e run; no snapshot regenerated.
+
+## Plan B review fixes
+
+Two reviewers reviewed Plan B (`e8c2fb1..8de5e26`); the orchestrator triaged the
+findings. Fixes are on `spec/embeddable-sources`, none pushed.
+
+### Dispositions
+
+0. **Fixed (security blocker).** `ToolRegistry.view` narrowed descriptors but
+   shared the full tool store, and `get`/`select` read that store, so
+   `build_graph` still bound a child's declared concrete core tools
+   (`shell:run_shell`, `fs_write:write_file`) after the spawn ceiling withheld
+   them; the older "inherit, never widen" rule leaked the same way for a concrete
+   tool the parent never held. `get` and `select` now gate on the view's
+   descriptors (a full registry's descriptors cover every tool, so it is
+   unchanged). Callers of `get` checked: `build_graph` core binding, the
+   schema-size and expand-refs filters, the tool node and the MCP manager (full
+   registry). `select` has no other caller. `resolve_qualified_name` still reads
+   the shared store on purpose: it returns a name, not a tool, and
+   `load_tools`/`search_tools` stay gated by the view's allow predicate (changing
+   it would turn a "denied" reply into "not found"). Tests build a REAL child
+   graph (no mocked `get_child_graph`) under an HITL-gated parent and read the
+   tools bound to the child LLM (`tests/test_child_graph_bound_tools.py`), plus
+   the widening case and view/full-registry unit tests. Regression confirmed red
+   before the fix.
+0b. **Fixed.** The skills context provider resolves plugin active ids inside the
+    `to_thread` call. Test asserts it runs off the loop thread.
+0c. **Fixed.** The spawn menu resolves a bare concrete tool name to its qualified
+    name (via the spawn context's registry) before the ceiling check, so it is
+    marked `(withheld)` like the namespace form. Display only.
+1. **Fixed.** `WorkerPool._run_one` host-job branch registers the spawn tools over
+   a `SpawnContext` with the binding's skill and subagent libraries,
+   `build_spawn_ceiling(profile)` and `profile_write_kinds(profile)` (the memory
+   write ceiling must not default wider than the interactive path). Config jobs
+   are unchanged. Tests: a host job registers `spawn_subagent` and
+   `dispatch_subagents` for its declared child, and a HITL-gated host agent's
+   ceiling withholds shell and fs_write in the queued path. The `_FakeProfile`
+   double in `tests/test_queue_host_jobs.py` gained `load_tool_policy` and
+   `load_subagent_policy`, with no assertion changed.
+2. **Documented, follow-up.** The ceiling's risk set is the spec 5.3 glob list; a
+   mutating tool outside it (a custom `write_file`, an MCP `fs:write_file`) is
+   gated only by the child's own policy. Spec-conformant, not redesigned. The
+   residual is stated in `docs/subagents.md` ("The spawn permission ceiling").
+   Follow-up: extend the risk set to any tool the parent gates and the child
+   would allow.
+3. **Fixed.** `default_spawn_ceiling()` (also used for a profile with no
+   `load_permissions`) gates `fs_write:*` to ask as well as denying shell. The
+   spawn-context default test and a bare-profile test assert both.
+4. **Fixed.** One-line comment that the skills provider's plugin filter fails open
+   like the retriever (`load_skill` still blocks per call).
+5. **Fixed.** `load_skill` joins the reference footer with `"\n\n---\n\n"`; the
+   test asserts the separator.
+6. **Recorded only.** An empty library in explicit `search` mode re-sends "no
+   skills available" on a version change (harmless). Grandchild rights reuse the
+   top parent's core (pre-existing; the ceiling still covers the mutating globs).
+   Three code comments from Plan B still contain em-dashes
+   (`sources/snapshot.py`, `context/skills.py` was replaced here,
+   `subagents/ceiling.py`); not user-facing.
+
+### Commits
+
+- `73ece1c` fix(tools): a registry view never hands out a tool outside its
+  allowed set (item 0)
+- `db75215` fix(queue,subagents): host jobs spawn declared children under the
+  ceiling; default ceiling gates writes (items 1, 3)
+- `eb7fce9` fix(context,subagents,rag): review nits, and document the ceiling
+  residual (items 0b, 0c, 2 docs, 4, 5)
+- the final commit of this section: this log
+
+### Gates
+
+- `env -u NO_COLOR uv run pytest tests -n 4 -q -m "not e2e" -p no:cacheprovider`:
+  **3,715 passed, 2 skipped, 0 failed**; `comm -13` against
+  `.nightly/baseline-failures.txt`: 0 new failures; no intermittent failure.
+- `uv run mypy .`: success, 582 source files, no new `Any`.
+- `uv run ziro schema --check`: exit 0 (no config model changed).
+- No evals or e2e run; no snapshot regenerated.
