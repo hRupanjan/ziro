@@ -297,6 +297,9 @@ def _launch(g: dict, tid: str, user: str, home: str) -> None:
         # conversation's saved facts must not answer another's recall question.
         extra_env={
             "ZIRO_HOME": home,
+            # The fresh home trusts nothing, so the eval workspace would stop at the
+            # folder-trust prompt; it is a directory this harness created and resets.
+            "ZIRO_TRUST_ALL": "1",
             **({"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])} if "recursion_limit" in g else {}),
         },
     )
