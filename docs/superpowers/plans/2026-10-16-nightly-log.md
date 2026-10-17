@@ -325,3 +325,116 @@ C2 changes the prompt layout (static system prompt plus `<ziro-context>` message
 - No paid, networked eval or e2e suite was run; no UI snapshot was regenerated
   (C3 changes no rendered UI). Manual follow-ups stay open: the post-C2 eval
   re-baseline (spec 5.3) and the C4 cost eval (spec 5.2).
+
+## Plan B: Embeddable sources (new behaviour)
+
+**Status:** Complete. Tasks 0-9 done, all gates green.
+
+### Tasks and commits
+
+- Task 0, baseline confirmed (`.nightly/baseline-failures.txt`, empty): `a77191f`.
+- Task 1, `SpawnCeiling` and the pure verdict: `a553cb8`.
+- Task 2, enforcement at spawn, reporting, menu marking: `b3a8f74`.
+- Task 3, `SkillsSnapshot` and `SkillLibrary.context_snapshot`: `5c6fd09`.
+- Task 4, `create_agent`/`AgentSpec` sources, host libraries, run-config library,
+  neutral wording: `7bc4d2d`.
+- Task 5, `load_skill`, core binding, turn pinning, version checks: `952b3be`.
+- Task 6, the `skills` context provider: `832564e`.
+- Task 7, queue split paths and `Agent.submit`: `bf444c4`.
+- Task 8, docs ("Embedding ziro-core"): `ba5577a`.
+- (this commit) Task 9, final verification and this log.
+
+### Mapping onto the C2 context channel
+
+- `SkillsContextProvider` already existed as C2's `ziro/context/skills.py` slot
+  (`key = "skills"`, `order = 30`, in C2's built-in list, returning `None`). It is
+  extended in place; no second provider was created.
+- `SkillsContextSnapshot(ContextSnapshot)` adds `mode` to the pin. C2 rebuilds the
+  previous value as a plain `ContextSnapshot`, so its `diff` rebuilds a
+  `SkillsSnapshot` from `prev.text` (`SkillsSnapshot.mode_of_text`) and delegates
+  to Task 3's id-level `diff`.
+- `SkillsSnapshot` / `build_skills_snapshot` live in `ziro/sources/snapshot.py`
+  (not `skills.py`) so the two modules do not import-cycle; `SkillLibrary.
+  context_snapshot` is the bridge and `ziro.sources` re-exports `SkillsSnapshot`.
+- Task 5's `ziro.rag.retriever.resolve_skill_library` is the provider's library
+  lookup, imported inside `snapshot` for the same reason.
+
+### Decisions where the plan left a choice
+
+- `make_subagent_tools` passes `ceiling=getattr(spawn_ctx, "ceiling", None)`; the
+  plan text said `spawn_ctx.ceiling`, but `tests/test_background_subagents.py`
+  calls `make_subagent_tools(None, policy)` and the neighbouring `subagents`
+  argument is read the same tolerant way. A context without a ceiling marks
+  nothing in the menu; spawn enforcement is unaffected.
+- Task 2's tests add an autouse fixture pointing `ziro.state.threads_index.
+  index_path` at a per-test tmp file (the `tests/test_modes_gate.py` pattern), so
+  a mode lookup with no explicit `mode` resolves deterministically to the default
+  mode instead of reading the developer's threads.json.
+- `_validate_sources` treats a path shorthand as a directory in both `skills=`
+  and `agents=`, and checks a `DirectorySource` in `sources=` by its `.root`
+  (Plan A's constructor does not).
+- `docs/subagents.md` gets `## Embedding ziro-core` immediately after
+  `## Open questions` (the plan's wording), before `## Dependencies to add`. The
+  ceiling subsection is full there only; `apps/docs/reference/sdk.mdx` and
+  `authoring-agents.md` cover the same list compactly and name
+  `docs/subagents.md`, section "The spawn permission ceiling", because the
+  published Mintlify page has no copy of that subsection.
+- `SkillsContextProvider.snapshot` returns `None` for any discovery value outside
+  auto/catalog/search (the plan states the legacy case; this is the same rule for
+  a malformed value).
+
+### Deviations
+
+- Task 5's plan named only `catalog`, `search` and `stats` gaining `refresh`, but
+  `test_pinned_tools_do_not_recheck_versions` asserts `SkillLibrary.refresh` is
+  never called under a pin, and `load_skill`/`search_skills` also reach `read`,
+  `ref_files` and (previously) `meta`, all of which refreshed through `_visible`.
+  So the version check moved out of `_visible` into the four entry points
+  (`catalog`, `search`, `stats`, `index`, all with `refresh`), while `meta`, `read`
+  and `ref_files` serve the current merged state (built once if never built). The
+  legacy per-call cadence is kept: with no pin the three skill tools call
+  `catalog(refresh=True)`, and `search_skills`/`load_skill_ref` now read a hit's
+  meta from that `catalog()` result instead of `library.meta(...)`.
+- `tests/test_rag_tools.py::test_search_skills_no_hits` monkeypatched `lib.search`
+  with `lambda query, k: []`, which rejected the new `refresh` keyword. The fake
+  takes `refresh=True`; assertions untouched (a test changed to a new seam).
+- Task 2 Step 4: `tests/test_subagent_failover.py` and
+  `tests/test_hooks_subagent_stop.py` built `SpawnContext` with `registry=object()`,
+  which the plan sanctions replacing with `ToolRegistry()`. Assertions untouched.
+  The verdict reads `registry.source_of` eagerly by plan, so a dummy registry is a
+  test bug; the ceiling was not relaxed for it.
+- `tests/test_queue_host_jobs.py` imports `ziro.runtime.runner` before patching:
+  that module binds `build_local_registry` / `build_graph` at import, so a first
+  import happening while a patch is live freezes the fake into it (seen as the two
+  `Agent` tests failing only when run after the worker tests).
+- `Agent.asubmit` uses `cast` for `runner._store` / `runner._checkpointer` (both
+  `Optional` on the runner, required by `WorkerPool`), not `type: ignore`.
+- The Plan B diff adds no user-facing em-dash. Three code comments/module
+  docstrings use the em-dash style already throughout `packages/`; the plan's own
+  Task 8 Step 2 check over that commit is clean.
+
+### Gates
+
+- Task tests: Task 1 17 passed; Task 2 124 passed (its Step 4 list); Task 3 15
+  passed; Task 4 52 passed (its Step 4 list); Task 5 137 passed (its Step 4
+  list); Task 6 72 passed (its Step 4 list plus the C2 context node files);
+  Task 7 49 passed (its Step 4 list); Task 8 `tests/test_cli_readme_sync.py`
+  1 passed.
+- Final `env -u NO_COLOR uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`:
+  **3,657 passed, 2 skipped, 0 failed** in 99.37s. `comm -13` against
+  `.nightly/baseline-failures.txt`: **0 new failures** (the baseline file is
+  empty). No intermittent failure to re-run.
+- `uv run mypy .`: success, no issues in 581 source files; the package diff adds
+  no declared `Any`.
+- `uv run ziro schema --check`: exit 0, schemas up to date (Plan B changes no
+  config model; no regeneration needed). `tests/test_config_schemas.py`
+  `tests/test_config_doctor.py` `tests/test_config_doctor_core.py`: **37 passed**.
+- Success criteria: 3 = `test_store_source_agent_lists_and_refreshes`; 5 =
+  `test_hitl_parent_spawn_withholds_shell_and_write` (mapping, directory, store,
+  `ZiroDefaults`) plus `test_read_only_tools_pass_even_when_ask_gated`; 6 =
+  `test_cli_job_recovered_after_restart_still_runs`; 7 = the mypy step.
+- `tests/test_embeddable_sources_golden.py` stayed green throughout and was never
+  re-recorded.
+- No paid, networked eval or e2e suite was run; no UI snapshot was regenerated
+  (Plan B changes no rendered UI). Manual follow-ups stay open: the post-C2 eval
+  re-baseline (spec 5.3) and the C4 cost eval (spec 5.2).
