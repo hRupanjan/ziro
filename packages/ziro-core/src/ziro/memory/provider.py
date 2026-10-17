@@ -113,7 +113,8 @@ def split_id(qid: str) -> tuple[ScopeKind, str] | None:
 
 
 def render_entry(entry: MemoryEntry) -> str:
-    return f"- {entry.id}: {entry.description or entry.title}"
+    # One line per entry: a newline in host or legacy text must not forge a section.
+    return " ".join(f"- {entry.id}: {entry.description or entry.title}".splitlines())
 
 
 __all__ = [

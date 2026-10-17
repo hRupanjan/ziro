@@ -438,3 +438,80 @@ C2 changes the prompt layout (static system prompt plus `<ziro-context>` message
 - No paid, networked eval or e2e suite was run; no UI snapshot was regenerated
   (Plan B changes no rendered UI). Manual follow-ups stay open: the post-C2 eval
   re-baseline (spec 5.3) and the C4 cost eval (spec 5.2).
+
+## C3 review fixes
+
+Two reviewers (DeepSeek, GLM) reviewed C3 (`21edfdd..e8c2fb1`); the orchestrator
+triaged the findings into `.nightly/review-c3.md`. Every fix below narrows
+access or fails closed; the secret detector, the subagent write ceiling and Plan
+B's spawn ceiling were only tightened. Each behavioural fix has a regression test
+written and seen failing for the stated reason before the fix.
+
+### Dispositions
+
+1. **Fixed (security blocker).** `forget_memory` now takes the same writable
+   scope set as `save_memory` (`forget_text` takes `writable`); an id whose scope
+   is not writable returns `rejected: scope '<kind>' is not writable here`
+   without a provider call or an existence check. Tests: an agent-only child
+   cannot forget `user:`/`project:` ids; a top-level `write_scopes: ["agent"]`
+   likewise, while `read_memory` still reaches them. `/memory forget` is
+   user-initiated and keeps all resolved scopes.
+2. **Fixed.** `write_scopes: []` means no writes (was all kinds) in `write_kinds`
+   and `profile_write_kinds`; the child default uses `is None`.
+3. **Fixed.** A run is a child when `memory_write_kinds` is present in its
+   configurable OR `subagent_depth` is set (including `0`); the ceiling then
+   applies and defaults to agent-only.
+4. **Fixed.** `MemoryDraft.name` is validated: at most 64 characters of
+   `[A-Za-z0-9._-]` starting alphanumeric, no control characters, secret-checked.
+   Decision: title, description and name also reject the Unicode line and
+   paragraph separators (Zl, Zp), because the frontmatter parser uses
+   `str.splitlines()`, which breaks on them (an ` name: x` injection).
+   A project fact saved without a name now derives `_slug(first line)[:40]`
+   instead of the raw first line (it was a second injection path via `\r`); the
+   derived id is therefore a slug, and it goes through the same validation.
+5. **Fixed.** `ZiroMemoryProvider.save_sync` runs `validate_draft` itself (the
+   tool still validates first). `maintain_sync` snapshots bodies, lets the
+   reflector run, and reverts any rewritten body that fails validation (logged
+   with loguru). `validate_draft` rejects an empty or whitespace body, so the
+   floor holds for host providers.
+6. **Fixed.** Detector extended, reject-only: JWT prefix, URL credentials
+   (`scheme://user:pass@` with a 8+ character password), `pwd`/`password`
+   `=`/`:` followed by 16+ characters, and `Bearer` followed by 20+ characters.
+   Positive and negative tests added (URL without credentials, `user@host`,
+   Bearer in prose, short placeholders). Known false-positive edge: a kebab-case
+   phrase of 16+ characters right after `password:`. This widens spec 4.2's
+   narrow set on purpose (both reviewers asked for it).
+7. **Fixed.** `render_entry` joins `splitlines()` so a newline or ` ` in a
+   legacy or host description cannot forge a `## ` section in `<ziro-context>`.
+8. **Fixed.** Stale docstring reference now `memory_command_text`.
+9. **Fixed.** `_inherited_memory_dir` runs through `ziro.core.aio.call` in
+   `forget_text`. `/memory` resolves its inputs (config load, provider, scopes)
+   inside a new `memory_view` coroutine via `call`, for both the REPL and the TUI
+   worker, so the loop never does the blocking config load. As a side effect
+   `/memory path` in the REPL is now queued on `pending_coro` like the others.
+10. **Recorded, not changed.** `_has_control` checks Unicode Cc (plus Zl/Zp since
+    item 4); Cf characters (zero-width, bidi) still pass, per spec decision 4.
+10b. **Fixed.** `/memory` prints `memory is disabled for this agent` when
+    `MemoryConfig.enabled` is false.
+10c. **Deferred on purpose.** `memory` stays out of `SAFE_WHILE_BUSY_COMMANDS`:
+    `/memory forget` mutates the store immediately, and the set's own rule says
+    mutating commands must wait for a clean turn boundary. Pinned by a test and a
+    comment.
+
+### Commits
+
+- `7275e34` fix(memory): forget_memory honours write scopes; empty write_scopes
+  means none; fail closed on the child ceiling (items 1-3)
+- `86904de` fix(memory): validate names and every write path; widen the secret
+  detector (items 4-6)
+- the final commit of this section: items 7-10c and this log
+
+### Gates
+
+- `env -u NO_COLOR uv run pytest tests -n 4 -q -m "not e2e" -p no:cacheprovider`:
+  **3,706 passed, 2 skipped, 0 failed**; `comm -13` against
+  `.nightly/baseline-failures.txt` (empty): 0 new failures; no intermittent
+  failure.
+- `uv run mypy .`: success, 581 source files, no new `Any`.
+- `uv run ziro schema --check`: exit 0 (no config model changed).
+- No evals or e2e run; no snapshot regenerated.

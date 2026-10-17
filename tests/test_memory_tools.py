@@ -314,3 +314,35 @@ async def test_empty_write_scopes_writes_and_forgets_nothing():
     out = await tools["forget_memory"].ainvoke({"id": "agent:mine"}, config)
     assert out.startswith("rejected:"), out
     assert not [c for c in provider.calls if c[0] in ("save", "forget")]
+
+
+async def test_forget_resolves_inherited_dir_off_the_loop(tmp_path, monkeypatch):
+    import threading
+
+    from langgraph.store.memory import InMemoryStore
+
+    from ziro.core import paths
+    from ziro.memory.project_memory import write_fact
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    main = tmp_path / "repo"
+    main.mkdir()
+    (main / ".git").mkdir()
+    ws = tmp_path / "repo-wt"
+    ws.mkdir()
+    (ws / ".git").write_text(f"gitdir: {main / '.git' / 'worktrees' / 'wt'}\n", encoding="utf-8")
+    write_fact("only-parent", "d", "body", workspace=main)
+
+    real = paths.memory_layers
+    threads: list[int] = []
+
+    def spy(workspace=None):
+        threads.append(threading.get_ident())
+        return real(workspace)
+
+    provider = ZiroMemoryProvider(InMemoryStore(), MemoryConfig())
+    tools = _tools(provider)
+    monkeypatch.setattr(paths, "memory_layers", spy)
+    out = await tools["forget_memory"].ainvoke({"id": "project:only-parent"}, _cfg(workspace=str(ws)))
+    assert out.startswith("rejected: inherited, forget in ")
+    assert threading.get_ident() not in threads

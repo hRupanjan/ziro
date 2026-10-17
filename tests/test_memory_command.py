@@ -238,3 +238,62 @@ def test_memory_is_interactive_only_in_chat_once():
         "error": "/memory is interactive-only (not supported in single-shot)",
         "thread_id": "EXISTING_T",
     }
+
+
+def _repl_session(profile):
+    from types import SimpleNamespace
+
+    from langgraph.store.memory import InMemoryStore
+
+    return SimpleNamespace(
+        profile=profile,
+        store=InMemoryStore(),
+        config={"configurable": {"user_id": "u", "agent_id": "a"}},
+        pending_coro=None,
+    )
+
+
+class _CfgProfile:
+    agent_id = "a"
+
+    def __init__(self, cfg: MemoryConfig):
+        self.cfg = cfg
+        self.load_threads: list[int] = []
+
+    def load_memory_config(self):
+        self.load_threads.append(threading.get_ident())
+        return self.cfg
+
+
+async def test_repl_memory_config_load_is_off_the_loop():
+    from types import SimpleNamespace
+
+    from ziro_cli.commands.builtins import _memory
+
+    profile = _CfgProfile(MemoryConfig())
+    session = _repl_session(profile)
+    console = SimpleNamespace(printed=[], print=lambda text: console.printed.append(text))
+    _memory(session, "", console)  # type: ignore[arg-type]
+    assert session.pending_coro is not None
+    await session.pending_coro
+    assert profile.load_threads and threading.get_ident() not in profile.load_threads
+
+
+async def test_memory_command_says_so_when_memory_is_disabled():
+    from types import SimpleNamespace
+
+    from ziro_cli.commands.builtins import MEMORY_DISABLED, _memory
+
+    session = _repl_session(_CfgProfile(MemoryConfig(enabled=False)))
+    console = SimpleNamespace(printed=[], print=lambda text: console.printed.append(text))
+    _memory(session, "forget agent:k", console)  # type: ignore[arg-type]
+    await session.pending_coro
+    assert console.printed == [MEMORY_DISABLED]
+
+
+def test_memory_is_deliberately_not_safe_while_busy():
+    """/memory forget mutates the store at once, so a mid-turn /memory is queued
+    until the turn ends (the busy-guard rule for commands that mutate)."""
+    from ziro_cli.commands.builtins import SAFE_WHILE_BUSY_COMMANDS
+
+    assert "memory" not in SAFE_WHILE_BUSY_COMMANDS

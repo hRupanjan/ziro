@@ -152,7 +152,7 @@ async def forget_text(provider: MemoryProvider, writable: list[Scope], qid: str)
             return f"not found: {qid}"
         if layer == "inherited":
             if scope.kind == "project":
-                return f"rejected: inherited, forget in {_inherited_memory_dir(scope)}"
+                return f"rejected: inherited, forget in {await call(_inherited_memory_dir, scope)}"
             return "rejected: inherited from the main repo"
     removed = await _invoke(provider.forget, scope, qid)
     if not isinstance(removed, bool):

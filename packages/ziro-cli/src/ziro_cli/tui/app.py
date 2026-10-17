@@ -1283,14 +1283,11 @@ class ZiroTUI(App):
         budget off the UI thread, then post the text into the transcript. The
         UI thread never blocks on a memory provider (``_run_memory`` owns the
         timeout and turns any failure into ``memory provider unavailable``)."""
-        from ziro_cli.commands.builtins import _memory_inputs, _run_memory, memory_command_text
+        from ziro_cli.commands.builtins import _run_memory, memory_view
 
         assert self.runner is not None
-        provider, scopes, workspace, budget = _memory_inputs(self.runner)  # type: ignore[arg-type]
-        text = _run_memory(
-            lambda: memory_command_text(arg, provider, scopes, workspace, budget_tokens=budget),
-            loop=self._graph_loop,
-        )
+        runner = self.runner
+        text = _run_memory(lambda: memory_view(runner, arg), loop=self._graph_loop)  # type: ignore[arg-type]
         self.call_from_thread(self.query_one(TranscriptLog).write, text)
 
     def _apply_suggestion(self, insert: str) -> None:
