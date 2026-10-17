@@ -81,3 +81,32 @@ async def test_run_subagent_parent_key_beats_spawn_default(monkeypatch):
         config=_config(memory_write_kinds=["user"]), spawn_ctx=_spawn_ctx(), policy=_policy(),
     )
     assert fake.calls[0][1]["configurable"]["memory_write_kinds"] == ["agent", "user"]
+
+
+def test_empty_write_scopes_means_none_not_all():
+    assert write_kinds({"configurable": {}}, MemoryConfig(write_scopes=[])) == frozenset()
+
+
+def test_profile_empty_write_scopes_means_none_not_all():
+    from ziro.memory.write_scopes import profile_write_kinds
+
+    class _Profile:
+        def load_memory_config(self):
+            return MemoryConfig(write_scopes=[])
+
+    assert profile_write_kinds(_Profile()) == frozenset()
+
+
+def test_child_empty_write_scopes_is_agent_only():
+    assert child_write_kinds(MemoryConfig(write_scopes=[]), frozenset(ALL_KINDS)) == ["agent"]
+
+
+def test_ceiling_key_alone_marks_a_child_even_without_depth():
+    """Fail closed: a threaded ceiling is honoured whatever subagent_depth says."""
+    config = {"configurable": {"memory_write_kinds": ["agent"]}}
+    assert write_kinds(config, MemoryConfig()) == {"agent"}
+
+
+def test_depth_zero_present_is_still_a_child():
+    config = {"configurable": {"subagent_depth": 0}}
+    assert write_kinds(config, MemoryConfig()) == {"agent"}

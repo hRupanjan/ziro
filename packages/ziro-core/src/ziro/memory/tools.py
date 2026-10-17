@@ -132,11 +132,17 @@ async def read_text(provider: MemoryProvider, scopes: list[Scope], qid: str) -> 
     return f"{raw.id} ({raw.origin})\n# {raw.title}\n{raw.body}"
 
 
-async def forget_text(provider: MemoryProvider, scopes: list[Scope], qid: str) -> str:
-    """``forgot <id>`` (with the legacy caveat) or a rejection / not-found line."""
-    scope = find_scope(qid, scopes)
-    if scope is None:
+async def forget_text(provider: MemoryProvider, writable: list[Scope], qid: str) -> str:
+    """``forgot <id>`` (with the legacy caveat) or a rejection / not-found line.
+
+    ``writable`` is the write set (deleting is a write), never the read scopes.
+    """
+    parsed = split_id(qid)
+    if parsed is None:
         return f"not found: {qid}"
+    scope = find_scope(qid, writable)
+    if scope is None:
+        return f"rejected: scope '{parsed[0]}' is not writable here"
     layer: object = None
     if isinstance(provider, ZiroMemoryProvider):
         layer = await _invoke(provider.layer_of, scope, qid)
@@ -266,7 +272,8 @@ def make_memory_tools(
         forgotten here; forget it in that repository.
         """
         scopes = resolve_scopes(config, active, cfg)
-        return await forget_text(provider, scopes, id)
+        writable = [s for s in scopes if s.kind in write_kinds(config, cfg)]
+        return await forget_text(provider, writable, id)
 
     @tool
     async def load_project_memory(

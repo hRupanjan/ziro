@@ -270,3 +270,47 @@ def test_tools_not_registered_when_memory_disabled():
     registry = build_local_registry(InMemoryStore(), profile=Profile())
     assert "memory" not in registry.namespaces()
     assert registry.get(["memory:save_memory", "memory:read_memory"]) == []
+
+
+async def _seed_forget(forget_result: bool = True):
+    provider = RecordingProvider()
+    provider.forget_result = forget_result
+    provider.get_item = None
+    return provider
+
+
+async def test_child_with_agent_ceiling_cannot_forget_user_or_project():
+    """Deleting is a write: the subagent write ceiling covers forget_memory."""
+    provider = await _seed_forget()
+    tools = _tools(provider)
+    config = _cfg(subagent_depth=1, memory_write_kinds=["agent"], workspace="/tmp/ws")
+    for qid in ("user:u1-note", "project:some-fact"):
+        out = await tools["forget_memory"].ainvoke({"id": qid}, config)
+        assert out.startswith("rejected:"), out
+    assert not [c for c in provider.calls if c[0] == "forget"]
+    out = await tools["forget_memory"].ainvoke({"id": "agent:mine"}, config)
+    assert out == "forgot agent:mine"
+    assert [c[1].kind for c in provider.calls if c[0] == "forget"] == ["agent"]
+
+
+async def test_top_level_agent_only_write_scopes_cannot_forget_but_can_read():
+    provider = await _seed_forget()
+    tools = _tools(provider, MemoryConfig(write_scopes=["agent"]))
+    config = _cfg(workspace="/tmp/ws")
+    for qid in ("user:u1-note", "project:some-fact"):
+        out = await tools["forget_memory"].ainvoke({"id": qid}, config)
+        assert out.startswith("rejected:"), out
+    assert not [c for c in provider.calls if c[0] == "forget"]
+    await tools["read_memory"].ainvoke({"id": "user:u1-note"}, config)
+    assert [c[1].kind for c in provider.calls if c[0] == "get"] == ["user"]
+
+
+async def test_empty_write_scopes_writes_and_forgets_nothing():
+    provider = await _seed_forget()
+    tools = _tools(provider, MemoryConfig(write_scopes=[]))
+    config = _cfg(workspace="/tmp/ws")
+    out = await tools["save_memory"].ainvoke({"content": "x", "scope": "agent"}, config)
+    assert out.startswith("rejected:"), out
+    out = await tools["forget_memory"].ainvoke({"id": "agent:mine"}, config)
+    assert out.startswith("rejected:"), out
+    assert not [c for c in provider.calls if c[0] in ("save", "forget")]
