@@ -1,45 +1,10 @@
-[project]
-name = "ziro"
-dynamic = ["version"]  # version derived from the git tag by hatch-vcs (see [tool.hatch.version])
-description = "Deep LangGraph agent with memory, RAG, skills, OpenRouter, and Langfuse"
-readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE"]
-authors = [{ name = "hRupanjan", email = "hrupanjan@gmail.com" }]
-keywords = ["agent", "llm", "langgraph", "rag", "memory", "tui", "cli"]
-classifiers = [
-    "Development Status :: 4 - Beta",
-    "Intended Audience :: Developers",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Programming Language :: Python :: 3.13",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
-]
-requires-python = ">=3.11.9"
-dependencies = [
-    "ziro-core",
-    "textual~=8.2.7",
-    "rich~=15.0.0",
-    "python-dotenv~=1.2.2",
-    "loguru~=0.7.3",
-    "httpx~=0.28.1",
-]
-
-# F19c: real PyPI extras so a `pipx install ziro[...]` opt-in works. The base
-# install is the text core (LangChain/LangGraph + FAISS/sqlite + rich/textual);
-# the RAG/embedding stack (onnxruntime models: embeddings, reranker, injection
-# classifier; no torch) comes in transitively via the ziro-core dependency. Heavy / native guardrail
-# + voice backends are opt-in. These extra NAMES are the F21 capability-install
-# targets — keep them stable. Task 4: engine deps (and thus these extras'
-# actual contents) now live on ziro-core; root just forwards.
-[project.optional-dependencies]
-guardrails-local = ["ziro-core[guardrails-local]"]
-voice-local = ["ziro-core[voice-local]"]
-all = ["ziro-core[all]"]
-
+# Virtual workspace root: this file publishes nothing. The distributions are
+# the packages/* members: `ziro` (packages/ziro-cli, the CLI) and `ziro-core`
+# (packages/ziro-core, the engine). It holds the shared dev tooling config.
 [dependency-groups]
 dev = [
-    "mypy>=2.1,<2.4",
+    "ziro",  # the CLI member (pulls in ziro-core), so a plain `uv sync` installs both
+    "mypy>=2.1,<2.5",
     "pytest>=9.0.3,<9.2.0",
     "pytest-cov>=7.0,<7.2",
     "jsonschema>=4.23,<5",
@@ -49,13 +14,14 @@ dev = [
     "grandalf~=0.8.0",
     "textual-dev~=1.8.0",
     "pytest-textual-snapshot~=1.0.0",
+    "pytest-xdist>=3.8,<4",
 ]
 evals = [
     "chromadb>=1.5.9",
-    "deepeval>=3.0",
+    "deepeval>=4.0",
     "typesafe-sdk>=0.7,<0.8",
 ]
-# uv dev mirror of the PyPI extras above, so a `uv sync` dev checkout still gets
+# uv dev mirror of the `ziro` extras (packages/ziro-cli), so a `uv sync` checkout gets
 # the guardrail + voice backends (kept installed by default via default-groups).
 guardrails-local = [
     "presidio-analyzer~=2.2.362",
@@ -64,13 +30,13 @@ guardrails-local = [
 ]
 voice-local = [
     "faster-whisper~=1.2.1",
-    "piper-tts>=1.4.2,<1.8.0",
+    "piper-tts>=1.4.2,<1.9.0",
     "sounddevice~=0.5.5",
 ]
 
 [tool.uv]
 # A dev `uv sync` keeps guardrails/voice available (tests exercise them). A lean
-# pipx/PyPI install honors the extras above instead.
+# pipx/PyPI install honors the `ziro` extras instead.
 default-groups = ["dev", "guardrails-local", "voice-local"]
 # deepeval (evals group) pins rich<15; ziro ships rich 15 and deepeval's rich
 # usage is API-compatible with it. Override the bound rather than downgrade the
@@ -81,30 +47,14 @@ override-dependencies = ["rich~=15.0.0"]
 members = ["packages/*"]
 
 [tool.uv.sources]
+ziro = { workspace = true }
 ziro-core = { workspace = true }
-
-# Kept as a safety net. No [project] dep is a direct URL anymore (the spaCy model
-# moved to runtime download / the uv dev group), so the published wheel is
-# PyPI-clean; this just avoids a hard build failure if a URL dep is reintroduced.
-[tool.hatch.metadata]
-allow-direct-references = true
-
-[tool.hatch.build.targets.wheel]
-# The engine (import package `ziro`, incl. agent YAML, registry.yaml,
-# SKILL.md + references, and the dot-dir .subagents/*.agent.md) lives in the
-# ziro-core workspace member and ships in ITS wheel. This root wheel is the
-# frontend + console script: `packages` ships app/ (main.py, tui/, commands/,
-# onboarding/, cli/ — verified in the built wheel) and the root-level skills/
-# dir. No force-include is needed for this hatchling version. The console
-# SCRIPT `ziro` (root package) and the import PACKAGE `ziro` (ziro-core)
-# coexist under the same distribution name by design.
-packages = ["app", "skills"]
 
 [tool.coverage.run]
 branch = true
-source = ["ziro", "app"]
+source = ["ziro", "ziro_cli"]
 # The tests import the engine via the `ziro` package (ziro-core) and the
-# frontend via `app`; measure both. Omit generated + non-runtime files.
+# frontend via `ziro_cli` (packages/ziro-cli); measure both. Omit generated + non-runtime files.
 omit = [
     "*/_version.py",
     "*/tests/*",
@@ -123,7 +73,7 @@ exclude_lines = [
 
 [tool.pytest.ini_options]
 markers = [
-    "e2e: real end-to-end run driving the TUI over a PTY (shell-use) with langfuse assertions; slow, opt-in, self-skips without the shell-use CLI or LANGFUSE_* creds",
+    "e2e: real end-to-end run driving the TUI over a PTY (tui-test) with langfuse assertions; slow, opt-in, self-skips without the tui-test CLI or LANGFUSE_* creds",
 ]
 
 # tests/evals is a flat script dir, not a package: its modules import each other
@@ -132,13 +82,13 @@ markers = [
 # Tell mypy the same, so those imports resolve without relative-import rewrites
 # (which break the script entry points) or per-line ignores.
 [tool.mypy]
-mypy_path = "tests/evals"
+mypy_path = "packages/ziro-cli/src:tests/evals"
 explicit_package_bases = true
 # Not type-checked: the vendored document skills' helper scripts (docx, pptx,
 # xlsx, pdf) are third-party code run by the agent in a subprocess, importing
 # untyped libs (lxml, defusedxml, openpyxl) and each other as script siblings.
 # The first-party pdf-report skill IS checked. tmp/ is local scratch.
-exclude = ['^skills/(docx|pptx|xlsx|pdf)/scripts/', '^tmp/']
+exclude = ['^packages/ziro-core/src/ziro/skills/(docx|pptx|xlsx|pdf)/scripts/', '^tmp/']
 
 [[tool.mypy.overrides]]
 # reportlab ships no type information; pdf-report's template imports it.
@@ -149,22 +99,3 @@ ignore_missing_imports = true
 # onnxruntime / tokenizers ship no type information; the ONNX embeddings use them.
 module = ["onnxruntime", "onnxruntime.*", "tokenizers", "tokenizers.*"]
 ignore_missing_imports = true
-
-[build-system]
-requires = ["hatchling", "hatch-vcs"]
-build-backend = "hatchling.build"
-
-# F19-release: version comes from the latest `v*` git tag (no manual pyproject
-# bump). `git tag v0.2.0 && git push --tags` -> the built wheel is 0.2.0. An
-# untagged/dirty working tree builds a dev version (e.g. 0.2.0.dev3+g<sha>).
-[tool.hatch.version]
-source = "vcs"
-
-[project.urls]
-Repository = "https://github.com/hRupanjan/ziro"
-Issues = "https://github.com/hRupanjan/ziro/issues"
-
-[project.scripts]
-ziro      = "app.main:main"
-ziro-once = "app.cli.chat_once:main"
-manage-agents  = "app.cli.manage_agents:main"

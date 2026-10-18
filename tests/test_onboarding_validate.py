@@ -5,7 +5,7 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from app.onboarding.validate import check_provider_key
+from ziro_cli.onboarding.validate import check_provider_key
 
 
 def _transport(status: int) -> httpx.MockTransport:

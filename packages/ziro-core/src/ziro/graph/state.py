@@ -9,6 +9,17 @@ from typing_extensions import TypedDict
 # stays a thin wiring point (mirrors the active_tools / _merge_unique precedent).
 from ziro.tasks.models import Todo
 from ziro.tasks.reducer import _merge_todos
+from ziro.context import ContextPin
+
+# Message-id prefix of the runner's step-limit notice. The agent node leaves
+# these out of the model's input and the compaction summarizer leaves them out
+# of the running summary: a model that sees one in its own voice copies it and
+# stops early.
+STEP_LIMIT_NOTICE_PREFIX = "ziro-step-limit-"
+
+
+def is_step_limit_notice(message: object) -> bool:
+    return str(getattr(message, "id", "") or "").startswith(STEP_LIMIT_NOTICE_PREFIX)
 
 
 @dataclass
@@ -73,6 +84,36 @@ def extract_text(content) -> str:
     return str(content)
 
 
+MEDIA_FOLLOWUP = "ziro_media_followup"  # media a tool returned, re-attached user-side
+REF_INLINE = "ziro_ref_inline"  # @refs inlined for an agent without fs tools
+REF_EXPAND = "ziro_ref_expand"  # AI tool-call message that reads @refs before the first agent turn
+CONTEXT_TAG = "ziro_context"
+_SYNTHETIC_HUMAN_TAGS = ("reprompt_nudge", "budget_nudge", MEDIA_FOLLOWUP, REF_INLINE, CONTEXT_TAG)
+
+
+def is_synthetic_human(m: object) -> bool:
+    """A user-role message the graph injected, not something the user typed.
+    Every "latest real user message" scan must skip these."""
+    if getattr(m, "type", None) != "human":
+        return False
+    ak = getattr(m, "additional_kwargs", None) or {}
+    return any(ak.get(t) for t in _SYNTHETIC_HUMAN_TAGS)
+
+
+def is_turn_start(messages: list[BaseMessage]) -> bool:
+    """True when no real AI reply exists since the last real user message.
+
+    AIMessages tagged REF_EXPAND (the @ref pre-read) do not count, so pre_turn
+    still fires on turns that begin with a ref expansion."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.type == "human" and not is_synthetic_human(m):
+            return not any(
+                x.type == "ai" and not x.additional_kwargs.get(REF_EXPAND) for x in messages[i + 1 :]
+            )
+    return False
+
+
 def collect_turn_reply(messages: list[BaseMessage]) -> str:
     """Assemble the user-visible reply from *all* assistant text produced this turn.
 
@@ -91,7 +132,7 @@ def collect_turn_reply(messages: list[BaseMessage]) -> str:
     """
     start = 0
     for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], HumanMessage):
+        if isinstance(messages[i], HumanMessage) and not is_synthetic_human(messages[i]):
             start = i + 1
             break
     parts: list[str] = []
@@ -107,6 +148,10 @@ def collect_turn_reply(messages: list[BaseMessage]) -> str:
 
 class AgentState(TypedDict):
     messages: Annotated[list[BaseMessage], add_messages]
+    context: dict[str, "ContextPin"]
+    context_owner: str
+    context_reset: bool
+    extract_cursor: str
     guardrail_blocked: bool
     guardrail_reason: str
     guardrail_category: str
@@ -145,3 +190,8 @@ class AgentState(TypedDict):
     # never populates it unless it spawns grandchildren (bounded by max_depth). Refs
     # are tiny + JSON-serializable, so checkpoints stay small and survive resume.
     subagent_runs: Annotated[list[dict], _append_runs]
+    # @refs / media: user-visible notices for THIS turn (attached files, refusals,
+    # stubs, media retries). Reset by each turn's invoke input; writers append by
+    # returning the old list plus theirs. The TUI renders new entries from
+    # `values` snapshots; -p prints them to stderr.
+    turn_notices: list[str]

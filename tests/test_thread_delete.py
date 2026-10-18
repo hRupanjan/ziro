@@ -29,7 +29,7 @@ class _StubCheckpointer:
 
 async def test_delete_thread_purges_and_removes_entry(ws):
     from ziro.memory.checkpointer import delete_thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
     stub = _StubCheckpointer()
@@ -45,7 +45,7 @@ async def test_delete_thread_swallows_checkpointer_errors(ws):
     """A raising checkpointer must not prevent (or crash) the entry removal —
     best-effort purge + entry drop."""
     from ziro.memory.checkpointer import delete_thread
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
     stub = _StubCheckpointer(raise_on_delete=True)

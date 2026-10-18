@@ -1039,3 +1039,14 @@ def test_spawn_tools_bring_read_and_kill_along():
                   if t.name == "load_tools")
     cmd = _tc(load_t, {"names": ["spawn_subagent"]}, "tc9", {"active_tools": [], "messages": []})
     assert cmd.update["active_tools"] == ["subagent:spawn_subagent", "subagent:read_subagent"]
+
+
+def test_run_shell_brings_read_and_kill_along():
+    """A run past timeout_s comes back as a bg handle to poll with read_shell; a
+    coder with only run_shell bound looped on `sleep` instead (docs/planning/31)."""
+    reg = ToolRegistry()
+    for name in ("run_shell", "read_shell", "kill_shell"):
+        reg.register(_make_tool(name, f"{name}."), "shell")
+    assert reg.expand(["shell:run_shell"]) == [
+        "shell:run_shell", "shell:read_shell", "shell:kill_shell",
+    ]

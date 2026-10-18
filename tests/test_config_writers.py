@@ -16,7 +16,7 @@ _DUMP = re.compile(r"\byaml\.(safe_)?dump\(")
 # itself, and the subagent .md frontmatter, which is not a config file.
 _ALLOWED = {
     ("packages/ziro-core/src/ziro/core/settings_io.py", "yaml.dump("),
-    ("app/cli/manage_agents.py", "yaml.safe_dump(frontmatter"),
+    ("packages/ziro-cli/src/ziro_cli/cli/manage_agents.py", "yaml.safe_dump(frontmatter"),
 }
 
 
@@ -26,7 +26,7 @@ def _modeline(schema: str) -> str:
 
 def test_config_writers_go_through_dump_config() -> None:
     offenders = []
-    for base in ("packages/ziro-core/src/ziro", "app"):
+    for base in ("packages/ziro-core/src/ziro", "packages/ziro-cli/src/ziro_cli"):
         for path in sorted((ROOT / base).rglob("*.py")):
             rel = path.relative_to(ROOT).as_posix()
             for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
@@ -61,7 +61,7 @@ def test_capability_policy_rewrite_keeps_one_modeline(tmp_path: Path) -> None:
 
 
 def test_init_writes_modelines(tmp_path: Path) -> None:
-    from app.cli.init import init_project
+    from ziro_cli.cli.init import init_project
 
     root = init_project(tmp_path, agent_id="assistant")
     registry = (root / "agents" / "registry.yaml").read_text(encoding="utf-8")
@@ -72,7 +72,7 @@ def test_init_writes_modelines(tmp_path: Path) -> None:
 
 
 def test_init_policy_merge_writes_modeline(tmp_path: Path) -> None:
-    from app.cli.init import _merge_policy_yaml
+    from ziro_cli.cli.init import _merge_policy_yaml
 
     path = tmp_path / "agents" / "a" / "webfetch_policy.yaml"
     _merge_policy_yaml(path, {"enabled": False})
@@ -84,7 +84,7 @@ def test_init_policy_merge_writes_modeline(tmp_path: Path) -> None:
 
 
 def test_manage_agents_meta_stays_ascii(tmp_path: Path) -> None:
-    import app.cli.manage_agents as manage_agents
+    import ziro_cli.cli.manage_agents as manage_agents
 
     agent = tmp_path / "agents" / "demo"
     agent.mkdir(parents=True)
@@ -98,7 +98,7 @@ def test_manage_agents_meta_stays_ascii(tmp_path: Path) -> None:
 
 
 def test_manage_agents_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import app.cli.manage_agents as manage_agents
+    import ziro_cli.cli.manage_agents as manage_agents
 
     agents = tmp_path / "agents"
     monkeypatch.setattr(manage_agents, "AGENTS_DIR", agents)

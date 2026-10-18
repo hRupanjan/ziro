@@ -33,6 +33,19 @@ def test_bundled_flavours_reference_real_ids(monkeypatch, tmp_path) -> None:
             assert c in caps, (man.name, c)
 
 
+def test_all_flavours_skips_reserved_directory_names(monkeypatch, tmp_path) -> None:
+    root = tmp_path / "flavours"
+    reserved = root / "_ws"
+    reserved.mkdir(parents=True)
+    (reserved / "flavour.yaml").write_text("name: _ws\n", encoding="utf-8")
+    ordinary = root / "custom"
+    ordinary.mkdir()
+    (ordinary / "flavour.yaml").write_text("name: custom\n", encoding="utf-8")
+    monkeypatch.setattr(ap, "resolve_config_layers", lambda: [tmp_path])
+
+    assert [flavour.name for flavour in ap.all_flavours()] == ["custom"]
+
+
 # --- layered resolution -----------------------------------------------------
 
 
@@ -82,6 +95,15 @@ def test_manifest_carries_provider_and_effort(tmp_path) -> None:
     )
     man = load_flavour(p)
     assert (man.model, man.provider, man.reasoning_effort) == ("m", "openrouter", "low")
+
+
+def test_reserved_flavour_name_rejected(tmp_path) -> None:
+    folder = tmp_path / "_ws"
+    folder.mkdir()
+    manifest = folder / "flavour.yaml"
+    manifest.write_text("default_agent: default\n")
+    with pytest.raises(ValueError, match="reserved"):
+        load_flavour(manifest)
 
 
 # --- apply_flavour (manager + session stubbed) -----------------------------
@@ -178,7 +200,7 @@ def test_init_flavour_seeds_and_overrides(monkeypatch, tmp_path) -> None:
     )
     monkeypatch.setenv("ZIRO_HOME", str(home))
     monkeypatch.setenv("ZIRO_PROJECT", str(proj))
-    from app.cli.init import init_project
+    from ziro_cli.cli.init import init_project
     import yaml
 
     target = tmp_path / "target"
@@ -214,6 +236,42 @@ def test_shared_policies_parsed(tmp_path):
 def test_bundled_flavours_are_chat_research_safe():
     from ziro.core.agent_profiles import all_flavours
     names = {f.name for f in all_flavours()}
-    assert {"chat", "engineering", "research", "safe"} <= names
+    assert {"chat", "development", "engineering", "research", "safe"} <= names
     research = next(f for f in all_flavours() if f.name == "research")
     assert set(research.agents) == {"researcher", "analyst", "writer"}
+
+
+def test_development_flavour_opens_on_the_coder():
+    """`development` is the coding-agent workspace: same team as engineering,
+    but a bare `--flavour development` lands on the agent that can write code
+    (engineering's PM default answered a one-line bug with a bug report)."""
+    from ziro.core.agent_profiles import flavour_agents, get_flavour
+
+    fl = get_flavour("development")
+    assert fl.default_agent == "coder"
+    assert set(flavour_agents("development")) == {"coder", "architect", "product_manager"}
+
+
+def test_coder_ships_long_turn_limits():
+    """The bundled coder must outlast long sequential work: the 80-step default
+    stopped a 20-module fix at ~40 tool rounds (docs/planning/31, G1)."""
+    from ziro.core.agent_profiles import get_agent_profile
+
+    prof = get_agent_profile("coder")
+    tools = prof.load_tool_policy()
+    assert tools.recursion_limit and tools.recursion_limit >= 400
+    # The hard budget must land before the step limit (~2 steps per round), so
+    # the turn ends with a real summary instead of the cut-off notice.
+    assert tools.hard_tool_round_budget and tools.hard_tool_round_budget * 2 < tools.recursion_limit
+    assert prof.load_subagent_policy().child_recursion_count_default >= 120
+
+
+def test_coder_has_plan_and_auto_modes():
+    """`ziro -p --mode auto` and Shift+Tab need the coder to define the modes;
+    without them --mode auto silently fell back to the default."""
+    from ziro.core.agent_profiles import get_agent_profile
+
+    modes = get_agent_profile("coder").load_modes_config()
+    assert modes.enabled
+    assert {"normal", "plan", "auto", "ask"} <= {m.name for m in modes.modes}
+    assert modes.by_name("auto").preset == "auto"

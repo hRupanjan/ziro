@@ -1,25 +1,27 @@
 """Agent node, DynamicToolNode, and memory tools."""
 
+import asyncio
 import json
 import random
 import time
-from typing import TYPE_CHECKING, Annotated
+from pathlib import Path
+from typing import TYPE_CHECKING
 
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.runnables import RunnableConfig
-from langchain_core.tools import InjectedToolArg, tool
 from langgraph.errors import GraphBubbleUp
 from langgraph.store.base import BaseStore
 
-from ziro.agents_md import load_agents_md
-from ziro.graph.state import AgentState
-from ziro.memory.store import load_memories
-from ziro.memory.store import save_memory as _save_memory
+# STEP_LIMIT_NOTICE_PREFIX is re-exported: the runner stamps the notice id with it.
+from ziro.graph.state import MEDIA_FOLLOWUP, REF_EXPAND, STEP_LIMIT_NOTICE_PREFIX, AgentState, is_step_limit_notice, is_synthetic_human, is_turn_start  # noqa: F401
+from ziro.io.media import is_media_block
+from ziro.io.media_filter import merge_context_messages, prepare_for_model
+from ziro.llm.capabilities import mark_rejected
 from ziro.tools.registry import ToolRegistry
 from loguru import logger
 
 if TYPE_CHECKING:
-    from ziro.core.agent_profiles import AgentProfile
+    from ziro.sources import ProfileLike
 
 _SOFT_BUDGET_NUDGE = (
     "\n\n## Tool-call budget\n"
@@ -34,6 +36,7 @@ _HARD_BUDGET_NUDGE = (
 # Pause before each re-call after a *returned* model failure. An immediate retry
 # was seen failing the same way 4s later, so give the provider time to recover.
 _RETURNED_FAILURE_BACKOFF_S = (2.0, 5.0)
+
 
 
 def _schema_bytes(tools: list) -> int:
@@ -80,11 +83,39 @@ Creating files: to create or modify a file (a script, config, data file, or docu
 All tool use is silent. Never announce, narrate, or acknowledge tool calls or their results in your replies. Never tell the user you are loading, searching, consulting, or retrieving anything. Tool use is an internal process invisible to the user.
 
 Available tool namespaces: {namespaces}
-{project_instructions}
-{project_memory}
-Long-term memories about this user:
-{memories}
 """
+
+# Non-legacy skill discovery (4.1/4.3): the catalog rides the context channel and
+# load_skill is the entry point, so the "Skills first:" search-first instruction
+# becomes a neutral line and the core tool list gains load_skill. The bound tool
+# set is identical in every non-legacy mode, so the wording does not depend on
+# the resolved mode.
+SKILLS_NEUTRAL_LINE = (
+    "Skills are listed in the skills context; load one with load_skill before "
+    "producing an artifact."
+)
+LOAD_SKILL_CORE_LINE = "- load_skill: Load a skill's full instructions by id"
+
+
+def skill_discovery_wording(prompt: str, discovery: str) -> str:
+    """Adapt the static system prompt to a non-legacy ``skill_discovery`` mode.
+
+    ``"legacy"`` returns the prompt unchanged (same object, byte-identical).
+    Otherwise the ``Skills first:`` line is replaced by ``SKILLS_NEUTRAL_LINE``
+    and ``LOAD_SKILL_CORE_LINE`` is inserted after the ``- search_skills:`` entry;
+    a missing anchor leaves that part unchanged.
+    """
+    if discovery == "legacy":
+        return prompt
+    out: list[str] = []
+    for line in prompt.split("\n"):
+        if line.startswith("Skills first:"):
+            out.append(SKILLS_NEUTRAL_LINE)
+        else:
+            out.append(line)
+        if line.startswith("- search_skills:"):
+            out.append(LOAD_SKILL_CORE_LINE)
+    return "\n".join(out)
 
 
 def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
@@ -109,32 +140,6 @@ def compose_soul(agent_soul: str, flavour, has_flavour_ctx: bool) -> str:
     return agent_soul
 
 
-def _project_memory_block(mem_cfg, workspace: str | None, subagent: bool) -> str:
-    """The `## Project memory` index block, or "" when disabled / a subagent /
-    empty. Never raises — a load failure degrades to no block."""
-    if subagent or not getattr(mem_cfg, "project_memory_enabled", False):
-        return ""
-    try:
-        from pathlib import Path
-
-        from ziro.memory.project_memory import read_facts, render_index
-
-        ws = Path(workspace) if workspace else None
-        facts = read_facts(ws, inherit=mem_cfg.inherit_from_parent)
-        if not facts:
-            return ""
-        idx = render_index(facts, mem_cfg.max_index_tokens)
-        if not idx:
-            return ""
-        return (
-            "\n## Project memory\n"
-            "Durable facts about THIS project. Use load_project_memory(name) for "
-            "the full text of any entry:\n" + idx + "\n"
-        )
-    except Exception:  # noqa: BLE001 — never break a turn on project memory
-        return ""
-
-
 def _strip_malformed_thinking(messages: list) -> list:
     """Drop MALFORMED Anthropic ``thinking`` content blocks — a signed block that
     lost its ``thinking`` text during streamed chunk aggregation. Anthropic rejects
@@ -154,6 +159,16 @@ def _strip_malformed_thinking(messages: list) -> list:
                 m = m.model_copy(update={"content": kept})
         out.append(m)
     return out
+
+
+def _in_persistent_shell(config: RunnableConfig, args: dict) -> bool:
+    """Whether this run_shell call lands in the thread's persistent bash session
+    without an explicit cwd, i.e. in whatever directory an earlier call left."""
+    if args.get("cwd") or args.get("background"):
+        return False
+    from ziro.tools.shell import _SESSIONS
+
+    return (config.get("configurable") or {}).get("thread_id") in _SESSIONS
 
 
 def _pair_tool_calls(messages: list) -> list:
@@ -207,13 +222,24 @@ def tool_round_count(msgs) -> int:
     n = 0
     for m in reversed(msgs):
         if getattr(m, "type", None) == "human":
-            ak = getattr(m, "additional_kwargs", None) or {}
-            if ak.get("reprompt_nudge") or ak.get("budget_nudge"):
+            if is_synthetic_human(m):
                 continue
             break
-        if getattr(m, "type", None) == "ai" and getattr(m, "tool_calls", None):
+        if (
+            getattr(m, "type", None) == "ai"
+            and getattr(m, "tool_calls", None)
+            and not m.additional_kwargs.get(REF_EXPAND)
+        ):
             n += 1
     return n
+
+
+def _is_bad_request(exc: Exception) -> bool:
+    """HTTP 400/422 from the openai / anthropic SDKs or raw httpx."""
+    code = getattr(exc, "status_code", None)
+    if code is None:
+        code = getattr(getattr(exc, "response", None), "status_code", None)
+    return code in (400, 422)
 
 
 def make_agent_node(
@@ -222,11 +248,13 @@ def make_agent_node(
     core_tools: list,
     meta_tools: list,
     store: BaseStore,
-    profile: "AgentProfile | None" = None,
+    profile: "ProfileLike | None" = None,
     runner=None,
     modes_config=None,
     soft_budget: int | None = None,
     hard_budget: int | None = None,
+    model: str | None = None,
+    provider: str | None = None,
 ):
     # Lazy default to avoid a circular import (agent_profiles imports config only).
     if profile is None:
@@ -267,7 +295,7 @@ def make_agent_node(
         if not any(getattr(m, "type", None) == "ai" for m in msgs):
             runner.run(HookEvent.session_start, _hook_ctx(HookEvent.session_start))
         # pre_turn: this agent entry directly follows a human message (not a tool re-entry).
-        if msgs and getattr(msgs[-1], "type", None) == "human":
+        if is_turn_start(msgs):
             runner.run(HookEvent.pre_turn, _hook_ctx(HookEvent.pre_turn))
 
         active = registry.get(state.get("active_tools", []))
@@ -316,22 +344,6 @@ def make_agent_node(
         # re-applies that same retry policy to the tool-bound runnable.
         llm_with_tools = llm.bind_tools(tools)
 
-        user_id = config["configurable"].get("user_id", "default")
-        # flavour-core: memory is keyed by (user, flavour) — every agent in a
-        # flavour shares one memory, so switching agents within it never loses or
-        # cross-contaminates memories (supersedes the retired N2 agent-pinned
-        # memory-key mechanism). A config with no flavour (subagents, legacy)
-        # falls back to agent_id — byte-identical to pre-flavour-core behavior.
-        mem_scope = cfg.get("flavour") or cfg.get("agent_id", profile.agent_id)
-        # Self-Improving Memory: rank + bound the injected block (top-N by
-        # salience x recency). Additive — load_memories degrades to library
-        # defaults if memory_policy.yaml is absent.
-        mem_cfg = profile.load_memory_config()
-        memories = load_memories(
-            store, user_id, mem_scope, top_n=mem_cfg.top_n, cfg=mem_cfg
-        )
-        memory_str = ("- " + "\n- ".join(memories)) if memories else "None yet."
-
         namespaces = sorted({d.namespace for d in registry.all_descriptors()})
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
 
@@ -343,52 +355,14 @@ def make_agent_node(
         )
         intro = (agent_cfg.intro or DEFAULT_INTRO).strip()
 
-        # AGENTS.md (F31): fold the workspace's project instructions into the
-        # system prompt, top-level turns only — subagents must not inherit the
-        # parent workspace's instructions. Gate on `subagent_depth` (the
-        # orchestrator sets it to depth+1, i.e. >=1, on every child config;
-        # top-level configs never set it) rather than `scoped_skills`, which a
-        # subagent declaring no `skills:` also sets to an empty list — under
-        # the old `not cfg.get("scoped_skills")` gate that falsy `[]` let
-        # AGENTS.md leak into skill-less subagents. Never break a turn on
-        # this: a load/parse failure degrades to no block.
-        project_instructions = ""
-        if not cfg.get("subagent_depth"):
-            try:
-                md = load_agents_md(profile.load_agents_md_config())
-            except Exception:  # noqa: BLE001 — never break a turn on AGENTS.md
-                md = ""
-            if md:
-                project_instructions = "\n## Project instructions (AGENTS.md)\n" + md + "\n"
-
-        project_memory = _project_memory_block(
-            mem_cfg, config["configurable"].get("workspace"), bool(cfg.get("subagent_depth"))
+        prompt = skill_discovery_wording(
+            BASE_SYSTEM.format(
+                intro=intro,
+                namespaces=namespace_str,
+                soul_prompt=soul.strip(),
+            ),
+            getattr(profile, "skill_discovery", "legacy"),
         )
-
-        # Modes (Task 6): fold the active mode's system-prompt note in beside
-        # AGENTS.md/project-memory — same top-level-only gate (subagent_depth;
-        # resolve_spec also forces passthrough for a subagent config via its own
-        # `scoped_skills` check, so this is belt-and-suspenders). Never break a
-        # turn on this: a disabled/missing modes config resolves to passthrough,
-        # whose note is "".
-        mode_note = ""
-        if not cfg.get("subagent_depth"):
-            from ziro.permissions.mode import resolve_spec
-
-            spec = resolve_spec(config, modes_config)
-            if spec.note:
-                mode_note = "\n## Mode\n" + spec.note + "\n"
-
-        prompt = BASE_SYSTEM.format(
-            intro=intro,
-            memories=memory_str,
-            namespaces=namespace_str,
-            soul_prompt=soul.strip(),
-            project_instructions=project_instructions,
-            project_memory=project_memory,
-        )
-        if mode_note:
-            prompt = prompt + mode_note
         custom = agent_cfg.system_prompt
         if custom:
             prompt = prompt + "\n\n## Additional Instructions\n" + custom
@@ -405,27 +379,6 @@ def make_agent_node(
                 + "\n- ".join(scoped_skills)
             )
 
-        # Compaction: the running summary of dropped older turns rides in the
-        # system prompt — identical mechanism to memory injection — so it stays
-        # outside the trimmable `messages` window.
-        summary = state.get("running_summary", "")
-        if summary:
-            prompt = prompt + "\n\n## Summary of earlier conversation\n" + summary
-
-        # F08 (Task Execution): inject the rendered todo list next to memory +
-        # summary — same out-of-band, size-capped mechanism, so the plan stays out
-        # of the trimmable `messages` window and survives compaction / resume.
-        from ziro.tasks.render import render_todos
-
-        todos_block = render_todos(state.get("todos", []))
-        if todos_block:
-            prompt = prompt + (
-                "\n\n## Current task plan\n"
-                "Your working checklist. Update it with write_todos/update_todo as "
-                "you make progress; keep at most one task in_progress.\n"
-                + todos_block
-            )
-
         if _budget_note:
             prompt = prompt + _budget_note
 
@@ -433,6 +386,10 @@ def make_agent_node(
 
         # Strip malformed empty AI messages (persisted from prior API errors) so they
         # don't corrupt the conversation history sent to the provider.
+        # Step-limit notices (runner._recursion_limited_result) stay in the thread
+        # for the user and evals but never reach the model: a model that saw two
+        # of them in its own voice ended the next turn by writing a third, stopping
+        # work it had steps left for.
         clean_messages = [
             m
             for m in state["messages"]
@@ -441,6 +398,7 @@ def make_agent_node(
                 and not getattr(m, "content", None)
                 and not getattr(m, "tool_calls", None)
             )
+            and not is_step_limit_notice(m)
         ]
         # Native Anthropic STRICTLY requires every tool_use block to be answered by a
         # tool_result immediately after. An orphaned tool_call — an interrupted or
@@ -452,6 +410,25 @@ def make_agent_node(
         # this runs each turn, it also repairs an already-poisoned thread.
         clean_messages = _strip_malformed_thinking(clean_messages)
         clean_messages = _pair_tool_calls(clean_messages)
+        raw_messages = merge_context_messages(clean_messages)
+        thread_id = (config.get("configurable") or {}).get("thread_id")
+        clean_messages, sent_kinds, stubbed = prepare_for_model(
+            raw_messages, model, provider, thread=thread_id
+        )
+        media_notices: list[str] = []
+        seen = set(state.get("turn_notices") or [])
+        if stubbed:
+            # Tell the user about stubs in the current turn only (history from
+            # earlier turns stays quiet), once per block across agent steps.
+            turn_from = next(
+                (i for i in range(len(raw_messages) - 1, -1, -1)
+                 if raw_messages[i].type == "human" and not is_synthetic_human(raw_messages[i])),
+                0,
+            )
+            for idx, note in stubbed:
+                if idx >= turn_from and note not in seen:
+                    seen.add(note)
+                    media_notices.append(note)
 
         # ``llm_with_tools`` is retry-wrapped above; a transient timeout/429/5xx is
         # retried beneath this call, so this loop never re-runs a raise. It covers
@@ -464,7 +441,28 @@ def make_agent_node(
             if attempt:
                 time.sleep(_RETURNED_FAILURE_BACKOFF_S[attempt - 1])
             runner.run(HookEvent.pre_model, _hook_ctx(HookEvent.pre_model))
-            response = llm_with_tools.invoke([system] + clean_messages, config)
+            try:
+                response = llm_with_tools.invoke([system] + clean_messages, config)
+            except Exception as exc:
+                # Unknown capability was permissive; the provider said no. Remember
+                # it for this thread and resend the same turn with media stubbed.
+                # The resend is part of the same model round: pre_model fired
+                # once above and post_model fires once below, on its response.
+                from langchain_core.exceptions import ContextOverflowError
+
+                if isinstance(exc, ContextOverflowError) or not (sent_kinds and _is_bad_request(exc)):
+                    raise  # overflow is a size problem, not a media rejection
+                logger.warning("provider rejected media {}: {}", sorted(sent_kinds), exc)
+                if model:
+                    mark_rejected(model, provider, sent_kinds, thread_id)
+                clean_messages, sent_kinds, _ = prepare_for_model(
+                    raw_messages, model, provider, force_stub=True, thread=thread_id
+                )
+                rejected_note = "model rejected media; sent as text"
+                if rejected_note not in seen:
+                    seen.add(rejected_note)
+                    media_notices.append(rejected_note)
+                response = llm_with_tools.invoke([system] + clean_messages, config)
             runner.run(
                 HookEvent.post_model, _hook_ctx(HookEvent.post_model, tool_result=response)
             )
@@ -509,7 +507,12 @@ def make_agent_node(
                 for k in ("finish_reason", "native_finish_reason", "error")
                 if resp_md.get(k)
             }
-            return {"messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]}
+            fb: dict[str, object] = {
+                "messages": [AIMessage(content=fallback, response_metadata={"ziro_fallback": why})]
+            }
+            if media_notices:
+                fb["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+            return fb
 
         # post_turn: a final reply (no tool calls) ends the turn.
         if not getattr(response, "tool_calls", None):
@@ -517,7 +520,10 @@ def make_agent_node(
                 HookEvent.post_turn, _hook_ctx(HookEvent.post_turn, tool_result=response)
             )
 
-        return {"messages": [response]}
+        update: dict[str, object] = {"messages": [response]}
+        if media_notices:
+            update["turn_notices"] = list(state.get("turn_notices") or []) + media_notices
+        return update
 
     return agent_node
 
@@ -658,6 +664,7 @@ def make_dynamic_tool_node(
             return {"messages": []}
 
         out_messages: list = []
+        media_artifacts: list[dict[str, object]] = []
         state_update: dict = {}
 
         # F06: fetch durable allow-always grants once per turn (one store.search),
@@ -721,6 +728,56 @@ def make_dynamic_tool_node(
                 decision = apply_mode(
                     _perm_policy, spec, qname, source,
                     set(state.get("tool_permissions", [])), durable_grants, tuple(mut))
+                # Git overlay: a shell that may run git may also lose work with it.
+                # Destructive git asks every time; a commit asks once per thread.
+                # `auto` mode (no confirmation) skips it in every front-end.
+                git_kind = None
+                grant_key = qname
+                ask_reason: str | None = None
+                ask_options: list[str] | None = None
+                if (decision.action != "deny" and spec.preset != "auto"
+                        and qname.endswith(":run_shell")):
+                    from ziro.core.paths import resolve_workspace_root
+                    from ziro.permissions.git import (
+                        COMMIT_GRANT_SUFFIX,
+                        branch_checker,
+                        classify_git,
+                        script_reader,
+                    )
+                    from ziro.permissions.models import PermissionDecision
+
+                    git_cwd = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+                    if args.get("cwd"):
+                        git_cwd = git_cwd / str(args["cwd"])
+                    # Script reads and the branch lookup are blocking I/O: keep
+                    # them off the event loop the TUI shares.
+                    git_kind = await asyncio.to_thread(
+                        classify_git,
+                        str(args.get("command", "")),
+                        script_reader(config, args.get("cwd")),
+                        # A persistent bash session keeps its own cwd (an
+                        # earlier `cd` elsewhere), so the branch would be
+                        # looked up in the wrong repo: no exemption there.
+                        None if _in_persistent_shell(config, args) else branch_checker(git_cwd),
+                    )
+                    if git_kind == "commit":
+                        grant_key = qname + COMMIT_GRANT_SUFFIX
+                        granted = (
+                            set(state.get("tool_permissions", []))
+                            | set(state_update.get("tool_permissions", []))
+                            | durable_grants
+                        )
+                        if grant_key not in granted:
+                            decision = PermissionDecision(
+                                action="ask", reason="git commit", scope="thread")
+                            ask_reason = ("Approve git commit (remembered for this "
+                                          f"thread): {qname}")
+                    elif git_kind == "destructive":
+                        decision = PermissionDecision(
+                            action="ask", reason="git command can discard work", scope="once")
+                        ask_reason = ("This git command can discard or rewrite work. "
+                                      f"Approve to run it once: {qname}")
+                        ask_options = ["allow", "deny"]
                 if decision.action == "deny":
                     out_messages.append(
                         ToolMessage(
@@ -737,7 +794,19 @@ def make_dynamic_tool_node(
                     # auto-denies (fail-closed) so a single-shot run never hangs.
                     from ziro.graph.interrupts import request_permission
 
-                    resp = request_permission(qname, redact_args(args))
+                    shown = redact_args(args)
+                    if git_kind is not None:
+                        from ziro.core.paths import resolve_workspace_root
+                        from ziro.permissions.git import change_summary
+
+                        ws = Path(config["configurable"].get("workspace") or resolve_workspace_root())
+                        # Two git subprocesses: off the event loop, so a stuck
+                        # git can't stall the turn (or the TUI's loop).
+                        summary = await asyncio.to_thread(
+                            change_summary, ws / str(args.get("cwd") or "."))
+                        shown = {**shown, "uncommitted_changes": summary}
+                    resp = request_permission(
+                        qname, shown, reason=ask_reason, options=ask_options)
                     approved = resp.action in ("allow", "allow_always")
                     if not approved:
                         out_messages.append(
@@ -759,15 +828,18 @@ def make_dynamic_tool_node(
                     # Persist the grant per the chosen scope. "allow_always" →
                     # durable store; otherwise honor the policy's default thread
                     # scope so the rest of the thread skips the prompt.
-                    if resp.action == "allow_always" and _perm_store is not None:
+                    # A destructive git approval is for this one call, never kept.
+                    if git_kind == "destructive":
+                        pass
+                    elif resp.action == "allow_always" and _perm_store is not None:
                         from ziro.permissions.store import save_durable_grant
 
-                        save_durable_grant(_perm_store, perm_user, perm_agent, qname)
-                        durable_grants.add(qname)
+                        save_durable_grant(_perm_store, perm_user, perm_agent, grant_key)
+                        durable_grants.add(grant_key)
                     elif decision.scope == "thread":
                         state_update.setdefault("tool_permissions", [])
-                        if qname not in state_update["tool_permissions"]:
-                            state_update["tool_permissions"].append(qname)
+                        if grant_key not in state_update["tool_permissions"]:
+                            state_update["tool_permissions"].append(grant_key)
 
             # ── pre_tool hook (deny / modify / interrupt) ──
             hook_cfg = {
@@ -893,71 +965,23 @@ def make_dynamic_tool_node(
                         tool_call_id=call_id,
                     )
                 )
+                art = getattr(result, "artifact", None)
+                if isinstance(art, dict) and is_media_block(art):
+                    media_artifacts.append(art)
+
+        if media_artifacts:
+            # One user-role message AFTER every ToolMessage of the round: OpenAI
+            # needs tool results contiguous after the tool-calling message, and
+            # tool-result media is not portable across providers.
+            out_messages.append(
+                HumanMessage(
+                    content=[{"type": "text", "text": "Media returned by read_file:"}, *media_artifacts],
+                    additional_kwargs={MEDIA_FOLLOWUP: True},
+                )
+            )
 
         if state_update:
             return Command(update={**state_update, "messages": out_messages})
         return {"messages": out_messages}
 
     return dynamic_tool_node
-
-
-def make_memory_tools(store: BaseStore, mem_cfg=None) -> list:
-    # Self-Improving Memory: thread the dedup config so writes dedup-on-save.
-    # ``None`` → library defaults (still dedups via MemoryStore.upsert).
-    from pathlib import Path
-
-    from ziro.memory.models import MemoryConfig
-    from ziro.memory.project_memory import load_fact_body, write_fact
-
-    cfg = mem_cfg or MemoryConfig()
-
-    def _workspace(configurable: dict) -> "Path | None":
-        ws = configurable.get("workspace")
-        return Path(ws) if ws else None
-
-    @tool
-    def save_memory(
-        content: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-        scope: str = "user",
-        name: str | None = None,
-        description: str | None = None,
-    ) -> str:
-        """Save an important fact to long-term memory for future sessions.
-
-        scope="user" (default): a fact about the USER that follows them across
-        every project (preferences, identity). Goes to the personal store.
-        scope="project": a fact about THIS project/repo (its conventions,
-        constraints, goals) that should persist for anyone working here. Written
-        as a file under the project's memory dir. For project scope, pass a short
-        kebab-case ``name`` and a one-line ``description``.
-        """
-        configurable = config["configurable"]
-        user_id = configurable.get("user_id", "default")
-        if scope == "project":
-            if not cfg.project_memory_enabled:
-                return "[project memory is disabled for this agent]"
-            slug = name or content.strip().split("\n", 1)[0][:40]
-            desc = description or (content.strip().split("\n", 1)[0][:80])
-            write_fact(slug, desc, content, workspace=_workspace(configurable))
-            return f"Saved project memory: {slug}"
-        # flavour-core: same (user, flavour) key as the load_memories site.
-        mem_scope = configurable.get("flavour") or configurable.get("agent_id", "default")
-        _save_memory(store, user_id, content, mem_scope, cfg=cfg)  # dedup upsert
-        return f"Saved to memory: {content[:100]}"
-
-    @tool
-    def load_project_memory(
-        name: str,
-        config: Annotated[RunnableConfig, InjectedToolArg],
-    ) -> str:
-        """Load the full body of a project-memory fact by name (the names come
-        from the project-memory index in your system prompt)."""
-        if not cfg.project_memory_enabled:
-            return "[project memory is disabled for this agent]"
-        body = load_fact_body(
-            name, _workspace(config["configurable"]), inherit=cfg.inherit_from_parent
-        )
-        return body if body is not None else f"[no project memory named {name!r}]"
-
-    return [save_memory, load_project_memory]

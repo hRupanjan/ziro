@@ -36,8 +36,10 @@ section of `settings.yaml`. When they are disabled they are not in the graph at 
   </Accordion>
 
   <Accordion title="compaction">
-    Runs once per turn at a clean turn boundary, between `input_guard` and
-    `agent`. If the whole request (system prompt, running summary, bound tool
+    Runs at turn entry, between `input_guard` and `agent`, and again after any
+    tool round that pushed the request over the trigger, so one long turn can
+    compact its own earlier tool rounds (the request itself is always kept).
+    If the whole request (system prompt, running summary, bound tool
     schemas, and messages) exceeds `trigger_pct` of the usable input budget, it
     picks an orphan-safe split point, folds the dropped span into a running
     summary, and emits `RemoveMessage` for the dropped ids. That shrinks both the
@@ -116,27 +118,16 @@ the frontends.
     `pyproject.toml` and wheel: the graph, tools, memory, RAG, guardrails,
     compaction, plugins, and the LLM provider registry.
   </Card>
-  <Card title="app/" icon="terminal">
-    The frontends: `main.py`, the Textual TUI in `tui/`, the slash-command
-    surface in `commands/`, the onboarding flow in `onboarding/`, and the thin
-    CLI entry points in `cli/`.
+  <Card title="packages/ziro-cli" icon="terminal">
+    The CLI front-end. Import package `ziro_cli`: `main.py`, the Textual TUI in
+    `tui/`, the slash-command surface in `commands/`, the onboarding flow in
+    `onboarding/`, and the thin CLI entry points in `cli/`.
   </Card>
 </Columns>
 
-### The `app.* -> ziro.*` alias finder
-
-A meta-path alias finder in `app/__init__.py` redirects every `app.<moved>`
-import (at any depth) to the identical `ziro.<moved>` module object. One
-identity, no double execution. That keeps existing `app.*` imports working
-unchanged: user configs, dotted paths written into `hooks.yaml` before the
-migration, and back-compat scripts.
-
-<Warning>
-New code should import `ziro.*` directly. `python -m app.<moved>` no longer
-executes `__main__` blocks through the alias: `-m` needs the real module. That
-is why the indexer commands are spelled `python -m ziro.rag.indexer` and
-`python -m ziro.tools.indexer`.
-</Warning>
+The engine never imports the front-end. The CLI member publishes as `ziro`,
+depends on `ziro-core`, and puts the `ziro`, `ziro-once`, and `manage-agents`
+commands on your PATH. Embedding the SDK only needs `pip install ziro-core`.
 
 ## Code-first agents
 
@@ -166,7 +157,7 @@ The old `Ziro` class is a deprecated alias for the spec-driven `Agent`.
 Two properties are worth knowing because they explain otherwise-surprising
 behaviour.
 
-**The TUI paints before the engine is ready.** `python -m app.main` paints the
+**The TUI paints before the engine is ready.** `python -m ziro_cli.main` paints the
 Textual shell in roughly 1.6 seconds and it is usable immediately (input box,
 transcript, footer) while the engine builds on a background thread. Any turn you
 type before the engine is ready is queued and runs, in order, once it is. The
@@ -181,15 +172,15 @@ during warmup.
 Pre-cache the models so launches can go offline:
 
 ```bash
-python -m app.cli.startup
+python -m ziro_cli.cli.startup
 ```
 
 ## Inspecting the graph
 
 ```bash
-python -m app.cli.show_graph                  # ASCII
-python -m app.cli.show_graph --format mermaid
-python -m app.cli.show_graph --format png
+python -m ziro_cli.cli.show_graph                  # ASCII
+python -m ziro_cli.cli.show_graph --format mermaid
+python -m ziro_cli.cli.show_graph --format png
 ```
 
 ## Next steps

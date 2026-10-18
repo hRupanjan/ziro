@@ -3,7 +3,7 @@ See docs/superpowers/plans/2026-07-24-durable-background-shells.md (Task 8)."""
 
 from __future__ import annotations
 
-from app.commands.builtins import _tasks_command_text
+from ziro_cli.commands.builtins import _tasks_command_text
 
 
 def test_tasks_empty():
@@ -11,7 +11,7 @@ def test_tasks_empty():
 
 
 def test_tasks_lists_shells_and_subagents(monkeypatch):
-    import app.commands.builtins as B
+    import ziro_cli.commands.builtins as B
 
     monkeypatch.setattr(
         "ziro.tools.shell.list_background_shells",

@@ -489,3 +489,213 @@ def test_read_missing_file_unlistable_dir_stays_plain(monkeypatch, tmp_path):
     read_file = _tools(monkeypatch, tmp_path)["read_file"]
     monkeypatch.setattr(Path, "iterdir", boom)
     assert read_file.invoke({"path": "d/x.txt"}) == "[error: no such file: d/x.txt]"
+
+
+# --- line endings (G2, docs/planning/31): the model reads LF, files may be CRLF ---
+
+
+def test_edit_file_multiline_old_matches_crlf_file(monkeypatch, tmp_path):
+    """read_file shows a CRLF file with LF breaks, so the model's multi-line
+    `old` carries LF. It must still match, and the file must stay CRLF."""
+    (tmp_path / "m.py").write_bytes(b"def f():\r\n    return 1\r\n\r\nx = 2\r\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "m.py", "old": "def f():\n    return 1",
+                            "new": "def f():\n    # two\n    return 2"})
+    assert "edited" in out
+    assert (tmp_path / "m.py").read_bytes() == (
+        b"def f():\r\n    # two\r\n    return 2\r\n\r\nx = 2\r\n")
+
+
+def test_edit_file_exact_crlf_old_still_matches(monkeypatch, tmp_path):
+    (tmp_path / "m.py").write_bytes(b"a\r\nb\r\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    assert "edited" in edit_file.invoke({"path": "m.py", "old": "a\r\nb", "new": "a\r\nc"})
+    assert (tmp_path / "m.py").read_bytes() == b"a\r\nc\r\n"
+
+
+def test_edit_file_lf_file_untouched_by_crlf_logic(monkeypatch, tmp_path):
+    (tmp_path / "m.py").write_bytes(b"a\nb\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    assert "edited" in edit_file.invoke({"path": "m.py", "old": "a\nb", "new": "a\nc"})
+    assert (tmp_path / "m.py").read_bytes() == b"a\nc\n"
+
+
+def test_edit_file_refuses_non_utf8(monkeypatch, tmp_path):
+    """A lossy decode would turn every bad byte into U+FFFD on write-back."""
+    (tmp_path / "latin.txt").write_bytes(b"caf\xe9 = 1\n")
+    edit_file = _write_tools(monkeypatch, tmp_path)["edit_file"]
+    out = edit_file.invoke({"path": "latin.txt", "old": "= 1", "new": "= 2"})
+    assert "not valid UTF-8" in out
+    assert (tmp_path / "latin.txt").read_bytes() == b"caf\xe9 = 1\n"
+
+
+def test_write_file_keeps_existing_crlf_and_bom(monkeypatch, tmp_path):
+    (tmp_path / "w.py").write_bytes(b"\xef\xbb\xbfold\r\nlines\r\n")
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    write_file.invoke({"path": "w.py", "content": "new\ntext\n"})
+    assert (tmp_path / "w.py").read_bytes() == b"\xef\xbb\xbfnew\r\ntext\r\n"
+
+
+def test_write_file_new_and_lf_files_written_verbatim(monkeypatch, tmp_path):
+    (tmp_path / "lf.py").write_bytes(b"old\n")
+    write_file = _write_tools(monkeypatch, tmp_path)["write_file"]
+    write_file.invoke({"path": "lf.py", "content": "new\n"})
+    write_file.invoke({"path": "fresh.py", "content": "a\nb\n"})
+    assert (tmp_path / "lf.py").read_bytes() == b"new\n"
+    assert (tmp_path / "fresh.py").read_bytes() == b"a\nb\n"
+
+
+@pytest.mark.parametrize("path", [r"\\evil.example\share\x.txt", "//evil.example/share/x.txt",
+                                  r"\\?\UNC\evil.example\share\x.txt"])
+def test_read_file_refuses_network_path_without_probing(monkeypatch, tmp_path, no_unc_probe, path):
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    out = read_file.invoke({"path": path})
+    assert "refused: network path" in out
+
+
+def test_symlink_to_network_path_refused_without_probing(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path / "logo.png": r"\\evil.example\share\x.png"})
+    out = read_file.invoke({"path": "logo.png"})
+    assert "refused: network path" in out
+
+
+def test_link_chain_to_network_path_refused(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    (tmp_path / "docs").mkdir()
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path / "docs": str(tmp_path / "real"),
+                              tmp_path / "real": r"\??\UNC\evil.example\share"})
+    out = read_file.invoke({"path": "docs/a.md"})
+    assert "refused: network path" in out
+
+
+def test_scratch_uri_to_network_path_refused(monkeypatch, tmp_path, no_unc_probe):
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
+    target, reason = fs_tools._resolve(r"tmp://\\evil.example\share\x", FsConfig(), thread_id="t")
+    assert target is None and "network path" in reason
+
+
+def test_local_junction_in_extended_form_still_reads(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    # CPython's readlink returns \\?\D:\... for a local junction (pnpm node_modules).
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
+    # A fixed drive-letter target, so the test reads the same on Linux CI.
+    fake_links({tmp_path / "pkg": r"\\?\D:\pnpm\turbo"})
+    assert not fs_tools.links_to_network(tmp_path / "pkg" / "package.json")
+    target, reason = fs_tools._resolve("pkg/package.json", FsConfig())
+    assert target is not None and reason == ""
+
+
+def test_links_to_network_never_readlinks_a_share(monkeypatch, no_unc_probe):
+    # A caller that skips is_network_path must still not probe the share.
+    assert fs_tools.links_to_network(fs_tools.Path(r"\\evil.example\share\x"))
+
+
+def test_project_root_behind_a_share_link_still_reads(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    # The user chose to run in a folder that is a link to a share: relative
+    # reads inside it work (only links below the root are checked).
+    (tmp_path / "a.txt").write_text("hello\n")
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path: r"\\nas.example\work"})
+    out = read_file.invoke({"path": "a.txt"})
+    assert "1\thello" in out
+
+
+def test_network_path_refused_even_with_confine_off(monkeypatch, tmp_path, no_unc_probe):
+    monkeypatch.setattr(fs_tools, "WORKSPACE_ROOT", tmp_path)
+    target, reason = fs_tools.resolve_project_path(r"\\evil.example\s\x", FsConfig(confine=False))
+    assert target is None and "network path" in reason
+
+
+@pytest.mark.parametrize("path", [
+    r"\\?\GLOBALROOT\Device\Mup\evil.example\share\x",
+    r"\??\GLOBALROOT\Device\Mup\evil.example\share\x",
+    r"\??\unc\evil.example\share\x",
+    r"\\.\UNC\evil.example\share\x",
+    r"/\evil.example\share\x",
+    r"\Device\Mup\evil.example\share\x",
+    r"\??\Volume{00000000-0000-0000-0000-000000000000}\x",
+    # \\.\ paths are normalized by Windows, so .. can climb past the drive.
+    r"\\.\C:\..\UNC\evil.example\share\x",
+    r"\\?\C:\..\UNC\evil.example\share\x",
+    r"\??\C:\x\..\..\UNC\evil.example\share",
+])
+def test_device_namespace_forms_are_network(monkeypatch, path):
+    # Anything in the device namespace that is not a plain local drive letter
+    # is refused: the check must never parse a path more loosely than Windows.
+    monkeypatch.setattr(fs_tools, "_WINDOWS", True)
+    assert fs_tools.is_network_path(path)
+
+
+@pytest.mark.parametrize("path", [r"\\?\C:\x\a.png", r"\??\D:\x", r"C:\x", "x/y.png", "../a.png", r"\x\y"])
+def test_local_drive_forms_are_not_network(monkeypatch, path):
+    monkeypatch.setattr(fs_tools, "_WINDOWS", True)
+    assert not fs_tools.is_network_path(path)
+
+
+# --- walkers never descend or read through a link to a share ---
+
+_SHARE = "\\\\" + "evil.example\share"  # \evil.example\share
+
+
+def _linked_tree(tmp_path):
+    (tmp_path / "own.py").write_text("needle\n")
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "inner.py").write_text("needle\n")
+    (tmp_path / "leak.py").write_text("needle\n")
+    return {tmp_path / "pkg": _SHARE, tmp_path / "leak.py": _SHARE + "\leak.py"}
+
+
+def test_grep_skips_entries_linked_to_a_share(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    links = _linked_tree(tmp_path)
+    grep = _tools(monkeypatch, tmp_path)["grep"]
+    fake_links(links)
+    out = grep.invoke({"pattern": "needle", "output_mode": "files"})
+    assert "own.py" in out and "inner.py" not in out and "leak.py" not in out
+
+
+def test_glob_skips_entries_linked_to_a_share(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    links = _linked_tree(tmp_path)
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    fake_links(links)
+    out = glob_files.invoke({"pattern": "**/*.py"})
+    assert "own.py" in out and "inner.py" not in out and "leak.py" not in out
+
+
+def test_missing_file_never_suggests_a_share_link(monkeypatch, tmp_path, no_unc_probe, fake_links):
+    (tmp_path / "config.ini").write_text("x")
+    read_file = _tools(monkeypatch, tmp_path)["read_file"]
+    fake_links({tmp_path / "config.ini": _SHARE + "\config.ini"})
+    assert "did you mean" not in read_file.invoke({"path": "config.yaml"})
+
+
+@pytest.mark.parametrize("pattern", ["*a" * 15 + "b", "/".join(["**"] * 12) + "/zz"])
+def test_glob_pattern_cannot_backtrack_exponentially(monkeypatch, tmp_path, pattern):
+    # The pattern is model-controlled: a pathological one must stay fast.
+    import time
+
+    deep = tmp_path.joinpath(*["d"] * 20)
+    deep.mkdir(parents=True)
+    (deep / ("a" * 60)).write_text("x")
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    t0 = time.monotonic()
+    glob_files.invoke({"pattern": pattern})
+    assert time.monotonic() - t0 < 2.0
+
+
+@pytest.mark.parametrize("pattern,expected", [
+    ("**/*.py", {"a.py", "src/b.py", "src/deep/c.py"}),
+    ("*.py", {"a.py"}),
+    ("src/*.py", {"src/b.py"}),
+    ("src/**", {"src/b.py", "src/deep/c.py", "src/notes.md"}),
+    ("**/c.py", {"src/deep/c.py"}),
+    ("src/[bc].py", {"src/b.py"}),
+    ("?.py", {"a.py"}),
+    ("**/.hidden", {".hidden"}),
+])
+def test_glob_pattern_semantics(monkeypatch, tmp_path, pattern, expected):
+    for rel in ["a.py", "src/b.py", "src/deep/c.py", "src/notes.md", ".hidden"]:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("x")
+    glob_files = _tools(monkeypatch, tmp_path)["glob_files"]
+    out = glob_files.invoke({"pattern": pattern})
+    assert set(out.splitlines()) == expected

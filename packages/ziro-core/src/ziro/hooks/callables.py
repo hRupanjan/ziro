@@ -46,7 +46,20 @@ def _load_python(dotted: str) -> Callable[[HookContext], Any]:
     mod_path, _, attr = dotted.partition(":")
     if not attr:
         raise ValueError(f"hook python path must be 'module:callable', got {dotted!r}")
-    mod = importlib.import_module(mod_path)
+    # hooks.yaml written before F48 names `app.<pkg>`: engine packages now live
+    # under `ziro.`, front-end ones (cli, tui, ...) under `ziro_cli.`. Imported by
+    # name so the engine keeps no dependency on the CLI package.
+    if mod_path.startswith("app."):
+        engine = "ziro." + mod_path[len("app."):]
+        try:
+            mod = importlib.import_module(engine)
+        except ModuleNotFoundError as e:
+            # Only fall back when the module itself is missing, not one of its imports.
+            if not e.name or not (engine == e.name or engine.startswith(e.name + ".")):
+                raise
+            mod = importlib.import_module("ziro_cli." + mod_path[len("app."):])
+    else:
+        mod = importlib.import_module(mod_path)
     return getattr(mod, attr)
 
 

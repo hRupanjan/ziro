@@ -14,6 +14,10 @@ _SUBAGENT_FOLLOWUPS = ("subagent:read_subagent", "subagent:kill_subagent")
 COMPANIONS: dict[str, tuple[str, ...]] = {
     "subagent:spawn_subagent": _SUBAGENT_FOLLOWUPS,
     "subagent:dispatch_subagents": _SUBAGENT_FOLLOWUPS,
+    # A run past timeout_s comes back as "still running as 'bg_1'; poll it with
+    # read_shell". A coder with only run_shell bound improvised `sleep` loops
+    # instead and never read the result.
+    "shell:run_shell": ("shell:read_shell", "shell:kill_shell"),
 }
 
 
@@ -195,7 +199,9 @@ class ToolRegistry:
         widen). The facade shares the SAME ``_tools`` backing dict (no duplication);
         only ``_descriptors`` and ``_allow`` are narrowed, so a child's
         ``search_tools`` / ``load_tools`` (via the allow predicate) can never surface
-        or activate an out-of-rights tool.
+        or activate an out-of-rights tool, and ``get`` / ``select`` only hand out
+        tools whose descriptor survived the narrowing (so ``build_graph`` cannot
+        bind a declared-but-withheld core tool).
         """
         v = ToolRegistry()
         v._tools = self._tools  # shared backing store
@@ -245,17 +251,22 @@ class ToolRegistry:
         return out
 
     def select(self, names: list[str]) -> list[BaseTool]:
-        """Resolve qualified or unambiguous raw names to BaseTool objects."""
+        """Resolve qualified or unambiguous raw names to BaseTool objects (view-gated)."""
         result: list[BaseTool] = []
         for name in names:
             qname = self.resolve_qualified_name(name)
-            if qname:
+            if qname and qname in self._descriptors:
                 result.append(self._tools[qname])
         return result
 
     def get(self, qualified_names: list[str]) -> list[BaseTool]:
-        """Return tools for the given qualified names (from active_tools state)."""
-        return [self._tools[n] for n in qualified_names if n in self._tools]
+        """Return tools for the given qualified names (from active_tools state).
+
+        Only names this registry exposes: a ``view`` shares the full ``_tools`` store,
+        so ``_descriptors`` (narrowed by the view) is the gate. A name outside the view
+        is dropped, never handed out (F09 inherit-never-widen, spawn ceiling).
+        """
+        return [self._tools[n] for n in qualified_names if n in self._descriptors]
 
     def all_descriptors(self) -> list[ToolDescriptor]:
         return list(self._descriptors.values())

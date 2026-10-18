@@ -47,11 +47,11 @@ def test_supports_parameter():
     assert cat.supports_parameter("gpt-4o", "top_p") is False
 
 
-def test_supports_multimodal():
+def test_input_modalities():
     for m in ("gpt-4o", "gpt-4o-mini", "gpt-4.1", "o3", "o4-mini"):
-        assert cat.supports_multimodal(m) is True
-    assert cat.supports_multimodal("o3-mini") is True  # startswith("o3")
-    assert cat.supports_multimodal("babbage-002") is False
+        assert "image" in cat.input_modalities(m)
+    assert "image" in cat.input_modalities("o3-mini")  # startswith("o3")
+    assert "image" not in cat.input_modalities("babbage-002")
 
 
 # --------------------------------------------------------------------------- #
@@ -172,5 +172,5 @@ def test_capabilities_facade_delegates():
     assert caps.context_length("gpt-4o") == 128_000
     assert caps.max_completion_tokens("gpt-4o") == 16_384
     assert caps.supports_parameter("gpt-4o", "temperature") is True
-    assert caps.supports_multimodal("gpt-4o") is True
+    assert "image" in caps.input_modalities("gpt-4o")
     assert caps.list_models() == sorted(cat._FALLBACK)

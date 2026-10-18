@@ -57,6 +57,9 @@ tools:
   - rag:search_skills
   - rag:load_skill_ref
   - memory:save_memory
+  - memory:search_memory
+  - memory:read_memory
+  - memory:forget_memory
   - memory:load_project_memory
   - tasks:write_todos
   - tasks:update_todo
@@ -71,6 +74,12 @@ tools:
   search_k: 5
   max_active: 25
   denylist: []
+  # Long sequential work (fix 20 modules one at a time, test each) needs ~60
+  # tool rounds; the 80-step default stopped at ~40. The hard budget withholds
+  # tools a little before the step limit so the turn ends with a real summary.
+  recursion_limit: 400
+  soft_tool_round_budget: 150
+  hard_tool_round_budget: 190
 hooks:
   version: '1'
   enabled: true
@@ -130,7 +139,9 @@ subagents:
   notify_on_completion: true
   auto_reinvoke: false
   inherit_permissions: true
-  child_recursion_count_default: 25
+  # A solver/tester child does real multi-file work; 25 steps (~12 tool rounds)
+  # cut it off mid-task.
+  child_recursion_count_default: 120
   transcript_max_chars: 20000
 shell:
   enabled: true
@@ -182,3 +193,27 @@ shell:
   - DOTNET_CLI_HOME
   sandbox_launcher: null
   sandbox_image: ''
+# Execution modes (Shift+Tab in the TUI, --mode with -p). `auto` also skips the
+# git confirmations (docs/planning/31); `ask` confirms every write and command.
+modes:
+  enabled: true
+  default: normal
+  modes:
+  - name: normal
+    preset: passthrough
+  - name: plan
+    preset: readonly
+    plan_gate: true
+    exec_mode: normal
+    badge_color: steel
+    note: 'PLAN MODE: read-only, file writes and shell are blocked. Read the code, then present
+      your plan by CALLING the exit_plan_mode tool. That tool call is the only way to get approval
+      and leave plan mode; a plan written as a chat message cannot be approved.'
+  - name: auto
+    preset: auto
+    badge_color: red
+    note: 'AUTO MODE: edits, shell commands and git run without confirmation.'
+  - name: ask
+    preset: confirm
+    badge_color: amber
+    note: 'ASK MODE: file writes and shell commands require approval per call.'

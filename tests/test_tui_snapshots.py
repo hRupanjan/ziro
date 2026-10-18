@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from app.tui.app import ZiroTUI
+from ziro_cli.tui.app import ZiroTUI
 
 if TYPE_CHECKING:
     from ziro.runtime.runner import TurnRunner
@@ -28,7 +28,7 @@ def _deterministic_header(monkeypatch):
     per checkout (``/mnt/d/…`` vs ``/home/runner/work/…`` vs ``d:\\…``, and the vcs
     version) — and the terminal title reads the real thread index. Stub all three to
     fixed values so every environment renders byte-identical output."""
-    import app.tui.widgets as widgets
+    import ziro_cli.tui.widgets as widgets
     import ziro.core.paths as paths
     import ziro.state.threads_index as threads_index
 
@@ -92,8 +92,24 @@ def test_idle_ui(snap_compare):
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30))
 
 
+@dataclass
+class _ReplayRunner(_SnapRunner):
+    async def get_state_messages(self) -> list:
+        from langchain_core.messages import AIMessage, HumanMessage
+        return [HumanMessage("hi"), HumanMessage("<ziro-context>\n## Memory\n- agent:k: SECRET-CTX\n</ziro-context>",
+                additional_kwargs={"ziro_context": "full"}), AIMessage("hello")]
+
+
+def test_resumed_thread_hides_context_messages(snap_compare):
+    async def run_before(pilot):
+        await pilot.pause()
+        await pilot.app._replay_history()
+        await pilot.pause()
+    assert snap_compare(snap_app_factory(_ReplayRunner()), terminal_size=(100, 30), run_before=run_before)
+
+
 def test_sidepane_populated(snap_compare):
-    from app.tui.messages import StateChanged
+    from ziro_cli.tui.messages import StateChanged
 
     async def run_before(pilot):
         pilot.app.action_toggle_sidebar()  # hidden by default (Task 6) — show it
@@ -113,7 +129,7 @@ def test_sidepane_populated(snap_compare):
 
 
 def test_context_meter_hot(snap_compare):
-    from app.tui.messages import UsageChanged
+    from ziro_cli.tui.messages import UsageChanged
 
     async def run_before(pilot):
         pilot.app.post_message(UsageChanged(used_tokens=7000))  # past the 75% trigger (7000/8550 ≈ 82%)
@@ -133,7 +149,7 @@ def test_approval_modal(snap_compare):
             options=["allow", "deny", "allow_always"], default_action="deny")
         pilot.app.run_worker(pilot.app._approve(req))
         for _ in range(20):
-            from app.tui.modals import ApprovalModal
+            from ziro_cli.tui.modals import ApprovalModal
             if isinstance(pilot.app.screen, ApprovalModal):
                 break
             await pilot.pause()
@@ -177,7 +193,7 @@ def test_question_modal(snap_compare):
         )
         pilot.app.run_worker(pilot.app._approve(req))
         for _ in range(20):
-            from app.tui.modals import QuestionModal
+            from ziro_cli.tui.modals import QuestionModal
             if isinstance(pilot.app.screen, QuestionModal):
                 break
             await pilot.pause()
@@ -203,7 +219,7 @@ _AGENT_META = {"langgraph_node": "agent"}
 
 
 def _seed_stream(app):
-    from app.tui.turn_stream import TurnStream
+    from ziro.io.turn_stream import TurnStream
     app._stream = TurnStream()
     app._reasoning_t0 = None
     app._answer_committed = False
@@ -255,12 +271,32 @@ def test_live_stream_completed(snap_compare):
     assert snap_compare(snap_app_factory(), terminal_size=(100, 30), run_before=run_before)
 
 
+def test_at_picker(snap_compare):
+    from ziro_cli.tui.widgets import ChatInput
+
+    class _Idx:
+        paths = ["src/", "src/ui/shot.png", "scripts/run.sh"]
+
+        def stale(self) -> bool:
+            return False
+
+    async def run_before(pilot):
+        await pilot.pause()
+        pilot.app._path_index = _Idx()
+        pilot.app.query_one(ChatInput).focus()
+        await pilot.press(*"look @sr")
+        await pilot.pause()
+
+    assert snap_compare(snap_app_factory(), terminal_size=(100, 30),
+                        run_before=run_before)
+
+
 def test_demo_app_builds_torch_free():
     """Building the demo app must not pull torch — it serves the torch-free shell.
     Run in a fresh subprocess so torch already imported by this test session can't
     mask (or falsely trip) the guard (matches tests/test_instant_tui.py)."""
     code = (
-        "from app.tui.demo import build_demo_app\n"
+        "from ziro_cli.tui.demo import build_demo_app\n"
         "import sys\n"
         "build_demo_app()\n"
         "sys.exit(1 if 'torch' in sys.modules else 0)\n"

@@ -189,7 +189,7 @@ Typed into a running session and dispatched before the LLM.
 | `/scratch` | Show the per-thread scratchpad |
 | `/tasks` | List the thread's running background shells and subagents |
 | `/voice [on\|off]` | Toggle push-to-talk voice I/O |
-| `/img <path> [text]` | Attach an image to this turn |
+| `@path` | Reference a file, folder, or image inline, e.g. `explain @src/app.py and @docs/shot.png` |
 | `/mcp [server]` | Show MCP servers (TUI: control panel, Ctrl+O) |
 | `/capability [list\|add\|remove]` | Manage optional capabilities and their models |
 | `/skills` | Show reachable skills, tagged `bundled` / `workspace` / `plugin` |
@@ -206,10 +206,10 @@ ziro plugin marketplace add acme https://github.com/acme/marketplace.git
 ziro plugin install acme:some-plugin
 ziro plugin list
 
-python -m app.cli.manage_agents list
-python -m app.cli.manage_agents add my-agent --name "My Agent"
-python -m app.cli.manage_agents set-model my-agent anthropic/claude-sonnet-4-5
-python -m app.cli.manage_agents add-subagent my-scout --namespaces rag --skills deep-research
+python -m ziro_cli.cli.manage_agents list
+python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents set-model my-agent anthropic/claude-sonnet-4-5
+python -m ziro_cli.cli.manage_agents add-subagent my-scout --namespaces rag --skills deep-research
 ```
 
 Agents resolve their config **most-specific-first** across three roots:

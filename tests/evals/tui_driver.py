@@ -1,4 +1,4 @@
-"""Layer 1: drive the REAL ziro TUI per golden over shell-use.
+"""Layer 1: drive the REAL ziro TUI per golden over tui-test.
 
 Exercises the true user path including permission gating (which the -p eval
 path auto-denies). Emits a manifest of thread ids + HITL/snapshot outcomes for
@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import zipfile
@@ -43,6 +44,9 @@ _WS_ROOT = _REPO / ".eval_workspace" if _ISOLATE else _REPO
 # repo .gitignore can list .eval_workspace/ safely.
 _WS = _WS_ROOT / "eval_ws"
 _WS_FIXTURE = Path(__file__).with_name("fixtures") / "eval_ws"
+# tui-test keeps `expect snapshot` baselines in <client cwd>/__snapshots__ and silently
+# records (and passes) a missing one, so pin the cwd to keep them in one committed place.
+_SNAP_DIR = Path(__file__).parent
 
 # Anchors. The input-box hint "Enter to send" is ALWAYS on screen while the TUI
 # is up, even mid-run, so it marks "TUI ready for input", NOT "turn done". The
@@ -63,7 +67,7 @@ _MODAL_ANCHORS = {
 }
 _TIMEOUT_MS = str(int(float(os.getenv("ZIRO_EVAL_TURN_TIMEOUT", "120")) * 1000))
 _BUSY_SETTLE_MS = "3000"  # busy anchor must stay gone this long to end a turn
-_SU_TIMED_OUT = 1  # `shell-use wait` exit on timeout; 2 = bad args, 3 = no session
+_TUITEST_TIMED_OUT = 1  # `tui-test expect` exit on timeout; 2 = bad args, 3 = no session
 _EXIT_TIMEOUT_MS = "30000"  # graceful /quit, including the Langfuse flush
 
 # Ruling 3: approve/deny keys are env-overridable.
@@ -93,16 +97,17 @@ def _child_env() -> dict[str, str]:
     return env
 
 
-def _su(*args: str, check: bool = True, extra_env: dict[str, str] | None = None) -> int:
+def _tuitest(*args: str, check: bool = True, extra_env: dict[str, str] | None = None,
+             cwd: Path | None = None) -> int:
     return subprocess.run(
-        ["shell-use", "--session", _SESSION, *args],
-        check=check, env={**_child_env(), **(extra_env or {})},
+        ["tui-test", "--session", _SESSION, *args],
+        check=check, env={**_child_env(), **(extra_env or {})}, cwd=cwd,
     ).returncode
 
 
 def _modal_open() -> bool:
     return any(
-        _su("wait", "text", a, "--timeout", "1500", check=False) == 0
+        _tuitest("expect", "text", a, "--timeout", "1500", check=False) == 0
         for a in _MODAL_ANCHORS.values()
     )
 
@@ -114,7 +119,7 @@ def _deny_open_modals() -> int:
     focused approve button. Deny is the safe answer."""
     denied = 0
     while denied < 5 and _modal_open():
-        _su("press", _DENY_KEY)
+        _tuitest("key", "press", _DENY_KEY)
         denied += 1
     return denied
 
@@ -212,14 +217,14 @@ def _busy_cleared(timeout_ms: str) -> bool:
     is not a finished turn: a redraw or a spinner label swap can drop it while
     the agent still works (seen live: the driver moved on mid-turn and its
     /quit cancelled the run, leaving an empty reply). False on timeout, and on
-    any other shell-use failure (a dead session is not a finished turn)."""
+    any other tui-test failure (a dead session is not a finished turn)."""
     deadline = time.monotonic() + int(timeout_ms) / 1000
     while True:
         left = str(max(1000, int((deadline - time.monotonic()) * 1000)))
-        if _su("wait", "text", _BUSY, "--not", "--timeout", left, check=False) != 0:
+        if _tuitest("expect", "text", _BUSY, "--not", "--timeout", left, check=False) != 0:
             return False
-        rc = _su("wait", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False)
-        if rc == _SU_TIMED_OUT:
+        rc = _tuitest("expect", "text", _BUSY, "--timeout", _BUSY_SETTLE_MS, check=False)
+        if rc == _TUITEST_TIMED_OUT:
             return True  # stayed gone for the settle window
         if rc != 0:
             return False
@@ -232,11 +237,11 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     # Opt-in: a non-isolated walk covers the whole repo, so pay for it only
     # when the golden asserts on new files.
     before = _snapshot(tid) if "allow_new" in turn else None
-    _su("wait", "text", _READY, "--timeout", _TIMEOUT_MS)
-    _su("submit", turn["input"])
+    _tuitest("expect", "text", _READY, "--timeout", _TIMEOUT_MS)
+    _tuitest("submit", turn["input"])
     for step in turn.get("hitl") or []:
         anchor = _MODAL_ANCHORS[step.get("expect", "ask")]
-        if _su("wait", "text", anchor, "--timeout", _TIMEOUT_MS, check=False) != 0:
+        if _tuitest("expect", "text", anchor, "--timeout", _TIMEOUT_MS, check=False) != 0:
             row["hitl_seen"] = False
             row["hitl_ok"] = False
             break
@@ -246,9 +251,9 @@ def _drive_turn(turn: dict, tid: str) -> dict:
         # that gap is lost (seen live: the approve never landed, the prompt sat
         # open). Let the screen settle, press, and re-press once if it is still up.
         for _ in range(2):
-            _su("wait", "idle", "--timeout", "3000", check=False)
-            _su("press", key)
-            if _su("wait", "text", anchor, "--not", "--timeout", "5000", check=False) == 0:
+            _tuitest("wait", "idle", "--timeout", "3000", check=False)
+            _tuitest("key", "press", key)
+            if _tuitest("expect", "text", anchor, "--not", "--timeout", "5000", check=False) == 0:
                 break
     # Turn boundary = the busy spinner's rising then falling edge. It appears once
     # the agent starts working and clears when it is done; that clear is the only
@@ -257,7 +262,7 @@ def _drive_turn(turn: dict, tid: str) -> dict:
     # (search skill, write a script, run it, verify) outlasts the 120s default,
     # and a turn cut short is captured mid-build.
     done_ms = str(max(int(_TIMEOUT_MS), int(turn.get("timeout", 0)) * 1000))
-    _su("wait", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
+    _tuitest("expect", "text", _BUSY, "--timeout", _TIMEOUT_MS, check=False)
     if not _busy_cleared(done_ms):
         row["status"] = "error"
     if _deny_open_modals():
@@ -268,11 +273,48 @@ def _drive_turn(turn: dict, tid: str) -> dict:
         _busy_cleared(done_ms)
     snap = turn.get("snapshot")
     if snap and sys.platform.startswith("linux"):
-        row["snapshot_ok"] = _su("expect", "snapshot", snap, check=False) == 0
+        row["snapshot_ok"] = _tuitest("expect", "snapshot", snap, check=False,
+                                      cwd=_SNAP_DIR) == 0
     row["files"] = _capture(turn.get("expect_files"), tid)
     if before is not None:
         row["new_files"] = sorted(_snapshot(tid) - before)
     return row
+
+
+def _launch(g: dict, tid: str, user: str, home: str) -> None:
+    # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
+    # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
+    _tuitest(
+        "run", "uv", "run", "ziro",
+        "--thread", tid,
+        "--user", user,
+        "--agent", _AGENT,
+        "--mode", g.get("mode", "ask"),
+        "--flavour", _FLAVOUR,
+        # A golden may raise the tier's step cap (eval-smoke sets 18): a
+        # document build legitimately takes more tool rounds than that.
+        # A throwaway user root per golden: project memory lives under it, so one
+        # conversation's saved facts must not answer another's recall question.
+        extra_env={
+            "ZIRO_HOME": home,
+            # The fresh home trusts nothing, so the eval workspace would stop at the
+            # folder-trust prompt; it is a directory this harness created and resets.
+            "ZIRO_TRUST_ALL": "1",
+            **({"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])} if "recursion_limit" in g else {}),
+        },
+    )
+
+
+def _quit() -> None:
+    # Quit gracefully before closing. Langfuse batches spans and sends the
+    # tail from its atexit hook; `close` alone kills the process and drops
+    # them, so a short conversation never reached Langfuse. Same order as
+    # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
+    # Clear any open modal first: /quit ends in Enter, which would approve it.
+    _deny_open_modals()
+    _tuitest("submit", "/quit", check=False)
+    _tuitest("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
+    _tuitest("close", check=False)
 
 
 def _drive_one(i: int, g: dict) -> dict:
@@ -283,30 +325,23 @@ def _drive_one(i: int, g: dict) -> dict:
     user = f"deepeval-{tid[:8]}"
     row: dict = {"golden_id": i, "thread_id": tid, "user": user, "status": "ok", "turns": []}
     turns = _turns_of(g)
+    home = tempfile.mkdtemp(prefix="ziro-eval-home-")
     try:
         # Drop any stale session from a previous run or a failed close.
         # The e2e harness does the same before each launch (ZiroTUI.start).
-        _su("close", check=False)
+        _tuitest("close", check=False)
         _reset_workspace()
-        # Ruling 2: --mode ask guarantees fs_write calls gate on the HITL modal.
-        # --flavour bypasses the picker for new users (see _FLAVOUR comment above).
-        _su(
-            "run", "uv", "run", "ziro",
-            "--thread", tid,
-            "--user", user,
-            "--agent", _AGENT,
-            "--mode", g.get("mode", "ask"),
-            "--flavour", _FLAVOUR,
-            # A golden may raise the tier's step cap (eval-smoke sets 18): a
-            # document build legitimately takes more tool rounds than that.
-            extra_env=(
-                {"ZIRO_RECURSION_LIMIT": str(g["recursion_limit"])}
-                if "recursion_limit" in g else None
-            ),
-        )
+        _launch(g, tid, user, home)
         for j, turn in enumerate(turns):
+            if j and turn.get("new_thread"):
+                # A fresh session for the same user and workspace: proves what
+                # survives a session (long-term memory), not chat history.
+                _quit()
+                tid = uuid.uuid4().hex
+                _launch(g, tid, user, home)
             tr = _drive_turn(turn, tid)
             tr["index"] = j
+            tr["thread_id"] = tid
             row["turns"].append(tr)
             if tr["status"] == "error":
                 row["status"] = "error"
@@ -320,15 +355,8 @@ def _drive_one(i: int, g: dict) -> dict:
         for k in range(done, len(turns)):
             row["turns"].append({"index": k, "status": "skipped"})
     finally:
-        # Quit gracefully before closing. Langfuse batches spans and sends the
-        # tail from its atexit hook; `close` alone kills the process and drops
-        # them, so a short conversation never reached Langfuse. Same order as
-        # tests/e2e/harness.py stop(), but waiting on the real exit, not a sleep.
-        # Clear any open modal first: /quit ends in Enter, which would approve it.
-        _deny_open_modals()
-        _su("submit", "/quit", check=False)
-        _su("wait", "exit", "--timeout", _EXIT_TIMEOUT_MS, check=False)
-        _su("close", check=False)
+        _quit()
+        shutil.rmtree(home, ignore_errors=True)
     return row
 
 

@@ -11,10 +11,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from ziro.core.agent_models import PersonaConfig, ToolPolicy
 from ziro.spec import AgentSpec
+
+if TYPE_CHECKING:
+    from ziro.agents_md import AgentsMdConfig
 from ziro.tools.mcp_models import McpSelector, validate_mcp
 
 if TYPE_CHECKING:
@@ -27,6 +30,7 @@ if TYPE_CHECKING:
     from ziro.handoff.models import HandoffConfig
     from ziro.hooks.models import HooksConfig
     from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryProvider
     from ziro.modes.models import ModesConfig
     from ziro.permissions.models import PermissionPolicy
     from ziro.queue.models import QueueConfig
@@ -36,8 +40,9 @@ if TYPE_CHECKING:
     from ziro.voice.models import VoiceConfig
     from ziro.webfetch.models import WebFetchConfig
     from ziro.websearch.models import WebSearchConfig
+    from ziro.sources import SkillDiscovery, SkillLibrary, Source, SubagentLibrary
 
-__all__ = ["SpecProfile", "CUSTOM_NAMESPACE"]
+__all__ = ["SpecProfile", "CUSTOM_NAMESPACE", "host_sources"]
 
 # Injected BaseTool objects register under this namespace; their qualified
 # names are ``custom:<tool.name>``.
@@ -55,6 +60,27 @@ def _slug(name: str) -> str:
     return slug or "custom"
 
 
+def host_sources(spec: AgentSpec) -> list["Source"]:
+    """The host's ``Source`` objects in order (2.3): ``sources`` first, then one
+    ``DirectorySource(layout="skills")`` per ``skills`` path, then one
+    ``DirectorySource(layout="agents")`` per path in ``agents``. ``AgentSpec``
+    entries in ``agents`` are code-defined children; they ride as the
+    ``SubagentLibrary``'s ``specs``, never as a source. Paths were validated to
+    exist by ``create_agent``'s ``_validate_sources``."""
+    from ziro.sources.base import Source
+    from ziro.sources.impl import DirectorySource
+
+    out: list[Source] = []
+    for source in spec.sources or ():
+        out.append(source)
+    for path in spec.skills or ():
+        out.append(DirectorySource(path, layout="skills"))
+    for entry in spec.agents or ():
+        if not isinstance(entry, AgentSpec):
+            out.append(DirectorySource(entry, layout="agents"))
+    return out
+
+
 class SpecProfile:
     """Profile duck-type over an ``AgentSpec`` (see ``AgentProfile`` for the
     contract). Plus two injection hooks the engine seams consume:
@@ -64,15 +90,52 @@ class SpecProfile:
     enabled: bool = True
     config_dir: Path | None = None
     agent_md_path: Path | None = None
+    omit_agents_md: bool = False
 
     def __init__(self, spec: AgentSpec) -> None:
         self.spec = spec
         self.agent_id = _slug(spec.name)
+        from ziro.memory.scopes import check_reserved
+
+        check_reserved(self.agent_id, "agent id")
         self.name = spec.name
         self.description = spec.description
         self.model = spec.llm if isinstance(spec.llm, str) else None
         self.reasoning_effort = spec.reasoning_effort
         self.skills: list[str] = []
+        # Host libraries (2.3): any explicit sources/skills/agents argument is
+        # the FULL set (never the ambient default pair, never ambient
+        # ref_extensions), and empty means empty. Code-defined AgentSpecs in
+        # agents= are the library's specs (a spec beats a file).
+        from ziro.sources.skills import SkillLibrary, default_skill_library
+        from ziro.sources.subagents import SubagentLibrary, default_subagent_library
+
+        if any(v is not None for v in (spec.sources, spec.skills, spec.agents)):
+            sources = host_sources(spec)
+            self._skill_library: SkillLibrary = SkillLibrary(sources)
+            self._subagent_library: SubagentLibrary = SubagentLibrary(
+                sources,
+                specs=tuple(a for a in (spec.agents or ()) if isinstance(a, AgentSpec)),
+            )
+        else:
+            self._skill_library = default_skill_library()
+            self._subagent_library = default_subagent_library()
+
+    @property
+    def skill_library(self) -> "SkillLibrary":
+        return self._skill_library
+
+    @property
+    def subagent_library(self) -> "SubagentLibrary":
+        return self._subagent_library
+
+    @property
+    def skill_discovery(self) -> "SkillDiscovery":
+        return self.spec.skill_discovery
+
+    @property
+    def skill_catalog_limits(self) -> tuple[int, int]:
+        return self.spec.skill_catalog_limits
 
     # ---- persona / tools -------------------------------------------------
 
@@ -91,6 +154,14 @@ class SpecProfile:
             entry if isinstance(entry, str) else f"{CUSTOM_NAMESPACE}:{entry.name}"
             for entry in t.core
         ]
+        if self.spec.skill_discovery != "legacy":
+            # Non-legacy skill discovery (4.1/4.2): the three skill tools are
+            # always core-bound, whatever "auto" resolves to.
+            from ziro.rag.retriever import SKILL_CORE_TOOLS
+
+            for qname in SKILL_CORE_TOOLS:
+                if qname not in core:
+                    core.append(qname)
         return ToolPolicy(
             core_tools=core, search_k=t.search_k, max_active=t.max_active, denylist=list(t.denylist)
         )
@@ -197,6 +268,27 @@ class SpecProfile:
         return load_memory_config(_MISSING).model_copy(
             update={"project_memory_enabled": False}
         )
+
+    @property
+    def host_memory_provider(self) -> "MemoryProvider | None":
+        """A consumer-supplied memory backend, or ``None``.
+
+        ``spec.memory`` is a host provider when it is set and is neither a
+        ``BaseStore`` (store injection) nor a ``MemoryConfig`` (policy).
+        """
+        from langgraph.store.base import BaseStore
+
+        from ziro.memory.models import MemoryConfig
+
+        memory = self.spec.memory
+        if memory is None or isinstance(memory, (MemoryConfig, BaseStore)):
+            return None
+        return cast("MemoryProvider", memory)
+
+    def load_agents_md_config(self) -> "AgentsMdConfig":
+        from ziro.agents_md import AgentsMdConfig
+
+        return self.spec.agents_md or AgentsMdConfig(enabled=False)
 
     # ---- pure library defaults (not modeled on AgentSpec) -------------------
 

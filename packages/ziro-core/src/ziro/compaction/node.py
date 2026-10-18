@@ -1,13 +1,18 @@
 """The compaction node + boundary-safe split logic (the safety core).
 
-Runs once per user turn, at turn entry (between ``input_guard`` and ``agent``).
-It token-counts the *whole request* (system + running summary + bound schemas +
-messages); if under ``trigger_tokens`` it is a near-free no-op. If over, it picks
-a clean split, summarizes the dropped span into the running summary, and emits
-``RemoveMessage`` for the dropped IDs — shrinking the persisted checkpoint too.
+Runs at turn entry (between ``input_guard`` and ``agent``) and after any tool
+round that pushed the request over the trigger (``tools`` → ``compaction`` →
+``agent``, routed by ``needs_compaction``), so one long coding turn can compact
+its own earlier rounds instead of overflowing the window. It token-counts
+the *whole request* (system + running summary + bound schemas + messages); if
+under ``trigger_tokens`` it is a near-free no-op. If over, it picks a clean split,
+summarizes the dropped span into the running summary, and emits ``RemoveMessage``
+for the dropped IDs — shrinking the persisted checkpoint too. The latest human
+message (the request in progress) is pinned and never dropped.
 
-Running only at a clean turn boundary (last message is a completed assistant or
-human turn) sidesteps the whole class of ``ToolMessage`` orphaning bugs.
+It only runs when no tool call is pending (the last message is a human turn, a
+completed assistant turn, or a tool result), and the cut is snapped so no
+``ToolMessage`` is ever orphaned from its parent.
 """
 
 from __future__ import annotations
@@ -23,7 +28,7 @@ from ziro.compaction.models import CompactionConfig
 from ziro.compaction.summarizer import SummarizeFn
 from ziro.compaction.tokenizer import count_request_tokens, count_tokens
 from ziro.compaction.window import target_tokens, trigger_tokens
-from ziro.graph.state import AgentState
+from ziro.graph.state import AgentState, is_synthetic_human
 
 if TYPE_CHECKING:
     from ziro.hooks.runner import HookRunner
@@ -64,11 +69,20 @@ def _snap_boundary(msgs: Sequence[BaseMessage], split: int) -> int:
     return split
 
 
+def last_human_index(msgs: Sequence[BaseMessage]) -> int:
+    """Index of the latest human message (the request being worked on), or -1."""
+    for i in range(len(msgs) - 1, -1, -1):
+        if getattr(msgs[i], "type", None) == "human" and not is_synthetic_human(msgs[i]):
+            return i
+    return -1
+
+
 def pick_split(
     msgs: Sequence[BaseMessage],
     cfg: CompactionConfig,
     target: int,
     model: str,
+    pinned: int = -1,
 ) -> int:
     """Index such that ``msgs[:split]`` is dropped and ``msgs[split:]`` is kept.
 
@@ -80,15 +94,19 @@ def pick_split(
     - Snap both ends of the cut to a clean (non-orphaning) boundary.
     - Return ``0`` when nothing can be safely dropped (e.g. one oversized recent
       message); the ``max_tool_message_tokens`` ingestion cap handles that case.
+    - ``pinned`` (an index, or -1) is kept even when it falls inside the dropped
+      span: mid-turn, the request being worked on is never summarized away.
     """
     n = len(msgs)
     max_split = n - cfg.keep_recent_min
     if max_split <= 0:
         return 0
+    pinned_tokens = count_tokens([msgs[pinned]], model) if 0 <= pinned < n else 0
 
     split = max_split  # fallback: drop as much as keep_recent_min allows
     for s in range(1, max_split + 1):
-        if count_tokens(msgs[s:], model) <= target:
+        kept = count_tokens(msgs[s:], model) + (pinned_tokens if 0 <= pinned < s else 0)
+        if kept <= target:
             split = s
             break
 
@@ -123,34 +141,47 @@ def make_compaction_node(
     trig = trigger_tokens(window, cfg, model)
     targ = target_tokens(window, cfg, model)
 
-    def compaction_node(state: AgentState, config: RunnableConfig) -> dict:
+    def request_tokens(state: AgentState) -> int | None:
+        """Whole-request token count, or None when compaction must not run now
+        (disabled, empty, or a tool call is still pending)."""
         if not cfg.enabled:
-            return {}  # master flag off → today's behavior, exactly
-
+            return None  # master flag off → today's behavior, exactly
         msgs = state["messages"]
         if not msgs:
-            return {}
+            return None
         # Defer if mid-tool-cycle: last msg is an AIMessage with pending tool_calls.
         if _has_tool_calls(msgs[-1]):
-            return {}
-
-        summary: str = state.get("running_summary", "") or ""
+            return None
+        summary = state.get("running_summary", "") or ""
         try:
             schema_bytes = schema_bytes_fn(state.get("active_tools", []) or [])
         except Exception:
             schema_bytes = 0
+        return base_system_tokens + count_request_tokens(summary, schema_bytes, msgs, model)
 
-        total = base_system_tokens + count_request_tokens(
-            summary, schema_bytes, msgs, model
-        )
-        if total <= trig:
+    def needs_compaction(state: AgentState) -> bool:
+        """Router predicate for the after-tools edge: visit the node only when it
+        would actually fire, so an ordinary tool round still costs two graph
+        steps and the per-turn step limits keep their meaning."""
+        total = request_tokens(state)
+        return total is not None and total > trig
+
+    def compaction_node(state: AgentState, config: RunnableConfig) -> dict:
+        total = request_tokens(state)
+        if total is None or total <= trig:
             return {}  # cheap no-op (count only)
+        msgs = state["messages"]
+        summary: str = state.get("running_summary", "") or ""
 
-        split = pick_split(msgs, cfg, targ, model)
+        human = last_human_index(msgs)
+        split = pick_split(msgs, cfg, targ, model, pinned=human)
         if split == 0:
             return {}  # nothing safely droppable this turn
 
-        to_drop = [m for m in msgs[:split] if getattr(m, "id", None)]
+        # The current request stays verbatim even when the cut passes it (a long
+        # single turn compacting its own earlier tool rounds).
+        to_drop = [m for i, m in enumerate(msgs[:split])
+                   if i != human and getattr(m, "id", None)]
         if not to_drop:
             return {}  # no removable IDs (defensive)
 
@@ -197,6 +228,8 @@ def make_compaction_node(
             "messages": [RemoveMessage(id=str(m.id)) for m in to_drop],
             "running_summary": new_summary,
             "last_compaction_index": prev_index + len(to_drop),
+            "context_reset": True,
         }
 
+    compaction_node.needs_compaction = needs_compaction  # type: ignore[attr-defined]
     return compaction_node

@@ -1,7 +1,7 @@
 import asyncio
 import types
 
-import app.commands.session as sess_mod
+import ziro_cli.commands.session as sess_mod
 from ziro.tools.mcp_models import McpSelector
 
 

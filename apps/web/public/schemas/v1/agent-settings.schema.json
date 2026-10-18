@@ -31,37 +31,22 @@
     "AttachmentConfig": {
       "additionalProperties": false,
       "properties": {
-        "allowed_image_types": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Allowed Image Types",
-          "type": "array"
-        },
         "enabled": {
           "default": true,
           "title": "Enabled",
           "type": "boolean"
         },
-        "max_image_bytes": {
-          "default": 4000000,
-          "title": "Max Image Bytes",
+        "max_bytes": {
+          "additionalProperties": {
+            "type": "integer"
+          },
+          "title": "Max Bytes",
+          "type": "object"
+        },
+        "max_refs_per_turn": {
+          "default": 20,
+          "title": "Max Refs Per Turn",
           "type": "integer"
-        },
-        "oversize_notice": {
-          "default": "[image '{name}' skipped: {size} bytes exceeds cap of {cap} bytes]",
-          "title": "Oversize Notice",
-          "type": "string"
-        },
-        "unreadable_notice": {
-          "default": "[image '{name}' skipped: {reason}]",
-          "title": "Unreadable Notice",
-          "type": "string"
-        },
-        "vision_unsupported_notice": {
-          "default": "[note: this model can't read images; your attachment was ignored and only your text was processed.]",
-          "title": "Vision Unsupported Notice",
-          "type": "string"
         }
       },
       "title": "AttachmentConfig",
@@ -1123,6 +1108,30 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "extract": {
+          "default": true,
+          "description": "Extract durable facts from completed turns.",
+          "title": "Extract",
+          "type": "boolean"
+        },
+        "extract_every_k": {
+          "default": 5,
+          "description": "Run memory extraction every this many turns.",
+          "title": "Extract Every K",
+          "type": "integer"
+        },
+        "extract_model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Provider and model pair for extraction, or the agent model when unset."
+        },
         "hard_prune": {
           "default": false,
           "title": "Hard Prune",
@@ -1132,6 +1141,12 @@
           "default": true,
           "title": "Inherit From Parent",
           "type": "boolean"
+        },
+        "max_body_chars": {
+          "default": 4000,
+          "description": "Maximum characters in a saved memory body.",
+          "title": "Max Body Chars",
+          "type": "integer"
         },
         "max_index_tokens": {
           "default": 2000,
@@ -1180,10 +1195,52 @@
           "title": "Salience Weight",
           "type": "number"
         },
+        "scopes": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "user",
+                  "project",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Memory scopes available to this agent.",
+          "title": "Scopes"
+        },
         "top_n": {
           "default": 12,
           "title": "Top N",
           "type": "integer"
+        },
+        "write_scopes": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "user",
+                  "project",
+                  "agent"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Memory scopes this agent may write, using the built-in defaults when unset.",
+          "title": "Write Scopes"
         }
       },
       "title": "MemoryConfig",
@@ -1364,6 +1421,32 @@
         "name"
       ],
       "title": "ModeSpec",
+      "type": "object"
+    },
+    "ModelRef": {
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "title": "Model",
+          "type": "string"
+        },
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Provider"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "title": "ModelRef",
       "type": "object"
     },
     "ModesConfig": {
@@ -2910,6 +2993,20 @@
           "description": "Most tools loaded at once; the oldest is unloaded first.",
           "title": "Max Active",
           "type": "integer"
+        },
+        "recursion_limit": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Graph steps one turn may take, about two per tool round. Unset means 80. The ZIRO_RECURSION_LIMIT environment variable overrides it.",
+          "title": "Recursion Limit"
         },
         "search_k": {
           "default": 5,

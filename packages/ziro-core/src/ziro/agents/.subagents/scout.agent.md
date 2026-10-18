@@ -2,6 +2,7 @@
 name: Scout
 description: Focused research scout. Gathers and reports grounded findings
 enabled: true
+omit_agents_md: true
 model: ${EXECUTION_MODEL}
 tools:
   - rag:search_rag

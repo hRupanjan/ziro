@@ -135,7 +135,7 @@ def test_bundled_registry_validates(schemas: dict[str, dict]) -> None:
 
 def test_init_meta_validates(schemas: dict[str, dict]) -> None:
     # `ziro init` writes `model: null`; a scaffolded file must not be flagged.
-    from app.cli.init import _meta_dict
+    from ziro_cli.cli.init import _meta_dict
 
     assert _validator(schemas, "sections/meta").is_valid(_meta_dict("my-agent"))
 
@@ -262,7 +262,7 @@ def test_bundled_flavours_validate(schemas: dict[str, dict], path: Path) -> None
 def test_theme_typed() -> None:
     import jsonschema
 
-    from app.tui.theme import BUNDLED_THEMES, theme_schema
+    from ziro_cli.tui.theme import BUNDLED_THEMES, theme_schema
 
     s = theme_schema()
     for f in sorted(BUNDLED_THEMES.glob("*.yaml")):
@@ -279,7 +279,7 @@ def test_flavour_nulls_validate(schemas: dict[str, dict]) -> None:
 def test_theme_slot_not_nullable() -> None:
     import jsonschema
 
-    from app.tui.theme import theme_schema
+    from ziro_cli.tui.theme import theme_schema
 
     slots = {s: "#000000" for s in ("background", "surface", "panel", "foreground", "primary", "secondary", "muted", "error")}
     assert not jsonschema.Draft202012Validator(theme_schema()).is_valid({**slots, "primary": None})

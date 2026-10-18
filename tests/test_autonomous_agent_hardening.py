@@ -40,11 +40,12 @@ def _registry_names(profile):
 # --- B: web-tool segmentation on the autonomous agents ------------------- #
 
 
-def test_coder_has_no_web_tools_under_engineering():
+@pytest.mark.parametrize("flavour", ["engineering", "development"])
+def test_coder_has_no_web_tools_under_team_flavours(flavour):
     from ziro.core.agent_profiles import get_agent_profile, get_flavour
     from ziro.core.flavour_runtime import set_active_flavour
 
-    set_active_flavour(get_flavour("engineering"))
+    set_active_flavour(get_flavour(flavour))
     prof = get_agent_profile("coder")
     assert prof.load_webfetch_config().enabled is False
     assert prof.load_websearch_config().enabled is False
@@ -70,13 +71,14 @@ def test_analyst_has_no_web_tools_under_research():
     assert "shell:run_shell" in names
 
 
-def test_readonly_engineering_agents_keep_web():
+@pytest.mark.parametrize("flavour", ["engineering", "development"])
+def test_readonly_team_agents_keep_web(flavour):
     """The read-only PM/architect (no shell/write) still hold web tools — they
     are the ones who research and feed the coder."""
     from ziro.core.agent_profiles import get_agent_profile, get_flavour
     from ziro.core.flavour_runtime import set_active_flavour
 
-    set_active_flavour(get_flavour("engineering"))
+    set_active_flavour(get_flavour(flavour))
     for aid in ("product_manager", "architect"):
         prof = get_agent_profile(aid)
         assert prof.load_webfetch_config().enabled is True, aid

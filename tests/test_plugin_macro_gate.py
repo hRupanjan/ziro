@@ -1,7 +1,7 @@
 import types
 
 import ziro.plugins.discovery as disc
-from app.commands.prompt_macros import make_prompt_command
+from ziro_cli.commands.prompt_macros import make_prompt_command
 
 
 class _Console:

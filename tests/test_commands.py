@@ -8,9 +8,9 @@ from typing import Any
 
 import pytest
 
-from app.commands.builtins import register_builtins
-from app.commands.registry import Command, CommandRegistry, CommandResult
-from app.commands.session import ChatSession
+from ziro_cli.commands.builtins import register_builtins
+from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
+from ziro_cli.commands.session import ChatSession
 from ziro.core.paths import resolve_workspace_root
 from ziro.core.agent_models import ToolPolicy
 from ziro.tools.mcp_models import McpSelector
@@ -137,7 +137,7 @@ def test_dispatch_parses_name_and_arg():
 def test_reload_skills_queues_forced_reindex(monkeypatch):
     """F40: /reload-skills queues a background force-reindex on pending_coro and,
     once drained, reports the counts. No LLM, no torch (reindex is faked)."""
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     calls: dict[str, object] = {}
 
@@ -158,7 +158,7 @@ def test_reload_skills_queues_forced_reindex(monkeypatch):
 
 
 def test_reload_skills_reports_unchanged_on_skip(monkeypatch):
-    import skills.loader as loader
+    import ziro.skills.loader as loader
 
     monkeypatch.setattr(
         loader, "reindex_skills",
@@ -173,7 +173,7 @@ def test_reload_skills_reports_unchanged_on_skip(monkeypatch):
 
 def test_reload_skills_not_safe_while_busy():
     """A rebuild invalidates an index a live turn may read → boundary only."""
-    from app.commands.builtins import SAFE_WHILE_BUSY_COMMANDS
+    from ziro_cli.commands.builtins import SAFE_WHILE_BUSY_COMMANDS
 
     assert "reload-skills" not in SAFE_WHILE_BUSY_COMMANDS
 
@@ -439,7 +439,7 @@ def test_help_lists_all_commands_no_llm():
 
 
 def test_help_lists_core_only_and_hints_plugin_sheet():
-    from app.commands.registry import Command
+    from ziro_cli.commands.registry import Command
 
     s = make_session()
     s.commands.register(Command("mp:greet", "greet macro", _noop, source="plugin"))
@@ -456,7 +456,7 @@ def test_help_lists_core_only_and_hints_plugin_sheet():
 def test_memory_and_scratch_are_interactive_only():
     """/memory and /scratch must be interactive_only, matching siblings
     /mcp and /skills. Without it, chat_once forwards the literal text as a
-    turn instead of dispatching the command (see app/cli/chat_once.py's
+    turn instead of dispatching the command (see ziro_cli/cli/chat_once.py's
     interactive_only gate)."""
     s = make_session()
     assert s.commands.get("memory").interactive_only is True
@@ -476,7 +476,7 @@ def test_thread_switch_swaps_id_only(monkeypatch, tmp_path):
     # Isolate from any real threads.json on disk — an unindexed id must still
     # raw-switch (pre-consolidation /thread <id> behavior).
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
 
     async def _noop_history(session, console):  # avoid heavy get_state_messages
         return None
@@ -498,7 +498,7 @@ def test_thread_raw_switch_composes_resync_with_history(monkeypatch, tmp_path):
     the resume-history print WITH the resync so both run at the next turn
     boundary (history first, then the resync)."""
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
 
     ran: list[str] = []
 
@@ -533,7 +533,7 @@ def test_thread_indexed_resume_awaits_resync(monkeypatch, tmp_path):
     runs, and that no dangling coroutine is left on ``pending_coro``
     afterwards."""
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
-    import app.commands.builtins as b
+    import ziro_cli.commands.builtins as b
     from ziro.state.threads_index import record_turn
 
     # Same agent as the session's default (FakeProfile.agent_id == "researcher")
@@ -665,29 +665,12 @@ def test_model_queues_pending_coro():
     s.pending_coro.close()
 
 
-def test_img_no_path_warns():
+def test_img_is_removed_notice():
     s = make_session()
     con = FakeConsole()
-    s.commands.get("img").handler(s, "", con)
+    s.commands.get("img").handler(s, "x.png what is this", con)
     assert s.pending_human is None
-    assert "Usage" in con.text
-
-
-def test_img_with_temp_png_queues_pending_human(tmp_path):
-    import base64
-
-    from ziro.io.attachments import AttachmentConfig
-
-    # 1x1 transparent PNG
-    png = base64.b64decode(
-        b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-    )
-    img = tmp_path / "x.png"
-    img.write_bytes(png)
-    s = make_session(active_model=None, attach_cfg=AttachmentConfig())
-    s.commands.get("img").handler(s, f"{img} what is this", FakeConsole())
-    assert s.pending_human is not None
-    assert isinstance(s.pending_human.content, list)
+    assert "removed" in con.text and "@path" in con.text
 
 
 def test_save_writes_transcript(tmp_path):
@@ -758,7 +741,7 @@ def test_switch_thread_no_rebuild_when_resolved_pair_unchanged(monkeypatch):
 
 
 def test_rebuild_for_agent_reassigns_objects(monkeypatch):
-    import app.commands.session as sess_mod
+    import ziro_cli.commands.session as sess_mod
 
     calls: dict[str, Any] = {}
 
@@ -847,7 +830,7 @@ def test_rebuild_for_agent_rejects_disabled(monkeypatch):
 
 
 def test_rebuild_for_model_reassigns_llm_keeps_registry(monkeypatch):
-    import app.commands.session as sess_mod
+    import ziro_cli.commands.session as sess_mod
 
     s = make_session(llm="OLD", tool_registry="REG", graph="OLD_G")
     s.profile.load_compaction_config = lambda: object()  # type: ignore[attr-defined]
@@ -909,7 +892,7 @@ def test_both_entry_points_use_register_builtins():
 
 
 def test_is_stop_command_recognizes_stop_and_alias():
-    from app.commands.builtins import is_stop_command
+    from ziro_cli.commands.builtins import is_stop_command
 
     assert is_stop_command("/stop")
     assert is_stop_command("/halt")
@@ -921,7 +904,7 @@ def test_is_stop_command_recognizes_stop_and_alias():
 
 
 def test_is_safe_while_busy_recognizes_popup_and_help():
-    from app.commands.builtins import is_safe_while_busy
+    from ziro_cli.commands.builtins import is_safe_while_busy
 
     assert is_safe_while_busy("/mcp")
     assert is_safe_while_busy("/skills")
@@ -1227,7 +1210,7 @@ def test_retired_commands_hint_and_consume():
     """A retired name is handled (never reaches the model) and prints its hint."""
     from rich.console import Console
 
-    from app.commands.registry import RETIRED_COMMANDS, CommandRegistry
+    from ziro_cli.commands.registry import RETIRED_COMMANDS, CommandRegistry
 
     registry = CommandRegistry()
     console = Console(record=True, width=100)
@@ -1242,28 +1225,28 @@ def test_retired_commands_hint_and_consume():
 def test_unknown_command_still_falls_through():
     from rich.console import Console
 
-    from app.commands.registry import CommandRegistry
+    from ziro_cli.commands.registry import CommandRegistry
 
     res = CommandRegistry().dispatch("/nosuchcmd", session=None, console=Console())  # type: ignore[arg-type]
     assert res.handled is False
 
 
 def test_command_category_default():
-    from app.commands.registry import Command
+    from ziro_cli.commands.registry import Command
 
     cmd = Command("x", "help", lambda s, a, c: None)  # type: ignore[arg-type]
     assert cmd.category == "general"
 
 
 def test_command_source_default_is_builtin():
-    from app.commands.registry import Command
+    from ziro_cli.commands.registry import Command
 
     cmd = Command("x", "h", lambda s, a, c: None)  # type: ignore[arg-type]
     assert cmd.source == "builtin"
 
 
 def test_core_and_plugin_views_partition_by_source():
-    from app.commands.registry import Command, CommandRegistry
+    from ziro_cli.commands.registry import Command, CommandRegistry
 
     r = CommandRegistry()
     r.register(Command("help", "h", _noop, source="builtin"))
@@ -1274,7 +1257,7 @@ def test_core_and_plugin_views_partition_by_source():
 
 
 def test_group_plugin_commands_groups_by_plugin_id():
-    from app.commands.registry import Command, group_plugin_commands
+    from ziro_cli.commands.registry import Command, group_plugin_commands
 
     def _pc(name: str) -> Command:
         return Command(name, f"help {name}", _noop, source="plugin")
@@ -1290,7 +1273,7 @@ def test_group_plugin_commands_groups_by_plugin_id():
 
 
 def test_dispatch_runs_plugin_command_under_hash():
-    from app.commands.registry import Command, CommandRegistry
+    from ziro_cli.commands.registry import Command, CommandRegistry
 
     fired: dict[str, str] = {}
 
@@ -1306,7 +1289,7 @@ def test_dispatch_runs_plugin_command_under_hash():
 
 
 def test_dispatch_redirects_slash_plugin_to_hash():
-    from app.commands.registry import Command, CommandRegistry
+    from ziro_cli.commands.registry import Command, CommandRegistry
 
     r = CommandRegistry()
     r.register(Command("mp:greet", "h", _noop, source="plugin"))
@@ -1337,7 +1320,7 @@ def test_group_commands_by_category_orders_sections_per_help_categories():
     the TUI HelpModal): sections follow HELP_CATEGORIES order, unknown
     categories sort last (first-seen order), and commands keep their
     registration order within a section."""
-    from app.commands.registry import (
+    from ziro_cli.commands.registry import (
         HELP_CATEGORIES,
         Command,
         group_commands_by_category,
@@ -1370,7 +1353,7 @@ def test_group_commands_by_category_orders_sections_per_help_categories():
 def test_repl_resume_renders_plugin_chip(monkeypatch):
     from langchain_core.messages import HumanMessage
 
-    from app.commands.builtins import _print_resume_history
+    from ziro_cli.commands.builtins import _print_resume_history
 
     s = make_session()
     tagged = HumanMessage(
@@ -1385,6 +1368,33 @@ def test_repl_resume_renders_plugin_chip(monkeypatch):
     asyncio.run(_print_resume_history(s, con))
     assert "▶ plugin · mp:go: x" in con.text
     assert "BIG TEMPLATE" not in con.text
+
+
+def test_repl_resume_attached_line_and_skips_synthetic():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from ziro_cli.commands.builtins import _print_resume_history
+
+    s = make_session()
+    real = HumanMessage(
+        content=[{"type": "text", "text": "look @a.png @b.py"},
+                 {"type": "image", "ziro_media": "k", "ziro_name": "a.png"}],
+        additional_kwargs={"ziro_refs": [{"rel": "b.py", "kind": "text"}]})
+    followup = HumanMessage(content="MEDIA FOLLOWUP BODY",
+                            additional_kwargs={"ziro_media_followup": True})
+    expand = AIMessage(content="", tool_calls=[{"name": "read_file", "args": {}, "id": "1"}],
+                       additional_kwargs={"ziro_ref_expand": True})
+
+    async def _fake_msgs():
+        return [real, expand, followup, AIMessage(content="done")]
+
+    s.get_state_messages = _fake_msgs  # type: ignore[method-assign]
+    con = FakeConsole()
+    asyncio.run(_print_resume_history(s, con))
+    assert "look @a.png @b.py" in con.text
+    assert "attached: b.py, a.png" in con.text
+    assert "done" in con.text
+    assert "MEDIA FOLLOWUP BODY" not in con.text
 
 
 def test_new_command_starts_fresh_thread():
@@ -1407,7 +1417,7 @@ def test_new_and_thread_new_are_equivalent():
 
 def test_new_is_safe_while_busy():
     # /new mid-turn must DEFER like /thread new, not be dropped by the busy guard.
-    from app.commands.builtins import is_safe_while_busy
+    from ziro_cli.commands.builtins import is_safe_while_busy
 
     assert is_safe_while_busy("/new")
 

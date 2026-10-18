@@ -148,6 +148,9 @@ def load_flavour(path: Path, *, source_layer: Optional[Path] = None) -> FlavourM
         logger.warning("ignoring %s: %s", path, exc)
     spec = validate_lenient(FlavourSpec, raw, source=str(path))
     name = spec.name or path.parent.name
+    from ziro.memory.scopes import check_reserved
+
+    check_reserved(name, "flavour")
     persona = ""
     try:
         persona_path = path.parent / "persona.md"

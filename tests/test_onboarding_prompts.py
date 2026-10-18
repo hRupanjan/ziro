@@ -24,8 +24,8 @@ def test_wizard_console_persists_provider_key_model(iso, monkeypatch):
     persistence (mirrors WizardScreen's provider/key/model section order)."""
     import os
 
-    from app.onboarding import env_store, prompts
-    from app.onboarding.flow import FlowState
+    from ziro_cli.onboarding import env_store, prompts
+    from ziro_cli.onboarding.flow import FlowState
 
     inputs = iter(["anthropic", "sk-ant", "claude-sonnet-5"])
     monkeypatch.setattr("builtins.input", lambda *a: next(inputs))
@@ -60,8 +60,8 @@ def test_wizard_console_custom_provider_branch(iso, monkeypatch):
 
     import ziro.llm.custom as custom
     import ziro.llm.registry as registry
-    from app.onboarding import prompts
-    from app.onboarding.flow import FlowState
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import FlowState
 
     monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", iso / "custom_providers.json")
 
@@ -104,8 +104,8 @@ def test_wizard_console_custom_provider_reprompts_on_bad_form(iso, monkeypatch):
 
     import ziro.llm.custom as custom
     import ziro.llm.registry as registry
-    from app.onboarding import prompts
-    from app.onboarding.flow import FlowState
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import FlowState
 
     monkeypatch.setattr(custom, "CUSTOM_PROVIDERS_FILE", iso / "custom_providers.json")
 
@@ -138,8 +138,8 @@ def test_console_flow_first_run(iso, monkeypatch):
     agent pick → done. (Picking the "research" flavour keeps >=2 agents in
     play, so the agent step still runs — "chat"/"safe" would skip it, having
     only 1.)"""
-    from app.onboarding import prompts
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import build_initial_state
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -148,9 +148,9 @@ def test_console_flow_first_run(iso, monkeypatch):
     monkeypatch.setattr(prompts, "_load_console_models", lambda p: [])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": "sk-or-console")
     # Enter keeps the default "openrouter" provider; Enter skips the model
-    # prompt; "ribhu" = user id; "3" = the "research" flavour (chat,
-    # engineering, research, safe — alphabetical); "1" = first agent.
-    answers = iter(["", "", "ribhu", "3", "1"])
+    # prompt; "ribhu" = user id; "4" = the "research" flavour (chat,
+    # development, engineering, research, safe — alphabetical); "1" = first agent.
+    answers = iter(["", "", "ribhu", "4", "1"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag=None, thread_flag=None)
@@ -163,8 +163,8 @@ def test_console_flow_first_run(iso, monkeypatch):
 
 
 def test_console_flow_thread_pick(iso, monkeypatch):
-    from app.onboarding import prompts, threads_index as ti, users
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import prompts, threads_index as ti, users
+    from ziro_cli.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     users.touch_user("u")
@@ -183,8 +183,8 @@ def test_console_flow_thread_pick(iso, monkeypatch):
 def test_console_flow_eof_exits_cleanly(iso, monkeypatch):
     """stdin closing mid-flow (realistic on this no-TTY fallback path) must exit
     with code 1 and a message — never a raw EOFError traceback."""
-    from app.onboarding import prompts
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
 
@@ -209,8 +209,8 @@ def test_console_flow_back_then_forward_again(iso, monkeypatch):
     keeping this focused on back/forward navigation and robust to a flavour's
     member-agent count (``chat`` gained a 2nd agent, which would otherwise add an
     AGENT step). Mirrors ``test_console_flow_back_at_first_step_is_noop``."""
-    from app.onboarding import prompts
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")  # skip the wizard step
     # USER prompt "alice" (forward) → FLAVOUR prompt "b" (back to USER) →
@@ -229,8 +229,8 @@ def test_console_flow_back_then_forward_again(iso, monkeypatch):
 def test_console_flow_back_at_first_step_is_noop(iso, monkeypatch):
     """B2: 'b' at the very first prompt (empty history) re-presents the SAME
     prompt instead of erroring or looping forever."""
-    from app.onboarding import prompts
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     # "b" is a no-op at the (first) USER prompt, then a real user id; "1" then
@@ -250,9 +250,9 @@ def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
     """`ziro setup` re-run parity with the TUI wizard: a key already saved in the
     user env file → blank Enter keeps it, skipping validation entirely (the
     validator stub fails the test if called)."""
-    from app.onboarding import prompts, users
+    from ziro_cli.onboarding import prompts, users
     from ziro.state.env_store import persist_env, read_env_file
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding.flow import build_initial_state
 
     persist_env({"OPENROUTER_API_KEY": "sk-or-old1234"})
     users.touch_user("ribhu")  # last_user auto-applies → no USER step
@@ -281,13 +281,13 @@ def test_console_wizard_blank_enter_keeps_existing_key(iso, monkeypatch):
 def test_console_flavour_prompt_picks_by_number(iso, monkeypatch):
     """B3: the flavour console prompt (mirrors _agent_console) numbers
     all_flavours() and applies the pick via apply_flavour_choice."""
-    from app.onboarding import prompts
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
-    # "alice" resolves the USER step; "3" picks the "research" flavour
-    # (chat, engineering, research, safe — alphabetical); pinned agent skips the AGENT step.
-    answers = iter(["alice", "3"])
+    # "alice" resolves the USER step; "4" picks the "research" flavour
+    # (chat, development, engineering, research, safe — alphabetical); pinned agent skips the AGENT step.
+    answers = iter(["alice", "4"])
     monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
 
     state = build_initial_state(user_flag=None, agent_flag="default", thread_flag=None)
@@ -298,8 +298,8 @@ def test_console_flavour_prompt_picks_by_number(iso, monkeypatch):
 def test_console_flavour_prompt_back_returns_to_user(iso, monkeypatch):
     """B3: 'b' at the flavour prompt returns to the USER prompt (mirrors the
     agent step's back-nav test)."""
-    from app.onboarding import prompts
-    from app.onboarding.flow import build_initial_state
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import build_initial_state
 
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-present")
     answers = iter(["alice", "b", "alice", "1"])
@@ -314,8 +314,8 @@ def test_thread_console_filters_to_state_flavour(iso, monkeypatch, capsys):
     """flavour-core (Phase C): the thread console prompt lists only the
     CURRENT flavour's threads — a thread recorded under a different flavour
     is never offered."""
-    from app.onboarding import prompts, threads_index as ti
-    from app.onboarding.flow import FlowState
+    from ziro_cli.onboarding import prompts, threads_index as ti
+    from ziro_cli.onboarding.flow import FlowState
 
     ti.record_turn("u_default_aaaa0001", "u", "default", "chat thread", flavour="chat")
     ti.record_turn("u_researcher_bbbb0002", "u", "researcher", "research thread",
@@ -336,8 +336,8 @@ def test_agent_console_filters_to_active_flavour(iso, monkeypatch, capsys):
     an out-of-flavour agent is never offered."""
     from ziro.core.agent_profiles import get_flavour
     from ziro.core.flavour_runtime import set_active_flavour
-    from app.onboarding import prompts
-    from app.onboarding.flow import FlowState
+    from ziro_cli.onboarding import prompts
+    from ziro_cli.onboarding.flow import FlowState
 
     set_active_flavour(get_flavour("research"))
     monkeypatch.setattr("builtins.input", lambda prompt="": "1")

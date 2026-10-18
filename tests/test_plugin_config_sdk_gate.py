@@ -138,3 +138,25 @@ def test_host_supplied_configurable_merges_without_clobbering_the_gate():
         assert merged["configurable"]["plugin_gate"] == PluginConfig(enabled=False)
     finally:
         agent.close()
+
+
+def test_as_runnable_passes_model_and_provider_to_build_graph(monkeypatch):
+    """The graph's media filter needs the runner's resolved model/provider."""
+    import ziro.graph.graph as graph_mod
+
+    seen: dict = {}
+    real = graph_mod.build_graph
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(graph_mod, "build_graph", spy)
+    agent = _make_agent()
+    try:
+        agent.as_runnable()
+        r = agent._ensure_runner()
+        assert seen["model"] == r.active_model and seen["provider"] == r.active_provider
+        assert seen["model"] is not None or seen["provider"] is not None
+    finally:
+        agent.close()

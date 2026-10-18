@@ -148,7 +148,7 @@ def test_add_subagent_scaffolds_valid_profile(tmp_path, monkeypatch):
     """`manage_agents add-subagent` writes a parseable, spawnable definition."""
     import argparse
 
-    import app.cli.manage_agents as ma
+    import ziro_cli.cli.manage_agents as ma
     from ziro.core.agent_profiles import _load_subagent_md
 
     monkeypatch.setattr(ma, "SUBAGENTS_DIR", tmp_path)

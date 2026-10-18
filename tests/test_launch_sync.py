@@ -1,4 +1,4 @@
-"""Tests for the VS Code agent-picker generator (``app.cli.launch_sync``).
+"""Tests for the VS Code agent-picker generator (``ziro_cli.cli.launch_sync``).
 
 Offline + filesystem-only: agent profiles are stubbed and launch.json is a tmp
 file, so we assert the generator builds ``{label: meta-name, value: id}`` options,
@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
-from app.cli import launch_sync
+from ziro_cli.cli import launch_sync
 
 
 def _prof(agent_id: str, name: str) -> SimpleNamespace:

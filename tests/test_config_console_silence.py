@@ -25,15 +25,15 @@ SENTINEL = "PROBE_DONE"
 _PROBE = f"""
 import sys, threading
 if sys.argv[1] == "tui":
-    import app.main
-    app.main._silence_console_logging()
+    import ziro_cli.main
+    ziro_cli.main._silence_console_logging()
 from ziro.core import agent_profiles as ap
 profiles = ap.all_agent_profiles()
 ap.default_agent_id()
 worker = threading.Thread(target=lambda: [p.load_agent_config() for p in profiles])
 worker.start()
 worker.join()
-import app.main, ziro.graph.graph  # importing the stack must not add a console handler
+import ziro_cli.main, ziro.graph.graph  # importing the stack must not add a console handler
 [p.load_agent_config() for p in profiles]
 ap.all_agent_profiles()
 print("{SENTINEL}")

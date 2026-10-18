@@ -1,4 +1,4 @@
-"""Detailed multi-step conversation e2e: shell-use drives real ziro over a PTY for
+"""Detailed multi-step conversation e2e: tui-test drives real ziro over a PTY for
 several turns; assertions land on BOTH layers -- langfuse traces (agent movement,
 generations, tool spans) and the visible screen (rendered-answer correctness, no raw
 think-tag leak). Shares tests/e2e/harness.py; read its docstring for the gotchas
@@ -28,12 +28,12 @@ from harness import (  # type: ignore[import-not-found]  # sibling module, on sy
     assert_movement,
     fetch_observations,
     requires_langfuse,
-    requires_shelluse,
+    requires_tuitest,
     used_a_tool,
 )
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_deep_memory_chain(ziro):
     """Five dependent turns: a running accumulator where each answer feeds the next.
@@ -62,7 +62,7 @@ def test_deep_memory_chain(ziro):
     assert_movement(obs, ziro.thread, turns=len(steps))
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_topic_switch_then_recall(ziro):
     """Establish a fact, run unrelated turns in between, then recall it. Proves memory
@@ -92,9 +92,9 @@ def test_topic_switch_then_recall(ziro):
     assert_movement(obs, ziro.thread, turns=5)
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
-def test_tool_use_carries_across_turns(ziro, tmp_path):
+def test_tool_use_carries_across_turns(ziro, ws):
     """Turn 1 reads a file whose content is a RANDOM token (the agent cannot know it
     without using a file tool); turn 2 transforms that token. Proves a tool result is
     produced AND carried across a turn. Tool reads are allow-listed, so no approval
@@ -102,14 +102,13 @@ def test_tool_use_carries_across_turns(ziro, tmp_path):
     """
     # A random token the agent can only produce by actually reading the file. The
     # filename uses a DIFFERENT random id so the content token never appears in the
-    # prompt (that would trip the echo trap and false-pass the wait). Written under the
-    # repo (fs confine + gitignore honoring) at a non-ignored path.
-    import pathlib
+    # prompt (that would trip the echo trap and false-pass the wait). Written into the
+    # child's workspace (its cwd and fs confinement root).
     token = uuid.uuid4().hex[:10]
-    fixture = pathlib.Path("tests") / "e2e" / f"_toolfixture_{uuid.uuid4().hex[:8]}.txt"
+    fixture = ws / f"_toolfixture_{uuid.uuid4().hex[:8]}.txt"
     fixture.write_text(token, encoding="utf-8")
     try:
-        rel = fixture.as_posix()
+        rel = fixture.name
         # Turn 1: only way to answer with `token` is to read the file -> proves tool use.
         ziro.turn(
             f"Use your file tools to read the file {rel} and reply with only its exact contents.",
@@ -138,10 +137,10 @@ def test_tool_use_carries_across_turns(ziro, tmp_path):
         fixture.unlink(missing_ok=True)
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_no_think_tag_leak_across_turns(ziro):
-    """Dedicated guard for the minimax-m3 think-tag leak (app/tui/turn_stream.py): the
+    """Dedicated guard for the minimax-m3 think-tag leak (packages/ziro-core/src/ziro/io/turn_stream.py): the
     model reasons before answering, and the raw <mm:think>/</mm:think> delimiters must
     NEVER reach the visible transcript across multiple turns. Correct answers confirm
     the reasoning was stripped to the reasoning pane, not that the reply was swallowed."""

@@ -12,6 +12,20 @@ feature ids like F09 and F27 index those.
 
 ## Development setup
 
+For a Linux environment that matches CI (Python 3.12, uv), plus Node 20 for the
+pnpm workspace, open the repo in the devcontainer (`.devcontainer/`). On Windows,
+prefer "Dev Containers: Clone Repository in Container Volume" over reopening your
+Windows checkout folder: a bind mount is slow there. The Linux venv lives in a
+volume at `/home/vscode/.venv`, so a host `.venv` is never touched; run tools
+through `uv run` (a bare `pytest` is the base image's copy, not the venv's).
+Clipboard paste and drag-and-drop need a desktop, so test those on the host.
+
+The image ships `tui-test` for the PTY e2e suite (`uv run pytest tests/e2e -m e2e`).
+The suite reads API keys from `.env` and makes live model calls. A bind mount
+shares your host `.env`; a container volume clone does not, so copy it in first
+(`docker cp .env <container>:/workspaces/<repo>/`). Every e2e test runs ziro in a
+throwaway `ZIRO_HOME` and workspace, so your real home is never touched.
+
 ```bash
 # 1. Install dependencies, including the local guardrail backends
 #    (Presidio PII + Llama Guard content safety).
@@ -23,13 +37,13 @@ uv sync --group voice-local
 # 3. Download the local models the installed backends need (spaCy, Llama Guard
 #    GGUF, and the default Piper voice if the voice group is installed).
 #    Fetches only what is missing, so later launches run HF-offline.
-python -m app.cli.startup
+python -m ziro_cli.cli.startup
 
 # 4. (Production only) start PostgreSQL + pgvector
 docker compose up -d
 
 # 5. Run
-python -m app.main --user alice
+python -m ziro_cli.main --user alice
 ```
 
 ## Repo layout
@@ -41,28 +55,22 @@ and JS/TS (`pnpm-workspace.yaml` + `turbo.json`).
 ```
 apps/docs/                     # @ziro/docs - Mintlify docs (docs.ziro-agent.com)
 apps/web/                      # @ziro/web  - Next.js landing (ziro-agent.com)
-packages/ziro-core/src/ziro/   # the Python engine (import package `ziro`)
-app/                           # the Python frontends (main.py, tui/, commands/, onboarding/, cli/)
-skills/                        # SKILL.md files, read by path, never imported
+packages/ziro-core/src/ziro/   # the Python engine (import package `ziro`), incl. bundled skills/
+packages/ziro-cli/src/ziro_cli/  # the CLI front-end (main.py, tui/, commands/, onboarding/, cli/)
+pyproject.toml                 # virtual workspace root: dev groups and tool config, publishes nothing
 tests/                         # pytest suite + tests/evals/ (opt-in DeepEval)
 docker/                        # sandbox images
 ```
 
 **Paths in this file**: `ziro/<x>` means `packages/ziro-core/src/ziro/<x>`.
-`app/<x>` means repo-root `app/<x>`.
+`ziro_cli/<x>` means `packages/ziro-cli/src/ziro_cli/<x>`.
 
-### The `app.*` to `ziro.*` alias
-
-A meta-path finder in `app/__init__.py` redirects every moved `app.<mod>`
-**import** to the identical `ziro.<mod>` object (one identity, no double
-execution), so pre-split `app.*` imports keep working. New code imports `ziro.*`.
-
-**The alias is import-only.** `app/graph/`, `app/core/`, `app/tools/`, `app/llm/`
-and friends do not exist on disk; `import app.graph` resolves, but grep and
-editors need `packages/ziro-core/src/ziro/graph/`. A few genuine shims survive
-where a module moved but its CLI path stayed (`app/cli/runner.py` points at
-`ziro.runtime.runner`). `python -m app.<moved>` no longer runs `__main__`; use
-`python -m ziro.rag.indexer`.
+`ziro-core` never imports `ziro_cli`; a front-end depends on the engine, not the
+other way round. Both are workspace members with their own `pyproject.toml`;
+`packages/ziro-cli` publishes as `ziro`, depends on `ziro-core`, and declares
+the `ziro`, `ziro-once` and `manage-agents` console scripts. The repo root is a
+virtual workspace that publishes nothing. A future front-end that must not pull
+in the TUI is one more `packages/*` member depending on `ziro-core` alone.
 
 Install scripts live only in `apps/web/public/install.{sh,ps1}` and are served as
 `text/plain` (`apps/web/next.config.ts`) so `curl … | bash` works. They are not in
@@ -73,20 +81,20 @@ Install scripts live only in `apps/web/public/install.{sh,ps1}` and are served a
 ```bash
 uv sync                                    # install deps (incl. local guardrail backends)
 uv sync --group voice-local                # + faster-whisper STT + Piper TTS
-python -m app.main --user <U>              # start chat (Textual TUI on a TTY, rich REPL otherwise)
-python -m app.main --user <U> --no-tui     # force the plain rich REPL
-python -m app.cli.chat_once --user <U> --message <MSG> [--json]   # single-shot
-python -m app.cli.chat_once --user <U> --message <MSG> --submit   # enqueue a background job
-python -m app.cli.chat_once --user <U> --status <JOB_ID|all>      # poll / list jobs
-python -m app.cli.manage_agents list|add|remove|enable|disable|set-default|set-model ...
-python -m app.cli.manage_agents add-subagent <A> --tools a,b --namespaces rag --skills x
-python -m app.cli.startup                  # pre-cache embeddings + spaCy + Llama Guard
-python -m app.cli.guard_check              # smoke-check the guardrail backends
-python -m app.cli.run_scenarios            # replay scenario files in tmp/
-python -m app.cli.show_graph               # visualize the graph (--format mermaid|png)
-python -m app.tui.demo                     # scripted TUI demo (torch-free)
+python -m ziro_cli.main --user <U>         # start chat (Textual TUI on a TTY, rich REPL otherwise)
+python -m ziro_cli.main --user <U> --no-tui # force the plain rich REPL
+python -m ziro_cli.cli.chat_once --user <U> --message <MSG> [--json]   # single-shot
+python -m ziro_cli.cli.chat_once --user <U> --message <MSG> --submit   # enqueue a background job
+python -m ziro_cli.cli.chat_once --user <U> --status <JOB_ID|all>      # poll / list jobs
+python -m ziro_cli.cli.manage_agents list|add|remove|enable|disable|set-default|set-model ...
+python -m ziro_cli.cli.manage_agents add-subagent <A> --tools a,b --namespaces rag --skills x
+python -m ziro_cli.cli.startup             # pre-cache embeddings + spaCy + Llama Guard
+python -m ziro_cli.cli.guard_check         # smoke-check the guardrail backends
+python -m ziro_cli.cli.run_scenarios       # replay scenario files in tmp/
+python -m ziro_cli.cli.show_graph          # visualize the graph (--format mermaid|png)
+python -m ziro_cli.tui.demo                # scripted TUI demo (torch-free)
 python -m ziro.rag.indexer <path>          # index docs (dir, .txt, .pdf, .md)
-python -m skills.loader                    # build + count the skills keyword index (optional)
+python -m ziro.skills.loader               # build + count the skills keyword index (optional)
 mypy .                                     # type check
 pytest                                     # test suite
 ziro schema --write                        # regenerate config JSON Schemas after changing a config model
@@ -107,9 +115,9 @@ tokens.
 ### Visualize the graph
 
 ```bash
-python -m app.cli.show_graph                          # ASCII (needs grandalf: uv sync --group dev)
-python -m app.cli.show_graph --format mermaid         # Mermaid markdown
-python -m app.cli.show_graph --format png -o g.png    # PNG (needs the graphviz system package)
+python -m ziro_cli.cli.show_graph                     # ASCII (needs grandalf: uv sync --group dev)
+python -m ziro_cli.cli.show_graph --format mermaid    # Mermaid markdown
+python -m ziro_cli.cli.show_graph --format png -o g.png    # PNG (needs the graphviz system package)
 ```
 
 ## Architecture
@@ -161,22 +169,26 @@ and invariants are in [AGENTS.md](AGENTS.md); this is the index.
 | Guardrails | `ziro/guardrails/` | `guardrails_policy.yaml` |
 | Capability plane | `ziro/capabilities/` | (flips the others) |
 | Turn core | `ziro/runtime/runner.py` | - |
-| TUI | `app/tui/` | - |
-| Onboarding and pickers | `app/onboarding/`, `app/tui/screens/` | - |
+| TUI | `ziro_cli/tui/` | - |
+| Onboarding and pickers | `ziro_cli/onboarding/`, `ziro_cli/tui/screens/` | - |
 
 ## Things that will bite you
 
 The full list is in [AGENTS.md](AGENTS.md). These are the ones that cost the most
 time to rediscover:
 
-- **`app/<subsystem>/` paths are import-only.** `import app.graph` works; the
-  directory is `packages/ziro-core/src/ziro/graph/`. Grep and Read there.
+- **There is no `app` package.** Engine code is `ziro.*` under
+  `packages/ziro-core/src/ziro/`; the CLI is `ziro_cli.*` under
+  `packages/ziro-cli/src/ziro_cli/`.
 - **Never write stdout or stderr from the graph background thread.** It froze the
   TUI once, on an `/agent` switch.
 - **UI snapshots are Linux-only.** SVG rendering is platform-specific and the
   committed baselines are Linux artifacts, so an autouse fixture skips them
-  elsewhere. Regenerate on Linux or WSL with
-  `pytest tests/test_*_snapshots.py --snapshot-update`. Related: regenerate
+  elsewhere. Regenerate on Linux, WSL, or the devcontainer with
+  `pytest tests/test_*_snapshots.py --snapshot-update`. In WSL on the Windows
+  checkout, export `PYTHONPYCACHEPREFIX=$HOME/.cache/ziro-pycache` first: the
+  shared `__pycache__` holds Windows-compiled files whose `D:\` paths make every
+  snapshot test fail with `'str' object has no attribute 'parent'`. Related: regenerate
   `.vscode/launch.json` with an empty `ZIRO_HOME` to match CI's clean-home order.
 - **`RunnableConfig` injects only when annotated exactly `RunnableConfig`.**
   Writing `| None` silently disables injection. Tests pass config as the second
@@ -189,7 +201,7 @@ time to rediscover:
 - **`ziro/agents/solver/` and `ziro/agents/tester/` are not agents.** They are
   `enabled: false` config-only folders that exist so the same-named *subagents*
   resolve a `permissions.yaml` through the layer walk.
-- **`app/onboarding/` must stay config-free.** Importing `ziro.core.config`
+- **`ziro_cli/onboarding/` must stay config-free.** Importing `ziro.core.config`
   freezes env at import time and breaks the wizard.
 - **MCP**: `mcp_client.py` needs its per-call invocation timeout; a slow remote
   once froze turns.
@@ -243,7 +255,7 @@ switchable mid-chat**; relaunch to change.
 | `websearch_policy.yaml` | `enabled`, backend (`duckduckgo` or `searxng`), result caps |
 | `handoff_policy.yaml` | `enabled`, operator prompt, timeout and fallback, `inject_as` |
 | `clarify_policy.yaml` | `enabled`, `max_questions`, `max_options` |
-| `attachment_policy.yaml` | `enabled`, `max_image_bytes`, `allowed_image_types` |
+| `attachment_policy.yaml` | `enabled`, `max_refs_per_turn`, `max_bytes` |
 | `memory_policy.yaml` | Fact extraction and reflection; `project_memory_enabled` |
 | `voice_policy.yaml` | `enabled`, STT and TTS backend plus model |
 | `queue_policy.yaml` | In-flight buffer (always on) and background worker (default off) |
@@ -286,11 +298,11 @@ randomized refusals. Adding a rule needs no code change.
 |---|---|
 | `regex_injection` | Deterministic OWASP prompt-injection patterns plus evasion detection (typoglycemia, Base64/hex, char-spacing); zero dependencies |
 | `local_classifier` | HuggingFace text-classification for prompt-injection detection |
-| `presidio` | Microsoft Presidio PII detection (bundled in core deps; spaCy model via `python -m app.cli.startup`) |
+| `presidio` | Microsoft Presidio PII detection (bundled in core deps; spaCy model via `python -m ziro_cli.cli.startup`) |
 | `llama_guard` | Llama Guard 3 1B GGUF content safety, with `block_categories` to scope which S-codes block |
 | `openai` | Any OpenAI-compatible API for LLM-based policy evaluation |
 
-Smoke-check the installed backends with `python -m app.cli.guard_check`.
+Smoke-check the installed backends with `python -m ziro_cli.cli.guard_check`.
 
 ## Extending
 
@@ -308,13 +320,13 @@ mkdir -p skills/my-skill/references
 
 **Add an agent**
 ```bash
-python -m app.cli.manage_agents add my-agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
 # then edit ziro/agents/my-agent/agent_config.yaml, tool_policy.yaml, etc.
 ```
 
 **Add a subagent**
 ```bash
-python -m app.cli.manage_agents add-subagent my-scout --tools rag:search_rag --namespaces rag --skills deep-research
+python -m ziro_cli.cli.manage_agents add-subagent my-scout --tools rag:search_rag --namespaces rag --skills deep-research
 # then edit ziro/agents/.subagents/my-scout.agent.md
 ```
 
@@ -363,9 +375,12 @@ Build the docs RAG index the agent-under-test reads, or it flails (an empty
 python -m ziro.rag.indexer docs        # ingests **/*.md into data/faiss_docs
 ```
 
-### Cheapest first: `scripts/eval-smoke.ps1`
+### Cheapest first: `scripts/eval-smoke.ps1` / `scripts/eval-smoke.sh`
 
-Three cost tiers, run the lowest one that answers your question:
+Three cost tiers, run the lowest one that answers your question. On Linux,
+macOS or WSL use `./scripts/eval-smoke.sh` with the same tiers (`--model M`,
+`--claude-judge` for `-Model`, `-ClaudeJudge`). Both only forward to
+`tests/evals/smoke.py`, so change a tier there, never in a wrapper:
 
 ```powershell
 ./scripts/eval-smoke.ps1 tier0   # $0    re-score last run's Correctness offline (no agent, no judge API)
@@ -374,7 +389,7 @@ Three cost tiers, run the lowest one that answers your question:
 ```
 
 Cost levers the script sets (all overridable as env vars):
-- `ZIRO_EVAL_JUDGE=openrouter` picks the cheap flash judge; `-ClaudeJudge` rides
+- `ZIRO_EVAL_JUDGE=openrouter` picks the cheap flash judge; `-ClaudeJudge` (`--claude-judge`) rides
   Claude Code auth ($0 API, burns Claude quota).
 - `ZIRO_RECURSION_LIMIT=18` caps a flailing turn to a partial instead of dozens
   of billed tool steps (the historical $30/day failure mode).

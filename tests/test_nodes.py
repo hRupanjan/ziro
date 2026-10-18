@@ -119,107 +119,94 @@ def test_agent_node_binds_active_tools(monkeypatch, tmp_path):
 # N2 memory_scope/owner_agent mechanism (removed).
 # --------------------------------------------------------------------------- #
 
-def test_agent_node_memory_key_flavour_beats_agent_id(monkeypatch, tmp_path):
-    """A config carrying both flavour and agent_id — load_memories must be
-    called with the flavour, not the live agent_id."""
-    monkeypatch.chdir(tmp_path)
+async def test_agent_node_memory_key_flavour_beats_agent_id():
+    from ziro.context.providers import MemoryContextProvider
+    from ziro.context.types import TurnContext
+    from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryIndex
 
-    import ziro.core.config as config
-    importlib.reload(config)
+    class Profile:
+        agent_id = "default"
+        def load_memory_config(self): return MemoryConfig()
+    class Memory:
+        async def index(self, scopes, budget_tokens):
+            assert scopes[-1].id == "chat"
+            return MemoryIndex([], "v")
+    await MemoryContextProvider(Memory()).snapshot(TurnContext(
+        config={"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
+        profile=Profile(), user_message="hello", todos=[]))
 
-    import ziro.graph.nodes as nodes_mod
-    importlib.reload(nodes_mod)
 
-    node, _fake_llm = _make_node(nodes_mod, tmp_path)
+async def test_agent_node_memory_key_falls_back_to_agent_id():
+    from ziro.context.providers import MemoryContextProvider
+    from ziro.context.types import TurnContext
+    from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import MemoryIndex
 
+    class Profile:
+        agent_id = "default"
+        def load_memory_config(self): return MemoryConfig()
+    class Memory:
+        async def index(self, scopes, budget_tokens):
+            assert scopes[-1].id == "scopeB"
+            return MemoryIndex([], "v")
+    await MemoryContextProvider(Memory()).snapshot(TurnContext(
+        config={"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
+        profile=Profile(), user_message="hello", todos=[]))
+
+
+async def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
+    """Same resolution at the save_memory tool site: flavour beats the live
+    agent_id when both are present in the config."""
+    from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import Accepted
+    from ziro.memory.tools import make_memory_tools
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    store = InMemoryStore()
     recorded: dict = {}
 
-    def fake_load_memories(store, user_id, agent_id, top_n=None, cfg=None):
-        recorded["agent_id"] = agent_id
-        return []
+    def fake_save(self, scope, draft, *, origin):
+        recorded["scope"] = scope
+        return Accepted("agent:key")
 
-    monkeypatch.setattr(nodes_mod, "load_memories", fake_load_memories)
+    monkeypatch.setattr(ZiroMemoryProvider, "save_sync", fake_save)
 
-    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
-    node(
-        state,
+    tools = {t.name: t for t in make_memory_tools(ZiroMemoryProvider(store, MemoryConfig()))}
+    out = await tools["save_memory"].ainvoke(
+        {"content": "likes tea"},
         {"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
     )
 
-    assert recorded["agent_id"] == "chat"
+    assert recorded["scope"].id == "chat"
+    assert out == "saved: agent:key"
 
 
-def test_agent_node_memory_key_falls_back_to_agent_id(monkeypatch, tmp_path):
-    """Backward compat: no flavour in config (subagents, legacy) → load_memories
-    still gets agent_id, exactly like today."""
-    monkeypatch.chdir(tmp_path)
-
-    import ziro.core.config as config
-    importlib.reload(config)
-
-    import ziro.graph.nodes as nodes_mod
-    importlib.reload(nodes_mod)
-
-    node, _fake_llm = _make_node(nodes_mod, tmp_path)
-
-    recorded: dict = {}
-
-    def fake_load_memories(store, user_id, agent_id, top_n=None, cfg=None):
-        recorded["agent_id"] = agent_id
-        return []
-
-    monkeypatch.setattr(nodes_mod, "load_memories", fake_load_memories)
-
-    state = {"messages": [HumanMessage(content="hello")], "active_tools": []}
-    node(state, {"configurable": {"user_id": "u1", "agent_id": "scopeB"}})
-
-    assert recorded["agent_id"] == "scopeB"
-
-
-def test_save_memory_tool_memory_key_flavour_beats_agent_id(monkeypatch):
-    """Same resolution at the save_memory tool site: flavour beats the live
-    agent_id when both are present in the config."""
-    import ziro.graph.nodes as nodes_mod
-
-    store = InMemoryStore()
-    recorded: dict = {}
-
-    def fake_save_memory(store, user_id, content, agent_id, cfg=None):
-        recorded["agent_id"] = agent_id
-
-    monkeypatch.setattr(nodes_mod, "_save_memory", fake_save_memory)
-
-    tools = nodes_mod.make_memory_tools(store)
-    save_memory_tool = tools[0]
-    save_memory_tool.invoke(
-        {"content": "likes tea"},
-        config={"configurable": {"user_id": "u1", "agent_id": "default", "flavour": "chat"}},
-    )
-
-    assert recorded["agent_id"] == "chat"
-
-
-def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
+async def test_save_memory_tool_memory_key_falls_back_to_agent_id(monkeypatch):
     """Backward compat: no flavour in config → save_memory still gets
     agent_id, exactly like today."""
-    import ziro.graph.nodes as nodes_mod
+    from ziro.memory.models import MemoryConfig
+    from ziro.memory.provider import Accepted
+    from ziro.memory.tools import make_memory_tools
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
 
     store = InMemoryStore()
     recorded: dict = {}
 
-    def fake_save_memory(store, user_id, content, agent_id, cfg=None):
-        recorded["agent_id"] = agent_id
+    def fake_save(self, scope, draft, *, origin):
+        recorded["scope"] = scope
+        return Accepted("agent:key")
 
-    monkeypatch.setattr(nodes_mod, "_save_memory", fake_save_memory)
+    monkeypatch.setattr(ZiroMemoryProvider, "save_sync", fake_save)
 
-    tools = nodes_mod.make_memory_tools(store)
-    save_memory_tool = tools[0]
-    save_memory_tool.invoke(
+    tools = {t.name: t for t in make_memory_tools(ZiroMemoryProvider(store, MemoryConfig()))}
+    out = await tools["save_memory"].ainvoke(
         {"content": "likes tea"},
-        config={"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
+        {"configurable": {"user_id": "u1", "agent_id": "scopeB"}},
     )
 
-    assert recorded["agent_id"] == "scopeB"
+    assert recorded["scope"].id == "scopeB"
+    assert out == "saved: agent:key"
 
 
 def test_agent_node_retries_returned_error_with_backoff(monkeypatch, tmp_path):
@@ -309,3 +296,23 @@ def test_agent_node_fallback_message_shapes(monkeypatch, tmp_path, configured, e
     out = node({"messages": [HumanMessage(content="hello")], "active_tools": []}, _make_config())
 
     assert out["messages"][-1].content == expected
+
+
+def test_step_limit_notice_is_kept_out_of_the_model_input(monkeypatch, tmp_path):
+    """The runner persists its step-limit notice as an AI message; a model that saw
+    those in its own voice ended the next "continue" turn by writing another one
+    (docs/planning/31). The notice stays in the thread but never reaches the LLM."""
+    from langchain_core.messages import AIMessage
+
+    monkeypatch.chdir(tmp_path)
+    import ziro.graph.nodes as nodes_mod
+
+    node, fake_llm = _make_node(nodes_mod, tmp_path)
+    notice = AIMessage(content="I stopped at the step limit for one turn after 14 tool rounds",
+                       id=f"{nodes_mod.STEP_LIMIT_NOTICE_PREFIX}abc")
+    state = {"messages": [HumanMessage(content="fix all", id="h1"), notice,
+                          HumanMessage(content="continue", id="h2")], "active_tools": []}
+    node(state, _make_config())
+    sent = fake_llm.invoke.call_args[0][0]
+    assert not any("step limit" in str(m.content) for m in sent if not isinstance(m, SystemMessage))
+    assert [m.content for m in sent if isinstance(m, HumanMessage)] == ["fix all", "continue"]

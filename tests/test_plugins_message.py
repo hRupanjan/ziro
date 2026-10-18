@@ -1,5 +1,5 @@
-from app.tui.messages import PluginsChanged
-from app.tui.store import UIStore
+from ziro_cli.tui.messages import PluginsChanged
+from ziro_cli.tui.store import UIStore
 
 
 def test_store_has_active_plugins_default_empty():

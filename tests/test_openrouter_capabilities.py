@@ -32,8 +32,8 @@ def test_delegates_supports_parameter():
     assert CAPABILITIES.supports_parameter("m", "reasoning") is False
 
 
-def test_delegates_supports_multimodal():
-    assert CAPABILITIES.supports_multimodal("m") is True
+def test_delegates_input_modalities():
+    assert "image" in CAPABILITIES.input_modalities("m")
 
 
 def test_delegates_list_models():

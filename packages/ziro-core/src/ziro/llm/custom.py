@@ -20,6 +20,7 @@ import os
 import re
 import time
 from collections.abc import Callable
+from urllib.parse import urlparse
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -123,7 +124,9 @@ class CustomCapabilities:
     falls back to the user-entered model list whenever the endpoint can't be
     reached (no key, no ``base_url``, no ``/models`` endpoint, network error).
     The remaining capabilities stay permissive: the user's own endpoint decides
-    what it accepts, so params are sent as-is."""
+    what it accepts, so params are sent as-is. ``input_modalities`` (optional
+    list in the custom-providers file) declares what the endpoint accepts;
+    default text only."""
 
     def __init__(
         self,
@@ -133,7 +136,9 @@ class CustomCapabilities:
         base_url: str,
         headers: dict[str, str],
         models: list[str],
+        input_modalities: list[str] | None = None,
     ) -> None:
+        self._modalities = frozenset(input_modalities or ["text"])
         self._key_env = provider_env(label)["key"]
         self._style = style
         self._base_url = (base_url or "").rstrip("/")
@@ -171,7 +176,9 @@ class CustomCapabilities:
             else:
                 url = self._base_url + "/models"
                 headers = {"Authorization": f"Bearer {key}"}
-            headers.update(self._headers)  # user extra_headers (org, version, …)
+            # user extra_headers (org, version, …); per-request {thread_id}
+            # templates have no session here, so they are left off.
+            headers.update({k: v for k, v in self._headers.items() if "{" not in v})
             resp = httpx.get(url, headers=headers, timeout=5.0)
             resp.raise_for_status()
             return sorted(
@@ -205,18 +212,30 @@ class CustomCapabilities:
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
         return True  # permissive: user's own endpoint, params sent as-is
 
-    def supports_multimodal(self, model: str) -> bool | None:
-        return False
+    def input_modalities(self, model: str) -> frozenset[str] | None:
+        return self._modalities
+
+
+def gateway_session_headers(base_url: str) -> dict[str, str]:
+    """Session headers a known gateway requires, as ``{thread_id}`` templates.
+    OpenCode Zen rejects any request without ``x-opencode-session``
+    (400 MissingSessionID), so its endpoints get one per conversation."""
+    host = urlparse(base_url or "").hostname or ""
+    if host == "opencode.ai" or host.endswith(".opencode.ai"):
+        return {"x-opencode-session": "{thread_id}"}
+    return {}
 
 
 class CustomConnection:
     """Resolves ``<LABEL>_API_KEY`` from env at call time, mirroring every
-    other provider's connection resolver."""
+    other provider's connection resolver. Header values may hold ``{thread_id}``
+    (filled per request by the adapter); a user-set header always wins over a
+    gateway default."""
 
     def __init__(self, label: str, base_url: str, headers: dict[str, str]) -> None:
         self._key_env = provider_env(label)["key"]
         self._base_url = base_url or None
-        self._headers = dict(headers or {})
+        self._headers = {**gateway_session_headers(base_url), **(headers or {})}
 
     def resolve(self) -> Connection:
         return Connection(
@@ -261,6 +280,7 @@ def register_custom_providers(providers: dict[str, ProviderSpec]) -> None:
                     base_url=cfg.get("base_url", ""),
                     headers=cfg.get("headers", {}),
                     models=cfg.get("models", []),
+                    input_modalities=cfg.get("input_modalities") or None,
                 ),
                 connection=CustomConnection(label, cfg.get("base_url", ""), cfg.get("headers", {})),
                 stub=False,

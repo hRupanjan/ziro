@@ -16,10 +16,9 @@ without following pointers).
 Until you have read `AGENTS.md`, these are the invariants that cost the most when
 missed:
 
-- **`app/<subsystem>/` paths are import-only.** An `app/__init__.py` meta-path
-  finder aliases `app.<mod>` to `ziro.<mod>`, so `import app.graph` works, but
-  the directory is `packages/ziro-core/src/ziro/graph/`. Grep and Read there.
-  Genuinely under `app/`: `main.py`, `cli/`, `commands/`, `tui/`, `onboarding/`.
+- **There is no `app` package.** The engine is `ziro` in
+  `packages/ziro-core/src/ziro/`; the CLI front-end is `ziro_cli` in
+  `packages/ziro-cli/src/ziro_cli/` (a member that publishes as `ziro`).
 - **Never write stdout or stderr from the graph background thread.** It froze
   the TUI once.
 - **UI snapshots are Linux-only**; regenerate on Linux or WSL.

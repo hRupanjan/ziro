@@ -1,0 +1,1498 @@
+"""The shipped built-in slash-commands and `register_builtins`.
+
+Each handler is a small function over `(session, arg, console)`. Session-control
+handlers (`/agent`, `/model`) queue an awaitable on `session.pending_coro` for the
+loop to await (rebuilds are async). Utility handlers print or write directly.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+
+from rich.console import Console
+
+from ziro_cli.commands.registry import Command, CommandRegistry, CommandResult
+from ziro_cli.commands.session import ChatSession
+from ziro.core.agent_profiles import list_agent_profiles
+from ziro.graph.state import extract_text, is_synthetic_human
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Coroutine
+    from concurrent.futures import Future
+
+    from ziro.memory.provider import MemoryEntry, MemoryIndex, MemoryItem, MemoryProvider, Scope
+
+
+# ----- non-mutating utilities -----
+
+def _help(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/help: list CORE commands grouped under HELP_CATEGORIES sections, then a
+    one-line hint pointing at the `#` plugin sheet. The grouping is the shared
+    ``group_commands_by_category`` (also consumed by the TUI HelpModal)."""
+    from ziro_cli.commands.registry import group_commands_by_category
+
+    registry = session.commands
+    cmds = registry.core_commands() if registry is not None else []
+    for cat, cat_cmds in group_commands_by_category(cmds):
+        console.print(f"[bold]{cat.capitalize()}[/bold]")
+        for cmd in cat_cmds:
+            usage = cmd.usage or f"/{cmd.name}"
+            alias = f" ({', '.join(cmd.aliases)})" if cmd.aliases else ""
+            console.print(f"  [cyan]{usage:<22}[/cyan] {cmd.help}[dim]{alias}[/dim]")
+    n_plugin = len(registry.plugin_commands()) if registry is not None else 0
+    if n_plugin:
+        console.print(
+            f"[dim]Plugin commands: press # to browse ({n_plugin} available).[/dim]"
+        )
+    else:
+        console.print(
+            "[dim]Plugin commands: none (enable one with /plugins).[/dim]"
+        )
+    return CommandResult()
+
+
+def _img_removed(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/img was replaced by inline @path references."""
+    console.print("[yellow]/img was removed: reference files inline with @path[/yellow]")
+    return CommandResult()
+
+
+def _save(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/save [path]: dump the current thread's transcript to a local JSON file.
+
+    Reads the checkpointed messages via the graph state. No store schema change;
+    an empty/locked thread writes an empty list rather than raising."""
+    from ziro.core.paths import resolve_workspace_data_dir
+
+    target = (
+        Path(arg.strip())
+        if arg.strip()
+        else resolve_workspace_data_dir() / "transcripts" / f"{session.thread_id}.json"
+    )
+    target.parent.mkdir(parents=True, exist_ok=True)
+    rows: list[dict] = []
+    try:
+        assert session.graph is not None  # only callable inside an active session
+        snapshot = session.graph.get_state(session.config)
+        msgs = snapshot.values.get("messages", []) if snapshot else []
+        rows = [{"type": m.type, "content": extract_text(m.content)} for m in msgs if not is_synthetic_human(m)]
+    except Exception as exc:  # never let a transcript export crash the session
+        console.print(f"[yellow]Could not read thread state: {exc}[/yellow]")
+    target.write_text(
+        json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    console.print(f"[dim]Saved {len(rows)} messages -> {target}[/dim]")
+    return CommandResult()
+
+
+def _quit(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    return CommandResult(quit=True)
+
+
+# Canonical names that mean "abort the in-flight turn". Shared so the REPL producer
+# (which must intercept the line BEFORE it is buffered) and the registry agree.
+STOP_COMMANDS = frozenset({"stop", "halt"})
+
+
+def is_stop_command(line: str) -> bool:
+    """True if ``line`` is a /stop (or alias) slash-command. Used by the REPL input
+    producer to cancel a running turn mid-flight instead of queuing the line."""
+    if not line.startswith("/"):
+        return False
+    name = line[1:].partition(" ")[0].strip().lower()
+    return name in STOP_COMMANDS
+
+
+# Commands safe to run WHILE a turn is in flight: they open a popup (MCP / skills
+# inspection, settings, thread/user pickers, voice setup) or only print help, so a
+# front-end may dispatch them mid-turn instead of dropping them behind the busy
+# guard. Popup commands here MAY still mutate session state once the user commits a
+# choice (e.g. picking a thread, changing the API key) — a front-end that bypasses
+# the busy guard for these MUST defer that commit to the next clean turn boundary
+# rather than applying it immediately (see ZiroTUI._defer_or_run in ziro_cli/tui/app.py).
+# Shared so every front-end agrees on the set.
+# ``memory`` is deliberately absent: ``/memory forget`` mutates the store at once,
+# so a mid-turn ``/memory`` queues until the turn ends.
+SAFE_WHILE_BUSY_COMMANDS = frozenset({
+    "mcp", "skills", "help", "h", "settings", "thread", "threads", "resume",
+    "user", "voice", "agent", "model", "capability", "cap", "new", "sidebar",
+    "mode", "tasks",
+})
+
+
+def is_safe_while_busy(line: str) -> bool:
+    """True if ``line`` is a slash-command safe to run during an in-flight turn
+    (a popup or a UI-only command). Front-ends route these straight through their
+    command handler instead of blocking on the busy guard."""
+    if not line.startswith("/"):
+        return False
+    name = line[1:].partition(" ")[0].strip().lower()
+    return name in SAFE_WHILE_BUSY_COMMANDS
+
+
+def _stop(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/stop: abort the turn currently running on this session.
+
+    Interactive front-ends route a /stop typed mid-turn straight to the cancel path
+    (the REPL producer, the TUI key/intercept). Reaching this handler means no turn
+    is in flight (commands dispatch between turns), so report that — but still try the
+    cancel in case a front-end calls it with a live turn registered."""
+    if session.request_stop():
+        console.print("[meta]■ stopped[/meta]")
+    else:
+        console.print("[dim]Nothing is running.[/dim]")
+    return CommandResult()
+
+
+# ----- session control (mutate the live session) -----
+
+def _agent(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    if not arg:
+        # flavour-core invariant: scope the list to the active flavour's members
+        # (an out-of-flavour agent is never surfaced mid-session).
+        from ziro.core.flavour_runtime import active_flavour
+
+        man = active_flavour()
+        flavour_name = man.name if man is not None else None
+        console.print("Available agents:")
+        for p in list_agent_profiles(flavour=flavour_name):
+            # Show the meta.yaml name; keep the id (what /agent expects) alongside it.
+            console.print(f"  [cyan]{p.name}[/cyan] [dim]({p.agent_id})[/dim]: {p.description}")
+        cur = session.profile
+        cur_name = getattr(cur, "name", None) or cur.agent_id
+        console.print(f"[dim]Current: {cur_name} ({cur.agent_id})[/dim]")
+        return CommandResult()
+    session.pending_coro = session.rebuild_for_agent(arg)
+    console.print(f"[green]Switching to agent '{arg}' (fresh thread)…[/green]")
+    return CommandResult()
+
+
+def _capability(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/capability [list|status] | /capability add|remove <id>: manage capabilities (F23).
+
+    Reads/writes through the F21 CapabilityManager bound to the live session. ``add``/
+    ``remove`` run synchronously (the manager is sync + serialized by its own lock)."""
+    from ziro.capabilities.manager import build_session_manager
+
+    if session.tool_registry is None:
+        console.print("[yellow]Session not ready.[/yellow]")
+        return CommandResult()
+    manager = build_session_manager(session.profile, session.tool_registry, session.store)
+    sub, _, rest = arg.partition(" ")
+    sub = sub.strip().lower()
+    rest = rest.strip()
+
+    if not sub or sub in ("list", "status"):
+        from rich.table import Table
+
+        table = Table(title="Capabilities")
+        for col in ("capability", "deps", "models", "enabled", "ready"):
+            table.add_column(col)
+        for cid, st in manager.status().items():
+            table.add_row(
+                cid,
+                "✓" if st.deps_present else "-",
+                "✓" if st.models_present else "-",
+                "✓" if st.enabled else "-",
+                "[green]ready[/green]" if st.ready else "[dim]no[/dim]",
+            )
+        console.print(table)
+        return CommandResult()
+
+    if sub in ("add", "remove") and rest:
+        try:
+            if sub == "add":
+                add = manager.add(rest, mode="auto")
+                console.print(f"[green]add {rest}:[/green] " + _fmt_steps(add.steps))
+                if add.deps_pending:
+                    guided = [s.detail for s in add.steps if s.kind == "guided"]
+                    if guided:
+                        console.print(f"[yellow]pending - run:[/yellow] {guided[0]}")
+            else:
+                rem = manager.remove(rest)
+                console.print(f"[green]remove {rest}:[/green] " + _fmt_steps(rem.steps))
+        except ValueError as exc:
+            console.print(f"[yellow]{exc}[/yellow]")
+        return CommandResult()
+
+    console.print("[yellow]Usage: /capability [list] | /capability add|remove <id>[/yellow]")
+    return CommandResult()
+
+
+def _fmt_steps(steps) -> str:
+    return ", ".join(f"{s.kind}{'' if s.ok else '(!)'}" for s in steps) or "no-op"
+
+
+def _resolve_thread_row(
+    token: str, rows: list[tuple[str, dict]]
+) -> tuple[str, dict] | None:
+    """Resolve a `<n|id>` token against `rows` (from `threads_for`) — a 1-based
+    index or an exact thread id. `None` if neither matches (an id not in the
+    index — the resume path treats that as an unindexed raw switch)."""
+    if token.isdigit() and 1 <= int(token) <= len(rows):
+        return rows[int(token) - 1]
+    for t, e in rows:
+        if t == token:
+            return t, e
+    return None
+
+
+def _thread(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/thread [n|id|new|delete <n|id>] — the one thread command: no arg lists,
+    `new` starts fresh (absorbs the old /clear), `delete`/`rm <n|id>` permanently
+    deletes (index + checkpoint, confirmed) — the current thread following with
+    a fresh one — a digit or indexed id resumes, and an UNindexed id falls back
+    to a raw switch (the old /thread behavior)."""
+    from ziro.state.threads_index import threads_for
+
+    if arg == "new":
+        session.clear_thread()
+        console.print(f"[dim]Started a fresh thread: {session.thread_id}[/dim]")
+        return CommandResult()
+
+    parts = arg.split(maxsplit=1)
+    if parts and parts[0] in ("delete", "rm"):
+        rest = parts[1].strip() if len(parts) > 1 else ""
+        if not rest:
+            console.print("[yellow]Usage: /thread delete <n|id>[/yellow]")
+            return CommandResult()
+        resolved = _resolve_thread_row(rest, threads_for(session.user_id, session.flavour))
+        if resolved is None:
+            console.print(f"[yellow]No such thread: {rest}[/yellow]")
+            return CommandResult()
+        tid, entry = resolved
+        title = entry.get("title") or tid
+        answer = input(f"Delete '{title}' permanently? [y/N] ").strip().lower()
+        if answer != "y":
+            console.print("[dim]Cancelled.[/dim]")
+            return CommandResult()
+
+        async def _do_delete() -> None:
+            await session.delete_thread(tid)
+
+        session.pending_coro = _do_delete()
+        console.print(f"[dim]Deleting thread '{title}'...[/dim]")
+        return CommandResult()
+
+    rows = threads_for(session.user_id, session.flavour)
+    if not arg:
+        if not rows:
+            console.print("[dim]No indexed threads yet. /new starts one.[/dim]")
+            return CommandResult()
+        console.print("[bold]Threads:[/bold]")
+        for i, (t, e) in enumerate(rows, start=1):
+            console.print(f"  {i}. {e.get('title') or t}  ·  {e.get('agent', '?')}")
+        console.print(
+            "[dim]/thread <n|id> resumes one; /thread new starts fresh; "
+            "/thread delete <n|id> removes one.[/dim]"
+        )
+        return CommandResult()
+    resolved = _resolve_thread_row(arg, rows)
+    if resolved is None:
+        # Unindexed id → raw switch (pre-consolidation /thread <id> behavior).
+        # Spec: "Raw fallback replays history the same way" — queue the same
+        # history-print step the indexed path (_resume_thread) ends with.
+        session.switch_thread(arg)
+        console.print(f"[green]Resumed thread '{arg}'.[/green]")
+        # switch_thread queued a per-thread MCP reconcile on pending_coro; compose
+        # it with the resume-history print rather than clobbering it (else the
+        # thread-scoped plugin resync would be silently dropped on this path).
+        _resync = session.pending_coro
+
+        async def _resume_then_resync() -> None:
+            await _print_resume_history(session, console)
+            if _resync is not None:
+                await _resync
+
+        session.pending_coro = _resume_then_resync()
+        return CommandResult()
+    tid, entry = resolved
+    agent = entry.get("agent")
+    session.pending_coro = _resume_thread(session, tid, agent, console)
+    console.print(f"[dim]thread → {tid}[/dim]")
+    return CommandResult(handled=True)
+
+
+def _new(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/new — start a fresh thread on the same agent/model.
+
+    The dedicated spelling of ``/thread new`` (which absorbed the retired
+    ``/clear``). Delegates rather than duplicating, so the two can never drift.
+    Takes no argument; anything trailing is ignored."""
+    return _thread(session, "new", console)
+
+
+def _user(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    from ziro.state.users import list_users, validate_user_id
+
+    if not arg:
+        console.print("[bold]Users:[/bold]")
+        for uid in list_users():
+            marker = " [dim](current)[/dim]" if uid == session.user_id else ""
+            console.print(f"  {uid}{marker}")
+        console.print("[dim]/user <id> switches (fresh thread, own memories).[/dim]")
+        return CommandResult(handled=True)
+    if not validate_user_id(arg):
+        console.print("[red]Invalid user id: 1-64 chars of [A-Za-z0-9_-].[/red]")
+        return CommandResult(handled=True)
+    session.pending_coro = session.rebuild_for_user(arg)
+    console.print(f"[dim]user → {arg} (fresh thread)[/dim]")
+    return CommandResult(handled=True)
+
+
+async def _resume_thread(
+    session: ChatSession, thread_id: str, agent_id: str | None, console: Console,
+) -> None:
+    """Resume a thread; if it belongs to a different agent, rebuild first.
+
+    A3: also replay the resumed thread's history — without this a resumed
+    thread looked exactly like a brand-new, empty one.
+
+    Final review FIX 1: ``switch_thread`` queues a per-thread MCP reconcile on
+    ``session.pending_coro`` — but THIS coroutine is itself what the indexed
+    ``/thread <n>`` branch already queued on ``pending_coro`` (the driver loop
+    extracted and is about to await it), so leaving the resync sitting on
+    ``pending_coro`` here just gets silently dropped (or, worse, warns
+    "coroutine never awaited" when it's overwritten by the next queued apply).
+    Rescue it immediately after ``switch_thread`` — before anything else can
+    touch ``pending_coro`` — and compose it in, mirroring the raw-switch
+    ``_resume_then_resync`` pattern above."""
+    if agent_id and agent_id != session.profile.agent_id:
+        await session.rebuild_for_agent(agent_id)
+    session.switch_thread(thread_id)
+    resync = session.pending_coro
+    session.pending_coro = None
+    await _print_resume_history(session, console)
+    if resync is not None:
+        await resync
+
+
+async def _print_resume_history(session: ChatSession, console: Console) -> None:
+    """Print the last ~10 non-empty human/agent messages of the CURRENT thread
+    as dim ``You:``/``Agent:`` lines — the REPL counterpart of the TUI's
+    ``ZiroTUI._replay_history``. A silent no-op on an empty/new thread."""
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from rich.markup import escape
+
+    from ziro_cli.commands.prompt_macros import plugin_command_label
+    from ziro.graph.state import is_synthetic_human
+    from ziro.io.media import is_media_block
+
+    msgs = await session.get_state_messages()
+    lines: list[tuple[str, str]] = []
+    for m in msgs:
+        if isinstance(m, HumanMessage):
+            if is_synthetic_human(m):
+                continue
+            pname = m.additional_kwargs.get("ziro_plugin_command")
+            if pname:
+                lines.append(("plugin", plugin_command_label(
+                    pname, m.additional_kwargs.get("ziro_plugin_args", ""))))
+                continue
+            role = "You"
+        elif isinstance(m, AIMessage):
+            role = "Agent"
+        else:
+            continue  # skip ToolMessage / SystemMessage / etc.
+        text = extract_text(m.content)
+        if text:
+            lines.append((role, text))
+            if role == "You":
+                names = [r["rel"] for r in m.additional_kwargs.get("ziro_refs") or []]
+                if isinstance(m.content, list):
+                    names += [str(b["ziro_name"]) for b in m.content if is_media_block(b)]
+                if names:
+                    lines.append(("plugin", f"attached: {escape(', '.join(names))}"))
+    if not lines:
+        return
+    tail = lines[-10:]
+    console.print(
+        f"[dim]resumed thread {session.thread_id}: replaying last "
+        f"{len(tail)} message(s)[/dim]"
+    )
+    for role, text in tail:
+        if role == "plugin":
+            console.print(f"[dim]{text}[/dim]")   # `text` is already the full chip
+        else:
+            console.print(f"[dim]{role}:[/dim] {text}")
+
+
+def _voice(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/voice [on|off]: toggle push-to-talk voice I/O for the live session.
+
+    B4: no session yet (``--voice`` wasn't passed, or voice_policy.yaml is
+    disabled, or deps/model are missing) → try a lazy build; if THAT still
+    fails, offer the guided F21 capability setup right here instead of a
+    dead-end notice ("give him an option ... download it ... or leave it",
+    per the user report). Bare /voice flips the current state."""
+    if session.voice_session is None:
+        cfg = session.profile.load_voice_config()
+        if cfg.enabled:
+            try:
+                from ziro.voice.pipeline import VoiceSession
+
+                session.voice_session = VoiceSession.build(cfg)
+            except Exception:  # noqa: BLE001 — fall through to the setup offer
+                session.voice_session = None
+        if session.voice_session is None:
+            _offer_voice_setup(session, console)
+            return CommandResult()
+    want = arg.strip().lower()
+    if want == "on":
+        session.voice_on = True
+    elif want == "off":
+        session.voice_on = False
+    else:
+        session.voice_on = not session.voice_on
+    console.print(f"[dim]voice {'on' if session.voice_on else 'off'}[/dim]")
+    return CommandResult()
+
+
+def _offer_voice_setup(session: ChatSession, console: Console) -> None:
+    """B4: print what's blocking voice (the F21 capability manager's own probe,
+    not a reimplementation of it) and offer to run the guided add right here.
+    ``manager.add`` can be slow (pip install / model download), so a 'y' queues
+    it on ``pending_coro`` for the driver loop to await rather than blocking
+    the y/N prompt itself."""
+    if session.tool_registry is None:
+        console.print(
+            "[yellow]Voice is unavailable. Start with --voice and enable "
+            "voice_policy.yaml.[/yellow]"
+        )
+        return
+    from ziro.capabilities.manager import build_session_manager
+
+    manager = build_session_manager(session.profile, session.tool_registry, session.store)
+    missing = manager.describe_missing("voice-local") or ["voice needs setup"]
+    console.print("[yellow]Voice needs setup:[/yellow]")
+    for line in missing:
+        console.print(f"  - {line}")
+    try:
+        answer = input("Download & enable voice now? [y/N] ").strip().lower()
+    except EOFError:
+        answer = "n"
+    if answer != "y":
+        console.print(
+            "[dim]Skipped. Run `ziro capability add voice-local` (or "
+            "/capability add voice-local) any time to try again.[/dim]"
+        )
+        return
+
+    async def _do_add() -> None:
+        # off the event loop: manager.add() can pip-install + download a model,
+        # both blocking, synchronous calls (mirrors the F11 STT/TTS to_thread
+        # pattern already used for slow calls elsewhere in the driver loop).
+        try:
+            add = await asyncio.to_thread(manager.add, "voice-local", mode="auto")
+        except Exception as exc:  # noqa: BLE001 — CapabilityInstallError from a
+            # failed pip install, but also e.g. OSError from an artifact
+            # download. The driver loop only guards pending_coro with a
+            # ValueError handler, so an uncaught raise here would break the
+            # REPL loop — the exact dead-end this feature exists to prevent.
+            console.print(
+                f"[red]voice setup failed: {exc}[/red] [dim]- you can retry "
+                "with /voice or run `ziro capability add voice-local`.[/dim]"
+            )
+            return
+        console.print(f"[green]add voice-local:[/green] " + _fmt_steps(add.steps))
+        if add.deps_pending:
+            guided = [s.detail for s in add.steps if s.kind == "guided"]
+            if guided:
+                console.print(f"[yellow]pending - run:[/yellow] {guided[0]}")
+            return
+        # The policy flip just wrote voice_policy.yaml — re-read (load_voice_config
+        # re-parses the file every call), never assume enabled from add() alone.
+        cfg = session.profile.load_voice_config()
+        if not cfg.enabled:
+            console.print(
+                "[yellow]voice-local installed, but the policy flip needs a "
+                "restart to take effect here.[/yellow]"
+            )
+            return
+        try:
+            from ziro.voice.pipeline import VoiceSession
+
+            session.voice_session = VoiceSession.build(cfg)
+        except Exception as exc:  # noqa: BLE001
+            console.print(f"[red]Voice still unavailable: {exc}[/red]")
+            return
+        session.voice_on = True
+        console.print("[green]Voice ON.[/green] [dim]/voice off to stop.[/dim]")
+
+    session.pending_coro = _do_add()
+
+
+def _model(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    if not arg:
+        console.print(f"[dim]Current model: {session.active_model}[/dim]")
+        return CommandResult()
+    session.pending_coro = session.rebuild_for_model(arg)
+    console.print(f"[green]Model -> '{arg}'.[/green]")
+    return CommandResult()
+
+
+_EFFORTS = ("high", "medium", "low", "off")
+
+
+def _think(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/think <high|medium|low|off>: set the live reasoning effort and rebuild the
+    bound LLM + graph (mirrors /model — queues pending_coro for the loop). Bare
+    /think prints the current value. Warns (does not block) on a model that cannot
+    reason (F15)."""
+    if not arg:
+        console.print(
+            f"[dim]Current reasoning effort: "
+            f"{session.reasoning_effort or 'env default'}. "
+            f"Use /think <high|medium|low|off>.[/dim]"
+        )
+        return CommandResult()
+    effort = arg.strip().lower()
+    if effort not in _EFFORTS:
+        console.print(
+            f"[yellow]Unknown effort: {effort}. "
+            f"Choose one of: {', '.join(_EFFORTS)}.[/yellow]"
+        )
+        return CommandResult()
+    # Graceful degrade: warn (don't block) when the live model can't reason.
+    from ziro.llm.providers.openrouter.catalog import supports_parameter
+
+    model = session.active_model or session.profile.model
+    if effort != "off" and supports_parameter(model, "reasoning") is False:
+        console.print(
+            f"[yellow]Model '{model}' does not support reasoning; "
+            f"/think {effort} will have no effect on this model.[/yellow]"
+        )
+    session.pending_coro = session.rebuild_for_effort(effort)
+    console.print(f"[green]Reasoning effort → '{effort}'.[/green]")
+    return CommandResult()
+
+
+def _mode(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/mode [name]: show or switch this agent's execution mode (Spec B).
+
+    Bare /mode prints the current mode + the agent's list (marking the active
+    one); an unknown name errors, listing the valid ones. A mode-free agent (no
+    modes_policy.yaml, or one that's disabled/empty) gets a one-line hint —
+    /mode is a no-op knob for it, same as Shift+Tab. Purely synchronous (no
+    pending_coro): unlike /think or /model this never rebuilds anything — the
+    live permission gate re-reads the persisted mode on the next tool-eval.
+    Duck-types identically against ``ChatSession`` (REPL) and ``TurnRunner``
+    (TUI, via the generic CommandRegistry fall-through in ziro_cli/tui/app.py) —
+    both expose ``modes_config`` / ``mode`` / ``set_mode``."""
+    cfg = session.modes_config
+    if cfg is None or not cfg.enabled or not cfg.modes:
+        console.print("[dim]This agent has no execution modes.[/dim]")
+        return CommandResult()
+    if not arg:
+        listing = ", ".join(
+            f"*{m.name}*" if m.name == session.mode else m.name for m in cfg.modes
+        )
+        console.print(f"[dim]Current mode: {session.mode}. Available: {listing}.[/dim]")
+        return CommandResult()
+    name = arg.strip()
+    if cfg.by_name(name) is None:
+        valid = ", ".join(m.name for m in cfg.modes)
+        console.print(f"[yellow]Unknown mode: {name}. Choose one of: {valid}.[/yellow]")
+        return CommandResult()
+    session.set_mode(name)
+    console.print(f"[green]Mode → '{name}'.[/green]")
+    return CommandResult()
+
+
+def _settings(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """REPL /settings: numbered sections over input(); persists via env_store,
+    then queues the safe live rebinds (key/model → llm rebuild; langfuse →
+    reset handler; DATABASE_URL → next-launch notice)."""
+    import getpass as _getpass
+
+    from ziro.state.env_store import persist_env, read_env_file
+
+    console.print("[bold]Settings[/bold]  1. api key  2. default model  "
+                  "3. langfuse  4. database url  5. show thread id in footer  "
+                  "(Enter = done)")
+    picked = (arg or input("Section [done]: ")).strip()
+    if picked == "1":
+        key = _getpass.getpass("OpenRouter API key (hidden, Enter keeps): ").strip()
+        if key:
+            persist_env({"OPENROUTER_API_KEY": key})
+            model = session.active_model or session.profile.model or \
+                read_env_file().get("OPENROUTER_MODEL", "google/gemini-2.5-flash-lite")
+            session.pending_coro = session.rebuild_for_model(model)
+            console.print("[dim]key saved, rebinding the model with it[/dim]")
+    elif picked == "2":
+        model = input("Default model id (Enter keeps): ").strip()
+        if model:
+            persist_env({"OPENROUTER_MODEL": model})
+            if session.profile.model is None:
+                session.pending_coro = session.rebuild_for_model(model)
+                console.print(f"[dim]default model → {model} (rebinding)[/dim]")
+            else:
+                console.print(f"[dim]default model → {model} (this agent pins "
+                              f"{session.profile.model}; default applies elsewhere)[/dim]")
+    elif picked == "3":
+        pub = input("LANGFUSE_PUBLIC_KEY (blank clears): ").strip()
+        sec = _getpass.getpass("LANGFUSE_SECRET_KEY (hidden, blank clears): ").strip()
+        host = input("LANGFUSE_HOST (blank keeps): ").strip()
+        updates = {"LANGFUSE_PUBLIC_KEY": pub, "LANGFUSE_SECRET_KEY": sec}
+        if host:
+            updates["LANGFUSE_HOST"] = host
+        persist_env(updates)
+        session.reset_langfuse()
+        console.print("[dim]langfuse updated, tracer reset[/dim]")
+    elif picked == "4":
+        url = input("DATABASE_URL (blank clears): ").strip()
+        persist_env({"DATABASE_URL": url})
+        console.print("[yellow]DATABASE_URL saved, applies on the next launch "
+                      "(the persistence backend cannot hot-swap).[/yellow]")
+    elif picked == "5":
+        from ziro.core.ui_prefs import get_show_thread_in_footer, set_show_thread_in_footer
+
+        current = get_show_thread_in_footer()
+        ans = input(f"Show thread id in footer [{'on' if current else 'off'}] "
+                     "(on/off, Enter keeps): ").strip().lower()
+        if ans in ("on", "off"):
+            set_show_thread_in_footer(ans == "on")
+            console.print(f"[dim]show thread id in footer → {ans}[/dim]")
+    return CommandResult(handled=True)
+
+
+def _sidebar(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/sidebar: TUI-only — toggles the right pane (todos / tools / plugins).
+
+    The REPL has no side pane to toggle (see ZiroTUI.action_toggle_sidebar, wired
+    directly in ZiroTUI._handle_command since it needs the live app instance, not
+    the session); recognised here only so /help and chat_once's command surface
+    know the name and print a redirect instead of "Unknown command"."""
+    console.print("[dim]/sidebar is TUI-only (Ctrl+G there toggles it).[/dim]")
+    return CommandResult()
+
+
+def _mcp(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/mcp: print the live MCP server status table.
+
+    REPL surface (the TUI opens a panel instead — see ZiroTUI.action_open_mcp).
+    ``status()`` is synchronous and non-raising (F18), so the handler stays sync and
+    makes no graph/model call. With an argument, show that one server's tools."""
+    manager = getattr(session, "mcp_manager", None)
+    if manager is None:
+        console.print("[yellow]MCP manager unavailable (no servers configured).[/yellow]")
+        return CommandResult()
+    statuses = manager.status()
+    if not statuses:
+        console.print("[dim]No MCP servers configured.[/dim]")
+        return CommandResult()
+
+    if arg.strip():                      # /mcp <server> → that server's tools
+        st = statuses.get(arg.strip())
+        if st is None:
+            console.print(f"[yellow]Unknown MCP server: {arg.strip()}[/yellow]")
+            return CommandResult()
+        console.print(
+            f"[bold]{st.name}[/bold]  [dim]({st.state}, {st.tool_count} tools)[/dim]"
+        )
+        if st.tool_specs:                # richer peek: func(args) — description
+            for spec in st.tool_specs:
+                sig = f"{spec.name}({spec.args})" if spec.args else f"{spec.name}()"
+                console.print(f"  [cyan]{sig}[/cyan]")
+                if spec.description:
+                    console.print(f"    [dim]{spec.description}[/dim]")
+        else:
+            for t in st.tools:
+                console.print(f"  [cyan]{t}[/cyan]")
+        if st.last_error:
+            console.print(f"  [red]error:[/red] {st.last_error}")
+        return CommandResult()
+
+    from rich.table import Table         # rich is already a dep (main.py)
+
+    table = Table(title="MCP servers")
+    for col in ("server", "state", "transport", "auth", "tools"):
+        table.add_column(col)
+    for st in statuses.values():
+        color = {"connected": "green", "error": "red",
+                 "connecting": "yellow"}.get(st.state, "dim")
+        table.add_row(
+            st.name, f"[{color}]{st.state}[/{color}]", st.transport,
+            st.auth_kind + (" 🔒" if st.auth_kind == "oauth" else ""),
+            str(st.tool_count),
+        )
+    console.print(table)
+    console.print(
+        "[dim]Connect/disconnect/reconnect live from the TUI panel "
+        "(Ctrl+O or /mcp in the TUI).[/dim]"
+    )
+    return CommandResult()
+
+
+def _skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/skills: list the skills the agent can reach (name + description).
+
+    REPL surface (the TUI opens a popup instead — see ZiroTUI.action_open_skills).
+    Reads the on-disk skills library directly, so it is honest regardless of whether
+    the vector index has been built. No graph/model call."""
+    from ziro.core.skills_catalog import list_skills, skill_source_tag
+
+    # A scoped subagent persona limits which skills it can see; the top-level agent
+    # is unscoped (sees the whole library). profile.skills is empty for top-level.
+    scope = set(getattr(session.profile, "skills", []) or []) or None
+    skills = list_skills(scope=scope)
+    if not skills:
+        console.print("[dim]No skills found (skills/<name>/SKILL.md).[/dim]")
+        return CommandResult()
+    console.print(f"[bold]Skills ({len(skills)}):[/bold]")
+    for sk in skills:
+        label = sk.name if sk.skill_id == sk.name else f"{sk.name} ({sk.skill_id})"
+        console.print(f"  [cyan]{label}[/cyan]  [dim]· {skill_source_tag(sk)}[/dim]")
+        if sk.description:
+            desc = sk.description if len(sk.description) <= 100 else sk.description[:97] + "…"
+            console.print(f"    [dim]{desc}[/dim]")
+    return CommandResult()
+
+
+MEMORY_UNAVAILABLE = "memory provider unavailable"
+MEMORY_DISABLED = "memory is disabled for this agent"
+MEMORY_USAGE = "/memory [search <q>|show <id>|forget <id>|path]"
+
+
+def _memory_path_text(provider: object, workspace: Path) -> str:
+    """``/memory path``: where the default provider keeps its files, or the
+    literal ``host provider`` when a host backend serves memory."""
+    from ziro.memory.ziro_provider import ZiroMemoryProvider
+
+    if isinstance(provider, ZiroMemoryProvider):
+        from ziro.core.paths import memory_layers
+
+        return str(memory_layers(workspace)[0])
+    return "host provider"
+
+
+async def memory_command_text(
+    arg: str,
+    provider: "MemoryProvider",
+    scopes: "list[Scope]",
+    workspace: Path,
+    *,
+    budget_tokens: int,
+) -> str:
+    """Pure async text for ``/memory`` over a memory provider (C3).
+
+    Bare lists the resolved scopes grouped by kind (each entry with its
+    origin), ``search <q>`` searches, ``show <id>`` reads one note, ``forget
+    <id>`` deletes one (a bare name means ``project:<name>``), ``path`` shows
+    the default provider's directory. No console/session dependency so it is
+    directly unit-testable."""
+    from ziro.core.aio import call
+    from ziro.memory.provider import split_id
+    from ziro.memory.tools import PROVIDER_TIMEOUT_S, forget_text, read_text, search_text
+
+    arg = arg.strip()
+    if arg.startswith("search "):
+        return await search_text(
+            provider, scopes, arg[len("search ") :].strip(), scope="all", k=10
+        )
+    if arg.startswith("show "):
+        return await read_text(provider, scopes, arg[len("show ") :].strip())
+    if arg.startswith("forget "):
+        qid = arg[len("forget ") :].strip()
+        if split_id(qid) is None and ":" not in qid:
+            qid = f"project:{qid}"  # a bare name is a project fact name
+        return await forget_text(provider, scopes, qid)
+    if arg == "path":
+        return _memory_path_text(provider, workspace)
+    if arg:
+        return f"Usage: {MEMORY_USAGE}"
+    index: "MemoryIndex" = await asyncio.wait_for(
+        call(provider.index, scopes, budget_tokens), PROVIDER_TIMEOUT_S
+    )
+
+    async def _row(entry: "MemoryEntry") -> "tuple[MemoryEntry, MemoryItem | None]":
+        item: "MemoryItem | None" = await asyncio.wait_for(
+            call(provider.get, entry.scope, entry.id), PROVIDER_TIMEOUT_S
+        )
+        return entry, item
+
+    items = await asyncio.gather(*(_row(entry) for entry in index.entries))
+    groups: dict[str, list[str]] = {}
+    for entry, item in items:
+        if item is None:  # removed between the index and the read
+            continue
+        groups.setdefault(entry.scope.kind, []).append(
+            f"- {entry.id}: {entry.title}  ({item.origin})"
+        )
+    lines: list[str] = []
+    for kind in ("agent", "user", "project"):
+        rows = groups.get(kind)
+        if rows:
+            lines.append(f"[{kind}]")
+            lines.extend(rows)
+    return "\n".join(lines) if lines else "No memory yet."
+
+
+def _run_memory(
+    coro_fn: "Callable[[], Awaitable[str]]",
+    *,
+    loop: "asyncio.AbstractEventLoop | None" = None,
+    timeout: float = 6.0,
+) -> str:
+    """Run one ``/memory`` subcommand under a hard timeout.
+
+    With a live graph loop (TUI) the coroutine is scheduled onto it and awaited
+    with a timeout, cancelling on expiry; without one (REPL off-loop, scripts)
+    it runs on its own loop. Any failure or timeout logs and returns
+    ``MEMORY_UNAVAILABLE``: ``/memory`` must never crash or block its surface."""
+    from loguru import logger
+
+    try:
+        if loop is None:
+            return asyncio.run(asyncio.wait_for(coro_fn(), timeout))
+        future: "Future[str]" = asyncio.run_coroutine_threadsafe(
+            cast("Coroutine[object, object, str]", coro_fn()), loop
+        )
+    except Exception as exc:  # noqa: BLE001 - a memory view never fails the UI
+        logger.warning("memory command failed: {}", exc)
+        return MEMORY_UNAVAILABLE
+    try:
+        return future.result(timeout)
+    except Exception as exc:  # noqa: BLE001 - includes the timeout itself
+        future.cancel()
+        logger.warning("memory command failed: {}", exc)
+        return MEMORY_UNAVAILABLE
+
+
+def _memory_inputs(
+    session: ChatSession,
+) -> "tuple[MemoryProvider, list[Scope], Path, int] | None":
+    """(provider, scopes, workspace, index budget) for one ``/memory`` call,
+    resolved exactly like the memory tools resolve them; ``None`` when the
+    agent has memory disabled. Blocking (config load): call it off the loop."""
+    from ziro.core.paths import resolve_workspace_root
+    from ziro.memory.scopes import resolve_scopes
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    profile = session.profile
+    cfg = profile.load_memory_config()
+    if not cfg.enabled:
+        return None
+    provider = memory_provider_for(profile, session.store)
+    scopes = resolve_scopes(session.config, profile, cfg)
+    configurable = session.config.get("configurable") or {}
+    workspace_value = configurable.get("workspace")
+    workspace = (
+        Path(workspace_value)
+        if isinstance(workspace_value, str) and workspace_value
+        else resolve_workspace_root()
+    )
+    return provider, scopes, workspace, cfg.max_index_tokens
+
+
+async def memory_view(session: ChatSession, arg: str) -> str:
+    """The ``/memory`` text for ``session``: inputs are resolved off the loop,
+    then the subcommand runs (a disabled memory short-circuits to a notice)."""
+    from ziro.core.aio import call
+
+    inputs = await call(_memory_inputs, session)
+    if inputs is None:
+        return MEMORY_DISABLED
+    provider, scopes, workspace, budget = inputs
+    return await memory_command_text(arg, provider, scopes, workspace, budget_tokens=budget)
+
+
+def _memory(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/memory: show, search or forget memory (or show the path).
+
+    Talks to the session's memory provider (the host one or the default),
+    never to the graph: no model call. Every subcommand is queued on
+    ``session.pending_coro`` when this thread already runs an event loop (the
+    REPL dispatch loop awaits it there), and runs under the same 6 s budget as
+    the TUI otherwise."""
+    from loguru import logger
+
+    arg = arg.strip()
+
+    async def _show() -> None:
+        try:
+            text = await asyncio.wait_for(memory_view(session, arg), 6.0)
+        except Exception as exc:  # noqa: BLE001 - provider down: say so, no crash
+            logger.warning("memory command failed: {}", exc)
+            text = MEMORY_UNAVAILABLE
+        console.print(text)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        console.print(_run_memory(lambda: memory_view(session, arg)))
+    else:
+        session.pending_coro = _show()
+    return CommandResult()
+
+
+def _scratch_command_text(arg: str, thread_id: str, workspace: Path) -> str:
+    """Pure text helper for ``/scratch``: list the current thread's scratch
+    files w/ sizes (bare), ``clear`` (wipe it), or ``path`` (its real
+    directory). No console/session dependency so it is directly
+    unit-testable, mirroring ``memory_command_text``."""
+    from ziro.fs.scratch import (
+        clear_thread_scratch,
+        resolve_scratch_path,  # noqa: F401 (kept for symmetry / future use)
+        scratch_size_bytes,
+    )
+    from ziro.core.paths import resolve_scratch_dir
+
+    arg = arg.strip()
+    base = resolve_scratch_dir(thread_id, workspace)
+    if arg == "path":
+        return str(base)
+    if arg == "clear":
+        n = clear_thread_scratch(thread_id, workspace)
+        return f"Scratch cleared ({n} bytes)."
+    if not base.is_dir():
+        return "Scratch is empty."
+    lines = []
+    for f in sorted(base.rglob("*")):
+        if f.is_file():
+            lines.append(f"  {f.relative_to(base).as_posix()}  ({f.stat().st_size} bytes)")
+    total = scratch_size_bytes(thread_id, workspace)
+    if not lines:
+        return "Scratch is empty."
+    return f"Scratch ({total} bytes):\n" + "\n".join(lines)
+
+
+def _scratch(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/scratch: list the current thread's tmp:// scratch files / clear them /
+    show the real path. Reads/mutates the on-disk scratch dir directly (no
+    graph/model call), mirroring ``/memory``."""
+    from ziro.core.paths import resolve_workspace_root
+
+    ws = resolve_workspace_root()
+    console.print(_scratch_command_text(arg, session.thread_id, ws))
+    return CommandResult()
+
+
+def _tasks_command_text(thread_id: str) -> str:
+    """Pure text helper for ``/tasks``: the current thread's background shells
+    (``run_shell(background=True)``) + background subagents
+    (``spawn_subagent(background=True)``), so anyone
+    can see what is running. No console/session dependency (unit-testable)."""
+    from ziro.subagents.orchestrator import list_background_subagents
+    from ziro.tools.shell import list_background_shells
+
+    shells = list_background_shells(thread_id)
+    subs = list_background_subagents(thread_id)
+    if not shells and not subs:
+        return "No background tasks running."
+    lines: list[str] = []
+    if shells:
+        lines.append("Background shells:")
+        for s in shells:
+            state = "running" if s["running"] else "finished"
+            cmd = (s["command"] or "")[:60]
+            lines.append(f"  {s['handle']}  [{state}]  pid={s['pid']}  {cmd}")
+    if subs:
+        lines.append("Background subagents:")
+        for s in subs:
+            lines.append(f"  {s['handle']}  [{s['status']}]  {s['run_id']}")
+    return "\n".join(lines)
+
+
+def _tasks(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/tasks: list the current thread's running background tasks (bg shells +
+    bg subagents). Read-only; no graph/model call."""
+    # markup=False: the ``[running]``/``[finished]`` state brackets are literal
+    # text, not Rich markup — without this they render as empty.
+    console.print(_tasks_command_text(session.thread_id), markup=False)
+    return CommandResult()
+
+
+def _reload_skills(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/reload-skills: rebuild the skills keyword index across the F39 layer roots
+    (project → global → bundled) and report the counts. ``search_skills`` already
+    picks up an added/edited/removed skill on its next call (the index is keyed by
+    the library's fingerprint); this forces the rebuild now.
+
+    Queues the work on ``session.pending_coro`` (drained by both the REPL loop and
+    the TUI's ``_run_registry_command``): the build runs off the loop thread via
+    ``asyncio.to_thread`` while the summary prints back on the loop thread."""
+    async def _do() -> None:
+        console.print("[dim]reindexing skills...[/dim]")
+        from ziro.skills.loader import reindex_skills
+
+        try:
+            res = await asyncio.to_thread(reindex_skills, force=True)
+        except Exception as exc:  # noqa: BLE001 — a reindex must never wedge the loop
+            console.print(f"[red]skill reindex failed:[/red] {exc}")
+            return
+        if res.get("status") == "rebuilt":
+            console.print(
+                f"[green]OK - {res.get('skills', 0)} skills across "
+                f"{res.get('roots', 0)} root(s).[/green]"
+            )
+        else:
+            console.print("[dim]skills unchanged - index already current.[/dim]")
+
+    session.pending_coro = _do()
+    return CommandResult()
+
+
+def _plugin_hotload_coro(session: ChatSession, console: Console):
+    """The live hot-load queued on ``session.pending_coro`` after a plugins mutation
+    (the command already printed its ack synchronously): reindex skills (so plugin
+    skills become searchable) and reconcile the live ``McpManager`` (connect
+    newly-enabled/trusted plugin MCP servers, disconnect vanished ones). Agents +
+    prompt-macros surface via the reloaded registry; a ``/reload-plugins`` refreshes
+    the command list if a new macro must appear now."""
+    async def _do() -> None:
+        try:
+            from ziro.skills.loader import reindex_skills
+
+            await asyncio.to_thread(reindex_skills, force=True)
+        except Exception:  # noqa: BLE001 — a reindex must never wedge the loop
+            pass
+        mgr = getattr(session, "mcp_manager", None)
+        prof = getattr(session, "profile", None)
+        if mgr is not None and prof is not None:
+            from ziro.plugins.discovery import (
+                effective_active_ids,
+                merge_plugin_mcp_servers,
+            )
+
+            headless = not getattr(session, "interactive", True)
+            # plugin-config: thread the policy gate through — reused via
+            # `_session_gate` (reads `session.plugin_gate` for the REPL's
+            # ChatSession, else `session.runner.plugin_gate` for the TUI's
+            # TurnRunner) so a gate-denied plugin's MCP servers are never
+            # re-added by a hot-load reconcile from either surface.
+            from ziro_cli.commands.prompt_macros import _session_gate
+
+            active = effective_active_ids(
+                getattr(session, "thread_id", None), gate=_session_gate(session))
+            from ziro.tools.mcp_catalog import resolve_agent_mcp
+
+            merged = merge_plugin_mcp_servers(
+                resolve_agent_mcp(prof), headless=headless, active_ids=active)
+            try:
+                added, removed = await mgr.sync_servers(merged)
+                if added or removed:
+                    console.print(
+                        f"[dim]MCP: +{len(added)} / -{len(removed)} server(s).[/dim]")
+            except Exception as exc:  # noqa: BLE001
+                console.print(f"[dim]MCP hot-load skipped: {exc}[/dim]")
+        # F36: re-surface plugins' prompt-macro commands into the live command
+        # registry (the REPL holds it on the session; the TUI refreshes its own).
+        registry = getattr(session, "commands", None)
+        if registry is not None:
+            try:
+                from ziro_cli.commands.prompt_macros import register_plugin_prompt_commands
+
+                register_plugin_prompt_commands(registry)
+            except Exception:  # noqa: BLE001
+                pass
+
+    return _do()
+
+
+def _render_plugin_list(console: Console) -> None:
+    from ziro.plugins import discovery
+
+    plugins = discovery.get_registry().plugins()
+    if not plugins:
+        console.print(
+            "[dim]No plugins found (<project>/.ziro/plugins, ~/.ziro/plugins, "
+            "or ~/.claude/plugins). /plugins install <git-url|path> to add one.[/dim]"
+        )
+        return
+    n_enabled = sum(1 for p in plugins if p.enabled)
+    console.print(f"[bold]Plugins ({len(plugins)}, {n_enabled} enabled):[/bold]")
+    for p in plugins:
+        counts: dict[str, int] = {}
+        grants: set[str] = set()
+        for comp in p.components:
+            counts[comp.kind] = counts.get(comp.kind, 0) + 1
+            grants.update(g.kind for g in comp.grants)
+        comp_str = " ".join(f"{k}:{v}" for k, v in sorted(counts.items())) or "-"
+        state = "on " if p.enabled else "off"
+        ver = f" v{p.version}" if p.version else ""
+        line = f"  [dim]{state}[/dim] [cyan]{p.id}[/cyan]{ver}  [dim]{comp_str}[/dim]"
+        if grants:
+            line += f"  [yellow]! {', '.join(sorted(grants))}[/yellow]"
+        console.print(line)
+    console.print(
+        "[dim]/plugins install <src> · info|enable|disable|update|remove <id> · reload[/dim]"
+    )
+
+
+def _plugins_install(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """Stage a fetch + show the consent manifest; the actual install waits for
+    /plugins confirm|cancel (surface-agnostic — no blocking prompt)."""
+    from ziro.plugins import installer
+
+    if not rest:
+        console.print("[yellow]Usage: /plugins install <git-url|path> [ref][/yellow]")
+        return CommandResult()
+    raw_source, _, raw_ref = rest.partition(" ")
+    source: str = raw_source.strip()
+    ref: str | None = raw_ref.strip() or None
+    # F35: a `<marketplace>:<plugin>` spec resolves through a registered marketplace;
+    # anything else (git url, path) is used as-is (a Windows C:\ path never matches).
+    from ziro.plugins import marketplace
+
+    resolved = marketplace.resolve(source)
+    if resolved is not None:
+        source, ref = resolved
+    console.print(f"[dim]fetching {source}...[/dim]")
+    staged = installer.stage(source, ref=ref)
+    if isinstance(staged, installer.InstallResult):  # error
+        console.print(f"[red]install failed:[/red] {staged.message}")
+        return CommandResult()
+
+    from ziro.plugins.consent import render_consent_manifest
+
+    console.print(render_consent_manifest(staged.manifest))
+    session.pending_plugin_install = staged
+    if staged.manifest.has_dangerous:
+        console.print(
+            "[yellow]This plugin requests trust-gated grants.[/yellow] "
+            "[dim]/plugins confirm to trust & install · confirm safe to install with "
+            "those parts inert · /plugins cancel[/dim]"
+        )
+    else:
+        console.print("[dim]/plugins confirm to install · /plugins cancel[/dim]")
+    return CommandResult()
+
+
+def _plugins_confirm(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    from ziro.plugins import installer
+
+    staged = getattr(session, "pending_plugin_install", None)
+    if staged is None:
+        console.print("[dim]Nothing staged. /plugins install <src> first.[/dim]")
+        return CommandResult()
+    decision = "safe_only" if rest.strip().lower() in ("safe", "safe-only", "safeonly") else "install"
+    res = installer.commit(staged, decision)  # type: ignore[arg-type]
+    session.pending_plugin_install = None
+    if res.status in ("installed", "safe_only"):
+        tail = " (dangerous parts inert)" if res.status == "safe_only" else ""
+        console.print(f"[green]installed[/green] {res.plugin_id}{tail}.")
+        session.pending_coro = _plugin_hotload_coro(session, console)
+    else:
+        console.print(f"[red]{res.status}:[/red] {res.message}")
+    return CommandResult()
+
+
+def _plugins_cancel(session: ChatSession, console: Console) -> CommandResult:
+    from ziro.plugins import installer
+
+    staged = getattr(session, "pending_plugin_install", None)
+    if staged is None:
+        console.print("[dim]Nothing staged.[/dim]")
+        return CommandResult()
+    installer.commit(staged, "cancel")  # type: ignore[arg-type]
+    session.pending_plugin_install = None
+    console.print("[dim]install cancelled.[/dim]")
+    return CommandResult()
+
+
+def _plugins_update(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """Re-fetch an installed plugin from its recorded source; re-consent on any
+    change (stages, then waits for /plugins confirm)."""
+    from ziro.plugins import installer
+
+    entry = installer.list_installed().get(rest)
+    if not isinstance(entry, dict):
+        console.print(f"[yellow]Not installed: {rest}[/yellow]")
+        return CommandResult()
+    console.print(f"[dim]re-fetching {rest}...[/dim]")
+    staged = installer.stage(
+        str(entry.get("source", "")), ref=entry.get("ref"), scope=entry.get("scope", "user"))
+    if isinstance(staged, installer.InstallResult):
+        console.print(f"[red]update failed:[/red] {staged.message}")
+        return CommandResult()
+    from ziro.plugins.consent import render_consent_manifest
+
+    console.print(render_consent_manifest(staged.manifest))
+    session.pending_plugin_install = staged
+    console.print("[dim]/plugins confirm [safe] to apply · /plugins cancel[/dim]")
+    return CommandResult()
+
+
+def _plugins_remove(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    from ziro.plugins import installer
+
+    if not rest:
+        console.print("[yellow]Usage: /plugins remove <id>[/yellow]")
+        return CommandResult()
+    if installer.remove(rest):
+        console.print(f"[green]removed[/green] {rest}.")
+        session.pending_coro = _plugin_hotload_coro(session, console)
+    else:
+        console.print(f"[yellow]Not installed: {rest}[/yellow]")
+    return CommandResult()
+
+
+def _plugins_info(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    from ziro.core import trust
+    from ziro.plugins import discovery
+    from ziro.plugins.consent import build_consent_manifest, render_consent_manifest
+
+    if not rest:
+        console.print("[yellow]Usage: /plugins info <id>[/yellow]")
+        return CommandResult()
+    plugin = next((p for p in discovery.get_registry().plugins() if p.id == rest), None)
+    if plugin is None:
+        console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+        return CommandResult()
+    console.print(render_consent_manifest(build_consent_manifest(plugin)))
+    base = discovery._plugin_dir(plugin)
+    if base is not None and plugin.components:
+        trusted = trust.is_plugin_trusted(plugin.id, base)
+        if any(g.kind in {"shell_exec", "process_spawn", "permission_widen"}
+               for c in plugin.components for g in c.grants):
+            console.print(
+                f"[dim]trust: {'trusted' if trusted else 'UNTRUSTED (dangerous parts inert)'}[/dim]")
+    return CommandResult()
+
+
+def _plugins_marketplace(session: ChatSession, rest: str, console: Console) -> CommandResult:
+    """/plugins marketplace add|list|remove|search — the F35 marketplace registry."""
+    from ziro.plugins import marketplace
+
+    op, _, r2 = rest.partition(" ")
+    op = op.strip().lower()
+    r2 = r2.strip()
+
+    if op == "add":
+        name, _, src = r2.partition(" ")
+        src, _, ref = src.strip().partition(" ")
+        if not name.strip() or not src:
+            console.print("[yellow]Usage: /plugins marketplace add <name> <git-url|path> [ref][/yellow]")
+            return CommandResult()
+        marketplace.add_marketplace(name.strip(), src, ref.strip() or None)
+        console.print(f"[green]added marketplace[/green] {name.strip()} -> {src}")
+        return CommandResult()
+    if op == "remove":
+        if marketplace.remove_marketplace(r2):
+            console.print(f"[green]removed marketplace[/green] {r2}")
+        else:
+            console.print(f"[yellow]No such marketplace: {r2}[/yellow]")
+        return CommandResult()
+    if op == "search":
+        if not r2:
+            console.print("[yellow]Usage: /plugins marketplace search <query>[/yellow]")
+            return CommandResult()
+        console.print(f"[dim]searching marketplaces for '{r2}'...[/dim]")
+        hits = marketplace.search(r2)
+        if not hits:
+            console.print("[dim]no matches.[/dim]")
+            return CommandResult()
+        for h in hits:
+            desc = f"  [dim]{h.description}[/dim]" if h.description else ""
+            console.print(f"  [cyan]{h.marketplace}:{h.name}[/cyan]{desc}")
+        console.print("[dim]/plugins install <marketplace>:<plugin> to install.[/dim]")
+        return CommandResult()
+
+    # list (default)
+    markets = marketplace.list_marketplaces()
+    if not markets:
+        console.print(
+            "[dim]No marketplaces. /plugins marketplace add <name> <git-url|path>.[/dim]")
+        return CommandResult()
+    console.print(f"[bold]Marketplaces ({len(markets)}):[/bold]")
+    for name, entry in sorted(markets.items()):
+        ref = f" @ {entry.get('ref')}" if entry.get("ref") else ""
+        console.print(f"  [cyan]{name}[/cyan]  [dim]{entry.get('source', '')}{ref}[/dim]")
+    console.print("[dim]/plugins marketplace search <q> · add|remove <name> …[/dim]")
+    return CommandResult()
+
+
+def _plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/plugins — the single plugin command (alias /plugin).
+
+    - ``/plugins`` (or ``list``) — installed plugins: id, version, component counts,
+      grants (! shell_exec/process_spawn), enabled glyph.
+    - ``/plugins install <git-url|path> [ref]`` — stage a fetch, show the consent
+      manifest; ``/plugins confirm [safe]`` or ``/plugins cancel`` completes it.
+    - ``/plugins update|remove|info <id>`` · ``enable|disable <id>`` · ``reload``.
+
+    Mutations hot-load live (skills reindex + MCP connect/disconnect via
+    ``session.pending_coro``) — no restart. ``enable``/``disable`` write a
+    per-thread override (this thread only); the global default
+    (``~/.ziro/plugins_state.json``) is untouched — set it out-of-band via
+    ``ziro plugin enable|disable``."""
+    from ziro.plugins import discovery
+
+    sub, _, rest = arg.partition(" ")
+    sub = sub.strip().lower()
+    rest = rest.strip()
+
+    if sub in ("marketplace", "market", "mkt"):
+        return _plugins_marketplace(session, rest, console)
+    if sub == "install":
+        return _plugins_install(session, rest, console)
+    if sub in ("confirm", "trust", "yes"):
+        return _plugins_confirm(session, rest, console)
+    if sub == "cancel":
+        return _plugins_cancel(session, console)
+    if sub == "update":
+        return _plugins_update(session, rest, console)
+    if sub == "remove":
+        return _plugins_remove(session, rest, console)
+    if sub == "info":
+        return _plugins_info(session, rest, console)
+    if sub == "reload":
+        return _reload_plugins(session, "", console)
+    if sub in ("enable", "disable"):
+        if not rest:
+            console.print("[yellow]Usage: /plugins enable|disable <id>[/yellow]")
+            return CommandResult()
+        want = sub == "enable"
+        # Thread-scoped: write an override for THIS thread only; the global default
+        # (plugins_state.json) is untouched — set it out-of-band via `ziro plugin …`.
+        known = any(p.id == rest for p in discovery.get_registry().plugins())
+        if not known:
+            console.print(f"[yellow]No such plugin: {rest}[/yellow]")
+            return CommandResult()
+        from ziro_cli.commands.prompt_macros import _session_gate, plugin_gate_denies
+
+        gate = _session_gate(session)
+        if want and plugin_gate_denies(rest, gate):
+            # Refuse loudly (plugin-config): policy denies it, so writing a thread
+            # override would be a lie — the seams would ignore it anyway.
+            console.print(
+                f"[red]Plugin '{rest}' is denied by this project's plugin policy "
+                f"(plugin_config.yaml).[/red] [dim]No thread override written.[/dim]"
+            )
+            return CommandResult()
+        from ziro.state.threads_index import set_thread_plugin
+
+        set_thread_plugin(session.thread_id, rest, want)
+        console.print(f"[green]{sub}d[/green] {rest} [dim]for this thread.[/dim]")
+        session.pending_coro = _plugin_hotload_coro(session, console)
+        return CommandResult()
+
+    _render_plugin_list(console)
+    return CommandResult()
+
+
+def _reload_plugins(session: ChatSession, arg: str, console: Console) -> CommandResult:
+    """/reload-plugins (also /plugins reload): re-scan disk (native ziro dirs +
+    imported Claude-Code plugins) into a fresh registry, then hot-load (skills
+    reindex + MCP reconcile) so a disk-side change surfaces without a restart."""
+    from ziro.plugins import discovery
+
+    try:
+        plugins = discovery.reload_registry().plugins()
+    except Exception as exc:  # noqa: BLE001 — a bad plugin dir must not wedge the UI
+        console.print(f"[red]plugin reload failed:[/red] {exc}")
+        return CommandResult()
+    n_enabled = sum(1 for p in plugins if p.enabled)
+    console.print(f"[green]OK - {len(plugins)} plugins ({n_enabled} enabled).[/green]")
+    session.pending_coro = _plugin_hotload_coro(session, console)
+    return CommandResult()
+
+
+def register_builtins(registry: CommandRegistry) -> None:
+    registry.register(
+        Command("help", "List commands.", _help, usage="/help", aliases=("h",),
+                category="control")
+    )
+    registry.register(
+        Command("agent", "Switch agent (rebuilds the session).", _agent,
+                usage="/agent [id]", category="session")
+    )
+    registry.register(
+        Command("thread", "Browse / resume / start / delete threads.", _thread,
+                usage="/thread [n|id|new|delete <n|id>]", aliases=("threads", "resume"),
+                category="session")
+    )
+    registry.register(
+        Command("new", "Start a fresh thread (same agent/model).", _new,
+                usage="/new", interactive_only=True, category="session")
+    )
+    registry.register(
+        Command("user", "List users / switch user (fresh thread).", _user,
+                usage="/user [id]", category="session")
+    )
+    registry.register(
+        Command("model", "Switch the model (rebuilds the llm).", _model,
+                usage="/model [id]", category="config")
+    )
+    registry.register(
+        Command("settings", "Edit API key / model / langfuse / database.", _settings,
+                usage="/settings", category="config")
+    )
+    registry.register(
+        Command("think", "Set reasoning effort (high|medium|low|off).", _think,
+                usage="/think <high|medium|low|off>", category="config")
+    )
+    registry.register(
+        Command("mode", "Show / switch the agent's execution mode.", _mode,
+                usage="/mode [name]", interactive_only=True, category="config")
+    )
+    registry.register(
+        Command("voice", "Toggle push-to-talk voice I/O.", _voice,
+                usage="/voice [on|off]", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("img", "Removed: reference files inline with @path.", _img_removed,
+                usage="/img", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("mcp", "Show MCP servers (TUI: open the control panel).", _mcp,
+                usage="/mcp [server]", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("sidebar", "Toggle the side pane (todos / tools / plugins).",
+                _sidebar, usage="/sidebar", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("capability", "List / add / remove a capability.", _capability,
+                usage="/capability [list|add <id>|remove <id>]", aliases=("cap",),
+                category="tools")
+    )
+    registry.register(
+        Command("skills", "Show the skills the agent can use (TUI: popup).", _skills,
+                usage="/skills", interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("reload-skills", "Re-index skills across project + global roots.",
+                _reload_skills, usage="/reload-skills", category="tools")
+    )
+    registry.register(
+        Command("memory", "Show, search or forget memory (or show the path).",
+                _memory, usage="/memory [search <q>|show <id>|forget <id>|path]",
+                interactive_only=True, category="tools")
+    )
+    registry.register(
+        Command("scratch", "List / clear the thread's tmp:// scratch files (or show the path).",
+                _scratch, usage="/scratch [clear|path]", interactive_only=True,
+                category="tools")
+    )
+    registry.register(
+        Command("tasks", "List running background tasks (bg shells + subagents).",
+                _tasks, usage="/tasks", category="tools")
+    )
+    registry.register(
+        Command("plugins", "List plugins; install / enable / disable / marketplace.",
+                _plugins, aliases=("plugin",),
+                usage="/plugins [install|enable|disable|…]",
+                category="tools")
+    )
+    registry.register(
+        Command("reload-plugins", "Re-scan plugins from disk.", _reload_plugins,
+                usage="/reload-plugins", category="tools")
+    )
+    registry.register(
+        Command("stop", "Stop the turn that is currently running.", _stop,
+                usage="/stop", aliases=("halt",), category="control")
+    )
+    registry.register(
+        Command("save", "Save the transcript to a file.", _save, usage="/save [path]",
+                category="transcript")
+    )
+    registry.register(
+        Command("quit", "Exit the session.", _quit, usage="/quit",
+                aliases=("exit", "q"), category="control")
+    )

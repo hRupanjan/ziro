@@ -2,7 +2,7 @@
   "name": "ziro",
   "version": "0.0.0",
   "private": true,
-  "description": "Ziro monorepo — JS/TS applications. The Python engine lives in packages/ziro-core and app/ under the uv workspace.",
+  "description": "Ziro monorepo — JS/TS applications. The Python engine lives in packages/ziro-core and the CLI in packages/ziro-cli under the uv workspace.",
   "packageManager": "pnpm@10.34.1",
   "engines": {
     "node": ">=20"
@@ -19,6 +19,19 @@
     "turbo": "^2.5.6"
   },
   "pnpm": {
+    "overrides": {
+      "@modelcontextprotocol/sdk": "^1.31.0",
+      "adm-zip": "^0.6.1",
+      "axios": "^1.20.0",
+      "basic-ftp": "^6.2.1",
+      "fflate": "^0.8.3",
+      "js-yaml@4": "^4.3.2",
+      "katex": "^0.18.2",
+      "postcss-selector-parser": "^7.1.6",
+      "proxy-addr": "^2.0.8",
+      "qs": "^6.16.0",
+      "sharp": "^0.35.5"
+    },
     "onlyBuiltDependencies": [
       "esbuild",
       "sharp"

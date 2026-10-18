@@ -86,7 +86,7 @@ target_tokens  = floor(usable_input_budget * target_pct)    # low-water
 A percentage of the window guards against **overflow**, but on a very large window (e.g. `google/gemini-2.5-flash-lite` is ~1M tokens) 75% is ~750k tokens — compaction would almost never fire, and every long turn re-pays for the full history. That re-introduces the *cost/latency* failure mode this plan also targets. To cap both, the effective trigger is:
 
 ```
-effective_trigger = min(trigger_tokens, absolute_trigger_cap)   # cap is optional (null disables it)
+effective_trigger = min(trigger_tokens, absolute_trigger_cap)   # cap is optional (null disables it); the target scales by the same ratio
 ```
 
 Set `absolute_trigger_cap` when you want cost control independent of window size; leave it `null` to use pure percentage.
@@ -137,7 +137,7 @@ START → input_guard ─[allowed]─► compaction ─► agent ─[tool_calls?
               └─[blocked]──────────────────────────────────────────────────────────► END
 ```
 
-- **`compaction` node** runs once per user turn, between `input_guard` and `agent`. It token-counts the **whole request** (system + summary + bound schemas + messages); if under `trigger_tokens` it is a near-free no-op (count only). If over, it summarizes + emits removals + writes the new running summary to state. When `enabled: false`, the node is either not added to the graph or short-circuits to `{}` on the first line — today's behavior is preserved exactly.
+- **`compaction` node** runs at turn entry, between `input_guard` and `agent`, and after any tool round that pushed the request over the trigger (routed by `needs_compaction`; the latest human message is pinned). It token-counts the **whole request** (system + summary + bound schemas + messages); if under `trigger_tokens` it is a near-free no-op (count only). If over, it summarizes + emits removals + writes the new running summary to state. When `enabled: false`, the node is either not added to the graph or short-circuits to `{}` on the first line — today's behavior is preserved exactly.
 - **`agent` node** injects `state["running_summary"]` into the system prompt (alongside memories) so the condensed history is always in context.
 - **Empty-reply guard (`reprompt` / `reply_fallback`)** — the agent router treats an AIMessage with no tool calls *and* no visible text (e.g. a reasoning-only turn, the `test-42` failure) as empty: it routes to `reprompt` (appends a nudge, loops back to `agent`) up to `MAX_EMPTY_REPROMPTS` times, then to `reply_fallback` (serves a non-blank message). The retry count is a self-resetting trailing-streak over `messages` — no state field — so a genuine new user turn always starts fresh. This is the belt-and-suspenders complement to the model-aware output budget: even if a model still returns thinking-only, the user never receives a blank reply.
 
@@ -186,7 +186,7 @@ app/compaction/
   tokenizer.py     # count_tokens(messages, model) + count_request_tokens(system, schemas, messages) — tokenizer w/ heuristic fallback
   summarizer.py    # make_summarizer(summary_llm, cfg) -> running-summary runnable (clean, tool-free LLM)
   node.py          # make_compaction_node(...); pick_split(); boundary helpers
-app/agents/<agent_id>/compaction_policy.yaml   # enabled flag, trigger_pct/target_pct, headroom, window override, keep_recent, summary model, strategy
+ziro/agents/<agent_id>/compaction_policy.yaml   # enabled flag, trigger_pct/target_pct, headroom, window override, keep_recent, summary model, strategy
 app/graph/state.py     # + running_summary, last_compaction_index
 app/graph/nodes.py     # agent_node injects running_summary into system prompt
 app/graph/graph.py     # add compaction node + edges (input_guard|START → compaction → agent); route allowed branch to compaction
@@ -353,7 +353,7 @@ if summary:
 
 Identical mechanism to memory injection — the summary rides in the system prompt, outside the trimmable `messages` window.
 
-## Config — `app/agents/<agent_id>/compaction_policy.yaml`
+## Config — `ziro/agents/<agent_id>/compaction_policy.yaml`
 
 ```yaml
 enabled: true               # master flag — false fully bypasses compaction

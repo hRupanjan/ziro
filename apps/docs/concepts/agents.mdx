@@ -101,8 +101,8 @@ The `meta` section's `model` field sets the model id for that agent. It flows th
 `model: null`, to use the provider's env default.
 
 ```bash
-python -m app.cli.manage_agents set-model researcher anthropic/claude-sonnet-4
-python -m app.cli.manage_agents set-model researcher none   # clear the pin
+python -m ziro_cli.cli.manage_agents set-model researcher anthropic/claude-sonnet-4
+python -m ziro_cli.cli.manage_agents set-model researcher none   # clear the pin
 ```
 
 The `meta` section's `provider` field selects the LLM provider for that agent:
@@ -134,16 +134,16 @@ The `meta` section's `enabled` flag controls whether an agent is selectable. A d
 agent is hidden from the picker and rejected if requested with `--agent`.
 
 ```bash
-python -m app.cli.manage_agents list
-python -m app.cli.manage_agents enable researcher
-python -m app.cli.manage_agents disable analyst
+python -m ziro_cli.cli.manage_agents list
+python -m ziro_cli.cli.manage_agents enable researcher
+python -m ziro_cli.cli.manage_agents disable analyst
 ```
 
 `packages/ziro-core/src/ziro/agents/registry.yaml` holds only `default`, the agent used when none is
 named. If the default agent is disabled, the first enabled agent is used instead.
 
 ```bash
-python -m app.cli.manage_agents set-default researcher
+python -m ziro_cli.cli.manage_agents set-default researcher
 ```
 
 ## Config resolution order
@@ -190,8 +190,8 @@ flavour never loses or cross-contaminates memory. A config with no flavour
 
 ```bash
 ziro                                              # interactive picker
-python -m app.main --user alice --agent coder     # explicit
-python -m app.cli.chat_once --user alice --agent researcher --message "..."
+python -m ziro_cli.main --user alice --agent coder     # explicit
+python -m ziro_cli.cli.chat_once --user alice --agent researcher --message "..."
 ```
 
 In-chat, `/agent` lists the agents available in the active flavour and switches
@@ -200,9 +200,9 @@ in place, keeping the same thread and history.
 ## Managing agents
 
 ```bash
-python -m app.cli.manage_agents add my_agent --name "My Agent"
-python -m app.cli.manage_agents add my_agent --name "My Agent" --template researcher
-python -m app.cli.manage_agents remove my_agent
+python -m ziro_cli.cli.manage_agents add my_agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents add my_agent --name "My Agent" --template researcher
+python -m ziro_cli.cli.manage_agents remove my_agent
 ```
 
 `add` seeds the config files from the default agent, or from `--template <id>`.

@@ -34,7 +34,7 @@ if _ISOLATE:
 # Silent Confident AI upload: no browser tab per run (explicit env value wins).
 os.environ.setdefault("CONFIDENT_OPEN_BROWSER", "false")
 
-from cascade import JudgeFn, score_case  # noqa: E402
+from cascade import JudgeFn, Trajectory, score_case  # noqa: E402
 from goldens import load_goldens  # noqa: E402
 from trace_recover import recover_turns  # noqa: E402
 
@@ -212,9 +212,15 @@ async def _score() -> int:
             emit(name, None, "error", f"driver status {row['status']}", inp=first_input)
             failures += 1
             continue
-        trajs = await recover_turns(row["thread_id"])
+        trajs: list[Trajectory] | None = []
+        for tid in _threads_of(row):
+            part = await recover_turns(tid)
+            if part is None:
+                trajs = None
+                emit(name, None, "error", f"thread {tid} not in checkpointer", inp=first_input)
+                break
+            trajs = [*(trajs or []), *part]
         if trajs is None:
-            emit(name, None, "error", f"thread {row['thread_id']} not in checkpointer", inp=first_input)
             failures += 1
             continue
         g_turns: list[dict] = g.get("turns") or [g]
@@ -269,6 +275,12 @@ async def _score() -> int:
     print(f"report -> {report}")
     _upload(dataset, results)
     return 1 if failures else 0
+
+
+def _threads_of(row: dict) -> list[str]:
+    """The row's thread ids in turn order: a `new_thread` turn starts another."""
+    tids = [t["thread_id"] for t in row["turns"] if t.get("thread_id")]
+    return list(dict.fromkeys(tids)) or [row["thread_id"]]
 
 
 def main() -> None:

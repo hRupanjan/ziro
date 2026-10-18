@@ -101,8 +101,13 @@ def supports_parameter(model: str, parameter: str) -> bool:
     return parameter in {"max_completion_tokens", "temperature", "reasoning"}
 
 
-def supports_multimodal(model: str) -> bool:
-    return model.startswith(("gpt-4o", "gpt-4.1", "o3", "o4"))
+def input_modalities(model: str) -> frozenset[str]:
+    mods = {"text"}
+    if model.startswith(("gpt-4o", "gpt-4.1", "gpt-5", "o3", "o4")):
+        mods |= {"image", "file"}
+    if "audio" in model:
+        mods.add("audio")
+    return frozenset(mods)
 
 
 class OpenAICapabilities:
@@ -120,8 +125,8 @@ class OpenAICapabilities:
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
         return supports_parameter(model, parameter)
 
-    def supports_multimodal(self, model: str) -> bool | None:
-        return supports_multimodal(model)
+    def input_modalities(self, model: str) -> frozenset[str] | None:
+        return input_modalities(model)
 
 
 CAPABILITIES = OpenAICapabilities()

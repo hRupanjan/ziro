@@ -21,12 +21,11 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
-import glob as _glob  # aliased: grep's `glob` parameter would shadow the module
 import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import pathspec
 from langchain_core.runnables import RunnableConfig
@@ -34,6 +33,10 @@ from langchain_core.tools import InjectedToolArg, tool
 
 from ziro.core.paths import WORKSPACE_ROOT
 from ziro.fs.models import FsConfig
+from ziro.io.media import MEDIA_KINDS, classify, describe, format_size, skill_hint
+
+if TYPE_CHECKING:
+    from ziro.io.attachments import AttachmentConfig
 
 
 class _GitignoreOracle:
@@ -82,6 +85,96 @@ class _GitignoreOracle:
         return bool(include)
 
 
+_WINDOWS = os.name == "nt"
+
+
+def is_network_path(path: str) -> bool:
+    r"""A UNC or device-namespace path (``\\host\share``, ``//host/share``,
+    ``\\?\UNC\...``, ``\\?\GLOBALROOT\...``; only ``\\?\C:\``-style local
+    drives pass). On Windows,
+    even a stat of one opens an SMB session to that host and can leak the
+    user's NTLM hash, so every caller refuses it before touching the
+    filesystem. A mapped drive letter is the user's own choice and is not
+    refused."""
+    if not _WINDOWS:
+        return False
+    p = path.replace("/", "\\").upper()
+    # Device namespace (\\?\, \\.\, \??\, \Device\): allow only a plain local
+    # drive letter. An allowlist, so a form Windows reads but this check does
+    # not (GLOBALROOT\Device\Mup, Volume{...}) is refused, never let through.
+    for prefix in ("\\\\?\\", "\\\\.\\", "\\??\\"):
+        if p.startswith(prefix):
+            rest = p[len(prefix):]
+            local = len(rest) >= 3 and "A" <= rest[0] <= "Z" and rest[1:3] == ":\\"
+            # \\.\ paths are normalized, so ``..`` could climb past the drive
+            # (\\.\C:\..\UNC\host); refuse it in every device form.
+            return not local or ".." in rest.split("\\")
+    return p.startswith("\\\\") or p.startswith("\\DEVICE\\")
+
+
+def links_to_network(path: Path, _depth: int = 0) -> bool:
+    """A symlink or junction on the way to ``path`` points at a network path.
+    ``Path.resolve()`` would follow it and contact that host, so check each
+    component with ``readlink`` (which never follows) first. Local links are
+    followed here too, to catch a chain that ends on a share. Components that
+    make up the project root are skipped: the user chose to run there, even if
+    it is a link to a share."""
+    if not _WINDOWS or _depth > 40:
+        return _depth > 40
+    if is_network_path(str(path)):
+        return True  # never readlink a share: that contacts it like a stat
+    parts = Path(os.path.abspath(path)).parts
+    root = Path(os.path.abspath(WORKSPACE_ROOT)).parts
+    start = len(root) + 1 if parts[:len(root)] == root else 1
+    # ponytail: one readlink per component below the root on every fs call
+    # (tens of microseconds each); cache per path if it ever shows in profiles.
+    for i in range(start, len(parts) + 1):
+        prefix = Path(*parts[:i])
+        try:
+            link = os.readlink(prefix)
+        except (OSError, ValueError):
+            continue  # not a link, or missing
+        if is_network_path(link):
+            return True
+        nxt = Path(link) if Path(link).is_absolute() else prefix.parent / link
+        return links_to_network(nxt.joinpath(*parts[i:]), _depth + 1)
+    return False
+
+
+def entry_links_to_network(entry: Path) -> bool:
+    """For an entry a directory walk found (its parents already checked): it is
+    a link whose chain ends on a share. One ``readlink`` for a plain entry."""
+    if not _WINDOWS:
+        return False
+    try:
+        os.readlink(entry)
+    except (OSError, ValueError):
+        return False  # not a link
+    return links_to_network(entry)
+
+
+def _glob_match(pattern: str, rel: str) -> bool:
+    """``glob``-style match of a ``/``-separated relative path: ``*``, ``?`` and
+    ``[...]`` stay within one segment (``fnmatch``, case-insensitive on Windows
+    like ``glob``), ``**`` spans zero or more segments, dotfiles match
+    (``include_hidden``). The pattern comes from the model, so no hand-built
+    regex: ``fnmatch``'s own translation does not backtrack catastrophically,
+    and ``**`` is a dynamic-programming table, O(segments x segments)."""
+    segs = pattern.replace("\\", "/").split("/")
+    pat = [s for i, s in enumerate(segs) if not (s == "**" and i and segs[i - 1] == "**")]
+    path = rel.split("/")
+    # ok[j]: pat[:i] matches path[:j], for the current i.
+    ok = [True] + [False] * len(path)
+    for seg in pat:
+        if seg == "**":
+            for j in range(1, len(path) + 1):
+                ok[j] = ok[j] or ok[j - 1]
+        else:
+            ok = [False] + [ok[j - 1] and fnmatch.fnmatch(path[j - 1], seg)
+                            for j in range(1, len(path) + 1)]
+    return ok[-1]
+
+
 def _denied_component(target: Path, cfg: FsConfig) -> str | None:
     """Return the deny glob that a component of ``target`` (a parent dir name or
     the filename) matches, or None. Security backstop: refuses secrets, the
@@ -115,9 +208,13 @@ def _resolve(
             return None, "[refused: tmp:// needs a thread context]"
         return resolve_scratch_path(path, thread_id, workspace)
 
+    if is_network_path(path):
+        return None, f"[refused: network path: {path}]"
     root = WORKSPACE_ROOT.resolve()
     candidate = Path(path)
     target = candidate if candidate.is_absolute() else root / candidate
+    if links_to_network(target):
+        return None, f"[refused: network path: {path}]"
     target = target.resolve()
     if cfg.confine:
         try:
@@ -127,6 +224,26 @@ def _resolve(
     if (pat := _denied_component(target, cfg)) is not None:
         return None, f"[refused: sensitive path (matched deny rule '{pat}'): {path}]"
     return target, ""
+
+
+def resolve_project_path(path: str, cfg: FsConfig) -> tuple[Path | None, str]:
+    """Public, thread-free ``_resolve`` for user-initiated references: project
+    confinement, deny rules, symlink resolution. ``tmp://`` is not accepted."""
+    return _resolve(path, cfg)
+
+
+def is_denied(target: Path, cfg: FsConfig) -> bool:
+    return _denied_component(target, cfg) is not None
+
+
+def is_gitignored(target: Path, cfg: FsConfig) -> bool:
+    """True when ``target`` (file or directory) is gitignored. A directory is
+    tested through a child path so dir-only patterns (``build/``) match."""
+    if not cfg.respect_gitignore:
+        return False
+    oracle = _GitignoreOracle(WORKSPACE_ROOT.resolve())
+    probe = target / "_" if target.is_dir() else target
+    return oracle.ignored(probe)
 
 
 def _missing_file(path: str, target: Path, cfg: FsConfig) -> str:
@@ -139,7 +256,7 @@ def _missing_file(path: str, target: Path, cfg: FsConfig) -> str:
     try:
         names = sorted(
             c.name for c in parent.iterdir()
-            if c.is_file() and _denied_component(c, cfg) is None
+            if not entry_links_to_network(c) and c.is_file() and _denied_component(c, cfg) is None
         )
     except OSError:  # unreadable dir or entry (e.g. WinError 1920): plain miss
         return msg
@@ -166,23 +283,38 @@ def _looks_binary(data: bytes) -> bool:
     return b"\x00" in data
 
 
-def make_fs_tools(cfg: FsConfig) -> list:
+_BOM = "﻿"
+
+
+def _uses_crlf(text: str) -> bool:
+    """True when most line breaks in ``text`` are CRLF (a Windows checkout)."""
+    crlf = text.count("\r\n")
+    return crlf > 0 and crlf >= text.count("\n") - crlf
+
+
+def _match_eol(existing: str, incoming: str) -> str:
+    """Give ``incoming`` the line endings and BOM of the file it replaces.
+    The model sees and writes LF (read_file splits lines), so a CRLF file
+    rewritten verbatim would churn every line in the diff."""
+    if _uses_crlf(existing) and "\r\n" not in incoming:
+        incoming = incoming.replace("\n", "\r\n")
+    if existing.startswith(_BOM) and not incoming.startswith(_BOM):
+        incoming = _BOM + incoming
+    return incoming
+
+
+def make_fs_tools(cfg: FsConfig, attach_cfg: AttachmentConfig | None = None) -> list:
     """Build the cross-platform fs tools (read_file, grep, glob_files) bound to ``cfg``."""
+    from ziro.io.attachments import AttachmentConfig, media_block
+
+    acfg = attach_cfg or AttachmentConfig()
 
     def _gitignore() -> _GitignoreOracle | None:
         return _GitignoreOracle(WORKSPACE_ROOT.resolve()) if cfg.respect_gitignore else None
 
-    @tool
-    def read_file(
-        path: str,
-        offset: int | None = None,
-        limit: int | None = None,
-        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    def _read_text(
+        path: str, offset: int | None, limit: int | None, config: RunnableConfig | None
     ) -> str:
-        """Read a UTF-8 text file from the project and return numbered lines
-        (``lineno\\tline``). ``offset`` is the 1-based first line (default 1);
-        ``limit`` caps the number of lines returned. Use to inspect source,
-        configs, or docs by path relative to the project root."""
         tid, ws = _turn_ctx(config)
         target, reason = _resolve(path, cfg, tid, ws)
         if target is None:
@@ -194,7 +326,7 @@ def make_fs_tools(cfg: FsConfig) -> list:
             return f"[refused: gitignored file (listable, not readable): {path}]"
         raw = target.read_bytes()[: cfg.max_read_bytes]
         if _looks_binary(raw[:1024]):
-            return f"[binary file not shown: {path}]"
+            return f"[binary file: {path}]"
         text = raw.decode("utf-8", "replace")
         lines = text.splitlines()
         start = max(1, offset or 1)
@@ -210,6 +342,43 @@ def make_fs_tools(cfg: FsConfig) -> list:
         if not numbered:
             return f"[empty file: {path}]"
         return numbered
+
+    @tool(response_format="content_and_artifact")
+    def read_file(
+        path: str,
+        offset: int | None = None,
+        limit: int | None = None,
+        config: Annotated[RunnableConfig, InjectedToolArg] = None,  # type: ignore[assignment]  # langchain injects RunnableConfig only when annotated exactly RunnableConfig (not Optional); None default for direct .invoke() calls
+    ) -> tuple[str, dict[str, object] | None]:
+        """Read a file from the project. Text files return numbered lines
+        (``lineno\tline``); ``offset`` is the 1-based first line (default 1),
+        ``limit`` caps the lines returned. Images, audio, video and PDFs are
+        attached for you to see when your model accepts them. Paths are relative
+        to the project root."""
+        tid, ws = _turn_ctx(config)
+        target, _reason = _resolve(path, cfg, tid, ws)
+        if target is None or not target.is_file():
+            return _read_text(path, offset, limit, config), None
+        gi = _gitignore()
+        if gi is not None and gi.ignored(target):
+            return _read_text(path, offset, limit, config), None
+        kind = classify(target)
+        if kind in MEDIA_KINDS:
+            if not acfg.enabled:
+                return f"[{kind} file: {path}; attachments are disabled for this agent]", None
+            if not tid:
+                return f"[{kind} file: {path}; media needs a thread context]", None
+            root = WORKSPACE_ROOT.resolve()
+            name = target.relative_to(root).as_posix() if target.is_relative_to(root) else path
+            block, note = media_block(target, name, kind, tid, acfg)
+            if block is None:
+                return f"[{note}]", None
+            return f"[{describe(block)}, attached below]", block
+        if kind == "binary":
+            hint = skill_hint(target.name)
+            tail = f" Use the {hint} skill to read it." if hint else ""
+            return f"[binary file: {path}, {format_size(target.stat().st_size)}.{tail}]", None
+        return _read_text(path, offset, limit, config), None
 
     @tool
     def grep(
@@ -250,18 +419,28 @@ def make_fs_tools(cfg: FsConfig) -> list:
                     yield base
                 return
             for dirpath, dirnames, filenames in os.walk(base):
+                # os.walk descends junctions on Windows; never into a share.
                 dirnames[:] = [
                     d
                     for d in dirnames
                     if d not in cfg.ignore_dirs and d not in _deny
+                    and not entry_links_to_network(Path(dirpath) / d)
                 ]
                 for fn in filenames:
                     if glob and not fnmatch.fnmatch(fn, glob):
                         continue
                     fp = Path(dirpath) / fn
-                    if _denied_component(fp, cfg) is not None:
+                    if entry_links_to_network(fp):
+                        continue  # resolve() would contact the share
+                    try:
+                        real = fp.resolve()  # read_bytes follows symlinks: check the target too
+                    except OSError:
+                        continue
+                    if cfg.confine and not real.is_relative_to(root):
+                        continue
+                    if _denied_component(fp, cfg) is not None or _denied_component(real, cfg) is not None:
                         continue  # never read secrets / policy / git
-                    if gi is not None and gi.ignored(fp):
+                    if gi is not None and (gi.ignored(fp) or gi.ignored(real)):
                         continue  # gitignored → skipped by grep (never read)
                     yield fp
 
@@ -276,7 +455,8 @@ def make_fs_tools(cfg: FsConfig) -> list:
                 continue
             if _looks_binary(data[:1024]):
                 continue
-            rel = fp.resolve().relative_to(root).as_posix()
+            real = fp.resolve()
+            rel = (real.relative_to(root) if real.is_relative_to(root) else real).as_posix()
             n = 0
             for i, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
                 if rx.search(line):
@@ -324,25 +504,45 @@ def make_fs_tools(cfg: FsConfig) -> list:
         root = WORKSPACE_ROOT.resolve()
         # Gitignored files remain listable here (by design); only the sensitive
         # denylist (secrets / policy / git internals) is hidden from listings.
-        # stdlib glob, not Path.glob: on 3.11 Path.glob only survives
-        # PermissionError, so one unreadable entry (a WSL symlink such as
-        # .venv-linux/lib64 on Windows raises WinError 1920) aborted the whole
-        # search. glob's scanner skips any OSError. include_hidden keeps the
-        # dotfile listing Path.glob gave. Unlike 3.11 Path.glob, glob's ``**``
-        # follows symlinked dirs, and an absolute pattern ignores root_dir, so
-        # anything resolving outside the project root is dropped.
-        matches: list[tuple[Path, float]] = []
-        for rel in _glob.glob(pattern, root_dir=base, recursive=True, include_hidden=True):
-            p = base / rel
+        # Our own walk, not stdlib glob or Path.glob: neither can be stopped
+        # from descending a junction or symlink to a share (on Windows that
+        # contacts the host), and 3.11 Path.glob aborted on one unreadable entry
+        # (WinError 1920 on a WSL symlink). os.walk skips OSError entries.
+        # Symlinked dirs are followed like glob's ``**`` did, but only while
+        # they stay inside the project root, and each real dir once.
+        if Path(pattern).is_absolute():
             try:
-                real = p.resolve()
-                if not p.is_file() or not real.is_relative_to(root):
+                pattern = Path(pattern).relative_to(base).as_posix()
+            except ValueError:
+                return f"[no files matching {pattern!r}]"
+        matches: list[tuple[Path, float]] = []
+        seen: set[str] = set()
+        for dirpath, dirnames, filenames in os.walk(base, followlinks=True):
+            here = Path(dirpath)
+            keep = []
+            for d in dirnames:
+                sub = here / d
+                if d in cfg.ignore_dirs or entry_links_to_network(sub):
+                    continue  # same pruning grep does; never into a share
+                real_dir = os.path.realpath(sub)
+                if real_dir in seen or not Path(real_dir).is_relative_to(root):
+                    continue  # link cycle, or a link out of the project
+                seen.add(real_dir)
+                keep.append(d)
+            dirnames[:] = keep
+            for fn in filenames:
+                p = here / fn
+                if not _glob_match(pattern, p.relative_to(base).as_posix()) or entry_links_to_network(p):
                     continue
-                mtime = p.stat().st_mtime
-            except OSError:
-                continue
-            if _denied_component(p, cfg) is None and _denied_component(real, cfg) is None:
-                matches.append((real, mtime))
+                try:
+                    real = p.resolve()
+                    if not p.is_file() or not real.is_relative_to(root):
+                        continue
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    continue
+                if _denied_component(p, cfg) is None and _denied_component(real, cfg) is None:
+                    matches.append((real, mtime))
         matches.sort(key=lambda m: m[1], reverse=True)
         rels = [
             real.relative_to(root).as_posix()
@@ -397,6 +597,11 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
             return f"[error: path is a directory: {path}]"
         if target.exists() and not overwrite:
             return f"[refused: file exists (overwrite=False): {path}]"
+        if target.is_file():
+            try:
+                content = _match_eol(target.read_bytes().decode("utf-8"), content)
+            except (OSError, UnicodeDecodeError):
+                pass  # unreadable or non-UTF-8 old file: write content as given
         data = content.encode("utf-8")
         if len(data) > cfg.max_write_bytes:
             return (
@@ -451,8 +656,18 @@ def make_fs_write_tools(cfg: FsConfig) -> list:
         raw = target.read_bytes()
         if _looks_binary(raw[:1024]):
             return f"[refused: binary file: {path}]"
-        text = raw.decode("utf-8", "replace")
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            # A lossy decode would rewrite every undecodable byte as U+FFFD.
+            return f"[refused: not valid UTF-8, editing would corrupt it: {path}]"
         occurrences = text.count(old)
+        if occurrences == 0 and "\r\n" in text and "\n" in old and "\r\n" not in old:
+            # read_file shows CRLF files with LF breaks, so a multi-line `old`
+            # copied from it carries LF. Match it in the file's own endings.
+            old = old.replace("\n", "\r\n")
+            new = new.replace("\r\n", "\n").replace("\n", "\r\n")
+            occurrences = text.count(old)
         if occurrences == 0:
             return f"[error: `old` not found in {path}]"
         if count == 1 and occurrences > 1:

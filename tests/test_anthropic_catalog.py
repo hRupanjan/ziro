@@ -36,4 +36,4 @@ def test_capabilities_delegate():
     caps = cat.AnthropicCapabilities()
     assert caps.context_length("claude-sonnet-5") == 200_000
     assert caps.max_completion_tokens("claude-sonnet-5") == 64_000
-    assert caps.supports_multimodal("claude-sonnet-5") is True
+    assert "image" in caps.input_modalities("claude-sonnet-5")

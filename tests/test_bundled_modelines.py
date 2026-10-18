@@ -14,7 +14,7 @@ PUBLISHED = ROOT / "apps" / "web" / "public" / "schemas" / "v1"
 _ROOTS = (
     "packages/ziro-core/src/ziro/agents/",
     "packages/ziro-core/src/ziro/flavours/",
-    "app/tui/themes/",
+    "packages/ziro-cli/src/ziro_cli/tui/themes/",
     ".ziro/",
 )
 
@@ -27,7 +27,7 @@ def _tracked() -> list[str]:
 
 
 def _expected(rel: str) -> str | None:
-    return "theme" if rel.startswith("app/tui/themes/") else schema_for(Path(rel))
+    return "theme" if rel.startswith("packages/ziro-cli/src/ziro_cli/tui/themes/") else schema_for(Path(rel))
 
 
 def test_bundled_set_is_found() -> None:

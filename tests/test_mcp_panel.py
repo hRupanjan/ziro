@@ -114,14 +114,14 @@ def make_submit(record: list) -> Any:
 
 def _styles_path() -> str:
     from pathlib import Path
-    import app.tui.app as tui_app
+    import ziro_cli.tui.app as tui_app
     return str(Path(tui_app.__file__).with_name("styles.tcss"))
 
 
 def _make_host_app(manager: StubManager, submit: Any):
     from textual.app import App, ComposeResult
 
-    from app.tui.mcp_panel import McpPanel
+    from ziro_cli.tui.mcp_panel import McpPanel
 
     class Host(App):
         CSS_PATH = _styles_path()
@@ -154,7 +154,7 @@ def _detail_text(app) -> str:
 
 
 def _panel(app):
-    from app.tui.mcp_panel import McpPanel
+    from ziro_cli.tui.mcp_panel import McpPanel
     return app.screen if isinstance(app.screen, McpPanel) else app.query_one(McpPanel)
 
 
@@ -212,7 +212,7 @@ async def test_table_is_focused_on_mount():
 
 async def test_enter_opens_tools_modal_with_specs():
     from ziro.tools.mcp_models import ServerStatus, ToolSpec
-    from app.tui.mcp_panel import McpPanel, McpToolsModal
+    from ziro_cli.tui.mcp_panel import McpPanel, McpToolsModal
 
     st = ServerStatus(
         name="alpha", state="connected", transport="stdio", tool_count=1,
@@ -245,7 +245,7 @@ async def test_enter_opens_tools_modal_with_specs():
 async def test_tools_modal_falls_back_to_bare_names_without_specs():
     """A connected server with no tool_specs (per-call fetch path / stub) still
     peeks its qualified tool names rather than showing nothing."""
-    from app.tui.mcp_panel import McpToolsModal
+    from ziro_cli.tui.mcp_panel import McpToolsModal
 
     mgr = make_manager(alpha=_up("alpha", 2))  # _up sets tools, not tool_specs
     app = _make_host_app(mgr, make_submit([]))
@@ -263,7 +263,7 @@ async def test_enter_key_on_focused_table_opens_modal():
     """Pressing Enter (DataTable consumes it as RowSelected) must still open the
     peek modal — the panel handles RowSelected, not just the screen binding."""
     from ziro.tools.mcp_models import ServerStatus, ToolSpec
-    from app.tui.mcp_panel import McpToolsModal
+    from ziro_cli.tui.mcp_panel import McpToolsModal
 
     st = ServerStatus(
         name="alpha", state="connected", tool_count=1, tools=["alpha:search"],
@@ -282,8 +282,8 @@ async def test_app_check_action_lets_arrows_through_to_modal():
     """The priority Up/Down suggestion bindings must yield to a modal so the panel's
     table receives arrow keys (root cause of the no-traversal bug)."""
     from tests.test_tui import _FakeRunner
-    from app.tui.app import ZiroTUI
-    from app.tui.mcp_panel import McpPanel
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.mcp_panel import McpPanel
 
     runner = _FakeRunner()
     runner.mcp_manager = make_manager(alpha=_up("alpha"))  # type: ignore[attr-defined]
@@ -293,7 +293,7 @@ async def test_app_check_action_lets_arrows_through_to_modal():
         # no modal + the suggestion popup showing → suggestion nav enabled (Up/Down
         # move the highlight). (Popup hidden correctly returns False so arrows reach
         # the input — see test_up_arrow_moves_cursor_between_lines_when_no_popup.)
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         app.query_one(CommandSuggestions).update_for("/a")
         assert app.check_action("suggest_move", (1,)) is True
@@ -306,7 +306,7 @@ async def test_app_check_action_lets_arrows_through_to_modal():
 
 
 async def test_enter_on_disconnected_row_opens_no_modal():
-    from app.tui.mcp_panel import McpPanel
+    from ziro_cli.tui.mcp_panel import McpPanel
     mgr = make_manager(beta=_down("beta"))
     app = _make_host_app(mgr, make_submit([]))
     async with app.run_test() as pilot:
@@ -438,7 +438,7 @@ async def test_close_button_dismisses_panel():
     app = _make_host_app(mgr, make_submit([]))
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.mcp_panel import McpPanel
+        from ziro_cli.tui.mcp_panel import McpPanel
         assert isinstance(app.screen, McpPanel)
         from textual.widgets import Button
         app.screen.query_one("#mcp-close", Button).press()
@@ -453,8 +453,8 @@ async def test_close_button_dismisses_panel():
 
 async def test_tui_open_mcp_pushes_panel():
     from tests.test_tui import _FakeRunner
-    from app.tui.app import ZiroTUI
-    from app.tui.mcp_panel import McpPanel
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.mcp_panel import McpPanel
 
     runner = _FakeRunner()
     runner.mcp_manager = make_manager(alpha=_up("alpha"))  # type: ignore[attr-defined]
@@ -470,9 +470,9 @@ async def test_tui_open_mcp_pushes_panel():
 
 async def test_tui_mcp_without_manager_shows_notice():
     from tests.test_tui import _FakeRunner
-    from app.tui.app import ZiroTUI
-    from app.tui.mcp_panel import McpPanel
-    from app.tui.widgets import TranscriptLog
+    from ziro_cli.tui.app import ZiroTUI
+    from ziro_cli.tui.mcp_panel import McpPanel
+    from ziro_cli.tui.widgets import TranscriptLog
 
     runner = _FakeRunner()  # no mcp_manager attribute set → None
     app = ZiroTUI(runner)
@@ -521,7 +521,7 @@ class FakeConsole:
 
 
 def test_repl_mcp_prints_status_table():
-    from app.commands.builtins import _mcp
+    from ziro_cli.commands.builtins import _mcp
 
     mgr = make_manager(
         alpha=_up("alpha", 2),
@@ -538,7 +538,7 @@ def test_repl_mcp_prints_status_table():
 
 
 def test_repl_mcp_server_arg_lists_tools():
-    from app.commands.builtins import _mcp
+    from ziro_cli.commands.builtins import _mcp
 
     mgr = make_manager(alpha=_up("alpha", 2))
     s = _repl_session(mgr)
@@ -549,7 +549,7 @@ def test_repl_mcp_server_arg_lists_tools():
 
 
 def test_repl_mcp_unknown_server_reported():
-    from app.commands.builtins import _mcp
+    from ziro_cli.commands.builtins import _mcp
 
     mgr = make_manager(alpha=_up("alpha"))
     s = _repl_session(mgr)
@@ -559,7 +559,7 @@ def test_repl_mcp_unknown_server_reported():
 
 
 def test_repl_mcp_no_manager_notice():
-    from app.commands.builtins import _mcp
+    from ziro_cli.commands.builtins import _mcp
 
     s = _repl_session(None)
     con = FakeConsole()
@@ -568,7 +568,7 @@ def test_repl_mcp_no_manager_notice():
 
 
 def test_repl_mcp_empty_config_notice():
-    from app.commands.builtins import _mcp
+    from ziro_cli.commands.builtins import _mcp
 
     s = _repl_session(make_manager())  # no servers
     con = FakeConsole()
@@ -578,7 +578,7 @@ def test_repl_mcp_empty_config_notice():
 
 def test_repl_mcp_makes_no_graph_invoke():
     """The /mcp REPL handler must never invoke the graph (no model turn)."""
-    from app.commands.builtins import _mcp
+    from ziro_cli.commands.builtins import _mcp
 
     invoked: dict[str, bool] = {}
 
@@ -599,8 +599,8 @@ def test_repl_mcp_makes_no_graph_invoke():
 
 
 def test_mcp_command_registered_and_in_help():
-    from app.commands.registry import CommandRegistry
-    from app.commands.builtins import register_builtins
+    from ziro_cli.commands.registry import CommandRegistry
+    from ziro_cli.commands.builtins import register_builtins
 
     r = CommandRegistry()
     register_builtins(r)
@@ -616,7 +616,7 @@ def test_mcp_command_registered_and_in_help():
 async def test_oauth_prompt_modal_renders_uri_and_code_and_dismisses():
     from textual.app import App, ComposeResult
 
-    from app.tui.mcp_panel import OAuthPromptModal
+    from ziro_cli.tui.mcp_panel import OAuthPromptModal
 
     class Host(App):
         CSS_PATH = _styles_path()
@@ -645,7 +645,7 @@ def test_mcp_panel_module_has_no_token_or_registry_code():
     """F17 contains no PKCE/token/registry mutation — the panel only renders +
     drives the manager API."""
     from pathlib import Path
-    import app.tui.mcp_panel as m
+    import ziro_cli.tui.mcp_panel as m
 
     src = Path(m.__file__).read_text(encoding="utf-8")
     lowered = src.lower()

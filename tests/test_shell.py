@@ -232,6 +232,11 @@ def _registry_with_shell(enabled: bool):
 
             return MemoryConfig()
 
+        def load_attachment_config(self):
+            from ziro.io.attachments import AttachmentConfig
+
+            return AttachmentConfig()
+
         def load_shell_config(self):
             return ShellConfig(enabled=enabled)
 

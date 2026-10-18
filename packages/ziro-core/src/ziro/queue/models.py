@@ -41,6 +41,12 @@ class QueuedJob(BaseModel):
     # A legacy stored job lacking the key loads as None (pydantic default), so the
     # store round-trip stays backward-compatible.
     flavour: str | None = None
+    workspace: str | None = None
+    # Host jobs (3.2): the process-local binding handle minted at submit. A job
+    # with one runs on that binding's profile/llm/libraries; a recovered job whose
+    # handle is gone (process restart) fails explicitly. Old records lacking the
+    # key load as None (config job), so the store round-trip stays compatible.
+    host_handle: str | None = None
     status: JobStatus = JobStatus.QUEUED
     created_at: str  # iso8601 utc
     started_at: str | None = None
@@ -48,6 +54,7 @@ class QueuedJob(BaseModel):
     result: str | None = None  # the agent reply (extract_text of the tail)
     error: str | None = None
     interrupts: list[dict] = Field(default_factory=list)  # auto-resolved (chat_once parity)
+    notices: list[str] = Field(default_factory=list)  # @ref / media notices for the turn
 
     def to_value(self) -> dict:
         """``store.put`` payload (mirrors ``MemoryRecord.to_value``)."""

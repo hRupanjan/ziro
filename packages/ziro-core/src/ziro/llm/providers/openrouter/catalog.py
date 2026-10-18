@@ -235,29 +235,16 @@ def supports_parameter(model: str | None, parameter: str) -> bool | None:
     return parameter in spec.supported_parameters
 
 
-def supports_multimodal(model: str | None) -> bool | None:
-    """Whether ``model`` accepts image input.
-
-    Returns ``None`` when the model is unknown (catalog miss / offline) so callers
-    stay permissive — same convention as ``supports_parameter``: we'd rather attempt
-    a multimodal request the provider may accept than silently strip the image.
-
-    OpenRouter advertises multimodality two ways depending on the catalog entry: an
-    ``"image_url"`` request param in ``supported_parameters``, and ``"image"`` in
-    ``architecture.input_modalities``. We treat either as a definitive ``True``, a
-    populated modality list without ``"image"`` as a definitive ``False`` (text-only),
-    and anything we can't verify as ``None``.
-    """
+def input_modalities(model: str | None) -> frozenset[str] | None:
+    """Catalog ``architecture.input_modalities``; an ``image_url`` request param
+    also implies image. ``None`` when the model is unknown or undescribed."""
     spec = get_model_spec(model)
     if spec is None:
         return None
-    if "image_url" in spec.supported_parameters or "image" in spec.input_modalities:
-        return True
-    if spec.input_modalities:
-        # Catalog described the modalities and image is not among them → text-only.
-        return False
-    # Sparsely-described entry (no modality info, no image param) → stay permissive.
-    return None
+    mods = set(spec.input_modalities)
+    if "image_url" in spec.supported_parameters:
+        mods.add("image")
+    return frozenset(mods) or None
 
 
 def reset_cache() -> None:
@@ -284,8 +271,8 @@ class OpenRouterCapabilities:
     def supports_parameter(self, model: str, parameter: str) -> bool | None:
         return supports_parameter(model, parameter)
 
-    def supports_multimodal(self, model: str) -> bool | None:
-        return supports_multimodal(model)
+    def input_modalities(self, model: str) -> frozenset[str] | None:
+        return input_modalities(model)
 
 
 CAPABILITIES = OpenRouterCapabilities()

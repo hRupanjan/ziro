@@ -98,10 +98,11 @@ auto-revokes trust until you confirm again. A plugin cannot be trusted once and
 then quietly changed underneath you.
 
 <Warning>
-  Dangerous grants are **force-inert** under `ZIRO_STRICT_SECURITY`, and in any
-  headless run. A background job or a `-p` one-shot has no human at the keyboard
-  to consent, so it fails closed. This is threaded through the TUI runner (when
-  not interactive) and the background worker pool (always).
+  Dangerous grants are **force-inert** under `ZIRO_STRICT_SECURITY`, and in every
+  background job: an unattended job runs with nobody watching, so it fails
+  closed. A `-p` one-shot behaves like the TUI: it honors the trust you already
+  recorded for the plugin's exact content, and an untrusted plugin's dangerous
+  parts stay inert there as they do in the TUI.
 </Warning>
 
 Revoking is symmetric: remove the plugin, or disable it, and its hooks and stdio

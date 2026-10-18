@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.cli.plugin import run
+from ziro_cli.cli.plugin import run
 
 
 def _local_plugin(root: Path, name="mp", *, dangerous=False) -> Path:

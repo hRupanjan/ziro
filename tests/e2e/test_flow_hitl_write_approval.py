@@ -24,7 +24,7 @@ from harness import (  # type: ignore[import-not-found]  # sibling module, on sy
     fetch_observations,
     poll_file,
     requires_langfuse,
-    requires_shelluse,
+    requires_tuitest,
 )
 
 # The modal appears only AFTER the model's cold tool-discovery (search_tools + load_tools,
@@ -32,7 +32,7 @@ from harness import (  # type: ignore[import-not-found]  # sibling module, on sy
 MODAL_MS = "180000"
 
 
-@requires_shelluse
+@requires_tuitest
 @requires_langfuse
 def test_write_approval_modal_deny_then_approve(ziro_iso, ws):
     tui = ziro_iso(agent="default", flavour="chat")

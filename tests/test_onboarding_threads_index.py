@@ -16,7 +16,7 @@ def ws(tmp_path, monkeypatch):
 
 
 def test_record_turn_upserts_and_titles_once(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "  Plan   my week please, it is a long one truly  ")
     entry = ti.load_index()["u1_default_aaaa0001"]
@@ -32,7 +32,7 @@ def test_record_turn_upserts_and_titles_once(ws):
 def test_title_from_content_uses_plugin_tag(ws):
     from langchain_core.messages import HumanMessage
 
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     tagged = HumanMessage(
         content="[Context: ...]\n\nRalph Loop Command — Execute the setup script ...",
@@ -50,14 +50,14 @@ def test_title_from_content_uses_plugin_tag(ws):
 
 
 def test_namespaced_threads_never_indexed(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("t1::sub::scout::1", "u1", "scout", "child run")
     assert ti.load_index() == {}
 
 
 def test_threads_for_filters_and_sorts(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
     ti.record_turn("u2_default_bbbb0002", "u2", "default", "two")
@@ -71,14 +71,14 @@ def test_threads_for_filters_and_sorts(ws):
 # --------------------------------------------------------------------------- #
 
 def test_record_turn_writes_flavour(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "hello", flavour="chat")
     assert ti.load_index()["u1_default_aaaa0001"]["flavour"] == "chat"
 
 
 def test_record_turn_defaults_flavour_to_none(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "hello")
     entry = ti.load_index()["u1_default_aaaa0001"]
@@ -86,7 +86,7 @@ def test_record_turn_defaults_flavour_to_none(ws):
 
 
 def test_threads_for_filters_by_flavour(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "one", flavour="chat")
     ti.record_turn("u1_researcher_bbbb0002", "u1", "researcher", "two", flavour="research")
@@ -107,7 +107,7 @@ def test_threads_for_filters_by_flavour(ws):
 # --------------------------------------------------------------------------- #
 
 def test_migrate_legacy_index_renames_to_bak_once(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     # A pre-flavour-core index: record_turn with NO flavour is still tagged
     # with an explicit ``"flavour": None`` key by the current code, so simulate
@@ -137,7 +137,7 @@ def test_migrate_legacy_index_renames_to_bak_once(ws):
 
 
 def test_migrate_legacy_index_noop_when_no_index(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti._migrate_legacy_index()  # no threads.json yet → silent no-op
     assert not ti.index_path().with_suffix(".json.pre-flavour.bak").is_file()
@@ -148,7 +148,7 @@ def test_backfill_if_missing_migrates_legacy_index_first(ws):
     seed-from-checkpoints logic, so a pre-flavour index is archived (never
     silently mixed into the flavour-scoped world) even with no checkpoints.db
     to reseed from."""
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
     from ziro.state.fileio import atomic_write_json
 
     atomic_write_json(ti.index_path(), {
@@ -174,7 +174,7 @@ def test_title_from_multimodal_content(ws):
 
 def test_backfill_from_sqlite_checkpoints(ws):
     from ziro.core.paths import resolve_workspace_data_dir
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     db_dir = resolve_workspace_data_dir()
     db_dir.mkdir(parents=True, exist_ok=True)
@@ -231,7 +231,7 @@ def test_run_turn_records_thread(ws, monkeypatch):
     from langchain_core.messages import AIMessage, HumanMessage
 
     from ziro.runtime.runner import TurnRunner
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     runner = TurnRunner.__new__(TurnRunner)  # no engine build — stub what run_turn touches
     runner.user_id = "u1"
@@ -261,7 +261,7 @@ def test_run_turn_records_thread(ws, monkeypatch):
 
 
 def test_set_title_upgrades_fallback_only(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u_default_aaaa0001", "u", "default", "raw first message text")
     assert ti.load_index()["u_default_aaaa0001"]["title_source"] == "fallback"
@@ -273,7 +273,7 @@ def test_set_title_upgrades_fallback_only(ws):
 
 
 def test_set_title_rejects_empty_and_missing(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     assert not ti.set_title("nope", "Title")
     ti.record_turn("u_default_bbbb0002", "u", "default", "hello")
@@ -282,7 +282,7 @@ def test_set_title_rejects_empty_and_missing(ws):
 
 
 def test_set_title_caps_sixty(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u_default_cccc0003", "u", "default", "hi")
     assert ti.set_title("u_default_cccc0003", "x" * 100)
@@ -294,13 +294,13 @@ def test_set_title_caps_sixty(ws):
 # --------------------------------------------------------------------------- #
 
 def test_owner_agent_removed(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     assert not hasattr(ti, "owner_agent")
 
 
 def test_no_dangling_memory_scope_or_owner_agent_references():
-    """Grep-style guard: neither name may appear anywhere under app/ any more —
+    """Grep-style guard: neither name may appear anywhere under ziro_cli/ any more —
     flavour keying supersedes the N2 mechanism entirely."""
     import re
 
@@ -308,7 +308,7 @@ def test_no_dangling_memory_scope_or_owner_agent_references():
 
     pattern = re.compile(r"memory_scope|owner_agent")
     hits: list[str] = []
-    for path in (PACKAGE_ROOT / "app").rglob("*.py"):
+    for path in (PACKAGE_ROOT / "packages" / "ziro-cli" / "src" / "ziro_cli").rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         if pattern.search(text):
             hits.append(str(path))
@@ -320,7 +320,7 @@ def test_no_dangling_memory_scope_or_owner_agent_references():
 # --------------------------------------------------------------------------- #
 
 def test_delete_entry_removes_and_reports_existed(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_aaaa0001", "u1", "default", "one")
     ti.record_turn("u1_default_bbbb0002", "u1", "default", "two")
@@ -332,7 +332,7 @@ def test_delete_entry_removes_and_reports_existed(ws):
 
 
 def test_delete_entry_missing_returns_false_no_raise(ws):
-    from app.onboarding import threads_index as ti
+    from ziro_cli.onboarding import threads_index as ti
 
     ti.record_turn("u1_default_bbbb0002", "u1", "default", "two")
     assert ti.delete_entry("missing") is False

@@ -63,20 +63,18 @@ def test_scratch_over_cap_refused(tmp_path: Path):
     assert "scratch" in out.lower() and "exceed" in out.lower()
 
 
-def _reimport(*names: str):
+def _reimport(monkeypatch, *names: str):
     """Force a truly fresh re-exec of ``names`` (dependency-first order) so a
     changed env var is picked up in the recomputed module-level constants.
-
-    Plain ``importlib.reload()`` is not reliable here: ``app/__init__.py``'s
-    ``_ZiroAliasFinder`` (any ``import app.<moved>`` elsewhere in the same test
-    process, e.g. ``tests/test_app_alias.py``) rebinds the *same* shared
-    ``ziro.<moved>`` module object's ``__spec__``/``__loader__`` to its own
-    no-op ``exec_module``; once that has happened, ``reload()`` on the ``ziro.*``
-    name silently does nothing. Dropping the module from ``sys.modules`` and
-    re-importing goes through the normal loader instead, sidestepping that.
+    Teardown puts the original module objects back (in sys.modules and on the
+    parent package): other modules keep the originals, so a leftover copy would
+    make later dotted-path monkeypatches miss them.
     """
     for name in names:
-        sys.modules.pop(name, None)
+        parent, _, child = name.rpartition(".")
+        if parent in sys.modules and hasattr(sys.modules[parent], child):
+            monkeypatch.setattr(sys.modules[parent], child, getattr(sys.modules[parent], child))
+        monkeypatch.delitem(sys.modules, name, raising=False)
     return [importlib.import_module(name) for name in names]
 
 
@@ -84,11 +82,9 @@ def test_workspace_path_still_works(tmp_path: Path, monkeypatch):
     # A normal (non-tmp://) path resolves against the workspace root as before.
     monkeypatch.setenv("ZIRO_WORKSPACE", str(tmp_path))
 
-    paths, fstools = _reimport("ziro.core.paths", "ziro.fs.tools")
+    paths, fstools = _reimport(monkeypatch, "ziro.core.paths", "ziro.fs.tools")
     fc = fstools.FsConfig()
     (tmp_path / "real.txt").write_text("data", encoding="utf-8")
     read = {t.name: t for t in fstools.make_fs_tools(fc)}["read_file"]
     cfg = RunnableConfig(configurable={"thread_id": "t1", "workspace": str(tmp_path)})
     assert "data" in read.invoke({"path": "real.txt"}, config=cfg)
-    monkeypatch.delenv("ZIRO_WORKSPACE", raising=False)
-    _reimport("ziro.core.paths", "ziro.fs.tools")

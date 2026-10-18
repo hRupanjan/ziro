@@ -1,4 +1,4 @@
-"""Tests for the F12 Textual TUI (``app/tui/``).
+"""Tests for the F12 Textual TUI (``ziro_cli/tui/``).
 
 Offline + headless via Textual's ``run_test()`` harness (no real terminal). A
 *fake* runner (not a real :class:`TurnRunner`) drives the app so there is no LLM
@@ -20,9 +20,9 @@ from typing import Any
 from ziro.runtime.runner import TurnResult
 from ziro.graph.interrupts import InterruptKind, InterruptRequest, InterruptResponse
 from ziro.modes.models import ModeSpec, ModesConfig
-from app.tui.app import ZiroTUI
-from app.tui.modals import ApprovalModal
-from app.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
+from ziro_cli.tui.app import ZiroTUI
+from ziro_cli.tui.modals import ApprovalModal
+from ziro_cli.tui.widgets import ChatInput, SidePane, StatusFooter, TranscriptLog
 
 
 def _default_modes_config() -> ModesConfig:
@@ -164,7 +164,8 @@ class _FakeRunner:
             return True
         return False
 
-    def make_human(self, text: str, attach: Any) -> tuple[_FakeHuman, list]:
+    def make_human(self, text: str, attach: Any, *, outside_media: bool = False) -> tuple[_FakeHuman, list]:
+        self.outside_media = outside_media
         return _FakeHuman(text), []
 
     async def run_turn(self, human, *, renderer, on_event=None) -> TurnResult:
@@ -253,7 +254,7 @@ class _HistoryRunner(_FakeRunner):
 
 
 async def test_app_mounts_core_widgets(monkeypatch):
-    from app.tui import widgets as W
+    from ziro_cli.tui import widgets as W
 
     # thread id in the footer is an opt-in pref (default off) — turn it on to
     # exercise the full session-line contract this test checks.
@@ -265,7 +266,7 @@ async def test_app_mounts_core_widgets(monkeypatch):
         app.query_one(TranscriptLog)
         app.query_one(SidePane)
         app.query_one(StatusFooter)
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         app.query_one(ChatInput)
         # footer carries the session line
@@ -281,7 +282,7 @@ async def test_footer_and_header_show_meta_name():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import HeaderBar
+        from ziro_cli.tui.widgets import HeaderBar
 
         footer = app.query_one(StatusFooter)
         header = app.query_one(HeaderBar)
@@ -294,7 +295,7 @@ async def test_footer_shows_provider_header_omits_model():
     """The active LLM model + provider render in the StatusFooter. The two-stage
     HeaderBar deliberately omits them (they'd only duplicate the footer) — its
     upper row is identity only (ZIRO · version · flavour › agent)."""
-    from app.tui.widgets import HeaderBar
+    from ziro_cli.tui.widgets import HeaderBar
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="claude-sonnet-5", provider="anthropic")
@@ -311,7 +312,7 @@ async def test_footer_shows_provider_header_omits_model():
 
 async def test_header_and_footer_omit_provider_when_falsy():
     """A missing/falsy provider renders exactly as before — no stray ``()``."""
-    from app.tui.widgets import HeaderBar
+    from ziro_cli.tui.widgets import HeaderBar
 
     hb = HeaderBar()
     hb.set_session(agent="researcher", model="claude-sonnet-5", provider=None)
@@ -388,7 +389,7 @@ async def test_submitting_input_runs_turn_and_paints_reply():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         inp = app.query_one(ChatInput)
         inp.value = "hello agent"
@@ -399,6 +400,7 @@ async def test_submitting_input_runs_turn_and_paints_reply():
 
         # the turn ran once
         assert len(runner.runs) == 1
+        assert runner.outside_media is True  # typed by the local user
         # the state event updated the side pane
         side = app.query_one(SidePane)
         assert "do X" in side.last_text
@@ -408,7 +410,7 @@ async def test_submitting_input_runs_turn_and_paints_reply():
 async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
     """A plugin prompt-macro runs under '#': it expands its template into a user
     message and drives a normal turn (via runner.pending_human)."""
-    from app.commands.prompt_macros import make_prompt_command
+    from ziro_cli.commands.prompt_macros import make_prompt_command
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
@@ -419,7 +421,7 @@ async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
         assert app.commands is not None
         app.commands.register(make_prompt_command("mp:greet", "Hi $ARGUMENTS", "greeter", "mp/mp"))
 
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         inp = app.query_one(ChatInput)
         inp.value = "#mp:greet there"
@@ -435,7 +437,7 @@ async def test_prompt_macro_command_expands_and_runs_turn(monkeypatch):
 async def test_plugin_command_single_enter_and_labeled(monkeypatch):
     """A fully-typed '#' plugin command fires on the FIRST Enter (even with the
     suggestion popup open) and is labeled in the transcript, not dumped raw."""
-    from app.commands.prompt_macros import make_prompt_command
+    from ziro_cli.commands.prompt_macros import make_prompt_command
     from ziro.plugins import discovery
 
     monkeypatch.setattr(discovery, "effective_active_ids", lambda tid, gate=None: {"mp/mp"})
@@ -445,7 +447,7 @@ async def test_plugin_command_single_enter_and_labeled(monkeypatch):
         await pilot.pause()
         assert app.commands is not None
         app.commands.register(make_prompt_command("mp:go", "DO IT", "go", "mp/mp"))
-        from app.tui.widgets import ChatInput, CommandSuggestions, TranscriptLog
+        from ziro_cli.tui.widgets import ChatInput, CommandSuggestions, TranscriptLog
 
         inp = app.query_one(ChatInput)
         sug = app.query_one(CommandSuggestions)
@@ -466,7 +468,7 @@ async def test_plugin_command_single_enter_and_labeled(monkeypatch):
 
 
 async def test_slash_plugin_command_redirects_in_tui():
-    from app.commands.prompt_macros import make_prompt_command
+    from ziro_cli.commands.prompt_macros import make_prompt_command
 
     runner = _FakeRunner(reply="ok")
     app = ZiroTUI(runner)
@@ -474,7 +476,7 @@ async def test_slash_plugin_command_redirects_in_tui():
         await pilot.pause()
         assert app.commands is not None
         app.commands.register(make_prompt_command("mp:greet", "Hi", "greeter", "mp/mp"))
-        from app.tui.widgets import ChatInput, TranscriptLog
+        from ziro_cli.tui.widgets import ChatInput, TranscriptLog
 
         inp = app.query_one(ChatInput)
         inp.value = "/mp:greet"
@@ -615,7 +617,7 @@ async def test_pageup_scrolls_transcript_even_while_busy():
         assert log._at_bottom()
 
         # Start a long (hanging) turn so the app is busy.
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         app.query_one(ChatInput).value = "hang please"
         await pilot.press("enter")
@@ -692,7 +694,7 @@ async def test_popup_open_then_modal_keeps_control():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         sug = app.query_one(CommandSuggestions)
         inp = app.query_one(ChatInput)
@@ -716,7 +718,7 @@ async def test_popup_open_then_modal_keeps_control():
 
         from textual.widgets import Button
 
-        from app.tui.modals import ApprovalModal
+        from ziro_cli.tui.modals import ApprovalModal
 
         for _ in range(20):
             if isinstance(app.screen, ApprovalModal) and isinstance(app.focused, Button):
@@ -809,7 +811,7 @@ async def test_scroll_binding_disabled_under_modal():
         await pilot.pause()
         # No modal → scroll binding active.
         assert app.check_action("scroll_transcript", ("pageup",)) is True
-        from app.tui.skills_panel import SkillsModal
+        from ziro_cli.tui.skills_panel import SkillsModal
 
         app.push_screen(SkillsModal([]))
         await pilot.pause()
@@ -917,7 +919,7 @@ async def test_working_indicator_toggles_display():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import WorkingIndicator
+        from ziro_cli.tui.widgets import WorkingIndicator
 
         wi = app.query_one(WorkingIndicator)
         assert wi.display is False  # idle by default
@@ -932,7 +934,7 @@ async def test_busy_change_keeps_the_started_label():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import WorkingIndicator
+        from ziro_cli.tui.widgets import WorkingIndicator
 
         wi = app.query_one(WorkingIndicator)
         wi.start("Agent working…  ·  Ctrl+S to stop")
@@ -945,9 +947,9 @@ async def test_slash_suggestions_show_and_tab_completes():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         inp = app.query_one(ChatInput)
         sug = app.query_one(CommandSuggestions)
@@ -975,12 +977,12 @@ async def test_slash_suggestions_show_and_tab_completes():
 
 
 async def test_hash_palette_shows_plugin_commands_grouped():
-    from app.commands.registry import Command
+    from ziro_cli.commands.registry import Command
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         assert app.commands is not None
         app.commands.register(
@@ -1007,12 +1009,12 @@ async def test_hash_palette_windows_and_scrolls_with_many_commands():
     """Many plugin commands across plugins: the '#' palette must stay bounded
     (rows + injected headers fit the box, so it never clips) and expose a '↓ N more'
     scroll affordance + arrow navigation to reach commands past the first window."""
-    from app.commands.registry import Command
+    from ziro_cli.commands.registry import Command
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         assert app.commands is not None
         # 24 commands across 6 plugins (4 each) → far more than fits one window.
@@ -1041,12 +1043,12 @@ async def test_hash_palette_windows_and_scrolls_with_many_commands():
 
 
 async def test_slash_palette_excludes_plugin_commands():
-    from app.commands.registry import Command
+    from ziro_cli.commands.registry import Command
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         assert app.commands is not None
         app.commands.register(
@@ -1064,7 +1066,7 @@ async def test_suggestions_arg_mode_and_arrow_navigation():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         sug = app.query_one(CommandSuggestions)
 
@@ -1097,7 +1099,7 @@ async def test_agent_suggestions_show_names_insert_ids():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         sug = app.query_one(CommandSuggestions)
         sug.update_for("/agent ")
@@ -1119,7 +1121,7 @@ async def test_down_arrow_key_moves_selection():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         sug = app.query_one(CommandSuggestions)
         sug.update_for("/agent ")  # arg mode, multiple agents
@@ -1139,7 +1141,7 @@ async def test_long_arg_list_scrolls_past_window(monkeypatch):
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         sug = app.query_one(CommandSuggestions)
         sug.update_for("/model ")
@@ -1169,7 +1171,7 @@ async def test_model_arg_mode_uses_catalog(monkeypatch):
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import CommandSuggestions
+        from ziro_cli.tui.widgets import CommandSuggestions
 
         sug = app.query_one(CommandSuggestions)
         sug.update_for("/model anthropic")
@@ -1181,7 +1183,7 @@ async def test_help_command_lists_without_running_a_turn():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         inp = app.query_one(ChatInput)
         inp.focus()
@@ -1197,7 +1199,7 @@ async def test_skills_modal_box_is_centered_on_screen():
     render flush top-left. Its CSS (#skills-panel) only centers CONTENT inside
     the box; nothing ever centered the box itself on the screen. A wide
     terminal makes an off-center box obvious."""
-    from app.tui.skills_panel import SkillsModal
+    from ziro_cli.tui.skills_panel import SkillsModal
 
     app = ZiroTUI(_FakeRunner())
     async with app.run_test(size=(120, 40)) as pilot:
@@ -1226,7 +1228,7 @@ async def test_skills_command_opens_popup(monkeypatch):
         handled = await app._handle_command("/skills")
         assert handled is True
         await pilot.pause()
-        from app.tui.skills_panel import SkillsModal
+        from ziro_cli.tui.skills_panel import SkillsModal
 
         assert isinstance(app.screen, SkillsModal)  # the popup is on top
         assert runner.runs == []                    # opening a popup is not a turn
@@ -1247,7 +1249,7 @@ async def test_skills_modal_close_button_dismisses(monkeypatch):
         await pilot.pause()
         from textual.widgets import Button
 
-        from app.tui.skills_panel import SkillsModal
+        from ziro_cli.tui.skills_panel import SkillsModal
 
         assert isinstance(app.screen, SkillsModal)
         btn = app.screen.query_one("#skills-close", Button)
@@ -1264,7 +1266,7 @@ async def test_ctrl_c_quits_from_a_pushed_screen():
     stop precedent) reaches quit from anywhere, e.g. the wizard's key section,
     which otherwise has no other way out. Quit is now a double-tap (a single
     Ctrl+C only warns); both presses must reach the app from the pushed screen."""
-    from app.tui.screens.wizard import WizardScreen
+    from ziro_cli.tui.screens.wizard import WizardScreen
 
     app = ZiroTUI(_FakeRunner())
     exited = {"n": 0}
@@ -1399,7 +1401,7 @@ async def test_turn_runs_on_background_graph_loop_and_paints():
         app = ZiroTUI(runner, graph_loop=loop)
         async with app.run_test() as pilot:
             await pilot.pause()
-            from app.tui.widgets import ChatInput
+            from ziro_cli.tui.widgets import ChatInput
 
             inp = app.query_one(ChatInput)
             inp.value = "hello"
@@ -1456,7 +1458,7 @@ async def test_cross_loop_approval_modal_shows_and_resolves():
 
             from textual.widgets import Button
 
-            from app.tui.modals import ApprovalModal
+            from ziro_cli.tui.modals import ApprovalModal
 
             for _ in range(100):  # the modal must actually mount on the UI loop
                 if isinstance(app.screen, ApprovalModal):
@@ -1500,7 +1502,7 @@ async def test_voice_command_reports_disabled():
 async def test_voice_disabled_offers_setup_screen():
     """B4: cfg.enabled False → VoiceSetupScreen (not a dead-end message),
     listing what the F21 capability manager reports as missing."""
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     runner = _FakeRunner()  # profile.voice_enabled = False
     app = ZiroTUI(runner)
@@ -1517,7 +1519,7 @@ async def test_voice_setup_accept_installs_and_turns_voice_on(monkeypatch):
     model missing) → setup screen appears; accepting runs the capability add
     (exactly once) and, once the retried build succeeds, turns voice ON."""
     import ziro.voice.pipeline as voice_pipeline
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     calls = {"n": 0}
     real_build = voice_pipeline.VoiceSession.build
@@ -1549,7 +1551,7 @@ async def test_voice_setup_accept_installs_and_turns_voice_on(monkeypatch):
 async def test_voice_setup_not_now_leaves_voice_off_and_skips_add():
     """B4: declining the setup screen never calls capability add and leaves
     voice off — "leave it" per the user report."""
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     runner = _FakeRunner()  # profile.voice_enabled = False
     app = ZiroTUI(runner)
@@ -1764,7 +1766,7 @@ async def test_ctrl_s_stops_an_inflight_turn():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         app.query_one(ChatInput).value = "hang please"
         await pilot.press("enter")
@@ -1791,7 +1793,7 @@ async def test_slash_stop_works_while_busy():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         inp = app.query_one(ChatInput)
         inp.value = "hang please"
@@ -1826,7 +1828,7 @@ async def test_popup_command_opens_while_busy(monkeypatch):
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         inp = app.query_one(ChatInput)
         inp.value = "hang please"
@@ -1845,7 +1847,7 @@ async def test_popup_command_opens_while_busy(monkeypatch):
         await pilot.press("enter")   # submits "/skills" on the first Enter
         await pilot.pause()
 
-        from app.tui.skills_panel import SkillsModal
+        from ziro_cli.tui.skills_panel import SkillsModal
 
         assert isinstance(app.screen, SkillsModal)  # popup opened mid-turn
         assert app._busy is True                    # the turn is still running underneath
@@ -1902,7 +1904,7 @@ async def test_settings_theme_edit_posts_theme_changed():
     callback posts ThemeChanged with the now-active palette. The retired
     /theme branch was the only prior poster, so without this a settings
     theme change leaves them stale."""
-    import app.tui.theme as theme_mod
+    import ziro_cli.tui.theme as theme_mod
 
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -1913,7 +1915,7 @@ async def test_settings_theme_edit_posts_theme_changed():
             handled = await app._handle_command("/settings")
             assert handled is True
             theme_mod.set_active("nord")  # as if the wizard theme section applied it
-            from app.tui.screens.wizard import SettingsResult
+            from ziro_cli.tui.screens.wizard import SettingsResult
 
             app.screen.dismiss(SettingsResult("theme", "openrouter"))
             await pilot.pause()
@@ -1930,7 +1932,7 @@ async def test_settings_footer_thread_edit_refreshes_footer(monkeypatch):
     rebuild. Mirrors test_settings_theme_edit_posts_theme_changed's shape — an
     "as if the wizard section applied it" step (toggling the pref, like
     theme_mod.set_active) followed by the SettingsResult dismiss."""
-    from app.tui import widgets as W
+    from ziro_cli.tui import widgets as W
 
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -1943,7 +1945,7 @@ async def test_settings_footer_thread_edit_refreshes_footer(monkeypatch):
 
         handled = await app._handle_command("/settings")
         assert handled is True
-        from app.tui.screens.wizard import SettingsResult
+        from ziro_cli.tui.screens.wizard import SettingsResult
 
         monkeypatch.setattr(W, "get_show_thread_in_footer", lambda: True, raising=False)
         app.screen.dismiss(SettingsResult("footer_thread_id", "openrouter"))
@@ -1982,10 +1984,10 @@ async def test_settings_provider_edit_calls_switch_provider_with_compatible_mode
 
         assert await app._handle_command("/settings") is True
         await pilot.pause()
-        from app.tui.screens.wizard import SettingsScreen
+        from ziro_cli.tui.screens.wizard import SettingsScreen
 
         assert isinstance(app.screen, SettingsScreen)
-        from app.tui.screens.wizard import SettingsResult
+        from ziro_cli.tui.screens.wizard import SettingsResult
 
         app.screen.dismiss(SettingsResult("provider", "anthropic"))
         await app.workers.wait_for_complete()
@@ -2028,10 +2030,10 @@ async def test_settings_model_edit_calls_switch_model_even_when_agent_pins_a_mod
 
         assert await app._handle_command("/settings") is True
         await pilot.pause()
-        from app.tui.screens.wizard import SettingsScreen
+        from ziro_cli.tui.screens.wizard import SettingsScreen
 
         assert isinstance(app.screen, SettingsScreen)
-        from app.tui.screens.wizard import SettingsResult
+        from ziro_cli.tui.screens.wizard import SettingsResult
 
         app.screen.dismiss(SettingsResult("model", "anthropic"))
         await app.workers.wait_for_complete()
@@ -2062,8 +2064,8 @@ async def test_settings_thread_user_open_instantly_when_busy(monkeypatch):
         await pilot.pause()
         app._busy = True
 
-        from app.tui.screens.pickers import ThreadPickerScreen, UserPickerScreen
-        from app.tui.screens.wizard import SettingsScreen
+        from ziro_cli.tui.screens.pickers import ThreadPickerScreen, UserPickerScreen
+        from ziro_cli.tui.screens.wizard import SettingsScreen
 
         assert await app._handle_command("/settings") is True
         await pilot.pause()
@@ -2106,7 +2108,7 @@ async def test_mid_busy_thread_pick_defers_then_applies_on_drain(monkeypatch):
 
         await app._handle_command("/thread")
         await pilot.pause()
-        from app.tui.screens.pickers import ThreadPickerScreen
+        from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
         assert isinstance(app.screen, ThreadPickerScreen)
         app.screen.dismiss("t-other")  # simulate picking the (only) row
@@ -2168,7 +2170,7 @@ async def test_mid_busy_user_pick_defers_then_applies_on_drain():
 
         await app._handle_command("/user")
         await pilot.pause()
-        from app.tui.screens.pickers import UserPickerScreen
+        from ziro_cli.tui.screens.pickers import UserPickerScreen
 
         assert isinstance(app.screen, UserPickerScreen)
         app.screen.dismiss("u2")
@@ -2198,7 +2200,7 @@ async def test_mid_busy_settings_key_rebind_defers_then_applies_on_drain():
 
         await app._handle_command("/settings")
         await pilot.pause()
-        from app.tui.screens.wizard import SettingsResult
+        from ziro_cli.tui.screens.wizard import SettingsResult
 
         app.screen.dismiss(SettingsResult("key", "openrouter"))
         await pilot.pause()
@@ -2240,7 +2242,7 @@ async def test_mid_busy_voice_install_defers_then_applies_on_drain(monkeypatch):
         await pilot.pause()
         await app._handle_command("/voice on")  # first build fails → offers setup
         await pilot.pause()
-        from app.tui.screens.voice_setup import VoiceSetupScreen
+        from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
         assert isinstance(app.screen, VoiceSetupScreen)
 
@@ -2268,7 +2270,7 @@ async def test_deferred_action_drains_automatically_at_turn_end():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.widgets import ChatInput
+        from ziro_cli.tui.widgets import ChatInput
 
         app.query_one(ChatInput).value = "hang please"
         await pilot.press("enter")
@@ -2279,7 +2281,7 @@ async def test_deferred_action_drains_automatically_at_turn_end():
         assert app._busy is True
 
         await app._handle_command("/settings")
-        from app.tui.screens.wizard import SettingsResult
+        from ziro_cli.tui.screens.wizard import SettingsResult
 
         app.screen.dismiss(SettingsResult("key", "openrouter"))
         await pilot.pause()
@@ -2354,7 +2356,7 @@ async def test_idle_thread_and_user_picks_apply_immediately_unchanged():
 
         await app._handle_command("/user")
         await pilot.pause()
-        from app.tui.screens.pickers import UserPickerScreen
+        from ziro_cli.tui.screens.pickers import UserPickerScreen
 
         assert isinstance(app.screen, UserPickerScreen)
         app.screen.dismiss("u2")
@@ -2427,12 +2429,12 @@ async def test_help_agent_model_capability_open_instantly_when_busy(monkeypatch)
         await pilot.pause()
         app._busy = True
 
-        from app.tui.screens.info_modals import (
+        from ziro_cli.tui.screens.info_modals import (
             CapabilityListModal,
             HelpModal,
             ModelPickerModal,
         )
-        from app.tui.screens.pickers import AgentPickerScreen
+        from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
         assert await app._handle_command("/help") is True
         await pilot.pause()
@@ -2471,7 +2473,7 @@ async def test_agent_type_ahead_suggestions_filter_to_active_flavour():
     suggestions didn't — they disagreed)."""
     from ziro.core.agent_profiles import get_flavour
     from ziro.core.flavour_runtime import set_active_flavour
-    from app.tui.widgets import CommandSuggestions
+    from ziro_cli.tui.widgets import CommandSuggestions
 
     set_active_flavour(get_flavour("research"))
     app = ZiroTUI(_FakeRunner())
@@ -2495,7 +2497,7 @@ async def test_help_modal_lists_grouped_commands_and_esc_closes():
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.info_modals import HelpModal
+        from ziro_cli.tui.screens.info_modals import HelpModal
 
         assert await app._handle_command("/help") is True
         await pilot.pause()
@@ -2516,7 +2518,7 @@ async def test_capability_modal_lists_id_summary_state_and_esc_closes():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.info_modals import CapabilityListModal
+        from ziro_cli.tui.screens.info_modals import CapabilityListModal
 
         assert await app._handle_command("/capability") is True
         await pilot.pause()
@@ -2540,7 +2542,7 @@ async def test_capability_modal_opens_even_with_a_bare_status_only_manager():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.info_modals import CapabilityListModal
+        from ziro_cli.tui.screens.info_modals import CapabilityListModal
 
         assert await app._handle_command("/capability") is True
         await pilot.pause()
@@ -2559,7 +2561,7 @@ async def test_tasks_opens_a_modal_instead_of_writing_to_the_transcript(monkeypa
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.info_modals import TasksModal
+        from ziro_cli.tui.screens.info_modals import TasksModal
         from textual.widgets import Static
 
         assert await app._handle_command("/tasks") is True
@@ -2583,7 +2585,7 @@ async def test_model_picker_filters_and_lists_catalog_ids(monkeypatch):
     app = ZiroTUI(_FakeRunner())
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.info_modals import ModelPickerModal
+        from ziro_cli.tui.screens.info_modals import ModelPickerModal
         from textual.widgets import OptionList
 
         assert await app._handle_command("/model") is True
@@ -2602,7 +2604,7 @@ async def test_agent_no_arg_opens_picker_and_pick_switches_when_idle():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.pickers import AgentPickerScreen
+        from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
         assert await app._handle_command("/agent") is True
         await pilot.pause()
@@ -2625,7 +2627,7 @@ async def test_model_no_arg_opens_picker_and_pick_switches_when_idle(monkeypatch
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.info_modals import ModelPickerModal
+        from ziro_cli.tui.screens.info_modals import ModelPickerModal
 
         assert await app._handle_command("/model") is True
         await pilot.pause()
@@ -2650,7 +2652,7 @@ async def test_mid_busy_agent_pick_defers_then_applies_on_drain():
 
         await app._handle_command("/agent")
         await pilot.pause()
-        from app.tui.screens.pickers import AgentPickerScreen
+        from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
         assert isinstance(app.screen, AgentPickerScreen)
         app.screen.dismiss("researcher")
@@ -2684,7 +2686,7 @@ async def test_mid_busy_model_pick_defers_then_applies_on_drain(monkeypatch):
 
         await app._handle_command("/model")
         await pilot.pause()
-        from app.tui.screens.info_modals import ModelPickerModal
+        from ziro_cli.tui.screens.info_modals import ModelPickerModal
 
         assert isinstance(app.screen, ModelPickerModal)
         app.screen.dismiss("openai/gpt-z")
@@ -2708,7 +2710,7 @@ async def test_mid_busy_model_pick_defers_then_applies_on_drain(monkeypatch):
 async def test_capability_and_model_and_agent_are_safe_while_busy():
     """Direct guard-set assertion: the new commands must join
     SAFE_WHILE_BUSY_COMMANDS, not just happen to work via some other path."""
-    from app.commands.builtins import is_safe_while_busy
+    from ziro_cli.commands.builtins import is_safe_while_busy
 
     for cmd in ("/agent", "/model", "/capability", "/cap"):
         assert is_safe_while_busy(cmd) is True
@@ -2887,7 +2889,7 @@ async def test_turn_error_while_modal_open_is_cleaned_up_automatically():
 
 
 async def test_question_modal_single_select_submit_dismisses_with_answer():
-    from app.tui.modals import QuestionModal
+    from ziro_cli.tui.modals import QuestionModal
 
     req = InterruptRequest(
         kind=InterruptKind.ASK_USER_QUESTION,
@@ -2938,7 +2940,7 @@ async def test_question_modal_single_select_toggling_second_option_deselects_fir
     """No RadioSet anymore (see QuestionModal's docstring) — exclusivity is
     now hand-rolled in on_radio_button_changed. Lock in that turning on the
     second option in a single-select question turns the first back off."""
-    from app.tui.modals import QuestionModal
+    from ziro_cli.tui.modals import QuestionModal
     from textual.widgets import RadioButton
 
     req = InterruptRequest(
@@ -2981,7 +2983,7 @@ async def test_question_modal_single_select_toggling_second_option_deselects_fir
 
 
 async def test_question_modal_escape_answers_with_first_options():
-    from app.tui.modals import QuestionModal
+    from ziro_cli.tui.modals import QuestionModal
 
     req = InterruptRequest(
         kind=InterruptKind.ASK_USER_QUESTION,
@@ -3118,7 +3120,7 @@ async def test_threads_picker_resume_replays_history(monkeypatch):
         assert handled is True
         await pilot.pause()
 
-        from app.tui.screens.pickers import ThreadPickerScreen
+        from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
         assert isinstance(app.screen, ThreadPickerScreen)
         # "+ New thread" is now row 0 (allow_new=True in-chat) — move off it onto
@@ -3146,7 +3148,7 @@ async def test_agent_picker_esc_closes_without_switching():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.pickers import AgentPickerScreen
+        from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
         assert await app._handle_command("/agent") is True
         await pilot.pause()
@@ -3167,7 +3169,7 @@ async def test_agent_picker_ctrl_b_closes_without_switching():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.pickers import AgentPickerScreen
+        from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
         assert await app._handle_command("/agent") is True
         await pilot.pause()
@@ -3189,7 +3191,7 @@ async def test_user_picker_esc_closes_without_switching():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.pickers import UserPickerScreen
+        from ziro_cli.tui.screens.pickers import UserPickerScreen
 
         assert await app._handle_command("/user") is True
         await pilot.pause()
@@ -3208,7 +3210,7 @@ async def test_user_picker_ctrl_b_closes_without_switching():
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.pickers import UserPickerScreen
+        from ziro_cli.tui.screens.pickers import UserPickerScreen
 
         assert await app._handle_command("/user") is True
         await pilot.pause()
@@ -3234,7 +3236,7 @@ async def test_thread_picker_ctrl_b_closes_without_switching(monkeypatch):
     app = ZiroTUI(runner)
     async with app.run_test() as pilot:
         await pilot.pause()
-        from app.tui.screens.pickers import ThreadPickerScreen
+        from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
         assert await app._handle_command("/thread") is True
         await pilot.pause()
@@ -3272,15 +3274,15 @@ async def test_threads_picker_delete_removes_row_and_calls_runner(monkeypatch):
         assert await app._handle_command("/threads") is True
         await pilot.pause()
 
-        from app.tui.screens.info_modals import ConfirmModal
-        from app.tui.screens.pickers import ThreadPickerScreen
+        from ziro_cli.tui.screens.info_modals import ConfirmModal
+        from ziro_cli.tui.screens.pickers import ThreadPickerScreen
         from textual.widgets import Button, OptionList
 
         assert isinstance(app.screen, ThreadPickerScreen)
         ol = app.screen.query_one("#thread-list", OptionList)
         assert ol.option_count == 3  # "+ New thread" + 2 real rows
 
-        from app.onboarding.flow import NEW
+        from ziro_cli.onboarding.flow import NEW
 
         # Highlighted default is now "+ New thread" (row 0) — move onto the
         # first real thread row before deleting it.
@@ -3305,7 +3307,7 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
     """Deleting the CURRENT thread mints a fresh one (runner.delete_thread's
     contract) — the /threads handler must clear the transcript + refresh the
     footer so the UI doesn't keep showing the purged thread's stale state."""
-    from app.tui import widgets as W
+    from ziro_cli.tui import widgets as W
 
     # thread id in the footer is an opt-in pref (default off) — turn it on so
     # this test can check the footer reflects the fresh thread id.
@@ -3324,7 +3326,7 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
         assert await app._handle_command("/threads") is True
         await pilot.pause()
 
-        from app.tui.screens.info_modals import ConfirmModal
+        from ziro_cli.tui.screens.info_modals import ConfirmModal
         from textual.widgets import Button
 
         # Highlighted default is now "+ New thread" (row 0), which Del
@@ -3349,7 +3351,7 @@ async def test_threads_picker_delete_current_thread_clears_transcript_and_footer
 
 
 async def test_model_picker_uses_active_provider(monkeypatch):
-    from app.tui.screens.info_modals import ModelPickerModal
+    from ziro_cli.tui.screens.info_modals import ModelPickerModal
 
     seen = {}
 
@@ -3367,7 +3369,7 @@ async def test_model_picker_uses_active_provider(monkeypatch):
 
 
 def test_context_badge_passes_active_provider(monkeypatch):
-    from app.tui.widgets import ContextBadge
+    from ziro_cli.tui.widgets import ContextBadge
 
     seen = {}
 
@@ -3404,8 +3406,8 @@ class _FakeMcpMgr:
 
 
 async def test_mcp_settle_summary_on_failure():
-    from app.tui.messages import StartupTicked
-    from app.tui.widgets import TranscriptLog
+    from ziro_cli.tui.messages import StartupTicked
+    from ziro_cli.tui.widgets import TranscriptLog
 
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -3431,8 +3433,8 @@ async def test_mcp_settle_summary_on_failure():
 
 
 async def test_mcp_settle_summary_silent_when_all_connected():
-    from app.tui.messages import StartupTicked
-    from app.tui.widgets import TranscriptLog
+    from ziro_cli.tui.messages import StartupTicked
+    from ziro_cli.tui.widgets import TranscriptLog
 
     runner = _FakeRunner()
     app = ZiroTUI(runner)
@@ -3454,7 +3456,7 @@ async def test_plugin_chip_escapes_bracketed_args():
     must be escaped with escape_markup (rich/textual escape are insufficient)."""
     from langchain_core.messages import HumanMessage
 
-    from app.tui.widgets import TranscriptLog
+    from ziro_cli.tui.widgets import TranscriptLog
 
     tagged = HumanMessage(
         content="[Context: ...]\n\nbody",
@@ -3473,7 +3475,7 @@ async def test_plugin_chip_escapes_bracketed_args():
 async def test_replay_renders_plugin_chip_not_template():
     from langchain_core.messages import AIMessage, HumanMessage
 
-    from app.tui.widgets import TranscriptLog
+    from ziro_cli.tui.widgets import TranscriptLog
 
     tagged = HumanMessage(
         content="[Context...]\n\nHUGE TEMPLATE BODY that must not be dumped",
@@ -3518,3 +3520,182 @@ def test_on_event_cross_noop_before_ui_loop():
     app = ZiroTUI(_FakeRunner())
     app._ui_loop = None
     app._on_event_cross({"type": "token", "chunk": "x"})  # must not raise
+
+
+async def test_at_completion_replaces_only_token():
+    from ziro_cli.tui.widgets import ChatInput, CommandSuggestions
+
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._path_index = type("I", (), {"paths": ["src/ui/shot.png"], "stale": lambda s: False})()
+        prompt = app.query_one(ChatInput)
+        prompt.value = "compare  with x"
+        prompt.cursor_location = (0, len("compare "))
+        await pilot.press("@", "s", "h", "o")
+        await pilot.press("tab")
+        assert prompt.text == "compare @src/ui/shot.png  with x"
+        assert app.query_one(CommandSuggestions).display is False
+
+
+async def test_project_paths_uses_runner_fs_cfg_and_resets_on_attach(monkeypatch):
+    from ziro_cli.tui.path_index import PathIndex
+    from ziro.core.config import load_fs_config
+
+    cfg = load_fs_config()
+    runner = _FakeRunner()
+    runner.fs_cfg = cfg
+    monkeypatch.setattr(PathIndex, "stale", lambda self: False)
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._project_paths()
+        assert app._path_index is not None and app._path_index.fs_cfg is runner.fs_cfg
+        app.attach_runner(runner)
+        assert app._path_index is None
+
+
+async def test_picker_paths_exclude_denied_dir(tmp_path, monkeypatch):
+    import subprocess
+
+    from ziro_cli.tui import app as appmod
+    from ziro_cli.tui.path_index import PathIndex
+    from ziro.core.config import load_fs_config
+
+    (tmp_path / "secret_dir").mkdir()
+    (tmp_path / "secret_dir" / "x.txt").write_text("s")
+    (tmp_path / "ok.txt").write_text("o")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    cfg = load_fs_config()
+    cfg = cfg.model_copy(update={"deny_paths": [*cfg.deny_paths, "secret_dir"]})
+    monkeypatch.setattr("ziro.core.paths.WORKSPACE_ROOT", tmp_path)
+    monkeypatch.setattr(PathIndex, "stale", lambda self: False)
+    runner = _FakeRunner()
+    runner.fs_cfg = cfg
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._project_paths()
+        assert app._path_index is not None
+        app._path_index.rebuild()
+        assert "ok.txt" in app._path_index.paths
+        assert not any(p.startswith("secret_dir") for p in app._path_index.paths)
+
+
+async def test_path_rebuild_failure_does_not_crash(monkeypatch):
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+
+        def boom():
+            raise OSError("walk failed")
+
+        app._path_index = type("I", (), {"paths": [], "stale": lambda s: True, "rebuild": staticmethod(boom)})()
+        app._project_paths()  # app's own trigger (real run_worker settings)
+        assert app._path_rebuild_running is True
+        await pilot.pause(0.5)
+        assert app._path_rebuild_running is False
+        assert app.is_running
+
+
+async def test_path_rebuild_tolerates_index_reset_before_worker_runs():
+    app = ZiroTUI(_FakeRunner())
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app._path_index = None
+        app._path_rebuild_running = True
+        app.run_worker(app._rebuild_paths, thread=True, exit_on_error=True)
+        await pilot.pause(0.5)
+        assert app._path_rebuild_running is False
+        assert app.is_running
+
+
+async def test_replay_shows_attached_line_and_skips_synthetic():
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    from ziro_cli.tui.widgets import TranscriptLog
+
+    real = HumanMessage(
+        content=[{"type": "text", "text": "look @a.png @b.py"},
+                 {"type": "image", "ziro_media": "k", "ziro_name": "a.png"}],
+        additional_kwargs={"ziro_refs": [{"rel": "b.py", "kind": "text"}]})
+    followup = HumanMessage(content="MEDIA FOLLOWUP BODY",
+                            additional_kwargs={"ziro_media_followup": True})
+    runner = _HistoryRunner(history=[real, followup, AIMessage(content="done")])
+    app = ZiroTUI(runner)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await app._replay_history()
+        await pilot.pause()
+        text = " ".join(str(line) for line in app.query_one(TranscriptLog).lines)
+        assert "look @a.png @b.py" in text
+        assert "attached: b.py, a.png" in text
+        assert "done" in text
+        assert "MEDIA FOLLOWUP BODY" not in text
+
+
+async def test_dropped_file_path_becomes_at_reference(tmp_path, monkeypatch):
+    from textual import events
+
+    from ziro_cli.tui import widgets
+    from ziro_cli.tui.widgets import ChatInput
+
+    img = tmp_path / "shot.png"
+    img.write_bytes(b"x")
+    monkeypatch.setattr(widgets, "WORKSPACE_ROOT", tmp_path / "proj")
+    app = ZiroTUI(_FakeRunner(reply="ok"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.value = "what is in"
+        app.post_message(events.Paste(str(img)))
+        await pilot.pause()
+        assert inp.value == f"what is in @{img} "
+        inp.value = ""
+        app.post_message(events.Paste("plain words"))
+        await pilot.pause()
+        assert inp.value == "plain words"
+
+
+async def test_ctrl_v_with_clipboard_image_inserts_at_reference(tmp_path, monkeypatch):
+    from textual import events
+
+    from ziro_cli.tui import clipboard
+    from ziro_cli.tui.widgets import ChatInput
+
+    img = tmp_path / "clip.png"
+    img.write_bytes(b"x")
+    monkeypatch.setattr(clipboard, "clipboard_paths", lambda: ([img], None))
+    app = ZiroTUI(_FakeRunner(reply="ok"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.focus()
+        inp.value = "what is this"
+        await pilot.press("ctrl+v")
+        await pilot.pause()
+        assert inp.value == f"what is this @{img} "
+        inp.value = ""
+        await pilot.press("alt+v")  # for terminals that keep ctrl+v for themselves
+        await pilot.pause()
+        assert inp.value == f"@{img} "
+        inp.value = ""
+        app.post_message(events.Paste(""))  # VS Code: Ctrl+V with no text
+        await pilot.pause()
+        assert inp.value == f"@{img} "
+
+
+async def test_ctrl_v_without_image_pastes_app_clipboard(monkeypatch):
+    from ziro_cli.tui import clipboard
+    from ziro_cli.tui.widgets import ChatInput
+
+    monkeypatch.setattr(clipboard, "clipboard_paths", lambda: ([], None))
+    app = ZiroTUI(_FakeRunner(reply="ok"))
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        inp = app.query_one(ChatInput)
+        inp.focus()
+        app.copy_to_clipboard("copied text")
+        await pilot.press("ctrl+v")
+        await pilot.pause()
+        assert inp.value == "copied text"

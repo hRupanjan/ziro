@@ -163,11 +163,11 @@ fallback_messages:
 
 ### Option A — CLI (source checkout / when `manage_agents` is available)
 ```bash
-python -m app.cli.manage_agents add my-agent --name "My Agent"
+python -m ziro_cli.cli.manage_agents add my-agent --name "My Agent"
 #   → scaffolds packages/ziro-core/src/ziro/agents/my-agent/ seeded from `default`
 #   → --template <id> to seed from another agent; --no-copy for meta-only
-python -m app.cli.manage_agents set-model my-agent <model>
-python -m app.cli.manage_agents set-default my-agent    # optional
+python -m ziro_cli.cli.manage_agents set-model my-agent <model>
+python -m ziro_cli.cli.manage_agents set-default my-agent    # optional
 ```
 Then edit `agent_config.yaml` (persona) and any policy files you want to differ
 from the seed. Delete a policy file to fall back to library defaults.
@@ -264,10 +264,10 @@ OpenAI by default — you don't re-declare the provider in the child.
 
 **Scaffold one:**
 ```bash
-python -m app.cli.manage_agents add-subagent my-scout \
+python -m ziro_cli.cli.manage_agents add-subagent my-scout \
   --tools rag:search_rag --namespaces rag --skills deep-research
 #   → writes agents/.subagents/my-scout.agent.md (edit the body + frontmatter)
-python -m app.cli.manage_agents remove-subagent my-scout
+python -m ziro_cli.cli.manage_agents remove-subagent my-scout
 ```
 
 **Let a parent use it:** add the child id to the parent's
@@ -373,6 +373,42 @@ tree `ziro.profiles.load(<agent-id-or-path>)` parses YAML into. Useful shapes:
 enables it). So the same script behaves identically on two machines — it never
 inherits whatever the developer happens to have installed.
 
+### Embedding ziro-core
+
+Hosts that embed the engine decide which skills and subagent definitions each
+agent sees.
+
+- `sources=` takes `Source` objects (`DirectorySource`, `MappingSource`,
+  `StoreSource`, `ZiroDefaults`), `skills=` takes directory paths (each becomes
+  `DirectorySource(path, layout="skills")`), and `agents=` takes `AgentSpec`
+  objects or directory paths (each path becomes `layout="agents"`). The three are
+  concatenated in that order, the first source wins a duplicate id, and when any
+  is given that is the full set. `ZiroDefaults()` is the only way to include the
+  ambient layers (project `.ziro`, user `~/.ziro`, bundled, enabled plugins). A
+  missing path raises `ValueError`.
+- `StoreSource(store, namespace)` reads one host-chosen `BaseStore` namespace:
+  keys are relative posix paths (`skills/<id>/SKILL.md` plus reference files, and
+  `agents/<id>.agent.md`), values are `{"text": "<file contents>"}`, and
+  `StoreSource.put(store, namespace, path, text)` writes one file in that shape.
+  A write is picked up on the agent's next turn.
+- `skill_discovery` is `legacy` (default, today's prompt exactly), `catalog`
+  (`- <id>: <description>` lines, descriptions cut to 200 chars), `search`
+  (`N skills available; call search_skills before producing any artifact`) or
+  `auto` (catalog within `skill_catalog_limits=(30, 6000)`, search above). The
+  catalog rides the context channel at the turn's first model call and is pinned
+  for the turn: a skill removed mid-turn answers `skill '<id>' was removed after
+  this turn started`, and one added mid-turn answers `skill '<id>' is not
+  available yet; it will appear next turn`.
+- The spawn permission ceiling withholds a mutating or dangerous tool whose
+  parent verdict is `ask` or `deny`, so an approval-gated parent never gets a
+  shell- or write-capable child; read-only ask-gated tools pass through and
+  `inherit_permissions` is a no-op. The full rule is in `docs/subagents.md`,
+  section "The spawn permission ceiling".
+- `agent.submit(prompt)` / `await agent.asubmit(prompt)` enqueue a durable
+  background job and return its job id; `agent.job(job_id)` reads the record. A
+  job of a spec-driven agent fails with `host sources unavailable after restart`
+  if it is recovered after a process restart.
+
 ---
 
 ## 8. Model tiers (`${TIER_MODEL}` tokens)
@@ -393,15 +429,15 @@ instead of hardcoding a vendor id.
 
 1. **Structural:** list the agents — it must appear with the expected model +
    on/off. Missing ⇒ broken YAML (indentation) or `enabled: false`.
-   - source checkout: `python -m app.cli.manage_agents list`
+   - source checkout: `python -m ziro_cli.cli.manage_agents list`
    - installed Ziro: `ziro agents list` (or `manage-agents list`)
 2. **Live turn:** run one turn — a bad key/provider/model shows as an error inside
    the JSON, not a crash.
-   - source checkout: `python -m app.cli.chat_once --user test --agent <id> --message "hi"`
+   - source checkout: `python -m ziro_cli.cli.chat_once --user test --agent <id> --message "hi"`
    - installed Ziro: `ziro-once --user test --agent <id> --message "hi"`
 3. **Interactive check for HITL features:** shell and file-write are `ask`-gated;
    `chat_once`/`ziro-once` auto-deny every `ask`, so test those in a real session
-   (source: `python -m app.main --user test --agent <id>`; installed:
+   (source: `python -m ziro_cli.main --user test --agent <id>`; installed:
    `ziro --user test --agent <id>`) where the approval prompt appears. Remember
    `run_shell`/`write_file` are *deferred* — prompt the agent with a task that
    needs them so it discovers and loads them.

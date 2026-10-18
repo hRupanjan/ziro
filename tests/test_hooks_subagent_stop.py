@@ -2,6 +2,7 @@ import asyncio
 import sys
 
 from ziro.hooks.models import HookDecision, HookEvent
+from ziro.tools.registry import ToolRegistry
 
 
 def test_spawn_context_has_runner_field():
@@ -85,7 +86,7 @@ def test_run_subagent_fires_subagent_stop_with_real_payload(monkeypatch):
     )
 
     ctx = SpawnContext(
-        llm=None, store=object(), checkpointer=None, registry=object(),
+        llm=None, store=object(), checkpointer=None, registry=ToolRegistry(),
         parent_core=[], runner=runner,
     )
     cfg = {"configurable": {

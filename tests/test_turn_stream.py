@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.tui.turn_stream import StreamEvent, TurnStream
+from ziro.io.turn_stream import StreamEvent, TurnStream
 
 
 class _Chunk:
@@ -247,7 +247,7 @@ def test_long_single_arg_is_truncated():
 
 # ---- _preview / _extract_text: clean tool-result teasers (no object-repr noise) ----
 
-from app.tui.turn_stream import _preview  # noqa: E402
+from ziro.io.turn_stream import _preview  # noqa: E402
 
 
 def test_preview_list_of_text_blocks():
@@ -315,3 +315,17 @@ def test_preview_collapses_whitespace_and_caps():
 def test_preview_never_raises_on_odd_shapes():
     for odd in (None, 42, object(), [None, {"k": "v"}]):
         _preview(odd)  # must not raise
+
+
+def test_import_turn_stream_pulls_no_tui_or_torch():
+    # F48: the ACP front-end shares this translator and must not drag in the TUI.
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, ziro.io.turn_stream; "
+        "bad = [m for m in ('textual', 'torch') if m in sys.modules]; "
+        "assert not bad, bad"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr

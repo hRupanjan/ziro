@@ -6,7 +6,7 @@ from ziro.core.agent_models import ToolPolicy
 
 
 def test_rebuild_for_model_threads_provider(monkeypatch):
-    import app.commands.session as s
+    import ziro_cli.commands.session as s
 
     captured = {}
     def _fake_get_llm(model, **kw):
@@ -40,7 +40,7 @@ def test_switch_thread_rebuilds_when_stored_pair_differs(monkeypatch):
     """/thread <id> onto a thread with a DIFFERENT sticky (provider, model) must
     rebind the live llm/graph, not just the display fields (the REPL-parity gap
     this closes — mirrors TurnRunner.switch_thread's conditional light rebind)."""
-    import app.commands.session as s
+    import ziro_cli.commands.session as s
 
     captured = {}
     def _fake_get_llm(model, **kw):
@@ -80,7 +80,7 @@ def test_switch_thread_rebuilds_when_stored_pair_differs(monkeypatch):
 def test_switch_thread_no_rebuild_when_stored_pair_matches_current(monkeypatch):
     """The inverse: a thread whose stored pair EQUALS the session's current pair
     is a config-only swap — no needless llm/graph rebuild."""
-    import app.commands.session as s
+    import ziro_cli.commands.session as s
 
     calls: list = []
     def _fake_get_llm(model, **kw):
@@ -117,7 +117,7 @@ def test_make_config_carries_active_provider():
     """SF-Task 2: _make_config's configurable carries the session's live
     active_provider, so run_subagent (SF-Task 3) can read it and hand it down
     to a spawned child instead of the child pinning its own default."""
-    import app.commands.session as s
+    import ziro_cli.commands.session as s
 
     sess = s.ChatSession.__new__(s.ChatSession)  # bypass full __init__
     sess.profile = _FakeProfile()

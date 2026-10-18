@@ -10,7 +10,7 @@ from langgraph.store.base import BaseStore
 from loguru import logger
 
 from ziro.graph.nodes import _schema_bytes, make_agent_node, make_dynamic_tool_node
-from ziro.graph.state import AgentState, extract_text
+from ziro.graph.state import AgentState, extract_text, is_synthetic_human
 
 # How many times to nudge the model after an empty reply before giving up and
 # serving a fallback. 1 = one retry, then fallback. Keeps a stuck reasoning model
@@ -39,11 +39,14 @@ from ziro.tools.meta_tools import make_meta_tools
 from ziro.tools.registry import ToolRegistry
 
 if TYPE_CHECKING:
-    from ziro.core.agent_profiles import AgentProfile
+    from ziro.llm.adapter import LLMAdapter
+    from ziro.memory.extract import ExtractFn, GraphNode
+    from ziro.memory.models import MemoryConfig
+    from ziro.sources import ProfileLike
 
 
 def _build_compaction_node(
-    profile: AgentProfile,
+    profile: ProfileLike,
     registry,
     core_tools,
     meta_tools,
@@ -75,7 +78,7 @@ def _build_compaction_node(
     from ziro.compaction.tokenizer import count_tokens
     from ziro.compaction.window import resolve_context_window
     from ziro.core.config import get_default_model, get_summary_llm
-    from ziro.graph.nodes import BASE_SYSTEM
+    from ziro.graph.nodes import BASE_SYSTEM, skill_discovery_wording
 
     _prov = provider or profile.provider
     model = model or profile.model or get_default_model(_prov)
@@ -109,18 +112,13 @@ def _build_compaction_node(
         namespace_str = ", ".join(namespaces) if namespaces else "none registered"
         from ziro.graph.nodes import DEFAULT_INTRO
 
-        base_prompt = BASE_SYSTEM.format(
-            intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
-            memories="None yet.",
-            namespaces=namespace_str,
-            soul_prompt=agent_cfg.soul_prompt.strip(),
-            # Approximation like memories="None yet." above — the actual
-            # AGENTS.md block size (F31) isn't counted here, mirroring the
-            # pre-existing simplification for per-user memories.
-            project_instructions="",
-            # Same approximation for the project-memory index block — not
-            # counted here, mirroring project_instructions="" above.
-            project_memory="",
+        base_prompt = skill_discovery_wording(
+            BASE_SYSTEM.format(
+                intro=(agent_cfg.intro or DEFAULT_INTRO).strip(),
+                namespaces=namespace_str,
+                soul_prompt=agent_cfg.soul_prompt.strip(),
+            ),
+            getattr(profile, "skill_discovery", "legacy"),
         )
         custom = agent_cfg.system_prompt
         if custom:
@@ -157,7 +155,70 @@ def _build_reflect_node(profile, store):
         ),
         cfg,
     )
-    return make_reflect_memory_node(reflector, cfg, store)
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    return make_reflect_memory_node(memory_provider_for(profile, store, reflector=reflector), cfg, profile)
+
+
+def _extraction_llm(
+    profile: ProfileLike, cfg: MemoryConfig, model: str | None, provider: str | None
+) -> LLMAdapter:
+    """Clean, tool-free LLM for fact extraction, with provider and model resolved as ONE pair.
+
+    No ``extract_model``: the graph's active pair, resolved as ``_build_compaction_node``
+    does. A ``ModelRef`` carries its own provider, else the one that owns the model id,
+    else the active provider.
+    """
+    from ziro.core.config import get_default_model, get_default_provider
+    from ziro.llm.capabilities import provider_of_model
+    from ziro.llm.model_tiers import resolve_model_token
+    from ziro.llm.registry import build_adapter
+
+    active_provider = provider or profile.provider
+    active_model = model or profile.model or get_default_model(active_provider)
+    ref = cfg.extract_model
+    if ref is None:
+        pair_provider, pair_model = active_provider, active_model
+    else:
+        pair_provider = ref.provider or provider_of_model(ref.model) or active_provider
+        pair_model = ref.model
+    return build_adapter(
+        pair_provider,
+        model=resolve_model_token(pair_model, pair_provider or get_default_provider()) or pair_model,
+        max_tokens=cfg.reflect_max_tokens,
+        # Extraction is a short structured task: with the default effort a reasoning
+        # model spends the whole output cap thinking and replies with nothing.
+        reasoning_effort="none",
+        temperature=0.0,
+        retry_cfg=profile.load_retry_config(),
+    )
+
+
+def _build_memory_post_node(
+    profile: ProfileLike, store: BaseStore, *, model: str | None = None, provider: str | None = None
+) -> tuple[GraphNode | None, ExtractFn | None]:
+    """The post-turn ``memory_post`` node (C1's reflect node, then background extraction)
+    and the extractor it uses, or ``(None, None)`` when memory is disabled.
+
+    The extractor is ``None`` unless ``MemoryConfig.extract``: then the host's
+    ``AgentSpec.extractor`` when set, else the default LLM extractor.
+    """
+    reflect = _build_reflect_node(profile, store)
+    if reflect is None:
+        return None, None
+    from ziro.memory.extract import make_llm_extractor, make_memory_post_node
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    cfg = profile.load_memory_config()
+    extractor: ExtractFn | None = None
+    if cfg.extract:
+        extractor = getattr(getattr(profile, "spec", None), "extractor", None) or make_llm_extractor(
+            _extraction_llm(profile, cfg, model, provider)
+        )
+    node = make_memory_post_node(
+        reflect, provider=memory_provider_for(profile, store), cfg=cfg, profile=profile, extractor=extractor
+    )
+    return node, extractor
 
 
 def _is_empty_reply(msg) -> bool:
@@ -189,7 +250,7 @@ def _empty_reply_streak(msgs) -> int:
                 continue
             break
         # Skip the synthetic nudges we injected between empty replies.
-        if (getattr(m, "additional_kwargs", None) or {}).get("reprompt_nudge"):
+        if is_synthetic_human(m):
             continue
         break
     return streak
@@ -201,7 +262,7 @@ def _make_agent_router(
     reply_end: str = END,
 ):
     # When no output guard, a genuine reply terminates at ``reply_end`` —
-    # ``reflect_memory`` if reflection is enabled, otherwise END (Self-Improving Memory).
+    # ``memory_post`` if memory is enabled, otherwise END (Self-Improving Memory).
     final = "output_guard" if enable_output_guard else reply_end
 
     def route(state: AgentState) -> str:
@@ -277,7 +338,7 @@ def build_graph(
     store: BaseStore,
     checkpointer,
     registry: ToolRegistry | None = None,
-    profile: AgentProfile | None = None,
+    profile: ProfileLike | None = None,
     model: str | None = None,
     provider: str | None = None,
     register_interrupt_runner: bool = True,
@@ -292,7 +353,7 @@ def build_graph(
         registry: Pre-built ToolRegistry (local + MCP tools already ingested).
                   If None, a local-only registry is built automatically — useful
                   for tests and offline runs where MCP is not needed.
-        profile: AgentProfile selecting per-agent config (persona, tool policy,
+        profile: ProfileLike selecting per-agent config (persona, tool policy,
                  guardrails). If None, the default agent (project-root config
                  files) is used — identical to single-agent behavior.
         model: ACTIVE model id sizing the compaction window (e.g. after a
@@ -403,13 +464,14 @@ def build_graph(
     # compaction's master flag is off (it bounds a single oversized ToolMessage
     # regardless). When enabled, tighten it to the model's window via
     # ``resolve_tool_message_cap`` so a big tool dump scales per-model.
+    from ziro.core.config import get_default_model
+
+    _prov = provider or profile.provider
+    _model = model or profile.model or get_default_model(_prov)
     _compaction_cfg = profile.load_compaction_config()
     if _compaction_cfg.enabled:
         from ziro.compaction.window import resolve_context_window, resolve_tool_message_cap
-        from ziro.core.config import get_default_model
 
-        _prov = provider or profile.provider
-        _model = model or profile.model or get_default_model(_prov)
         _window = resolve_context_window(_model, _compaction_cfg, _prov)
         _tool_cap = resolve_tool_message_cap(_window, _compaction_cfg, _model, _prov)
     else:
@@ -422,6 +484,7 @@ def build_graph(
         modes_config=modes_config,
         soft_budget=policy.soft_tool_round_budget,
         hard_budget=policy.hard_tool_round_budget,
+        model=_model, provider=_prov,
     )
     # F06: per-agent permission policy built from the profile (missing file → safe
     # defaults: enabled, default allow, shell default-deny). Threaded into the
@@ -452,33 +515,73 @@ def build_graph(
         model=model, provider=provider, runner=runner,
     )
 
-    # --- Reflect-memory node (optional, gated by memory_policy.yaml `enabled`) ---
-    # Self-Improving Memory: one node on the terminal reply edge before END. A
-    # genuine assistant reply routes through it; blocked input and empty-reply
-    # fallback keep terminating at END (nothing worth reflecting on).
-    reflect_node = _build_reflect_node(profile, store)
-    reply_end = "reflect_memory" if reflect_node is not None else END
+    from ziro.context.node import make_context_node
+    from ziro.context.providers import builtin_providers, merge_providers
+    from ziro.memory.ziro_provider import memory_provider_for
+
+    host_providers = getattr(getattr(profile, "spec", None), "context", ())
+    context_node = make_context_node(
+        merge_providers(builtin_providers(memory_provider_for(profile, store), modes_config), host_providers),
+        profile,
+    )
+
+    # --- memory_post node (optional, gated by memory_policy.yaml `enabled`) ---
+    # Self-Improving Memory: one node on the terminal reply edge before END (reflection,
+    # then background extraction). A genuine assistant reply routes through it; blocked
+    # input and empty-reply fallback keep terminating at END (nothing worth keeping).
+    memory_post_node, extractor = _build_memory_post_node(profile, store, model=model, provider=provider)
+    reply_end = "memory_post" if memory_post_node is not None else END
+    if compaction_node is not None and extractor is not None:
+        # Hand the span compaction drops to the extractor before it is lost.
+        from ziro.memory.extract import make_drop_handler, wrap_compaction
+
+        compaction_node = wrap_compaction(
+            compaction_node,
+            make_drop_handler(
+                extractor=extractor,
+                provider=memory_provider_for(profile, store),
+                cfg=profile.load_memory_config(),
+                profile=profile,
+            ),
+        )
 
     graph = StateGraph(AgentState)
     graph.add_node("agent", agent_node)
+    graph.add_node("context", context_node)
+    graph.add_edge("context", "agent")
     graph.add_node("tools", tool_node)
     # Empty-reply guard: nudge once, then serve a non-blank fallback.
     graph.add_node("reprompt", make_reprompt_node())
     graph.add_node("reply_fallback", make_reply_fallback_node())
     graph.add_edge("reprompt", "agent")
 
-    # Self-Improving Memory: register the post-turn reflection node + its edge to END.
-    if reflect_node is not None:
-        graph.add_node("reflect_memory", reflect_node)
-        graph.add_edge("reflect_memory", END)
+    # Self-Improving Memory: register the post-turn memory node + its edge to END.
+    if memory_post_node is not None:
+        graph.add_node("memory_post", memory_post_node)
+        graph.add_edge("memory_post", END)
 
     # The allowed entry branch routes through `compaction` (when enabled) before
     # reaching `agent`; otherwise straight to `agent`. Both START→ and
     # input_guard→ branches must be wired identically.
-    entry_target = "compaction" if compaction_node is not None else "agent"
+    entry_target = "compaction" if compaction_node is not None else "context"
     if compaction_node is not None:
         graph.add_node("compaction", compaction_node)
-        graph.add_edge("compaction", "agent")
+        graph.add_edge("compaction", "context")
+
+    # @refs: expand non-media references into a read_file/glob_files pair before
+    # the first model call. A no-op on ordinary turns (no ziro_refs tag).
+    from ziro.graph.refs_node import make_expand_refs_node
+
+    graph.add_node(
+        "expand_refs",
+        make_expand_refs_node(
+            [q for q in registry.expand(_core_names) if registry.get([q])],
+            profile.load_fs_config(), permission_policy,
+            profile.load_attachment_config(),
+        ),
+    )
+    graph.add_edge("expand_refs", entry_target)
+    entry_target = "expand_refs"
 
     if policies.enable_input_guard:
         graph.add_node("input_guard", make_input_guard_node(evaluator))
@@ -496,7 +599,7 @@ def build_graph(
         agent_paths["output_guard"] = "output_guard"
         agent_paths["reply_fallback"] = "reply_fallback"
     else:
-        # Genuine reply terminus: reflect_memory (if enabled) → END, else END.
+        # Genuine reply terminus: memory_post (if enabled) → END, else END.
         agent_paths[reply_end] = reply_end
         agent_paths["reply_fallback"] = "reply_fallback"
     graph.add_conditional_edges(
@@ -504,11 +607,21 @@ def build_graph(
         _make_agent_router(policies.enable_output_guard, reply_end=reply_end),
         agent_paths,
     )
-    graph.add_edge("tools", "agent")
+    # After a tool round, re-check the window before the next model call: a long
+    # single turn (a coder fixing 20 modules) otherwise never compacts. Routed
+    # only when over the trigger, so ordinary rounds stay two graph steps.
+    needs = getattr(compaction_node, "needs_compaction", None)
+    if needs is not None:
+        graph.add_conditional_edges(
+            "tools", lambda s: "compaction" if needs(s) else "agent",
+            {"compaction": "compaction", "agent": "agent"},
+        )
+    else:
+        graph.add_edge("tools", "agent")
 
     if policies.enable_output_guard:
         graph.add_node("output_guard", make_output_guard_node(evaluator))
-        graph.add_edge("output_guard", reply_end)  # → reflect_memory (Self-Improving Memory) or END
+        graph.add_edge("output_guard", reply_end)  # → memory_post (Self-Improving Memory) or END
         graph.add_edge("reply_fallback", "output_guard")
     else:
         graph.add_edge("reply_fallback", END)  # fallback (no real reply) stays → END

@@ -41,7 +41,7 @@ parallelized.
 ## 1. Current Architecture Snapshot
 
 The runtime is a compiled LangGraph state machine built in
-[graph.py](app/graph/graph.py):
+[graph.py](packages/ziro-core/src/ziro/graph/graph.py):
 
 ```
 START
@@ -56,27 +56,27 @@ START
 
 Key facts the roadmap builds on:
 
-- **State** — [`AgentState`](app/graph/state.py) is a `TypedDict` with reducers:
+- **State** — [`AgentState`](packages/ziro-core/src/ziro/graph/state.py) is a `TypedDict` with reducers:
   `messages` (`add_messages`), `active_tools` (`_merge_unique` /
   `ReplaceActiveTools`), plus guardrail + compaction scalars. New features that
   need persisted state add fields here.
-- **Tools** — unified in [`ToolRegistry`](app/tools/registry.py). Tiers: core
+- **Tools** — unified in [`ToolRegistry`](packages/ziro-core/src/ziro/tools/registry.py). Tiers: core
   (always bound), meta (`search_tools`/`load_tools`/`list_tools`/`unload_tools`
-  in [meta_tools.py](app/tools/meta_tools.py)), deferred (loaded on demand).
+  in [meta_tools.py](packages/ziro-core/src/ziro/tools/meta_tools.py)), deferred (loaded on demand).
   Dispatch happens in `make_dynamic_tool_node`
-  ([nodes.py](app/graph/nodes.py)) via `await tool.ainvoke(...)`.
-- **MCP** — [mcp_client.py](app/tools/mcp_client.py) fetches tools eagerly,
-  allowlist-filters them, and [bootstrap.py](app/tools/bootstrap.py) registers
+  ([nodes.py](packages/ziro-core/src/ziro/graph/nodes.py)) via `await tool.ainvoke(...)`.
+- **MCP** — [mcp_client.py](packages/ziro-core/src/ziro/tools/mcp_client.py) fetches tools eagerly,
+  allowlist-filters them, and [bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py) registers
   them under the server namespace. Binding stays lazy.
-- **Profiles** — [`AgentProfile`](app/core/agent_profiles.py) resolves per-agent
+- **Profiles** — [`AgentProfile`](packages/ziro-core/src/ziro/core/agent_profiles.py) resolves per-agent
   config folders (`app/agents/<id>/`). `build_graph(..., profile=...)` is the
   single entry point that wires everything.
-- **Persistence** — checkpointer ([checkpointer.py](app/memory/checkpointer.py))
-  enables `--thread` resume; store ([store.py](app/memory/store.py)) holds
+- **Persistence** — checkpointer ([checkpointer.py](packages/ziro-core/src/ziro/memory/checkpointer.py))
+  enables `--thread` resume; store ([store.py](packages/ziro-core/src/ziro/memory/store.py)) holds
   user/agent-scoped long-term memory. **The checkpointer already supports
   LangGraph `interrupt()` / `Command(resume=...)`** — this is the backbone for
   Human Handoff and the Tool Permission system.
-- **LLM** — [config.py](app/core/config.py) `get_llm()` / `get_agent_llm()`
+- **LLM** — [config.py](packages/ziro-core/src/ziro/core/config.py) `get_llm()` / `get_agent_llm()`
   build the `ChatOpenAI` (OpenRouter) client. No retry/backoff today.
 - **Resilience** — empty-reply handling exists (`reprompt`/`reply_fallback`),
   but there is **no API-failure retry** and **no tool-call gating**.
@@ -276,10 +276,10 @@ Parallel-safe · Risks · Acceptance · Size.**
   with bounded exponential backoff instead of surfacing an error turn.
 - **Codebase impact:** Low, localized. The agent node already handles
   `finish_reason == "error"` and empty replies
-  ([nodes.py:142-166](app/graph/nodes.py)); this adds the *transport* retry layer
+  ([nodes.py:142-166](packages/ziro-core/src/ziro/graph/nodes.py)); this adds the *transport* retry layer
   beneath it.
-- **Files:** [config.py](app/core/config.py) (`get_llm` — attach retry),
-  [nodes.py](app/graph/nodes.py) (wrap `llm_with_tools.invoke`).
+- **Files:** [config.py](packages/ziro-core/src/ziro/core/config.py) (`get_llm` — attach retry),
+  [nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) (wrap `llm_with_tools.invoke`).
 - **Approach:** Use LangChain's `.with_retry(stop_after_attempt=…,
   wait_exponential_jitter=True, retry_if_exception_type=(...))` on the
   `ChatOpenAI` instance in `get_llm`. Classify retryable exceptions (httpx
@@ -302,13 +302,13 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Goal:** Accept images (and later audio/PDF) alongside text in a turn, sent
   as multimodal content blocks to vision-capable models.
 - **Codebase impact:** Low on the graph; the message-content path already
-  tolerates block lists — [`extract_text`](app/graph/state.py) skips non-text
+  tolerates block lists — [`extract_text`](packages/ziro-core/src/ziro/graph/state.py) skips non-text
   blocks, and the agent node passes content through untouched.
-- **Files:** [main.py](app/main.py) + [cli/chat_once.py](app/cli/chat_once.py)
+- **Files:** [main.py](packages/ziro-cli/src/ziro_cli/main.py) + [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py)
   (input parsing → build `HumanMessage` with content blocks),
-  [config.py](app/core/config.py) (model capability check via
-  [model_specs.py](app/core/model_specs.py) `supports_parameter`-style guard),
-  optionally [guardrails](app/guardrails/) (image-aware input guard later).
+  [config.py](packages/ziro-core/src/ziro/core/config.py) (model capability check via
+  [model_specs.py](packages/ziro-core/src/ziro/core/model_specs.py) `supports_parameter`-style guard),
+  optionally [guardrails](packages/ziro-core/src/ziro/guardrails/) (image-aware input guard later).
 - **Approach:** Extend the CLI input to accept attachment syntax
   (`/img <path>`, drag-drop path, or `--attach`). Build LangChain multimodal
   content: `[{"type":"text",...},{"type":"image_url","image_url":{"url":
@@ -332,20 +332,20 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Goal:** Move from append-only memory to a memory that **deduplicates,
   consolidates, supersedes stale facts, and reflects** after turns — raising
   precision of the injected `Long-term memories` block.
-- **Codebase impact:** Today [store.py](app/memory/store.py) is a thin
+- **Codebase impact:** Today [store.py](packages/ziro-core/src/ziro/memory/store.py) is a thin
   `put`/`search`; `load_memories` returns raw strings injected verbatim
-  ([nodes.py:104-105](app/graph/nodes.py)). This is the weakest current piece and
+  ([nodes.py:104-105](packages/ziro-core/src/ziro/graph/nodes.py)). This is the weakest current piece and
   is self-contained.
-- **Files:** [store.py](app/memory/store.py) (richer schema: id, content,
+- **Files:** [store.py](packages/ziro-core/src/ziro/memory/store.py) (richer schema: id, content,
   embedding, salience, created/updated, supersedes), new
   `app/memory/reflection.py` (consolidation LLM pass), one new graph node in
-  [graph.py](app/graph/graph.py) (post-turn `reflect_memory`), small change in
-  [nodes.py](app/graph/nodes.py) `save_memory` tool.
+  [graph.py](packages/ziro-core/src/ziro/graph/graph.py) (post-turn `reflect_memory`), small change in
+  [nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) `save_memory` tool.
 - **Approach:** (1) Upgrade stored value to structured records keyed in the same
   `("memory", user_id, agent_id)` namespace. (2) On `save_memory`, embed and
   check semantic near-duplicates → merge/update instead of blind append. (3) Add
   a periodic **reflection node** (every K turns or via Hooks `post_turn`) that
-  uses a clean summary-style LLM (mirror [`get_summary_llm`](app/core/config.py))
+  uses a clean summary-style LLM (mirror [`get_summary_llm`](packages/ziro-core/src/ziro/core/config.py))
   to consolidate, rank by salience, and prune. (4) `load_memories` returns
   top-N by salience/recency rather than everything.
 - **Depends on:** Nothing hard; *optionally* rides the Hooks framework
@@ -370,10 +370,10 @@ Parallel-safe · Risks · Acceptance · Size.**
   is why it is built **first**: it establishes the wrapping pattern so later
   graph-touching features add a hook registration, not a new edge each.
 - **Files:** new `app/hooks/` package (`registry.py`, `models.py`,
-  `runner.py`), [graph.py](app/graph/graph.py) (invoke hook runner around
-  `agent_node` / `dynamic_tool_node`), [nodes.py](app/graph/nodes.py) (hook
+  `runner.py`), [graph.py](packages/ziro-core/src/ziro/graph/graph.py) (invoke hook runner around
+  `agent_node` / `dynamic_tool_node`), [nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) (hook
   points inside the tool dispatch loop), per-agent `hooks.yaml` resolved by
-  [agent_profiles.py](app/core/agent_profiles.py) (mirror the existing
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) (mirror the existing
   `load_tool_policy` / `load_policies` pattern).
 - **Approach:** Define a `Hook` protocol with `event`, `matcher` (tool/namespace
   glob), and a callable returning an `allow | deny | modify | interrupt`
@@ -399,11 +399,11 @@ Parallel-safe · Risks · Acceptance · Size.**
   Human Handoff, plus the CLI loop changes to surface and answer interrupts.
 - **Codebase impact:** Moderate. The checkpointer already persists state across
   interrupts; the missing piece is the **driver loop**. `graph.ainvoke` in
-  [main.py:74](app/main.py) must detect `__interrupt__` and prompt for resume.
-- **Files:** [main.py](app/main.py) + [cli/chat_once.py](app/cli/chat_once.py)
+  [main.py:74](packages/ziro-cli/src/ziro_cli/main.py) must detect `__interrupt__` and prompt for resume.
+- **Files:** [main.py](packages/ziro-cli/src/ziro_cli/main.py) + [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py)
   (interrupt-aware invoke loop; `chat_once` needs a resume contract or
   auto-deny), new `app/graph/interrupts.py` (helpers: raise typed interrupts,
-  shape resume payloads), [state.py](app/graph/state.py) (optional
+  shape resume payloads), [state.py](packages/ziro-core/src/ziro/graph/state.py) (optional
   `pending_interrupt` field).
 - **Approach:** Wrap the invoke in a loop: if result contains interrupts, render
   the request, collect a human decision, re-invoke with `Command(resume=...)`.
@@ -426,16 +426,16 @@ Parallel-safe · Risks · Acceptance · Size.**
   behind a policy that can `allow` / `deny` / `ask` (human approval) per
   tool/namespace, with allow-once / allow-always memory.
 - **Codebase impact:** Centered on `make_dynamic_tool_node`
-  ([nodes.py:217-302](app/graph/nodes.py)) — the single choke point where every
+  ([nodes.py:217-302](packages/ziro-core/src/ziro/graph/nodes.py)) — the single choke point where every
   tool is dispatched. MCP tools already carry a namespace
-  ([bootstrap.py](app/tools/bootstrap.py)), giving a natural permission key.
-- **Files:** [nodes.py](app/graph/nodes.py) (permission check before
+  ([bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py)), giving a natural permission key.
+- **Files:** [nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) (permission check before
   `await tool.ainvoke`), new per-agent `permissions.yaml`
   (allow/deny/ask lists by `namespace:tool` glob) loaded via
-  [agent_profiles.py](app/core/agent_profiles.py), [state.py](app/graph/state.py)
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py), [state.py](packages/ziro-core/src/ziro/graph/state.py)
   (`tool_permissions` granted-this-thread set), reuses **F4 Hooks** (`pre_tool`)
   and **F5 HITL** (the `ask` path interrupts for approval). Extends the existing
-  `denylist` concept already in [meta_tools.py](app/tools/meta_tools.py)/tool
+  `denylist` concept already in [meta_tools.py](packages/ziro-core/src/ziro/tools/meta_tools.py)/tool
   policy into a richer model.
 - **Approach:** Implement permission as a `pre_tool` hook returning
   `allow|deny|ask`. `ask` raises the shared HITL interrupt; on approval,
@@ -462,12 +462,12 @@ Parallel-safe · Risks · Acceptance · Size.**
   human operator — pause, notify, accept a human-authored reply, then resume.
 - **Codebase impact:** Moderate; reuses F5 plumbing. A new `request_handoff`
   core tool + an escalation route. Naturally complements guardrails
-  ([guardrails/nodes.py](app/guardrails/nodes.py)) which already short-circuit to
+  ([guardrails/nodes.py](packages/ziro-core/src/ziro/guardrails/nodes.py)) which already short-circuit to
   refusals — handoff is the "route to human" alternative to a flat refusal.
 - **Files:** new `request_handoff` tool (register like memory tools in
-  [bootstrap.py](app/tools/bootstrap.py)), [graph.py](app/graph/graph.py)
-  (handoff branch / interrupt), [state.py](app/graph/state.py)
-  (`handoff_active`, `handoff_reason`), [main.py](app/main.py) (render handoff,
+  [bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py)), [graph.py](packages/ziro-core/src/ziro/graph/graph.py)
+  (handoff branch / interrupt), [state.py](packages/ziro-core/src/ziro/graph/state.py)
+  (`handoff_active`, `handoff_reason`), [main.py](packages/ziro-cli/src/ziro_cli/main.py) (render handoff,
   inject human reply via resume), optional Telegram/PushNotification surface for
   the operator.
 - **Approach:** The tool (or a guardrail category like "self-harm/financial")
@@ -494,16 +494,16 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** Mostly additive state + new tools; no topology rewrite.
   Mirrors the Deep Agents `TodoList` pattern (the project ships
   `langchain-skills:deep-agents-orchestration` knowledge).
-- **Files:** [state.py](app/graph/state.py) (`todos: list[Todo]` with an
+- **Files:** [state.py](packages/ziro-core/src/ziro/graph/state.py) (`todos: list[Todo]` with an
   appropriate reducer), new `app/tasks/` package + todo tools
   (`write_todos`, `update_todo`) registered as core/meta tools in
-  [bootstrap.py](app/tools/bootstrap.py), agent-node prompt addition in
-  [nodes.py](app/graph/nodes.py) (surface current todos like memory/summary are
+  [bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py), agent-node prompt addition in
+  [nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) (surface current todos like memory/summary are
   injected today).
 - **Approach:** Add a `todos` field with a merge reducer (replace-by-id).
   Provide tools to write/update the list; inject the active todo list into the
   system prompt next to the existing memory/summary blocks
-  ([nodes.py:112-124](app/graph/nodes.py)). Optionally add a lightweight planner
+  ([nodes.py:112-124](packages/ziro-core/src/ziro/graph/nodes.py)). Optionally add a lightweight planner
   node, but tool-driven todos keep topology unchanged (lower risk).
 - **Depends on:** Only `state.py` (coordinate field batch with F6).
 - **Parallel-safe:** Yes — Track D owns `app/tasks/`; the single `state.py`
@@ -522,13 +522,13 @@ Parallel-safe · Risks · Acceptance · Size.**
   in isolated context, returning results to the parent.
 - **Codebase impact:** High but well-bounded by existing abstractions — every
   agent is already a self-contained `AgentProfile` + compiled graph
-  ([agent_profiles.py](app/core/agent_profiles.py),
-  [graph.py](app/graph/graph.py) `build_graph`). A subagent = a child
+  ([agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py),
+  [graph.py](packages/ziro-core/src/ziro/graph/graph.py) `build_graph`). A subagent = a child
   `build_graph` invocation behind a tool.
 - **Files:** new `app/subagents/` (spawn orchestration), a `spawn_subagent`
-  tool registered in [bootstrap.py](app/tools/bootstrap.py),
-  [state.py](app/graph/state.py) (subagent results channel),
-  reuse [agent_profiles.py](app/core/agent_profiles.py) to pick the child
+  tool registered in [bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py),
+  [state.py](packages/ziro-core/src/ziro/graph/state.py) (subagent results channel),
+  reuse [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) to pick the child
   profile, and **propagate F6 permissions** so children inherit/restrict tool
   rights. Memory isolation already exists via the `("memory", user_id,
   agent_id)` keying.
@@ -567,9 +567,9 @@ Parallel-safe · Risks · Acceptance · Size.**
   Optional per-agent regex allowlist; always-on hardcoded denylist backstop.
 - **Files:** `app/tools/shell.py` + `shell_models.py` (NEW), `shell_audit.py`
   (NEW), `app/agents/<id>/shell_policy.yaml` (NEW, `enabled:false`),
-  `load_shell_config()` in [config.py](app/core/config.py) +
-  [agent_profiles.py](app/core/agent_profiles.py), conditional registration in
-  [bootstrap.py](app/tools/bootstrap.py) under `shell` ns, `permissions.yaml`
+  `load_shell_config()` in [config.py](packages/ziro-core/src/ziro/core/config.py) +
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py), conditional registration in
+  [bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py) under `shell` ns, `permissions.yaml`
   allow+ask recipe, `hooks.yaml` audit entries. **No graph/node change** — the
   inline F6 gate + pre/post_tool hooks already wrap every call.
 - **Approach:** Async subprocess tool with timeout, process-tree kill, output cap
@@ -600,11 +600,11 @@ Parallel-safe · Risks · Acceptance · Size.**
   (`app/guardrails/backends.py`) for the swap-by-config provider abstraction.
 - **Files:** new `app/voice/` package (`models.py` `VoiceConfig`, `backends.py`
   with an `STTBackend` / `TTSBackend` protocol + local and cloud implementations,
-  `pipeline.py` capture/playback), [main.py](app/main.py) (mic capture →
+  `pipeline.py` capture/playback), [main.py](packages/ziro-cli/src/ziro_cli/main.py) (mic capture →
   STT → input; final reply → TTS → playback, gated by a `--voice` flag /
   `/voice` command from F14), per-agent `app/agents/<id>/voice_policy.yaml`
   (`enabled`, `stt_backend`, `tt_backend`, model ids) resolved via
-  [agent_profiles.py](app/core/agent_profiles.py) `load_voice_config` (mirror
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) `load_voice_config` (mirror
   `load_shell_config` / `load_webfetch_config`), optional reuse of F2's audio
   content block for STT-of-attachment.
 - **Approach:** Define `STTBackend.transcribe(audio) -> str` and
@@ -639,18 +639,18 @@ Parallel-safe · Risks · Acceptance · Size.**
   markdown, live tool/todo panes, an interrupt/approval modal, and a status
   footer (agent, thread, model, token/cost); `-p` gives scriptable I/O.
 - **Codebase impact:** Concentrated in the driver loop, not the graph. Today
-  there are **two** entry points — interactive [main.py:74](app/main.py)
-  (`input()`/`print`) and headless [cli/chat_once.py](app/cli/chat_once.py).
+  there are **two** entry points — interactive [main.py:74](packages/ziro-cli/src/ziro_cli/main.py)
+  (`input()`/`print`) and headless [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py).
   This **unifies them**: `main.py` becomes the single front door that branches on
   `-p` into a shared core (profile resolve → build graph → run turn) wrapped by
   either the TUI front-end or the print front-end. `main.py` becomes the
   most-edited file and the integration point that renders every other surface —
   todos (F8), interrupts/approvals (F5/F6/F7), voice state (F11), queue depth
   (F13), command palette (F14) — which is why it lands last.
-- **Files:** [main.py](app/main.py) (arg parse → dispatch TUI vs `-p`),
+- **Files:** [main.py](packages/ziro-cli/src/ziro_cli/main.py) (arg parse → dispatch TUI vs `-p`),
   new `app/tui/` package (Textual app, transcript widget, status/footer widgets,
   tool/todo panes, interrupt modal), new `app/cli/runner.py` (the shared headless
-  core extracted from `chat_once`), [cli/chat_once.py](app/cli/chat_once.py)
+  core extracted from `chat_once`), [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py)
   (kept as a thin alias over `main -p` for back-compat, or deprecated), small
   render hooks where the graph already streams.
 - **Approach:** Refactor the run-one-turn logic out of `chat_once` into a shared
@@ -696,10 +696,10 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Files:** new `app/queue/` package (`inflight.py` per-thread async input
   buffer; `worker.py` an `asyncio` worker pool with a bounded job queue +
   status registry; `models.py` `QueuedJob` / `JobStatus`),
-  [main.py](app/main.py) (non-blocking input → enqueue while a turn runs; drain
-  in order), [cli/chat_once.py](app/cli/chat_once.py) (a `--submit` / `--status`
+  [main.py](packages/ziro-cli/src/ziro_cli/main.py) (non-blocking input → enqueue while a turn runs; drain
+  in order), [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py) (a `--submit` / `--status`
   contract to enqueue and poll), optional persistence of the job registry in the
-  store ([store.py](app/memory/store.py)) so a background job survives restart.
+  store ([store.py](packages/ziro-core/src/ziro/memory/store.py)) so a background job survives restart.
 - **Approach:** **Inflight:** wrap the input read so keystrokes/messages during
   an active turn append to a per-thread `asyncio.Queue`; the loop drains FIFO when
   the turn completes (and cooperates with F5 interrupts — a queued message never
@@ -733,9 +733,9 @@ Parallel-safe · Risks · Acceptance · Size.**
   the other three features expose themselves as commands (`/voice`, `/queue`,
   and TUI palette entries), so it ships **first** in the track.
 - **Files:** new `app/commands/` package (`registry.py` a `Command` protocol +
-  dispatch table, `builtins.py` the shipped commands), [main.py](app/main.py)
+  dispatch table, `builtins.py` the shipped commands), [main.py](packages/ziro-cli/src/ziro_cli/main.py)
   (intercept a leading `/` token → dispatch → skip the LLM turn when handled),
-  [cli/chat_once.py](app/cli/chat_once.py) (recognize the same commands for
+  [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py) (recognize the same commands for
   single-shot use where sensible), per-agent gating optional (some commands
   hidden per profile). Reuses existing entry points — `/agent` calls
   `select_profile`, `/thread` swaps the `RunnableConfig` thread, `/img` builds
@@ -766,18 +766,18 @@ Parallel-safe · Risks · Acceptance · Size.**
   **mid-session** from the TUI/REPL — no restart, no env edit — so the user can
   trade latency for depth per turn.
 - **Codebase impact:** Low. Today reasoning is frozen at startup:
-  [config.py](app/core/config.py) reads `OPENROUTER_REASONING_EFFORT` once and
+  [config.py](packages/ziro-core/src/ziro/core/config.py) reads `OPENROUTER_REASONING_EFFORT` once and
   bakes `extra_body={"reasoning":{"effort":…}}` into `get_llm()`
-  ([config.py:404-407](app/core/config.py)). The switch makes effort a *runtime*
+  ([config.py:404-407](packages/ziro-core/src/ziro/core/config.py)). The switch makes effort a *runtime*
   parameter and rebinds the LLM, reusing the existing rebuild precedent
-  (`ChatSession.rebuild_for_model` in [session.py](app/commands/session.py)).
-- **Files:** [config.py](app/core/config.py) (`get_llm(..., reasoning_effort=…)`
+  (`ChatSession.rebuild_for_model` in [session.py](packages/ziro-cli/src/ziro_cli/commands/session.py)).
+- **Files:** [config.py](packages/ziro-core/src/ziro/core/config.py) (`get_llm(..., reasoning_effort=…)`
   param overriding the env default; honor `supports_parameter(model,"reasoning")`),
-  [session.py](app/commands/session.py) (`rebuild_for_effort` mirroring
-  `rebuild_for_model`), [builtins.py](app/commands/builtins.py) (`/think
-  <high|medium|low|off>` command), [app/tui/app.py](app/tui/app.py) +
-  [widgets.py](app/tui/widgets.py) (footer effort indicator + a key-binding that
-  cycles effort), [main.py](app/main.py) (REPL `/think`).
+  [session.py](packages/ziro-cli/src/ziro_cli/commands/session.py) (`rebuild_for_effort` mirroring
+  `rebuild_for_model`), [builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py) (`/think
+  <high|medium|low|off>` command), [app/tui/app.py](packages/ziro-cli/src/ziro_cli/tui/app.py) +
+  [widgets.py](packages/ziro-cli/src/ziro_cli/tui/widgets.py) (footer effort indicator + a key-binding that
+  cycles effort), [main.py](packages/ziro-cli/src/ziro_cli/main.py) (REPL `/think`).
 - **Approach:** Thread `reasoning_effort` through the same path `model` already
   takes (`AgentProfile.model` → `get_llm`). `/think` (and a TUI keybinding) mutate
   session state and call `rebuild_for_effort`, which rebuilds `llm_with_tools` and
@@ -804,16 +804,16 @@ Parallel-safe · Risks · Acceptance · Size.**
   compaction approaching.
 - **Codebase impact:** Low, TUI-local. The math already exists — compaction
   computes the exact budget every turn:
-  [window.py](app/compaction/window.py) `usable_input_budget` /
-  `trigger_tokens` and [tokenizer.py](app/compaction/tokenizer.py)
+  [window.py](packages/ziro-core/src/ziro/compaction/window.py) `usable_input_budget` /
+  `trigger_tokens` and [tokenizer.py](packages/ziro-core/src/ziro/compaction/tokenizer.py)
   `count_request_tokens`. The footer already reads token usage from stream
-  `values` ([widgets.py:318-361](app/tui/widgets.py) `StatusFooter`). F16 turns
+  `values` ([widgets.py:318-361](packages/ziro-cli/src/ziro_cli/tui/widgets.py) `StatusFooter`). F16 turns
   those numbers into a percentage gauge.
-- **Files:** [widgets.py](app/tui/widgets.py) (new `ContextMeter` Static/widget,
+- **Files:** [widgets.py](packages/ziro-cli/src/ziro_cli/tui/widgets.py) (new `ContextMeter` Static/widget,
   bottom-right, hidden below 50%, color-ramps amber→red toward the trigger),
-  [app/tui/app.py](app/tui/app.py) (mount it; update on each stream `values`
-  event), [styles.tcss](app/tui/styles.tcss) (dock bottom-right),
-  small reuse of [window.py](app/compaction/window.py) to expose
+  [app/tui/app.py](packages/ziro-cli/src/ziro_cli/tui/app.py) (mount it; update on each stream `values`
+  event), [styles.tcss](packages/ziro-cli/src/ziro_cli/tui/styles.tcss) (dock bottom-right),
+  small reuse of [window.py](packages/ziro-core/src/ziro/compaction/window.py) to expose
   `usable_input_budget` + `trigger_tokens` for the denominator (no compaction
   topology change).
 - **Approach:** On each render tick, compute `pct = current_request_tokens /
@@ -839,22 +839,22 @@ Parallel-safe · Risks · Acceptance · Size.**
   `streamable_http`, `websocket`, **and OAuth-protected HTTP servers** — and add
   a **live connection manager** so servers can be connected, disconnected, and
   **reconnected at runtime** (the backbone the F17 panel drives).
-- **Codebase impact:** Centered on [mcp_client.py](app/tools/mcp_client.py),
+- **Codebase impact:** Centered on [mcp_client.py](packages/ziro-core/src/ziro/tools/mcp_client.py),
   which today builds connections (`_build_connection`) and fetches tools eagerly
   per call with **no persistent session and no auth flow** — every
-  `get_tools()` opens and closes a fresh session ([mcp_client.py:6-13](app/tools/mcp_client.py)).
+  `get_tools()` opens and closes a fresh session ([mcp_client.py:6-13](packages/ziro-core/src/ziro/tools/mcp_client.py)).
   F18 adds (a) an OAuth connection builder and (b) a long-lived manager with
   reconnect.
-- **Files:** [mcp_client.py](app/tools/mcp_client.py) (OAuth branch in
+- **Files:** [mcp_client.py](packages/ziro-core/src/ziro/tools/mcp_client.py) (OAuth branch in
   `_build_connection`; pass the MCP SDK auth provider / bearer headers), new
   `app/tools/mcp_manager.py` (`McpManager`: per-server lifecycle —
   `connect`/`disconnect`/`reconnect`/`status`, holds the `MultiServerMCPClient`,
   re-ingests on reconnect), new `app/tools/oauth.py` (OAuth2 authorization-code +
   device-code flows, PKCE, token cache under `data/mcp_oauth/`, refresh),
   `mcp_servers.yaml` schema (`auth:` block — `type: oauth`, `client_id`,
-  `scopes`, `token_url`/discovery), [bootstrap.py](app/tools/bootstrap.py)
+  `scopes`, `token_url`/discovery), [bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py)
   (`reingest_mcp_server` to swap one server's tools in the live registry),
-  [config.py](app/core/config.py) (`load_mcp_config` already exists).
+  [config.py](packages/ziro-core/src/ziro/core/config.py) (`load_mcp_config` already exists).
 - **Approach:** Keep the per-transport `_build_connection` switch and add an
   `auth` overlay: for `type: oauth`, run the flow (`oauth.py`) once, cache tokens,
   inject `Authorization: Bearer` (and auto-refresh) into the `streamable_http`/
@@ -887,13 +887,13 @@ Parallel-safe · Risks · Acceptance · Size.**
   reconnect** a server on demand without restarting.
 - **Codebase impact:** UI over Track F. The graph and registry are untouched; the
   panel is a new Textual screen/modal driving `McpManager` (F18). Mirrors the
-  existing modal pattern ([app/tui/modals.py](app/tui/modals.py) `ApprovalModal`).
+  existing modal pattern ([app/tui/modals.py](packages/ziro-cli/src/ziro_cli/tui/modals.py) `ApprovalModal`).
 - **Files:** new `app/tui/mcp_panel.py` (a `ModalScreen` listing servers ×
   status × tool counts, with connect/reconnect/disconnect actions),
-  [app/tui/app.py](app/tui/app.py) (keybinding + action to open it),
-  [builtins.py](app/commands/builtins.py) (`/mcp` command opens the panel / prints
+  [app/tui/app.py](packages/ziro-cli/src/ziro_cli/tui/app.py) (keybinding + action to open it),
+  [builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py) (`/mcp` command opens the panel / prints
   status in the REPL), reads `McpManager.status()` and calls its
-  `connect/disconnect/reconnect` (F18), [styles.tcss](app/tui/styles.tcss).
+  `connect/disconnect/reconnect` (F18), [styles.tcss](packages/ziro-cli/src/ziro_cli/tui/styles.tcss).
 - **Approach:** The panel renders `McpManager`'s per-server status and tool
   inventory; row actions call the manager's async lifecycle methods and refresh on
   completion (spinner while `connecting`, error text on failure). `/mcp` works in
@@ -949,20 +949,20 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** Two parts. (1) **Packaging** — add a console entry point +
   build config; bundle the default agents/skills as package data. (2)
   **Config discovery** — today paths anchor to the repo root
-  ([paths.py](app/core/paths.py) `PROJECT_ROOT`, `AGENTS_DIR`, `SKILLS_DIR`,
+  ([paths.py](packages/ziro-core/src/ziro/core/paths.py) `PROJECT_ROOT`, `AGENTS_DIR`, `SKILLS_DIR`,
   `DATA_DIR`) and `AgentProfile` resolves `app/agents/<id>/`
-  ([agent_profiles.py](app/core/agent_profiles.py)). F19 generalizes both into a
+  ([agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py)). F19 generalizes both into a
   precedence chain so the *current working directory* can own config.
 - **Files:** [pyproject.toml](pyproject.toml) (`[project.scripts] ziro =
   "app.main:main_cli"`, build backend, package-data for bundled
-  `app/agents/`+`skills/`), [paths.py](app/core/paths.py) (resolve layered roots:
+  `app/agents/`+`skills/`), [paths.py](packages/ziro-core/src/ziro/core/paths.py) (resolve layered roots:
   cwd `.ziro/` → `~/.ziro/` → installed package dir; `DATA_DIR` →
-  project-local `.ziro/data/`), [agent_profiles.py](app/core/agent_profiles.py)
+  project-local `.ziro/data/`), [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py)
   (search agents/subagents/skills across the layer chain, most-specific wins;
   per-file fallback already exists — extend it across layers), new
   `app/cli/init.py` (`ziro init` scaffolds `./.ziro/` with starter
   agents/policies in the cwd), packaging CI (PyInstaller/Nuitka spec +
-  GitHub Actions release matrix for the three OSes), [startup.py](app/cli/startup.py)
+  GitHub Actions release matrix for the three OSes), [startup.py](packages/ziro-cli/src/ziro_cli/cli/startup.py)
   (model downloads land under the resolved data dir).
 - **Approach:** Introduce a `resolve_config_layers()` that returns the ordered
   search roots; every existing `load_*`/profile lookup walks it (cwd project dir
@@ -1033,8 +1033,8 @@ Parallel-safe · Risks · Acceptance · Size.**
   owns "profile → `build_graph` → `TurnRunner`" and the front-ends own rendering.
 - **Files:** new `ziro/` package (`__init__.py` public exports, `agent.py`
   `Ziro`, `capabilities.py` `CapabilitiesHandle`, `types.py`),
-  [main.py](app/main.py) + [cli/runner.py](app/cli/runner.py) +
-  [cli/chat_once.py](app/cli/chat_once.py) (construct via the SDK path),
+  [main.py](packages/ziro-cli/src/ziro_cli/main.py) + [cli/runner.py](packages/ziro-cli/src/ziro_cli/cli/runner.py) +
+  [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py) (construct via the SDK path),
   [pyproject.toml](pyproject.toml) (expose `ziro` as an importable package;
   console entry stays `main_cli`).
 - **Approach:** `Ziro(user=, agent=|flavour=, thread=, model=)` resolves an
@@ -1075,8 +1075,8 @@ Parallel-safe · Risks · Acceptance · Size.**
   `PolicyPatch`/`CapabilityState`, `registry.py` `CapabilityRegistry` +
   entry-point discovery **seam**, `manager.py` `CapabilityManager`,
   `builtins.py` the four descriptors, `context.py` `CapabilityContext`),
-  small hooks in [bootstrap.py](app/tools/bootstrap.py) (re-register shell/webfetch
-  on enable), reuse [startup.py](app/cli/startup.py) downloader +
+  small hooks in [bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py) (re-register shell/webfetch
+  on enable), reuse [startup.py](packages/ziro-cli/src/ziro_cli/cli/startup.py) downloader +
   `resolve_models_dir()` (F19), audit via the F10 shell-audit sink shape.
 - **Approach:** `Capability` declares `extras`, `probe_imports`, `model_artifacts`,
   `policy_targets`, `requires_restart`, and `on_enable`/`on_disable`/`detect`
@@ -1114,11 +1114,11 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** Additive manifest + loader over the F19 layer chain and the
   F21 manager. No graph change.
 - **Files:** new `flavours/<name>.yaml` (bundled, package-data), `FlavourManifest`
-  loader in [agent_profiles.py](app/core/agent_profiles.py) (walks
-  `resolve_config_layers()`, most-specific wins), [cli/init.py](app/cli/init.py)
+  loader in [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) (walks
+  `resolve_config_layers()`, most-specific wins), [cli/init.py](packages/ziro-cli/src/ziro_cli/cli/init.py)
   (`--flavour` seeds the project + runs managed `add` per capability),
-  [commands/builtins.py](app/commands/builtins.py) (`/flavour list|use`),
-  [commands/session.py](app/commands/session.py) (apply on switch via
+  [commands/builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py) (`/flavour list|use`),
+  [commands/session.py](packages/ziro-cli/src/ziro_cli/commands/session.py) (apply on switch via
   `rebuild_for_agent`).
 - **Approach:** A manifest names `default_agent`, `agents`, `capabilities`,
   `policies`, `model`. Selecting a flavour (SDK `flavour=`, CLI `--flavour`, or
@@ -1151,10 +1151,10 @@ Parallel-safe · Risks · Acceptance · Size.**
   or registry rewrite.
 - **Files:** new `app/tui/capability_panel.py` (a `ModalScreen` — rows =
   capability × state × `[Add]`/`[Remove]`, actions run in a Textual **worker**),
-  [app/tui/app.py](app/tui/app.py) (keybinding + action to open it),
-  [app/tui/styles.tcss](app/tui/styles.tcss), [commands/builtins.py](app/commands/builtins.py)
+  [app/tui/app.py](packages/ziro-cli/src/ziro_cli/tui/app.py) (keybinding + action to open it),
+  [app/tui/styles.tcss](packages/ziro-cli/src/ziro_cli/tui/styles.tcss), [commands/builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py)
   (`/capability` opens the panel in the TUI, prints a table in the REPL),
-  [cli/chat_once.py](app/cli/chat_once.py) (recognize `/capability` non-interactive
+  [cli/chat_once.py](packages/ziro-cli/src/ziro_cli/cli/chat_once.py) (recognize `/capability` non-interactive
   → auto mode, print `AddResult`).
 - **Approach:** The panel renders `CapabilityManager.status()` and drives
   `add`/`remove` per row in a worker (spinner during pip/download, never blocking
@@ -1186,22 +1186,22 @@ Parallel-safe · Risks · Acceptance · Size.**
   quietly doing less.
 - **Codebase impact:** Cross-cutting but additive. Measured cold start is ~20.5 s,
   all of it blocking before the banner/TUI paints: `get_embeddings()`
-  ([config.py:460-471](app/core/config.py)) is ~20 s (mostly `import
+  ([config.py:460-471](packages/ziro-core/src/ziro/core/config.py)) is ~20 s (mostly `import
   sentence_transformers` + ~9 s of HF Hub revision checks — proven by
   `HF_HUB_OFFLINE=1` dropping the constructor 9242 ms→321 ms), and it sits on the
-  pre-UI path twice: `get_store()` ([store.py:26-35](app/memory/store.py)) and
-  `build_graph` → `index_descriptions()` ([graph.py:241](app/graph/graph.py)). The
-  OpenRouter `/models` fetch ([model_specs.py:86-104](app/core/model_specs.py)) adds
+  pre-UI path twice: `get_store()` ([store.py:26-35](packages/ziro-core/src/ziro/memory/store.py)) and
+  `build_graph` → `index_descriptions()` ([graph.py:241](packages/ziro-core/src/ziro/graph/graph.py)). The
+  OpenRouter `/models` fetch ([model_specs.py:86-104](packages/ziro-core/src/ziro/core/model_specs.py)) adds
   a blocking network call.
 - **Files:** new `app/core/embeddings.py` (`EmbeddingsProvider` readiness gate),
-  [config.py](app/core/config.py) (`get_embeddings` delegates),
-  [store.py](app/memory/store.py) (lazy-embed proxy),
-  [graph.py](app/graph/graph.py) (schedule the tool index on the warm),
-  [registry.py](app/tools/registry.py) (search waits during warm),
-  [retriever.py](app/rag/retriever.py), [model_specs.py](app/core/model_specs.py)
-  (disk-cached catalog), [runner.py](app/cli/runner.py) / [main.py](app/main.py) /
-  [app/tui/](app/tui/) (paint-before-warm + a `● warming…` indicator),
-  [startup.py](app/cli/startup.py) (`ensure_embeddings` pre-download).
+  [config.py](packages/ziro-core/src/ziro/core/config.py) (`get_embeddings` delegates),
+  [store.py](packages/ziro-core/src/ziro/memory/store.py) (lazy-embed proxy),
+  [graph.py](packages/ziro-core/src/ziro/graph/graph.py) (schedule the tool index on the warm),
+  [registry.py](packages/ziro-core/src/ziro/tools/registry.py) (search waits during warm),
+  [retriever.py](packages/ziro-core/src/ziro/rag/retriever.py), [model_specs.py](packages/ziro-core/src/ziro/core/model_specs.py)
+  (disk-cached catalog), [runner.py](packages/ziro-cli/src/ziro_cli/cli/runner.py) / [main.py](packages/ziro-cli/src/ziro_cli/main.py) /
+  [app/tui/](packages/ziro-cli/src/ziro_cli/tui/) (paint-before-warm + a `● warming…` indicator),
+  [startup.py](packages/ziro-cli/src/ziro_cli/cli/startup.py) (`ensure_embeddings` pre-download).
 - **Approach:** **"Defer, don't degrade."** Decouple UI readiness from data
   readiness: a process-wide `EmbeddingsProvider` (`cold`/`warming`/`ready`/`failed`)
   owns the model and is warmed on a daemon thread at launch; `get_embeddings()`
@@ -1241,18 +1241,18 @@ Parallel-safe · Risks · Acceptance · Size.**
   settles — with MCP tools appearing live as each server connects and an honest
   `● warming model · connecting MCP (n)…` indicator.
 - **Codebase impact:** Low/additive. `TurnRunner._rebuild`
-  ([runner.py:155-176](app/cli/runner.py)) awaits `mcp_manager.connect_all()` before
+  ([runner.py:155-176](packages/ziro-cli/src/ziro_cli/cli/runner.py)) awaits `mcp_manager.connect_all()` before
   the build is painted; F25 wires the graph with **local tools**, paints, then
   connects MCP on a **background task** (interactive only — headless still awaits so
   its single turn has the full surface). The `McpManager` already connects
   concurrently and ingests each server's tools into the shared live registry
-  ([mcp_manager.py:127-199](app/tools/mcp_manager.py)), so MCP tools appear in
+  ([mcp_manager.py:127-199](packages/ziro-core/src/ziro/tools/mcp_manager.py)), so MCP tools appear in
   discovery as they come online — no manager change.
-- **Files:** [runner.py](app/cli/runner.py) (`_mcp_task`, `_connect_mcp`,
+- **Files:** [runner.py](packages/ziro-cli/src/ziro_cli/cli/runner.py) (`_mcp_task`, `_connect_mcp`,
   `_cancel_mcp_task`, `_rebuild` reorder, `session()` cleanup, `startup_status()`),
-  [app/tui/widgets.py](app/tui/widgets.py) (`StatusFooter.set_startup`),
-  [app/tui/app.py](app/tui/app.py) (on_mount poll, stop-on-ready),
-  [main.py](app/main.py) (REPL banner hint). Full design:
+  [app/tui/widgets.py](packages/ziro-cli/src/ziro_cli/tui/widgets.py) (`StatusFooter.set_startup`),
+  [app/tui/app.py](packages/ziro-cli/src/ziro_cli/tui/app.py) (on_mount poll, stop-on-ready),
+  [main.py](packages/ziro-cli/src/ziro_cli/main.py) (REPL banner hint). Full design:
   [`docs/planning/25-background-mcp-connect.md`](docs/planning/25-background-mcp-connect.md).
 - **Approach:** "Defer, don't degrade" for tools: local tools fully available at
   paint; MCP tools (already best-effort/non-fatal) arrive within seconds, never
@@ -1278,16 +1278,16 @@ Parallel-safe · Risks · Acceptance · Size.**
   remaining ~10-11s blank-screen that F24/F25 didn't (those are *necessary* import +
   build work, so the fix is to paint a live shell over them, not to delete them).
 - **Codebase impact:** Driver-loop + TUI only; no graph/`AgentState`/persona change.
-  Today `_launch_tui` ([main.py:396-461](app/main.py)) imports the TUI (which pulls
-  torch via [app/tui/app.py:22](app/tui/app.py) `TurnRunner` + [:34](app/tui/app.py)
+  Today `_launch_tui` ([main.py:396-461](packages/ziro-cli/src/ziro_cli/main.py)) imports the TUI (which pulls
+  torch via [app/tui/app.py:22](packages/ziro-cli/src/ziro_cli/tui/app.py) `TurnRunner` + [:34](packages/ziro-cli/src/ziro_cli/tui/app.py)
   `register_builtins`→session→graph), then **blocks on `started.wait()`**
-  ([main.py:447](app/main.py)) before painting. F26 makes the shell torch-free, boots
+  ([main.py:447](packages/ziro-cli/src/ziro_cli/main.py)) before painting. F26 makes the shell torch-free, boots
   the app with **no runner**, and late-binds the built engine via `call_from_thread`.
-- **Files:** [app/tui/app.py](app/tui/app.py) (torch-free imports, late-bound runner +
+- **Files:** [app/tui/app.py](packages/ziro-cli/src/ziro_cli/tui/app.py) (torch-free imports, late-bound runner +
   `attach_runner`/`boot_failed`, `_pending_input` queue + booting gate,
-  `_drain_pending`), [app/cli/runner.py](app/cli/runner.py) (`startup_status.build_ready`),
-  [app/tui/widgets.py](app/tui/widgets.py) (booting footer/transcript line),
-  [main.py](app/main.py) (non-blocking launch + bg build). Full design:
+  `_drain_pending`), [app/cli/runner.py](packages/ziro-cli/src/ziro_cli/cli/runner.py) (`startup_status.build_ready`),
+  [app/tui/widgets.py](packages/ziro-cli/src/ziro_cli/tui/widgets.py) (booting footer/transcript line),
+  [main.py](packages/ziro-cli/src/ziro_cli/main.py) (non-blocking launch + bg build). Full design:
   [`docs/planning/26-instant-usable-tui.md`](docs/planning/26-instant-usable-tui.md).
 - **Approach:** Split "paint the shell" (pure Textual, no torch) from "build the engine"
   (torch + graph on the bg loop). Verified: `app.tui.modals/theme/widgets` +
@@ -1410,14 +1410,14 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** Additive to `app/hooks/` + four call-sites; no graph
   topology change. Prerequisite for the F33 hooks surface adapter (the adapter
   needs the target events to exist).
-- **Files:** [app/hooks/models.py](app/hooks/models.py) (`HookEvent` additions),
-  [app/hooks/runner.py](app/hooks/runner.py)/[registry.py](app/hooks/registry.py)
-  (dispatch), [app/cli/runner.py](app/cli/runner.py) (`session_end` in
+- **Files:** [app/hooks/models.py](packages/ziro-core/src/ziro/hooks/models.py) (`HookEvent` additions),
+  [app/hooks/runner.py](packages/ziro-core/src/ziro/hooks/runner.py)/[registry.py](packages/ziro-core/src/ziro/hooks/registry.py)
+  (dispatch), [app/cli/runner.py](packages/ziro-cli/src/ziro_cli/cli/runner.py) (`session_end` in
   `session()` teardown before `McpManager.aclose`),
-  [app/compaction/node.py](app/compaction/node.py) (`pre_compact` before
-  fold/drop), [app/subagents/orchestrator.py](app/subagents/orchestrator.py)
+  [app/compaction/node.py](packages/ziro-core/src/ziro/compaction/node.py) (`pre_compact` before
+  fold/drop), [app/subagents/orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
   (`subagent_stop` after child run),
-  [app/graph/interrupts.py](app/graph/interrupts.py) (`notification` on
+  [app/graph/interrupts.py](packages/ziro-core/src/ziro/graph/interrupts.py) (`notification` on
   `raise_interrupt`).
 - **Approach:** One `HookEvent` enum entry + `HookRunner` dispatch per event, plus
   one engine call-site each. Document exact fire-timing where semantics are looser
@@ -1440,7 +1440,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** New loader + one prompt-composition block in
   `make_agent_node`; no graph change.
 - **Files:** new `ziro/agents_md.py` (walk-up loader via `find_project_root`,
-  size cap, cache), [app/graph/nodes.py](app/graph/nodes.py) (inject the block
+  size cap, cache), [app/graph/nodes.py](packages/ziro-core/src/ziro/graph/nodes.py) (inject the block
   after persona/soul, before memories/summary; top-level only),
   `agents_md_policy.yaml` + `AgentProfile.load_agents_md_config()` (loader
   symmetry).
@@ -1491,13 +1491,13 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** Surface adapter wiring across existing seams + a new
   `PromptCommand` in `app/commands/`. No graph change.
 - **Files:** new `ziro/plugins/adapters/surface.py` (canonical → registries via
-  the seams below), [app/commands/registry.py](app/commands/registry.py) +
-  [builtins.py](app/commands/builtins.py) (`PromptCommand`: `/name args` expands a
+  the seams below), [app/commands/registry.py](packages/ziro-cli/src/ziro_cli/commands/registry.py) +
+  [builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py) (`PromptCommand`: `/name args` expands a
   template into the user message, runs a normal turn), seam touch-ups in
-  [app/rag/retriever.py](app/rag/retriever.py) (`_skill_roots` + plugin skill
-  dirs), [app/core/agent_profiles.py](app/core/agent_profiles.py)
+  [app/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py) (`_skill_roots` + plugin skill
+  dirs), [app/core/agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py)
   (`all_subagent_profiles` + plugin agent dirs),
-  [app/tools/bootstrap.py](app/tools/bootstrap.py) (MCP merge → `McpManager`),
+  [app/tools/bootstrap.py](packages/ziro-core/src/ziro/tools/bootstrap.py) (MCP merge → `McpManager`),
   hooks merge into `HooksConfig` (uses F30 events).
 - **Approach:** `PluginRegistry` → per-kind views → surface adapter feeds each
   subsystem, trust-gated per component (dangerous grants inert until trusted).
@@ -1570,7 +1570,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   surface adapters and existing hot-load seams (MCP connect, skills reindex, hook
   re-register).
 - **Files:** new `ziro/plugins/installer.py` (install flow, ledger,
-  hot-load), [app/core/trust.py](app/core/trust.py) (plugin trust records keyed by
+  hot-load), [app/core/trust.py](packages/ziro-core/src/ziro/core/trust.py) (plugin trust records keyed by
   `plugin_id + content-hash`; edit-revokes), `installed.json` ledger +
   canonical-manifest cache under `<scope>/.ziro/plugins/`.
 - **Approach:** Resolve source → clone/copy at pinned ref (verbatim CC layout) →
@@ -1672,8 +1672,8 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** Front-door CLI + command registration; drives the F34/F35
   APIs. No graph change.
 - **Files:** new `app/cli/plugin.py` (subcommand router, like `app/cli/init.py`),
-  [app/main.py](app/main.py) (`ziro plugin …` dispatch),
-  [app/commands/builtins.py](app/commands/builtins.py) (`/plugin` control command
+  [app/main.py](packages/ziro-cli/src/ziro_cli/main.py) (`ziro plugin …` dispatch),
+  [app/commands/builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py) (`/plugin` control command
   mirroring the CLI; renders the consent manifest interactively).
 - **Approach:** Thin CLI/command layer over the installer + marketplace client;
   interactive consent prompt in the REPL/TUI, auto-deny-dangerous headless.
@@ -1733,7 +1733,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Goal:** Make skill discovery honor the layered, most-specific-first model
   **everywhere** — project → global → bundled. Today only the RAG retriever's
   `_skill_roots()` layers; [ziro/core/skills_catalog.py](packages/ziro-core/src/ziro/core/skills_catalog.py)
-  `list_skills()` and the [skills/loader.py](skills/loader.py) indexer are
+  `list_skills()` and the [skills/loader.py](packages/ziro-core/src/ziro/skills/loader.py) indexer are
   single-root (bundled `skills/` only), so `/skills` and the `search_skills`
   vector index never see a project- or user-authored skill.
 - **Codebase impact:** One torch-free root helper + three consumers repointed to
@@ -1744,7 +1744,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   (`list_skills()` merges across roots, dedupe by `skill_id`),
   [ziro/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py)
   (`_skill_roots`/`_resolve_skill_root` → shared helper),
-  [skills/loader.py](skills/loader.py) (index every root, most-specific shadows).
+  [skills/loader.py](packages/ziro-core/src/ziro/skills/loader.py) (index every root, most-specific shadows).
 - **Approach:** Roots = `<proj>/.ziro/skills` → `~/.ziro/skills` → bundled
   `skills/`, existing dirs only, most-specific-first; a project skill shadows a
   bundled one of the same id. In a project → all three; at a global root (no
@@ -1782,13 +1782,13 @@ Parallel-safe · Risks · Acceptance · Size.**
   thread (model load is already sunk at launch).
 - **Codebase impact:** new reindex orchestrator + fingerprint + a
   rebuild/invalidate path + one builtin + a warm-thread schedule. No graph change.
-- **Files:** [skills/loader.py](skills/loader.py) (`skills_fingerprint(roots)`,
+- **Files:** [skills/loader.py](packages/ziro-core/src/ziro/skills/loader.py) (`skills_fingerprint(roots)`,
   `needs_reindex(roots, data_dir)`, `reindex_skills(force=False)` — **atomic** swap
   via a temp collection dir + rename, so a concurrent `search_skills` never reads a
   half-written index; rebuild-not-append so deletes vanish),
   [ziro/rag/retriever.py](packages/ziro-core/src/ziro/rag/retriever.py) (new
   `invalidate(collection)` dropping the module `_CACHE`),
-  [app/commands/builtins.py](app/commands/builtins.py) (`reload-skills` handler —
+  [app/commands/builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py) (`reload-skills` handler —
   `force=True` reindex queued on `session.pending_coro`, drained by both the REPL
   loop and the TUI `_run_registry_command`),
   [ziro/graph/graph.py](packages/ziro-core/src/ziro/graph/graph.py) (schedule
@@ -1853,7 +1853,7 @@ Parallel-safe · Risks · Acceptance · Size.**
 - **Codebase impact:** Three shared builtins over F41. The TUI needs **no**
   per-command code: it already delegates any unknown command to the shared
   `CommandRegistry` via `_run_registry_command`.
-- **Files:** [app/commands/builtins.py](app/commands/builtins.py) (`plugins` +
+- **Files:** [app/commands/builtins.py](packages/ziro-cli/src/ziro_cli/commands/builtins.py) (`plugins` +
   `reload-plugins` handlers, category `tools`), writing `plugins_state.json`
   through the F41 discovery API.
 - **Approach:** `/plugins` renders a table — id, name, version, source kind,
@@ -1901,7 +1901,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   [subagents/models.py](packages/ziro-core/src/ziro/subagents/models.py) (a
   `provider` override on the resolution — `*.agent.md` `provider:` frontmatter and/or
   a per-entry field), the `.agent.md` frontmatter loader in
-  [agent_profiles.py](app/core/agent_profiles.py) (surface `provider`), docs +
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) (surface `provider`), docs +
   `subagent_policy.yaml` schema.
 - **Approach:** Resolve **provider and model as one pair, never independently**
   (AGENTS.md invariant): a new precedence rung — child's `.agent.md` `provider:`,
@@ -1954,7 +1954,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   [models.py](packages/ziro-core/src/ziro/subagents/models.py)
   (`SpawnPolicy`/profile gains `mode` + `response_format`; `SubagentRunResult`
   gains a typed `structured` payload), the `.agent.md` frontmatter loader in
-  [agent_profiles.py](app/core/agent_profiles.py) (surface `mode:` and
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) (surface `mode:` and
   `response_format:`), [tool.py](packages/ziro-core/src/ziro/subagents/tool.py)
   (fold structured result into the parent `ToolMessage` / state channel),
   `subagent_policy.yaml` schema + docs.
@@ -1997,13 +1997,13 @@ Parallel-safe · Risks · Acceptance · Size.**
   and F6 permission gates; the work is scoping an interrupt config to a child run
   and letting the child graph carry extra middleware. `CompiledSubAgent` is a new
   registration path alongside the profile-driven one in
-  [agent_profiles.py](app/core/agent_profiles.py).
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py).
 - **Files:** [models.py](packages/ziro-core/src/ziro/subagents/models.py)
   (`interrupt_on`, `middleware`, and a compiled-graph registration variant on the
   subagent definition), [orchestrator.py](packages/ziro-core/src/ziro/subagents/orchestrator.py)
   (thread the child interrupt config + middleware into `get_child_graph`; branch
   to run a supplied compiled graph directly), the `.agent.md` loader in
-  [agent_profiles.py](app/core/agent_profiles.py),
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py),
   [tool.py](packages/ziro-core/src/ziro/subagents/tool.py) (surface the child
   interrupt back to the parent HITL surface), docs + schema.
 - **Approach:** Reuse the existing interrupt/permission machinery, scoped to the
@@ -2094,7 +2094,7 @@ Parallel-safe · Risks · Acceptance · Size.**
   tool alongside the existing background tools), optionally a new
   `packages/ziro-core/src/ziro/subagents/protocol.py` (Agent-Protocol client:
   `graph_id`/`url`/`headers`, ASGI vs HTTP) plus an `async_tasks` channel in
-  [state.py](app/graph/state.py), docs + schema.
+  [state.py](packages/ziro-core/src/ziro/graph/state.py), docs + schema.
 - **Approach:** Ship **steering first, transport second**. Steering: enqueue the
   new instruction onto the live child's input and let its next turn pick it up,
   reusing the F-chat-queue pattern; guard against steering a finished/killed run.
@@ -2126,14 +2126,25 @@ Parallel-safe · Risks · Acceptance · Size.**
 
 F20 made `ziro` the SDK **by convention**: the engine lives in `ziro-core` and
 the frontend in `app/`, held together by the `_ZiroAliasFinder` meta-path hack in
-[app/\_\_init\_\_.py](app/__init__.py). F48 makes the split true at the **package**
+`app/__init__.py`. F48 makes the split true at the **package**
 boundary so a third face can exist without dragging the TUI stack behind it; F49
 adds that face (ACP, the editor-side agent protocol); F50 is the deferred
 client-delegation half of ACP that moves a security boundary and so waits.
 
 ---
 
-### F48 — Workspace Restructure (`ziro-cli` split + meta-dist root)  *(Track H · post-F20)*
+### F48 — Workspace Restructure (`ziro-cli` split + meta-dist root)  *(Track H · post-F20 · **SHIPPED**)*
+
+> **Shipped 2026-10-10** on `refactor/f48-workspace-restructure`. Deviations from
+> the card below: **no separate `ziro-cli` distribution and no meta-dist.**
+> `packages/ziro-cli` is a member like `ziro-core` but publishes under the existing
+> name `ziro`, and the repo root is a virtual workspace, so no new PyPI project,
+> publisher, or upgrade pin is needed. F49's `ziro-acp` still
+> only needs `ziro-core`, which is what the split was for. `skills/` became the
+> importable `ziro.skills` subpackage (`python -m ziro.skills.loader`), because the
+> engine already imported its loader. `app.<pkg>:fn` dotted paths in existing
+> `hooks.yaml` files keep resolving via a prefix map in `ziro/hooks/callables.py`.
+> Built wheels carry the same 464 files.
 
 - **Goal:** Move the frontend out of the repo-root `app/` package into a real
   workspace member `packages/ziro-cli` (import package `ziro_cli`), turn the root
@@ -2150,9 +2161,9 @@ client-delegation half of ACP that moves a security boundary and so waits.
   member modules, deps become `ziro-core` + `ziro-cli` + `ziro-acp`, all three
   `{ workspace = true }`), new `packages/ziro-cli/pyproject.toml` (hatch-vcs with
   `raw-options = { root = "../../.." }`), `app/` → `packages/ziro-cli/src/ziro_cli/`
-  (main, tui, commands, cli, onboarding), [app/\_\_init\_\_.py](app/__init__.py)
+  (main, tui, commands, cli, onboarding), `app/__init__.py`
   (`_ZiroAliasFinder` deleted, `configure_hf_offline()` rehomed),
-  [app/tui/turn_stream.py](app/tui/turn_stream.py) →
+  [app/tui/turn_stream.py](packages/ziro-core/src/ziro/io/turn_stream.py) →
   `packages/ziro-core/src/ziro/io/turn_stream.py`, root `skills/` →
   `packages/ziro-core` package data, `[tool.coverage.run] source`, mypy paths,
   [docs/folder-architecture.md](docs/folder-architecture.md),
@@ -2368,8 +2379,8 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
   Dev mode (`SqliteSaver` + `SqliteStore` + FAISS), but design state shape,
   interrupt payloads (F5), durable permissions (F6), and memory records (F3) so
   they carry unchanged to Prod (`PostgresSaver`/`PostgresStore`/PGVector) — the
-  store/checkpointer split in [store.py](app/memory/store.py) /
-  [checkpointer.py](app/memory/checkpointer.py) already abstracts the backend.
+  store/checkpointer split in [store.py](packages/ziro-core/src/ziro/memory/store.py) /
+  [checkpointer.py](packages/ziro-core/src/ziro/memory/checkpointer.py) already abstracts the backend.
   Multi-operator Human Handoff (F7) is a Prod-only capability; in Dev the same
   interrupt resumes in-process. Accept the small abstraction cost of not binding
   to SQLite-specific behavior.
@@ -2379,15 +2390,15 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
   `active_tools` / `_merge_unique` precedent.
 - **Config loader symmetry:** Every new policy file (`hooks.yaml`,
   `permissions.yaml`, `retry`) must follow the established
-  [agent_profiles.py](app/core/agent_profiles.py) per-file-fallback pattern and
-  add a `load_*` to [config.py](app/core/config.py) — keep the four-loader
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) per-file-fallback pattern and
+  add a `load_*` to [config.py](packages/ziro-core/src/ziro/core/config.py) — keep the four-loader
   symmetry.
 - **Config discovery becomes layered (F19):** the per-file fallback in
-  [agent_profiles.py](app/core/agent_profiles.py) generalizes from "agent folder →
+  [agent_profiles.py](packages/ziro-core/src/ziro/core/agent_profiles.py) generalizes from "agent folder →
   root default" to a **layer chain** (`./.ziro/` → `~/.ziro/` → bundled
   package defaults). Land it as an additive `resolve_config_layers()` so every
   existing `load_*` keeps working unchanged; the repo root becomes the "bundled
-  defaults" layer in dev. Audit all [paths.py](app/core/paths.py) consumers before
+  defaults" layer in dev. Audit all [paths.py](packages/ziro-core/src/ziro/core/paths.py) consumers before
   repointing `PROJECT_ROOT`/`DATA_DIR`.
 - **MCP becomes stateful (F18):** the open/close-per-call MCP client gains a
   long-lived `McpManager`. Reconnect must re-ingest tools **idempotently** into
@@ -2396,17 +2407,17 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
   the manager API, never the client directly.
 - **Compaction interaction:** Interrupts (F5/F6/F7) and new injected prompt
   blocks (F3 memory, F8 todos) ride alongside the compaction summary
-  ([nodes.py:119-126](app/graph/nodes.py)). Verify token accounting in
-  [compaction/window.py](app/compaction/window.py) still holds with the new
+  ([nodes.py:119-126](packages/ziro-core/src/ziro/graph/nodes.py)). Verify token accounting in
+  [compaction/window.py](packages/ziro-core/src/ziro/compaction/window.py) still holds with the new
   fixed prompt additions.
 - **Guardrails interaction:** Human Handoff (F7) overlaps with the guardrail
-  refusal path ([guardrails/nodes.py](app/guardrails/nodes.py)); define
+  refusal path ([guardrails/nodes.py](packages/ziro-core/src/ziro/guardrails/nodes.py)); define
   precedence (escalate vs refuse).
 - **Observability:** Every feature should emit Langfuse spans (handler already
-  wired in [main.py:33-38](app/main.py)) — retries, permission decisions,
+  wired in [main.py:33-38](packages/ziro-cli/src/ziro_cli/main.py)) — retries, permission decisions,
   handoffs, subagent runs, hook firings.
 - **Testing:** Mirror existing test entry points
-  ([cli/run_scenarios.py](app/cli/run_scenarios.py), `mypy .`). Each interrupt-
+  ([cli/run_scenarios.py](packages/ziro-cli/src/ziro_cli/cli/run_scenarios.py), `mypy .`). Each interrupt-
   based feature needs a resume test; permission/shell need an explicit
   default-deny test.
 
@@ -2446,7 +2457,7 @@ Full design: [docs/superpowers/specs/2026-09-18-action-classifier-design.md](doc
 > | 14 | F45 Per-Subagent HITL + Middleware + Compiled | D | 14 | F9, F2, F6 (shipped) | L |
 > | 14 | F47 Async Subagent Steering (+ Agent-Protocol) | D | 14 | F9 (shipped) | L/XL |
 > | — | F46 Dynamic Subagents via Code Interpreter | D | backlog | F9; sandbox spike | XL |
-> | 15 | F48 Workspace Restructure (`ziro-cli` split + meta-dist) | H | 15 | F20, F19c (shipped) | L |
+> | 15 | F48 Workspace Restructure (`ziro_cli` split) **SHIPPED** | H | 15 | F20, F19c (shipped) | L |
 > | 16 | F49 ACP Front-End (`ziro-acp`) | J | 16 | F48 | L |
 > | — | F50 ACP Client Delegation (`fs/*` + `terminal/*`) | J | backlog | F49; security review | L |
 > | 14 | F51 ActionClassifier (gating + routing, shadow-first) | D/LLM | 14 | F6, F9 (shipped) | L |

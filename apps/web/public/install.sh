@@ -22,8 +22,9 @@
 #   ZIRO_HOME         install root            (default ~/.ziro)
 #   ZIRO_BIN_DIR      where the shim goes     (default ~/.local/bin)
 #   ZIRO_VERSION      pin a version           (default: latest)
-#   ZIRO_INDEX_URL    package index           (default https://test.pypi.org/simple/)
-#   ZIRO_EXTRA_INDEX  dependency index        (default https://pypi.org/simple/)
+#   ZIRO_INDEX_URL    serves ziro + ziro-core (default https://test.pypi.org/simple/)
+#   ZIRO_EXTRA_INDEX  serves every dependency (default https://pypi.org/simple/)
+#                     A private mirror must be set as both.
 #   ZIRO_PYTHON       force a specific python interpreter
 #
 # Flags: --uninstall, --version <v>, --help
@@ -210,20 +211,27 @@ main() {
   spy="$(venv_exe "$sbin" python)" || die "the environment looks broken: no interpreter in $sbin"
 
   step "Installing ziro"
-  local spec="ziro"
-  [ -n "$ZIRO_VERSION" ] && spec="ziro==$ZIRO_VERSION"
+  # A pinned version pins ziro-core too: the ziro wheel requires it unversioned,
+  # so the resolver would otherwise pair it with the newest one on either index.
+  local spec=(ziro)
+  [ -n "$ZIRO_VERSION" ] && spec=("ziro==$ZIRO_VERSION" "ziro-core==$ZIRO_VERSION")
 
   "$spy" -m pip install --upgrade --quiet --disable-pip-version-check pip \
     || warn "could not upgrade pip in the environment; continuing"
 
-  # TestPyPI does not mirror third-party dependencies, so those resolve from
-  # prod PyPI. This matches what `ziro upgrade` does (app/cli/upgrade.py).
+  # TestPyPI does not mirror third-party dependencies, so prod PyPI is the only
+  # index and TestPyPI contributes just our two project pages. Adding it as a
+  # full index would let anyone who squats a dependency name there (TestPyPI
+  # uploads are unreviewed) win the resolve with a higher version. This matches
+  # what `ziro upgrade` does (ziro_cli/cli/upgrade.py).
+  local own="${ZIRO_INDEX_URL%/}"
+  local index_args=(--index-url "$ZIRO_EXTRA_INDEX"
+                    --find-links "$own/ziro/" --find-links "$own/ziro-core/")
   if ! "$spy" -m pip install --disable-pip-version-check \
-      --index-url "$ZIRO_INDEX_URL" \
-      --extra-index-url "$ZIRO_EXTRA_INDEX" \
-      "$spec"; then
+      "${index_args[@]}" \
+      "${spec[@]}"; then
     rm -rf "$STAGING_DIR"
-    die "pip could not install $spec"
+    die "pip could not install ${spec[*]}"
   fi
 
   local installed
@@ -245,7 +253,7 @@ main() {
   # leaves the dependencies we already installed in place, so only the small ziro
   # wheel is refetched.
   "$tpy" -m pip install --force-reinstall --no-deps --quiet --disable-pip-version-check \
-      --index-url "$ZIRO_INDEX_URL" --extra-index-url "$ZIRO_EXTRA_INDEX" "ziro==$installed" \
+      "${index_args[@]}" "ziro==$installed" \
       || die "could not finalize the install in $target"
 
   venv_exe "$tbin" ziro >/dev/null || die "the install left no ziro entry point in $target"

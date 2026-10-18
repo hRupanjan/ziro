@@ -5,7 +5,7 @@
       "name": "Ziro: Run (pick agent)",
       "type": "debugpy",
       "request": "launch",
-      "module": "app.main",
+      "module": "ziro_cli.main",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": [
@@ -21,7 +21,7 @@
       "name": "Ziro: Run (interactive picker)",
       "type": "debugpy",
       "request": "launch",
-      "module": "app.main",
+      "module": "ziro_cli.main",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": [
@@ -35,7 +35,7 @@
       "name": "Ziro: Run Generalist (default)",
       "type": "debugpy",
       "request": "launch",
-      "module": "app.main",
+      "module": "ziro_cli.main",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": [
@@ -51,7 +51,7 @@
       "name": "Ziro: Run Researcher",
       "type": "debugpy",
       "request": "launch",
-      "module": "app.main",
+      "module": "ziro_cli.main",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": [
@@ -67,7 +67,7 @@
       "name": "Ziro: chat_once (single-shot)",
       "type": "debugpy",
       "request": "launch",
-      "module": "app.cli.chat_once",
+      "module": "ziro_cli.cli.chat_once",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": [
@@ -83,7 +83,7 @@
       "name": "Ziro: manage agents (list)",
       "type": "debugpy",
       "request": "launch",
-      "module": "app.cli.manage_agents",
+      "module": "ziro_cli.cli.manage_agents",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "args": [

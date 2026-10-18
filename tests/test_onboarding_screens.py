@@ -44,7 +44,7 @@ def iso(tmp_path, monkeypatch):
 def _offline_model_catalog(monkeypatch):
     """The wizard's model section now reads the live model catalog; stub it so
     every test here stays offline + fast (a test may still override)."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     monkeypatch.setattr(wz, "_load_model_ids", lambda provider=None: ["a/model-1", "b/model-2"])
 
@@ -54,8 +54,8 @@ def test_wizard_detects_key_present_in_process_env(iso, monkeypatch):
     NOT in ~/.ziro/.env. Switching provider must NOT re-ask for it — the wizard must
     detect it across ALL env layers, not only via read_env_file() (the ~/.ziro/.env
     file). Regression for 'it still asks for the api key even though it's in env'."""
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     monkeypatch.setenv("ZIRO_LLM_PROVIDER", "openrouter")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-in-process-env")
@@ -75,8 +75,8 @@ async def test_wizard_provider_section_stages_then_persists_on_completion(iso, m
     when the run was abandoned' bug."""
     import os
 
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     # persist_env() applies to os.environ directly (not just the env FILE) so the
     # current process sees it immediately — monkeypatch.setenv/delenv can't track
@@ -126,8 +126,8 @@ async def test_wizard_abandoned_flow_persists_nothing(iso, monkeypatch):
     to persist without its key/model, desyncing the global provider from its model."""
     import os
 
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
     try:
@@ -157,8 +157,8 @@ async def test_settings_provider_escape_cancels_without_persisting(iso, monkeypa
     for 'pressed Enter once on provider, escaped the rest, but it still switched'."""
     import os
 
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     monkeypatch.delenv("ZIRO_LLM_PROVIDER", raising=False)
     try:
@@ -184,8 +184,8 @@ async def test_settings_provider_escape_cancels_without_persisting(iso, monkeypa
 
 
 async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -210,7 +210,7 @@ async def test_wizard_key_validated_then_skip_all(iso, monkeypatch):
 
 
 async def test_wizard_invalid_key_blocks(iso, monkeypatch):
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     async def fake_check(provider, key, *, transport=None):
         return "invalid"
@@ -236,7 +236,7 @@ async def test_wizard_ctrl_a_works_while_input_focused(iso, monkeypatch):
     """Regression: the Advanced section default-focuses an Input, whose own
     ``ctrl+a`` (home) binding would swallow the screen's "skip all" without
     ``priority=True`` — exactly where skip-all is most wanted."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -266,8 +266,8 @@ async def test_wizard_theme_esc_reverts_preview(iso, monkeypatch):
     """The theme section's copy promises "Esc reverts": arrowing through
     palettes live-previews them, but skipping the section must restore the
     palette that was active before the preview."""
-    from app.tui.screens import wizard as wz
-    from app.tui.theme import active, set_active
+    from ziro_cli.tui.screens import wizard as wz
+    from ziro_cli.tui.theme import active, set_active
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -300,8 +300,8 @@ async def test_wizard_skip_all_from_theme_reverts_preview(iso, monkeypatch):
     """Regression: Ctrl+A ("skip all") from the theme section used to keep
     whatever palette was last highlight-previewed instead of reverting it like
     Esc does — an un-persisted preview would then leak into the live session."""
-    from app.tui.screens import wizard as wz
-    from app.tui.theme import active, set_active
+    from ziro_cli.tui.screens import wizard as wz
+    from ziro_cli.tui.theme import active, set_active
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -332,7 +332,7 @@ async def test_wizard_skip_all_from_theme_reverts_preview(iso, monkeypatch):
 
 
 async def test_wizard_esc_skips_optional_not_key(iso, monkeypatch):
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -364,7 +364,7 @@ async def test_wizard_esc_hint_then_second_esc_quits(iso, monkeypatch):
     """Bug fix: the mandatory API-key section previously had NO exit — Esc was
     a dead-end no-op. First Esc now shows a hint instead of blocking silently;
     a SECOND CONSECUTIVE Esc quits ziro outright."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -387,7 +387,7 @@ async def test_wizard_esc_disarm_resets_on_other_keypress(iso, monkeypatch):
     """Any other interaction between the two Escs must disarm the quit — typing
     a character (still no key saved) resets the armed state, so a THIRD Esc is
     needed again rather than the second one quitting."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -412,7 +412,7 @@ async def test_wizard_esc_disarm_resets_on_other_keypress(iso, monkeypatch):
 async def test_wizard_ctrl_b_goes_back_one_section(iso, monkeypatch):
     """B2: Ctrl+B on section N>0 steps back one section (re-shows it) instead
     of dismissing."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -442,8 +442,8 @@ async def test_wizard_ctrl_b_goes_back_one_section(iso, monkeypatch):
 async def test_wizard_ctrl_b_on_first_section_dismisses_back(iso, monkeypatch):
     """B2: Ctrl+B on the FIRST section (key) dismisses the BACK sentinel — the
     flow controller (not the wizard) decides what precedes it."""
-    from app.onboarding.flow import BACK
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding.flow import BACK
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.WizardScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -454,8 +454,8 @@ async def test_wizard_ctrl_b_on_first_section_dismisses_back(iso, monkeypatch):
 
 
 async def test_user_picker_ctrl_b_dismisses_back(iso):
-    from app.onboarding.flow import BACK
-    from app.tui.screens.pickers import UserPickerScreen
+    from ziro_cli.onboarding.flow import BACK
+    from ziro_cli.tui.screens.pickers import UserPickerScreen
 
     app = _Host(lambda: UserPickerScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -466,8 +466,8 @@ async def test_user_picker_ctrl_b_dismisses_back(iso):
 
 
 async def test_thread_picker_ctrl_b_dismisses_back(iso):
-    from app.onboarding.flow import BACK
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.onboarding.flow import BACK
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
                                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -480,8 +480,8 @@ async def test_thread_picker_ctrl_b_dismisses_back(iso):
 
 
 async def test_agent_picker_ctrl_b_dismisses_back(iso):
-    from app.onboarding.flow import BACK
-    from app.tui.screens.pickers import AgentPickerScreen
+    from ziro_cli.onboarding.flow import BACK
+    from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
     app = _Host(lambda: AgentPickerScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -492,8 +492,8 @@ async def test_agent_picker_ctrl_b_dismisses_back(iso):
 
 
 async def test_user_picker_create_and_pick(iso):
-    from app.onboarding import users
-    from app.tui.screens.pickers import UserPickerScreen
+    from ziro_cli.onboarding import users
+    from ziro_cli.tui.screens.pickers import UserPickerScreen
 
     users.touch_user("existing")
     app = _Host(lambda: UserPickerScreen())
@@ -510,7 +510,7 @@ async def test_user_picker_create_and_pick(iso):
 async def test_user_picker_esc_cancels(iso):
     """Regression: UserPickerScreen had no Esc binding at all — dead end for a
     user who opened /user or the launch picker by mistake."""
-    from app.tui.screens.pickers import UserPickerScreen
+    from ziro_cli.tui.screens.pickers import UserPickerScreen
 
     app = _Host(lambda: UserPickerScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -521,8 +521,8 @@ async def test_user_picker_esc_cancels(iso):
 
 
 async def test_thread_picker_new_default_and_resume(iso):
-    from app.onboarding.flow import NEW
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.onboarding.flow import NEW
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
                                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -544,7 +544,7 @@ async def test_thread_picker_new_default_and_resume(iso):
 async def test_thread_picker_esc_cancels_when_new_not_allowed(iso):
     """Regression: allow_new=False (the in-chat /threads browser) made Esc a
     no-op with no way out of the picker; it must now dismiss None (cancel)."""
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
                                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -557,7 +557,7 @@ async def test_thread_picker_esc_cancels_when_new_not_allowed(iso):
 
 
 async def test_agent_picker_lists_enabled_agents(iso):
-    from app.tui.screens.pickers import AgentPickerScreen
+    from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
     app = _Host(lambda: AgentPickerScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -574,7 +574,7 @@ async def test_agent_picker_filters_to_active_flavour(iso):
 
     from ziro.core.agent_profiles import get_flavour
     from ziro.core.flavour_runtime import set_active_flavour
-    from app.tui.screens.pickers import AgentPickerScreen
+    from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
     set_active_flavour(get_flavour("research"))
     app = _Host(lambda: AgentPickerScreen())
@@ -592,7 +592,7 @@ async def test_agent_picker_chat_flavour_lists_its_members(iso):
 
     from ziro.core.agent_profiles import get_flavour
     from ziro.core.flavour_runtime import set_active_flavour
-    from app.tui.screens.pickers import AgentPickerScreen
+    from ziro_cli.tui.screens.pickers import AgentPickerScreen
 
     set_active_flavour(get_flavour("chat"))
     app = _Host(lambda: AgentPickerScreen())
@@ -604,8 +604,8 @@ async def test_agent_picker_chat_flavour_lists_its_members(iso):
 
 
 async def test_flavour_picker_ctrl_b_dismisses_back(iso):
-    from app.onboarding.flow import BACK
-    from app.tui.screens.pickers import FlavourPickerScreen
+    from ziro_cli.onboarding.flow import BACK
+    from ziro_cli.tui.screens.pickers import FlavourPickerScreen
 
     app = _Host(lambda: FlavourPickerScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -616,7 +616,7 @@ async def test_flavour_picker_ctrl_b_dismisses_back(iso):
 
 
 async def test_flavour_picker_esc_cancels(iso):
-    from app.tui.screens.pickers import FlavourPickerScreen
+    from ziro_cli.tui.screens.pickers import FlavourPickerScreen
 
     app = _Host(lambda: FlavourPickerScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -627,18 +627,18 @@ async def test_flavour_picker_esc_cancels(iso):
 
 
 async def test_flavour_picker_lists_bundled_flavours(iso):
-    """The bundled flavours (chat/engineering/research/safe) all show up, and
+    """The bundled flavours (chat/development/engineering/research/safe) all show up, and
     Enter dismisses the highlighted one's name."""
     from textual.widgets import OptionList
 
-    from app.tui.screens.pickers import FlavourPickerScreen
+    from ziro_cli.tui.screens.pickers import FlavourPickerScreen
 
     app = _Host(lambda: FlavourPickerScreen())
     async with app.run_test(size=(100, 32)) as pilot:
         await pilot.pause()
         ol = app.screen.query_one("#flavour-list", OptionList)
         ids = {ol.get_option_at_index(i).id for i in range(ol.option_count)}
-        assert ids == {"chat", "engineering", "research", "safe"}
+        assert ids == {"chat", "development", "engineering", "research", "safe"}
         await pilot.press("enter")  # highlighted default = first row
         await pilot.pause()
     assert app.result in ids
@@ -655,7 +655,7 @@ async def test_flavour_picker_lists_bundled_flavours(iso):
     (lambda: "garbage", ""),
 ])
 def test_age_relative_formatting(make_ts, want):
-    from app.tui.screens.pickers import _age
+    from ziro_cli.tui.screens.pickers import _age
 
     assert _age(make_ts()) == want
 
@@ -663,7 +663,7 @@ def test_age_relative_formatting(make_ts, want):
 async def test_settings_screen_menu_opens_section(iso, monkeypatch):
     """Opening a section and Esc-backing out of it is a VISIT, not an edit —
     the settings screen must dismiss None so the caller runs no rebind."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.SettingsScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -683,8 +683,8 @@ async def test_settings_screen_edit_dismisses_section_name(iso):
     edited section's name so the caller applies the matching live rebind."""
     from textual.widgets import Input
 
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.SettingsScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -704,14 +704,14 @@ async def test_settings_screen_edit_dismisses_section_name(iso):
 
 
 def test_settings_result_shape():
-    from app.tui.screens.wizard import SettingsResult
+    from ziro_cli.tui.screens.wizard import SettingsResult
 
     r = SettingsResult(section="model", provider="anthropic")
     assert r.section == "model" and r.provider == "anthropic"
 
 
 async def test_settings_screen_seeds_wizard_with_active_provider(iso):
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.SettingsScreen(
         active_provider="anthropic", active_model="anthropic/claude-x"))
@@ -726,7 +726,7 @@ async def test_settings_screen_seeds_wizard_with_active_provider(iso):
 async def test_settings_menu_shows_all_rows(iso):
     from textual.widgets import OptionList
 
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.SettingsScreen())
     async with app.run_test(size=(100, 32)) as pilot:
@@ -743,7 +743,7 @@ async def test_thread_picker_handles_markup_like_titles(iso):
     MarkupError / silently eat text under OptionList's default markup=True."""
     from textual.widgets import OptionList
 
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("t1", {"title": "[bug] fix [login]", "agent": "default",
                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -766,7 +766,7 @@ async def test_thread_picker_handles_markup_like_titles(iso):
 # --------------------------------------------------------------------------- #
 
 async def test_voice_setup_screen_renders_missing_list(iso):
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     missing = ["voice_policy.yaml disabled", "faster_whisper not installed"]
     app = _Host(lambda: VoiceSetupScreen(missing))
@@ -780,7 +780,7 @@ async def test_voice_setup_screen_renders_missing_list(iso):
 
 
 async def test_voice_setup_screen_download_button_dismisses_true(iso):
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     app = _Host(lambda: VoiceSetupScreen(["x"]))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -791,7 +791,7 @@ async def test_voice_setup_screen_download_button_dismisses_true(iso):
 
 
 async def test_voice_setup_screen_not_now_button_dismisses_false(iso):
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     app = _Host(lambda: VoiceSetupScreen(["x"]))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -803,7 +803,7 @@ async def test_voice_setup_screen_not_now_button_dismisses_false(iso):
 
 
 async def test_voice_setup_screen_esc_dismisses_false(iso):
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     app = _Host(lambda: VoiceSetupScreen(["x"]))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -837,9 +837,9 @@ async def test_all_six_onboarding_screens_are_modal_screens(iso):
     (ApprovalModal/QuestionModal/McpPanel)."""
     from textual.screen import ModalScreen
 
-    from app.tui.screens import wizard as wz
-    from app.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen, UserPickerScreen
-    from app.tui.screens.voice_setup import VoiceSetupScreen
+    from ziro_cli.tui.screens import wizard as wz
+    from ziro_cli.tui.screens.pickers import AgentPickerScreen, ThreadPickerScreen, UserPickerScreen
+    from ziro_cli.tui.screens.voice_setup import VoiceSetupScreen
 
     rows = [("u_default_aaaa0001", {"title": "Plan week", "agent": "default",
                                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -869,7 +869,7 @@ async def test_all_six_onboarding_screens_are_modal_screens(iso):
 # --------------------------------------------------------------------------- #
 
 async def test_confirm_modal_delete_button_dismisses_true(iso):
-    from app.tui.screens.info_modals import ConfirmModal
+    from ziro_cli.tui.screens.info_modals import ConfirmModal
 
     app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -884,7 +884,7 @@ async def test_confirm_modal_delete_button_dismisses_true(iso):
 
 
 async def test_confirm_modal_cancel_button_dismisses_false(iso):
-    from app.tui.screens.info_modals import ConfirmModal
+    from ziro_cli.tui.screens.info_modals import ConfirmModal
 
     app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -899,7 +899,7 @@ async def test_confirm_modal_cancel_button_dismisses_false(iso):
 
 
 async def test_confirm_modal_esc_dismisses_false(iso):
-    from app.tui.screens.info_modals import ConfirmModal
+    from ziro_cli.tui.screens.info_modals import ConfirmModal
 
     app = _Host(lambda: ConfirmModal("Delete 'X' and its conversation?"))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -918,8 +918,8 @@ async def test_confirm_modal_esc_dismisses_false(iso):
 async def test_thread_picker_delete_confirms_and_removes_row(iso):
     from textual.widgets import Button, OptionList
 
-    from app.tui.screens.info_modals import ConfirmModal
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.tui.screens.info_modals import ConfirmModal
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [
         ("t1", {"title": "Plan week", "agent": "default",
@@ -958,7 +958,7 @@ async def test_thread_picker_delete_confirms_and_removes_row(iso):
 
 
 async def test_thread_picker_delete_on_new_row_is_noop(iso):
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("t1", {"title": "Plan week", "agent": "default",
                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -981,7 +981,7 @@ async def test_thread_picker_delete_on_new_row_is_noop(iso):
 async def test_thread_picker_delete_cancel_keeps_row(iso):
     from textual.widgets import OptionList
 
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("t1", {"title": "Plan week", "agent": "default",
                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -1009,7 +1009,7 @@ async def test_thread_picker_delete_cancel_keeps_row(iso):
 async def test_thread_picker_delete_without_on_delete_is_noop(iso):
     """No ``on_delete`` wired (e.g. a bare ThreadPickerScreen(rows)) → Del is a
     silent no-op, never a crash."""
-    from app.tui.screens.pickers import ThreadPickerScreen
+    from ziro_cli.tui.screens.pickers import ThreadPickerScreen
 
     rows = [("t1", {"title": "Plan week", "agent": "default",
                     "last_at": "2026-07-04T10:00:00+00:00"})]
@@ -1026,7 +1026,7 @@ async def test_thread_picker_delete_without_on_delete_is_noop(iso):
 async def test_wizard_tier_section_prefills_from_env(iso, monkeypatch):
     from textual.widgets import Input
 
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     monkeypatch.setenv("OPENROUTER_EXECUTION_MODEL", "pre/filled")
     app = _Host(lambda: wz.WizardScreen(sections=("execution_model",)))
@@ -1038,8 +1038,8 @@ async def test_wizard_tier_section_prefills_from_env(iso, monkeypatch):
 async def test_wizard_tier_section_persists_custom_id(iso):
     from textual.widgets import Input
 
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.WizardScreen(sections=("planning_model",)))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -1052,8 +1052,8 @@ async def test_wizard_tier_section_persists_custom_id(iso):
 
 
 async def test_wizard_tier_section_blank_leaves_env_unset(iso):
-    from app.onboarding import env_store
-    from app.tui.screens import wizard as wz
+    from ziro_cli.onboarding import env_store
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.WizardScreen(sections=("fast_execution_model",)))
     async with app.run_test(size=(100, 32)) as pilot:
@@ -1065,7 +1065,7 @@ async def test_wizard_tier_section_blank_leaves_env_unset(iso):
 
 
 def test_wizard_seeds_provider_from_initial_provider(iso):
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     ws = wz.WizardScreen(sections=("provider",), initial_provider="anthropic")
     assert ws._provider == "anthropic"
@@ -1073,7 +1073,7 @@ def test_wizard_seeds_provider_from_initial_provider(iso):
 
 def test_wizard_first_run_seeds_global_default(iso):
     from ziro.core.config import get_default_provider
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     ws = wz.WizardScreen()  # first-run: no initial params
     assert ws._provider == get_default_provider()
@@ -1082,7 +1082,7 @@ def test_wizard_first_run_seeds_global_default(iso):
 async def test_wizard_model_section_prefills_initial_model(iso):
     from textual.widgets import Input
 
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.WizardScreen(
         sections=("model",), initial_provider="openrouter",
@@ -1095,7 +1095,7 @@ async def test_wizard_model_section_prefills_initial_model(iso):
 async def test_wizard_default_flow_still_ends_at_advanced(iso, monkeypatch):
     """Regression: tier sections must NOT be part of the default first-run
     sequence — Esc through model must land on theme next, exactly as before."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     async def fake_check(provider, key, *, transport=None):
         return "ok"
@@ -1122,7 +1122,7 @@ async def test_settings_screen_opens_tier_row(iso):
     execution_model, fast_execution_model) positioned between model and theme.
     Pressing down/down/down/enter from a fresh SettingsScreen() opens the
     first tier row and closes back to the menu only when an edit is made."""
-    from app.tui.screens import wizard as wz
+    from ziro_cli.tui.screens import wizard as wz
 
     app = _Host(lambda: wz.SettingsScreen())
     async with app.run_test(size=(100, 32)) as pilot:

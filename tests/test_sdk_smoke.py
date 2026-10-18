@@ -58,6 +58,8 @@ class _FakeRunner:
             self.closed += 1
 
     def make_human(self, text, attach):
+        # No outside_media parameter on purpose: the SDK must not pass it (an
+        # embedder's message may come from someone other than the local user).
         return (("human", text), attach or [])
 
     async def run_turn(self, human, *, renderer, on_event=None):
@@ -105,6 +107,7 @@ def test_sync_turn_contract(Z) -> None:
         assert set(j) == {
             "thread_id", "agent_id", "reply", "guardrail_blocked",
             "guardrail_reason", "guardrail_category", "interrupted", "interrupts",
+            "recursion_limited", "notices",
         }
 
 
