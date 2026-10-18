@@ -1,7 +1,7 @@
 # Claude Code plugin parity
 
 Design. Written 2026-10-02 on `feat/plugins-cc-parity` (the integration branch for
-this work, see section 9). Decisions D1 to D30 agreed with the user 2026-10-02;
+this work, see section 9). Decisions D1 to D32 agreed with the user 2026-10-02;
 re-verified against the branch after the 2026-10-18 `master` merge (`6e6b520`). Fix-level detail lives in the companion plan
 `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
 decisions, architecture and contracts that plan relies on.
@@ -75,6 +75,8 @@ installed on the dev machine (baseline counts in the plan):
 | D28 | Events channel | `agent.events`: every lifecycle event is published to host subscribers, through `subscribe(fn, ...)` and `async for ev in agent.events.stream(...)`. One channel carries native, code and plugin hook activity. Built in PR 3. |
 | D29 | Deciding subscribers | A subscriber may decide (`subscribe(fn, decide=True)`): the graph waits for its verdict, bounded by a per-subscriber timeout; timeout or error falls back to its `on_error` (default `allow`). Default subscribers only observe and never block a turn. |
 | D30 | Order | Code hooks and deciding subscribers run before plugin hooks; a deny stops the chain. A `priority` field for cases where a plugin hook must run first is deferred (section 12). Ziro permission policy stays the ceiling. |
+| D31 | `headersHelper` | Supported for plugin `http`/`sse` servers with CC semantics; trust-gated as `shell_exec`; fails closed (plan V5). |
+| D32 | Skills under `#` | Plugin skills run from the `#` plugin palette as `#<plugin>:<skill>`, hidden when `user-invocable: false`; `/` unchanged (plan C0). |
 
 ## 1. Architecture
 
@@ -521,6 +523,8 @@ active plugins.
 - **Output style surface** (flavour vs `/output-style`): decided at PR 6 start.
 - **LSP client library**: decided at PR 8 start.
 - **Hook context cap default**: measured in PR 3.
+- **Skill frontmatter** (G2): which fields to honor is a separate discussion before
+  PR 2.
 - **Hook `priority` field** (D30): deferred until a plugin hook needs to run before
   host code.
 - **Hook context re-send rule** (channel diff vs every turn): decided at PR 3 start.

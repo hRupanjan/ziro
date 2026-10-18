@@ -7,7 +7,7 @@ stay inert until trusted, and stay force-inert under `ZIRO_STRICT_SECURITY` or
 headless.
 
 **Design spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`
-(decisions D1 to D30, contracts, branch workflow). This plan is the fix-level detail.
+(decisions D1 to D32, contracts, branch workflow). This plan is the fix-level detail.
 
 **Reference spec:** `https://code.claude.com/docs/en/plugins-reference` (manifest,
 components, env vars, layout) and `https://code.claude.com/docs/en/plugin-marketplaces`
@@ -58,8 +58,8 @@ workflows, `.mcpb` bundles, `git-subdir`/`npm`/`archive` sources, `strict` entri
 
 | PR | Fixes | Risk | Why this order |
 |---|---|---|---|
-| PR 1 manifest parser | M1-M6, V1, V2, V3 | low, pure parse + string substitution | unblocks the most real plugins, no runtime behavior change elsewhere |
-| PR 2 agent and command frontmatter | A1-A4, C1-C4 | medium | plugin agents are toolless today |
+| PR 1 manifest parser | M1-M6, V1, V2, V3, V5 | low, pure parse + string substitution | unblocks the most real plugins, no runtime behavior change elsewhere |
+| PR 2 agent and command frontmatter | A1-A4, C0-C4 | medium | plugin agents are toolless today |
 | PR 3 hook parity, code hooks, events channel | H1-H7, V4 | high, touches shared hook runner | biggest behavior surface; needs PR 1's env vars |
 | PR 4 user config + dependencies + defaults | U1-U3, D1, D2, S1 | medium, needs TUI prompts | low local demand (1 plugin) |
 | PR 5 marketplace and installer | K1-K10 | medium | only matters for installs through ziro |
@@ -257,6 +257,36 @@ in `mcp` 2.0), so re-check on every `mcp` bump.
 `websocket`; `ws` with headers is refused with the import error; one live websocket
 round-trip test (local starlette + `mcp.server.websocket`, marked slow).
 
+### V5. MCP `headersHelper` (G4, spec D31)
+
+**CC semantics** (`https://code.claude.com/docs/en/mcp`, read 2026-10-18): on an
+`http`/`sse`/`ws` server, `headersHelper` is a shell command that prints a JSON object
+of string headers; they override static `headers` of the same name; an `Authorization`
+from it disables OAuth fallback. Runs at connect and reconnect, and again once on a
+`401`/`403` tool response (reconnect, retry the call once). 10 s timeout, no caching.
+Env: `CLAUDE_CODE_MCP_SERVER_NAME`, `CLAUDE_CODE_MCP_SERVER_URL`, `CLAUDE_PLUGIN_ROOT`;
+for plugin servers, variables whose names contain `TOKEN`, `SECRET`, `PASSWORD`, `KEY`
+or `AUTH` (any case) and `ANTHROPIC_CUSTOM_HEADERS` are stripped. Working dir: plugin
+root. `${user_config.*}` is refused inside it.
+
+**Fix.**
+- Parse `headersHelper` in `_cc_mcp_to_server`; carry it as `headers_helper` on the
+  Ziro server config (`tools/mcp_models.py`), with `${CLAUDE_PLUGIN_ROOT}` expanded.
+- It runs a command, so it is `shell_exec`: trust-gated, inert untrusted, strict or
+  headless. Untrusted: connect with static `headers` only and record the note
+  `headersHelper not run (plugin not trusted)`.
+- Run in `mcp_client._build_connection` before the connection dict is built (same
+  place OAuth tokens are fetched), off the graph thread, output never printed.
+  Invalid JSON, non-string values, non-zero exit or timeout: server fails with a
+  visible error, never connects unauthenticated.
+- 401/403 re-run: only if Ziro's MCP layer can reconnect a single server; check at
+  PR 1 start, else record as a follow-up.
+- `ws` servers: blocked by the header limit in V2 until that is resolved.
+
+**Tests.** helper output merged over static headers; Authorization skips OAuth;
+timeout and bad JSON fail closed; env stripping; untrusted plugin does not run it;
+`${user_config.*}` refused.
+
 ### V3. `${CLAUDE_PLUGIN_DATA}` directory
 
 **Problem.** Not provided anywhere. Plugins use it for `node_modules` and caches.
@@ -347,6 +377,21 @@ Map or explicitly ignore, with one test each: `color` (TUI badge, optional),
 ### A4. `${CLAUDE_PLUGIN_ROOT}` in agent prompts
 
 Covered by V1; add an agent-specific test here.
+
+### C0. Plugin skills in the `#` palette (G1, spec D32)
+
+`#` runs plugin commands only (`ziro_cli/commands/registry.py`), and today only
+`commands/*.md` reach it (`enabled_plugin_command_specs` keeps `kind == "command"`).
+Register every plugin skill there too, as `#<plugin>:<skill>` (CC: `/<plugin>:<skill>`;
+name from frontmatter `name` or the dir; no double prefix if `name` already starts
+with the plugin name). Running it loads the skill body as the turn's prompt, with
+`$ARGUMENTS` substituted. Hidden when frontmatter `user-invocable: false`. A command
+and a skill with the same name: the command wins (CC behavior to confirm at PR 2
+start). Nothing is added to the `/` view. Other skill frontmatter fields wait for the
+G2 discussion.
+
+**Tests.** skill appears under `#`; `user-invocable: false` hides it; name clash rule;
+activation still gated per thread.
 
 ### C1. Commands from the manifest object map
 
