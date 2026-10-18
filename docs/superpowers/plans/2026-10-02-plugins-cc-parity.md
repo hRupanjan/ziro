@@ -7,7 +7,7 @@ stay inert until trusted, and stay force-inert under `ZIRO_STRICT_SECURITY` or
 headless.
 
 **Design spec:** `docs/superpowers/specs/2026-10-02-plugins-cc-parity-design.md`
-(decisions D1 to D15, contracts, branch workflow). This plan is the fix-level detail.
+(decisions D1 to D21, contracts, branch workflow). This plan is the fix-level detail.
 
 **Reference spec:** `https://code.claude.com/docs/en/plugins-reference` (manifest,
 components, env vars, layout) and `https://code.claude.com/docs/en/plugin-marketplaces`
@@ -593,8 +593,9 @@ still wins once written.
   could reuse durable background shells. Output must go through the UI store, never
   stdout (bg thread rule).
 - **X5 themes**: CC theme JSON translated to Ziro `PaletteModel` (`ziro_cli/tui/theme.py`) where keys map;
-  unmapped keys as import notes. **Workflows**: open item, pending user decision
-  (spec section 12).
+  unmapped keys as import notes. **Workflows** (D21): parse `workflows/` and the
+  `workflows` key (replaces the default), list scripts in `/plugins info`, import
+  note `workflows are not supported in Ziro`. Not run.
 - **X6 `.mcpb`/`.dxt` bundles**: extract to `<plugin>/.mcpb-cache/`, read manifest.
 - **X7 root `SKILL.md`**: plugin with only a root `SKILL.md` and no `skills/` loads
   as one skill (folds into M1 if cheap).
@@ -652,4 +653,4 @@ file the agent just edited, within the same turn.
   the branch deliberately (done once, 2026-10-18); child PRs then rebase on the new
   tip (D1).
 
-Still open: workflows (spec section 12).
+Workflows: parsed and listed, not run; runtime is a later project if needed (D21).

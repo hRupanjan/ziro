@@ -1,7 +1,7 @@
 # Claude Code plugin parity
 
 Design. Written 2026-10-02 on `feat/plugins-cc-parity` (the integration branch for
-this work, see section 9). Decisions D1 to D20 agreed with the user 2026-10-02;
+this work, see section 9). Decisions D1 to D21 agreed with the user 2026-10-02;
 re-verified against the branch after the 2026-10-18 `master` merge (`6e6b520`). Fix-level detail lives in the companion plan
 `docs/superpowers/plans/2026-10-02-plugins-cc-parity.md`; this spec fixes the
 decisions, architecture and contracts that plan relies on.
@@ -64,6 +64,7 @@ installed on the dev machine (baseline counts in the plan):
 | D18 | `command` plugin source | Ask first: show the exact command, require a yes, then the normal consent manifest. Always refused when headless or under `ZIRO_STRICT_SECURITY`. |
 | D19 | Validator | Standalone `ziro plugin validate` only; no `ziro config doctor` integration. |
 | D20 | Hook cap granularity | Per hook (see D10). |
+| D21 | Workflows | Not run. `workflows/*.js` and the `workflows` manifest key are parsed and listed in `/plugins info` with the import note `workflows are not supported in Ziro`. A JS workflow runtime is a separate project, started only if a real plugin needs it (decided 2026-10-18). |
 
 ## 1. Architecture
 
@@ -396,7 +397,7 @@ All trust-gated where they run code; all inert when untrusted or strict.
   plugin MCP server. A URL bundle downloads once; its hash joins the trust hash.
 - **Themes**: CC theme JSON translated into Ziro `PaletteModel` where the keys map;
   unmapped keys reported as import notes.
-- **Workflows**: open (see section 12).
+- **Workflows**: parsed and listed, not run (D21).
 
 ## 8b. LSP client (PR 8)
 
@@ -473,9 +474,6 @@ active plugins.
 
 ## 12. Open items
 
-- **Workflows** (`workflows/*.js`): Claude Code runs them in its own JS workflow
-  runtime. Ziro has no JS runtime. Options: skip with an import note, or a separate
-  project. Pending user decision.
 - **Output style surface** (flavour vs `/output-style`): decided at PR 6 start.
 - **LSP client library**: decided at PR 8 start.
 - **Hook context cap default**: measured in PR 3.
