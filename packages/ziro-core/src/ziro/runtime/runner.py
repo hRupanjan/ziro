@@ -726,6 +726,11 @@ class TurnRunner:
             try:
                 yield self
             finally:
+                # C4: finish or cancel background memory extractions while the loop is
+                # alive, so none is left pending at loop close ("Task was destroyed").
+                from ziro.memory.extract import drain_extractions
+
+                await drain_extractions()
                 self._fire_session_end()  # F30: teardown hook, before MCP cleanup
                 # Kill persistent bash sessions while the loop is still alive, else
                 # their asyncio subprocess transports get GC'd after loop close and

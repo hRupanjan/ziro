@@ -31,6 +31,7 @@ from ziro.graph.graph import build_graph
 from ziro.graph.state import collect_turn_reply, extract_text
 from ziro.core.config import get_langfuse_handler, get_llm
 from ziro.memory.checkpointer import get_checkpointer
+from ziro.memory.extract import drain_extractions
 from ziro.memory.store import get_store
 from ziro.tools.bootstrap import build_local_registry, ingest_mcp_tools
 from ziro.tools.mcp_client import build_mcp_tools
@@ -148,6 +149,7 @@ async def run(pattern: str, only: str | None, prefix: str, start: int,
                     await run_scenario(graph, langfuse_handler, scenario_path,
                                        session_id, user_id, outdir)
                 )
+            await drain_extractions()  # C4: no extraction task outlives the loop
     return summaries
 
 

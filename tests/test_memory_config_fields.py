@@ -13,7 +13,7 @@ def test_new_field_defaults():
         config.scopes,
         config.write_scopes,
         config.max_body_chars,
-    ) == (False, 3, None, None, None, 4000)
+    ) == (True, 5, None, None, None, 4000)
     assert (config.top_n, config.reflect_every_k, config.reflect_record_threshold, config.max_index_tokens) == (
         12,
         6,

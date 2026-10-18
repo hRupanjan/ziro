@@ -64,8 +64,8 @@
 
 ### Task 1: Create the branch
 
-- [ ] **Step 1:** `git branch --show-current` and record the name in `docs/superpowers/plans/2026-10-16-nightly-log.md` as "C4 base branch"; record `git rev-parse HEAD` as "C4 start commit".
-- [ ] **Step 2:** `git switch -c feat/memory-extraction`. Expected: `Switched to a new branch 'feat/memory-extraction'`. All later tasks commit here.
+- [x] **Step 1:** `git branch --show-current` and record the name in `docs/superpowers/plans/2026-10-16-nightly-log.md` as "C4 base branch"; record `git rev-parse HEAD` as "C4 start commit".
+- [x] **Step 2:** `git switch -c feat/memory-extraction`. Expected: `Switched to a new branch 'feat/memory-extraction'`. All later tasks commit here.
 
 ### Task 2: Extraction task registry
 
@@ -80,7 +80,7 @@
   - `pending_extractions(thread_id: str | None = None) -> int`
   - `async def drain_extractions(thread_id: str | None = None, timeout: float = 10.0) -> None`: considers only not-done tasks whose `get_loop()` is the running loop (and of `thread_id` when given); `asyncio.wait(..., timeout=timeout)`; cancels the rest and gathers them with `return_exceptions=True`. Never raises.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```python
 async def test_schedule_returns_immediately_and_drain_awaits():
@@ -117,10 +117,10 @@ def test_no_task_destroyed_message(capfd):
 
 Note: `caplog_loguru` is a local fixture adding a loguru sink (`logger.add(list.append, level="WARNING")`, removed after the test); define it in this test file.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extract_registry.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError: No module named 'ziro.memory.extract'`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): extraction task registry with drain` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extract_registry.py -q -p no:cacheprovider`. Expected: FAIL (`ModuleNotFoundError: No module named 'ziro.memory.extract'`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): extraction task registry with drain` (trailer).
 
 ### Task 3: The extractor and the save loop
 
@@ -158,7 +158,7 @@ Conversation:
 Reply with only a JSON array of objects with keys "title", "description", "body", "type". Reply with [] when nothing qualifies.
 ```
 
-- [ ] **Step 1: Write the failing tests** (fake LLM with `async def ainvoke`; recording fake provider)
+- [x] **Step 1: Write the failing tests** (fake LLM with `async def ainvoke`; recording fake provider)
 
 - `test_unseen_after_cursor_skips_synthetic`: messages `h1, a1, ctx(synthetic), h2, a2`, cursor `a1` gives `[h2, a2]`.
 - `test_compacted_away_cursor_means_all_unseen`: cursor `"gone"` gives every non-synthetic message.
@@ -169,10 +169,10 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
 - `test_sync_host_extractor_supported`: a plain `def` extractor works through `call`.
 - `test_provider_rejecting_extractor_origin`: provider returns `Rejected("no")` for `origin="extractor"`; returns 0, no exception.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extractor.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): LLM extractor and validated save loop` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extractor.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): LLM extractor and validated save loop` (trailer).
 
 ### Task 4: The `memory_post` node
 
@@ -184,7 +184,7 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
 - Consumes: Tasks 2 and 3; `resolve_scopes`.
 - Produces: `make_memory_post_node(reflect: Callable[[AgentState, RunnableConfig], Awaitable[dict[str, object]]], *, provider: MemoryProvider, cfg: MemoryConfig, profile: ProfileLike, extractor: ExtractFn | None) -> Callable[[AgentState, RunnableConfig], Awaitable[dict[str, object]]]`. Behaviour: `out = dict(await reflect(state, config))`; return `out` unchanged when `extractor is None`, `not cfg.extract`, or `configurable.get("subagent_depth")` is truthy; `count = out.get("reflect_turn_count")` (else `(state.get("reflect_turn_count") or 0) + 1`); return `out` unless `count % cfg.extract_every_k == 0`; `span = unseen_messages(state["messages"], state.get("extract_cursor"))`; when `span` is non-empty, `schedule_extraction(thread_id, extract_and_save(extractor, provider, resolve_scopes(config, profile, cfg), span, cfg))` and set `out["extract_cursor"] = str(state["messages"][-1].id)`. Returns at once.
 
-- [ ] **Step 1: Write the failing tests** (`reflect` stub returning `{"reflect_turn_count": state.get("reflect_turn_count", 0) + 1}`; config `{"configurable": {"thread_id": "t", "user_id": "u", "agent_id": "a"}}`)
+- [x] **Step 1: Write the failing tests** (`reflect` stub returning `{"reflect_turn_count": state.get("reflect_turn_count", 0) + 1}`; config `{"configurable": {"thread_id": "t", "user_id": "u", "agent_id": "a"}}`)
 
 - `test_node_returns_before_extraction_finishes`: extractor awaits an `asyncio.Event`; `MemoryConfig(extract=True, extract_every_k=1)`; the node's result has `extract_cursor == <last id>` while `pending_extractions("t") == 1`; set the event, `await drain_extractions()`, provider `save` was called.
 - `test_extraction_every_k_turns`: `extract_every_k=3`; turn counts 1 and 2 schedule nothing and return no `extract_cursor`; count 3 schedules.
@@ -192,10 +192,10 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
 - `test_extract_off_by_default`: `MemoryConfig()` never schedules.
 - `test_child_does_not_extract`: `subagent_depth=1` never schedules.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_post.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
-- [ ] **Step 3: Implement** the interface above.
-- [ ] **Step 4: Run** the same command. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): memory_post node schedules extraction` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_post.py -q -p no:cacheprovider`. Expected: FAIL (`ImportError`).
+- [x] **Step 3: Implement** the interface above.
+- [x] **Step 4: Run** the same command. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): memory_post node schedules extraction` (trailer).
 
 ### Task 5: Graph wiring, pre-compaction hook, `create_agent(extractor=)`
 
@@ -214,17 +214,17 @@ Reply with only a JSON array of objects with keys "title", "description", "body"
   - `_extraction_llm(profile, cfg: MemoryConfig, model: str | None, provider: str | None) -> LLMAdapter`: pair per decision 3 (no `ModelRef`: `prov = provider or profile.provider`, `model = model or profile.model or get_default_model(prov)`, as `_build_compaction_node`); `build_adapter(prov, model=resolve_model_token(model, prov or get_default_provider()), max_tokens=cfg.reflect_max_tokens, temperature=0.0, retry_cfg=profile.load_retry_config())`.
   - `AgentSpec.extractor: "ExtractFn | None" = None`; `create_agent(..., extractor: "ExtractFn | None" = None)` (added to `field_kwargs` and passed into `AgentSpec`). Docstring: the extractor runs only when `MemoryConfig.extract` is true.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 - `test_graph_has_memory_post_not_reflect_memory`: `build_graph` (pattern: `tests/test_runner_injection.py` objects, `SpecProfile(AgentSpec(memory=MemoryConfig()))`) gives a compiled graph whose `get_graph().nodes` contains `"memory_post"` and not `"reflect_memory"`; `"compaction"` is the bare node (no wrapper attribute) when `extract` is false.
 - `test_host_extractor_runs_after_turn`: monkeypatch `ziro.runtime.runner.get_store` to a `contextlib.contextmanager` yielding one `InMemoryStore`; `create_agent(llm=<fake>, memory=MemoryConfig(extract=True, extract_every_k=1), extractor=<recording async fn returning one draft>, checkpointer=MemorySaver())`; one `achat` turn inside `async with`; after the context exits (drain), the recording extractor was called once with the turn's human and AI messages, and `memory_provider_for(...)` index for the agent scope contains the draft's title.
 - `test_pre_compaction_hook_gets_span_without_synthetic`: reuse the firing compaction fixture of `tests/test_compaction.py`, put a `HumanMessage(content="<ziro-context>...", additional_kwargs={"ziro_context": "full"})` inside the dropped span; `await wrap_compaction(node, recorder)(state, config)`; `recorder` got exactly the dropped non-synthetic messages; the returned dict equals the bare node's output (including `context_reset`).
 - `test_extract_model_pair_resolution` (monkeypatch `ziro.graph.graph.build_adapter` or the name `_extraction_llm` uses, recording `(provider, model)`): no `ModelRef` with active pair `("anthropic", "claude-x")` gives `("anthropic", "claude-x")`; `ModelRef(model="openai/gpt-4o-mini")` gives `("openrouter", "openai/gpt-4o-mini")`; `ModelRef(provider="openai", model="gpt-4o-mini")` gives `("openai", "gpt-4o-mini")`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extract_graph.py -q -p no:cacheprovider`. Expected: FAIL.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_extract_graph.py tests/test_memory_reflection.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_context_graph.py tests/test_create_agent.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): memory_post and pre-compaction extraction wiring` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extract_graph.py -q -p no:cacheprovider`. Expected: FAIL.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_extract_graph.py tests/test_memory_reflection.py tests/test_compaction.py tests/test_hooks_precompact.py tests/test_context_graph.py tests/test_create_agent.py tests/test_embeddable_sources_golden.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): memory_post and pre-compaction extraction wiring` (trailer).
 
 ### Task 6: Drain points
 
@@ -240,7 +240,7 @@ Verified in code at `dcca679`: `print_once` (`ziro/runtime/runner.py`, `async wi
 **Interfaces:**
 - Consumes: `drain_extractions`, `schedule_extraction`, `pending_extractions` (Task 2).
 
-- [ ] **Step 1: Write the failing tests** (each schedules `schedule_extraction(<thread>, slow())`, where `slow` sleeps 0.2 s then sets a flag, inside the run, and asserts `pending_extractions() == 0` and the flag set after the run ends)
+- [x] **Step 1: Write the failing tests** (each schedules `schedule_extraction(<thread>, slow())`, where `slow` sleeps 0.2 s then sets a flag, inside the run, and asserts `pending_extractions() == 0` and the flag set after the run ends)
 
 - `test_session_teardown_drains`: `tests/test_runner_injection.py` objects; schedule inside `async with runner.session():`.
 - `test_print_once_drains`: monkeypatch `ziro.runtime.runner.TurnRunner` with a subclass that injects `profile`/`llm`/`store`/`checkpointer` (the `test_runner_injection` objects) and whose `run_turn` schedules before delegating to `super().run_turn`; `await print_once(user_id="u", message="hi", thread_id=None, agent=None, attach=None)`.
@@ -248,20 +248,20 @@ Verified in code at `dcca679`: `print_once` (`ziro/runtime/runner.py`, `async wi
 - `test_agent_aclose_drains`: `create_agent(llm=<fake>, memory=InMemoryStore(), checkpointer=MemorySaver())`; schedule inside `async with agent:`.
 - `test_worker_run_one_drains_its_job`: pattern of `tests/test_queue.py::test_worker_pool_build_lock_serializes_the_window` (monkeypatched `build_graph` returning a fake graph); the fake graph's `ainvoke` schedules for `job.thread_id`; after `await pool._run_one(job)`, `pending_extractions(job.thread_id) == 0`.
 
-- [ ] **Step 2: Run** `uv run pytest tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: FAIL (pending count 1 or flag unset).
-- [ ] **Step 3: Implement** the four drain calls listed under Files.
-- [ ] **Step 4: Run** `uv run pytest tests/test_memory_extract_drain.py tests/test_runner_injection.py tests/test_queue.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS.
-- [ ] **Step 5: Commit** `feat(memory): drain extraction tasks wherever a graph loop ends` (trailer).
+- [x] **Step 2: Run** `uv run pytest tests/test_memory_extract_drain.py -q -p no:cacheprovider`. Expected: FAIL (pending count 1 or flag unset).
+- [x] **Step 3: Implement** the four drain calls listed under Files.
+- [x] **Step 4: Run** `uv run pytest tests/test_memory_extract_drain.py tests/test_runner_injection.py tests/test_queue.py tests/test_create_agent.py -q -p no:cacheprovider`. Expected: PASS.
+- [x] **Step 5: Commit** `feat(memory): drain extraction tasks wherever a graph loop ends` (trailer).
 
 ### Task 7: Final gates and the cost-eval follow-up
 
 **Files:** `docs/superpowers/plans/2026-10-16-nightly-log.md` (append, on both branches as below).
 
-- [ ] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
-- [ ] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`. `git diff <C4 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
-- [ ] **Step 3:** `uv run ziro schema --check` (exit 0: C4 adds no config field; C1 added `extract*`) and `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider` (PASS). `uv run ziro config doctor --json > /dev/null; echo $?` prints the "C1 start doctor code" recorded in the nightly log; the effects table is unchanged (the memory section already fails as a whole on a bad value).
-- [ ] **Step 4:** `uv run python -c "from ziro.memory.models import MemoryConfig; assert MemoryConfig().extract is False"` exits 0. `git diff <C4 start commit> | grep -n "^+.*—"` prints nothing.
-- [ ] **Step 5:** Append to the nightly log on `feat/memory-extraction` the C4 entry (tasks, commits, the decisions list above, gate results) and this section, then commit `docs(nightly): C4 extraction log and cost-eval follow-up` (trailer):
+- [x] **Step 1:** `uv run pytest tests -q -n 4 -m "not e2e" -p no:cacheprovider`. Expected: no failures beyond `.nightly/baseline-failures.txt`.
+- [x] **Step 2:** `uv run mypy .`. Expected: `Success: no issues found`. `git diff <C4 start commit> -- packages | grep -n "^+.*\bAny\b"` shows no new declared `Any`.
+- [x] **Step 3:** `uv run ziro schema --check` (exit 0: C4 adds no config field; C1 added `extract*`) and `uv run pytest tests/test_config_schemas.py tests/test_config_doctor.py -q -p no:cacheprovider` (PASS). `uv run ziro config doctor --json > /dev/null; echo $?` prints the "C1 start doctor code" recorded in the nightly log; the effects table is unchanged (the memory section already fails as a whole on a bad value).
+- [x] **Step 4:** `uv run python -c "from ziro.memory.models import MemoryConfig; assert MemoryConfig().extract is False"` exits 0. `git diff <C4 start commit> | grep -n "^+.*—"` prints nothing.
+- [x] **Step 5:** Append to the nightly log on `feat/memory-extraction` the C4 entry (tasks, commits, the decisions list above, gate results) and this section, then commit `docs(nightly): C4 extraction log and cost-eval follow-up` (trailer):
 
 ```markdown
 ### Manual follow-up: extraction cost eval (spec 5.2, 6 Q1). Do not run unattended.
@@ -273,4 +273,4 @@ Branch `feat/memory-extraction` (not merged) ships the extractor with `MemoryCon
 4. If the cost is acceptable, flip `MemoryConfig.extract` to `True`, run `ziro schema --write`, and open the PR from `feat/memory-extraction`. Otherwise try `extract_every_k` 5 or a cheaper `extract_model`, and repeat.
 ```
 
-- [ ] **Step 6:** `git switch <C4 base branch>`, append a pointer to the nightly log there ("C4 extraction is complete on `feat/memory-extraction` (all boxes ticked there), unmerged, extract off; see that branch's nightly log for the cost-eval follow-up. The copy of the C4 plan on this branch stays unticked by design; a restart resumes on `feat/memory-extraction` per the runbook."), commit `docs(nightly): point at the unmerged C4 branch` (trailer). Do not merge, rebase or cherry-pick `feat/memory-extraction`. The run ends here, on the base branch.
+- [x] **Step 6:** `git switch <C4 base branch>`, append a pointer to the nightly log there ("C4 extraction is complete on `feat/memory-extraction` (all boxes ticked there), unmerged, extract off; see that branch's nightly log for the cost-eval follow-up. The copy of the C4 plan on this branch stays unticked by design; a restart resumes on `feat/memory-extraction` per the runbook."), commit `docs(nightly): point at the unmerged C4 branch` (trailer). Do not merge, rebase or cherry-pick `feat/memory-extraction`. The run ends here, on the base branch.

@@ -104,8 +104,8 @@ class MemoryConfig(BaseModel):
     reflect_max_tokens: int = 1024
     hard_prune: bool = False  # Phase 4: actually delete tombstones (default OFF)
 
-    extract: bool = Field(default=False, description="Extract durable facts from completed turns.")
-    extract_every_k: int = Field(default=3, description="Run memory extraction every this many turns.")
+    extract: bool = Field(default=True, description="Extract durable facts from completed turns.")
+    extract_every_k: int = Field(default=5, description="Run memory extraction every this many turns.")
     extract_model: ModelRef | None = Field(
         default=None, description="Provider and model pair for extraction, or the agent model when unset."
     )
